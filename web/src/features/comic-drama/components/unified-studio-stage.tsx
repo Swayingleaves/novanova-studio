@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Empty, Input, InputNumber, Modal, Select, Spin, Tag } from "antd";
+import { App, Button, Empty, Spin, Tag } from "antd";
 import {
     AlertCircle,
     ArrowDown,
@@ -31,19 +31,18 @@ import {
 
 import { useTranslation } from "@/features/locale/use-translation";
 import { useResizableRightPanel } from "@/shared/hooks/use-resizable-right-panel";
-import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import {
     exportComicDramaVideo,
     listComicDramaAssetVersions,
     readComicDramaMediaUrl,
-    type ComicDramaShotDurationLevel,
 } from "@/services/api/comic-drama";
+import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { useFinalPromptConfirmation } from "../hooks/use-final-prompt-confirmation";
 import { useFinalPromptPricing } from "../hooks/use-final-prompt-pricing";
 import { useMediaAutoRefresh } from "../hooks/use-media-auto-refresh";
 import { usePendingImpactTargets } from "../hooks/use-pending-impact-targets";
-import { useComicDramaStore } from "../stores/use-comic-drama-store";
+import { useComicDramaStore, type ComicDramaSplitDraftPayload } from "../stores/use-comic-drama-store";
 import { useVideoExportSettingsStore } from "../stores/use-video-export-settings-store";
 import type {
     ComicDramaAgentActionSuggestion,
@@ -110,6 +109,12 @@ export function UnifiedStudioStage({
     const composePromptsBatch = useComicDramaStore((state) => state.composePromptsBatch);
     const focusAssetVersion = useComicDramaStore((state) => state.focusAssetVersion);
     const setActiveStage = useComicDramaStore((state) => state.setActiveStage);
+    const fieldHighlight = useComicDramaStore((state) => state.fieldHighlight);
+    const agentFocusNonce = useComicDramaStore((state) => state.agentFocusNonce);
+    const pushAgentEvent = useComicDramaStore((state) => state.pushAgentEvent);
+    const updateAgentEvent = useComicDramaStore((state) => state.updateAgentEvent);
+    const removeAgentEvent = useComicDramaStore((state) => state.removeAgentEvent);
+    const { handleGenerationError } = useComicDramaErrorGuide();
 
     const [viewMode, setViewMode] = useState<MainViewMode>("list");
     const [filter, setFilter] = useState<ShotFilter>("all");
@@ -134,15 +139,24 @@ export function UnifiedStudioStage({
     const [mentionedShotIds, setMentionedShotIds] = useState<string[]>([]);
 
     // 弹窗与异步状态
-    const [splitModalOpen, setSplitModalOpen] = useState(false);
-    const [splitRhythm, setSplitRhythm] = useState("紧凑利落");
-    const [splitDuration, setSplitDuration] = useState<ComicDramaShotDurationLevel>("medium");
-    const [splitShotCount, setSplitShotCount] = useState<number | null>(null);
-    const [splitFocus, setSplitFocus] = useState("");
-    const [splitModel, setSplitModel] = useState("");
     const [splitting, setSplitting] = useState(false);
 
     const [draftReviewOpen, setDraftReviewOpen] = useState(false);
+
+    // Nana助手新增交互卡片或任务状态时，自动展开右侧面板并切到 Nana助手标签
+    useEffect(() => {
+        if (agentFocusNonce <= 0) return;
+        setRightOpen(true);
+        if (!splitRightMode) setRightTab("agent");
+    }, [agentFocusNonce, splitRightMode]);
+
+    // 缺项点击「去修改」指向镜头精调时，自动展开右侧面板并切到镜头精调标签
+    useEffect(() => {
+        if (fieldHighlight?.area !== "inspector") return;
+        if (fieldHighlight.shotId) setSelectedShotId(fieldHighlight.shotId);
+        setRightOpen(true);
+        if (!splitRightMode) setRightTab("inspector");
+    }, [fieldHighlight, setSelectedShotId, splitRightMode]);
     const [generationShotIds, setGenerationShotIds] = useState<string[]>([]);
     const [deleteTargetShot, setDeleteTargetShot] = useState<ComicDramaShot | null>(null);
     const [assetBatch, setAssetBatch] = useState<{ versionIds: string[]; types: ComicDramaAssetType[] } | null>(null);
@@ -268,34 +282,72 @@ export function UnifiedStudioStage({
     const pendingDraft = workspace.shotDrafts.find((draft) => draft.status === "pending") || null;
 
     const openSplitModal = () => {
-        setSplitModel(config.textModel || "");
-        setSplitModalOpen(true);
-    };
-
-    const handleTriggerSplit = async () => {
-        if (!splitModel) {
-            message.warning("请先选择拆镜头使用的文本模型");
+        if (!workspace.settings.visualStyle?.trim()) {
+            handleGenerationError("视觉风格不能为空");
             return;
         }
-        setSplitModalOpen(false);
-        setSplitting(true);
-        message.loading({ content: "正在拆分本集镜头，请稍候…", key: "comic-drama-split", duration: 0 });
-        try {
-            await generateShotDraft({
-                episodeId: episodeId !== "all" ? episodeId : workspace.scriptProject.episodes[0]?.id,
-                shotCount: splitShotCount ?? undefined,
-                rhythm: splitRhythm,
-                focus: splitFocus,
-                shotDuration: splitDuration,
-                model: splitModel,
-            });
-            message.success({ content: "镜头拆分草稿已生成，请审阅并确认生效", key: "comic-drama-split" });
-            setDraftReviewOpen(true);
-        } catch (error) {
-            message.error({ content: error instanceof Error ? error.message : "AI 拆镜头失败", key: "comic-drama-split" });
-        } finally {
-            setSplitting(false);
-        }
+        const targetEpisodeId = episodeId !== "all" ? episodeId : workspace.scriptProject.episodes[0]?.id;
+        const targetEp = workspace.scriptProject.episodes.find((item) => item.id === targetEpisodeId);
+        const targetEpLabel = targetEp ? `第${targetEp.episodeNumber}集《${targetEp.title || "未命名"}》` : "当前分集";
+        const eventId = pushAgentEvent({
+            kind: "splitConfig",
+            status: "pending",
+            title: `待确认 · AI 拆分镜头（${targetEpLabel}）`,
+            description: "将基于当前分集剧本正文自动拆分为连续镜头草稿，确认参数后开始拆分；生成后可在左右对比弹窗中审阅生效。",
+            confirmLabel: "确认拆镜头",
+            cancelLabel: "取消",
+            splitDefaults: {
+                episodeId: targetEpisodeId,
+                rhythm: "紧凑利落",
+                shotDuration: "medium",
+                shotCount: null,
+                focus: "",
+                model: config.textModel || "",
+            },
+            onConfirm: async (payload?: ComicDramaSplitDraftPayload) => {
+                if (!payload?.model) {
+                    message.warning("请先选择拆镜头使用的文本模型");
+                    return;
+                }
+                if (!useComicDramaStore.getState().workspace?.settings.visualStyle?.trim()) {
+                    removeAgentEvent(eventId);
+                    handleGenerationError("视觉风格不能为空");
+                    return;
+                }
+                setSplitting(true);
+                updateAgentEvent(eventId, {
+                    status: "running",
+                    title: `正在拆分镜头 · ${targetEpLabel}`,
+                    description: "正在解析分集剧本、规划镜号与景别调度，请稍候…",
+                });
+                try {
+                    const draft = await generateShotDraft({
+                        episodeId: payload.episodeId,
+                        shotCount: payload.shotCount ?? undefined,
+                        rhythm: payload.rhythm,
+                        focus: payload.focus,
+                        shotDuration: payload.shotDuration,
+                        model: payload.model,
+                    });
+                    const count = Array.isArray(draft.draftData?.shots) ? draft.draftData.shots.length : 0;
+                    updateAgentEvent(eventId, {
+                        kind: "info",
+                        status: "done",
+                        title: `镜头拆分草稿已生成（共 ${count} 镜）`,
+                        description: "请在左右对比审核弹窗中检查并微调草稿，确认后写入正式分镜清单。",
+                        confirmLabel: "审核并左右对比",
+                        cancelLabel: undefined,
+                        onConfirm: () => setDraftReviewOpen(true),
+                    });
+                    setDraftReviewOpen(true);
+                } catch (error) {
+                    removeAgentEvent(eventId);
+                    handleGenerationError(error, { fallbackMessage: "AI 拆镜头失败" });
+                } finally {
+                    setSplitting(false);
+                }
+            },
+        });
     };
 
     const handleAddManualShot = async () => {
@@ -385,6 +437,10 @@ export function UnifiedStudioStage({
     };
 
     const handleComposeSinglePrompt = (shot: ComicDramaShot) => {
+        if (!workspace.settings.visualStyle?.trim()) {
+            handleGenerationError("视觉风格不能为空");
+            return;
+        }
         if (!promptModel) {
             message.warning("请先在模型设置中选择默认文本模型");
             return;
@@ -399,7 +455,8 @@ export function UnifiedStudioStage({
                 const result = await generateFinalVideoPrompt(workspace.projectId, shot.id, promptModel, pricingQuery.data!.revision);
                 message.success(`镜头 #${shot.shotNumber} 最终提示词已生成并采用 (v${result.versionNumber})`);
             } catch (error) {
-                message.error(error instanceof Error ? error.message : "生成最终提示词失败");
+                handleGenerationError(error, { fallbackMessage: "生成最终提示词失败", shotId: shot.id });
+                throw error;
             } finally {
                 setComposingShotId(null);
                 void pricingQuery.refetch();
@@ -408,6 +465,10 @@ export function UnifiedStudioStage({
     };
 
     const handleBatchComposeMissingPrompts = (shotIds?: string[]) => {
+        if (!workspace.settings.visualStyle?.trim()) {
+            handleGenerationError("视觉风格不能为空");
+            return;
+        }
         const targets = shotIds && shotIds.length > 0
             ? shotIds
             : episodeShots.filter((shot) => !adoptedPrompts.has(shot.id)).map((shot) => shot.id);
@@ -421,11 +482,21 @@ export function UnifiedStudioStage({
         }
         confirmFinalPrompt(targets.length, pricingQuery.data!.unitPrice!, async () => {
             setBatchComposing(true);
+            let handledError = false;
             try {
                 const res = await composePromptsBatch(workspace.projectId, targets, promptModel, pricingQuery.data!.revision);
-                message.success(`已为 ${res.succeededShotIds.length} 个镜头合成并采用最终提示词`);
+                if (res.succeededShotIds.length === 0 && res.failureMessage) {
+                    handledError = true;
+                    handleGenerationError(res.failureMessage, { fallbackMessage: "批量合成提示词失败", shotId: targets[0] });
+                    throw new Error(res.failureMessage);
+                } else {
+                    message.success(`已为 ${res.succeededShotIds.length} 个镜头合成并采用最终提示词`);
+                }
             } catch (error) {
-                message.error(error instanceof Error ? error.message : "批量合成提示词失败");
+                if (!handledError) {
+                    handleGenerationError(error, { fallbackMessage: "批量合成提示词失败", shotId: targets[0] });
+                }
+                throw error;
             } finally {
                 setBatchComposing(false);
                 void pricingQuery.refetch();
@@ -443,7 +514,7 @@ export function UnifiedStudioStage({
             await exportComicDramaVideo(workspace.projectId, episodeId === "all" ? null : episodeId);
             message.success("本集 MP4 导出任务已创建，可在多轨精剪中查看进度与下载");
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "创建导出任务失败");
+            handleGenerationError(error, { fallbackMessage: "创建导出任务失败" });
         } finally {
             setExporting(false);
         }
@@ -1302,79 +1373,7 @@ export function UnifiedStudioStage({
                 </footer>
             ) : null}
 
-            {/* AI 拆分镜头弹窗 */}
-            <Modal
-                title="AI 智能拆分本集镜头"
-                open={splitModalOpen}
-                onCancel={() => setSplitModalOpen(false)}
-                footer={null}
-                width={520}
-                mask={{ closable: true }}
-            >
-                <div className="space-y-4 py-2">
-                    <p className="text-xs text-[var(--studio-muted)]">
-                        将基于当前选中的分集剧本正文自动拆分为连续镜头草稿，审阅确认后写入正式分镜清单。
-                    </p>
-                    <div className="grid grid-cols-2 gap-3">
-                        <div>
-                            <label className="mb-1 block text-xs text-[var(--studio-muted)]">叙事节奏</label>
-                            <Select
-                                className="w-full"
-                                value={splitRhythm}
-                                onChange={setSplitRhythm}
-                                options={[
-                                    { value: "紧凑利落", label: "紧凑利落 (短剧快节奏)" },
-                                    { value: "高潮反转", label: "高潮反转 (悬疑爆发)" },
-                                    { value: "舒缓写意", label: "舒缓写意 (情感烘托)" },
-                                    { value: "激烈打斗", label: "激烈打斗 (快速切换)" },
-                                ]}
-                            />
-                        </div>
-                        <div>
-                            <label className="mb-1 block text-xs text-[var(--studio-muted)]">单镜时长档位</label>
-                            <Select
-                                className="w-full"
-                                value={splitDuration}
-                                onChange={setSplitDuration}
-                                options={[
-                                    { value: "short", label: "简短 (~5s)" },
-                                    { value: "medium", label: "中等 (5~8s)" },
-                                    { value: "long", label: "较长 (10s+)" },
-                                ]}
-                            />
-                        </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                        <div>
-                            <label className="mb-1 block text-xs text-[var(--studio-muted)]">预计镜头数（可选）</label>
-                            <InputNumber
-                                min={1}
-                                max={100}
-                                className="w-full!"
-                                placeholder="留空由 AI 自动判断"
-                                value={splitShotCount}
-                                onChange={setSplitShotCount}
-                            />
-                        </div>
-                        <div>
-                            <label className="mb-1 block text-xs text-[var(--studio-muted)]">拆分文本模型</label>
-                            <ModelPicker config={config} capability="text" value={splitModel} onChange={setSplitModel} fullWidth />
-                        </div>
-                    </div>
-                    <div>
-                        <label className="mb-1 block text-xs text-[var(--studio-muted)]">创作重点指示（可选）</label>
-                        <Input value={splitFocus} onChange={(e) => setSplitFocus(e.target.value)} placeholder="如：突出主角微表情和雨夜氛围" />
-                    </div>
-                    <div className="flex justify-end gap-2 border-t border-[var(--studio-line)] pt-3">
-                        <Button onClick={() => setSplitModalOpen(false)}>取消</Button>
-                        <Button type="primary" loading={splitting} icon={<Sparkles className="size-4" />} onClick={() => void handleTriggerSplit()}>
-                            开始拆分
-                        </Button>
-                    </div>
-                </div>
-            </Modal>
-
-            {/* 复用既有核心弹窗：草稿审阅、单镜/批量视频生成、批量资产图、删除影响确认 */}
+            {/* 复用既有核心弹窗：镜头左右对比审核、单镜/批量视频生成、批量资产图、删除影响确认 */}
             <ShotDraftModal draft={pendingDraft} open={draftReviewOpen} onClose={() => setDraftReviewOpen(false)} />
             <ShotGenerationModal open={generationShotIds.length > 0} shotIds={generationShotIds} onClose={() => setGenerationShotIds([])} />
             <AssetImageBatchModal

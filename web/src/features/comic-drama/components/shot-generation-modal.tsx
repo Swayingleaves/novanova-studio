@@ -18,6 +18,7 @@ import { useEffectiveConfig, type VideoGenerationMode } from "@/features/setting
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";
 import { estimateComicDramaGeneration, listComicDramaAssetVersionsByIds, readComicDramaMediaUrl } from "@/services/api/comic-drama";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
+import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { loadShotGenerationLastUsedSettings, readShotGenerationLastUsedSettingsCache, saveShotGenerationLastUsedSettings, type ShotGenerationLastUsedSettings } from "../lib/shot-generation-last-used-settings";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaAssetVersion, ComicDramaPromptVersion, ComicDramaShot } from "../types";
@@ -44,6 +45,7 @@ type ShotGenerationModalProps = {
 export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationModalProps) {
     const translate = useTranslation();
     const { message } = App.useApp();
+    const { handleGenerationError } = useComicDramaErrorGuide();
     const config = useEffectiveConfig();
     const workspace = useComicDramaStore((state) => state.workspace);
     const createGenerationTask = useComicDramaStore((state) => state.createGenerationTask);
@@ -220,7 +222,10 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
             return;
         }
         if (constraintIssue || estimateError) {
-            message.warning(constraintIssue || estimateError);
+            handleGenerationError(constraintIssue || estimateError, {
+                shotId: activeShot?.id,
+                onBeforeNavigate: onClose,
+            });
             return;
         }
         if (!model) {
@@ -237,7 +242,7 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
             message.success(isBatch ? translate("comicDrama.createdCountVideoGenerationTasksStoryboardProgressWillUpdateAutomatically", { value0: res.taskCount }) : translate("comicDrama.videoGenerationTaskCreatedStoryboardProgressWillUpdateAutomatically"));
             onClose();
         } catch (error) {
-            if (error instanceof Error) message.error(error.message);
+            handleGenerationError(error, { shotId: activeShot?.id, onBeforeNavigate: onClose });
         } finally {
             setGenerating(false);
         }

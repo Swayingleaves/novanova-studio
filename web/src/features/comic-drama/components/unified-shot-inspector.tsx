@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { App, Button, Input, InputNumber, Select, Tag } from "antd";
 import { AtSign, Maximize2, Play, Save, Sparkles, Trash2, Video } from "lucide-react";
 
@@ -50,6 +50,8 @@ export function UnifiedShotInspector({
     const saveShot = useComicDramaStore((state) => state.saveShot);
     const savePrompt = useComicDramaStore((state) => state.savePrompt);
     const focusAssetVersion = useComicDramaStore((state) => state.focusAssetVersion);
+    const fieldHighlight = useComicDramaStore((state) => state.fieldHighlight);
+    const clearFieldHighlight = useComicDramaStore((state) => state.clearFieldHighlight);
 
     const [shotSize, setShotSize] = useState("中景");
     const [cameraMovement, setCameraMovement] = useState("固定镜头");
@@ -60,6 +62,8 @@ export function UnifiedShotInspector({
     const [soundDescription, setSoundDescription] = useState("");
     const [promptDraft, setPromptDraft] = useState("");
     const [saving, setSaving] = useState(false);
+    const [highlightedField, setHighlightedField] = useState<string | null>(null);
+    const containerRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
         if (!shot) return;
@@ -72,6 +76,28 @@ export function UnifiedShotInspector({
         setSoundDescription(shot.soundDescription || "");
         setPromptDraft(readPromptBody(adoptedPrompt || null));
     }, [shot, adoptedPrompt]);
+
+    useEffect(() => {
+        if (fieldHighlight?.area !== "inspector" || !fieldHighlight.field || !shot) return;
+        if (fieldHighlight.shotId && fieldHighlight.shotId !== shot.id) return;
+        const targetField = fieldHighlight.field;
+        setHighlightedField(targetField);
+        const focusTimer = window.setTimeout(() => {
+            const targetEl = containerRef.current?.querySelector<HTMLElement>(`[data-comic-drama-field="${targetField}"]`);
+            if (!targetEl) return;
+            targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+            const focusable = targetEl.querySelector<HTMLElement>("textarea, input");
+            focusable?.focus();
+        }, 180);
+        const clearTimer = window.setTimeout(() => {
+            setHighlightedField((current) => (current === targetField ? null : current));
+            clearFieldHighlight();
+        }, 5500);
+        return () => {
+            window.clearTimeout(focusTimer);
+            window.clearTimeout(clearTimer);
+        };
+    }, [fieldHighlight, shot, clearFieldHighlight]);
 
     if (!shot) {
         return (
@@ -120,8 +146,22 @@ export function UnifiedShotInspector({
         }
     };
 
+    const clearIfHighlighted = (field: string) => {
+        if (highlightedField === field) {
+            setHighlightedField(null);
+            clearFieldHighlight();
+        }
+    };
+
+    const fieldHighlightClass = (field: string) => highlightedField === field ? "studio-field-highlight p-1.5 -m-1.5" : "";
+    const highlightTag = (field: string) => highlightedField === field ? (
+        <span className="ml-1.5 inline-flex items-center rounded bg-[var(--studio-primary-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--studio-action)]">
+            请在此补充
+        </span>
+    ) : null;
+
     return (
-        <div className="flex flex-col">
+        <div ref={containerRef} className="flex flex-col">
             {/* 小窗视频预览 */}
             <div className="border-b border-[var(--studio-line)] p-3.5">
                 <div className="mb-2 flex items-center justify-between gap-2">
@@ -179,9 +219,9 @@ export function UnifiedShotInspector({
                         <label className="mb-1 block text-xs text-[var(--studio-muted)]">景别</label>
                         <Select size="small" className="w-full" value={shotSize} onChange={setShotSize} options={SHOT_SIZE_OPTIONS} />
                     </div>
-                    <div>
-                        <label className="mb-1 block text-xs text-[var(--studio-muted)]">时长(s)</label>
-                        <InputNumber size="small" min={0.5} max={120} step={0.5} className="w-full!" value={durationSeconds} onChange={(v) => setDurationSeconds(Number(v || 3))} />
+                    <div data-comic-drama-field="durationSeconds" className={fieldHighlightClass("durationSeconds")}>
+                        <label className="mb-1 block text-xs text-[var(--studio-muted)]">时长(s){highlightTag("durationSeconds")}</label>
+                        <InputNumber size="small" min={0.5} max={120} step={0.5} className="w-full!" value={durationSeconds} onChange={(v) => { setDurationSeconds(Number(v || 3)); clearIfHighlighted("durationSeconds"); }} />
                     </div>
                 </div>
 
@@ -195,9 +235,9 @@ export function UnifiedShotInspector({
                     />
                 </div>
 
-                <div>
-                    <label className="mb-1 block text-xs text-[var(--studio-muted)]">画面构图与视觉描述</label>
-                    <Input.TextArea rows={3} value={visualDescription} onChange={(e) => setVisualDescription(e.target.value)} placeholder="描述主体、构图、动作与环境…" />
+                <div data-comic-drama-field="visualDescription" className={fieldHighlightClass("visualDescription")}>
+                    <label className="mb-1 block text-xs text-[var(--studio-muted)]">画面构图与视觉描述{highlightTag("visualDescription")}</label>
+                    <Input.TextArea rows={3} value={visualDescription} onChange={(e) => { setVisualDescription(e.target.value); clearIfHighlighted("visualDescription"); }} placeholder="描述主体、构图、动作与环境…" />
                 </div>
 
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -216,10 +256,10 @@ export function UnifiedShotInspector({
                     <Input size="small" value={soundDescription} onChange={(e) => setSoundDescription(e.target.value)} placeholder="如：急促雨声、金属碰撞" />
                 </div>
 
-                <div>
+                <div data-comic-drama-field="finalPrompt" className={fieldHighlightClass("finalPrompt")}>
                     <div className="mb-1 flex items-center justify-between gap-2">
                         <label className="block text-xs text-[var(--studio-muted)]">
-                            最终视频提示词 {adoptedPrompt ? `(v${adoptedPrompt.versionNumber})` : "(未生成)"}
+                            最终视频提示词 {adoptedPrompt ? `(v${adoptedPrompt.versionNumber})` : "(未生成)"}{highlightTag("finalPrompt")}
                         </label>
                         <Button
                             size="small"
@@ -234,7 +274,7 @@ export function UnifiedShotInspector({
                     <Input.TextArea
                         rows={4}
                         value={promptDraft}
-                        onChange={(e) => setPromptDraft(e.target.value)}
+                        onChange={(e) => { setPromptDraft(e.target.value); clearIfHighlighted("finalPrompt"); }}
                         placeholder="保存时将自动采用为最新提示词，视频生成直接读取这里的内容…"
                     />
                 </div>

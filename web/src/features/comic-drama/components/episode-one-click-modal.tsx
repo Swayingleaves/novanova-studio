@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, App, Button, Checkbox, Modal, Radio, Select, Spin } from "antd";
 import { ChevronDown, ChevronRight, Coins, Sparkles } from "lucide-react";
 
@@ -14,6 +14,7 @@ import {
     type ComicDramaShotDurationLevel,
 } from "@/services/api/comic-drama";
 import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
+import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { useFinalPromptPricing } from "../hooks/use-final-prompt-pricing";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import { useVideoExportSettingsStore } from "../stores/use-video-export-settings-store";
@@ -36,9 +37,12 @@ export function EpisodeOneClickModal({
     onStarted,
 }: EpisodeOneClickModalProps) {
     const { message } = App.useApp();
+    const { handleGenerationError } = useComicDramaErrorGuide();
     const config = useEffectiveConfig();
     const workspace = useComicDramaStore((state) => state.workspace);
     const videoExportEnabled = useVideoExportSettingsStore((state) => state.enabled);
+    const [highlightedModelField, setHighlightedModelField] = useState<"textModel" | "imageModel" | "videoModel" | null>(null);
+    const modelSectionRef = useRef<HTMLDivElement>(null);
 
     const [executionMode, setExecutionMode] = useState<"review" | "auto">("review");
     const [includeSplit, setIncludeSplit] = useState(true);
@@ -172,25 +176,39 @@ export function EpisodeOneClickModal({
         return ep ? `第${ep.episodeNumber}集《${ep.title || "未命名"}》` : "当前分集";
     }, [workspace, episodeId]);
 
+    const focusMissingModel = (field: "textModel" | "imageModel" | "videoModel", tip: string) => {
+        message.warning(tip);
+        setShowModelConfig(true);
+        setHighlightedModelField(field);
+        window.setTimeout(() => {
+            modelSectionRef.current?.querySelector<HTMLElement>(`[data-one-click-field="${field}"]`)
+                ?.scrollIntoView({ behavior: "smooth", block: "center" });
+        }, 120);
+        window.setTimeout(() => {
+            setHighlightedModelField((current) => (current === field ? null : current));
+        }, 4500);
+    };
+
     const handleStart = async () => {
         if (!workspace) return;
         if (!includeSplit && !includeAssets && !includePrompts && !includeVideos && !includeExport) {
             message.warning("请至少勾选一个需要执行的步骤");
             return;
         }
+        if ((includeSplit || includeAssets || includePrompts) && !workspace.settings.visualStyle?.trim()) {
+            handleGenerationError("视觉风格不能为空", { onBeforeNavigate: onClose });
+            return;
+        }
         if ((includeSplit || includePrompts) && !textModel) {
-            message.warning("请选择用于拆镜头与合成提示词的文本模型");
-            setShowModelConfig(true);
+            focusMissingModel("textModel", "请选择用于拆镜头与合成提示词的文本模型");
             return;
         }
         if (includeAssets && !imageModel) {
-            message.warning("请选择用于补齐资产图的生图模型");
-            setShowModelConfig(true);
+            focusMissingModel("imageModel", "请选择用于补齐资产图的生图模型");
             return;
         }
         if (includeVideos && !videoModel) {
-            message.warning("请选择用于生成镜头视频的视频模型");
-            setShowModelConfig(true);
+            focusMissingModel("videoModel", "请选择用于生成镜头视频的视频模型");
             return;
         }
         setSubmitting(true);
@@ -218,7 +236,7 @@ export function EpisodeOneClickModal({
             onStarted(pipeline);
             onClose();
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "启动一键出集失败");
+            handleGenerationError(error, { fallbackMessage: "启动一键出集失败", onBeforeNavigate: onClose });
         } finally {
             setSubmitting(false);
         }
@@ -379,19 +397,19 @@ export function EpisodeOneClickModal({
                         </span>
                     </button>
                     {showModelConfig ? (
-                        <div className="space-y-3 border-t border-[var(--studio-line)] p-3">
+                        <div ref={modelSectionRef} className="space-y-3 border-t border-[var(--studio-line)] p-3">
                             <div className="grid grid-cols-1 gap-2.5">
-                                <div>
+                                <div data-one-click-field="textModel" className={highlightedModelField === "textModel" ? "studio-field-highlight p-1.5 -m-1.5" : ""}>
                                     <label className="mb-1 block text-xs text-[var(--studio-muted)]">文本模型（拆镜/提示词）</label>
-                                    <ModelPicker config={config} capability="text" value={textModel} onChange={setTextModel} fullWidth />
+                                    <ModelPicker config={config} capability="text" value={textModel} onChange={(val) => { setTextModel(val); if (highlightedModelField === "textModel") setHighlightedModelField(null); }} fullWidth />
                                 </div>
-                                <div>
+                                <div data-one-click-field="imageModel" className={highlightedModelField === "imageModel" ? "studio-field-highlight p-1.5 -m-1.5" : ""}>
                                     <label className="mb-1 block text-xs text-[var(--studio-muted)]">生图模型（资产图）</label>
-                                    <ModelPicker config={config} capability="image" value={imageModel} onChange={setImageModel} fullWidth />
+                                    <ModelPicker config={config} capability="image" value={imageModel} onChange={(val) => { setImageModel(val); if (highlightedModelField === "imageModel") setHighlightedModelField(null); }} fullWidth />
                                 </div>
-                                <div>
+                                <div data-one-click-field="videoModel" className={highlightedModelField === "videoModel" ? "studio-field-highlight p-1.5 -m-1.5" : ""}>
                                     <label className="mb-1 block text-xs text-[var(--studio-muted)]">视频模型（镜头视频）</label>
-                                    <ModelPicker config={config} capability="video" value={videoModel} onChange={setVideoModel} fullWidth />
+                                    <ModelPicker config={config} capability="video" value={videoModel} onChange={(val) => { setVideoModel(val); if (highlightedModelField === "videoModel") setHighlightedModelField(null); }} fullWidth />
                                 </div>
                             </div>
                             <div className="grid grid-cols-3 gap-3">

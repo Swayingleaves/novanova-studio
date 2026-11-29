@@ -1,13 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Popover, Spin, Tooltip } from "antd";
+import { App, Button, Input, InputNumber, Popover, Select, Spin, Tooltip } from "antd";
 import { AtSign, Clapperboard, MessageSquarePlus, Sparkles, X } from "lucide-react";
 
 import { useTranslation } from "@/features/locale/use-translation";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
-import { chatComicDramaAgent, getComicDramaAgentHistory, resetComicDramaAgentSession } from "@/services/api/comic-drama";
+import { chatComicDramaAgent, getComicDramaAgentHistory, resetComicDramaAgentSession, type ComicDramaShotDurationLevel } from "@/services/api/comic-drama";
 import {
     NanaApprovalCard,
     NanaChatBubble,
@@ -16,7 +16,11 @@ import {
     NanaTaskTimeline,
     NanaThinkingRow,
 } from "@/shared/components/nana-agent-ui";
-import { useComicDramaStore } from "../stores/use-comic-drama-store";
+import {
+    useComicDramaStore,
+    type ComicDramaAgentEvent,
+    type ComicDramaSplitDraftPayload,
+} from "../stores/use-comic-drama-store";
 import type {
     ComicDramaAgentActionSuggestion,
     ComicDramaAgentAppliedEdit,
@@ -75,6 +79,9 @@ export function ComicDramaAgentPanel({
     const config = useEffectiveConfig();
     const workspace = useComicDramaStore((state) => state.workspace);
     const reloadWorkspace = useComicDramaStore((state) => state.reloadWorkspace);
+    const agentEvents = useComicDramaStore((state) => state.agentEvents);
+    const updateAgentEvent = useComicDramaStore((state) => state.updateAgentEvent);
+    const clearAgentEvents = useComicDramaStore((state) => state.clearAgentEvents);
 
     const [messages, setMessages] = useState<ComicDramaAgentHistoryMessage[]>([]);
     const [loadingHistory, setLoadingHistory] = useState(false);
@@ -120,9 +127,15 @@ export function ComicDramaAgentPanel({
         }
     }, []);
 
+    const visibleEvents = useMemo(
+        () => agentEvents.filter((item) => item.status !== "dismissed"),
+        [agentEvents],
+    );
+    const hasRunningEvent = visibleEvents.some((item) => item.status === "running" || item.kind === "running");
+
     useEffect(() => {
         scrollToBottom();
-    }, [messages, sending, scrollToBottom]);
+    }, [messages, visibleEvents, sending, scrollToBottom]);
 
     const selectedShot = useMemo(
         () => episodeShots.find((shot) => shot.id === selectedShotId) || null,
@@ -226,6 +239,7 @@ export function ComicDramaAgentPanel({
             await resetComicDramaAgentSession(projectId);
             setMessages([]);
             setAnimatingMsgId(null);
+            clearAgentEvents();
             onClearMentions();
             message.success(`已开启新的${assistantName}对话`);
         } catch (error) {
@@ -247,7 +261,7 @@ export function ComicDramaAgentPanel({
                     ) : null}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                    <NanaHeaderStatus active={sending} />
+                    <NanaHeaderStatus active={sending || hasRunningEvent} />
                     <Tooltip title={translate("canvas.newConversation")}>
                         <button
                             type="button"
@@ -269,7 +283,7 @@ export function ComicDramaAgentPanel({
                         <div className="flex items-center justify-center py-12">
                             <Spin size="small" />
                         </div>
-                    ) : messages.length === 0 && !sending ? (
+                    ) : messages.length === 0 && visibleEvents.length === 0 && !sending ? (
                         <div className="space-y-4 py-6">
                             <div className="text-center">
                                 <div className="text-sm font-medium text-[var(--studio-ink)]">{assistantName}已就绪</div>
@@ -292,7 +306,8 @@ export function ComicDramaAgentPanel({
                             </div>
                         </div>
                     ) : (
-                        messages.map((item) => {
+                        <>
+                        {messages.map((item) => {
                             if (item.role === "user") {
                                 return <NanaChatBubble key={item.id} role="user" text={item.text} />;
                             }
@@ -354,7 +369,16 @@ export function ComicDramaAgentPanel({
                                     ))}
                                 </div>
                             );
-                        })
+                        })}
+
+                        {visibleEvents.map((event) => (
+                            <AgentInlineEventCard
+                                key={event.id}
+                                event={event}
+                                onUpdate={(patch) => updateAgentEvent(event.id, patch)}
+                            />
+                        ))}
+                        </>
                     )}
 
                     {sending ? (
@@ -467,5 +491,190 @@ export function ComicDramaAgentPanel({
                 }
             />
         </div>
+    );
+}
+
+/** 渲染 Nana助手对话流中的内联任务进度、缺项引导、费用确认与 AI 拆镜头参数确认卡片。 */
+function AgentInlineEventCard({
+    event,
+    onUpdate,
+}: {
+    event: ComicDramaAgentEvent;
+    onUpdate: (patch: Partial<ComicDramaAgentEvent>) => void;
+}) {
+    const config = useEffectiveConfig();
+    const { message } = App.useApp();
+    const [rhythm, setRhythm] = useState(event.splitDefaults?.rhythm || "紧凑利落");
+    const [shotDuration, setShotDuration] = useState<ComicDramaShotDurationLevel>(event.splitDefaults?.shotDuration || "medium");
+    const [shotCount, setShotCount] = useState<number | null>(event.splitDefaults?.shotCount ?? null);
+    const [focus, setFocus] = useState(event.splitDefaults?.focus || "");
+    const [splitModel, setSplitModel] = useState(event.splitDefaults?.model || config.textModel || "");
+
+    if (event.status === "running" || event.kind === "running") {
+        return (
+            <NanaThinkingRow
+                active
+                showBubble
+                title={event.title}
+                preview={event.description || "正在执行，请稍候…"}
+            />
+        );
+    }
+
+    if (event.kind === "splitConfig" && event.status === "pending") {
+        const submitSplit = () => {
+            if (!splitModel) {
+                message.warning("请先选择拆镜头使用的文本模型");
+                return;
+            }
+            const payload: ComicDramaSplitDraftPayload = {
+                episodeId: event.splitDefaults?.episodeId,
+                rhythm,
+                shotDuration,
+                shotCount,
+                focus,
+                model: splitModel,
+            };
+            void event.onConfirm?.(payload);
+        };
+
+        return (
+            <NanaApprovalCard
+                title={event.title}
+                description={event.description}
+                badge="待确认"
+                actions={
+                    <>
+                        <Button
+                            size="small"
+                            onClick={() => {
+                                event.onCancel?.();
+                                onUpdate({ status: "dismissed" });
+                            }}
+                        >
+                            {event.cancelLabel || "取消"}
+                        </Button>
+                        <Button size="small" type="primary" icon={<Sparkles className="size-3.5" />} onClick={submitSplit}>
+                            {event.confirmLabel || "确认拆镜头"}
+                        </Button>
+                    </>
+                }
+            >
+                <div className="space-y-2.5 pt-1">
+                    <div className="grid grid-cols-2 gap-2">
+                        <div>
+                            <label className="mb-1 block text-[11px] text-[var(--studio-muted)]">叙事节奏</label>
+                            <Select
+                                size="small"
+                                className="w-full"
+                                value={rhythm}
+                                onChange={setRhythm}
+                                options={[
+                                    { value: "紧凑利落", label: "紧凑利落" },
+                                    { value: "高潮反转", label: "高潮反转" },
+                                    { value: "舒缓写意", label: "舒缓写意" },
+                                    { value: "激烈打斗", label: "激烈打斗" },
+                                ]}
+                            />
+                        </div>
+                        <div>
+                            <label className="mb-1 block text-[11px] text-[var(--studio-muted)]">单镜时长</label>
+                            <Select
+                                size="small"
+                                className="w-full"
+                                value={shotDuration}
+                                onChange={setShotDuration}
+                                options={[
+                                    { value: "short", label: "简短 (~5s)" },
+                                    { value: "medium", label: "中等 (5~8s)" },
+                                    { value: "long", label: "较长 (10s+)" },
+                                ]}
+                            />
+                        </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                        <div>
+                            <label className="mb-1 block text-[11px] text-[var(--studio-muted)]">预计镜头数（可选）</label>
+                            <InputNumber
+                                size="small"
+                                min={1}
+                                max={100}
+                                className="w-full!"
+                                placeholder="留空自动判断"
+                                value={shotCount}
+                                onChange={(val) => setShotCount(val)}
+                            />
+                        </div>
+                        <div>
+                            <label className="mb-1 block text-[11px] text-[var(--studio-muted)]">拆分文本模型</label>
+                            <ModelPicker config={config} capability="text" value={splitModel} onChange={setSplitModel} fullWidth />
+                        </div>
+                    </div>
+                    <div>
+                        <label className="mb-1 block text-[11px] text-[var(--studio-muted)]">拆镜重点补充（可选）</label>
+                        <Input.TextArea
+                            rows={2}
+                            value={focus}
+                            onChange={(e) => setFocus(e.target.value)}
+                            placeholder="如：开场前 3 镜放大冲突特写、结尾留悬念停顿…"
+                        />
+                    </div>
+                </div>
+            </NanaApprovalCard>
+        );
+    }
+
+    const isDone = event.status === "done";
+    const isError = event.status === "error";
+
+    return (
+        <NanaApprovalCard
+            title={event.title}
+            description={event.description}
+            variant={isDone ? "done" : "pending"}
+            badge={isDone ? "已处理" : isError ? "未完成" : event.kind === "missing" ? "待补充" : "待确认"}
+            actions={
+                !isDone && event.confirmLabel ? (
+                    <>
+                        {event.cancelLabel ? (
+                            <Button
+                                size="small"
+                                onClick={() => {
+                                    event.onCancel?.();
+                                    onUpdate({ status: "dismissed" });
+                                }}
+                            >
+                                {event.cancelLabel}
+                            </Button>
+                        ) : null}
+                        <Button
+                            size="small"
+                            type="primary"
+                            danger={event.danger}
+                            onClick={() => {
+                                if (event.kind === "missing") {
+                                    onUpdate({ status: "done" });
+                                }
+                                void event.onConfirm?.();
+                            }}
+                        >
+                            {event.confirmLabel}
+                        </Button>
+                    </>
+                ) : isDone && event.kind === "info" && event.confirmLabel && event.onConfirm ? (
+                    <Button size="small" type="primary" onClick={() => void event.onConfirm?.()}>
+                        {event.confirmLabel}
+                    </Button>
+                ) : undefined
+            }
+        >
+            {event.details && event.details.length > 0 ? (
+                <ul className="m-0 list-disc space-y-1 pl-4 text-xs text-[var(--studio-muted)]">
+                    {event.details.map((line, index) => (
+                        <li key={index}>{line}</li>
+                    ))}
+                </ul>
+            ) : null}
+        </NanaApprovalCard>
     );
 }

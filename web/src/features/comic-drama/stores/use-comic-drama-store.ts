@@ -55,6 +55,42 @@ import type {
     ComicDramaWorkspace,
 } from "../types";
 
+/** 缺项提示点击「去修改」后的目标定位与字段高亮指令。 */
+export type ComicDramaFieldHighlight = {
+    area: "settings" | "assets" | "inspector" | "script";
+    settingsTab?: "settings" | "readiness" | "sound";
+    field?: string;
+    shotId?: string;
+    nonce: number;
+};
+
+/** 拆镜内联确认卡片的参数载荷。 */
+export type ComicDramaSplitDraftPayload = {
+    episodeId?: string;
+    rhythm: string;
+    shotDuration: "short" | "medium" | "long";
+    shotCount: number | null;
+    focus: string;
+    model: string;
+};
+
+/** 漫剧 Nana助手对话流内的交互确认卡片、缺项引导与任务执行进度项。 */
+export type ComicDramaAgentEvent = {
+    id: string;
+    kind: "approval" | "missing" | "running" | "info" | "splitConfig";
+    title: string;
+    description?: string;
+    details?: string[];
+    status: "pending" | "running" | "done" | "dismissed" | "error";
+    confirmLabel?: string;
+    cancelLabel?: string;
+    danger?: boolean;
+    splitDefaults?: ComicDramaSplitDraftPayload;
+    onConfirm?: (payload?: ComicDramaSplitDraftPayload) => void | Promise<void>;
+    onCancel?: () => void;
+    createdAt: number;
+};
+
 type ComicDramaState = {
     workspace: ComicDramaWorkspace | null;
     loading: boolean;
@@ -64,6 +100,12 @@ type ComicDramaState = {
     pendingStage: ComicDramaStage | null;
     /** 顶栏按需抽屉：资产库 / 设置(含准备度与声音) / 媒体中心 / 待更新 / 画布联动。 */
     activeDrawer: "assets" | "settings" | "media" | "updates" | "canvas" | null;
+    /** 缺项报错点击「去修改」后的目标定位与高亮状态。 */
+    fieldHighlight: ComicDramaFieldHighlight | null;
+    /** Nana助手对话流内的待确认卡片、缺项提示与运行状态。 */
+    agentEvents: ComicDramaAgentEvent[];
+    /** 每次新增 Agent 内联事件时递增，驱动工作台自动展开右侧 Nana助手。 */
+    agentFocusNonce: number;
     selectedShotId: string | null;
     selectedAssetId: string | null;
     /** 其他阶段请求在资产库定位的资产版本，资产库定位后清空。 */
@@ -83,6 +125,18 @@ type ComicDramaState = {
     setActiveStage: (stage: ComicDramaStage) => void;
     clearPendingStage: () => void;
     setActiveDrawer: (drawer: "assets" | "settings" | "media" | "updates" | "canvas" | null) => void;
+    /** 打开目标面板并高亮需要补充填写的字段。 */
+    navigateToFieldHighlight: (target: Omit<ComicDramaFieldHighlight, "nonce">) => void;
+    /** 清除当前字段高亮状态。 */
+    clearFieldHighlight: () => void;
+    /** 向 Nana助手对话流追加一条交互卡片或进度状态，并自动唤起右侧面板。 */
+    pushAgentEvent: (event: Omit<ComicDramaAgentEvent, "id" | "createdAt">) => string;
+    /** 更新指定 Agent 对话流卡片状态。 */
+    updateAgentEvent: (id: string, patch: Partial<ComicDramaAgentEvent>) => void;
+    /** 移除指定 Agent 对话流卡片。 */
+    removeAgentEvent: (id: string) => void;
+    /** 清空 Agent 对话流内的临时交互卡片。 */
+    clearAgentEvents: () => void;
     setSelectedShotId: (id: string | null) => void;
     setSelectedAssetId: (id: string | null) => void;
     /** 跳转到资产库并定位到指定资产版本所属的资产卡片。 */
@@ -191,6 +245,9 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
     activeStage: "readiness",
     pendingStage: null,
     activeDrawer: null,
+    fieldHighlight: null,
+    agentEvents: [],
+    agentFocusNonce: 0,
     selectedShotId: null,
     selectedAssetId: null,
     focusAssetVersionId: null,
@@ -221,6 +278,7 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
                     activeStage: workspace.shots.length > 0 ? "shots" : workspace.readiness.ready ? "settings" : "readiness",
                     pendingStage: null,
                     selectedEpisodeId: workspace.scriptProject.episodes[0]?.id || null,
+                    agentEvents: [],
                 } : {}),
             });
         } catch (requestError) {
@@ -253,6 +311,28 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
         : { activeStage, pendingStage: null }),
     clearPendingStage: () => set({ pendingStage: null }),
     setActiveDrawer: (activeDrawer) => set({ activeDrawer }),
+    navigateToFieldHighlight: (target) => set(() => ({
+        fieldHighlight: { ...target, nonce: Date.now() + Math.random() },
+        ...(target.area === "settings" ? { activeDrawer: "settings" as const } : {}),
+        ...(target.area === "assets" ? { activeDrawer: "assets" as const } : {}),
+        ...(target.area === "inspector" ? { activeDrawer: null, ...(target.shotId ? { selectedShotId: target.shotId } : {}) } : {}),
+    })),
+    clearFieldHighlight: () => set({ fieldHighlight: null }),
+    pushAgentEvent: (event) => {
+        const id = `agent_evt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        set((state) => ({
+            agentEvents: [...state.agentEvents.slice(-19), { ...event, id, createdAt: Date.now() }],
+            agentFocusNonce: state.agentFocusNonce + 1,
+        }));
+        return id;
+    },
+    updateAgentEvent: (id, patch) => set((state) => ({
+        agentEvents: state.agentEvents.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+    })),
+    removeAgentEvent: (id) => set((state) => ({
+        agentEvents: state.agentEvents.filter((item) => item.id !== id),
+    })),
+    clearAgentEvents: () => set({ agentEvents: [] }),
     setSelectedShotId: (selectedShotId) => set({ selectedShotId }),
     setSelectedAssetId: (selectedAssetId) => set({ selectedAssetId }),
     focusAssetVersion: (focusAssetVersionId) => set({ focusAssetVersionId, ...(focusAssetVersionId ? { activeDrawer: "assets" } : {}) }),
@@ -616,6 +696,9 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
         activeStage: "readiness",
         pendingStage: null,
         activeDrawer: null,
+        fieldHighlight: null,
+        agentEvents: [],
+        agentFocusNonce: 0,
         selectedShotId: null,
         selectedAssetId: null,
         focusAssetVersionId: null,

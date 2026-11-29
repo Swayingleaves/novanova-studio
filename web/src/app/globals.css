@@ -2270,3 +2270,31 @@ body[data-onboarding="active"] [data-tour="user-menu"] {
         color: var(--studio-muted);
     }
 }
+
+/* 缺项引导跳转后的目标字段定位高亮动效。 */
+@keyframes studio-field-highlight-pulse {
+    0% {
+        box-shadow: 0 0 0 0 color-mix(in srgb, var(--studio-action) 55%, transparent);
+    }
+    50% {
+        box-shadow: 0 0 0 6px color-mix(in srgb, var(--studio-action) 26%, transparent);
+    }
+    100% {
+        box-shadow: 0 0 0 0 color-mix(in srgb, var(--studio-action) 0%, transparent);
+    }
+}
+
+.studio-field-highlight {
+    border-radius: 10px;
+    outline: 2px solid var(--studio-action);
+    outline-offset: 4px;
+    background: color-mix(in srgb, var(--studio-action) 7%, transparent);
+    animation: studio-field-highlight-pulse 1.1s ease-out 2;
+    transition: outline-color 0.35s ease, background-color 0.35s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .studio-field-highlight {
+        animation: none;
+    }
+}

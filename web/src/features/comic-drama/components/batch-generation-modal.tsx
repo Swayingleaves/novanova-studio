@@ -8,6 +8,7 @@ import { CheckCircle2, Clapperboard, Film, Layers, Play, Sparkles } from "lucide
 
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaBatchTask } from "../types";
 
@@ -20,6 +21,7 @@ type BatchGenerationModalProps = {
 export function BatchGenerationModal({ open, onClose }: BatchGenerationModalProps) {
     const translate = useTranslation();
     const { message } = App.useApp();
+    const { handleGenerationError } = useComicDramaErrorGuide();
     const config = useEffectiveConfig();
     const workspace = useComicDramaStore((state) => state.workspace);
     const createBatchTask = useComicDramaStore((state) => state.createBatchTask);
@@ -80,7 +82,7 @@ export function BatchGenerationModal({ open, onClose }: BatchGenerationModalProp
             message.success(translate("comicDrama.batchTaskCreatedForCountShots", { value0: targetIds.length }));
             setActiveTab("monitor");
         } catch (error) {
-            if (error instanceof Error) message.error(error.message);
+            handleGenerationError(error, { onBeforeNavigate: onClose });
         } finally {
             setSubmitting(false);
         }

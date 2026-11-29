@@ -6,45 +6,78 @@ import { useTranslation } from "@/features/locale/use-translation";
 import { creditAmount, creditText, type CreditAmount } from "@/shared/lib/credit-amounts";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 
-/** 三个提示词入口共用费用确认；取消、离开阶段或切换项目均不启动生成。 */
+/**
+ * 提示词合成费用确认 Hook：
+ * 不再弹出居中 confirm 弹窗，而是向右侧 Nana助手对话流插入待确认任务卡片；
+ * 用户确认后原地切换为执行进度，取消或切换项目均不启动生成。
+ */
 export function useFinalPromptConfirmation(projectId: string | undefined) {
-    const { modal, message } = App.useApp();
+    const { message } = App.useApp();
     const translate = useTranslation();
-    const confirmation = useRef<{ destroy: () => void } | null>(null);
+    const pushAgentEvent = useComicDramaStore((state) => state.pushAgentEvent);
+    const updateAgentEvent = useComicDramaStore((state) => state.updateAgentEvent);
+    const removeAgentEvent = useComicDramaStore((state) => state.removeAgentEvent);
+    const pendingEventIdRef = useRef<string | null>(null);
 
     useEffect(() => () => {
-        confirmation.current?.destroy();
-        confirmation.current = null;
-    }, [projectId]);
+        if (pendingEventIdRef.current) {
+            removeAgentEvent(pendingEventIdRef.current);
+            pendingEventIdRef.current = null;
+        }
+    }, [projectId, removeAgentEvent]);
 
     return (shotCount: number, unitPrice: CreditAmount, onConfirm: () => Promise<void>) => {
-        if (!projectId || confirmation.current) return;
+        if (!projectId) return;
+        if (pendingEventIdRef.current) {
+            removeAgentEvent(pendingEventIdRef.current);
+            pendingEventIdRef.current = null;
+        }
         let started = false;
-        const current = { destroy: () => {} };
-        confirmation.current = current;
-        const dialog = modal.confirm({
+        const totalCredits = creditText(creditAmount(unitPrice).mul(shotCount).toFixed());
+        const eventId = pushAgentEvent({
+            kind: "approval",
+            status: "pending",
             title: translate("comicDrama.finalPromptPricingConfirmationTitle"),
-            content: translate("comicDrama.finalPromptPricingConfirmationContent", {
+            description: translate("comicDrama.finalPromptPricingConfirmationContent", {
                 value0: shotCount,
                 value1: creditText(unitPrice),
-                value2: creditText(creditAmount(unitPrice).mul(shotCount).toFixed()),
+                value2: totalCredits,
             }),
-            okText: translate("comicDrama.confirmAndGenerate"),
-            cancelText: translate("comicDrama.cancel"),
-            afterClose: () => {
-                if (confirmation.current === current) confirmation.current = null;
+            confirmLabel: translate("comicDrama.confirmAndGenerate"),
+            cancelLabel: translate("comicDrama.cancel"),
+            onCancel: () => {
+                if (pendingEventIdRef.current === eventId) pendingEventIdRef.current = null;
             },
-            onOk: () => {
-                if (started || confirmation.current !== current) return;
+            onConfirm: async () => {
+                if (started) return;
                 if (useComicDramaStore.getState().workspace?.projectId !== projectId) {
                     message.warning(translate("comicDrama.finalPromptProjectChanged"));
+                    updateAgentEvent(eventId, { status: "dismissed" });
+                    if (pendingEventIdRef.current === eventId) pendingEventIdRef.current = null;
                     return;
                 }
                 started = true;
-                // 不等待整个批量合成完成，确认后立即关闭弹窗，由工作台内联状态反馈进度。
-                void onConfirm();
+                if (pendingEventIdRef.current === eventId) pendingEventIdRef.current = null;
+                updateAgentEvent(eventId, {
+                    status: "running",
+                    title: "正在合成最终视频提示词",
+                    description: `正在为 ${shotCount} 个镜头合成并采用最终提示词（预计 ${totalCredits} 积分）…`,
+                });
+                try {
+                    await onConfirm();
+                    updateAgentEvent(eventId, {
+                        kind: "info",
+                        status: "done",
+                        title: `已完成 ${shotCount} 个镜头的最终提示词合成`,
+                        description: "已自动采用为最新提示词版本，可直接发起视频生成。",
+                        confirmLabel: undefined,
+                        cancelLabel: undefined,
+                    });
+                } catch {
+                    removeAgentEvent(eventId);
+                }
             },
         });
-        current.destroy = dialog.destroy;
+        pendingEventIdRef.current = eventId;
     };
 }

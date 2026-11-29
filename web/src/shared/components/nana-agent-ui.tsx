@@ -348,6 +348,7 @@ export function NanaApprovalCard({
     description,
     warning,
     variant = "pending",
+    children,
     actions,
 }: {
     title: string;
@@ -356,7 +357,8 @@ export function NanaApprovalCard({
     description?: string;
     warning?: string;
     variant?: "pending" | "done";
-    actions: ReactNode;
+    children?: ReactNode;
+    actions?: ReactNode;
 }) {
     const isDone = variant === "done";
     return (
@@ -392,7 +394,8 @@ export function NanaApprovalCard({
             </div>
             {description ? <p className="mt-1.5 whitespace-pre-line leading-5 text-[var(--studio-text)] opacity-90">{description}</p> : null}
             {warning ? <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">{warning}</p> : null}
-            <div className="mt-2.5 flex justify-end gap-1.5">{actions}</div>
+            {children ? <div className="mt-2">{children}</div> : null}
+            {actions ? <div className="mt-2.5 flex justify-end gap-1.5">{actions}</div> : null}
         </section>
     );
 }

@@ -54,6 +54,7 @@ import { createMediaDownloadFileName } from "@/features/storage/services/media-d
 import { nanoid } from "nanoid";
 import { useMediaAutoRefresh } from "../hooks/use-media-auto-refresh";
 import { usePendingImpactTargets } from "../hooks/use-pending-impact-targets";
+import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { useFinalPromptConfirmation } from "../hooks/use-final-prompt-confirmation";
 import { useFinalPromptPricing } from "../hooks/use-final-prompt-pricing";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
@@ -277,6 +278,7 @@ export function StageStoryboard({
 }) {
     const translate = useTranslation();
     const { message, modal } = App.useApp();
+    const { handleGenerationError } = useComicDramaErrorGuide();
     const pendingImpactTargets = usePendingImpactTargets();
     const workspace = useComicDramaStore((state) => state.workspace);
     const composePromptsBatch = useComicDramaStore((state) => state.composePromptsBatch);
@@ -1375,15 +1377,22 @@ export function StageStoryboard({
         const pricingRevision = promptPricing.data!.revision;
         confirmFinalPrompt(1, unitPrice, async () => {
             setRegeneratingFinalPrompt(true);
+            let handledError = false;
             try {
                 const result = await composePromptsBatch(projectId, [shotId], modelConfig.textModel, pricingRevision);
                 if (result.failedShotIds.length > 0) {
-                    message.warning(result.failureMessage || translate("comicDrama.finalPromptRegenerationFailed"));
+                    handledError = true;
+                    handleGenerationError(result.failureMessage || translate("comicDrama.finalPromptRegenerationFailed"), {
+                        fallbackMessage: translate("comicDrama.finalPromptRegenerationFailed"),
+                        shotId,
+                    });
+                    throw new Error(result.failureMessage || "failed");
                 } else {
                     message.success(translate("comicDrama.finalPromptRegeneratedAndAdopted"));
                 }
             } catch (error) {
-                if (error instanceof Error) message.error(error.message);
+                if (!handledError) handleGenerationError(error, { shotId });
+                throw error;
             } finally {
                 setRegeneratingFinalPrompt(false);
                 void promptPricing.refetch();

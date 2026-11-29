@@ -16,6 +16,7 @@ import { estimateComicDramaGeneration, listComicDramaAssetVersions, readComicDra
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
 import { assetImageShapeHint, defaultAssetGenSize, getAssetGenSizeOptions } from "../lib/asset-image-options";
 import { useMediaAutoRefresh } from "../hooks/use-media-auto-refresh";
+import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { usePendingImpactTargets } from "../hooks/use-pending-impact-targets";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type {
@@ -126,6 +127,7 @@ function listReferenceAssetImages(
 export function StageAssets() {
     const translate = useTranslation();
     const { message, modal } = App.useApp();
+    const { handleGenerationError } = useComicDramaErrorGuide();
     const config = useEffectiveConfig();
     const pendingImpactTargets = usePendingImpactTargets();
     const workspace = useComicDramaStore((state) => state.workspace);
@@ -404,6 +406,10 @@ export function StageAssets() {
             message.warning(translate("comicDrama.selectReferenceAssetImages"));
             return;
         }
+        if (!workspace?.settings.visualStyle?.trim()) {
+            handleGenerationError("视觉风格不能为空", { onBeforeNavigate: () => setGenModalOpen(false) });
+            return;
+        }
         setGenerating(true);
         try {
             await createGenerationTask({
@@ -415,7 +421,7 @@ export function StageAssets() {
             message.success(translate("comicDrama.assetImageTaskCreatedCheckProgressOnTheRightOr"));
             setGenModalOpen(false);
         } catch (error) {
-            if (error instanceof Error) message.error(error.message);
+            handleGenerationError(error, { onBeforeNavigate: () => setGenModalOpen(false) });
         } finally {
             setGenerating(false);
         }

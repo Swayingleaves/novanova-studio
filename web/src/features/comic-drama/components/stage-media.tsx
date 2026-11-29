@@ -51,6 +51,7 @@ import { estimateComicDramaGeneration, listComicDramaAssetVersions, readComicDra
 import { cancelAiTasksWithRefundPolicy } from "@/features/generation/lib/cancel-provider-generation";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { useMediaAutoRefresh } from "../hooks/use-media-auto-refresh";
+import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaAssetVersion, ComicDramaMediaResult, ComicDramaShot } from "../types";
 
@@ -111,6 +112,7 @@ function mediaTargetLabel(media: ComicDramaMediaResult, shots: ComicDramaShot[],
 export function StageMedia() {
     const translate = useTranslation();
     const { message, modal } = App.useApp();
+    const { handleGenerationError } = useComicDramaErrorGuide();
     const config = useEffectiveConfig();
     const workspace = useComicDramaStore((state) => state.workspace);
     const createGenerationTask = useComicDramaStore((state) => state.createGenerationTask);
@@ -335,7 +337,10 @@ export function StageMedia() {
             setEstimatedCredits(res.estimatedCredits);
             message.info(translate("comicDrama.estimatedCostPerTaskCountCredits", { value0: res.estimatedCredits }));
         } catch (error) {
-            if (error instanceof Error) message.error(error.message);
+            handleGenerationError(error, {
+                shotId: targetShotId || undefined,
+                onBeforeNavigate: () => setGenModalOpen(false),
+            });
         } finally {
             setEstimating(false);
         }
@@ -359,7 +364,10 @@ export function StageMedia() {
             message.success(translate("comicDrama.mediaTaskCreatedCheckQueueAndRenderProgressInThe"));
             setGenModalOpen(false);
         } catch (error) {
-            if (error instanceof Error) message.error(error.message);
+            handleGenerationError(error, {
+                shotId: targetShotId || undefined,
+                onBeforeNavigate: () => setGenModalOpen(false),
+            });
         } finally {
             setGenerating(false);
         }

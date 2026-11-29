@@ -29,6 +29,7 @@ import {
     resumeComicDramaPipeline,
 } from "@/services/api/comic-drama";
 import { downloadComicDramaExportVideo } from "@/services/api/server";
+import { resolveComicDramaMissingGuide, useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import { useVideoExportSettingsStore } from "../stores/use-video-export-settings-store";
 import type { ComicDramaEpisodePipeline } from "../types";
@@ -59,6 +60,8 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
     const activeStage = useComicDramaStore((state) => state.activeStage);
     const activeDrawer = useComicDramaStore((state) => state.activeDrawer);
     const setActiveDrawer = useComicDramaStore((state) => state.setActiveDrawer);
+    const fieldHighlight = useComicDramaStore((state) => state.fieldHighlight);
+    const { navigateToGuide } = useComicDramaErrorGuide();
     const selectedEpisodeId = useComicDramaStore((state) => state.selectedEpisodeId);
     const setSelectedEpisodeId = useComicDramaStore((state) => state.setSelectedEpisodeId);
     const loadWorkspace = useComicDramaStore((state) => state.loadWorkspace);
@@ -79,6 +82,13 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
     const [downloadingExport, setDownloadingExport] = useState(false);
     const [shotFilterRequest, setShotFilterRequest] = useState<"all" | "missingVideo" | "failed" | undefined>(undefined);
     const [routeLeaveAction, setRouteLeaveAction] = useState<(() => void) | null>(null);
+    const [settingsTab, setSettingsTab] = useState<"settings" | "readiness" | "sound">("settings");
+
+    useEffect(() => {
+        if (fieldHighlight?.area === "settings") {
+            setSettingsTab(fieldHighlight.settingsTab || "settings");
+        }
+    }, [fieldHighlight]);
 
     const hasPendingTimelineChanges = Object.keys(pendingTimelineTexts).length > 0 || Object.keys(pendingTimelineVoices).length > 0;
     const leavePromptOpen = Boolean(pendingStage || routeLeaveAction);
@@ -510,7 +520,15 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                                 <span>{pipeline.errorMessage || pipelineMessage}</span>
                             </div>
                             <div className="flex items-center gap-2">
-                                <Button size="small" type="primary" onClick={() => setOneClickOpen(true)}>重新补齐</Button>
+                                {(() => {
+                                    const failedGuide = resolveComicDramaMissingGuide(pipeline.errorMessage || pipelineMessage);
+                                    return failedGuide ? (
+                                        <Button size="small" type="primary" onClick={() => navigateToGuide(failedGuide)}>
+                                            {failedGuide.buttonText}
+                                        </Button>
+                                    ) : null;
+                                })()}
+                                <Button size="small" onClick={() => setOneClickOpen(true)}>重新补齐</Button>
                                 <Button size="small" type="text" onClick={() => setPipeline(null)}>关闭</Button>
                             </div>
                         </>
@@ -559,6 +577,8 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                 {activeDrawer === "assets" ? <StageAssets /> : null}
                 {activeDrawer === "settings" ? (
                     <Tabs
+                        activeKey={settingsTab}
+                        onChange={(key) => setSettingsTab(key as "settings" | "readiness" | "sound")}
                         items={[
                             { key: "settings", label: "生产设置", icon: <Settings className="size-3.5" />, children: <StageSettings /> },
                             { key: "readiness", label: "剧本准备度", icon: <CheckCircle2 className="size-3.5" />, children: <StageReadiness /> },

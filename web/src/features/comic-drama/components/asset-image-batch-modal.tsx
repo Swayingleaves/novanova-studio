@@ -10,6 +10,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { estimateComicDramaGeneration } from "@/services/api/comic-drama";
+import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { assetImageShapeHint, defaultAssetGenSize, getAssetGenSizeOptions } from "../lib/asset-image-options";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaAssetType } from "../types";
@@ -30,6 +31,7 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
 }) {
     const translate = useTranslation();
     const { message } = App.useApp();
+    const { handleGenerationError } = useComicDramaErrorGuide();
     const config = useEffectiveConfig();
     const workspace = useComicDramaStore((state) => state.workspace);
     const createGenerationTask = useComicDramaStore((state) => state.createGenerationTask);
@@ -83,6 +85,10 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
             message.warning(translate("comicDrama.noneOfTheSelectedAssetsHaveVersions"));
             return;
         }
+        if (!workspace?.settings.visualStyle?.trim()) {
+            handleGenerationError("视觉风格不能为空", { onBeforeNavigate: onClose });
+            return;
+        }
         setGenerating(true);
         try {
             const result = await createGenerationTask({
@@ -95,7 +101,7 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
             onSubmitted?.();
             onClose();
         } catch (error) {
-            if (error instanceof Error) message.error(error.message);
+            handleGenerationError(error, { onBeforeNavigate: onClose });
         } finally {
             setGenerating(false);
         }
