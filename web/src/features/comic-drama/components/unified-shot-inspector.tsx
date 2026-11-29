@@ -5,7 +5,7 @@ import { App, Button, Checkbox, Input, InputNumber, Select, Tag, Tooltip } from 
 import { AtSign, Maximize2, Play, Save, Sparkles, Trash2, Video } from "lucide-react";
 
 import { readComicDramaMediaUrl } from "@/services/api/comic-drama";
-import { readPromptBody } from "../lib/prompt-references";
+import { readPromptBody, syncSubtitleInPromptBody } from "../lib/prompt-references";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaAssetType, ComicDramaMediaResult, ComicDramaPromptVersion, ComicDramaShot } from "../types";
 import { FinalPromptPreviewModal } from "./final-prompt-preview-modal";
@@ -154,9 +154,12 @@ export function UnifiedShotInspector({
                 assetVersionIds: shot.assetVersionIds,
                 revision: shot.revision,
             });
+            const latestPromptAfterSave = (useComicDramaStore.getState().workspace?.promptVersions || [])
+                .filter((item) => item.shotId === shot.id && item.status === "adopted")
+                .sort((a, b) => b.versionNumber - a.versionNumber)[0] || adoptedPrompt || null;
             const trimmedPrompt = promptDraft.trim();
-            if (trimmedPrompt && trimmedPrompt !== readPromptBody(adoptedPrompt || null)) {
-                await savePrompt(shot.id, trimmedPrompt, undefined, adoptedPrompt?.id);
+            if (trimmedPrompt && trimmedPrompt !== readPromptBody(latestPromptAfterSave)) {
+                await savePrompt(shot.id, trimmedPrompt, undefined, latestPromptAfterSave?.id);
             }
             message.success(`镜头 #${shot.shotNumber} 修改已保存`);
         } catch (error) {
@@ -277,13 +280,22 @@ export function UnifiedShotInspector({
                 </div>
 
                 <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-page)] px-2.5 py-2">
-                    <Tooltip title="勾选后，AI 合成最终视频提示词时会要求画面底部同步显示对应中文字幕">
-                        <Checkbox checked={includeSubtitles} onChange={(e) => setIncludeSubtitles(e.target.checked)}>
+                    <Tooltip title="勾选后，最终视频提示词会自动加入画面底部中文字幕显示要求（已有提示词也会同步更新）">
+                        <Checkbox
+                            checked={includeSubtitles}
+                            onChange={(e) => {
+                                const next = e.target.checked;
+                                setIncludeSubtitles(next);
+                                setPromptDraft((current) =>
+                                    current.trim() ? syncSubtitleInPromptBody(current, next, dialogueVoiceover) : current,
+                                );
+                            }}
+                        >
                             <span className="text-xs font-medium text-[var(--studio-ink)]">生成画面字幕</span>
                         </Checkbox>
                     </Tooltip>
                     <p className="mt-1 mb-0 pl-6 text-[11px] leading-4 text-[var(--studio-muted)]">
-                        勾选后，AI 合成最终视频提示词时会自动加入画面字幕显示要求
+                        勾选或取消时会自动同步更新最终视频提示词中的画面字幕描述
                     </p>
                 </div>
 

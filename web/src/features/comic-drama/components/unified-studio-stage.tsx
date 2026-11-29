@@ -458,9 +458,16 @@ export function UnifiedStudioStage({
                 assetVersionIds: shot.assetVersionIds,
                 revision: shot.revision,
             });
-            message.success(checked
-                ? `镜头 #${shot.shotNumber} 已开启画面字幕，AI 合成提示词时将自动包含字幕显示`
-                : `镜头 #${shot.shotNumber} 已关闭画面字幕`);
+            const hasAdoptedPrompt = adoptedPrompts.has(shot.id);
+            message.success(
+                checked
+                    ? (hasAdoptedPrompt
+                        ? `镜头 #${shot.shotNumber} 已开启画面字幕，并已自动同步到最终提示词`
+                        : `镜头 #${shot.shotNumber} 已开启画面字幕，AI 合成提示词时将自动包含字幕显示`)
+                    : (hasAdoptedPrompt
+                        ? `镜头 #${shot.shotNumber} 已关闭画面字幕，并已同步更新最终提示词`
+                        : `镜头 #${shot.shotNumber} 已关闭画面字幕`),
+            );
         } catch (error) {
             message.error(error instanceof Error ? error.message : "更新字幕开关失败");
         } finally {

@@ -28,6 +28,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -452,14 +453,61 @@ public class ComicDramaService {
                         .then(repository.validateShotSourceReferences(request.projectId(), request.shot()))
                         .flatMap(valid -> valid ? Mono.empty() : Mono.error(new BusinessException(ErrorCode.PARAM_INVALID,
                                 "镜头来源分集或场次不属于当前项目")))
-                        .then(repository.saveShot(request.projectId(), request.shot()).switchIfEmpty(conflict()))
-                        .then(repository.replaceShotAssetVersions(request.projectId(), request.shot().id(), request.shot().assetVersionIds()))
-                        .flatMap(inserted -> inserted == request.shot().assetVersionIds().size()
-                                ? Mono.empty()
-                                : Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "资产版本不存在或不属于当前项目")))
-                        .then(advance(userId, request.projectId(), request.expectedRevision()))
-                        .then(repository.refreshProjectProductionStatus(request.projectId()))
-                        .then(repository.getShot(request.projectId(), request.shot().id()))));
+                        .then(repository.getShot(request.projectId(), request.shot().id())
+                                .map(Optional::of)
+                                .defaultIfEmpty(Optional.empty()))
+                        .flatMap(existingShot -> repository.saveShot(request.projectId(), request.shot()).switchIfEmpty(conflict())
+                                .then(repository.replaceShotAssetVersions(request.projectId(), request.shot().id(), request.shot().assetVersionIds()))
+                                .flatMap(inserted -> inserted == request.shot().assetVersionIds().size()
+                                        ? Mono.empty()
+                                        : Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "资产版本不存在或不属于当前项目")))
+                                .then(syncAdoptedPromptSubtitlesIfNeeded(request.projectId(), existingShot.orElse(null), request.shot()))
+                                .then(advance(userId, request.projectId(), request.expectedRevision()))
+                                .then(repository.refreshProjectProductionStatus(request.projectId()))
+                                .then(repository.getShot(request.projectId(), request.shot().id())))));
+    }
+
+    /**
+     * 当镜头的「生成字幕」开关切换，或开启字幕后修改对白时，自动同步已有最终视频提示词中的字幕说明。
+     *
+     * @param projectId 漫剧项目标识
+     * @param previousShot 保存前的镜头（新建时为 null）
+     * @param updatedShot 保存后的镜头
+     * @return 完成同步的信号
+     */
+    private Mono<Void> syncAdoptedPromptSubtitlesIfNeeded(String projectId, ComicDramaDtos.Shot previousShot,
+                                                          ComicDramaDtos.Shot updatedShot) {
+        if (previousShot == null) {
+            return Mono.empty();
+        }
+        boolean subtitleFlagChanged = previousShot.includeSubtitles() != updatedShot.includeSubtitles();
+        boolean dialogueChangedWhileEnabled = updatedShot.includeSubtitles()
+                && !Objects.equals(text(previousShot.dialogueVoiceover()), text(updatedShot.dialogueVoiceover()));
+        if (!subtitleFlagChanged && !dialogueChangedWhileEnabled) {
+            return Mono.empty();
+        }
+        return repository.getLatestPrompt(projectId, updatedShot.id())
+                .flatMap(latest -> {
+                    String currentBody = ComicDramaPromptReferences.body(latest);
+                    String syncedBody = syncSubtitleInFinalPrompt(currentBody, updatedShot);
+                    if (!StringUtils.hasText(syncedBody) || syncedBody.equals(currentBody)) {
+                        return Mono.empty();
+                    }
+                    return repository.nextPromptVersion(projectId, updatedShot.id())
+                            .flatMap(nextVersion -> {
+                                JSONObject snapshot = latest.sourceSnapshot() == null
+                                        ? new JSONObject() : new JSONObject(latest.sourceSnapshot());
+                                snapshot.put("promptBody", syncedBody);
+                                snapshot.put("includeSubtitles", updatedShot.includeSubtitles());
+                                snapshot.put("dialogueVoiceover", updatedShot.dialogueVoiceover());
+                                ComicDramaDtos.PromptVersion syncedPrompt = new ComicDramaDtos.PromptVersion(
+                                        id(), updatedShot.id(), nextVersion, "manual",
+                                        ComicDramaPromptReferences.fullPrompt(snapshot), snapshot,
+                                        "", BigDecimal.ZERO, "adopted", OffsetDateTime.now());
+                                return repository.createPromptVersion(projectId, syncedPrompt);
+                            });
+                })
+                .then();
     }
 
     /** 调整全部镜头排序。 */
@@ -1787,6 +1835,55 @@ public class ComicDramaService {
         return base.isEmpty() ? subtitleRule : base + "\n" + subtitleRule;
     }
 
+    /** 自动补齐或同步的字幕段落正则。 */
+    private static final Pattern AUTO_SUBTITLE_SEGMENT_PATTERN = Pattern.compile(
+            "(?:\\r?\\n)?【字幕】[^\\r\\n]*|(?:\\r?\\n)?画面底部居中同步显示清晰简洁的中文字幕(?:「[^」]*」)?，字体干净易读且不遮挡(?:人物面部|画面主体)。");
+
+    /** 提示词中表示禁止或关闭字幕的否定短语正则。 */
+    private static final Pattern NEGATIVE_SUBTITLE_PHRASE_PATTERN = Pattern.compile(
+            "(?:画面)?(?:无|不要|不显示|不出现|不含|禁止出现|禁止)(?:任何)?(?:文字[与和、]?|中文)?字幕[，、。]?");
+
+    /** AI 生成的正向画面字幕描述句正则，用于在关闭字幕开关时清理。 */
+    private static final Pattern AI_SUBTITLE_SENTENCE_PATTERN = Pattern.compile(
+            "(?:\\r?\\n)?[^。！？\\r\\n]*(?:显示|呈现|叠加|配有)[^。！？\\r\\n]*字幕[^。！？\\r\\n]*[。！？]?");
+
+    /** 构造标准字幕显示说明句子。 */
+    private static String buildSubtitleClause(ComicDramaDtos.Shot shot) {
+        String dialogue = shot.dialogueVoiceover() == null ? "" : shot.dialogueVoiceover().trim();
+        return StringUtils.hasText(dialogue)
+                ? "画面底部居中同步显示清晰简洁的中文字幕「" + dialogue + "」，字体干净易读且不遮挡人物面部。"
+                : "画面底部居中同步显示清晰简洁的中文字幕，字体干净易读且不遮挡画面主体。";
+    }
+
+    /**
+     * 按镜头当前「生成字幕」状态与对白内容同步最终提示词正文：
+     * 开启字幕时移除否定字幕词并补充/更新字幕说明；关闭字幕时移除字幕显示说明。
+     *
+     * @param finalPrompt 当前最终提示词正文
+     * @param shot 最新镜头信息
+     * @return 同步字幕说明后的提示词正文
+     */
+    static String syncSubtitleInFinalPrompt(String finalPrompt, ComicDramaDtos.Shot shot) {
+        if (!StringUtils.hasText(finalPrompt)) {
+            return finalPrompt;
+        }
+        String cleaned = AUTO_SUBTITLE_SEGMENT_PATTERN.matcher(finalPrompt).replaceAll("").trim();
+        if (!shot.includeSubtitles()) {
+            cleaned = AI_SUBTITLE_SENTENCE_PATTERN.matcher(cleaned).replaceAll("").trim();
+            return cleaned.replaceAll("\\n{3,}", "\n\n").trim();
+        }
+        cleaned = NEGATIVE_SUBTITLE_PHRASE_PATTERN.matcher(cleaned).replaceAll("").trim();
+        if (cleaned.contains("字幕")) {
+            return cleaned.replaceAll("\\n{3,}", "\n\n").trim();
+        }
+        String clause = buildSubtitleClause(shot);
+        int sceneSectionIndex = cleaned.indexOf("\n场景：");
+        if (sceneSectionIndex > 0) {
+            return cleaned.substring(0, sceneSectionIndex) + clause + cleaned.substring(sceneSectionIndex);
+        }
+        return cleaned.isEmpty() ? "【字幕】" + clause : cleaned + "\n【字幕】" + clause;
+    }
+
     /**
      * 兜底保障勾选生成字幕的镜头在最终视频提示词中包含画面字幕显示描述，并保持八段固定结构不变。
      *
@@ -1795,18 +1892,10 @@ public class ComicDramaService {
      * @return 补齐字幕显示描述后的提示词
      */
     static String ensureSubtitleInFinalPrompt(String finalPrompt, ComicDramaDtos.Shot shot) {
-        if (!shot.includeSubtitles() || !StringUtils.hasText(finalPrompt) || finalPrompt.contains("字幕")) {
+        if (!shot.includeSubtitles() || !StringUtils.hasText(finalPrompt)) {
             return finalPrompt;
         }
-        String dialogue = shot.dialogueVoiceover() == null ? "" : shot.dialogueVoiceover().trim();
-        String clause = StringUtils.hasText(dialogue)
-                ? "画面底部居中同步显示清晰简洁的中文字幕「" + dialogue + "」，字体干净易读且不遮挡人物面部。"
-                : "画面底部居中同步显示清晰简洁的中文字幕，字体干净易读且不遮挡画面主体。";
-        int sceneSectionIndex = finalPrompt.indexOf("\n场景：");
-        if (sceneSectionIndex > 0) {
-            return finalPrompt.substring(0, sceneSectionIndex) + clause + finalPrompt.substring(sceneSectionIndex);
-        }
-        return finalPrompt + "\n" + clause;
+        return syncSubtitleInFinalPrompt(finalPrompt, shot);
     }
 
     /** 标准化可选文本。 */

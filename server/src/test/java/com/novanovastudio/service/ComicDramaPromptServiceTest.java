@@ -524,6 +524,53 @@ class ComicDramaPromptServiceTest {
         assertTrue(composed.prompt().indexOf("中文字幕") < composed.prompt().indexOf("\n场景："));
     }
 
+    /** 已有最终提示词的镜头，后续勾选或取消「生成字幕」以及修改对白时应自动同步更新最终提示词。 */
+    @Test
+    void shouldAutoSyncFinalPromptWhenTogglingShotSubtitlesAfterPromptGeneration() {
+        ComicDramaDtos.Shot beforeShot = new ComicDramaDtos.Shot("shot-toggle", null, null, "来源剧本", 1, 1,
+                BigDecimal.valueOf(6), "中景", "", "林川推开武馆大门", "", "缓慢推进", "冷色调雨夜",
+                "从今日起，你不配列在这本册子上。", "雨声", "", false, "ready", List.of("actor"), 0, null, null);
+        ComicDramaDtos.Shot enabledShot = new ComicDramaDtos.Shot("shot-toggle", null, null, "来源剧本", 1, 1,
+                BigDecimal.valueOf(6), "中景", "", "林川推开武馆大门", "", "缓慢推进", "冷色调雨夜",
+                "从今日起，你不配列在这本册子上。", "雨声", "", true, "ready", List.of("actor"), 0, null, null);
+        JSONObject baseSnapshot = ComicDramaPromptReferences.snapshot(
+                "【风格】国漫写实 3D，无字幕。【场景】傍晚的武馆前厅。", List.of(actor), new JSONObject());
+        ComicDramaDtos.PromptVersion existingPrompt = new ComicDramaDtos.PromptVersion(
+                "prompt-v1", "shot-toggle", 1, "ai", ComicDramaPromptReferences.fullPrompt(baseSnapshot),
+                baseSnapshot, "model", BigDecimal.ONE, "adopted", OffsetDateTime.now());
+
+        when(repository.validateShotSourceReferences(eq("project"), any())).thenReturn(Mono.just(true));
+        when(repository.saveShot(eq("project"), any())).thenReturn(Mono.just(1L));
+        when(repository.replaceShotAssetVersions(eq("project"), eq("shot-toggle"), eq(List.of("actor")))).thenReturn(Mono.just(1L));
+        when(repository.getShot("project", "shot-toggle")).thenReturn(Mono.just(beforeShot), Mono.just(enabledShot));
+        when(repository.getLatestPrompt("project", "shot-toggle")).thenReturn(Mono.just(existingPrompt));
+        when(repository.nextPromptVersion("project", "shot-toggle")).thenReturn(Mono.just(2));
+
+        service.saveShot(new ComicDramaDtos.SaveShotRequest("project", 3L, enabledShot)).block();
+
+        ArgumentCaptor<ComicDramaDtos.PromptVersion> savedPrompt = ArgumentCaptor.forClass(ComicDramaDtos.PromptVersion.class);
+        verify(repository).createPromptVersion(eq("project"), savedPrompt.capture());
+        ComicDramaDtos.PromptVersion v2 = savedPrompt.getValue();
+        assertEquals(2, v2.versionNumber());
+        assertEquals("adopted", v2.status());
+        assertFalse(ComicDramaPromptReferences.body(v2).contains("无字幕"));
+        assertTrue(v2.prompt().contains("【字幕】画面底部居中同步显示清晰简洁的中文字幕「从今日起，你不配列在这本册子上。」"));
+        assertEquals(baseSnapshot.getJSONArray("referenceImages"), v2.sourceSnapshot().getJSONArray("referenceImages"));
+
+        // 关闭生成字幕时自动移除已追加的字幕段落
+        String removed = ComicDramaService.syncSubtitleInFinalPrompt(ComicDramaPromptReferences.body(v2), beforeShot);
+        assertFalse(removed.contains("字幕"));
+        assertTrue(removed.contains("【场景】傍晚的武馆前厅。"));
+
+        // 开启字幕状态下修改对白时，自动更新字幕文案
+        ComicDramaDtos.Shot editedDialogueShot = new ComicDramaDtos.Shot("shot-toggle", null, null, "来源剧本", 1, 1,
+                BigDecimal.valueOf(6), "中景", "", "林川推开武馆大门", "", "缓慢推进", "冷色调雨夜",
+                "这笔账，今天连本带利算清。", "雨声", "", true, "ready", List.of("actor"), 0, null, null);
+        String updatedDialogue = ComicDramaService.syncSubtitleInFinalPrompt(ComicDramaPromptReferences.body(v2), editedDialogueShot);
+        assertTrue(updatedDialogue.contains("「这笔账，今天连本带利算清。」"));
+        assertFalse(updatedDialogue.contains("你不配列在这本册子上"));
+    }
+
     /** 创建指定规划时长的测试镜头。
      * @param id 镜头标识
      * @param number 镜头序号
