@@ -16,6 +16,7 @@ import {
     LayoutGrid,
     List,
     Loader2,
+    Maximize2,
     PanelRightClose,
     PanelRightOpen,
     Pause,
@@ -53,6 +54,7 @@ import type {
 } from "../types";
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
 import { ComicDramaAgentPanel } from "./comic-drama-agent-panel";
+import { FinalPromptPreviewModal } from "./final-prompt-preview-modal";
 import { ShotDeleteImpactModal } from "./shot-delete-impact-modal";
 import { ShotDraftModal } from "./shot-draft-modal";
 import { ShotGenerationModal } from "./shot-generation-modal";
@@ -142,6 +144,7 @@ export function UnifiedStudioStage({
     const [splitting, setSplitting] = useState(false);
 
     const [draftReviewOpen, setDraftReviewOpen] = useState(false);
+    const [previewPromptShotId, setPreviewPromptShotId] = useState<string | null>(null);
 
     // Nana助手新增交互卡片或任务状态时，自动展开右侧面板并切到 Nana助手标签
     useEffect(() => {
@@ -1132,23 +1135,39 @@ export function UnifiedStudioStage({
                                                                 <span className="text-[11px] font-medium text-[var(--studio-muted)]">
                                                                     最终视频提示词 {prompt ? `· v${prompt.versionNumber}` : ""}
                                                                 </span>
-                                                                <Button
-                                                                    size="small"
-                                                                    type="text"
-                                                                    loading={composingShotId === shot.id}
-                                                                    icon={<Sparkles className="size-3" />}
-                                                                    onClick={(e) => { e.stopPropagation(); handleComposeSinglePrompt(shot); }}
-                                                                >
-                                                                    {prompt ? "重写" : "AI 写提示词"}
-                                                                </Button>
+                                                                <div className="flex items-center gap-0.5">
+                                                                    {prompt ? (
+                                                                        <Button
+                                                                            size="small"
+                                                                            type="text"
+                                                                            icon={<Maximize2 className="size-3" />}
+                                                                            title="放大查看最终提示词"
+                                                                            aria-label={`放大查看镜头 #${shot.shotNumber} 最终提示词`}
+                                                                            onClick={(e) => { e.stopPropagation(); setPreviewPromptShotId(shot.id); }}
+                                                                        />
+                                                                    ) : null}
+                                                                    <Button
+                                                                        size="small"
+                                                                        type="text"
+                                                                        loading={composingShotId === shot.id}
+                                                                        icon={<Sparkles className="size-3" />}
+                                                                        onClick={(e) => { e.stopPropagation(); handleComposeSinglePrompt(shot); }}
+                                                                    >
+                                                                        {prompt ? "重写" : "AI 写提示词"}
+                                                                    </Button>
+                                                                </div>
                                                             </div>
                                                             {prompt ? (
-                                                                <p
-                                                                    className="line-clamp-4 text-xs leading-5 text-[var(--studio-text)]"
-                                                                    title={prompt.prompt}
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={(e) => { e.stopPropagation(); setPreviewPromptShotId(shot.id); }}
+                                                                    className="block w-full cursor-pointer rounded-md p-1 -m-1 text-left transition-colors hover:bg-[var(--studio-surface-hover)]"
+                                                                    title="点击放大查看完整提示词"
                                                                 >
-                                                                    {prompt.prompt}
-                                                                </p>
+                                                                    <p className="m-0 line-clamp-4 text-xs! leading-5 text-[var(--studio-text)]!">
+                                                                        {prompt.prompt}
+                                                                    </p>
+                                                                </button>
                                                             ) : (
                                                                 <p className="text-xs leading-5 text-[var(--studio-faint)]">
                                                                     暂未生成，点击右上角「AI 写提示词」或使用顶栏「补齐提示词」批量生成。
@@ -1386,6 +1405,14 @@ export function UnifiedStudioStage({
                 shot={deleteTargetShot}
                 open={Boolean(deleteTargetShot)}
                 onClose={() => setDeleteTargetShot(null)}
+            />
+            <FinalPromptPreviewModal
+                open={Boolean(previewPromptShotId)}
+                shot={previewPromptShotId ? episodeShots.find((s) => s.id === previewPromptShotId) || workspace.shots.find((s) => s.id === previewPromptShotId) || null : null}
+                promptVersion={previewPromptShotId ? adoptedPrompts.get(previewPromptShotId) || null : null}
+                composingPrompt={Boolean(previewPromptShotId && composingShotId === previewPromptShotId)}
+                onComposePrompt={handleComposeSinglePrompt}
+                onClose={() => setPreviewPromptShotId(null)}
             />
         </div>
     );

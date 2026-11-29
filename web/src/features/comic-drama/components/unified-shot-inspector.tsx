@@ -8,6 +8,7 @@ import { readComicDramaMediaUrl } from "@/services/api/comic-drama";
 import { readPromptBody } from "../lib/prompt-references";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaMediaResult, ComicDramaPromptVersion, ComicDramaShot } from "../types";
+import { FinalPromptPreviewModal } from "./final-prompt-preview-modal";
 
 const SHOT_SIZE_OPTIONS = [
     { value: "远景", label: "远景" },
@@ -62,6 +63,7 @@ export function UnifiedShotInspector({
     const [soundDescription, setSoundDescription] = useState("");
     const [promptDraft, setPromptDraft] = useState("");
     const [saving, setSaving] = useState(false);
+    const [promptModalOpen, setPromptModalOpen] = useState(false);
     const [highlightedField, setHighlightedField] = useState<string | null>(null);
     const containerRef = useRef<HTMLDivElement>(null);
 
@@ -261,15 +263,27 @@ export function UnifiedShotInspector({
                         <label className="block text-xs text-[var(--studio-muted)]">
                             最终视频提示词 {adoptedPrompt ? `(v${adoptedPrompt.versionNumber})` : "(未生成)"}{highlightTag("finalPrompt")}
                         </label>
-                        <Button
-                            size="small"
-                            type="text"
-                            icon={<Sparkles className="size-3" />}
-                            loading={composingPrompt}
-                            onClick={() => onComposePrompt(shot)}
-                        >
-                            AI 合成
-                        </Button>
+                        <div className="flex items-center gap-0.5">
+                            <Button
+                                size="small"
+                                type="text"
+                                icon={<Maximize2 className="size-3" />}
+                                title="放大查看/编辑最终提示词"
+                                aria-label="放大查看或编辑最终提示词"
+                                onClick={() => setPromptModalOpen(true)}
+                            >
+                                放大
+                            </Button>
+                            <Button
+                                size="small"
+                                type="text"
+                                icon={<Sparkles className="size-3" />}
+                                loading={composingPrompt}
+                                onClick={() => onComposePrompt(shot)}
+                            >
+                                AI 合成
+                            </Button>
+                        </div>
                     </div>
                     <Input.TextArea
                         rows={4}
@@ -335,6 +349,19 @@ export function UnifiedShotInspector({
                     <Button danger type="text" icon={<Trash2 className="size-3.5" />} onClick={() => onDeleteShot(shot)} title="删除该镜头" />
                 </div>
             </div>
+            <FinalPromptPreviewModal
+                open={promptModalOpen}
+                shot={shot}
+                promptVersion={adoptedPrompt || null}
+                overrideText={promptDraft}
+                onApplyDraft={(nextText) => {
+                    setPromptDraft(nextText);
+                    clearIfHighlighted("finalPrompt");
+                }}
+                onComposePrompt={onComposePrompt}
+                composingPrompt={composingPrompt}
+                onClose={() => setPromptModalOpen(false)}
+            />
         </div>
     );
 }

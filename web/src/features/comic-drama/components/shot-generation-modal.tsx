@@ -9,7 +9,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useMemo, useState } from "react";
 import { App, Button, Checkbox, Modal, Space, Spin } from "antd";
-import { Coins, Sparkles } from "lucide-react";
+import { Coins, Maximize2, Sparkles } from "lucide-react";
 
 import { VideoSettingsPanel, sizeFromAspectRatio } from "@/features/generation/components/video-settings-panel";
 import { readVideoGenerationConstraintIssue } from "@/features/generation/lib/video-generation-constraints";
@@ -23,6 +23,7 @@ import { loadShotGenerationLastUsedSettings, readShotGenerationLastUsedSettingsC
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaAssetVersion, ComicDramaPromptVersion, ComicDramaShot } from "../types";
 import { countShotReferenceImages } from "../lib/shot-reference-images";
+import { FinalPromptPreviewModal } from "./final-prompt-preview-modal";
 
 type VideoConfigKey = "videoGenerationMode" | "vquality" | "size" | "videoSeconds" | "videoWatermark" | "videoAudio";
 
@@ -60,6 +61,7 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
     const [estimateError, setEstimateError] = useState("");
     const [estimating, setEstimating] = useState(false);
     const [generating, setGenerating] = useState(false);
+    const [previewShotId, setPreviewShotId] = useState<string | null>(null);
     const [referenceState, setReferenceState] = useState<{ key: string; versions: ComicDramaAssetVersion[]; error: string } | null>(null);
 
     const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
@@ -264,7 +266,10 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
         } else if (key === "videoSeconds") setVideoSeconds(value);
     };
 
+    const previewShot = previewShotId ? shots.find((item) => item.id === previewShotId) || null : null;
+
     return (
+        <>
         <Modal
             title={isBatch ? translate("comicDrama.batchVideoGenerationCountCountSelected", { value0: targetShots.length, value1: shots.length }) : translate("comicDrama.generateVideoForShotCount", { value0: String(activeShot?.shotNumber || 0).padStart(2, "0") })}
             open={open}
@@ -343,7 +348,17 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                                 </span>
                                             ) : null}
                                             {shotPrompt ? (
-                                                <span className="text-[10px] text-[var(--studio-muted)]">{translate("comicDrama.promptVcount_1b1160", { value0: shotPrompt.versionNumber })}</span>
+                                                <>
+                                                    <span className="text-[10px] text-[var(--studio-muted)]">{translate("comicDrama.promptVcount_1b1160", { value0: shotPrompt.versionNumber })}</span>
+                                                    <Button
+                                                        size="small"
+                                                        type="text"
+                                                        icon={<Maximize2 className="size-3" />}
+                                                        title="放大查看最终提示词"
+                                                        aria-label={`放大查看镜头 #${shot.shotNumber} 最终提示词`}
+                                                        onClick={(e) => { e.stopPropagation(); setPreviewShotId(shot.id); }}
+                                                    />
+                                                </>
                                             ) : (
                                                 <span className="text-[10px] text-amber-500">{translate("comicDrama.missingFinalPrompt")}</span>
                                             )}
@@ -451,5 +466,13 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                 </div>
             </div>
         </Modal>
+        <FinalPromptPreviewModal
+            open={Boolean(previewShot)}
+            shot={previewShot}
+            promptVersion={previewShot ? adoptedPrompts.get(previewShot.id) || null : null}
+            readOnly
+            onClose={() => setPreviewShotId(null)}
+        />
+        </>
     );
 }
