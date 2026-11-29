@@ -9,6 +9,14 @@ import { CheckCircle2, Clapperboard, Film, Layers, Play, Sparkles } from "lucide
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
+import {
+    loadShotGenerationLastUsedSettings,
+    loadShotImageLastUsedSettings,
+    readShotGenerationLastUsedSettingsCache,
+    readShotImageLastUsedSettingsCache,
+    saveShotGenerationLastUsedSettings,
+    saveShotImageLastUsedSettings,
+} from "../lib/shot-generation-last-used-settings";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaBatchTask } from "../types";
 
@@ -34,11 +42,49 @@ export function BatchGenerationModal({ open, onClose }: BatchGenerationModalProp
     const [aspectRatio, setAspectRatio] = useState<string>(workspace?.settings.aspectRatio || "16:9");
     const [submitting, setSubmitting] = useState(false);
 
-    // 打开弹窗时跟随项目生产设置的画面方向，避免每次都手动重选
+    useEffect(() => {
+        void loadShotGenerationLastUsedSettings().catch(() => undefined);
+        void loadShotImageLastUsedSettings().catch(() => undefined);
+    }, []);
+
+    const applyLastUsedForTaskType = (type: "image" | "video") => {
+        const lastVideo = readShotGenerationLastUsedSettingsCache();
+        const lastImage = readShotImageLastUsedSettingsCache();
+        if (type === "video") {
+            setModel(lastVideo.model && config.videoModels.includes(lastVideo.model) ? lastVideo.model : config.videoModel || "");
+            setAspectRatio(lastVideo.size && ["9:16", "16:9", "1:1"].includes(lastVideo.size)
+                ? lastVideo.size
+                : workspace?.settings.aspectRatio || "16:9");
+        } else {
+            setModel(lastImage.model && config.imageModels.includes(lastImage.model) ? lastImage.model : config.imageModel || "");
+            setAspectRatio(lastImage.size && ["9:16", "16:9", "1:1"].includes(lastImage.size)
+                ? lastImage.size
+                : workspace?.settings.aspectRatio || "16:9");
+        }
+    };
+
+    // 打开弹窗时优先恢复上次选择的模型与比例，无记录时跟随项目生产设置的画面方向
     useEffect(() => {
         if (!open) return;
-        setAspectRatio(workspace?.settings.aspectRatio || "16:9");
-    }, [open, workspace?.settings.aspectRatio]);
+        applyLastUsedForTaskType(taskType);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [open]);
+
+    const rememberBatchSelection = (nextType: "image" | "video", patch: { model?: string; aspectRatio?: string }) => {
+        if (nextType === "video") {
+            const prev = readShotGenerationLastUsedSettingsCache();
+            void saveShotGenerationLastUsedSettings({
+                model: patch.model ?? (model || prev.model || ""),
+                size: patch.aspectRatio ?? (aspectRatio || prev.size || ""),
+                vquality: prev.vquality || config.vquality || "720p",
+            }).catch(() => undefined);
+        } else {
+            void saveShotImageLastUsedSettings({
+                ...(patch.model !== undefined ? { model: patch.model } : {}),
+                ...(patch.aspectRatio !== undefined ? { size: patch.aspectRatio } : {}),
+            }).catch(() => undefined);
+        }
+    };
 
     const shots = workspace?.shots || [];
     const episodes = workspace?.scriptProject?.episodes || [];
@@ -159,7 +205,7 @@ export function BatchGenerationModal({ open, onClose }: BatchGenerationModalProp
                                             value={taskType}
                                             onChange={(val: "image" | "video") => {
                                                 setTaskType(val);
-                                                setModel(val === "video" ? config.videoModel || "" : config.imageModel || "");
+                                                applyLastUsedForTaskType(val);
                                             }}
                                             options={[
                                                 { value: "image", label: translate("comicDrama.storyboardImage") },
@@ -173,7 +219,10 @@ export function BatchGenerationModal({ open, onClose }: BatchGenerationModalProp
                                         <Select
                                             className="mt-1 w-full"
                                             value={aspectRatio}
-                                            onChange={setAspectRatio}
+                                            onChange={(val) => {
+                                                setAspectRatio(val);
+                                                rememberBatchSelection(taskType, { aspectRatio: val });
+                                            }}
                                             options={[
                                                 { value: "9:16", label: translate("comicDrama.message916Portrait") },
                                                 { value: "16:9", label: translate("comicDrama.message169Landscape") },
@@ -190,7 +239,10 @@ export function BatchGenerationModal({ open, onClose }: BatchGenerationModalProp
                                             config={config}
                                             capability={taskType === "video" ? "video" : "image"}
                                             value={model}
-                                            onChange={setModel}
+                                            onChange={(val) => {
+                                                setModel(val);
+                                                rememberBatchSelection(taskType, { model: val });
+                                            }}
                                             fullWidth
                                         />
                                     </div>

@@ -16,6 +16,14 @@ import {
 import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { useFinalPromptPricing } from "../hooks/use-final-prompt-pricing";
+import {
+    loadAssetImageLastUsedSettings,
+    loadShotGenerationLastUsedSettings,
+    readAssetImageLastUsedSettingsCache,
+    readShotGenerationLastUsedSettingsCache,
+    saveAssetImageLastUsedSettings,
+    saveShotGenerationLastUsedSettings,
+} from "../lib/shot-generation-last-used-settings";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import { useVideoExportSettingsStore } from "../stores/use-video-export-settings-store";
 import type { ComicDramaEpisodePipeline, ComicDramaShot } from "../types";
@@ -94,13 +102,20 @@ export function EpisodeOneClickModal({
 
     const promptPricing = useFinalPromptPricing(textModel, open && Boolean(workspace));
 
-    // 打开时初始化模型和缺口勾选
+    useEffect(() => {
+        void loadAssetImageLastUsedSettings().catch(() => undefined);
+        void loadShotGenerationLastUsedSettings().catch(() => undefined);
+    }, []);
+
+    // 打开时初始化模型和缺口勾选，生图与视频参数优先沿用上次选择
     useEffect(() => {
         if (!open) return;
+        const lastAsset = readAssetImageLastUsedSettingsCache();
+        const lastVideo = readShotGenerationLastUsedSettingsCache();
         setTextModel(config.textModel || "");
-        setImageModel(config.imageModel || "");
-        setVideoModel(config.videoModel || "");
-        setVideoResolution(config.vquality || "720p");
+        setImageModel(lastAsset.model && config.imageModels.includes(lastAsset.model) ? lastAsset.model : config.imageModel || "");
+        setVideoModel(lastVideo.model && config.videoModels.includes(lastVideo.model) ? lastVideo.model : config.videoModel || "");
+        setVideoResolution(lastVideo.vquality || config.vquality || "720p");
         setIncludeSplit(needsSplit);
         setIncludeAssets(needsSplit || gaps.missingAssetVersionIds.length > 0);
         setIncludePrompts(needsSplit || gaps.missingPromptShotIds.length > 0);
@@ -405,11 +420,36 @@ export function EpisodeOneClickModal({
                                 </div>
                                 <div data-one-click-field="imageModel" className={highlightedModelField === "imageModel" ? "studio-field-highlight p-1.5 -m-1.5" : ""}>
                                     <label className="mb-1 block text-xs text-[var(--studio-muted)]">生图模型（资产图）</label>
-                                    <ModelPicker config={config} capability="image" value={imageModel} onChange={(val) => { setImageModel(val); if (highlightedModelField === "imageModel") setHighlightedModelField(null); }} fullWidth />
+                                    <ModelPicker
+                                        config={config}
+                                        capability="image"
+                                        value={imageModel}
+                                        onChange={(val) => {
+                                            setImageModel(val);
+                                            void saveAssetImageLastUsedSettings({ model: val }).catch(() => undefined);
+                                            if (highlightedModelField === "imageModel") setHighlightedModelField(null);
+                                        }}
+                                        fullWidth
+                                    />
                                 </div>
                                 <div data-one-click-field="videoModel" className={highlightedModelField === "videoModel" ? "studio-field-highlight p-1.5 -m-1.5" : ""}>
                                     <label className="mb-1 block text-xs text-[var(--studio-muted)]">视频模型（镜头视频）</label>
-                                    <ModelPicker config={config} capability="video" value={videoModel} onChange={(val) => { setVideoModel(val); if (highlightedModelField === "videoModel") setHighlightedModelField(null); }} fullWidth />
+                                    <ModelPicker
+                                        config={config}
+                                        capability="video"
+                                        value={videoModel}
+                                        onChange={(val) => {
+                                            setVideoModel(val);
+                                            const prev = readShotGenerationLastUsedSettingsCache();
+                                            void saveShotGenerationLastUsedSettings({
+                                                model: val,
+                                                size: prev.size || videoSize,
+                                                vquality: videoResolution || prev.vquality || config.vquality || "720p",
+                                            }).catch(() => undefined);
+                                            if (highlightedModelField === "videoModel") setHighlightedModelField(null);
+                                        }}
+                                        fullWidth
+                                    />
                                 </div>
                             </div>
                             <div className="grid grid-cols-3 gap-3">
@@ -446,7 +486,15 @@ export function EpisodeOneClickModal({
                                     <Select
                                         className="w-full"
                                         value={videoResolution}
-                                        onChange={setVideoResolution}
+                                        onChange={(val) => {
+                                            setVideoResolution(val);
+                                            const prev = readShotGenerationLastUsedSettingsCache();
+                                            void saveShotGenerationLastUsedSettings({
+                                                model: videoModel || prev.model || "",
+                                                size: prev.size || videoSize,
+                                                vquality: val,
+                                            }).catch(() => undefined);
+                                        }}
                                         options={[
                                             { value: "720p", label: "720p" },
                                             { value: "1080p", label: "1080p" },

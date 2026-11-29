@@ -12,6 +12,12 @@ import { useEffectiveConfig } from "@/features/settings/stores/use-config-store"
 import { estimateComicDramaGeneration } from "@/services/api/comic-drama";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { assetImageShapeHint, defaultAssetGenSize, getAssetGenSizeOptions } from "../lib/asset-image-options";
+import {
+    loadAssetImageLastUsedSettings,
+    readAssetImageLastUsedSettingsCache,
+    resolveAssetSizeBucket,
+    saveAssetImageLastUsedSettings,
+} from "../lib/shot-generation-last-used-settings";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaAssetType } from "../types";
 
@@ -45,15 +51,39 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
     const aspectRatio = workspace?.settings.aspectRatio || "";
     const typesKey = assetTypes.join(",");
     const idsKey = versionIds.join(",");
+    const sizeBucket = resolveAssetSizeBucket(assetTypes);
 
-    // 每次打开按用户默认配置重置参数
+    // 预热上次资产图生成配置，打开弹窗时可立即恢复。
+    useEffect(() => {
+        void loadAssetImageLastUsedSettings().catch(() => undefined);
+    }, []);
+
+    // 每次打开优先沿用上次选择的模型、画质、清晰度以及当前资产类别的比例；无记录或模型已失效时回落默认值。
     useEffect(() => {
         if (!open) return;
-        setModel(config.imageModel || "");
-        setQuality(config.quality || "medium");
-        setResolution(config.imageResolution || "2K");
-        setSize(defaultAssetGenSize(typesKey ? (typesKey.split(",") as ComicDramaAssetType[]) : [], aspectRatio));
+        const apply = (lastUsed: ReturnType<typeof readAssetImageLastUsedSettingsCache>) => {
+            const types = typesKey ? (typesKey.split(",") as ComicDramaAssetType[]) : [];
+            const bucket = resolveAssetSizeBucket(types);
+            setModel(lastUsed.model && config.imageModels.includes(lastUsed.model) ? lastUsed.model : config.imageModel || "");
+            setQuality(lastUsed.quality || config.quality || "medium");
+            setResolution(lastUsed.resolution || config.imageResolution || "2K");
+            setSize(lastUsed.sizeByCategory?.[bucket] || defaultAssetGenSize(types, aspectRatio));
+        };
+        const cached = readAssetImageLastUsedSettingsCache();
+        if (cached.model || cached.quality || cached.resolution || cached.sizeByCategory) {
+            apply(cached);
+        } else {
+            apply({});
+            void loadAssetImageLastUsedSettings().then((loaded) => apply(loaded)).catch(() => undefined);
+        }
     }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    const rememberAssetSettings = (patch: { model?: string; quality?: string; resolution?: string; size?: string }) => {
+        void saveAssetImageLastUsedSettings({
+            ...patch,
+            ...(patch.size ? { sizeBucket } : {}),
+        }).catch(() => undefined);
+    };
 
     // 弹窗打开后按当前所选参数实时估算总积分
     useEffect(() => {
@@ -126,7 +156,16 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
                 <div>
                     <label className="block text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.generationModel")}</label>
                     <div className="mt-1">
-                        <ModelPicker config={config} capability="image" value={model} onChange={setModel} fullWidth />
+                        <ModelPicker
+                            config={config}
+                            capability="image"
+                            value={model}
+                            onChange={(val) => {
+                                setModel(val);
+                                rememberAssetSettings({ model: val });
+                            }}
+                            fullWidth
+                        />
                     </div>
                 </div>
                 <div className="grid grid-cols-3 gap-3">
@@ -135,7 +174,10 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
                         <Select
                             className="mt-1 w-full"
                             value={quality}
-                            onChange={setQuality}
+                            onChange={(val) => {
+                                setQuality(val);
+                                rememberAssetSettings({ quality: val });
+                            }}
                             options={[
                                 { value: "low", label: translate("comicDrama.lowQuality") },
                                 { value: "medium", label: translate("comicDrama.standardQuality") },
@@ -148,13 +190,24 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
                         <Select
                             className="mt-1 w-full"
                             value={resolution}
-                            onChange={setResolution}
+                            onChange={(val) => {
+                                setResolution(val);
+                                rememberAssetSettings({ resolution: val });
+                            }}
                             options={[{ value: "1K", label: "1K" }, { value: "2K", label: "2K" }, { value: "4K", label: "4K" }]}
                         />
                     </div>
                     <div>
                         <label className="block text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.aspectRatio")}</label>
-                        <Select className="mt-1 w-full" value={size} onChange={setSize} options={getAssetGenSizeOptions(translate)} />
+                        <Select
+                            className="mt-1 w-full"
+                            value={size}
+                            onChange={(val) => {
+                                setSize(val);
+                                rememberAssetSettings({ size: val });
+                            }}
+                            options={getAssetGenSizeOptions(translate)}
+                        />
                     </div>
                 </div>
                 <div className="rounded-lg bg-[var(--studio-panel-solid)] p-3 text-xs leading-5 text-[var(--studio-muted)]">

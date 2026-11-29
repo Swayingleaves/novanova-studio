@@ -15,6 +15,11 @@ import { useEffectiveConfig } from "@/features/settings/stores/use-config-store"
 import { estimateComicDramaGeneration, listComicDramaAssetVersions, readComicDramaMediaUrl } from "@/services/api/comic-drama";
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
 import { assetImageShapeHint, defaultAssetGenSize, getAssetGenSizeOptions } from "../lib/asset-image-options";
+import {
+    loadAssetImageLastUsedSettings,
+    readAssetImageLastUsedSettingsCache,
+    saveAssetImageLastUsedSettings,
+} from "../lib/shot-generation-last-used-settings";
 import { useMediaAutoRefresh } from "../hooks/use-media-auto-refresh";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { usePendingImpactTargets } from "../hooks/use-pending-impact-targets";
@@ -371,6 +376,10 @@ export function StageAssets() {
         }
     };
 
+    useEffect(() => {
+        void loadAssetImageLastUsedSettings().catch(() => undefined);
+    }, []);
+
     // Open AI image generation for an asset version
     const openAssetImageGen = (asset: ComicDramaAsset, version: ComicDramaAssetVersion) => {
         // 同一版本已有任务在跑时不允许再次提交，避免重复扣费与重复生成
@@ -378,17 +387,25 @@ export function StageAssets() {
             message.warning(translate("comicDrama.assetImageIsGeneratingWaitForTheCurrentTask"));
             return;
         }
+        const lastUsed = readAssetImageLastUsedSettingsCache();
         setTargetAsset(asset);
         setTargetVersion(version);
-        setGenModel(config.imageModel || "");
-        setGenQuality(config.quality || "medium");
-        setGenResolution(config.imageResolution || "2K");
-        setGenSize(defaultAssetGenSize([asset.assetType], workspace.settings.aspectRatio));
+        setGenModel(lastUsed.model && config.imageModels.includes(lastUsed.model) ? lastUsed.model : config.imageModel || "");
+        setGenQuality(lastUsed.quality || config.quality || "medium");
+        setGenResolution(lastUsed.resolution || config.imageResolution || "2K");
+        setGenSize(lastUsed.sizeByCategory?.[asset.assetType] || defaultAssetGenSize([asset.assetType], workspace.settings.aspectRatio));
         setEstimatedCredits(null);
         setUseReferenceAssets(false);
         setReferenceVersionIds([]);
         setReferencePickerOpen(false);
         setGenModalOpen(true);
+    };
+
+    const rememberSingleAssetSettings = (patch: { model?: string; quality?: string; resolution?: string; size?: string }) => {
+        void saveAssetImageLastUsedSettings({
+            ...patch,
+            ...(patch.size && targetAsset ? { sizeBucket: targetAsset.assetType } : {}),
+        }).catch(() => undefined);
     };
 
     // Trigger asset image generation
@@ -893,7 +910,10 @@ export function StageAssets() {
                                     config={config}
                                     capability="image"
                                     value={genModel}
-                                    onChange={setGenModel}
+                                    onChange={(val) => {
+                                        setGenModel(val);
+                                        rememberSingleAssetSettings({ model: val });
+                                    }}
                                     fullWidth
                                 />
                             </div>
@@ -905,7 +925,10 @@ export function StageAssets() {
                                 <Select
                                     className="mt-1 w-full"
                                     value={genQuality}
-                                    onChange={setGenQuality}
+                                    onChange={(val) => {
+                                        setGenQuality(val);
+                                        rememberSingleAssetSettings({ quality: val });
+                                    }}
                                     options={[
                                         { value: "low", label: translate("comicDrama.lowQuality") },
                                         { value: "medium", label: translate("comicDrama.standardQuality") },
@@ -918,7 +941,10 @@ export function StageAssets() {
                                 <Select
                                     className="mt-1 w-full"
                                     value={genResolution}
-                                    onChange={setGenResolution}
+                                    onChange={(val) => {
+                                        setGenResolution(val);
+                                        rememberSingleAssetSettings({ resolution: val });
+                                    }}
                                     options={[
                                         { value: "1K", label: "1K" },
                                         { value: "2K", label: "2K" },
@@ -931,7 +957,10 @@ export function StageAssets() {
                                 <Select
                                     className="mt-1 w-full"
                                     value={genSize}
-                                    onChange={setGenSize}
+                                    onChange={(val) => {
+                                        setGenSize(val);
+                                        rememberSingleAssetSettings({ size: val });
+                                    }}
                                     options={getAssetGenSizeOptions(translate)}
                                 />
                             </div>
