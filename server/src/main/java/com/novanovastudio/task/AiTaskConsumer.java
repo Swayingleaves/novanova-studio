@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import reactor.core.Disposable;
@@ -105,6 +106,14 @@ public class AiTaskConsumer {
     }
 
     /**
+     * 在 Spring 关闭 Redis 连接前停止拉取队列消息并中断在途消费线程。
+     */
+    @EventListener(ContextClosedEvent.class)
+    public void onShutdown() {
+        stop();
+    }
+
+    /**
      * 停止消费者。
      */
     @PreDestroy
@@ -117,6 +126,7 @@ public class AiTaskConsumer {
             claimDisposable.dispose();
         }
         if (executorService != null) {
+            executorService.shutdownNow();
             executorService.close();
         }
     }

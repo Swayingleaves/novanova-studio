@@ -91,10 +91,10 @@ export function resolveComicDramaMissingGuide(
 
     if (/尚无已采用的提示词|最终提示词|提示词不能为空|prompt.*required/i.test(text)) {
         return {
-            title: "镜头缺少最终提示词",
+            title: "镜头尚无已采用的最终提示词",
             reason: text,
-            hint: "请先在右侧「镜头精调」中填写或点击「AI 合成」生成最终视频提示词。",
-            buttonText: "去填写提示词",
+            hint: "生成视频前需要先为该镜头生成最终视频提示词，点击下方按钮前往右侧「镜头精调」点击「AI 合成」或手动填写。",
+            buttonText: "去生成最终提示词",
             target: { area: "inspector", field: "finalPrompt", shotId: options?.shotId },
         };
     }

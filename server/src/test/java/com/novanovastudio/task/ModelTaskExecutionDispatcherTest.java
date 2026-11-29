@@ -127,4 +127,57 @@ class ModelTaskExecutionDispatcherTest {
         Assertions.assertTrue(released.await(2, TimeUnit.SECONDS));
         verify(modelTaskQueue).releaseActiveTask("model-1", "task-1");
     }
+
+    /** 服务关闭（ContextClosedEvent）时应中断在途任务并同步释放模型名额，不再补位新任务。 */
+    @Test
+    void shouldReleaseActiveSlotSynchronouslyOnShutdown() throws InterruptedException {
+        CountDownLatch started = new CountDownLatch(1);
+        when(persistenceRepository.getPlatformModelRequestConcurrency("model-1")).thenReturn(Mono.just(1));
+        when(modelTaskQueue.claimAvailable("model-1")).thenReturn(Flux.just("task-1"), Flux.empty());
+        when(taskExecutionRunner.execute("model-model-1", "task-1")).thenReturn(Mono.defer(() -> {
+            started.countDown();
+            return Mono.never();
+        }));
+        when(modelTaskQueue.releaseActiveTask("model-1", "task-1")).thenReturn(Mono.empty());
+        dispatcher.start();
+
+        dispatcher.enqueue("model-1", "task-1").block();
+        Assertions.assertTrue(started.await(2, TimeUnit.SECONDS));
+
+        dispatcher.onShutdown();
+
+        verify(modelTaskQueue).releaseActiveTask("model-1", "task-1");
+        verify(modelTaskQueue, org.mockito.Mockito.times(1)).claimAvailable("model-1");
+    }
+
+    /** 执行器在服务关闭时应同步释放本实例持有的活跃 Redis 锁，避免重启后空等锁 TTL 过期。 */
+    @Test
+    void shouldReleaseActiveTaskLockSynchronouslyOnShutdown() throws InterruptedException {
+        RedisTaskLock taskLock = mock(RedisTaskLock.class);
+        com.novanovastudio.service.AiTaskService aiTaskService = mock(com.novanovastudio.service.AiTaskService.class);
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<com.novanovastudio.service.AiTaskService> provider =
+                mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(provider.getObject()).thenReturn(aiTaskService);
+        when(taskLock.newLockValue("exec")).thenReturn("exec:1");
+        when(taskLock.tryLock("task-1", "exec:1")).thenReturn(Mono.just(true));
+        when(taskLock.release("task-1", "exec:1")).thenReturn(Mono.empty());
+        CountDownLatch started = new CountDownLatch(1);
+        when(aiTaskService.executeQueuedTask("task-1")).thenReturn(Mono.defer(() -> {
+            started.countDown();
+            return Mono.never();
+        }));
+
+        AiTaskExecutionRunner runner = new AiTaskExecutionRunner(taskLock, provider, properties);
+        reactor.core.Disposable sub = runner.execute("exec", "task-1").subscribe();
+        try {
+            Assertions.assertTrue(started.await(2, TimeUnit.SECONDS));
+            runner.releaseActiveLocksOnShutdown();
+            verify(taskLock, org.mockito.Mockito.times(1)).release("task-1", "exec:1");
+        } finally {
+            sub.dispose();
+        }
+        // 已在停机时释放过的锁，doFinally 不应再重复释放
+        verify(taskLock, org.mockito.Mockito.times(1)).release("task-1", "exec:1");
+    }
 }

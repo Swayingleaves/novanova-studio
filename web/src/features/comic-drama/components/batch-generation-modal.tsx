@@ -134,6 +134,15 @@ export function BatchGenerationModal({ open, onClose }: BatchGenerationModalProp
         };
     }, [open, taskType, workspace?.projectId, model, targetIdsKey, aspectRatio, targetIds]);
 
+    const adoptedPromptShotIdSet = useMemo(
+        () => new Set((workspace?.promptVersions || []).filter((item) => item.status === "adopted").map((item) => item.shotId)),
+        [workspace?.promptVersions],
+    );
+    const missingPromptTargetShots = useMemo(
+        () => targetShots.filter((shot) => !adoptedPromptShotIdSet.has(shot.id)),
+        [targetShots, adoptedPromptShotIdSet],
+    );
+
     const staleTargetShots = useMemo(() => {
         const staleSet = new Set(stalePromptShotIds);
         return targetShots.filter((shot) => staleSet.has(shot.id));
@@ -285,7 +294,43 @@ export function BatchGenerationModal({ open, onClose }: BatchGenerationModalProp
                                     </div>
                                 </div>
 
-                                {staleTargetShots.length > 0 ? (
+                                {missingPromptTargetShots.length > 0 ? (
+                                    <Alert
+                                        type="warning"
+                                        showIcon
+                                        title={
+                                            missingPromptTargetShots.length === 1
+                                                ? `镜头 #${String(missingPromptTargetShots[0].shotNumber).padStart(2, "0")} 尚无已采用的最终提示词`
+                                                : `镜头 ${missingPromptTargetShots.slice(0, 3).map((item) => `#${String(item.shotNumber).padStart(2, "0")}`).join("、")}${missingPromptTargetShots.length > 3 ? ` 等 ${missingPromptTargetShots.length} 个镜头` : ""}尚无已采用的最终提示词`
+                                        }
+                                        description={
+                                            <div className="space-y-2 text-xs">
+                                                <div>
+                                                    批量生成前需要先为这些镜头生成或填写最终提示词，补齐后即可发起生成。
+                                                </div>
+                                                <div>
+                                                    <Button
+                                                        size="small"
+                                                        type="primary"
+                                                        icon={<Sparkles className="size-3" />}
+                                                        onClick={() => {
+                                                            onClose();
+                                                            navigateToFieldHighlight({
+                                                                area: "inspector",
+                                                                field: "finalPrompt",
+                                                                shotId: missingPromptTargetShots[0].id,
+                                                            });
+                                                        }}
+                                                    >
+                                                        去生成最终提示词
+                                                    </Button>
+                                                </div>
+                                            </div>
+                                        }
+                                    />
+                                ) : null}
+
+                                {missingPromptTargetShots.length === 0 && staleTargetShots.length > 0 ? (
                                     <Alert
                                         type="warning"
                                         showIcon

@@ -353,9 +353,14 @@ export function StageMedia() {
         }
     };
 
+    const currentShotMissingPrompt = Boolean(
+        targetShotId
+        && !(workspace?.promptVersions || []).some((item) => item.shotId === targetShotId && item.status === "adopted"),
+    );
+
     // 视频模式打开弹窗时自动检查当前镜头参考图是否已相对最终提示词变化（非阻断提示）
     useEffect(() => {
-        if (!genModalOpen || mediaType !== "video" || !projectId || !targetShotId || !model || constraintIssue) {
+        if (!genModalOpen || mediaType !== "video" || !projectId || !targetShotId || !model || constraintIssue || currentShotMissingPrompt) {
             setStalePromptWarning("");
             return;
         }
@@ -819,7 +824,38 @@ export function StageMedia() {
                         )}
                     </div>
 
-                    {stalePromptWarning ? (
+                    {currentShotMissingPrompt ? (
+                        <Alert
+                            type="warning"
+                            showIcon
+                            title="当前镜头尚无已采用的最终提示词"
+                            description={
+                                <div className="space-y-2 text-xs">
+                                    <div>
+                                        生成镜头媒体前需要先生成或填写最终提示词，补齐后即可继续生成。
+                                    </div>
+                                    <div>
+                                        <Button
+                                            size="small"
+                                            type="primary"
+                                            icon={<Sparkles className="size-3" />}
+                                            onClick={() => {
+                                                setGenModalOpen(false);
+                                                navigateToFieldHighlight({
+                                                    area: "inspector",
+                                                    field: "finalPrompt",
+                                                    shotId: targetShotId || undefined,
+                                                });
+                                            }}
+                                        >
+                                            去生成最终提示词
+                                        </Button>
+                                    </div>
+                                </div>
+                            }
+                        />
+                    ) : null}
+                    {!currentShotMissingPrompt && stalePromptWarning ? (
                         <Alert
                             type="warning"
                             showIcon

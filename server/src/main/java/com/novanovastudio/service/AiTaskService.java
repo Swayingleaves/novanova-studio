@@ -389,11 +389,15 @@ public class AiTaskService {
         return new AiTaskDtos.VideoWorkflowQuoteResponse(false, workflowType, List.of(), null, reason, List.of());
     }
 
+    /** 服务是否正在优雅关闭（停机中断不应把运行中任务误标为失败） */
+    private final java.util.concurrent.atomic.AtomicBoolean shuttingDown = new java.util.concurrent.atomic.AtomicBoolean(false);
+
     /**
      * 服务启动时恢复未完成任务，并开启定期巡检以接管重启后锁过期的失联运行中任务。
      */
     @EventListener(ApplicationReadyEvent.class)
     public void recoverUnfinishedTasks() {
+        shuttingDown.set(false);
         taskQueue.ensureConsumerGroup()
                 .then(recoverUnfinishedTasksOnce(true))
                 .contextWrite(context -> context.put(com.novanovastudio.security.TeamScope.SYSTEM_KEY, true))
@@ -417,10 +421,20 @@ public class AiTaskService {
     }
 
     /**
+     * 标记服务进入停机流程并停止定时巡检，避免停机中断把正在轮询上游的任务误判为失败。
+     */
+    @EventListener(org.springframework.context.event.ContextClosedEvent.class)
+    public void onContextClosed() {
+        shuttingDown.set(true);
+        stopRecoverySweeper();
+    }
+
+    /**
      * 停止失联任务定时巡检。
      */
     @PreDestroy
     public void stopRecoverySweeper() {
+        shuttingDown.set(true);
         if (staleTaskSweepDisposable != null) {
             staleTaskSweepDisposable.dispose();
         }
@@ -440,7 +454,7 @@ public class AiTaskService {
                         return includePending ? dispatchRecoveredTask(task) : Mono.empty();
                     }
                     if (STATUS_RUNNING.equals(task.getStatus())) {
-                        return recoverRunningTask(task);
+                        return recoverRunningTask(task, includePending);
                     }
                     return Mono.empty();
                 })
@@ -452,12 +466,17 @@ public class AiTaskService {
      * 已有上游异步任务ID时直接恢复轮询；未发往供应商时重置重跑；已发往供应商且无上游ID时标记失败。
      *
      * @param task AiGenerationTask 运行中任务
+     * @param logWhenLocked boolean 锁仍被持有时是否打印提示日志
      * @return Mono<Void> 恢复结果
      */
-    private Mono<Void> recoverRunningTask(AiGenerationTask task) {
+    private Mono<Void> recoverRunningTask(AiGenerationTask task, boolean logWhenLocked) {
         Mono<Boolean> lockedMono = taskLock == null ? Mono.just(false) : taskLock.isLocked(task.getId());
         return lockedMono.flatMap(locked -> {
             if (Boolean.TRUE.equals(locked)) {
+                if (logWhenLocked) {
+                    log.info("AI运行中任务仍持有分布式锁，等待锁释放或过期后自动恢复: taskId={}, taskType={}, providerTaskId={}",
+                            task.getId(), task.getTaskType(), task.getProviderTaskId());
+                }
                 return Mono.empty();
             }
             Mono<Void> releaseStaleSlot = (modelTaskQueue != null && isModelQueueTask(task.getTaskType()) && StringUtils.hasText(task.getModelConfigId()))
@@ -1050,16 +1069,22 @@ public class AiTaskService {
                                         });
                             });
                 })
-                .onErrorResume(exception -> eventPublisher.isCancelRequested(taskId).flatMap(cancelRequested -> {
-                    if (Boolean.TRUE.equals(cancelRequested)) {
-                        log.info("AI生成任务已取消: taskId={}", taskId);
-                        return updateTaskState(taskId, STATUS_CANCELED, 100, SystemMessage.of("system.taskCanceled"), null);
+                .onErrorResume(exception -> {
+                    if (shuttingDown.get()) {
+                        log.info("服务正在关闭，保留AI任务运行中状态等待重启后恢复轮询: taskId={}", taskId);
+                        return Mono.empty();
                     }
-                    log.error("AI生成任务执行失败: taskId={}", taskId, exception);
-                    AiErrorDetails error = AiErrorSupport.fromThrowable(exception, "task", "execution");
-                    return updateTaskState(taskId, STATUS_FAILED, 100, SystemMessage.fromThrowable(exception),
-                            toJson(AiErrorSupport.errorData(error)));
-                }));
+                    return eventPublisher.isCancelRequested(taskId).flatMap(cancelRequested -> {
+                        if (Boolean.TRUE.equals(cancelRequested)) {
+                            log.info("AI生成任务已取消: taskId={}", taskId);
+                            return updateTaskState(taskId, STATUS_CANCELED, 100, SystemMessage.of("system.taskCanceled"), null);
+                        }
+                        log.error("AI生成任务执行失败: taskId={}", taskId, exception);
+                        AiErrorDetails error = AiErrorSupport.fromThrowable(exception, "task", "execution");
+                        return updateTaskState(taskId, STATUS_FAILED, 100, SystemMessage.fromThrowable(exception),
+                                toJson(AiErrorSupport.errorData(error)));
+                    });
+                });
     }
 
     /**

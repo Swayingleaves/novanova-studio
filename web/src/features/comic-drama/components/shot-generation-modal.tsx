@@ -53,6 +53,7 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
     const workspace = useComicDramaStore((state) => state.workspace);
     const createGenerationTask = useComicDramaStore((state) => state.createGenerationTask);
     const generateFinalVideoPrompt = useComicDramaStore((state) => state.generateFinalVideoPrompt);
+    const composePromptsBatch = useComicDramaStore((state) => state.composePromptsBatch);
     const navigateToFieldHighlight = useComicDramaStore((state) => state.navigateToFieldHighlight);
 
     const [model, setModel] = useState<string>("");
@@ -193,12 +194,26 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
     const promptPricing = useFinalPromptPricing(config.textModel || "", open && Boolean(projectId));
     const confirmFinalPrompt = useFinalPromptConfirmation(projectId);
 
+    const missingPromptShots = useMemo(
+        () => targetShots.filter((shot) => !adoptedPrompts.has(shot.id)),
+        [targetShots, adoptedPrompts],
+    );
+
     // 模型、勾选范围或提示词版本变化后自动估算总价并检测参考图是否相对最终提示词发生变化。
     const targetIdsKey = targetIds.join(",");
     const adoptedPromptsKey = targetShots.map((shot) => adoptedPrompts.get(shot.id)?.id || "").join(",");
     useEffect(() => {
         setEstimateError("");
-        if (!open || !projectId || !model || targetIds.length === 0 || constraintIssue || referencesLoading || referenceError) {
+        if (
+            !open
+            || !projectId
+            || !model
+            || targetIds.length === 0
+            || missingPromptShots.length > 0
+            || constraintIssue
+            || referencesLoading
+            || referenceError
+        ) {
             setEstimatedCredits(null);
             setStalePromptShotIds([]);
             setEstimating(false);
@@ -231,7 +246,7 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
             clearTimeout(timer);
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open, projectId, model, targetIdsKey, adoptedPromptsKey, taskSettings, constraintIssue, referencesLoading, referenceError, referenceState]);
+    }, [open, projectId, model, targetIdsKey, adoptedPromptsKey, missingPromptShots.length, taskSettings, constraintIssue, referencesLoading, referenceError, referenceState]);
 
     const stalePromptShotIdSet = useMemo(() => new Set(stalePromptShotIds), [stalePromptShotIds]);
     const staleTargetShots = useMemo(
@@ -244,27 +259,43 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
         setPreviewShotId(shotId);
     };
 
-    const handleComposePromptFromModal = (shot: ComicDramaShot) => {
+    const handleComposeMissingPrompts = (shotsToCompose: ComicDramaShot[]) => {
+        if (shotsToCompose.length === 0) return;
         const unitPrice = promptPricing.data?.unitPrice ?? null;
         const pricingRevision = promptPricing.data?.revision;
         if (!projectId || !config.textModel || !promptPricing.ready || unitPrice === null || pricingRevision === undefined) {
             setPreviewShotId(null);
             onClose();
-            navigateToFieldHighlight({ area: "inspector", field: "finalPrompt", shotId: shot.id });
+            navigateToFieldHighlight({ area: "inspector", field: "finalPrompt", shotId: shotsToCompose[0].id });
             return;
         }
         const targetModel = config.textModel;
         setPreviewShotId(null);
         onClose();
-        confirmFinalPrompt(1, unitPrice, async () => {
+        confirmFinalPrompt(shotsToCompose.length, unitPrice, async () => {
             try {
-                await generateFinalVideoPrompt(projectId, shot.id, targetModel, pricingRevision);
-                message.success(`镜头 #${shot.shotNumber} 最终提示词已重新合成并采用`);
+                if (shotsToCompose.length === 1) {
+                    const shot = shotsToCompose[0];
+                    await generateFinalVideoPrompt(projectId, shot.id, targetModel, pricingRevision);
+                    message.success(`镜头 #${shot.shotNumber} 最终提示词已生成并采用`);
+                } else {
+                    const res = await composePromptsBatch(
+                        projectId,
+                        shotsToCompose.map((item) => item.id),
+                        targetModel,
+                        pricingRevision,
+                    );
+                    message.success(`已为 ${res.succeededShotIds.length} 个镜头合成并采用最终提示词`);
+                }
             } catch (error) {
-                handleGenerationError(error, { shotId: shot.id });
+                handleGenerationError(error, { shotId: shotsToCompose[0].id });
                 throw error;
             }
         });
+    };
+
+    const handleComposePromptFromModal = (shot: ComicDramaShot) => {
+        handleComposeMissingPrompts([shot]);
     };
 
     const handleCreate = async () => {
@@ -426,7 +457,27 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                                     />
                                                 </>
                                             ) : (
-                                                <span className="text-[10px] text-amber-500">{translate("comicDrama.missingFinalPrompt")}</span>
+                                                <>
+                                                    <span className="text-[10px] text-amber-500">{translate("comicDrama.missingFinalPrompt")}</span>
+                                                    <Button
+                                                        size="small"
+                                                        type="link"
+                                                        className="!h-auto !p-0 text-[11px]!"
+                                                        icon={<Sparkles className="size-3" />}
+                                                        onClick={(e) => { e.stopPropagation(); handleComposeMissingPrompts([shot]); }}
+                                                    >
+                                                        AI 生成
+                                                    </Button>
+                                                    <Button
+                                                        size="small"
+                                                        type="link"
+                                                        className="!h-auto !p-0 text-[11px]!"
+                                                        icon={<Pencil className="size-3" />}
+                                                        onClick={(e) => { e.stopPropagation(); openPromptEditor(shot.id, true); }}
+                                                    >
+                                                        填写
+                                                    </Button>
+                                                </>
                                             )}
                                         </div>
                                     </div>
@@ -492,7 +543,42 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                     </p>
 
                     <div className="mt-auto flex flex-col gap-3 border-t border-[var(--studio-line)] pt-3">
-                        {staleTargetShots.length > 0 ? (
+                        {missingPromptShots.length > 0 ? (
+                            <Alert
+                                type="warning"
+                                showIcon
+                                title={
+                                    missingPromptShots.length === 1
+                                        ? `镜头 #${String(missingPromptShots[0].shotNumber).padStart(2, "0")} 尚无已采用的最终提示词`
+                                        : `镜头 ${missingPromptShots.slice(0, 3).map((item) => `#${String(item.shotNumber).padStart(2, "0")}`).join("、")}${missingPromptShots.length > 3 ? ` 等 ${missingPromptShots.length} 个镜头` : ""}尚无已采用的最终提示词`
+                                }
+                                description={
+                                    <div className="space-y-2 text-xs">
+                                        <div>
+                                            生成视频前需要先为镜头生成或填写最终视频提示词，补齐后即可继续生成视频。
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <Button
+                                                size="small"
+                                                type="primary"
+                                                icon={<Sparkles className="size-3" />}
+                                                onClick={() => handleComposeMissingPrompts(missingPromptShots)}
+                                            >
+                                                {missingPromptShots.length === 1 ? "AI 生成最终提示词" : `AI 补齐提示词 (${missingPromptShots.length})`}
+                                            </Button>
+                                            <Button
+                                                size="small"
+                                                icon={<Pencil className="size-3" />}
+                                                onClick={() => openPromptEditor(missingPromptShots[0].id, true)}
+                                            >
+                                                手动填写
+                                            </Button>
+                                        </div>
+                                    </div>
+                                }
+                            />
+                        ) : null}
+                        {missingPromptShots.length === 0 && staleTargetShots.length > 0 ? (
                             <Alert
                                 type="warning"
                                 showIcon
@@ -519,7 +605,9 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                 }
                             />
                         ) : null}
-                        {constraintIssue || estimateError || referenceError ? <p role="alert" className="text-xs text-[var(--studio-danger)]">{constraintIssue || estimateError || referenceError}</p> : null}
+                        {missingPromptShots.length === 0 && (constraintIssue || estimateError || referenceError) ? (
+                            <p role="alert" className="text-xs text-[var(--studio-danger)]">{constraintIssue || estimateError || referenceError}</p>
+                        ) : null}
                         {/* 价格放在确认按钮正上方，用色块与大号数字提高可读性 */}
                         <div className="flex min-h-[52px] items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2">
                             <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--studio-muted)]">
@@ -536,7 +624,11 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                 </span>
                             ) : (
                                 <span className="text-xs text-[var(--studio-muted)]">
-                                    {targetIds.length === 0 ? translate("comicDrama.noShotsSelected") : translate("comicDrama.estimateFailed")}
+                                    {targetIds.length === 0
+                                        ? translate("comicDrama.noShotsSelected")
+                                        : missingPromptShots.length > 0
+                                            ? "请先生成最终提示词"
+                                            : translate("comicDrama.estimateFailed")}
                                 </span>
                             )}
                         </div>

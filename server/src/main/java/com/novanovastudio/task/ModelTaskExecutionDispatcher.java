@@ -5,10 +5,15 @@ import com.novanovastudio.repository.PersistenceRepository;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import java.time.Duration;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
@@ -25,6 +30,9 @@ import reactor.core.publisher.Mono;
 @Slf4j
 public class ModelTaskExecutionDispatcher {
 
+    /** 停机时单个模型名额同步释放的最大等待时长 */
+    private static final Duration SHUTDOWN_RELEASE_TIMEOUT = Duration.ofSeconds(3);
+
     /** 模型任务队列 */
     private final ModelTaskQueue modelTaskQueue;
 
@@ -40,12 +48,51 @@ public class ModelTaskExecutionDispatcher {
     /** 虚拟线程执行器 */
     private ExecutorService executorService;
 
+    /** 是否进入停机流程 */
+    private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
+
+    /** 当前进程占用的模型并发名额，停机前同步释放 */
+    private final Map<String, ActiveSlot> activeSlots = new ConcurrentHashMap<>();
+
     /**
      * 初始化模型任务执行器。
      */
     @PostConstruct
     public void start() {
+        shuttingDown.set(false);
         executorService = Executors.newVirtualThreadPerTaskExecutor();
+    }
+
+    /**
+     * 在 Spring 停止 Redis 连接前中断当前模型任务并同步释放占用的并发名额。
+     */
+    @EventListener(ContextClosedEvent.class)
+    public void onShutdown() {
+        if (!shuttingDown.compareAndSet(false, true)) {
+            return;
+        }
+        if (executorService != null) {
+            executorService.shutdownNow();
+        }
+        if (activeSlots.isEmpty()) {
+            return;
+        }
+        log.info("服务关闭前同步释放活跃模型任务名额: count={}", activeSlots.size());
+        for (String taskId : activeSlots.keySet().toArray(String[]::new)) {
+            ActiveSlot slot = activeSlots.remove(taskId);
+            if (slot == null) {
+                continue;
+            }
+            if (slot.renewDisposable() != null) {
+                slot.renewDisposable().dispose();
+            }
+            try {
+                modelTaskQueue.releaseActiveTask(slot.modelConfigId(), taskId).block(SHUTDOWN_RELEASE_TIMEOUT);
+            } catch (Exception exception) {
+                log.warn("服务关闭时释放模型任务名额失败: modelConfigId={}, taskId={}, message={}",
+                        slot.modelConfigId(), taskId, exception.getMessage());
+            }
+        }
     }
 
     /**
@@ -53,6 +100,7 @@ public class ModelTaskExecutionDispatcher {
      */
     @PreDestroy
     public void stop() {
+        onShutdown();
         if (executorService != null) {
             executorService.close();
         }
@@ -127,6 +175,7 @@ public class ModelTaskExecutionDispatcher {
      */
     private void executeClaimedTask(String modelConfigId, String taskId) {
         Disposable renewDisposable = null;
+        ActiveSlot activeSlot = null;
         try {
             renewDisposable = Flux.interval(Duration.ofSeconds(properties.getAi().getTask().getLockRenewSeconds()))
                     .flatMap(ignored -> modelTaskQueue.renewActiveTask(modelConfigId, taskId))
@@ -135,17 +184,29 @@ public class ModelTaskExecutionDispatcher {
                             log.info("模型任务名额续期未生效: modelConfigId={}, taskId={}", modelConfigId, taskId);
                         }
                     });
+            activeSlot = new ActiveSlot(modelConfigId, renewDisposable);
+            activeSlots.put(taskId, activeSlot);
             taskExecutionRunner.execute("model-" + modelConfigId, taskId)
                     .block();
         } catch (Exception exception) {
-            log.error("执行模型任务失败: modelConfigId={}, taskId={}", modelConfigId, taskId, exception);
+            if (shuttingDown.get()) {
+                log.info("服务关闭中断模型任务，保留状态待重启恢复: modelConfigId={}, taskId={}", modelConfigId, taskId);
+            } else {
+                log.error("执行模型任务失败: modelConfigId={}, taskId={}", modelConfigId, taskId, exception);
+            }
         } finally {
             if (renewDisposable != null) {
                 renewDisposable.dispose();
             }
-            // 无论执行器返回错误还是同步抛出异常，都要释放当前模型名额。
-            releaseAndDispatchNext(modelConfigId, taskId);
+            // 正常结束时由本线程释放名额并补位；停机期间由 onShutdown 统一同步释放，避免并发竞争漏释放。
+            if (!shuttingDown.get() && (activeSlot == null || activeSlots.remove(taskId, activeSlot))) {
+                releaseAndDispatchNext(modelConfigId, taskId);
+            }
         }
+    }
+
+    /** 记录本实例占用的单个模型任务并发名额及其续期句柄。 */
+    private record ActiveSlot(String modelConfigId, Disposable renewDisposable) {
     }
 
     /**
