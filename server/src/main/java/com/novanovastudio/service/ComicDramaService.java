@@ -1679,7 +1679,7 @@ public class ComicDramaService {
     /**
      * 各时长档用于估算镜头数量的代表秒数。
      *
-     * @param shotDuration 时长档位：short、medium、long
+     * @param shotDuration 时长档位：short、medium、long、extraLong
      * @return 代表秒数
      */
     static int preferredShotSecondsForLevel(String shotDuration) {
@@ -1687,6 +1687,7 @@ public class ComicDramaService {
             case "short" -> 5;
             case "medium" -> 7;
             case "long" -> 12;
+            case "extraLong" -> 30;
             default -> throw new BusinessException(ErrorCode.PARAM_INVALID, "分镜头时长档位无效");
         };
     }
@@ -1694,7 +1695,7 @@ public class ComicDramaService {
     /**
      * 生成传给分镜模型的单镜头时长要求。
      *
-     * @param shotDuration 时长档位：short、medium、long
+     * @param shotDuration 时长档位：short、medium、long、extraLong
      * @return 时长要求
      */
     static String shotDurationInstruction(String shotDuration) {
@@ -1702,6 +1703,7 @@ public class ComicDramaService {
             case "short" -> "每个镜头时长控制在 5 秒左右，只使用 4、5 或 6 秒，并以 5 秒为主";
             case "medium" -> "每个镜头时长控制在 5 到 8 秒";
             case "long" -> "每个镜头时长控制在 10 到 15 秒，不要短于 10 秒，也不要超过 15 秒";
+            case "extraLong" -> "每个镜头时长固定为 30 秒，所有镜头的 durationSeconds 统一填写 30";
             default -> throw new BusinessException(ErrorCode.PARAM_INVALID, "分镜头时长档位无效");
         };
     }
@@ -1709,7 +1711,7 @@ public class ComicDramaService {
     /**
      * 将单镜头秒数限制在所选档位内。
      *
-     * @param shotDuration 时长档位：short、medium、long
+     * @param shotDuration 时长档位：short、medium、long、extraLong
      * @param seconds 模型返回的秒数
      * @return 落在该档区间内的秒数
      */
@@ -1728,6 +1730,10 @@ public class ComicDramaService {
             case "long" -> {
                 minimum = 10;
                 maximum = 15;
+            }
+            case "extraLong" -> {
+                minimum = 30;
+                maximum = 30;
             }
             default -> throw new BusinessException(ErrorCode.PARAM_INVALID, "分镜头时长档位无效");
         }

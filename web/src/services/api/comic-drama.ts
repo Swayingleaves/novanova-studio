@@ -87,7 +87,7 @@ export function getComicDramaReadiness(projectId: string) {
     return serverPost<ComicDramaWorkspace["readiness"]>(`${COMIC_DRAMA_PATH}/getReadiness`, { projectId });
 }
 
-export type ComicDramaShotDurationLevel = "short" | "medium" | "long";
+export type ComicDramaShotDurationLevel = "short" | "medium" | "long" | "extraLong";
 
 export function generateComicDramaShotDraft(input: { projectId: string; episodeId?: string; sceneId?: string; shotCount?: number; rhythm: string; focus: string; shotDuration: ComicDramaShotDurationLevel; model: string; confirmed: true }) {
     return serverPost<ComicDramaShotDraft>(`${COMIC_DRAMA_PATH}/generateShotDraft`, input);

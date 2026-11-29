@@ -239,13 +239,13 @@ public final class ComicDramaDtos {
 
     /**
      * 生成镜头草稿请求。
-     * <p>shotDuration 是单镜头时长档位：short 约 5 秒，medium 为 5 到 8 秒，long 为 10 到 15 秒。</p>
+     * <p>shotDuration 是单镜头时长档位：short 约 5 秒，medium 为 5 到 8 秒，long 为 10 到 15 秒，extraLong 固定 30 秒。</p>
      */
     public record GenerateShotDraftRequest(@NotBlank @Size(max = 64) String projectId,
                                            @Size(max = 64) String episodeId, @Size(max = 64) String sceneId,
                                            @Min(1) @Max(StoryboardDtos.MAX_SHOT_COUNT) Integer shotCount, @Size(max = 120) String rhythm,
                                            @Size(max = 8000) String focus,
-                                           @NotBlank @Pattern(regexp = "short|medium|long") String shotDuration,
+                                           @NotBlank @Pattern(regexp = "short|medium|long|extraLong") String shotDuration,
                                            @NotBlank @Size(max = 256) String model,
                                            @AssertTrue(message = "生成镜头草稿前必须明确确认费用") boolean confirmed) {
     }
@@ -481,7 +481,7 @@ public final class ComicDramaDtos {
                                               @Size(max = 256) String textModel,
                                               @Size(max = 256) String imageModel,
                                               @Size(max = 256) String videoModel,
-                                              @Pattern(regexp = "short|medium|long") String shotDuration,
+                                              @Pattern(regexp = "short|medium|long|extraLong") String shotDuration,
                                               @Size(max = 120) String rhythm,
                                               @Size(max = 32) String videoSize,
                                               @Size(max = 32) String videoResolution,

@@ -1142,11 +1142,11 @@ export function StageShots() {
     );
 }
 
-/** 自动拆分镜头弹窗里的三档单镜头时长。 */
-const SHOT_DURATION_LEVELS: ComicDramaShotDurationLevel[] = ["short", "medium", "long"];
+/** 自动拆分镜头弹窗里的四档单镜头时长。 */
+const SHOT_DURATION_LEVELS: ComicDramaShotDurationLevel[] = ["short", "medium", "long", "extraLong"];
 
 /**
- * 用三档滑块选择单个分镜头的时长，并提示当前档位对应的大致区间。
+ * 用四档滑块选择单个分镜头的时长，并提示当前档位对应的大致区间。
  *
  * @param props 当前档位与变更回调
  * @return 时长滑块
@@ -1157,11 +1157,13 @@ function ShotDurationSlider({ value, onChange }: { value: ComicDramaShotDuration
         short: translate("comicDrama.shotDurationShort"),
         medium: translate("comicDrama.shotDurationMedium"),
         long: translate("comicDrama.shotDurationLong"),
+        extraLong: translate("comicDrama.shotDurationExtraLong"),
     };
     const hints = {
         short: translate("comicDrama.shotDurationShortHint"),
         medium: translate("comicDrama.shotDurationMediumHint"),
         long: translate("comicDrama.shotDurationLongHint"),
+        extraLong: translate("comicDrama.shotDurationExtraLongHint"),
     };
     const index = Math.max(0, SHOT_DURATION_LEVELS.indexOf(value));
     return (
@@ -1174,7 +1176,7 @@ function ShotDurationSlider({ value, onChange }: { value: ComicDramaShotDuration
                 max={SHOT_DURATION_LEVELS.length - 1}
                 step={1}
                 dots
-                marks={{ 0: labels.short, 1: labels.medium, 2: labels.long }}
+                marks={{ 0: labels.short, 1: labels.medium, 2: labels.long, 3: labels.extraLong }}
                 value={index}
                 tooltip={{ formatter: (current) => hints[SHOT_DURATION_LEVELS[current ?? index]] }}
                 onChange={(next) => onChange(SHOT_DURATION_LEVELS[next])}
