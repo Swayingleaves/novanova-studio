@@ -1145,19 +1145,29 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         ? !selectedActionBlockedReason && pricingCurrent && !isBusy
         : Boolean(inputText.trim()) && !isBusy;
 
-    // 估算当前会话与剧本上下文的 Token 占用百分比（与画布 Nana助手口径一致：按 32k 窗口折算）。
-    const contextUsagePercent = (() => {
-        const recentHistoryChars = messages.slice(-12).reduce((sum, item) => sum + Math.min(item.text.length, 800), 0);
+    // 按分类估算当前剧本助手的上下文 Token 占用（32K 窗口，与服务端实际注入上下文对齐）。
+    const contextUsage = (() => {
+        const systemTokens = 650;
         const overviewChars =
             (project.overview.logline?.length || 0)
             + Math.min(project.overview.synopsis?.length || 0, 1200)
             + Math.min(project.overview.mainPlot?.length || 0, 1000)
             + Math.min(project.overview.mainConflict?.length || 0, 600);
         const outlineChars = (project.outlineSections || []).reduce((sum, sec) => sum + Math.min(sec.content?.length || 0, 450), 0);
-        const structureChars = Math.min(project.characters.length, 20) * 120 + project.episodes.length * 140;
-        const totalChars = recentHistoryChars + overviewChars + outlineChars + structureChars;
-        if (totalChars === 0) return 0;
-        return Math.min(99, Math.max(1, Math.round((totalChars / 2 / 32000) * 100)));
+        const overviewOutlineTokens = Math.round((overviewChars + outlineChars) / 2);
+        const structureTokens = Math.round((Math.min(project.characters.length, 20) * 120 + project.worldItems.length * 40 + project.episodes.length * 140) / 2);
+        const historyTokens = Math.round(messages.slice(-12).reduce((sum, item) => sum + Math.min(item.text.length, 800), 0) / 2);
+        const actionTokens = options.length * 28;
+        return {
+            maxTokens: 32000,
+            segments: [
+                { key: "system", label: "系统提示词", color: "#6366f1", tokens: systemTokens },
+                { key: "outline", label: "剧本概览与大纲", color: "#10b981", tokens: overviewOutlineTokens },
+                { key: "messages", label: "对话消息", color: "#f59e0b", tokens: historyTokens },
+                { key: "entities", label: "人物与分集设定", color: "#8b5cf6", tokens: structureTokens },
+                { key: "actions", label: "可用动作目录", color: "#ec4899", tokens: actionTokens },
+            ],
+        };
     })();
 
     const renderActionMenuContent = () => (
@@ -1651,21 +1661,24 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                             onOpenChange={setActionsPopoverOpen}
                             content={renderActionMenuContent()}
                         >
-                            <button
-                                type="button"
-                                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2 text-xs! transition-opacity hover:opacity-100 opacity-85"
-                                style={{
-                                    color: selectedAction ? "var(--studio-ink)" : "var(--studio-muted)",
-                                    background: selectedAction ? "color-mix(in srgb, var(--studio-ink) 10%, transparent)" : "transparent",
-                                }}
-                            >
-                                <SlidersHorizontal className="size-3.5" />
-                                <span>动作 ({options.length})</span>
-                            </button>
+                            <Tooltip title={`全部动作 (${options.length})`}>
+                                <button
+                                    type="button"
+                                    className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full px-1.5 @[325px]:px-2 text-xs! transition-opacity hover:opacity-100 opacity-85"
+                                    style={{
+                                        color: selectedAction ? "var(--studio-ink)" : "var(--studio-muted)",
+                                        background: selectedAction ? "color-mix(in srgb, var(--studio-ink) 10%, transparent)" : "transparent",
+                                    }}
+                                    aria-label={`全部动作 (${options.length})`}
+                                >
+                                    <SlidersHorizontal className="size-3.5" />
+                                    <span className="hidden @[325px]:inline">动作 ({options.length})</span>
+                                </button>
+                            </Tooltip>
                         </Popover>
                     ) : undefined
                 }
-                contextUsagePercent={contextUsagePercent}
+                contextUsage={contextUsage}
                 rightControls={
                     <ModelPicker
                         config={config}
@@ -1673,7 +1686,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                         onChange={setModel}
                         capability="text"
                         showChannel={false}
-                        className="h-7 max-w-[168px]"
+                        className="h-7 min-w-0 max-w-[168px] px-2.5"
                         placeholder={translate("canvas.selectTextModel")}
                     />
                 }

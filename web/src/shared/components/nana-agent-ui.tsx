@@ -2,7 +2,7 @@
 
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
-import { Button, Tooltip } from "antd";
+import { Button, Popover, Tooltip } from "antd";
 import {
     ArrowUp,
     Check,
@@ -397,15 +397,135 @@ export function NanaApprovalCard({
     );
 }
 
-/** 与画布 `ContextUsageRing` 一致的会话上下文占用环形指示器。 */
-function NanaContextUsageRing({ percent }: { percent: number }) {
-    const clamped = Math.min(100, Math.max(0, Math.round(percent)));
+export type NanaContextUsageSegment = {
+    key: string;
+    label: string;
+    color: string;
+    tokens: number;
+};
+
+export type NanaContextUsage = {
+    /** 当前会话上下文窗口上限（Token 数，默认 32000）。 */
+    maxTokens: number;
+    /** 各部分上下文占用明细。 */
+    segments: NanaContextUsageSegment[];
+};
+
+function formatTokenCount(tokens: number): string {
+    if (tokens >= 1000) {
+        return `${(tokens / 1000).toFixed(1)}K`;
+    }
+    return `${Math.round(tokens)}`;
+}
+
+/**
+ * 统一的「上下文用量」环形指示器 + 点击详情弹层：
+ * 展示总百分比、已使用/上限 Token、分段彩色进度条及各类别占比明细。
+ */
+export function NanaContextUsagePopover({
+    usage,
+    triggerColor,
+}: {
+    usage: NanaContextUsage;
+    triggerColor?: string;
+}) {
+    const [open, setOpen] = useState(false);
+    const maxTokens = Math.max(1, usage.maxTokens);
+    const usedTokens = usage.segments.reduce((sum, item) => sum + Math.max(0, item.tokens), 0);
+    const rawPercent = (usedTokens / maxTokens) * 100;
+    const clampedPercent = Math.min(100, Math.max(0, rawPercent));
+    const ringPercent = Math.round(clampedPercent);
+    const displayPercent = clampedPercent === 0 ? "0%" : `${clampedPercent.toFixed(1)}%`;
+
     const radius = 6;
     const circumference = 2 * Math.PI * radius;
-    const dashOffset = circumference * (1 - clamped / 100);
+    const dashOffset = circumference * (1 - clampedPercent / 100);
+
+    const rows = usage.segments.map((item) => {
+        const pct = Math.min(100, Math.max(0, (Math.max(0, item.tokens) / maxTokens) * 100));
+        return { ...item, percent: pct };
+    });
+
+    const popoverContent = (
+        <div className="w-[260px] select-none">
+            <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[var(--studio-muted)]">上下文用量</span>
+                <button
+                    type="button"
+                    onClick={() => setOpen(false)}
+                    className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-[var(--studio-muted)]! hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]!"
+                    aria-label="关闭上下文用量面板"
+                >
+                    <X className="size-3.5" />
+                </button>
+            </div>
+
+            <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-xl font-semibold leading-none tabular-nums text-[var(--studio-ink)]">
+                    {displayPercent}
+                </span>
+                <span className="text-xs tabular-nums text-[var(--studio-muted)]">
+                    已使用 {formatTokenCount(usedTokens)} / {formatTokenCount(maxTokens)}
+                </span>
+            </div>
+
+            <div className="mt-2.5 flex h-2 w-full gap-[2px] overflow-hidden rounded-full bg-[var(--studio-surface-soft)]">
+                {rows
+                    .filter((item) => item.percent > 0)
+                    .map((item) => (
+                        <span
+                            key={item.key}
+                            className="h-full rounded-full transition-[width] duration-200"
+                            style={{
+                                width: `${Math.max(item.percent, 1.2)}%`,
+                                background: item.color,
+                            }}
+                            title={`${item.label}：${item.percent.toFixed(1)}%`}
+                        />
+                    ))}
+            </div>
+
+            <div className="mt-3.5 space-y-2">
+                {rows.map((item) => (
+                    <div key={item.key} className="flex items-center justify-between gap-2 text-xs">
+                        <span className="flex min-w-0 items-center gap-2 text-[var(--studio-text)]">
+                            <span
+                                className="size-2 shrink-0 rounded-full"
+                                style={{ background: item.color }}
+                                aria-hidden="true"
+                            />
+                            <span className="truncate">{item.label}</span>
+                        </span>
+                        <span className="shrink-0 tabular-nums text-[var(--studio-muted)]">
+                            {item.percent.toFixed(1)}%
+                        </span>
+                    </div>
+                ))}
+            </div>
+
+            {clampedPercent >= 80 ? (
+                <div className="mt-3 border-t border-[var(--studio-line)] pt-2 text-[11px] text-amber-600 dark:text-amber-400">
+                    上下文接近上限，建议开启新对话释放空间
+                </div>
+            ) : null}
+        </div>
+    );
+
     return (
-        <Tooltip title={clamped >= 80 ? `当前会话上下文占用约 ${clamped}%，建议开启新对话释放上下文` : `当前会话上下文占用约 ${clamped}%`}>
-            <span className="inline-flex shrink-0 items-center gap-1 px-1 text-[11px] tabular-nums text-[var(--studio-muted)]">
+        <Popover
+            trigger="click"
+            placement="topRight"
+            open={open}
+            onOpenChange={setOpen}
+            content={popoverContent}
+        >
+            <button
+                type="button"
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[11px]! tabular-nums text-[var(--studio-muted)]! transition-colors hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]!"
+                style={triggerColor ? { color: triggerColor } : undefined}
+                title={`上下文用量 ${displayPercent}（点击查看明细）`}
+                aria-label={`上下文用量 ${displayPercent}`}
+            >
                 <svg width="16" height="16" viewBox="0 0 16 16" className="-rotate-90" aria-hidden="true">
                     <circle cx="8" cy="8" r={radius} fill="none" stroke="currentColor" strokeOpacity="0.2" strokeWidth="2" />
                     <circle
@@ -413,22 +533,22 @@ function NanaContextUsageRing({ percent }: { percent: number }) {
                         cy="8"
                         r={radius}
                         fill="none"
-                        stroke={clamped >= 80 ? "#f59e0b" : "currentColor"}
+                        stroke={clampedPercent >= 80 ? "#f59e0b" : "currentColor"}
                         strokeWidth="2"
                         strokeDasharray={circumference}
                         strokeDashoffset={dashOffset}
                         strokeLinecap="round"
                     />
                 </svg>
-                <span>{clamped}%</span>
-            </span>
-        </Tooltip>
+                <span className="hidden @[295px]:inline">{ringPercent}%</span>
+            </button>
+        </Popover>
     );
 }
 
 /**
  * 与画布 `AgentChatComposer` 一致的底部圆角输入卡片容器：
- * 顶部上下文胶囊、无边框输入区、底部左侧快捷工具胶囊 + 右侧内联模型选择器、上下文占用环与圆形发送按钮。
+ * 顶部上下文胶囊、无边框输入区、底部左侧快捷工具胶囊 + 右侧内联模型选择器、上下文用量环与圆形发送按钮。
  */
 export function NanaComposerShell({
     topBar,
@@ -440,7 +560,7 @@ export function NanaComposerShell({
     canSubmit,
     leftControls,
     rightControls,
-    contextUsagePercent,
+    contextUsage,
     submitIcon,
     submitLabel,
     onChange,
@@ -455,7 +575,7 @@ export function NanaComposerShell({
     canSubmit: boolean;
     leftControls?: ReactNode;
     rightControls?: ReactNode;
-    contextUsagePercent?: number;
+    contextUsage?: NanaContextUsage;
     submitIcon?: ReactNode;
     submitLabel?: string;
     onChange: (value: string) => void;
@@ -464,7 +584,7 @@ export function NanaComposerShell({
     const translate = useTranslation();
     return (
         <div className="shrink-0 border-t border-[var(--studio-line)] px-2 pb-2 pt-2">
-            <div className="rounded-2xl border border-[var(--studio-line-strong)] bg-[var(--studio-panel-solid)] p-3 shadow-lg transition-colors focus-within:border-[var(--studio-primary-line)]">
+            <div className="@container rounded-2xl border border-[var(--studio-line-strong)] bg-[var(--studio-panel-solid)] p-3 shadow-lg transition-colors focus-within:border-[var(--studio-primary-line)]">
                 {topBar ? <div className="mb-2 flex flex-wrap items-center gap-1.5">{topBar}</div> : null}
                 {extraBar ? <div className="mb-2">{extraBar}</div> : null}
 
@@ -483,11 +603,11 @@ export function NanaComposerShell({
                     className="w-full resize-none bg-transparent text-sm leading-6 text-[var(--studio-ink)] outline-none placeholder:text-[var(--studio-faint)] disabled:opacity-60"
                 />
 
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 flex-wrap items-center gap-1">{leftControls}</div>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                <div className="mt-2 flex items-center justify-between gap-1.5">
+                    <div className="flex shrink-0 items-center gap-1">{leftControls}</div>
+                    <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-1">
                         {rightControls}
-                        {typeof contextUsagePercent === "number" ? <NanaContextUsageRing percent={contextUsagePercent} /> : null}
+                        {contextUsage ? <NanaContextUsagePopover usage={contextUsage} /> : null}
                         <Button
                             type="primary"
                             shape="circle"

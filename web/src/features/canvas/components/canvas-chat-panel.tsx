@@ -163,12 +163,21 @@ export function CanvasChatPanel({
         ],
         [activeThinking, completedThinkings],
     );
-    const computedContextUsage = useMemo(() => {
-        if (typeof contextUsagePercent === "number") return contextUsagePercent;
-        const charCount = messages.reduce((sum, item) => sum + item.text.length, 0) + selectedNodes.length * 180;
-        if (charCount === 0) return 0;
-        return Math.min(99, Math.max(1, Math.round((charCount / 2 / 32000) * 100)));
-    }, [contextUsagePercent, messages, selectedNodes.length]);
+    const computedContextUsageDetail = useMemo(() => {
+        const systemTokens = 820;
+        const nodeTokens = Math.round(((selectedNodes.length + droppedNodes.length) * 180) / 2);
+        const historyTokens = Math.round(messages.reduce((sum, item) => sum + item.text.length, 0) / 2);
+        const skillTokens = (selectedSkill ? 360 : 0) + selectedStyles.length * 120;
+        return {
+            maxTokens: 32000,
+            segments: [
+                { key: "system", label: "系统提示词", color: "#6366f1", tokens: systemTokens },
+                { key: "nodes", label: "画布节点上下文", color: "#10b981", tokens: nodeTokens },
+                { key: "messages", label: "对话消息", color: "#f59e0b", tokens: historyTokens },
+                { key: "skills", label: "技能与风格", color: "#ec4899", tokens: skillTokens },
+            ],
+        };
+    }, [droppedNodes.length, messages, selectedNodes.length, selectedSkill, selectedStyles.length]);
 
     useEffect(() => {
         if (initialPromptAppliedRef.current || !initialPrompt) return;
@@ -584,8 +593,9 @@ export function CanvasChatPanel({
                     skillOptions={skillOptions}
                     selectedSkill={selectedSkill}
                     onSkillSelect={onSkillSelect}
-                    contextUsagePercent={computedContextUsage}
-                    left={<ModelPicker config={config} value={model} onChange={onModelChange} capability="text" showChannel={false} className="h-7 max-w-[140px]" placeholder={translate("canvas.selectTextModel")} onMissingConfig={onMissingConfig} />}
+                    contextUsagePercent={contextUsagePercent}
+                    contextUsage={computedContextUsageDetail}
+                    left={<ModelPicker config={config} value={model} onChange={onModelChange} capability="text" showChannel={false} className="h-7 min-w-0 max-w-[140px] px-2.5" placeholder={translate("canvas.selectTextModel")} onMissingConfig={onMissingConfig} />}
                 />
             </div>
             <CreationSettingsModal open={modelSettingsOpen} title={translate("canvas.modelSettings")} onClose={() => {

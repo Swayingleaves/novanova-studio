@@ -13,6 +13,7 @@ import { buildCanvasAgentMentionCandidates } from "../utils/canvas-agent-mention
 import { CanvasAgentMentionInput } from "./canvas-agent-mention-input";
 import type { GenerationStyleOption } from "@/services/api/server";
 import { GenerationStyleChips, GenerationStyleMenu } from "@/features/generation/components/generation-style-picker";
+import { NanaContextUsagePopover, type NanaContextUsage } from "@/shared/components/nana-agent-ui";
 import { filterGenerationStyles, MAX_GENERATION_STYLE_SELECTION_COUNT } from "@/features/generation/lib/generation-style-library";
 import { getStyleCommandRange, parseGenerationStyleMessage, parseGroupedGenerationStyleMessage, removeStyleCommand } from "@/features/generation/lib/style-command";
 
@@ -58,6 +59,7 @@ type AgentChatComposerProps = {
     selectedSkill?: CanvasAgentSkillOption | null;
     onSkillSelect?: (skill: CanvasAgentSkillOption | null) => void;
     contextUsagePercent?: number;
+    contextUsage?: NanaContextUsage;
 };
 
 export function AgentChatComposer({
@@ -93,6 +95,7 @@ export function AgentChatComposer({
     selectedSkill = null,
     onSkillSelect,
     contextUsagePercent,
+    contextUsage,
 }: AgentChatComposerProps) {
     const translate = useTranslation();
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -283,7 +286,7 @@ export function AgentChatComposer({
 
     return (
         <div className="px-2 pb-2 pt-2" onWheelCapture={(event) => event.stopPropagation()}>
-            <div className="rounded-2xl border p-3 shadow-lg" style={{ background: theme.toolbar.panel, borderColor: theme.node.stroke }}>
+            <div className="@container rounded-2xl border p-3 shadow-lg" style={{ background: theme.toolbar.panel, borderColor: theme.node.stroke }}>
                 {/* 顶部画布选中节点上下文胶囊 */}
                 <div className="mb-2 flex flex-wrap items-center gap-1.5">
                     {selectedNodes.length > 0 ? (
@@ -353,8 +356,8 @@ export function AgentChatComposer({
                 />
 
                 {/* 底部控制栏 */}
-                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 flex-wrap items-center gap-1">
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex shrink-0 items-center gap-0.5">
                         {onAddFiles ? (
                             <>
                                 <input
@@ -379,15 +382,16 @@ export function AgentChatComposer({
                                 <button
                                     type="button"
                                     onClick={() => onApprovalModeChange(approvalActive ? "auto" : "manual")}
-                                    className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs! transition-colors"
+                                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border px-1.5 @[360px]:px-2.5 text-xs! transition-colors"
                                     style={{
                                         borderColor: approvalActive ? "color-mix(in srgb, #f59e0b 45%, transparent)" : "transparent",
                                         background: approvalActive ? "color-mix(in srgb, #f59e0b 16%, transparent)" : "transparent",
                                         color: approvalActive ? "#f59e0b" : theme.node.muted,
                                     }}
+                                    aria-label="审批模式"
                                 >
                                     <ShieldCheck className="size-3.5" />
-                                    <span>审批</span>
+                                    <span className="hidden @[360px]:inline">审批</span>
                                 </button>
                             </Tooltip>
                         ) : null}
@@ -400,17 +404,20 @@ export function AgentChatComposer({
                                 placement="topLeft"
                                 content={skillPopoverContent}
                             >
-                                <button
-                                    type="button"
-                                    className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-xs! transition-opacity hover:opacity-100 opacity-80"
-                                    style={{
-                                        color: selectedSkill ? theme.node.text : theme.node.muted,
-                                        background: selectedSkill ? `color-mix(in srgb, ${theme.node.text} 10%, transparent)` : "transparent",
-                                    }}
-                                >
-                                    <Boxes className="size-3.5" />
-                                    <span>技能</span>
-                                </button>
+                                <Tooltip title="选择技能包">
+                                    <button
+                                        type="button"
+                                        className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-1.5 @[360px]:px-2 text-xs! transition-opacity hover:opacity-100 opacity-80"
+                                        style={{
+                                            color: selectedSkill ? theme.node.text : theme.node.muted,
+                                            background: selectedSkill ? `color-mix(in srgb, ${theme.node.text} 10%, transparent)` : "transparent",
+                                        }}
+                                        aria-label="技能"
+                                    >
+                                        <Boxes className="size-3.5" />
+                                        <span className="hidden @[360px]:inline">技能</span>
+                                    </button>
+                                </Tooltip>
                             </Popover>
                         ) : null}
 
@@ -419,11 +426,12 @@ export function AgentChatComposer({
                                 <button
                                     type="button"
                                     onClick={() => onAgentModeChange(agentMode === "agent" ? "chat" : "agent")}
-                                    className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-xs! transition-opacity hover:opacity-100 opacity-80"
+                                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-1.5 @[360px]:px-2 text-xs! transition-opacity hover:opacity-100 opacity-80"
                                     style={{ color: theme.node.muted }}
+                                    aria-label={agentMode === "agent" ? "默认规划模式" : "直出模式"}
                                 >
                                     <SlidersHorizontal className="size-3.5" />
-                                    <span>{agentMode === "agent" ? "默认" : "直出"}</span>
+                                    <span className="hidden @[360px]:inline">{agentMode === "agent" ? "默认" : "直出"}</span>
                                 </button>
                             </Tooltip>
                         ) : null}
@@ -454,9 +462,13 @@ export function AgentChatComposer({
                         />
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-1">
                         {left}
-                        {clampedUsage !== null ? <ContextUsageRing percent={clampedUsage} theme={theme} /> : null}
+                        {contextUsage ? (
+                            <NanaContextUsagePopover usage={contextUsage} triggerColor={theme.node.muted} />
+                        ) : clampedUsage !== null ? (
+                            <ContextUsageRing percent={clampedUsage} theme={theme} />
+                        ) : null}
                         {sending ? (
                             <>
                                 {onStop ? (

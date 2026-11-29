@@ -151,13 +151,21 @@ export function ComicDramaAgentPanel({
         return items.slice(0, 3);
     }, [episodeShots.length, selectedShot]);
 
-    // 估算当前漫剧会话与本集分镜上下文的占用百分比（与画布 Nana助手口径一致：按 32k 窗口折算）。
-    const contextUsagePercent = useMemo(() => {
-        const recentHistoryChars = messages.slice(-12).reduce((sum, item) => sum + Math.min(item.text.length, 800), 0);
-        const shotContextChars = episodeShots.length * 220 + mentionedShotIds.length * 160;
-        const totalChars = recentHistoryChars + shotContextChars;
-        if (totalChars === 0) return 0;
-        return Math.min(99, Math.max(1, Math.round((totalChars / 2 / 32000) * 100)));
+    // 按分类估算当前漫剧助手的上下文 Token 占用（32K 窗口，与服务端实际注入上下文对齐）。
+    const contextUsage = useMemo(() => {
+        const systemTokens = 560;
+        const shotTokens = Math.round((episodeShots.length * 220) / 2);
+        const mentionTokens = Math.round((mentionedShotIds.length * 160) / 2);
+        const historyTokens = Math.round(messages.slice(-12).reduce((sum, item) => sum + Math.min(item.text.length, 800), 0) / 2);
+        return {
+            maxTokens: 32000,
+            segments: [
+                { key: "system", label: "系统提示词", color: "#6366f1", tokens: systemTokens },
+                { key: "shots", label: "当前分集分镜", color: "#10b981", tokens: shotTokens },
+                { key: "messages", label: "对话消息", color: "#f59e0b", tokens: historyTokens },
+                { key: "mentions", label: "@ 引用镜头", color: "#8b5cf6", tokens: mentionTokens },
+            ],
+        };
     }, [episodeShots.length, mentionedShotIds.length, messages]);
 
     const handleSend = async (overrideText?: string) => {
@@ -371,10 +379,20 @@ export function ComicDramaAgentPanel({
                 onSubmit={() => void handleSend()}
                 topBar={
                     <>
-                        <span className="inline-flex max-w-[180px] items-center gap-1 rounded-md border border-[var(--studio-line)] bg-[color-mix(in_srgb,var(--studio-ink)_6%,transparent)] px-2 py-0.5 text-[11px] text-[var(--studio-ink)]">
+                        <span className="inline-flex max-w-[175px] items-center gap-1 rounded-md border border-[var(--studio-line)] bg-[color-mix(in_srgb,var(--studio-ink)_6%,transparent)] px-2 py-0.5 text-[11px] text-[var(--studio-ink)]">
                             <Clapperboard className="size-3 shrink-0 opacity-70" />
                             <span className="truncate">{episodeTitle}</span>
                         </span>
+                        <button
+                            type="button"
+                            onClick={onAttachCurrentShot}
+                            disabled={!selectedShot}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-dashed border-[var(--studio-line)] px-2 py-0.5 text-[11px]! text-[var(--studio-muted)]! transition-colors hover:border-[var(--studio-primary-line)] hover:text-[var(--studio-ink)]! disabled:cursor-not-allowed disabled:opacity-40"
+                            title={selectedShot ? `引用当前镜头 #${selectedShot.shotNumber}` : "请先在左侧选中一个镜头"}
+                        >
+                            <AtSign className="size-3 shrink-0 opacity-70" />
+                            <span>引用当前镜</span>
+                        </button>
                         {mentionedShotIds.map((shotId) => {
                             const shot = episodeShots.find((item) => item.id === shotId);
                             if (!shot) return null;
@@ -402,49 +420,40 @@ export function ComicDramaAgentPanel({
                     </>
                 }
                 leftControls={
-                    <>
-                        <button
-                            type="button"
-                            onClick={onAttachCurrentShot}
-                            disabled={!selectedShot}
-                            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2 text-xs! text-[var(--studio-muted)]! opacity-85 transition hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]! hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-35"
-                        >
-                            <AtSign className="size-3.5" />
-                            <span>引用当前镜</span>
-                        </button>
-
-                        <Popover
-                            open={quickMenuOpen}
-                            onOpenChange={setQuickMenuOpen}
-                            trigger="click"
-                            placement="topLeft"
-                            content={
-                                <div className="w-72 space-y-1">
-                                    <div className="mb-1 text-[11px] font-semibold text-[var(--studio-muted)]">快捷指令</div>
-                                    {quickPrompts.map((prompt) => (
-                                        <button
-                                            key={prompt}
-                                            type="button"
-                                            onClick={() => void handleSend(prompt)}
-                                            className="block w-full cursor-pointer rounded-md px-2.5 py-1.5 text-left text-xs! leading-5 text-[var(--studio-ink)]! transition-colors hover:bg-[var(--studio-surface-hover)]"
-                                        >
-                                            {prompt}
-                                        </button>
-                                    ))}
-                                </div>
-                            }
-                        >
+                    <Popover
+                        open={quickMenuOpen}
+                        onOpenChange={setQuickMenuOpen}
+                        trigger="click"
+                        placement="topLeft"
+                        content={
+                            <div className="w-72 space-y-1">
+                                <div className="mb-1 text-[11px] font-semibold text-[var(--studio-muted)]">快捷指令</div>
+                                {quickPrompts.map((prompt) => (
+                                    <button
+                                        key={prompt}
+                                        type="button"
+                                        onClick={() => void handleSend(prompt)}
+                                        className="block w-full cursor-pointer rounded-md px-2.5 py-1.5 text-left text-xs! leading-5 text-[var(--studio-ink)]! transition-colors hover:bg-[var(--studio-surface-hover)]"
+                                    >
+                                        {prompt}
+                                    </button>
+                                ))}
+                            </div>
+                        }
+                    >
+                        <Tooltip title="快捷指令">
                             <button
                                 type="button"
-                                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2 text-xs! text-[var(--studio-muted)]! opacity-85 transition hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]! hover:opacity-100"
+                                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full px-1.5 @[315px]:px-2 text-xs! text-[var(--studio-muted)]! opacity-85 transition hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]! hover:opacity-100"
+                                aria-label="快捷指令"
                             >
                                 <Sparkles className="size-3.5" />
-                                <span>快捷指令</span>
+                                <span className="hidden @[315px]:inline">快捷</span>
                             </button>
-                        </Popover>
-                    </>
+                        </Tooltip>
+                    </Popover>
                 }
-                contextUsagePercent={contextUsagePercent}
+                contextUsage={contextUsage}
                 rightControls={
                     <ModelPicker
                         config={config}
@@ -452,7 +461,7 @@ export function ComicDramaAgentPanel({
                         onChange={setModel}
                         capability="text"
                         showChannel={false}
-                        className="h-7 max-w-[156px]"
+                        className="h-7 min-w-0 max-w-[168px] px-2.5"
                         placeholder={translate("canvas.selectTextModel")}
                     />
                 }
