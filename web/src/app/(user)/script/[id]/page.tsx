@@ -87,6 +87,22 @@ export default function ScriptWorkspacePage() {
     const [entering, setEntering] = useState(false);
     const [sourceFocus, setSourceFocus] = useState<ScriptSourceFocus | null>(null);
     const {
+        width: directoryWidth,
+        isResizing: directoryResizing,
+        minWidth: directoryMinWidth,
+        maxWidth: directoryMaxWidth,
+        startResize: startDirectoryResize,
+        resizeWithKeyboard: resizeDirectoryWithKeyboard,
+        resetWidth: resetDirectoryWidth,
+    } = useResizableRightPanel({
+        side: "left",
+        defaultWidth: 260,
+        minWidth: 200,
+        maxWidth: 420,
+        minMainWidth: 740,
+        storageKey: "novanova:script-directory-width",
+    });
+    const {
         width: assistantWidth,
         isResizing: assistantResizing,
         minWidth: assistantMinWidth,
@@ -98,7 +114,7 @@ export default function ScriptWorkspacePage() {
         defaultWidth: 380,
         minWidth: 320,
         maxWidth: 720,
-        minMainWidth: 620,
+        minMainWidth: directoryWidth + 420,
         storageKey: "novanova:script-nana-width",
     });
 
@@ -309,8 +325,31 @@ export default function ScriptWorkspacePage() {
             {saveStatus === "error" ? <Alert banner type="error" title={saveError || translate("script.saveFailedYourEditsRemainOnThisPage")} action={<Button size="small" onClick={retrySave}>{translate("script.retrySave")}</Button>} /> : null}
             {saveStatus === "conflict" ? <Alert banner type="warning" title={translate("script.theCloudVersionWasUpdatedElsewhereYourEditsRemainHere")} action={<Button size="small" onClick={() => modal.confirm({ title: translate("script.reloadCloudVersion"), content: translate("script.unsavedChangesOnThisPageWillBeLostCopyImportant"), okText: translate("script.confirmReload"), cancelText: translate("script.cancel"), onOk: () => reloadProject() })}>{translate("script.reloadCloudVersion_2c8fdf")}</Button>} /> : null}
 
-            <div className={`grid min-h-0 flex-1 lg:grid-cols-[260px_minmax(0,1fr)] ${AI_PANEL_SECTIONS.includes(section) ? "xl:grid-cols-[260px_minmax(0,1fr)_auto]" : ""}`}>
-                <aside className="hidden min-h-0 overflow-y-auto border-r border-[var(--studio-line)] bg-[var(--studio-panel-solid)] p-3 lg:block"><Directory section={section} selectedEpisodeId={selectedEpisodeId} selectedSceneId={selectedSceneId} expandedEpisodeIds={expandedEpisodeIds} onToggleEpisode={toggleEpisodeExpansion} onSelectSection={selectSection} onSelectEpisode={(episodeId) => { selectEpisode(episodeId); setSection("episodes"); }} onSelectScene={(episodeId, sceneId) => { selectScene(sceneId, episodeId); setSection("episodes"); }} onCreatedScene={(episodeId, sceneId) => { selectScene(sceneId, episodeId); setSceneEditRequestId(sceneId); setSection("episodes"); }} /></aside>
+            <div className={`grid min-h-0 flex-1 lg:grid-cols-[auto_minmax(0,1fr)] ${AI_PANEL_SECTIONS.includes(section) ? "xl:grid-cols-[auto_minmax(0,1fr)_auto]" : ""}`}>
+                <aside
+                    className={`relative hidden h-full min-h-0 shrink-0 flex-col border-r border-[var(--studio-line)] bg-[var(--studio-panel-solid)] lg:flex ${directoryResizing ? "select-none" : "transition-[width] duration-150 ease-out motion-reduce:transition-none"}`}
+                    style={{ width: directoryWidth }}
+                >
+                    <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-3">
+                        <Directory section={section} selectedEpisodeId={selectedEpisodeId} selectedSceneId={selectedSceneId} expandedEpisodeIds={expandedEpisodeIds} onToggleEpisode={toggleEpisodeExpansion} onSelectSection={selectSection} onSelectEpisode={(episodeId) => { selectEpisode(episodeId); setSection("episodes"); }} onSelectScene={(episodeId, sceneId) => { selectScene(sceneId, episodeId); setSection("episodes"); }} onCreatedScene={(episodeId, sceneId) => { selectScene(sceneId, episodeId); setSceneEditRequestId(sceneId); setSection("episodes"); }} />
+                    </div>
+                    <button
+                        type="button"
+                        className="group absolute inset-y-0 right-0 z-40 w-3 translate-x-1/2 cursor-col-resize touch-none outline-none"
+                        onPointerDown={startDirectoryResize}
+                        onKeyDown={resizeDirectoryWithKeyboard}
+                        onDoubleClick={resetDirectoryWidth}
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label="调整剧本目录宽度"
+                        aria-valuemin={directoryMinWidth}
+                        aria-valuemax={Math.round(directoryMaxWidth)}
+                        aria-valuenow={Math.round(directoryWidth)}
+                        title={translate("canvas.dragToResizeDoubleClickToReset")}
+                    >
+                        <span className="absolute left-1/2 top-1/2 h-12 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--studio-muted)] opacity-0 transition-opacity group-hover:opacity-60 group-focus-visible:opacity-80 group-active:opacity-100" />
+                    </button>
+                </aside>
                 {section === "episodes" ? <ScriptEpisodeReader selectedEpisodeId={selectedEpisodeId} selectedSceneId={selectedSceneId} sceneEditRequestId={sceneEditRequestId} onSceneEditRequestHandled={() => setSceneEditRequestId("")} onSelectEpisode={selectEpisode} onSelectScene={selectScene} onOpenAiGeneration={() => setAssistantOpen(true)} /> : section === "outline" ? <ScriptOutlineWorkspace key={project.id} onOpenAiGeneration={() => setAssistantOpen(true)} /> : section === "source" ? <ScriptSourcePanel focus={sourceFocus} /> : section === "storyBible" ? <StoryBiblePanel onOpenSource={(start, end) => { setSourceFocus({ start, end, key: nanoid() }); setSection("source"); }} /> : section === "adaptation" ? <NovelAdaptationPanel onOpenStoryBible={() => setSection("storyBible")} /> : <>
                     <section className="min-h-0 overflow-y-auto p-4 sm:p-6"><div className="mx-auto max-w-5xl rounded-xl border border-[var(--studio-line)] bg-[var(--studio-panel-solid)] p-4 sm:p-6"><ScriptSectionEditor section={section} /></div></section>
                 </>}

@@ -43,6 +43,7 @@ import {
 } from "@/shared/components/nana-agent-ui";
 import { isScriptAiDraftStale } from "../lib/script-episode-editing";
 import { SCRIPT_AI_ACTIONS } from "../lib/script-ai-actions";
+import { ScriptDraftDiffView } from "./script-draft-diff-view";
 import { useScriptStore } from "../stores/use-script-store";
 import type {
     OutlineSection,
@@ -113,6 +114,25 @@ type ParsedMessageMeta = {
     actionLabel?: string;
     targetLabel?: string;
 };
+
+/** 对话框内联待确认操作（替代所有确认弹窗，统一在对话流中完成确认）。 */
+type PendingChatConfirmation =
+    | {
+          kind: "generateDraft";
+          actionType: string;
+          actionLabel: string;
+          actionInstruction: string;
+          target: { targetType: string; targetId?: string; label: string };
+          model: string;
+          cost: string | number;
+          durationSeconds?: number;
+          clearComposerAfterStart?: boolean;
+      }
+    | {
+          kind: "overwriteWrite";
+          write: ScriptAgentProposedWrite;
+          conflicts: string[];
+      };
 
 /** 故事概览字段中文名，用于写入提案预览与覆盖冲突提示。 */
 const OVERVIEW_FIELD_LABELS: Record<string, string> = {
@@ -347,103 +367,11 @@ function parseMessageMeta(raw?: string | null): ParsedMessageMeta {
     }
 }
 
-/** 草稿顶层字段的中文名，用于把草稿讲成人话。 */
-const getDraftFieldLabels = (translate = translateMessage): Record<string, string> => ({
-    candidates: translate("script.storyDirections"), sections: translate("script.outlineSections"), events: translate("script.keyEvents"),
-    characters: translate("script.character"), relations: translate("script.characterRelationships"), worldSetting: translate("script.worldTone"),
-    worldItems: translate("script.worldEntries"), locations: translate("script.location"), episodes: translate("script.episode"),
-    episode: translate("script.episodeInformation"), scenes: translate("script.scene"), blocks: translate("script.textBlock"),
-});
-
-/** 常见字段的中文名；未收录的字段直接显示原键名，好过让用户猜。 */
-const getDraftValueLabels = (translate = translateMessage): Record<string, string> => ({
-    title: translate("script.title"), logline: translate("script.logline"), synopsis: translate("script.synopsis"), contentType: translate("script.contentFormat"),
-    genre: translate("script.genre"), narrativeStyle: translate("script.narrativeStyle"), theme: translate("script.theme"), mainPlot: translate("script.mainPlot"),
-    mainConflict: translate("script.centralConflict"), endingDirection: translate("script.endingDirection"), targetEpisodeCount: translate("script.targetEpisodes"),
-    targetDurationSeconds: translate("script.targetDurationSeconds"), era: translate("script.era"), region: translate("script.region"),
-    socialBackground: translate("script.socialBackground"), overallTone: translate("script.overallTone"), summary: translate("script.plotSummary"),
-    keyEvents: translate("script.keyEvents"), climax: translate("script.climax"), endingHook: translate("script.cliffhanger"), episodeNumber: translate("script.episodeNumber"),
-    name: translate("script.name"), description: translate("script.description"), content: translate("script.content"), identity: translate("script.identity"),
-});
-
-/** 条目显示名：优先名称类字段，退回标题，最后用标识。 */
-function draftEntryLabel(entry: Record<string, unknown>, translate = translateMessage) {
-    const name = entry.name ?? entry.title ?? entry.summary;
-    return String(typeof name === "string" && name.trim() ? name : entry.id ?? translate("script.untitled"));
-}
-
-/** 该字段在正式内容里已有的条目标识，用于区分「新增」与「更新」。 */
-function draftExistingIds(sourceData: Record<string, unknown> | null | undefined, key: string) {
-    const source = sourceData?.[key];
-    if (!Array.isArray(source)) return new Set<string>();
-    return new Set(source.map((item) => (item && typeof item === "object" ? String((item as Record<string, unknown>).id ?? "") : "")));
-}
-
-type DraftSummaryGroup = { label: string; added: string[]; updated: string[]; values: string[] };
-
-/** 把草稿讲成「哪一类、动了几项、分别是谁」，避免让用户直接读 JSON。 */
-function summarizeDraft(sourceData: Record<string, unknown> | null | undefined, draftData: Record<string, unknown> | null | undefined, translate = translateMessage): DraftSummaryGroup[] {
-    if (!draftData || typeof draftData !== "object") return [];
-    const groups: DraftSummaryGroup[] = [];
-    for (const [key, value] of Object.entries(draftData)) {
-        const label = getDraftFieldLabels(translate)[key] || getDraftValueLabels(translate)[key] || key;
-        if (Array.isArray(value)) {
-            const existing = draftExistingIds(sourceData, key);
-            const added: string[] = [];
-            const updated: string[] = [];
-            for (const item of value) {
-                if (!item || typeof item !== "object") continue;
-                const entry = item as Record<string, unknown>;
-                (existing.has(String(entry.id ?? "")) ? updated : added).push(draftEntryLabel(entry, translate));
-            }
-            if (added.length || updated.length) groups.push({ label, added, updated, values: [] });
-        } else if (value && typeof value === "object") {
-            const values = Object.entries(value as Record<string, unknown>)
-                .filter(([, item]) => item !== null && item !== undefined && item !== "" && typeof item !== "object")
-                .map(([field, item]) => `${getDraftValueLabels(translate)[field] || field}：${String(item).slice(0, 80)}`);
-            const listFields = Object.entries(value as Record<string, unknown>)
-                .filter(([, item]) => Array.isArray(item) && (item as unknown[]).length > 0)
-                .map(([field, item]) => translate("script.countCountItems", { value0: getDraftValueLabels(translate)[field] || field, value1: (item as unknown[]).length }));
-            if (values.length || listFields.length) groups.push({ label, added: [], updated: [], values: [...values, ...listFields] });
-        }
-    }
-    return groups;
-}
-
-/** 单组最多直接列出的条目数，超出只显示数量。 */
-const DRAFT_SUMMARY_MAX_ITEMS = 12;
-
-/** 草稿差异摘要：默认让人一眼看懂改了什么，原始 JSON 收进折叠区。 */
-function DraftDiffSummary({ sourceData, draftData }: { sourceData: Record<string, unknown>; draftData: Record<string, unknown> }) {
-    const translate = useTranslation();
-    const groups = summarizeDraft(sourceData, draftData, translate);
-    if (!groups.length) return <Alert type="info" showIcon title={translate("script.noChangesToPreview")} description={translate("script.theModelReturnedNoRecognizableContentDiscardThisDraftAnd")} />;
-    return <div className="space-y-3">
-        <p className="text-xs text-[var(--studio-muted)]">{translate("script.changesFromThisDraftExpandTheRawJsonBelowFor")}</p>
-        {groups.map((group) => <div key={group.label} className="rounded-lg border border-[var(--studio-line)] p-3">
-            <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-medium text-[var(--studio-ink)]">{group.label}</span>
-                {group.added.length ? <Tag color="green" className="mr-0">{translate("script.addCount_d96dbf", { value0: group.added.length })}</Tag> : null}
-                {group.updated.length ? <Tag color="blue" className="mr-0">{translate("script.updateCount_370616", { value0: group.updated.length })}</Tag> : null}
-            </div>
-            {group.values.length ? <div className="mt-2 space-y-1">
-                {group.values.map((line, index) => <p key={index} className="break-words text-xs leading-5 text-[var(--studio-muted)]">{line}</p>)}
-            </div> : null}
-            {group.added.length || group.updated.length ? <div className="mt-2 space-y-1 text-xs">
-                {group.added.slice(0, DRAFT_SUMMARY_MAX_ITEMS).map((name, index) => <p key={`a${index}`} className="break-words text-[var(--studio-text)]"><span className="text-emerald-500">＋</span> {name}</p>)}
-                {group.added.length > DRAFT_SUMMARY_MAX_ITEMS ? <p className="text-[var(--studio-muted)]">{translate("script.countMoreAdditionsNotShown_4f4282", { value0: group.added.length - DRAFT_SUMMARY_MAX_ITEMS })}</p> : null}
-                {group.updated.slice(0, DRAFT_SUMMARY_MAX_ITEMS).map((name, index) => <p key={`u${index}`} className="break-words text-[var(--studio-text)]"><span className="text-[var(--studio-primary)]">～</span> {name}</p>)}
-                {group.updated.length > DRAFT_SUMMARY_MAX_ITEMS ? <p className="text-[var(--studio-muted)]">{translate("script.countMoreUpdatesNotShown_7d4532", { value0: group.updated.length - DRAFT_SUMMARY_MAX_ITEMS })}</p> : null}
-            </div> : null}
-        </div>)}
-    </div>;
-}
-
 /** 剧本工作台右侧 Nana助手对话面板（与画布 Nana助手保持一致的视觉、任务卡片与弹簧对话动效，完整保留全部 20 项动作与审核草稿流程）。 */
 export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { section: ScriptWorkspaceSection; selectedEpisodeId: string; cardTarget?: CardAiTarget }) {
     const translate = useTranslation();
     const assistantName = translate("script.aiScriptAssistant");
-    const { message, modal } = App.useApp();
+    const { message } = App.useApp();
     const config = useEffectiveConfig();
     const ensureModelConfiguration = useModelConfigurationGuard();
     const project = useScriptStore((state) => state.project);
@@ -461,6 +389,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     const [model, setModel] = useState("");
     const [applyingWriteId, setApplyingWriteId] = useState("");
     const [appliedWriteIds, setAppliedWriteIds] = useState<string[]>([]);
+    const [pendingConfirmation, setPendingConfirmation] = useState<PendingChatConfirmation | null>(null);
     const [showDraftsTray, setShowDraftsTray] = useState(false);
     const [actionsPopoverOpen, setActionsPopoverOpen] = useState(false);
 
@@ -530,6 +459,20 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
 
     const directionCandidates = useMemo(() => preview?.actionType === "storyDirections" && Array.isArray(preview.draftData.candidates)
         ? preview.draftData.candidates as Array<Record<string, unknown>> : [], [preview]);
+
+    /** 解析当前可编辑 JSON 供双栏差异视图实时联动；JSON 暂不合法时回退原始草稿。 */
+    const livePreviewDraftData = useMemo(() => {
+        if (!preview) return null;
+        if (!draftJson) return preview.draftData;
+        try {
+            const parsed = JSON.parse(draftJson) as unknown;
+            return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+                ? (parsed as Record<string, unknown>)
+                : preview.draftData;
+        } catch {
+            return preview.draftData;
+        }
+    }, [draftJson, preview]);
 
     const selectedDirectionIndex = useMemo(() => {
         if (!draftJson || preview?.actionType !== "storyDirections") return 0;
@@ -612,6 +555,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         setRunningActionLabel("");
         setSendingChat(false);
         setDiscardingId("");
+        setPendingConfirmation(null);
         setAppliedWriteIds(projectId ? readAppliedWriteIds(projectId) : []);
     }, [projectId]);
 
@@ -622,7 +566,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
 
     useEffect(() => {
         scrollToBottom();
-    }, [messages, sendingChat, runningDraft, scrollToBottom]);
+    }, [messages, sendingChat, runningDraft, pendingConfirmation, scrollToBottom]);
 
     if (!project) return null;
 
@@ -759,6 +703,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         }
     };
 
+    /** 发起草稿生成前的校验，通过后在对话流中插入内联确认卡片（不再弹出遮挡弹窗）。 */
     const executeAction = (params: {
         actionType: string;
         actionInstruction: string;
@@ -792,103 +737,104 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             ? (durationSeconds ?? episodeDurationSeconds)
             : undefined;
 
-        const runGenerateDraft = async () => {
-            if (!["saved", "idle"].includes(useScriptStore.getState().saveStatus)) {
-                message.warning(translate("script.theScriptHasNewUnsavedChangesSaveBeforeConfirmingAgain"));
-                return;
-            }
-            const latestProject = useScriptStore.getState().project;
-            if (!latestProject || latestProject.id !== project.id) {
-                message.warning(translate("script.theScriptProjectHasChangedStartTheAiActionAgain"));
-                return;
-            }
-            if (clearComposerAfterStart) {
-                setInputText("");
-            }
-            const cleanInstruction = actionInstruction.trim();
+        setPendingConfirmation({
+            kind: "generateDraft",
+            actionType,
+            actionLabel,
+            actionInstruction,
+            target: {
+                targetType: target.targetType,
+                targetId: target.targetId,
+                label: target.label || contextLabel,
+            },
+            model,
+            cost,
+            durationSeconds: effectiveDuration,
+            clearComposerAfterStart,
+        });
+    };
+
+    /** 用户在对话框确认卡片中点击「确认执行」后，正式调用草稿生成并在对话流中展示进度与结果卡片。 */
+    const runConfirmedDraftGeneration = async (confirmed: Extract<PendingChatConfirmation, { kind: "generateDraft" }>) => {
+        if (!["saved", "idle"].includes(useScriptStore.getState().saveStatus)) {
+            message.warning(translate("script.theScriptHasNewUnsavedChangesSaveBeforeConfirmingAgain"));
+            return;
+        }
+        const latestProject = useScriptStore.getState().project;
+        if (!latestProject || latestProject.id !== project.id) {
+            message.warning(translate("script.theScriptProjectHasChangedStartTheAiActionAgain"));
+            return;
+        }
+        if (confirmed.clearComposerAfterStart) {
+            setInputText("");
+        }
+        const cleanInstruction = confirmed.actionInstruction.trim();
+        setMessages((prev) => [
+            ...prev,
+            {
+                id: `local_act_u_${Date.now()}`,
+                role: "user",
+                text: cleanInstruction ? `【${confirmed.actionLabel}】${cleanInstruction}` : `【${confirmed.actionLabel}】按当前上下文生成审核草稿`,
+                createdAt: new Date().toISOString(),
+            },
+        ]);
+        const generation = ++requestGeneration.current;
+        setRunningDraft(true);
+        setRunningActionLabel(confirmed.actionLabel);
+        try {
+            const currentProjectId = latestProject.id;
+            const draft = await generateScriptDraft({
+                projectId: currentProjectId,
+                expectedRevision: latestProject.revision,
+                actionType: confirmed.actionType,
+                targetType: confirmed.target.targetType,
+                targetId: confirmed.target.targetId,
+                instruction: cleanInstruction,
+                model: confirmed.model,
+                episodeDurationSeconds: confirmed.durationSeconds,
+            });
+            if (generation !== requestGeneration.current || useScriptStore.getState().project?.id !== currentProjectId) return;
+            replaceDrafts([draft, ...useScriptStore.getState().drafts]);
+            const msgId = `local_act_a_${draft.id}`;
+            setAnimatingMsgId(msgId);
             setMessages((prev) => [
                 ...prev,
                 {
-                    id: `local_act_u_${Date.now()}`,
-                    role: "user",
-                    text: cleanInstruction ? `【${actionLabel}】${cleanInstruction}` : `【${actionLabel}】按当前上下文生成审核草稿`,
+                    id: msgId,
+                    role: "assistant",
+                    text: `已为「${confirmed.target.label}」生成「${confirmed.actionLabel}」审核草稿，请点击下方卡片预览差异并确认应用。`,
+                    meta: JSON.stringify({
+                        draftId: draft.id,
+                        actionType: confirmed.actionType,
+                        actionLabel: confirmed.actionLabel,
+                        targetLabel: confirmed.target.label,
+                    }),
                     createdAt: new Date().toISOString(),
                 },
             ]);
-            const generation = ++requestGeneration.current;
-            setRunningDraft(true);
-            setRunningActionLabel(actionLabel);
-            try {
-                const currentProjectId = latestProject.id;
-                const draft = await generateScriptDraft({
-                    projectId: currentProjectId,
-                    expectedRevision: latestProject.revision,
-                    actionType,
-                    targetType: target.targetType,
-                    targetId: target.targetId,
-                    instruction: cleanInstruction,
-                    model,
-                    episodeDurationSeconds: effectiveDuration,
-                });
-                if (generation !== requestGeneration.current || useScriptStore.getState().project?.id !== currentProjectId) return;
-                replaceDrafts([draft, ...useScriptStore.getState().drafts]);
-                const msgId = `local_act_a_${draft.id}`;
-                setAnimatingMsgId(msgId);
+            message.success(translate("script.aiDraftGeneratedReviewItBeforeApplying"));
+        } catch (error) {
+            if (generation === requestGeneration.current && useScriptStore.getState().project?.id === latestProject.id) {
+                const errMsg = error instanceof Error ? error.message : translate("script.aiActionFailed");
+                message.error(errMsg);
+                const errId = `local_act_err_${Date.now()}`;
+                setAnimatingMsgId(errId);
                 setMessages((prev) => [
                     ...prev,
                     {
-                        id: msgId,
+                        id: errId,
                         role: "assistant",
-                        text: `已为「${target.label || contextLabel}」生成「${actionLabel}」审核草稿，请点击下方卡片预览差异并确认应用。`,
-                        meta: JSON.stringify({
-                            draftId: draft.id,
-                            actionType,
-                            actionLabel,
-                            targetLabel: target.label || contextLabel,
-                        }),
+                        text: `「${confirmed.actionLabel}」草稿生成失败：${errMsg}`,
                         createdAt: new Date().toISOString(),
                     },
                 ]);
-                message.success(translate("script.aiDraftGeneratedReviewItBeforeApplying"));
-            } catch (error) {
-                if (generation === requestGeneration.current && useScriptStore.getState().project?.id === latestProject.id) {
-                    const errMsg = error instanceof Error ? error.message : translate("script.aiActionFailed");
-                    message.error(errMsg);
-                    const errId = `local_act_err_${Date.now()}`;
-                    setAnimatingMsgId(errId);
-                    setMessages((prev) => [
-                        ...prev,
-                        {
-                            id: errId,
-                            role: "assistant",
-                            text: `「${actionLabel}」草稿生成失败：${errMsg}`,
-                            createdAt: new Date().toISOString(),
-                        },
-                    ]);
-                }
-            } finally {
-                if (generation === requestGeneration.current) {
-                    setRunningDraft(false);
-                    setRunningActionLabel("");
-                }
             }
-        };
-
-        modal.confirm({
-            title: `${translate("script.generateAnAiDraft")} · ${actionLabel}`,
-            content: <div className="space-y-2 text-sm">
-                <p>目标：{target.label || contextLabel}</p>
-                <p>{translate("script.modelCount_d0ad77", { value0: modelOptionLabel(config, model) })}</p>
-                <p>{translate("script.estimatedCostCountCredits_ed4072", { value0: cost })}</p>
-                <p>{translate("script.aiResultsAreSavedAsReviewDraftsAndWillNot")}</p>
-            </div>,
-            okText: translate("script.confirm"),
-            cancelText: translate("script.cancel"),
-            onOk: () => {
-                // 不返回 Promise：点击确认后立即关闭弹窗，执行进度与结果卡片直接在对话流内呈现。
-                void runGenerateDraft();
-            },
-        });
+        } finally {
+            if (generation === requestGeneration.current) {
+                setRunningDraft(false);
+                setRunningActionLabel("");
+            }
+        }
     };
 
     const handleComposerSubmit = () => {
@@ -910,6 +856,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             await resetScriptAgentSession(project.id);
             setMessages([]);
             setAnimatingMsgId(null);
+            setPendingConfirmation(null);
             message.success(`已开启新的${assistantName}对话`);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "重置会话失败");
@@ -1061,24 +1008,8 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         if (!latestProject) return;
         const conflicts = detectProposedWriteConflicts(write, latestProject);
         if (conflicts.length > 0) {
-            modal.confirm({
-                title: `确认覆盖「${SECTION_LABELS[write.targetSection] || write.targetSection}」已有内容？`,
-                content: (
-                    <div className="space-y-2 text-sm">
-                        <p>以下内容当前已存在，确认后将被替换为 {assistantName} 提供的新内容：</p>
-                        <p className="rounded-md bg-[var(--studio-surface-soft)] px-2.5 py-2 text-xs text-[var(--studio-ink)]">
-                            {conflicts.join("、")}
-                        </p>
-                    </div>
-                ),
-                okText: "确认覆盖并保存",
-                okButtonProps: { danger: true },
-                cancelText: translate("script.cancel"),
-                onOk: () => {
-                    // 立即关闭确认弹窗，在对话卡片内展示保存状态。
-                    void commitProposedWrite(write);
-                },
-            });
+            // 在对话流内展示覆盖确认卡片，不再弹出遮挡弹窗。
+            setPendingConfirmation({ kind: "overwriteWrite", write, conflicts });
             return;
         }
         void commitProposedWrite(write);
@@ -1337,7 +1268,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                         <div className="flex items-center justify-center py-12">
                             <Spin size="small" />
                         </div>
-                    ) : messages.length === 0 && !isBusy ? (
+                    ) : messages.length === 0 && !isBusy && !pendingConfirmation ? (
                         <div className="space-y-4 py-6">
                             <div className="text-center">
                                 <div className="text-sm font-medium text-[var(--studio-ink)]">{assistantName}已就绪</div>
@@ -1548,6 +1479,65 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                         })
                     )}
 
+                    {pendingConfirmation ? (
+                        pendingConfirmation.kind === "generateDraft" ? (
+                            <NanaApprovalCard
+                                title={`待确认执行 · ${pendingConfirmation.actionLabel}`}
+                                tag={pendingConfirmation.target.label}
+                                badge={`预计消耗 ${pendingConfirmation.cost} 积分`}
+                                description={[
+                                    `模型：${modelOptionLabel(config, pendingConfirmation.model)}`,
+                                    pendingConfirmation.durationSeconds ? `单集目标时长：${pendingConfirmation.durationSeconds} 秒` : "",
+                                    pendingConfirmation.actionInstruction.trim() ? `要求：${pendingConfirmation.actionInstruction.trim()}` : "",
+                                    translate("script.aiResultsAreSavedAsReviewDraftsAndWillNot"),
+                                ].filter(Boolean).join("\n")}
+                                actions={
+                                    <>
+                                        <Button size="small" onClick={() => setPendingConfirmation(null)}>
+                                            {translate("script.cancel")}
+                                        </Button>
+                                        <Button
+                                            size="small"
+                                            type="primary"
+                                            onClick={() => {
+                                                const next = pendingConfirmation;
+                                                setPendingConfirmation(null);
+                                                void runConfirmedDraftGeneration(next);
+                                            }}
+                                        >
+                                            {translate("script.confirm")}
+                                        </Button>
+                                    </>
+                                }
+                            />
+                        ) : (
+                            <NanaApprovalCard
+                                title={`待确认覆盖 · ${SECTION_LABELS[pendingConfirmation.write.targetSection] || pendingConfirmation.write.targetSection}`}
+                                badge="覆盖已有内容"
+                                description={`以下内容当前已存在，确认后将被替换为 ${assistantName} 提供的新内容：\n• ${pendingConfirmation.conflicts.join("、")}`}
+                                actions={
+                                    <>
+                                        <Button size="small" onClick={() => setPendingConfirmation(null)}>
+                                            {translate("script.cancel")}
+                                        </Button>
+                                        <Button
+                                            size="small"
+                                            type="primary"
+                                            danger
+                                            onClick={() => {
+                                                const targetWrite = pendingConfirmation.write;
+                                                setPendingConfirmation(null);
+                                                void commitProposedWrite(targetWrite);
+                                            }}
+                                        >
+                                            确认覆盖并保存
+                                        </Button>
+                                    </>
+                                }
+                            />
+                        )
+                    ) : null}
+
                     {isBusy ? (
                         <NanaThinkingRow
                             active
@@ -1692,13 +1682,14 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 }
             />
 
-            {/* 草稿差异预览与应用弹窗 */}
+            {/* 草稿差异预览与应用弹窗（左右双栏对照视图） */}
             <Modal
-                width={920}
+                width={1080}
                 title={translate("script.aiDraftChanges")}
                 open={Boolean(preview)}
                 mask={{ closable: !runningDraft }}
                 onCancel={() => setPreview(null)}
+                styles={{ body: { maxHeight: "74vh", overflowY: "auto" } }}
                 footer={
                     <div className="flex justify-end gap-2">
                         <Button onClick={() => setPreview(null)}>{translate("script.reviewLater")}</Button>
@@ -1739,7 +1730,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                                     : "border-[var(--studio-line)] hover:border-[var(--studio-primary-line)]"
                                             }`}
                                             onClick={() => {
-                                                const next = { ...preview.draftData, selectedIndex: index };
+                                                const next = { ...(livePreviewDraftData || preview.draftData), selectedIndex: index };
                                                 setDraftJson(JSON.stringify(next, null, 2));
                                             }}
                                         >
@@ -1754,7 +1745,13 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                 })}
                             </div>
                         ) : null}
-                        <DraftDiffSummary sourceData={preview.sourceData} draftData={preview.draftData} />
+                        <ScriptDraftDiffView
+                            sourceData={preview.sourceData}
+                            draftData={livePreviewDraftData || preview.draftData}
+                            characters={project.characters}
+                            locations={project.locations}
+                            onUpdateDraftData={(next) => setDraftJson(JSON.stringify(next, null, 2))}
+                        />
                         <Collapse
                             size="small"
                             className="mt-4"

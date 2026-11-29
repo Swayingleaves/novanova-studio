@@ -933,5 +933,16 @@
     "episodeDurationPreset2Min": "2 分钟",
     "episodeDurationPreset3Min": "3 分钟",
     "episodeDurationBudgetHint": "建议不超过 180 秒（3 分钟）：AI 将据此控制每集场次数与台词篇幅，下游漫剧拆镜也会按该时长估算镜头数量。",
-    "secondsUnit": "秒"
+    "secondsUnit": "秒",
+    "sceneIntent": "本场意图",
+    "sceneIntentEmpty": "暂未填写本场意图，点击补充这一场要推进的冲突",
+    "scenePrevLink": "承上",
+    "sceneNextLink": "启下",
+    "sceneLinkEmpty": "暂未填写承上启下，点击补充前后衔接与转场",
+    "estimatedSceneSeconds": "预估 ~{value0}s",
+    "episodeCoverShort": "本集封面",
+    "quickEditBlock": "微调",
+    "blockSavedInline": "已更新正文块",
+    "askAiForScene": "AI 优化",
+    "targetDurationCountSeconds": "目标时长 {value0} 秒"
 }

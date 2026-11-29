@@ -933,5 +933,16 @@
     "episodeDurationPreset2Min": "2 min",
     "episodeDurationPreset3Min": "3 min",
     "episodeDurationBudgetHint": "Up to 180s (3 min) recommended: AI uses this budget to size scenes and dialogue, and downstream shot breakdown estimates shot counts from it.",
-    "secondsUnit": "s"
+    "secondsUnit": "s",
+    "sceneIntent": "Scene intent",
+    "sceneIntentEmpty": "No scene intent yet. Click to define the conflict this scene advances.",
+    "scenePrevLink": "From previous",
+    "sceneNextLink": "To next",
+    "sceneLinkEmpty": "No scene transitions yet. Click to add continuity notes.",
+    "estimatedSceneSeconds": "Est. ~{value0}s",
+    "episodeCoverShort": "Cover",
+    "quickEditBlock": "Edit",
+    "blockSavedInline": "Text block updated",
+    "askAiForScene": "Ask AI",
+    "targetDurationCountSeconds": "Target duration: {value0}s"
 }

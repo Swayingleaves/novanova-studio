@@ -33,16 +33,23 @@ class ScriptDurationBudgetTest {
     }
 
     /**
-     * 验证 3 分钟（180秒）单集生成的场次数预算与正文总字数上限符合预期。
+     * 验证 90 秒短剧与 3 分钟（180秒）单集生成的场次数预算、场次骨架要求与正文总字数上限符合预期。
      */
     @Test
-    void shouldBuildSceneAndCharacterBudgetInstructionsForThreeMinuteEpisode() {
+    void shouldBuildSceneAndCharacterBudgetInstructionsForShortAndThreeMinuteEpisodes() {
+        String shortPlanInstruction = ScriptDurationBudget.episodePlanInstruction(90);
+        String shortBodyInstruction = ScriptDurationBudget.episodeBodyInstruction(90);
+        assertTrue(shortPlanInstruction.contains("90 秒"));
+        assertTrue(shortPlanInstruction.contains("2-4 个场次"));
+        assertTrue(shortBodyInstruction.contains("2-4 场"));
+        assertTrue(shortBodyInstruction.contains("sceneGoal"));
+        assertTrue(shortBodyInstruction.contains("450 字以内"));
+
         String planInstruction = ScriptDurationBudget.episodePlanInstruction(180);
         String bodyInstruction = ScriptDurationBudget.episodeBodyInstruction(180);
-
         assertTrue(planInstruction.contains("180 秒"));
-        assertTrue(planInstruction.contains("9-15 个场次"));
-        assertTrue(bodyInstruction.contains("9-15 场"));
+        assertTrue(planInstruction.contains("4-7 个场次"));
+        assertTrue(bodyInstruction.contains("4-7 场"));
         assertTrue(bodyInstruction.contains("900 字以内"));
     }
 
