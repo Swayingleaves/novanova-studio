@@ -189,7 +189,10 @@ public final class ComicDramaDtos {
 
     /** 生成费用预估。 */
     public record GenerationEstimate(String targetType, int taskCount, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal estimatedCredits,
-                                     String model, JSONObject settings) {
+                                     String model, JSONObject settings, List<String> warnings, List<String> stalePromptShotIds) {
+        public GenerationEstimate(String targetType, int taskCount, BigDecimal estimatedCredits, String model, JSONObject settings) {
+            this(targetType, taskCount, estimatedCredits, model, settings, List.of(), List.of());
+        }
     }
 
     /** 批量媒体任务创建结果。 */
@@ -326,7 +329,12 @@ public final class ComicDramaDtos {
     public record SavePromptRequest(@NotBlank @Size(max = 64) String projectId, @Min(0) long expectedRevision,
                                     @NotBlank @Size(max = 64) String shotId,
                                     @NotBlank @Size(max = 16000) String prompt,
-                                    Integer expectedPromptVersion, @Size(max = 64) String sourcePromptVersionId) {
+                                    Integer expectedPromptVersion, @Size(max = 64) String sourcePromptVersionId,
+                                    Boolean syncReferences) {
+        public SavePromptRequest(String projectId, long expectedRevision, String shotId, String prompt,
+                                 Integer expectedPromptVersion, String sourcePromptVersionId) {
+            this(projectId, expectedRevision, shotId, prompt, expectedPromptVersion, sourcePromptVersionId, null);
+        }
     }
 
     /** 生成报价请求。 */

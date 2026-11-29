@@ -163,11 +163,35 @@ export function getComicDramaFinalPromptUnitPrice(model: string) {
     return serverPost<{ unitPrice?: CreditAmount | null; revision: number }>(`${COMIC_DRAMA_PATH}/getFinalPromptUnitPrice`, { model });
 }
 
-export function saveComicDramaPrompt(projectId: string, expectedRevision: number, shotId: string, prompt: string, expectedPromptVersion?: number, sourcePromptVersionId?: string) {
-    return serverPost<ComicDramaPromptVersion>(`${COMIC_DRAMA_PATH}/savePrompt`, { projectId, expectedRevision, shotId, prompt, expectedPromptVersion, sourcePromptVersionId });
+export function saveComicDramaPrompt(
+    projectId: string,
+    expectedRevision: number,
+    shotId: string,
+    prompt: string,
+    expectedPromptVersion?: number,
+    sourcePromptVersionId?: string,
+    syncReferences?: boolean,
+) {
+    return serverPost<ComicDramaPromptVersion>(`${COMIC_DRAMA_PATH}/savePrompt`, {
+        projectId,
+        expectedRevision,
+        shotId,
+        prompt,
+        expectedPromptVersion,
+        sourcePromptVersionId,
+        ...(syncReferences ? { syncReferences: true } : {}),
+    });
 }
 
-export type ComicDramaGenerationEstimate = { targetType: string; taskCount: number; estimatedCredits: CreditAmount; model: string; settings: Record<string, unknown> };
+export type ComicDramaGenerationEstimate = {
+    targetType: string;
+    taskCount: number;
+    estimatedCredits: CreditAmount;
+    model: string;
+    settings: Record<string, unknown>;
+    warnings?: string[];
+    stalePromptShotIds?: string[];
+};
 
 export function estimateComicDramaGeneration(input: { projectId: string; targetType: string; targetIds: string[]; model: string; settings: Record<string, unknown> }) {
     return serverPost<ComicDramaGenerationEstimate>(`${COMIC_DRAMA_PATH}/estimateGeneration`, input);

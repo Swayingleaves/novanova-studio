@@ -4,10 +4,11 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useMemo, useState } from "react";
 import { Alert, App, Button, Modal, Progress, Radio, Select, Space, Tabs, Tag } from "antd";
-import { CheckCircle2, Clapperboard, Film, Layers, Play, Sparkles } from "lucide-react";
+import { CheckCircle2, Clapperboard, Film, Layers, Pencil, Play, Sparkles } from "lucide-react";
 
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { estimateComicDramaGeneration } from "@/services/api/comic-drama";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import {
     loadShotGenerationLastUsedSettings,
@@ -33,6 +34,7 @@ export function BatchGenerationModal({ open, onClose }: BatchGenerationModalProp
     const config = useEffectiveConfig();
     const workspace = useComicDramaStore((state) => state.workspace);
     const createBatchTask = useComicDramaStore((state) => state.createBatchTask);
+    const navigateToFieldHighlight = useComicDramaStore((state) => state.navigateToFieldHighlight);
 
     const [activeTab, setActiveTab] = useState<string>("create");
     const [scopeType, setScopeType] = useState<string>("uncompleted");
@@ -41,6 +43,7 @@ export function BatchGenerationModal({ open, onClose }: BatchGenerationModalProp
     const [model, setModel] = useState<string>("");
     const [aspectRatio, setAspectRatio] = useState<string>(workspace?.settings.aspectRatio || "16:9");
     const [submitting, setSubmitting] = useState(false);
+    const [stalePromptShotIds, setStalePromptShotIds] = useState<string[]>([]);
 
     useEffect(() => {
         void loadShotGenerationLastUsedSettings().catch(() => undefined);
@@ -101,6 +104,40 @@ export function BatchGenerationModal({ open, onClose }: BatchGenerationModalProp
     }, [shots, scopeType, selectedEpisodeId]);
 
     const targetIds = useMemo(() => targetShots.map((s) => s.id), [targetShots]);
+    const targetIdsKey = targetIds.join(",");
+
+    // 批量生成视频时检测是否存在参考图片已变化的镜头，给出非阻断提示和修改最终提示词入口
+    useEffect(() => {
+        if (!open || taskType !== "video" || !workspace?.projectId || !model || targetIds.length === 0) {
+            setStalePromptShotIds([]);
+            return;
+        }
+        let cancelled = false;
+        const timer = setTimeout(() => {
+            estimateComicDramaGeneration({
+                projectId: workspace.projectId,
+                targetType: "shot",
+                targetIds,
+                model,
+                settings: { mediaType: "video", size: aspectRatio },
+            })
+                .then((res) => {
+                    if (!cancelled) setStalePromptShotIds(res.stalePromptShotIds || []);
+                })
+                .catch(() => {
+                    if (!cancelled) setStalePromptShotIds([]);
+                });
+        }, 250);
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+    }, [open, taskType, workspace?.projectId, model, targetIdsKey, aspectRatio, targetIds]);
+
+    const staleTargetShots = useMemo(() => {
+        const staleSet = new Set(stalePromptShotIds);
+        return targetShots.filter((shot) => staleSet.has(shot.id));
+    }, [targetShots, stalePromptShotIds]);
 
     const handleCreateBatch = async () => {
         if (targetIds.length === 0) {
@@ -247,6 +284,41 @@ export function BatchGenerationModal({ open, onClose }: BatchGenerationModalProp
                                         />
                                     </div>
                                 </div>
+
+                                {staleTargetShots.length > 0 ? (
+                                    <Alert
+                                        type="warning"
+                                        showIcon
+                                        title={
+                                            staleTargetShots.length === 1
+                                                ? `镜头 #${String(staleTargetShots[0].shotNumber).padStart(2, "0")} 参考图片已变化`
+                                                : `镜头 ${staleTargetShots.slice(0, 3).map((item) => `#${String(item.shotNumber).padStart(2, "0")}`).join("、")}${staleTargetShots.length > 3 ? ` 等 ${staleTargetShots.length} 个镜头` : ""}参考图片已变化`
+                                        }
+                                        description={
+                                            <div className="space-y-2 text-xs">
+                                                <div>
+                                                    可能在生成最终提示词后新增或更换了资产图。您可以直接开始批量生成（沿用原提示词正文），也可以先修改最终提示词后再生成。
+                                                </div>
+                                                <div>
+                                                    <Button
+                                                        size="small"
+                                                        icon={<Pencil className="size-3" />}
+                                                        onClick={() => {
+                                                            onClose();
+                                                            navigateToFieldHighlight({
+                                                                area: "inspector",
+                                                                field: "finalPrompt",
+                                                                shotId: staleTargetShots[0].id,
+                                                            });
+                                                        }}
+                                                    >
+                                                        修改最终提示词
+                                                    </Button>
+                                                </div>
+                                            </div>
+                                        }
+                                    />
+                                ) : null}
 
                                 <div className="mt-3 flex items-center justify-between border-t border-[var(--studio-line)] pt-3">
                                     <span className="text-xs text-[var(--studio-muted)]">

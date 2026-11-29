@@ -1236,8 +1236,8 @@ export function UnifiedStudioStage({
 
                                                     {/* 四栏响应式主体：画面预览 | 剧情与运镜 | 关联资产与光影 | 最终视频提示词 */}
                                                     <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-[176px_minmax(0,1.4fr)_minmax(200px,0.85fr)] 2xl:grid-cols-[188px_minmax(0,1.45fr)_minmax(220px,0.85fr)_minmax(260px,1fr)]">
-                                                        {/* 第 1 栏：视频/分镜图预览槽 */}
-                                                        <div className="flex flex-col gap-1.5">
+                                                        {/* 第 1 栏：视频/分镜图预览槽（垂直居中） */}
+                                                        <div className="flex flex-col items-center justify-center gap-1.5">
                                                             {renderShotThumb(shot, media, false)}
                                                         </div>
 
@@ -1280,8 +1280,8 @@ export function UnifiedStudioStage({
                                                         </div>
 
                                                         {/* 第 4 栏：最终视频提示词（宽屏独立成列，中小屏折到下方） */}
-                                                        <div className="min-w-0 space-y-1.5 border-t border-[var(--studio-line)] pt-2 lg:col-span-3 2xl:col-span-1 2xl:border-l 2xl:border-t-0 2xl:pl-3.5 2xl:pt-0">
-                                                            <div className="flex items-center justify-between gap-2">
+                                                        <div className="flex min-w-0 flex-col gap-1.5 border-t border-[var(--studio-line)] pt-2 lg:col-span-3 2xl:col-span-1 2xl:border-l 2xl:border-t-0 2xl:pl-3.5 2xl:pt-0">
+                                                            <div className="flex shrink-0 items-center justify-between gap-2">
                                                                 <span className="text-[11px] font-medium text-[var(--studio-muted)]">
                                                                     最终视频提示词 {prompt ? `· v${prompt.versionNumber}` : ""}
                                                                 </span>
@@ -1311,10 +1311,10 @@ export function UnifiedStudioStage({
                                                                 <button
                                                                     type="button"
                                                                     onClick={(e) => { e.stopPropagation(); setPreviewPromptShotId(shot.id); }}
-                                                                    className="block w-full cursor-pointer rounded-md p-1 -m-1 text-left transition-colors hover:bg-[var(--studio-surface-hover)]"
+                                                                    className="flex flex-1 cursor-pointer items-start rounded-md p-1 -m-1 text-left transition-colors hover:bg-[var(--studio-surface-hover)]"
                                                                     title="点击放大查看完整提示词"
                                                                 >
-                                                                    <p className="m-0 line-clamp-4 text-xs! leading-5 text-[var(--studio-text)]!">
+                                                                    <p className="m-0 line-clamp-8 text-xs! leading-5 text-[var(--studio-text)]!">
                                                                         {prompt.prompt}
                                                                     </p>
                                                                 </button>

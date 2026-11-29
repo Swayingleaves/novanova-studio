@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { App, Button, Input, Modal } from "antd";
+import { Alert, App, Button, Input, Modal } from "antd";
 import { Copy, Pencil, Save, Sparkles } from "lucide-react";
 
 import { useCopyText } from "@/shared/hooks/use-copy-text";
@@ -21,6 +21,12 @@ type FinalPromptPreviewModalProps = {
     /** 可选：允许在放大弹窗内触发 AI 重新合成。 */
     onComposePrompt?: (shot: ComicDramaShot) => void;
     composingPrompt?: boolean;
+    /** 打开时直接进入编辑态（用于“修改最终提示词”引导）。 */
+    defaultEditing?: boolean;
+    /** 保存手动编辑时同步刷新当前最新参考图片快照。 */
+    syncReferencesOnSave?: boolean;
+    /** 顶部参考图片变化提示文案。 */
+    referenceChangedHint?: string;
     /** 只读模式（如视频生成确认弹窗内仅查看与复制）。 */
     readOnly?: boolean;
     onClose: () => void;
@@ -35,6 +41,9 @@ export function FinalPromptPreviewModal({
     onApplyDraft,
     onComposePrompt,
     composingPrompt = false,
+    defaultEditing = false,
+    syncReferencesOnSave = false,
+    referenceChangedHint,
     readOnly = false,
     onClose,
 }: FinalPromptPreviewModalProps) {
@@ -50,8 +59,8 @@ export function FinalPromptPreviewModal({
     useEffect(() => {
         if (!open) return;
         setDraft(overrideText !== undefined ? overrideText : readPromptBody(promptVersion));
-        setEditing(false);
-    }, [open, promptVersion, overrideText]);
+        setEditing(!readOnly && defaultEditing);
+    }, [open, promptVersion, overrideText, readOnly, defaultEditing]);
 
     if (!shot) return null;
 
@@ -71,9 +80,10 @@ export function FinalPromptPreviewModal({
         }
         setSaving(true);
         try {
-            await savePrompt(shot.id, trimmed, undefined, promptVersion?.id);
+            await savePrompt(shot.id, trimmed, undefined, promptVersion?.id, syncReferencesOnSave);
             message.success(`镜头 #${shot.shotNumber} 最终提示词已保存并采用`);
             setEditing(false);
+            if (defaultEditing) onClose();
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存提示词失败");
         } finally {
@@ -144,7 +154,10 @@ export function FinalPromptPreviewModal({
                 </div>
             }
         >
-            <div className="py-1">
+            <div className="space-y-3 py-1">
+                {referenceChangedHint ? (
+                    <Alert type="warning" showIcon title={referenceChangedHint} />
+                ) : null}
                 {editing ? (
                     <Input.TextArea
                         rows={12}

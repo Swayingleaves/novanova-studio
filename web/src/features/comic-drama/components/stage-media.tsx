@@ -33,6 +33,7 @@ import {
     Eye,
     Film,
     Image as ImageIcon,
+    Pencil,
     Play,
     Plus,
     RefreshCw,
@@ -128,6 +129,7 @@ export function StageMedia() {
     const selectedShotId = useComicDramaStore((state) => state.selectedShotId);
     const pendingGeneration = useComicDramaStore((state) => state.pendingGeneration);
     const clearPendingGeneration = useComicDramaStore((state) => state.clearPendingGeneration);
+    const navigateToFieldHighlight = useComicDramaStore((state) => state.navigateToFieldHighlight);
 
     // Filters
     const [mediaTypeFilter, setMediaTypeFilter] = useState<string>("all");
@@ -151,6 +153,7 @@ export function StageMedia() {
     const [generating, setGenerating] = useState(false);
     const [syncing, setSyncing] = useState(false);
     const [estimatedCredits, setEstimatedCredits] = useState<CreditAmount | null>(null);
+    const [stalePromptWarning, setStalePromptWarning] = useState<string>("");
     const [cancelingMediaId, setCancelingMediaId] = useState<string | null>(null);
     const [versionsByAsset, setVersionsByAsset] = useState<Record<string, ComicDramaAssetVersion[]>>({});
 
@@ -350,6 +353,37 @@ export function StageMedia() {
         }
     };
 
+    // 视频模式打开弹窗时自动检查当前镜头参考图是否已相对最终提示词变化（非阻断提示）
+    useEffect(() => {
+        if (!genModalOpen || mediaType !== "video" || !projectId || !targetShotId || !model || constraintIssue) {
+            setStalePromptWarning("");
+            return;
+        }
+        let cancelled = false;
+        const timer = setTimeout(() => {
+            estimateComicDramaGeneration({
+                projectId,
+                targetType: "shot",
+                targetIds: [targetShotId],
+                model,
+                settings: taskSettings,
+            })
+                .then((res) => {
+                    if (!cancelled) {
+                        setStalePromptWarning(res.warnings?.[0] || "");
+                    }
+                })
+                .catch(() => {
+                    if (!cancelled) setStalePromptWarning("");
+                });
+        }, 250);
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [genModalOpen, mediaType, projectId, targetShotId, model, constraintIssue]);
+
     // Estimate Credits
     const handleEstimate = async () => {
         if (constraintIssue) { message.warning(constraintIssue); return; }
@@ -367,6 +401,7 @@ export function StageMedia() {
                 settings: taskSettings,
             });
             setEstimatedCredits(res.estimatedCredits);
+            setStalePromptWarning(res.warnings?.[0] || "");
             message.info(translate("comicDrama.estimatedCostPerTaskCountCredits", { value0: res.estimatedCredits }));
         } catch (error) {
             handleGenerationError(error, {
@@ -784,6 +819,36 @@ export function StageMedia() {
                         )}
                     </div>
 
+                    {stalePromptWarning ? (
+                        <Alert
+                            type="warning"
+                            showIcon
+                            title={stalePromptWarning}
+                            description={
+                                <div className="space-y-2 text-xs">
+                                    <div>
+                                        可能在生成最终提示词后新增或更换了资产图。您可以直接点击「确认生成」继续使用原提示词生成，也可以先优化最终提示词后再生成。
+                                    </div>
+                                    <div>
+                                        <Button
+                                            size="small"
+                                            icon={<Pencil className="size-3" />}
+                                            onClick={() => {
+                                                setGenModalOpen(false);
+                                                navigateToFieldHighlight({
+                                                    area: "inspector",
+                                                    field: "finalPrompt",
+                                                    shotId: targetShotId || undefined,
+                                                });
+                                            }}
+                                        >
+                                            修改最终提示词
+                                        </Button>
+                                    </div>
+                                </div>
+                            }
+                        />
+                    ) : null}
                     {constraintIssue ? <p role="alert" className="text-xs text-[var(--studio-danger)]">{constraintIssue}</p> : null}
                     <div className="mt-2 flex items-center justify-between border-t border-[var(--studio-line)] pt-3">
                         <div className="text-xs text-[var(--studio-muted)]">

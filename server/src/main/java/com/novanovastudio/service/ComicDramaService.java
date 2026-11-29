@@ -724,6 +724,13 @@ public class ComicDramaService {
                         .switchIfEmpty(notFound("提示词来源版本不存在或不属于当前镜头"))
                 : repository.listPromptVersions(request.projectId(), request.shotId()).next();
         return source.map(Optional::of).defaultIfEmpty(Optional.empty()).flatMap(version -> {
+            if (Boolean.TRUE.equals(request.syncReferences())) {
+                JSONObject base = version.map(ComicDramaDtos.PromptVersion::sourceSnapshot)
+                        .map(JSONObject::new)
+                        .orElseGet(JSONObject::new);
+                return repository.listShotReferencesForVideo(request.projectId(), request.shotId())
+                        .map(references -> ComicDramaPromptReferences.snapshot(request.prompt(), references, base));
+            }
             if (version.isPresent()) {
                 JSONObject snapshot = version.get().sourceSnapshot() == null
                         ? new JSONObject() : new JSONObject(version.get().sourceSnapshot());
@@ -755,8 +762,18 @@ public class ComicDramaService {
                 .concatMap(targetId -> prepareSingleGeneration(generationRequest, targetId, mediaType))
                 .collectList()
                 .flatMap(plans -> quoteGenerationPlans(generationRequest, plans, mediaType)
-                        .map(credits -> new ComicDramaDtos.GenerationEstimate(request.targetType(), plans.size(),
-                                credits, request.model(), request.settings()))));
+                        .map(credits -> {
+                            List<String> warnings = plans.stream()
+                                    .map(GenerationPlan::warningMessage)
+                                    .filter(StringUtils::hasText)
+                                    .toList();
+                            List<String> stalePromptShotIds = plans.stream()
+                                    .filter(GenerationPlan::referenceImagesChanged)
+                                    .map(plan -> plan.media().targetId())
+                                    .toList();
+                            return new ComicDramaDtos.GenerationEstimate(request.targetType(), plans.size(),
+                                    credits, request.model(), request.settings(), warnings, stalePromptShotIds);
+                        })));
     }
 
     /**
@@ -1271,21 +1288,24 @@ public class ComicDramaService {
                     .map(tuple -> {
                         ComicDramaDtos.PromptVersion version = tuple.getT1();
                         List<ComicDramaRepository.ShotReferenceImage> images = tuple.getT2();
-                        if ("video".equals(mediaType)) {
-                            ComicDramaPromptReferences.validate(version, images, tuple.getT3().shotNumber());
-                        }
-                        // 图片任务只使用资产图片，重新编号，不能携带视频专用的分镜图说明。
+                        boolean referenceImagesChanged = "video".equals(mediaType)
+                                && ComicDramaPromptReferences.hasReferenceChanges(version, images);
+                        // 图片任务只使用资产图片，重新编号；视频若参考图已变化则不再阻断，按当前参考图同步说明以便用户可选择直接生成。
                         JSONObject promptSnapshot = ComicDramaPromptReferences.snapshot(
                                 ComicDramaPromptReferences.body(version), images, new JSONObject());
                         promptSnapshot.put("promptVersionId", version.id());
-                        String prompt = "video".equals(mediaType) ? version.prompt()
+                        String prompt = "video".equals(mediaType) && !referenceImagesChanged
+                                ? version.prompt()
                                 : ComicDramaPromptReferences.fullPrompt(promptSnapshot);
                         String videoSeconds = "video".equals(mediaType)
                                 && Boolean.TRUE.equals(request.settings().getBoolean("usePlannedShotDuration"))
                                 ? plannedShotVideoSeconds(tuple.getT3().durationSeconds()) : null;
+                        String warningMessage = referenceImagesChanged
+                                ? "镜头" + tuple.getT3().shotNumber() + "：参考图片已变化，可继续使用原提示词生成，或先修改最终提示词"
+                                : "";
                         return generationPlan(request, targetId, mediaType, prompt,
                                 images.stream().map(ComicDramaRepository.ShotReferenceImage::reference).toList(), promptSnapshot,
-                                videoSeconds);
+                                videoSeconds, referenceImagesChanged, warningMessage);
                     });
         } else if ("assetVersion".equals(request.targetType())) {
             List<String> referenceVersionIds = "image".equals(mediaType) ? referenceAssetVersionIds(request.settings()) : List.of();
@@ -1294,7 +1314,7 @@ public class ComicDramaService {
                             .flatMap(asset -> generatedAssetImageReferences(request.projectId(), referenceVersionIds)
                                     .flatMap(references -> (references.isEmpty() ? Mono.<Void>empty() : aiTaskService.requireImageToImage(request.model()))
                                             .thenReturn(generationPlan(request, targetId, mediaType,
-                                                    version.versionName() + "\n" + text(asset.description()), references, new JSONObject(), null)))));
+                                                    version.versionName() + "\n" + text(asset.description()), references, new JSONObject(), null, false, "")))));
         } else {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "生成目标仅支持shot或assetVersion"));
         }
@@ -1309,11 +1329,13 @@ public class ComicDramaService {
      * @param references 实际提交的有序图片
      * @param promptSnapshot 正文和系统说明快照
      * @param videoSeconds 批量视频生成时采用的镜头规划时长
+     * @param referenceImagesChanged 当前参考图片是否相对提示词快照有变化
+     * @param warningMessage 非阻断提示信息
      * @return 可报价和提交的生成计划
      */
     private GenerationPlan generationPlan(ComicDramaDtos.CreateGenerationTaskRequest request, String targetId,
             String mediaType, String prompt, List<AiTaskDtos.AiTaskMediaReference> references, JSONObject promptSnapshot,
-            String videoSeconds) {
+            String videoSeconds, boolean referenceImagesChanged, String warningMessage) {
             JSONObject snapshot = new JSONObject(request.settings());
             snapshot.remove("usePlannedShotDuration");
             snapshot.putAll(promptSnapshot);
@@ -1329,7 +1351,7 @@ public class ComicDramaService {
             ComicDramaDtos.MediaResult media = new ComicDramaDtos.MediaResult(id(), request.targetType(), targetId,
                     mediaType, null, snapshot, new JSONObject(), "queued", false, "",
                     OffsetDateTime.now(), OffsetDateTime.now());
-            return new GenerationPlan(media, prompt, references, videoSeconds);
+            return new GenerationPlan(media, prompt, references, videoSeconds, referenceImagesChanged, warningMessage);
     }
 
     /**
@@ -1437,7 +1459,8 @@ public class ComicDramaService {
 
     /** 媒体生成前已完成权限与输入校验的持久化计划。 */
     private record GenerationPlan(ComicDramaDtos.MediaResult media, String prompt,
-                                  List<AiTaskDtos.AiTaskMediaReference> references, String videoSeconds) {
+                                  List<AiTaskDtos.AiTaskMediaReference> references, String videoSeconds,
+                                  boolean referenceImagesChanged, String warningMessage) {
     }
 
     /**

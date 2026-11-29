@@ -156,24 +156,62 @@ class ComicDramaPromptServiceTest {
         verify(repository, never()).createPromptVersion(anyString(), any());
     }
 
-    /** 后一个镜头失效时，报价、单条和两种批量入口均不得创建或计费任何任务。 */
+    /** 参考图片变化时不再阻断报价和视频生成，报价返回提示与受影响镜头，提交沿用原正文并按当前参考图更新说明。 */
     @Test
-    void shouldRejectEveryVideoEntryBeforeAnyTaskOrCharge() {
+    void shouldWarnInsteadOfRejectingWhenVideoReferenceImagesChanged() {
         bindGeneration("valid", 1, prompt("valid", List.of(actor)), List.of(actor));
         bindGeneration("stale", 2, prompt("stale", List.of(actor)), List.of(frame, actor));
+        when(aiTaskService.quoteTaskCredits(any())).thenReturn(Mono.just(BigDecimal.ONE));
+        when(repository.createMediaResult(eq("project"), any())).thenReturn(Mono.empty());
+        when(repository.createBatchTask(eq(7L), eq("project"), any())).thenReturn(Mono.empty());
+        when(repository.updateBatchTaskProgress(eq("project"), anyString(), anyInt(), anyInt(), anyString())).thenReturn(Mono.empty());
+        when(aiTaskService.createTask(any(AiTaskDtos.CreateAiTaskRequest.class), any()))
+                .thenReturn(Mono.just(new AiTaskDtos.AiGenerationTaskResponse(
+                        "task", "video", "model", "provider", "queued", 0, new JSONObject(), new JSONObject(),
+                        "", null, null, null, null, null)));
+
         JSONObject settings = JSONObject.of("mediaType", "video");
-        assertThrows(BusinessException.class, () -> service.estimateGeneration(new ComicDramaDtos.EstimateGenerationRequest(
-                "project", "shot", List.of("valid", "stale"), "model", settings)).block());
-        for (List<String> targets : List.of(List.of("stale"), List.of("valid", "stale"))) {
-            assertThrows(BusinessException.class, () -> service.createGenerationTask(new ComicDramaDtos.CreateGenerationTaskRequest(
-                    "project", 3L, "shot", targets, "model", settings, true)).block());
-        }
-        assertThrows(BusinessException.class, () -> service.createBatchTask(new ComicDramaDtos.CreateBatchTaskRequest(
-                "project", 3L, "project", List.of("valid", "stale"), "video", "model", settings, true)).block());
-        verifyNoInteractions(aiTaskService);
-        verify(repository, never()).createMediaResult(anyString(), any());
-        verify(repository, never()).createBatchTask(anyLong(), anyString(), any());
-        verify(repository, never()).advanceRevision(anyLong(), anyString(), anyLong());
+        ComicDramaDtos.GenerationEstimate estimate = service.estimateGeneration(new ComicDramaDtos.EstimateGenerationRequest(
+                "project", "shot", List.of("valid", "stale"), "model", settings)).block();
+        assertNotNull(estimate);
+        assertEquals(2, estimate.taskCount());
+        assertEquals(List.of("stale"), estimate.stalePromptShotIds());
+        assertEquals(1, estimate.warnings().size());
+        assertTrue(estimate.warnings().getFirst().contains("镜头2"));
+        assertTrue(estimate.warnings().getFirst().contains("参考图片已变化"));
+
+        ComicDramaDtos.GenerationTaskResult single = service.createGenerationTask(new ComicDramaDtos.CreateGenerationTaskRequest(
+                "project", 3L, "shot", List.of("stale"), "model", settings, true)).block();
+        assertNotNull(single);
+        assertEquals(1, single.taskCount());
+
+        ComicDramaDtos.BatchTask batch = service.createBatchTask(new ComicDramaDtos.CreateBatchTaskRequest(
+                "project", 3L, "project", List.of("valid", "stale"), "video", "model", settings, true)).block();
+        assertNotNull(batch);
+        assertEquals(2, batch.totalCount());
+
+        ArgumentCaptor<AiTaskDtos.CreateAiTaskRequest> submitted = ArgumentCaptor.forClass(AiTaskDtos.CreateAiTaskRequest.class);
+        verify(aiTaskService, times(3)).createTask(submitted.capture(), any());
+        AiTaskDtos.CreateAiTaskRequest staleTask = submitted.getAllValues().getFirst();
+        assertTrue(staleTask.prompt().startsWith("八段正文"));
+        assertTrue(staleTask.prompt().contains("@图片1"));
+        assertTrue(staleTask.prompt().contains("@图片2"));
+        assertEquals(List.of(frame.reference(), actor.reference()), staleTask.references());
+    }
+
+    /** 手动编辑提示词并显式同步参考图时，应按当前最新参考图刷新快照并消除过期状态。 */
+    @Test
+    void shouldRefreshReferenceSnapshotWhenSavingEditedPromptWithSyncReferences() {
+        ComicDramaDtos.PromptVersion draft = prompt("shot", List.of(actor));
+        when(repository.nextPromptVersion("project", "shot")).thenReturn(Mono.just(2));
+        when(repository.listPromptVersions("project", "shot")).thenReturn(Flux.just(draft));
+        when(repository.listShotReferencesForVideo("project", "shot")).thenReturn(Mono.just(List.of(frame, actor)));
+        ComicDramaDtos.PromptVersion synced = service.savePrompt(new ComicDramaDtos.SavePromptRequest(
+                "project", 3L, "shot", "优化后的正文", 1, draft.id(), true)).block();
+        assertNotNull(synced);
+        assertEquals("优化后的正文", ComicDramaPromptReferences.body(synced));
+        assertFalse(ComicDramaPromptReferences.hasReferenceChanges(synced, List.of(frame, actor)));
+        assertTrue(synced.prompt().contains("@图片2"));
     }
 
     /** 图片任务使用相同正文但移除自身分镜图并独立编号，快照记录实际输入。 */

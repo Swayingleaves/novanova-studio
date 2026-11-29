@@ -8,8 +8,8 @@ import { productionParameterLabel } from "../lib/production-labels";
 import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useMemo, useState } from "react";
-import { App, Button, Checkbox, Modal, Space, Spin } from "antd";
-import { Coins, Maximize2, Sparkles } from "lucide-react";
+import { Alert, App, Button, Checkbox, Modal, Space, Spin } from "antd";
+import { Coins, Maximize2, Pencil, Sparkles } from "lucide-react";
 
 import { VideoSettingsPanel, sizeFromAspectRatio } from "@/features/generation/components/video-settings-panel";
 import { readVideoGenerationConstraintIssue } from "@/features/generation/lib/video-generation-constraints";
@@ -19,6 +19,8 @@ import { useThemeStore } from "@/features/theme/stores/use-theme-store";
 import { estimateComicDramaGeneration, listComicDramaAssetVersionsByIds, readComicDramaMediaUrl } from "@/services/api/comic-drama";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
+import { useFinalPromptConfirmation } from "../hooks/use-final-prompt-confirmation";
+import { useFinalPromptPricing } from "../hooks/use-final-prompt-pricing";
 import { loadShotGenerationLastUsedSettings, readShotGenerationLastUsedSettingsCache, saveShotGenerationLastUsedSettings, type ShotGenerationLastUsedSettings } from "../lib/shot-generation-last-used-settings";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaAssetVersion, ComicDramaPromptVersion, ComicDramaShot } from "../types";
@@ -50,6 +52,8 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
     const config = useEffectiveConfig();
     const workspace = useComicDramaStore((state) => state.workspace);
     const createGenerationTask = useComicDramaStore((state) => state.createGenerationTask);
+    const generateFinalVideoPrompt = useComicDramaStore((state) => state.generateFinalVideoPrompt);
+    const navigateToFieldHighlight = useComicDramaStore((state) => state.navigateToFieldHighlight);
 
     const [model, setModel] = useState<string>("");
     const [size, setSize] = useState<string>("16:9");
@@ -59,9 +63,11 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [estimatedCredits, setEstimatedCredits] = useState<CreditAmount | null>(null);
     const [estimateError, setEstimateError] = useState("");
+    const [stalePromptShotIds, setStalePromptShotIds] = useState<string[]>([]);
     const [estimating, setEstimating] = useState(false);
     const [generating, setGenerating] = useState(false);
     const [previewShotId, setPreviewShotId] = useState<string | null>(null);
+    const [previewDefaultEditing, setPreviewDefaultEditing] = useState(false);
     const [referenceState, setReferenceState] = useState<{ key: string; versions: ComicDramaAssetVersion[]; error: string } | null>(null);
 
     const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
@@ -179,16 +185,22 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
         setVquality(lastUsed.vquality || config.vquality || "720p");
         setVideoSeconds(isBatch ? "5" : String(activeShot?.durationSeconds || config.videoSeconds || "5"));
         setEstimatedCredits(null);
+        setStalePromptShotIds([]);
         // 只在打开的那一帧重置一次，避免配置变化打断正在调整的参数
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open]);
 
-    // 模型、勾选范围或任何影响计费的参数变化后自动估算总价，用户不需要再手点一次。
+    const promptPricing = useFinalPromptPricing(config.textModel || "", open && Boolean(projectId));
+    const confirmFinalPrompt = useFinalPromptConfirmation(projectId);
+
+    // 模型、勾选范围或提示词版本变化后自动估算总价并检测参考图是否相对最终提示词发生变化。
     const targetIdsKey = targetIds.join(",");
+    const adoptedPromptsKey = targetShots.map((shot) => adoptedPrompts.get(shot.id)?.id || "").join(",");
     useEffect(() => {
         setEstimateError("");
         if (!open || !projectId || !model || targetIds.length === 0 || constraintIssue || referencesLoading || referenceError) {
             setEstimatedCredits(null);
+            setStalePromptShotIds([]);
             setEstimating(false);
             return;
         }
@@ -198,11 +210,15 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
         const timer = setTimeout(() => {
             estimateComicDramaGeneration({ projectId, targetType: "shot", targetIds, model, settings: taskSettings })
                 .then((res) => {
-                    if (!cancelled) setEstimatedCredits(res.estimatedCredits);
+                    if (!cancelled) {
+                        setEstimatedCredits(res.estimatedCredits);
+                        setStalePromptShotIds(res.stalePromptShotIds || []);
+                    }
                 })
                 .catch((error) => {
                     if (!cancelled) {
                         setEstimatedCredits(null);
+                        setStalePromptShotIds([]);
                         setEstimateError(error instanceof Error ? error.message : translate("comicDrama.estimateFailed"));
                     }
                 })
@@ -215,7 +231,41 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
             clearTimeout(timer);
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open, projectId, model, targetIdsKey, taskSettings, constraintIssue, referencesLoading, referenceError, referenceState]);
+    }, [open, projectId, model, targetIdsKey, adoptedPromptsKey, taskSettings, constraintIssue, referencesLoading, referenceError, referenceState]);
+
+    const stalePromptShotIdSet = useMemo(() => new Set(stalePromptShotIds), [stalePromptShotIds]);
+    const staleTargetShots = useMemo(
+        () => targetShots.filter((shot) => stalePromptShotIdSet.has(shot.id)),
+        [targetShots, stalePromptShotIdSet],
+    );
+
+    const openPromptEditor = (shotId: string, startEditing: boolean) => {
+        setPreviewDefaultEditing(startEditing);
+        setPreviewShotId(shotId);
+    };
+
+    const handleComposePromptFromModal = (shot: ComicDramaShot) => {
+        const unitPrice = promptPricing.data?.unitPrice ?? null;
+        const pricingRevision = promptPricing.data?.revision;
+        if (!projectId || !config.textModel || !promptPricing.ready || unitPrice === null || pricingRevision === undefined) {
+            setPreviewShotId(null);
+            onClose();
+            navigateToFieldHighlight({ area: "inspector", field: "finalPrompt", shotId: shot.id });
+            return;
+        }
+        const targetModel = config.textModel;
+        setPreviewShotId(null);
+        onClose();
+        confirmFinalPrompt(1, unitPrice, async () => {
+            try {
+                await generateFinalVideoPrompt(projectId, shot.id, targetModel, pricingRevision);
+                message.success(`镜头 #${shot.shotNumber} 最终提示词已重新合成并采用`);
+            } catch (error) {
+                handleGenerationError(error, { shotId: shot.id });
+                throw error;
+            }
+        });
+    };
 
     const handleCreate = async () => {
         if (referencesLoading) return;
@@ -342,6 +392,22 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                         <span className="text-[10px] text-[var(--studio-muted)]">{productionParameterLabel(shot.shotSize || "", translate) || translate("comicDrama.shotSizeNotSet")}</span>
                                         <span className="text-[10px] text-[var(--studio-muted)]">{shot.durationSeconds}s</span>
                                         <div className="ml-auto flex items-center gap-1.5">
+                                            {stalePromptShotIdSet.has(shot.id) ? (
+                                                <>
+                                                    <span className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-500">
+                                                        参考图已变化
+                                                    </span>
+                                                    <Button
+                                                        size="small"
+                                                        type="link"
+                                                        className="!h-auto !p-0 text-[11px]!"
+                                                        icon={<Pencil className="size-3" />}
+                                                        onClick={(e) => { e.stopPropagation(); openPromptEditor(shot.id, true); }}
+                                                    >
+                                                        修改最终提示词
+                                                    </Button>
+                                                </>
+                                            ) : null}
                                             {shotsWithVideo.has(shot.id) ? (
                                                 <span className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600">
                                                     {translate("comicDrama.videoAlreadyGeneratedRegeneratingWillOverwriteIt")}
@@ -356,7 +422,7 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                                         icon={<Maximize2 className="size-3" />}
                                                         title="放大查看最终提示词"
                                                         aria-label={`放大查看镜头 #${shot.shotNumber} 最终提示词`}
-                                                        onClick={(e) => { e.stopPropagation(); setPreviewShotId(shot.id); }}
+                                                        onClick={(e) => { e.stopPropagation(); openPromptEditor(shot.id, false); }}
                                                     />
                                                 </>
                                             ) : (
@@ -426,6 +492,33 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                     </p>
 
                     <div className="mt-auto flex flex-col gap-3 border-t border-[var(--studio-line)] pt-3">
+                        {staleTargetShots.length > 0 ? (
+                            <Alert
+                                type="warning"
+                                showIcon
+                                title={
+                                    staleTargetShots.length === 1
+                                        ? `镜头 #${String(staleTargetShots[0].shotNumber).padStart(2, "0")} 参考图片已变化`
+                                        : `镜头 ${staleTargetShots.slice(0, 3).map((item) => `#${String(item.shotNumber).padStart(2, "0")}`).join("、")}${staleTargetShots.length > 3 ? ` 等 ${staleTargetShots.length} 个镜头` : ""}参考图片已变化`
+                                }
+                                description={
+                                    <div className="space-y-2 text-xs">
+                                        <div>
+                                            可能在生成最终提示词后新增或更换了资产图。您可以直接点击下方确认继续使用原提示词生成，也可以先优化最终提示词后再生成。
+                                        </div>
+                                        <div>
+                                            <Button
+                                                size="small"
+                                                icon={<Pencil className="size-3" />}
+                                                onClick={() => openPromptEditor(staleTargetShots[0].id, true)}
+                                            >
+                                                修改最终提示词
+                                            </Button>
+                                        </div>
+                                    </div>
+                                }
+                            />
+                        ) : null}
                         {constraintIssue || estimateError || referenceError ? <p role="alert" className="text-xs text-[var(--studio-danger)]">{constraintIssue || estimateError || referenceError}</p> : null}
                         {/* 价格放在确认按钮正上方，用色块与大号数字提高可读性 */}
                         <div className="flex min-h-[52px] items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2">
@@ -470,8 +563,18 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
             open={Boolean(previewShot)}
             shot={previewShot}
             promptVersion={previewShot ? adoptedPrompts.get(previewShot.id) || null : null}
-            readOnly
-            onClose={() => setPreviewShotId(null)}
+            defaultEditing={previewDefaultEditing}
+            syncReferencesOnSave
+            referenceChangedHint={
+                previewShot && stalePromptShotIdSet.has(previewShot.id)
+                    ? "该镜头的参考图片已变化：您可以直接调整下方提示词正文并点击「保存并采用」（会自动同步最新参考图说明），或点击「AI 重写」重新合成。"
+                    : undefined
+            }
+            onComposePrompt={handleComposePromptFromModal}
+            onClose={() => {
+                setPreviewShotId(null);
+                setPreviewDefaultEditing(false);
+            }}
         />
         </>
     );

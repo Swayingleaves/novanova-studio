@@ -170,7 +170,7 @@ type ComicDramaState = {
     reorderShots: (shotIds: string[]) => Promise<void>;
     deleteShot: (shotId: string, confirm: boolean) => Promise<ComicDramaMutationResult>;
     composePrompt: (projectId: string, shotId: string, model: string, expectedPricingRevision: number) => Promise<ComicDramaPromptVersion>;
-    savePrompt: (shotId: string, prompt: string, expectedPromptVersion?: number, sourcePromptVersionId?: string) => Promise<ComicDramaPromptVersion>;
+    savePrompt: (shotId: string, prompt: string, expectedPromptVersion?: number, sourcePromptVersionId?: string, syncReferences?: boolean) => Promise<ComicDramaPromptVersion>;
     /** AI 合成并立即采用为后续视频生成所使用的最终提示词。 */
     generateFinalVideoPrompt: (projectId: string, shotId: string, model: string, expectedPricingRevision: number) => Promise<ComicDramaPromptVersion>;
     /** 一次提交多个镜头，由服务端并发合成并统一采用，完成后只刷新一次工作区。 */
@@ -449,10 +449,10 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
         return prompt;
     },
 
-    savePrompt: async (shotId, prompt, expectedPromptVersion, sourcePromptVersionId) => {
+    savePrompt: async (shotId, prompt, expectedPromptVersion, sourcePromptVersionId, syncReferences) => {
         const workspace = get().workspace;
         if (!workspace) throw new Error(translate("comicDrama.workspaceNotInitialized"));
-        const saved = await saveComicDramaPrompt(workspace.projectId, workspace.revision, shotId, prompt, expectedPromptVersion, sourcePromptVersionId);
+        const saved = await saveComicDramaPrompt(workspace.projectId, workspace.revision, shotId, prompt, expectedPromptVersion, sourcePromptVersionId, syncReferences);
         await get().reloadWorkspace();
         return saved;
     },
