@@ -13,7 +13,7 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { BookOpen, Cloud, CloudUpload, Download, FolderPlus, Cog, HelpCircle, Link2, LoaderCircle, Palette, Play, RefreshCw, Sparkles, Upload, VideoIcon } from "lucide-react";
+import { AudioLines, BookOpen, Cloud, CloudUpload, Download, FolderPlus, Cog, HelpCircle, Link2, LoaderCircle, Palette, Play, RefreshCw, Sparkles, Upload, VideoIcon } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Image, Input, Modal, Tag, Tooltip, Typography } from "antd";
 import { nanoid } from "nanoid";
@@ -39,14 +39,15 @@ import { readVideoDurationRange } from "@/features/generation/lib/video-duration
 import { formatBytes, formatDuration } from "@/features/generation/lib/image-utils";
 import { formatVideoGenerationSettingsSummary } from "@/features/generation/lib/generation-settings-summary";
 import type { ReferenceImage } from "@/features/generation/types/image";
-import type { ReferenceVideo } from "@/features/generation/types/media";
+import type { ReferenceAudio, ReferenceVideo } from "@/features/generation/types/media";
 import { PromptSelectDialog } from "@/features/prompts/components/prompt-select-dialog";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useConfigStore, useEffectiveConfig, type AiConfig, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
-import { deleteStoredMedia, resolveMediaStorageInfo, resolveMediaUrl, uploadMediaFile } from "@/features/storage/services/file-storage";
+import { resolveMediaStorageInfo, resolveMediaUrl, uploadMediaFile } from "@/features/storage/services/file-storage";
 import { downloadMedia } from "@/features/storage/services/media-download";
 import { createMediaDownloadFileName } from "@/features/storage/services/media-download-name";
 import { resolveImageUrl, uploadImage } from "@/features/storage/services/image-storage";
+import { isAudioFile, uploadAudioFile } from "@/features/storage/services/audio-storage";
 import { uploadRemoteObjectToStorage } from "@/features/storage/services/object-storage";
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
@@ -55,8 +56,9 @@ import { consumeHomepageCreationHandoff, peekHomepageCreationHandoff } from "@/f
 import { useSkillCreationHandoff } from "@/features/skill-market/hooks/use-skill-creation-handoff";
 import { consumeSkillCreationHandoff, peekSkillCreationHandoff, skillMarketKickoff } from "@/features/skill-market/lib/skill-creation-handoff";
 import { ASK_USER_MODEL_CONFIG, CONTINUE_AFTER_MODEL_CONFIG, MODEL_CONFIG_CONFIRMED_MESSAGE } from "@/features/skill-market/lib/skill-prompt-actions";
-import { clearResumedSkillConversation, readResumedSkillConversation, skillOptionFromSnapshot, writeResumedSkillConversation } from "@/features/skill-market/lib/skill-conversation-resume";
+import { clearResumedSkillConversation, skillOptionFromSnapshot, writeResumedSkillConversation } from "@/features/skill-market/lib/skill-conversation-resume";
 import { clearInitialPromptFromLocation, readInitialPromptFromLocation } from "@/shared/lib/initial-prompt";
+import { clearNewConversationDraft, loadNewConversationDraft, peekNewConversationDraft, sanitizeDraftReferences, saveNewConversationDraft } from "@/features/generation/lib/new-conversation-draft";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
@@ -80,8 +82,8 @@ import {
 import { hasPendingVideoConversation } from "@/features/generation/lib/generation-conversation-recovery";
 import { useGenerationConversations } from "@/features/generation/hooks/use-generation-conversations";
 import { getGenerationConversationStatus, hasRunningGeneration, type GenerationLogStatusFields } from "@/features/generation/lib/generation-log-status";
-import { selectGenerationAttachments } from "@/features/generation/lib/generation-retry";
-import { imageReferenceAttachments, referenceMediaType, referenceMediaUrl, videoReferenceAttachments } from "@/features/generation/lib/reference-attachments";
+import { selectVideoGenerationAttachments } from "@/features/generation/lib/generation-retry";
+import { audioReferenceAttachments, imageReferenceAttachments, referenceMediaType, referenceMediaUrl, videoReferenceAttachments } from "@/features/generation/lib/reference-attachments";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { useCreationMode } from "@/features/generation/hooks/use-creation-mode";
 import type { CreationMode } from "@/features/generation/lib/creation-mode-preference";
@@ -90,7 +92,7 @@ import type { RecentReferenceAsset } from "@/features/generation/lib/recent-refe
 import { reconcileImageMentions, type PromptImageReference } from "@/features/generation/lib/image-reference-mentions";
 import { loadVideoLastUsedSettings, saveVideoLastUsedSettings, type VideoLastUsedSettings } from "@/features/generation/lib/last-used-generation-settings";
 import { formatGenerationStyleMessage } from "@/features/generation/lib/style-command";
-import { availableVideoModelsForMode, quoteVideoGeneration, videoGenerationReferenceIssue } from "@/features/generation/lib/video-billing";
+import { availableVideoModelsForMode, quoteVideoGeneration, reconcileVideoSettingsForModel, videoGenerationReferenceIssue } from "@/features/generation/lib/video-billing";
 import { requestCreditCost } from "@/features/generation/constants/credits";
 import { cancelAiTasksWithRefundPolicy, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
 import {
@@ -101,12 +103,15 @@ import {
     markGenerationLogViewed,
     quoteVideoWorkflow as quoteVideoWorkflowOnServer,
     renameGenerationLogTitle,
+    waitAiTask,
     type GenerationStyleSnapshot,
     type SkillOption,
     type ServerVideoWorkflowQuote,
     type ServerVideoWorkflowStageQuote,
 } from "@/services/api/server";
 import { findLatestPlayableVideo, hasPlayableVideoUrl } from "./video-display";
+import { PoseWhitemodelCard } from "@/features/whitemodel/pose-whitemodel-card";
+import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-button";
 
 type GeneratedVideo = {
     id: string;
@@ -124,7 +129,8 @@ type GeneratedVideo = {
 type GenerationResult = {
     id: string;
     taskId?: string;
-    status: "pending" | "success" | "failed" | "canceled";
+    status: "pending" | "running" | "success" | "failed" | "canceled";
+    canRequery?: boolean;
     progress?: number;
     video?: GeneratedVideo;
     error?: string;
@@ -235,6 +241,7 @@ export default function VideoPage() {
     const { message, modal } = App.useApp();
     const fileInputRef = useRef<HTMLInputElement>(null);
     const uploadChoiceInputRef = useRef<HTMLInputElement>(null);
+    const localVideoFilesRef = useRef<Map<string, File>>(new Map());
     const config = useConfigStore((state) => state.config);
     const effectiveConfig = useEffectiveConfig();
     const updateConfig = useConfigStore((state) => state.updateConfig);
@@ -267,7 +274,9 @@ export default function VideoPage() {
     const [skillError, setSkillError] = useState<string | null>(null);
     const [references, setReferences] = useState<ReferenceImage[]>([]);
     const [videoReferences, setVideoReferences] = useState<ReferenceVideo[]>([]);
+    const [audioReferences, setAudioReferences] = useState<ReferenceAudio[]>([]);
     const [uploadingReferenceIds, setUploadingReferenceIds] = useState<string[]>([]);
+    const newDraftHydratedRef = useRef(false);
     const { mode: creationMode, changeMode: changeCreationMode } = useCreationMode("video");
     const [skillMarketTaskActive, setSkillMarketTaskActive] = useState(false);
     const skillTaskLockedRef = useRef(false);
@@ -313,6 +322,10 @@ export default function VideoPage() {
     }, [promptReferences]);
     const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
+    const [videoChoicePickerOpen, setVideoChoicePickerOpen] = useState(false);
+    const [poseWhitemodelJobs, setPoseWhitemodelJobs] = useState<
+        Record<string, { source: File | string; videoName: string; previewVideoUrl: string }>
+    >({});
     const [durationContinueReady, setDurationContinueReady] = useState(false);
     const [durationContinuePrompt, setDurationContinuePrompt] = useState("");
     const durationAdjustPendingRef = useRef(false);
@@ -339,7 +352,6 @@ export default function VideoPage() {
     const skillHandoffStartedRef = useRef(false);
     const skillMarketEntryRef = useRef(false);
     if (skillHandoff || peekSkillCreationHandoff("video")) skillMarketEntryRef.current = true;
-    const skillResumeAppliedRef = useRef(false);
     const [homepageReady, setHomepageReady] = useState(false);
     const [focusInitialPrompt, setFocusInitialPrompt] = useState(false);
 
@@ -352,6 +364,23 @@ export default function VideoPage() {
         setFocusInitialPrompt(true);
         clearInitialPromptFromLocation();
     }, []);
+
+    useEffect(() => {
+        let active = true;
+        newDraftHydratedRef.current = false;
+        void loadNewConversationDraft("video", userId).then((draft) => {
+            if (!active) return;
+            newDraftHydratedRef.current = true;
+            if (!draft || activeIdRef.current || chatMessagesRef.current.length > 0 || homepageDraft || skillHandoff || initialPromptAppliedRef.current) return;
+            setPrompt(draft.prompt);
+            setReferences(draft.references);
+            setVideoReferences(draft.videoReferences || []);
+            setAudioReferences(draft.audioReferences || []);
+        });
+        return () => {
+            active = false;
+        };
+    }, [userId, homepageDraft, skillHandoff]);
 
     useEffect(() => {
         if (!homepageDraft) return;
@@ -374,6 +403,7 @@ export default function VideoPage() {
         setActiveId(null);
         setChatMessages([]);
         chatMessagesRef.current = [];
+        setLastConversationAttachments([]);
         setToolCalls([]);
         toolCallsRef.current = [];
         resetThinkings();
@@ -382,6 +412,7 @@ export default function VideoPage() {
         clearDurationContinue();
         clearModelConfigContinue();
         resetSession();
+        setLastConversationAttachments([]);
         setReferences([]);
         setVideoReferences([]);
         setSelectedSkill(skillHandoff.skill);
@@ -477,9 +508,10 @@ export default function VideoPage() {
         else updateWorkflowImageSelection({ size: value });
     };
 
-    // 文生视频模式下上传参考素材时，按素材类型自动切换生成模式：仅图片 → 图生视频；含视频 → 全能参考。
+    // 文生视频模式下上传参考素材时，按素材类型自动切换生成模式：仅图片 → 图生视频；含视频或音频 → 全能参考。
     // 返回本次应使用的模式交给调用方继续做上限校验、报价和提交，避免沿用切换前的旧模式把刚选的素材判为"模式不对"。
-    const resolveModeForReferences = (addedImages: number, addedVideos: number): VideoGenerationMode => {
+    const resolveModeForReferences = (addedImages: number, addedVideos: number, addedAudios = 0): VideoGenerationMode => {
+        if (audioReferences.length + addedAudios > 0) return "reference-to-video";
         if (config.videoGenerationMode !== "text-to-video") return config.videoGenerationMode;
         if (videoReferences.length + addedVideos > 0) return "reference-to-video";
         if (references.length + addedImages > 0) return "image-to-video";
@@ -494,6 +526,19 @@ export default function VideoPage() {
 
     // Agent chat state
     const [chatMessages, setChatMessages] = useState<ChatMessageItem[]>([]);
+    // 记录当前对话最近一次随消息发出的参考素材，避免失败轮次尚未落库时无法在同对话直接重试或改词重发。
+    const [lastConversationAttachments, setLastConversationAttachments] = useState<AgentAttachment[]>([]);
+
+    useEffect(() => {
+        if (!newDraftHydratedRef.current) return;
+        if (activeId || chatMessages.length > 0 || homepageDraft || skillHandoff) return;
+        void saveNewConversationDraft("video", userId, {
+            prompt,
+            references: sanitizeDraftReferences(references, uploadingReferenceIds),
+            videoReferences: sanitizeDraftReferences(videoReferences, uploadingReferenceIds),
+            audioReferences: sanitizeDraftReferences(audioReferences, uploadingReferenceIds),
+        });
+    }, [activeId, chatMessages.length, prompt, references, videoReferences, audioReferences, uploadingReferenceIds, userId, homepageDraft, skillHandoff]);
     const { completedThinkings, activeThinking, onThoughtDelta, onThoughtComplete, resetThinkings } = useAgentThinking();
     const [toolCalls, setToolCalls] = useState<ToolCallState[]>([]);
     const [streamingText, setStreamingText] = useState<{ messageId: string; text: string } | null>(null);
@@ -533,7 +578,8 @@ export default function VideoPage() {
     // 历史刷新场景兜底：最新落库轮次是图片待确认状态（刷新/切换会话后从记录恢复时命中）。
     const historyWorkflowImageConfirmNext = Boolean(selectedSkill?.workflowType) && latestRound?.workflowStatus === "image_pending_confirm" && Boolean(latestRound.choices?.length);
     // 工作流对话轮免费；仅当处于"草案待确认"（下一步可能确认生成并扣费）时才展示和校验报价。
-    const workflowChargingNext = Boolean(selectedSkill?.workflowType) && (Boolean(liveDraftChoiceRound) || historyWorkflowChargingNext);
+    const isWhitemodelWorkflow = selectedSkill?.workflowType === "whitemodel-video";
+    const workflowChargingNext = Boolean(selectedSkill?.workflowType) && !isWhitemodelWorkflow && (Boolean(liveDraftChoiceRound) || historyWorkflowChargingNext);
     // 图片阶段完成后的二次确认轮：下一步确认将生成视频并扣费，同样需要校验视频报价。
     const workflowImageConfirmNext = Boolean(selectedSkill?.workflowType) && (Boolean(liveImageConfirmChoiceRound) || historyWorkflowImageConfirmNext);
     // 草案轮绑定标识：实时对话用聊天消息 id，历史刷新场景用落库轮次 id
@@ -806,10 +852,11 @@ export default function VideoPage() {
         size: config.size,
         imageReferenceCount: references.length,
         videoReferenceCount: videoReferences.length,
+        audioReferenceCount: audioReferences.length,
         requireReferences: false,
     });
     useEffect(() => {
-        if (!selectedSkill?.workflowType) {
+        if (!selectedSkill?.workflowType || isWhitemodelWorkflow) {
             setServerWorkflowQuote(null);
             return;
         }
@@ -830,7 +877,7 @@ export default function VideoPage() {
         return () => {
             cancelled = true;
         };
-    }, [config.size, config.videoSeconds, config.vquality, workflowImageModel, workflowDraftRoundId, workflowImageConfirmNext, workflowVideoResolution, workflowVideoSeconds, workflowVideoSize, model, selectedSkill?.aspectRatio, selectedSkill?.workflowType]);
+    }, [config.size, config.videoSeconds, config.vquality, isWhitemodelWorkflow, workflowImageModel, workflowDraftRoundId, workflowImageConfirmNext, workflowVideoResolution, workflowVideoSeconds, workflowVideoSize, model, selectedSkill?.aspectRatio, selectedSkill?.workflowType]);
     // 图片确认轮：本次确认仅生成视频，报价只取视频阶段（首/尾帧图片已按草案确认时参数生成完毕）。
     const workflowVideoStageQuote = workflowImageConfirmNext && serverWorkflowQuote ? (serverWorkflowQuote.stages.find((stage) => stage.role === "video") ?? null) : null;
     const workflowImageConfirmQuote = workflowVideoStageQuote
@@ -841,15 +888,33 @@ export default function VideoPage() {
               stages: serverWorkflowQuote?.stages ?? [],
           } as { available: boolean; credits: CreditAmount; reason?: string; stages: ServerVideoWorkflowStageQuote[] })
         : null;
-    const activeQuote = selectedSkill?.workflowType
-        ? workflowChargingNext
-            ? (serverWorkflowQuote ?? { available: false as const, reason: translate("video.fetchingWorkflowQuote") })
-            : (workflowImageConfirmQuote ?? (workflowImageConfirmNext ? { available: false as const, reason: translate("video.fetchingWorkflowQuote") } : null))
-        : videoQuote;
+    const activeQuote = isWhitemodelWorkflow
+        ? null
+        : selectedSkill?.workflowType
+          ? workflowChargingNext
+              ? (serverWorkflowQuote ?? { available: false as const, reason: translate("video.fetchingWorkflowQuote") })
+              : (workflowImageConfirmQuote ?? (workflowImageConfirmNext ? { available: false as const, reason: translate("video.fetchingWorkflowQuote") } : null))
+          : videoQuote;
+    // 计算当前对话可复用的参考素材：优先使用本轮输入框素材；未选时在带图/参考模式下自动继承本对话最近一次参考素材。
+    const currentAttachments = [...imageReferenceAttachments(references), ...videoReferenceAttachments(videoReferences), ...audioReferenceAttachments(audioReferences)];
+    const previousConversationAttachments = (() => {
+        if (lastConversationAttachments.length) return lastConversationAttachments;
+        const rounds = activeConversation?.rounds || [];
+        for (let index = rounds.length - 1; index >= 0; index--) {
+            const round = rounds[index];
+            const roundAttachments = [...imageReferenceAttachments(round.references || []), ...videoReferenceAttachments(round.videoReferences || [])];
+            if (roundAttachments.length) return roundAttachments;
+        }
+        return [] as AgentAttachment[];
+    })();
+    const effectiveAttachments = selectVideoGenerationAttachments(config.videoGenerationMode, currentAttachments, previousConversationAttachments);
+    const effectiveImageCount = effectiveAttachments.filter((reference) => reference.type.startsWith("image/")).length;
+    const effectiveVideoCount = effectiveAttachments.filter((reference) => reference.type.startsWith("video/")).length;
+    const effectiveAudioCount = effectiveAttachments.filter((reference) => reference.type.startsWith("audio/")).length;
     // 素材要求单独校验，用于「可生成」判定与提示，不阻断价格预览。
     const referenceIssue = readVideoGenerationConstraintIssue({ config: effectiveConfig, model, mode: config.videoGenerationMode,
-        size: config.size, seconds: config.videoSeconds, imageCount: references.length, videoCount: videoReferences.length })
-        || videoGenerationReferenceIssue(config.videoGenerationMode, references.length, videoReferences.length);
+        size: config.size, seconds: config.videoSeconds, imageCount: effectiveImageCount, videoCount: effectiveVideoCount, audioCount: effectiveAudioCount })
+        || videoGenerationReferenceIssue(config.videoGenerationMode, effectiveImageCount, effectiveVideoCount, effectiveAudioCount);
     const creditCost = activeQuote === null ? undefined : activeQuote.available ? (activeQuote.credits ?? null) : null;
     const creditRequirement = selectedSkill?.workflowType
         ? modelCreditRequirement(activeQuote?.available ? (workflowImageConfirmNext ? workflowVideoStageQuote ? [workflowVideoStageQuote] : [] : serverWorkflowQuote?.stages ?? []) : [])
@@ -867,7 +932,7 @@ export default function VideoPage() {
     const quoteReady = workflowSkillConversation || activeQuote === null || (activeQuote.available && !balanceInsufficient);
     // 工作流会自行生成阶段素材，不要求页面先上传普通视频参考素材。
     const referenceReady = Boolean(selectedSkill?.workflowType) || !referenceIssue;
-    const canGenerate = Boolean(prompt.trim()) && quoteReady && referenceReady && !isStreaming && !isQueued && !activeConversationPending && !isPromptOptimizing && !uploadingReferenceIds.length;
+    const canGenerate = (Boolean(prompt.trim()) || (isWhitemodelWorkflow && videoReferences.length > 0)) && quoteReady && referenceReady && !isStreaming && !isQueued && !activeConversationPending && !isPromptOptimizing && !uploadingReferenceIds.length;
     const allSelected = Boolean(conversations.length) && selectedIds.length === conversations.length;
 
     // SSE 请求状态丢失（刷新页面、连接中断或服务重启）但记录轮次仍在生成时，直接取消底层AI任务实现停止。
@@ -907,44 +972,9 @@ export default function VideoPage() {
         setActiveId(sessionId);
     }, [sessionId]);
 
-    // 离开页面会卸载状态。记住正在使用的技能会话，回来后继续引导，而不是把回答当成新视频直接生成。
     useEffect(() => {
-        if (skillResumeAppliedRef.current || skillHandoff || peekSkillCreationHandoff("video") || peekHomepageCreationHandoff("video")) return;
-        const resumed = readResumedSkillConversation("video");
-        if (!resumed) return;
-        skillResumeAppliedRef.current = true;
-        setSelectedSkill(resumed.skill);
-        changeCreationMode("agent");
-        activeIdRef.current = resumed.sessionId;
-        setActiveId(resumed.sessionId);
-        restoreSession(resumed.sessionId);
-    }, [skillHandoff, changeCreationMode, restoreSession]);
-
-    useEffect(() => {
-        let cancelled = false;
-        void refreshConversations().then((nextConversations) => {
-            if (cancelled || activeIdRef.current || hasInflightWork() || skillHandoff || peekHomepageCreationHandoff("video") || peekSkillCreationHandoff("video")) return;
-            const ongoing = [...nextConversations].sort((left, right) => right.updatedAt - left.updatedAt).find((conversation) => {
-                const latest = conversation.rounds.at(-1);
-                return Boolean(latest?.skill?.id) && latest?.result?.status !== "success" && latest?.result?.status !== "pending" && !latest?.result?.video?.url;
-            });
-            const skill = skillOptionFromSnapshot(ongoing?.rounds.at(-1)?.skill);
-            if (!ongoing || !skill) {
-                activeIdRef.current = null;
-                setActiveId(null);
-                return;
-            }
-            skillResumeAppliedRef.current = true;
-            setSelectedSkill(skill);
-            changeCreationMode("agent");
-            activeIdRef.current = ongoing.id;
-            setActiveId(ongoing.id);
-            restoreSession(ongoing.id);
-        });
-        return () => {
-            cancelled = true;
-        };
-    }, [changeCreationMode, hasInflightWork, refreshConversations, restoreSession, skillHandoff]);
+        void refreshConversations();
+    }, [refreshConversations]);
 
     useEffect(() => {
         if (!hasRunningGeneration(conversations)) return;
@@ -964,36 +994,41 @@ export default function VideoPage() {
         };
     }, [conversations, refreshConversations]);
 
-    const canAddReferences = (images: number, videos: number, mode: VideoGenerationMode = config.videoGenerationMode) => {
+    const canAddReferences = (images: number, videos: number, mode: VideoGenerationMode = config.videoGenerationMode, audios = 0) => {
         const custom = readVideoModelConfiguration(effectiveConfig, model)?.isCustomModel;
         const issue = custom ? readVideoGenerationConstraintIssue({ config: effectiveConfig, model, mode,
-            imageCount: references.length + images, videoCount: videoReferences.length + videos, addingReferences: true })
+            imageCount: references.length + images, videoCount: videoReferences.length + videos, audioCount: audioReferences.length + audios, addingReferences: true })
             : references.length + images > SEEDANCE_REFERENCE_LIMITS.images ? translate("video.addUpToReferenceImages", { value0: SEEDANCE_REFERENCE_LIMITS.images })
-            : videoReferences.length + videos > SEEDANCE_REFERENCE_LIMITS.videos ? translate("generation.atMostSeedanceReferenceVideos", { value0: SEEDANCE_REFERENCE_LIMITS.videos }) : "";
+            : videoReferences.length + videos > SEEDANCE_REFERENCE_LIMITS.videos ? translate("generation.atMostSeedanceReferenceVideos", { value0: SEEDANCE_REFERENCE_LIMITS.videos })
+            : audioReferences.length + audios > 3 ? "最多支持 3 段参考音频" : "";
         if (issue) message.warning(issue);
         return !issue;
     };
 
-    const addReferences = async (files?: FileList | File[] | null): Promise<{ images: ReferenceImage[]; videos: ReferenceVideo[]; mode: VideoGenerationMode }> => {
+    const addReferences = async (files?: FileList | File[] | null): Promise<{ images: ReferenceImage[]; videos: ReferenceVideo[]; audios: ReferenceAudio[]; mode: VideoGenerationMode }> => {
         let mode: VideoGenerationMode = config.videoGenerationMode;
         try {
             const selectedFiles = Array.from(files || []);
-            const unsupportedFiles = selectedFiles.filter((file) => !file.type.startsWith("image/") && !file.type.startsWith("video/"));
+            const unsupportedFiles = selectedFiles.filter((file) => !file.type.startsWith("image/") && !file.type.startsWith("video/") && !isAudioFile(file));
             if (unsupportedFiles.length) {
                 message.warning(translate("video.unsupportedReferencesIgnored"));
             }
 
             const imageFiles = selectedFiles.filter((file) => file.type.startsWith("image/") && file.size <= SEEDANCE_REFERENCE_LIMITS.imageMaxBytes);
             const videoFiles = selectedFiles.filter((file) => file.type.startsWith("video/") && file.size <= SEEDANCE_REFERENCE_LIMITS.videoMaxBytes);
+            const audioFiles = selectedFiles.filter((file) => isAudioFile(file) && file.size <= 15 * 1024 * 1024);
             // 先按素材类型算出目标模式再校验：文生视频下携带素材必然不通过"图片 0 张"的上限检查。
-            mode = resolveModeForReferences(imageFiles.length, videoFiles.length);
-            if (!canAddReferences(imageFiles.length, videoFiles.length, mode)) return { images: [], videos: [], mode };
+            mode = resolveModeForReferences(imageFiles.length, videoFiles.length, audioFiles.length);
+            if (!canAddReferences(imageFiles.length, videoFiles.length, mode, audioFiles.length)) return { images: [], videos: [], audios: [], mode };
             applyModeForReferences(mode);
             if (selectedFiles.some((file) => file.type.startsWith("image/") && file.size > SEEDANCE_REFERENCE_LIMITS.imageMaxBytes)) {
                 message.warning(translate("video.referenceImagesOver30MBIgnored"));
             }
             if (selectedFiles.some((file) => file.type.startsWith("video/") && file.size > SEEDANCE_REFERENCE_LIMITS.videoMaxBytes)) {
                 message.warning(translate("video.referenceVideosOver50MBIgnored"));
+            }
+            if (selectedFiles.some((file) => isAudioFile(file) && file.size > 15 * 1024 * 1024)) {
+                message.warning("参考音频不能超过 15MB，已忽略超出限制的文件");
             }
 
             const imagePlaceholders = imageFiles.map((file) => ({
@@ -1002,22 +1037,34 @@ export default function VideoPage() {
                 type: file.type,
                 dataUrl: URL.createObjectURL(file),
             }));
-            const videoPlaceholders = videoFiles.map((file) => ({
+            const videoPlaceholders = videoFiles.map((file) => {
+                const id = nanoid();
+                localVideoFilesRef.current.set(id, file);
+                return {
+                    id,
+                    name: file.name,
+                    type: file.type,
+                    url: URL.createObjectURL(file),
+                };
+            });
+            const audioPlaceholders: ReferenceAudio[] = audioFiles.map((file) => ({
                 id: nanoid(),
                 name: file.name,
-                type: file.type,
+                type: /\.wav$/i.test(file.name) || file.type.includes("wav") ? "audio/wav" : "audio/mpeg",
                 url: URL.createObjectURL(file),
             }));
-            const placeholders = [...imagePlaceholders, ...videoPlaceholders];
+            const placeholders = [...imagePlaceholders, ...videoPlaceholders, ...audioPlaceholders];
             if (!placeholders.length) {
-                return { images: [], videos: [], mode };
+                return { images: [], videos: [], audios: [], mode };
             }
             setReferences((current) => [...current, ...imagePlaceholders]);
             setVideoReferences((current) => [...current, ...videoPlaceholders]);
+            setAudioReferences((current) => [...current, ...audioPlaceholders]);
             setUploadingReferenceIds((current) => [...current, ...placeholders.map((placeholder) => placeholder.id)]);
 
             const uploadedImages: ReferenceImage[] = [];
             const uploadedVideos: ReferenceVideo[] = [];
+            const uploadedAudios: ReferenceAudio[] = [];
             await Promise.all([
                 ...imagePlaceholders.map(async (placeholder, index) => {
                     const file = imageFiles[index];
@@ -1067,11 +1114,34 @@ export default function VideoPage() {
                         setUploadingReferenceIds((current) => current.filter((id) => id !== placeholder.id));
                     }
                 }),
+                ...audioPlaceholders.map(async (placeholder, index) => {
+                    const file = audioFiles[index];
+                    try {
+                        const audio = await uploadAudioFile(file);
+                        const uploadedReference: ReferenceAudio = {
+                            ...placeholder,
+                            type: audio.mimeType || placeholder.type,
+                            url: audio.url,
+                            storageKey: audio.storageKey,
+                            bytes: audio.bytes,
+                            durationMs: audio.durationMs,
+                            objectStorage: audio.objectStorage,
+                        };
+                        uploadedAudios.push(uploadedReference);
+                        setAudioReferences((current) => current.map((reference) => (reference.id === placeholder.id ? uploadedReference : reference)));
+                    } catch (error) {
+                        setAudioReferences((current) => current.filter((reference) => reference.id !== placeholder.id));
+                        message.error(error instanceof Error ? error.message : `参考音频 ${placeholder.name} 上传失败`);
+                    } finally {
+                        URL.revokeObjectURL(placeholder.url);
+                        setUploadingReferenceIds((current) => current.filter((id) => id !== placeholder.id));
+                    }
+                }),
             ]);
-            return { images: uploadedImages, videos: uploadedVideos, mode };
+            return { images: uploadedImages, videos: uploadedVideos, audios: uploadedAudios, mode };
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("video.failedToUploadReference_893885"));
-            return { images: [], videos: [], mode };
+            return { images: [], videos: [], audios: [], mode };
         }
     };
 
@@ -1108,7 +1178,7 @@ export default function VideoPage() {
         const parsed = Math.floor(Number(seconds));
         if (!Number.isSafeInteger(parsed) || parsed < 1) return;
         const range = readVideoDurationRange(config);
-        const next = range.max >= range.min && range.max >= 1 ? Math.min(range.max, Math.max(range.min, parsed)) : parsed;
+        const next = range.unlimited ? Math.max(range.min, parsed) : range.max >= range.min && range.max >= 1 ? Math.min(range.max, Math.max(range.min, parsed)) : parsed;
         updateVideoSettings("videoSeconds", String(next));
         setVideoDraftSettingsModified(true);
         const promptText = promptOverride?.trim() || [...chatMessagesRef.current].reverse().find((item) => item.role === "user" && item.text.trim())?.text || "";
@@ -1132,7 +1202,7 @@ export default function VideoPage() {
 
     const generate = async () => {
         if (isStreaming || isQueued) return;
-        const text = prompt.trim();
+        const text = prompt.trim() || (isWhitemodelWorkflow && videoReferences.length > 0 ? "已上传参考视频，请根据视频制作 3D 白膜" : "");
         if (!text) {
             message.error(translate("video.enterVideoPrompt"));
             return;
@@ -1149,9 +1219,10 @@ export default function VideoPage() {
         const quality = config.vquality || "720p";
         const watermark = config.videoWatermark ?? true;
         pendingVideoSizeRef.current = size;
-        const currentAttachments = [...imageReferenceAttachments(references), ...videoReferenceAttachments(videoReferences)];
-        const previousAttachments = [...imageReferenceAttachments(latestRound?.references || []), ...videoReferenceAttachments(latestRound?.videoReferences || [])];
-        const allRefs = selectGenerationAttachments(text, currentAttachments, previousAttachments);
+        const allRefs = selectVideoGenerationAttachments(config.videoGenerationMode, currentAttachments, previousConversationAttachments);
+        if (allRefs.length) {
+            setLastConversationAttachments(allRefs);
+        }
         const selectedVideoQuote = quoteVideoGeneration({
             config: effectiveConfig,
             model: videoModel,
@@ -1161,11 +1232,12 @@ export default function VideoPage() {
             size,
             imageReferenceCount: allRefs.filter((reference) => reference.type.startsWith("image/")).length,
             videoReferenceCount: allRefs.filter((reference) => reference.type.startsWith("video/")).length,
+            audioReferenceCount: allRefs.filter((reference) => reference.type.startsWith("audio/")).length,
         });
         // 无技能时每次提交都是真实视频生成；选择技能后仅在即将创建生成任务的确认阶段校验报价与余额。
-        // 技能市场的开场白只负责开始引导，这一轮还不创建视频任务。
+        // 技能市场的开场白与「白膜制作」本地渲染工作流不触发收费视频模型，无需报价拦截。
         const startingSkillGuide = Boolean(selectedSkill) && text === skillMarketKickoff(selectedSkill?.name || "");
-        const shouldValidateQuote = !startingSkillGuide && (!selectedSkill?.workflowType || workflowChargingNext || workflowImageConfirmNext);
+        const shouldValidateQuote = !isWhitemodelWorkflow && !startingSkillGuide && (!selectedSkill?.workflowType || workflowChargingNext || workflowImageConfirmNext);
         if (shouldValidateQuote) {
             // 每次确认生成都必须先显式选择图片模型与参数
             if (workflowChargingNext && !workflowImageSelectionComplete) {
@@ -1207,9 +1279,27 @@ export default function VideoPage() {
                 }
             }
         }
+        const isNewConversation = !activeIdRef.current && chatMessagesRef.current.length === 0;
         const attachments = buildChatAttachments(allRefs);
         clearDurationContinue();
         clearModelConfigContinue();
+
+        // 「白膜制作」技能：直接在浏览器本地逐帧捕捉 3D 人体骨骼动作并生成 1:1 对齐的 3D 关节白模，不再让大模型猜 scene.json
+        if (isWhitemodelWorkflow && videoReferences.length > 0) {
+            const firstVideo = videoReferences[0];
+            const videoSource = localVideoFilesRef.current.get(firstVideo.id) || referenceMediaUrl(firstVideo);
+            const previewUrl = referenceMediaUrl(firstVideo);
+            if (videoSource && previewUrl) {
+                startPoseWhitemodelJob(videoSource, firstVideo.name || "参考视频.mp4", previewUrl, attachments, text);
+                if (isNewConversation) void clearNewConversationDraft("video", userId);
+                setPrompt("");
+                setReferences([]);
+                setVideoReferences([]);
+                setAudioReferences([]);
+                setSelectedStyles([]);
+                return;
+            }
+        }
 
         setChatMessages((prev) => {
             const next = [...prev, { id: nanoid(), role: "user" as const, text, attachments, generationStyles: selectedStyles, skill: selectedSkill }];
@@ -1232,9 +1322,11 @@ export default function VideoPage() {
             ...(selectedStyles.length ? { generationStyleIds: selectedStyles.map((style) => style.id) } : {}),
         });
 
+        if (isNewConversation) void clearNewConversationDraft("video", userId);
         setPrompt("");
         setReferences([]);
         setVideoReferences([]);
+        setAudioReferences([]);
         setSelectedStyles([]);
     };
 
@@ -1305,8 +1397,8 @@ export default function VideoPage() {
             chatMessagesRef.current = next;
             return next;
         });
-        // 携带当前参考素材附件：技能引导中用户上传的图片/视频需随确认消息送达，作为最终生成参考
-        const currentAttachments = [...imageReferenceAttachments(references), ...videoReferenceAttachments(videoReferences)];
+        // 携带当前参考素材附件：技能引导中用户上传的图片/视频/音频需随确认消息送达，作为最终生成参考
+        const currentAttachments = [...imageReferenceAttachments(references), ...videoReferenceAttachments(videoReferences), ...audioReferenceAttachments(audioReferences)];
         // 图片确认轮确认生成视频时，携带用户确认的视频参数（比例/清晰度/时长）覆盖页面默认值
         const settingsOverride =
             workflowImageConfirmNext && text === "用这些图片生成视频"
@@ -1359,12 +1451,95 @@ export default function VideoPage() {
         void handleActionReply(values.video.trim());
     };
 
-    /** 按动作打开图片或视频文件选择。上传完成后仍走同一条参考素材回传。 */
+    /** 按动作打开图片或视频选择；视频存在最近上传记录时弹出选择器，支持直接复用或从本地上传。 */
     const openReferenceUpload = (kind: "image" | "video") => {
+        if (kind === "video" && recentReferenceAssets.some((asset) => asset.kind === "video")) {
+            setVideoChoicePickerOpen(true);
+            return;
+        }
         const input = uploadChoiceInputRef.current;
         if (!input) return;
         input.accept = kind === "video" ? "video/mp4,video/quicktime,video/*" : "image/*";
         input.click();
+    };
+
+    /** 在对话中直接启动浏览器本地 3D 骨骼捕捉白膜制作任务（1:1 逐帧还原动作、画幅与时长）。 */
+    const startPoseWhitemodelJob = (
+        source: File | string,
+        videoName: string,
+        previewVideoUrl: string,
+        attachments: ChatAttachment[],
+        userText: string,
+    ) => {
+        const userRoundId = nanoid();
+        setPoseWhitemodelJobs((prev) => ({
+            ...prev,
+            [userRoundId]: { source, videoName, previewVideoUrl },
+        }));
+        setChatMessages((prev) => {
+            const next = [
+                ...prev,
+                { id: userRoundId, role: "user" as const, text: userText, attachments, skill: selectedSkill },
+                {
+                    id: nanoid(),
+                    role: "assistant" as const,
+                    text: `已接收参考视频「${videoName}」，正在浏览器本地逐帧捕捉 3D 人体骨骼动作并生成与原片 1:1 对齐的 3D 白膜：`,
+                    action: {
+                        type: "choice" as const,
+                        label: "重新上传视频",
+                        options: [{ label: "重新上传视频", value: "ask_user_upload_video", action: "ask_user_upload_video" }],
+                    },
+                },
+            ];
+            chatMessagesRef.current = next;
+            return next;
+        });
+    };
+
+    /** 直接使用「最近上传」中的视频响应技能的上传视频引导。 */
+    const handleSelectRecentVideoForChoice = async (asset: RecentReferenceAsset) => {
+        setVideoChoicePickerOpen(false);
+        if (isStreaming || isQueued) return;
+        const videoRef: ReferenceVideo = {
+            id: nanoid(),
+            name: asset.name || "参考视频.mp4",
+            type: "video/mp4",
+            url: asset.url,
+            storageKey: asset.storageKey,
+            durationMs: asset.durationMs,
+        };
+        const attachments = videoReferenceAttachments([videoRef]);
+        if (!attachments.length) return;
+        const text = isWhitemodelWorkflow ? "已选择最近上传的参考视频，制作 3D 白膜" : "已上传参考视频";
+        if (isWhitemodelWorkflow && asset.url) {
+            startPoseWhitemodelJob(asset.url, videoRef.name, asset.url, buildChatAttachments(attachments), text);
+            return;
+        }
+        if (!ensureModelConfiguration("video", model) || !ensureModelConfiguration("text")) return;
+        const videoModel = effectiveConfig.videoModel || effectiveConfig.model || model;
+        const size = config.size || "16:9";
+        const seconds = config.videoSeconds || "5";
+        const quality = config.vquality || "720p";
+        const watermark = config.videoWatermark ?? true;
+        setChatMessages((prev) => {
+            const next = [...prev, { id: nanoid(), role: "user" as const, text, attachments: buildChatAttachments(attachments), skill: selectedSkill }];
+            chatMessagesRef.current = next;
+            return next;
+        });
+        await sendMessage(text, attachments.length ? attachments : undefined, {
+            model: videoModel,
+            imageModel: workflowImageModel,
+            imageSize: workflowImageSize,
+            imageResolution: workflowImageResolution,
+            imageQuality: workflowImageQuality,
+            size,
+            resolution: quality,
+            quality: quality.includes("1080") ? "high" : quality.includes("480") ? "low" : "medium",
+            seconds,
+            watermark: String(watermark).toLowerCase() === "true",
+            videoGenerationMode: "reference-to-video",
+            ...(selectedStyles.length ? { generationStyleIds: selectedStyles.map((style) => style.id) } : {}),
+        });
     };
 
     /** 技能引导中"上传图片"按钮选择文件后：上传参考素材并在对话区回显，随后自动发送带附件的消息。 */
@@ -1379,21 +1554,36 @@ export default function VideoPage() {
         const seconds = config.videoSeconds || "5";
         const quality = config.vquality || "720p";
         const watermark = config.videoWatermark ?? true;
-        const text = translate("video.productImageUploaded");
-        const selectedVideoQuote = quoteVideoGeneration({
-            config: effectiveConfig,
-            model: videoModel,
-            // 上传时可能刚从文生视频自动切到图生视频，这里必须用切换后的模式报价
-            mode,
-            resolution: quality,
-            seconds,
-            size,
-            imageReferenceCount: attachments.filter((reference) => reference.type.startsWith("image/")).length,
-            videoReferenceCount: attachments.filter((reference) => reference.type.startsWith("video/")).length,
-        });
-        if (!selectedVideoQuote.available) {
-            message.error(selectedVideoQuote.reason);
-            return;
+        const text = isWhitemodelWorkflow && videos.length ? "已上传参考视频，制作 3D 白膜" : translate("video.productImageUploaded");
+        if (isWhitemodelWorkflow && videos.length > 0) {
+            const firstVideo = videos[0];
+            const videoSource =
+                localVideoFilesRef.current.get(firstVideo.id)
+                || Array.from(files || []).find((file) => file.type.startsWith("video/"))
+                || referenceMediaUrl(firstVideo);
+            const previewUrl = referenceMediaUrl(firstVideo);
+            if (videoSource && previewUrl) {
+                startPoseWhitemodelJob(videoSource, firstVideo.name || "参考视频.mp4", previewUrl, buildChatAttachments(attachments), text);
+                setVideoReferences([]);
+                return;
+            }
+        }
+        if (!isWhitemodelWorkflow) {
+            const selectedVideoQuote = quoteVideoGeneration({
+                config: effectiveConfig,
+                model: videoModel,
+                // 上传时可能刚从文生视频自动切到图生视频，这里必须用切换后的模式报价
+                mode,
+                resolution: quality,
+                seconds,
+                size,
+                imageReferenceCount: attachments.filter((reference) => reference.type.startsWith("image/")).length,
+                videoReferenceCount: attachments.filter((reference) => reference.type.startsWith("video/")).length,
+            });
+            if (!selectedVideoQuote.available) {
+                message.error(selectedVideoQuote.reason);
+                return;
+            }
         }
         setChatMessages((prev) => {
             const next = [...prev, { id: nanoid(), role: "user" as const, text, attachments: buildChatAttachments(attachments), skill: selectedSkill }];
@@ -1464,13 +1654,38 @@ export default function VideoPage() {
         setSelectedStyles([]);
     };
 
+    const resumeFailedVideo = async (roundId: string, resultId: string | undefined, stagePlanTaskId: string | undefined, taskId: string) => {
+        const apply = (progress: number) => {
+            setConversations((current) => current.map((conversation) => ({
+                ...conversation,
+                rounds: conversation.rounds.map((round) => {
+                    if (round.id !== roundId) return round;
+                    return {
+                        ...round,
+                        result: resultId && round.result?.id === resultId ? { ...round.result, status: "pending", progress, error: undefined, canRequery: false } : round.result,
+                        stages: round.stages?.map((stage) => stage.planTaskId === stagePlanTaskId ? { ...stage, status: "pending", progress, error: undefined } : stage),
+                    };
+                }),
+            })));
+        };
+        apply(0);
+        try {
+            await waitAiTask(taskId, { onProgress: (task) => apply(task.progress || 0) });
+        } catch {
+            // 终态交给生成记录刷新回写。
+        }
+        await refreshConversations();
+    };
+
     const newConversation = () => {
         setActiveId(null);
         activeIdRef.current = null;
         setVideoDraftSettingsModified(false);
-        setPrompt("");
-        setReferences([]);
-        setVideoReferences([]);
+        const savedDraft = peekNewConversationDraft("video", userId);
+        setPrompt(savedDraft?.prompt || "");
+        setReferences(savedDraft?.references || []);
+        setVideoReferences(savedDraft?.videoReferences || []);
+        setAudioReferences(savedDraft?.audioReferences || []);
         setSelectedStyles([]);
         setSelectedSkill(null);
         setSkillMarketTaskActive(false);
@@ -1482,6 +1697,7 @@ export default function VideoPage() {
         clearModelConfigContinue();
         setChatMessages([]);
         chatMessagesRef.current = [];
+        setLastConversationAttachments([]);
         resetThinkings();
         setToolCalls([]);
         toolCallsRef.current = [];
@@ -1502,6 +1718,7 @@ export default function VideoPage() {
         clearModelConfigContinue();
         setChatMessages([]);
         chatMessagesRef.current = [];
+        setLastConversationAttachments([]);
         setToolCalls([]);
         toolCallsRef.current = [];
         resetThinkings();
@@ -1510,6 +1727,7 @@ export default function VideoPage() {
         setPrompt("");
         setReferences([]);
         setVideoReferences([]);
+        setAudioReferences([]);
         setSelectedStyles([]);
         setSkillMarketTaskActive(false);
         const skill = skillOptionFromSnapshot(conversation.rounds.at(-1)?.skill, skillOptions);
@@ -1530,12 +1748,13 @@ export default function VideoPage() {
             return;
         }
         const mediaKeys = conversations.filter((conversation) => selectedIds.includes(conversation.id)).flatMap((conversation) => collectRoundMediaKeys(conversation.rounds));
-        void Promise.all([deleteStoredMedia(mediaKeys), deleteGenerationLogs(selectedIds)]).then(refreshConversations);
+        void deleteGenerationLogs(selectedIds, mediaKeys).then(refreshConversations);
         if (activeId && selectedIds.includes(activeId)) {
             setActiveId(null);
             activeIdRef.current = null;
             setVideoDraftSettingsModified(false);
             setPrompt("");
+            setLastConversationAttachments([]);
             setReferences([]);
             setVideoReferences([]);
             setSelectedStyles([]);
@@ -1683,7 +1902,7 @@ export default function VideoPage() {
         }
         const conversation = conversationsRef.current.find((item) => item.id === conversationId);
         const mediaKeys = collectRoundMediaKeys(conversation?.rounds || []);
-        await Promise.all([deleteStoredMedia(mediaKeys), deleteGenerationLogs([conversationId])]);
+        await deleteGenerationLogs([conversationId], mediaKeys);
         if (activeIdRef.current === conversationId) {
             newConversation();
         }
@@ -1741,6 +1960,24 @@ export default function VideoPage() {
                     onRemove: () => setVideoReferences((current) => current.filter((item) => item.id !== reference.id)),
                 };
             }),
+        ...audioReferences.map((reference, index) => {
+            const uploading = uploadingReferenceIds.includes(reference.id);
+            return {
+                id: reference.id,
+                label: uploading ? translate("video.uploading", { value0: `音频${index + 1}` }) : `音频${index + 1}`,
+                preview: (
+                    <div className="relative grid size-11 place-items-center rounded-xl bg-[var(--studio-surface-hover)] text-[var(--studio-ink)]" title={reference.name}>
+                        <AudioLines className="size-5" aria-hidden="true" />
+                        {uploading ? (
+                            <span className="absolute inset-0 grid place-items-center rounded-xl bg-black/35 text-white">
+                                <LoaderCircle className="size-4 animate-spin" />
+                            </span>
+                        ) : null}
+                    </div>
+                ),
+                onRemove: () => setAudioReferences((current) => current.filter((item) => item.id !== reference.id)),
+            };
+        }),
     ];
     // 「最近上传」按素材类型回填到对应的参考列表，视频回填时带上时长，保持 2-15 秒校验有效。
     const addRecentReference = (asset: RecentReferenceAsset) => {
@@ -1812,6 +2049,11 @@ export default function VideoPage() {
                             setVideoDraftSettingsModified(true);
                         }
                         updateConfig("videoModel", value);
+                        const reconciled = reconcileVideoSettingsForModel(effectiveConfig, value);
+                        if (reconciled.videoGenerationMode) updateConfig("videoGenerationMode", reconciled.videoGenerationMode);
+                        if (reconciled.vquality) updateConfig("vquality", reconciled.vquality);
+                        if (reconciled.size) updateConfig("size", reconciled.size);
+                        if (reconciled.videoSeconds) updateConfig("videoSeconds", reconciled.videoSeconds);
                     }}
                     capability="video"
                     modelOptions={availableVideoModelsForMode(effectiveConfig, config.videoGenerationMode)}
@@ -1975,6 +2217,24 @@ export default function VideoPage() {
         (call) => renderPendingImageToolCall(call) ?? renderPendingVideoToolCall(call),
         workflowConfirmDisabledReasons,
         (roundId) => {
+            const poseJob = poseWhitemodelJobs[roundId];
+            if (poseJob) {
+                return (
+                    <PoseWhitemodelCard
+                        source={poseJob.source}
+                        videoName={poseJob.videoName}
+                        previewVideoUrl={poseJob.previewVideoUrl}
+                        onUploaded={(uploaded) => {
+                            recordRecentReferenceAsset({
+                                kind: "video",
+                                url: uploaded.objectStorage?.url || uploaded.url,
+                                storageKey: uploaded.storageKey,
+                                name: `${poseJob.videoName.replace(/\.[^.]+$/, "")}-白膜.mp4`,
+                            });
+                        }}
+                    />
+                );
+            }
             if (draftChoiceUserRoundId && roundId === draftChoiceUserRoundId) return workflowImageSettingsNode;
             if (imageConfirmUserRoundId && roundId === imageConfirmUserRoundId) return workflowVideoSettingsNode;
             return null;
@@ -2008,6 +2268,7 @@ export default function VideoPage() {
               onUploadObjectStorage: uploadResultToObjectStorage,
               onOpenDetail: openVideoResultDetail,
               onRegenerate: regenerateRound,
+              onResumeFailed: resumeFailedVideo,
               onAdjustDuration: beginDurationAdjustment,
               onOpenModelSettings: beginModelConfigAdjustment,
               onModelConfigContinue: () => void handleActionReply(MODEL_CONFIG_CONFIRMED_MESSAGE),
@@ -2030,7 +2291,7 @@ export default function VideoPage() {
             <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*,video/mp4,video/quicktime"
+                accept="image/*,video/mp4,video/quicktime,audio/mpeg,audio/wav,.mp3,.wav"
                 multiple
                 className="hidden"
                 onChange={(event) => {
@@ -2041,7 +2302,7 @@ export default function VideoPage() {
             <input
                 ref={uploadChoiceInputRef}
                 type="file"
-                accept="image/*,video/mp4,video/quicktime"
+                accept="image/*,video/mp4,video/quicktime,audio/mpeg,audio/wav,.mp3,.wav"
                 multiple
                 className="hidden"
                 onChange={(event) => {
@@ -2049,6 +2310,60 @@ export default function VideoPage() {
                     event.target.value = "";
                 }}
             />
+            <Modal
+                open={videoChoicePickerOpen}
+                title="选择参考视频"
+                footer={null}
+                mask={{ closable: true }}
+                onCancel={() => setVideoChoicePickerOpen(false)}
+                width={520}
+            >
+                <div className="space-y-4 pt-2">
+                    <Button
+                        type="primary"
+                        block
+                        icon={<Upload className="size-4" />}
+                        onClick={() => {
+                            setVideoChoicePickerOpen(false);
+                            const input = uploadChoiceInputRef.current;
+                            if (!input) return;
+                            input.accept = "video/mp4,video/quicktime,video/*";
+                            input.click();
+                        }}
+                    >
+                        从本地上传视频
+                    </Button>
+                    <div>
+                        <div className="mb-2 text-xs font-medium text-[var(--studio-muted)]">或直接使用最近上传的视频</div>
+                        <div className="grid max-h-72 grid-cols-3 gap-2.5 overflow-y-auto">
+                            {recentReferenceAssets
+                                .filter((asset) => asset.kind === "video")
+                                .map((asset) => (
+                                    <button
+                                        key={asset.storageKey || asset.url}
+                                        type="button"
+                                        className="group relative aspect-square overflow-hidden rounded-lg border border-[var(--studio-line)] bg-black/80 text-left transition hover:border-[var(--studio-action)]"
+                                        onClick={() => void handleSelectRecentVideoForChoice(asset)}
+                                    >
+                                        <video
+                                            src={asset.url}
+                                            muted
+                                            playsInline
+                                            preload="metadata"
+                                            className="h-full w-full object-cover"
+                                        />
+                                        <span className="absolute inset-0 flex items-center justify-center bg-black/25 transition group-hover:bg-black/40">
+                                            <Play className="size-5 text-white" />
+                                        </span>
+                                        <span className="absolute inset-x-0 bottom-0 truncate bg-black/65 px-1.5 py-0.5 text-[11px] text-white">
+                                            {asset.name}
+                                        </span>
+                                    </button>
+                                ))}
+                        </div>
+                    </div>
+                </div>
+            </Modal>
 
             <CreationWorkspace
                 sidebar={{
@@ -2129,6 +2444,7 @@ export default function VideoPage() {
                     stopping: isStopping || pendingStopping,
                     focusWhenValueSet: focusInitialPrompt,
                     creditCost,
+                    quoteUnavailableReason: activeQuote && !activeQuote.available ? activeQuote.reason : undefined,
                     onChange: setPrompt,
                     onStyleSelect: (style) => setSelectedStyles([style]),
                     onStyleRemove: (styleId) => setSelectedStyles((current) => current.filter((style) => style.id !== styleId)),
@@ -2428,6 +2744,7 @@ function buildVideoThreadSections(
         onUploadObjectStorage: (video: GeneratedVideo) => void;
         onOpenDetail: (video: GeneratedVideo, round: Round) => void;
         onRegenerate: (round: Round) => Promise<void>;
+        onResumeFailed: (roundId: string, resultId: string | undefined, stagePlanTaskId: string | undefined, taskId: string) => Promise<void>;
         onAdjustDuration: (seconds: string, prompt: string) => void;
         onOpenModelSettings: (roundId: string) => void;
         onModelConfigContinue: () => void;
@@ -2546,7 +2863,7 @@ function buildVideoThreadSections(
                                         onRegenerate={() => void handlers.onRegenerate(round)}
                                     />
                                 ) : result.status === "failed" || result.status === "canceled" ? (
-                                    <FailedCard key={result.id} error={result.error || translate("video.generationFailed")} canceled={result.status === "canceled"} />
+                                    <FailedCard key={result.id} error={result.error || translate("video.generationFailed")} canceled={result.status === "canceled"} taskId={result.taskId} canRequery={result.canRequery} onRestarted={(task) => void handlers.onResumeFailed(round.id, result.id, undefined, task.id)} />
                                 ) : (
                                     <VideoGeneratingCard key={result.id} size={round.config.size} progress={result.progress} />
                                 ),
@@ -2642,6 +2959,7 @@ function renderWorkflowStages(
         onUploadObjectStorage: (video: GeneratedVideo) => void;
         onOpenDetail: (video: GeneratedVideo, round: Round) => void;
         onRegenerate: (round: Round) => Promise<void>;
+        onResumeFailed: (roundId: string, resultId: string | undefined, stagePlanTaskId: string | undefined, taskId: string) => Promise<void>;
     },
 ): React.ReactNode {
     const compactFramePreview = round.workflowStatus === "image_pending_confirm"
@@ -2677,7 +2995,7 @@ function renderWorkflowStages(
                                 />
                             ))}
                         {stage.status === "failed" || stage.status === "canceled" || stage.status === "skipped" ? (
-                            <FailedCard error={stage.error || (stage.status === "skipped" ? translate("video.dependencyStageFailedThisStageWasSkipped") : translate("video.generationFailed"))} canceled={stage.status === "canceled"} skipped={stage.status === "skipped"} />
+                            <FailedCard error={stage.error || (stage.status === "skipped" ? translate("video.dependencyStageFailedThisStageWasSkipped") : translate("video.generationFailed"))} canceled={stage.status === "canceled"} skipped={stage.status === "skipped"} taskId={stage.taskId} onRestarted={(task) => void handlers.onResumeFailed(round.id, undefined, stage.planTaskId, task.id)} />
                         ) : null}
                         {["pending", "running"].includes(stage.status) ? <VideoGeneratingCard size={round.config.size} progress={stage.progress} /> : null}
                     </div>
@@ -2907,7 +3225,7 @@ function ResultCard({
     );
 }
 
-function FailedCard({ error, canceled, skipped }: { error: string; canceled?: boolean; skipped?: boolean }) {
+function FailedCard({ error, canceled, skipped, taskId, canRequery, onRestarted }: { error: string; canceled?: boolean; skipped?: boolean; taskId?: string; canRequery?: boolean; onRestarted?: (task: { id: string }) => void }) {
     const translate = useTranslation();
     return (
         <div className="overflow-hidden rounded-xl border border-red-300/40 bg-red-500/10">
@@ -2916,6 +3234,7 @@ function FailedCard({ error, canceled, skipped }: { error: string; canceled?: bo
                 <Typography.Paragraph ellipsis={{ rows: 3 }} className="!mb-0 !text-xs !text-red-400">
                     {error}
                 </Typography.Paragraph>
+                {canceled || skipped ? null : <RequeryFailedTaskButton taskId={taskId} canRequery={canRequery} onRestarted={onRestarted} />}
             </div>
         </div>
     );

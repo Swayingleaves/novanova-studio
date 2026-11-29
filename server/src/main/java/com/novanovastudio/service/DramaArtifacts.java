@@ -4,14 +4,10 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
-import java.awt.Graphics2D;
-import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
+import com.novanovastudio.dto.DramaDtos;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import javax.imageio.ImageIO;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.util.StringUtils;
@@ -79,9 +75,7 @@ public final class DramaArtifacts {
             case "plan" -> plan(source.getJSONObject("plan"), fallbackDuration, aspectRatio);
             case "script" -> script(source.getJSONObject("script"), previous);
             case "cast" -> cast(source.getJSONObject("cast"), previous);
-            case "storyboard" -> storyboard(source.getJSONObject("storyboard"), previous, cast);
-            case "shot" -> shot(source.getJSONObject("shot"), previous, storyboard);
-            case "preview" -> preview(source.getJSONObject("preview"));
+            case "shot" -> shot(source.getJSONObject("shot"), previous, cast);
             default -> throw new BusinessException(ErrorCode.PARAM_INVALID, "不支持的短剧阶段");
         };
     }
@@ -138,67 +132,6 @@ public final class DramaArtifacts {
      * @param aspectRatio 项目画幅
      * @return 应提交的 size
      */
-    /**
-     * 把 4×3 连续图等分成 12 格，返回左上首帧和右下尾帧的 PNG。
-     *
-     * @param source 连续图字节
-     * @return 下标 0 为首帧，下标 1 为尾帧
-     * @throws BusinessException 图片无法读取或尺寸不足以分格时抛出
-     */
-    public static byte[][] cropSheet(byte[] source) {
-        BufferedImage image;
-        try {
-            image = ImageIO.read(new ByteArrayInputStream(source));
-        } catch (Exception exception) {
-            throw invalid("连续图无法读取");
-        }
-        if (image == null) {
-            throw invalid("连续图无法读取");
-        }
-        int cellWidth = image.getWidth() / 4;
-        int cellHeight = image.getHeight() / 3;
-        if (cellWidth < 1 || cellHeight < 1) {
-            throw invalid("连续图尺寸不足以分成12格");
-        }
-        return new byte[][]{
-                png(image, 0, 0, cellWidth, cellHeight),
-                png(image, cellWidth * 3, cellHeight * 2, cellWidth, cellHeight)
-        };
-    }
-
-    /**
-     * 读取图片宽高，读不出来时按 0 处理。
-     *
-     * @param source 图片字节
-     * @return 下标 0 为宽，下标 1 为高
-     */
-    public static int[] imageSize(byte[] source) {
-        try {
-            BufferedImage image = ImageIO.read(new ByteArrayInputStream(source));
-            return image == null ? new int[]{0, 0} : new int[]{image.getWidth(), image.getHeight()};
-        } catch (Exception exception) {
-            return new int[]{0, 0};
-        }
-    }
-
-    private static byte[] png(BufferedImage source, int x, int y, int width, int height) {
-        BufferedImage cell = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-        Graphics2D graphics = cell.createGraphics();
-        graphics.drawImage(source, 0, 0, width, height, x, y, x + width, y + height, null);
-        graphics.dispose();
-        try {
-            ByteArrayOutputStream output = new ByteArrayOutputStream();
-            if (!ImageIO.write(cell, "png", output)) {
-                throw invalid("连续图无法裁切");
-            }
-            return output.toByteArray();
-        } catch (BusinessException exception) {
-            throw exception;
-        } catch (Exception exception) {
-            throw invalid("连续图无法裁切");
-        }
-    }
-
     public static String videoSize(String sent, String aspectRatio) {
         String ratio = normalizeAspect(aspectRatio);
         String size = sent == null ? "" : sent.trim();
@@ -317,10 +250,10 @@ public final class DramaArtifacts {
         return stored;
     }
 
-    private static JSONObject storyboard(JSONObject body, JSONObject previous, JSONObject cast) {
+    private static JSONObject shot(JSONObject body, JSONObject previous, JSONObject cast) {
         JSONArray shots = array(body, "shots");
         if (shots.isEmpty()) {
-            throw invalid("分镜至少要有一个镜头");
+            throw invalid("分镜镜头至少要有一个镜头");
         }
         Set<String> characters = refsOf(cast, "characters");
         Set<String> locations = refsOf(cast, "locations");
@@ -331,22 +264,110 @@ public final class DramaArtifacts {
             String ref = ref(shot, "ref", SHOT, refs);
             String characterRef = resolveStoryRef(text(shot, "characterRef"), characters, cast, "characters", "name", CHARACTER);
             String locationRef = resolveStoryRef(text(shot, "locationRef"), locations, cast, "locations", "name", LOCATION);
+            String picture = required(shot, "picture");
+            String videoPrompt = text(shot, "videoPrompt");
             JSONObject item = new JSONObject();
+            String title = text(shot, "title");
             item.put("id", reuse(previous, "shots", ref));
             item.put("ref", ref);
             item.put("order", index + 1);
-            item.put("durationSeconds", storyboardDuration(shot == null ? null : shot.getInteger("durationSeconds")));
+            item.put("durationSeconds", shotDuration(shot, previous, ref));
+            item.put("title", StringUtils.hasText(title) ? title : fallbackShotTitle(picture, text(shot, "size"), index));
             item.put("size", text(shot, "size"));
             item.put("camera", text(shot, "camera"));
-            item.put("picture", required(shot, "picture"));
+            item.put("picture", picture);
             item.put("dialogue", text(shot, "dialogue"));
+            item.put("screenText", text(shot, "screenText"));
+            item.put("rhythm", text(shot, "rhythm"));
             item.put("characterRef", characterRef);
             item.put("locationRef", locationRef);
+            item.put("videoPrompt", StringUtils.hasText(videoPrompt) ? videoPrompt : picture);
             stored.add(item);
         }
         JSONObject content = new JSONObject();
         content.put("shots", stored);
         return content;
+    }
+
+    /**
+     * 规范化用户手动编辑后的分镜列表：校验短序号、画面与时长，重算顺序并保留既有持久化标识。
+     *
+     * @param patches 前端提交的完整分镜列表
+     * @param previous 当前版本的旧产物
+     * @param cast 已有角色与场景，用于校验引用
+     * @return 可原地落库的分镜产物
+     * @throws BusinessException 分镜为空、序号不合法或必填字段缺失时抛出
+     */
+    public static JSONObject normalizeManualShots(List<DramaDtos.ShotPatch> patches, JSONObject previous, JSONObject cast) {
+        if (patches == null || patches.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "分镜镜头至少要保留一个镜头");
+        }
+        Set<String> characters = refsOf(cast, "characters");
+        Set<String> locations = refsOf(cast, "locations");
+        JSONArray stored = new JSONArray();
+        Set<String> seenRefs = new HashSet<>();
+        for (int index = 0; index < patches.size(); index++) {
+            DramaDtos.ShotPatch patch = patches.get(index);
+            if (patch == null) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "分镜镜头数据不能为空");
+            }
+            String ref = patch.ref() == null ? "" : patch.ref().trim();
+            if (!SHOT.matcher(ref).matches() || !seenRefs.add(ref)) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "镜头短序号不合法或重复: " + ref);
+            }
+            String picture = patch.picture() == null ? "" : patch.picture().trim();
+            if (!StringUtils.hasText(picture)) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "镜头画面描述不能为空");
+            }
+            int duration = patch.durationSeconds();
+            if (duration < 1 || duration > 60) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "镜头时长需在 1 到 60 秒之间");
+            }
+            String videoPrompt = patch.videoPrompt() == null ? "" : patch.videoPrompt().trim();
+            String id = StringUtils.hasText(patch.id()) ? patch.id().trim() : reuse(previous, "shots", ref);
+            JSONObject item = new JSONObject();
+            item.put("id", id);
+            item.put("ref", ref);
+            item.put("order", index + 1);
+            item.put("durationSeconds", duration);
+            item.put("title", trimOrEmpty(patch.title()));
+            item.put("size", trimOrEmpty(patch.size()));
+            item.put("camera", trimOrEmpty(patch.camera()));
+            item.put("picture", picture);
+            item.put("dialogue", trimOrEmpty(patch.dialogue()));
+            item.put("screenText", trimOrEmpty(patch.screenText()));
+            item.put("rhythm", trimOrEmpty(patch.rhythm()));
+            item.put("characterRef", resolveStoryRef(trimOrEmpty(patch.characterRef()), characters, cast, "characters", "name", CHARACTER));
+            item.put("locationRef", resolveStoryRef(trimOrEmpty(patch.locationRef()), locations, cast, "locations", "name", LOCATION));
+            item.put("videoPrompt", StringUtils.hasText(videoPrompt) ? videoPrompt : picture);
+            stored.add(item);
+        }
+        JSONObject content = new JSONObject();
+        content.put("shots", stored);
+        return content;
+    }
+
+    private static String trimOrEmpty(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    /** 模型偶发漏填镜头小标题时，从画面首句截取精炼标题兜底，确保列表与时间轴有标题可显示。 */
+    private static String fallbackShotTitle(String picture, String size, int index) {
+        String source = picture == null ? "" : picture.trim().replaceAll("\\s+", "");
+        if (StringUtils.hasText(source)) {
+            String firstClause = source.split("[，。！？；：,.!?;:]", 2)[0];
+            String candidate = StringUtils.hasText(firstClause) ? firstClause : source;
+            return candidate.length() <= 10 ? candidate : candidate.substring(0, 10);
+        }
+        return StringUtils.hasText(size) ? size : "镜头" + (index + 1);
+    }
+
+    private static int shotDuration(JSONObject shot, JSONObject previous, String ref) {
+        Integer explicit = shot == null ? null : shot.getInteger("durationSeconds");
+        if (explicit != null && explicit >= 1) {
+            return explicit;
+        }
+        return storyboardDuration(durationOfRef(previous, ref));
     }
 
     /**
@@ -398,48 +419,21 @@ public final class DramaArtifacts {
         return byName;
     }
 
-    private static JSONObject shot(JSONObject body, JSONObject previous, JSONObject storyboard) {
-        JSONArray shots = array(body, "shots");
-        if (shots.isEmpty()) {
-            throw invalid("镜头制作至少要有一个镜头");
+    private static Integer durationOfRef(JSONObject content, String ref) {
+        JSONArray items = content == null ? null : content.getJSONArray("shots");
+        if (items == null) {
+            return null;
         }
-        Set<String> known = refsOf(storyboard, "shots");
-        JSONArray stored = new JSONArray();
-        Set<String> refs = new HashSet<>();
-        for (int index = 0; index < shots.size(); index++) {
-            JSONObject shot = shots.getJSONObject(index);
-            String ref = ref(shot, "ref", SHOT, refs);
-            if (!known.isEmpty() && !known.contains(ref)) {
-                throw invalid("镜头制作引用了不存在的分镜");
+        for (int index = 0; index < items.size(); index++) {
+            JSONObject item = items.getJSONObject(index);
+            if (item != null && ref.equals(item.getString("ref"))) {
+                Integer value = item.getInteger("durationSeconds");
+                if (value != null && value >= 1) {
+                    return value;
+                }
             }
-            JSONObject item = new JSONObject();
-            item.put("id", reuse(previous, "shots", ref));
-            item.put("ref", ref);
-            item.put("videoPrompt", required(shot, "videoPrompt"));
-            stored.add(item);
         }
-        JSONObject content = new JSONObject();
-        content.put("shots", stored);
-        return content;
-    }
-
-    private static JSONObject preview(JSONObject body) {
-        JSONArray checks = array(body, "checklist");
-        if (checks.isEmpty()) {
-            throw invalid("成片预览至少要有一条检查项");
-        }
-        JSONArray stored = new JSONArray();
-        for (int index = 0; index < checks.size(); index++) {
-            JSONObject check = checks.getJSONObject(index);
-            JSONObject item = new JSONObject();
-            item.put("item", required(check, "item"));
-            item.put("passed", check != null && check.getBooleanValue("passed"));
-            stored.add(item);
-        }
-        JSONObject content = new JSONObject();
-        content.put("summary", required(body, "summary"));
-        content.put("checklist", stored);
-        return content;
+        return null;
     }
 
     private static JSONArray array(JSONObject body, String field) {

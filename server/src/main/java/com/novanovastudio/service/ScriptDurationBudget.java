@@ -24,11 +24,11 @@ final class ScriptDurationBudget {
     /** 单集最大时长秒数（10分钟）。 */
     static final int MAX_EPISODE_SECONDS = 600;
 
-    /** 单场最短秒数：单集时长除以该值得到场次数上限。 */
-    static final int MIN_SCENE_SECONDS = 12;
+    /** 单场最短秒数：避免同一时空被切碎为 10-15 秒碎片场次，单集时长按此换算场次数上限。 */
+    static final int MIN_SCENE_SECONDS = 25;
 
-    /** 单场最长秒数：单集时长除以该值得到场次数下限。 */
-    static final int MAX_SCENE_SECONDS = 20;
+    /** 单场最长秒数：每场容纳完整起承转合，单集时长按此换算场次数下限。 */
+    static final int MAX_SCENE_SECONDS = 40;
 
     /** 禁止实例化工具类。 */
     private ScriptDurationBudget() {
@@ -79,6 +79,9 @@ final class ScriptDurationBudget {
      * @return 最少场次数
      */
     static int minimumScenes(int episodeSeconds) {
+        if (episodeSeconds < 60) {
+            return 1;
+        }
         return Math.max(2, episodeSeconds / MAX_SCENE_SECONDS);
     }
 
@@ -90,7 +93,7 @@ final class ScriptDurationBudget {
      */
     static int maximumScenes(int episodeSeconds) {
         int minimum = minimumScenes(episodeSeconds);
-        return Math.max(minimum + 1, episodeSeconds / MIN_SCENE_SECONDS);
+        return Math.max(minimum + 1, (int) Math.round((double) episodeSeconds / MIN_SCENE_SECONDS));
     }
 
     /**
@@ -133,7 +136,9 @@ final class ScriptDurationBudget {
         int maximumCharacterCount = maximumBodyCharacters(episodeSeconds);
         return "本集目标时长为 " + episodeSeconds + " 秒（约 " + formatMinutes(episodeSeconds) + "）。"
                 + "按每场 " + MIN_SCENE_SECONDS + "-" + MAX_SCENE_SECONDS + " 秒编排，本集应拆分为 "
-                + minimumSceneCount + "-" + maximumSceneCount + " 场；每场是一个连续时空内的完整段落，必须有明确的场景目标与至少一次情节推进，不得用空洞描写充数。"
+                + minimumSceneCount + "-" + maximumSceneCount + " 场；同一时空下连续发生的动作与对白应合并在同一场内写饱满（每场通常包含 4-8 个动作/对白块），"
+                + "严禁把连续冲突拆成 10-15 秒、只有一两句话的碎片场次。"
+                + "每场必须写清 sceneGoal（本场意图：一句话点明这一场要完成的冲突与叙事推进）、characterIds（出场人物）以及 previousRelation/nextRelation（承上与启下的衔接转场），不得用空洞描写充数。"
                 + "全集动作与对白总字数控制在 " + maximumCharacterCount + " 字以内，只写可直接拍成画面的可见动作与精炼台词，禁止堆砌冗长心理活动或文学修辞，确保全部内容能在 "
                 + episodeSeconds + " 秒内自然演完。";
     }

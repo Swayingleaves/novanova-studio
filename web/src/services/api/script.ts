@@ -17,6 +17,8 @@ import type {
     NovelAdaptationSettings,
     OutlineSection,
     ProductionReadiness,
+    ScriptAgentChatResponse,
+    ScriptAgentHistoryResponse,
     ScriptAiDraft,
     ScriptAiActionModelPricing,
     ScriptAiActionPricing,
@@ -299,6 +301,10 @@ export function mergeScriptSourceSections(projectId: string, firstSectionId: str
     return serverPost<MutationResult>(`${SOURCE_PATH}/mergeSections`, { projectId, firstSectionId, secondSectionId, expectedRevision });
 }
 
+export function detectScriptSourceChapters(projectId: string, expectedRevision: number, model: string) {
+    return serverPost<{ revision: number; confirmedRevision: number | null; chapterCount: number; warning: string }>(`${SOURCE_PATH}/detectChapters`, { projectId, expectedRevision, model });
+}
+
 const STORY_BIBLE_PATH = `${SCRIPT_PATH}/storyBible`;
 
 export function quoteStoryBibleAnalysis(projectId: string, model: string, sectionIds: string[]) {
@@ -321,7 +327,7 @@ export function cancelStoryBibleAnalysis(projectId: string, jobId: string) {
     return serverPost<StoryBibleJob>(`${STORY_BIBLE_PATH}/cancelAnalysis`, { projectId, jobId });
 }
 
-export function listStoryBibleItems(input: { projectId: string; itemType?: StoryBibleItemType; status?: StoryBibleItemStatus; keyword?: string; order?: "narrative" | "story"; page: number; pageSize: number }) {
+export function listStoryBibleItems(input: { projectId: string; itemType?: StoryBibleItemType; status?: StoryBibleItemStatus; keyword?: string; page: number; pageSize: number }) {
     return serverPost<StoryBibleItemPage>(`${STORY_BIBLE_PATH}/listItems`, input);
 }
 
@@ -385,4 +391,29 @@ export function getScriptAiActionPricing() {
 
 export function saveScriptAiActionPricing(modelConfigId: string, expectedRevision: number, actions: Array<{ actionType: string; credits: CreditAmount }>) {
     return serverPost<ScriptAiActionModelPricing>("/admin/scriptAiAction/savePricing", { modelConfigId, expectedRevision, actions });
+}
+
+// ---- 对话式 AI 剧本助手 ----
+
+const AGENT_PATH = `${SCRIPT_PATH}/agent`;
+
+export function getScriptAgentHistory(projectId: string) {
+    return serverPost<ScriptAgentHistoryResponse>(`${AGENT_PATH}/getHistory`, { projectId });
+}
+
+export function chatScriptAgent(input: {
+    projectId: string;
+    section?: string;
+    selectedEpisodeId?: string;
+    targetType?: string;
+    targetId?: string;
+    targetLabel?: string;
+    message: string;
+    model?: string;
+}) {
+    return serverPost<ScriptAgentChatResponse>(`${AGENT_PATH}/chat`, input);
+}
+
+export function resetScriptAgentSession(projectId: string) {
+    return serverPost<ScriptAgentHistoryResponse>(`${AGENT_PATH}/resetSession`, { projectId });
 }

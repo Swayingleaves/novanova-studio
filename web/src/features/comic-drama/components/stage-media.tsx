@@ -4,6 +4,7 @@ import type { CreditAmount } from "@/shared/lib/credit-amounts";
 
 
 import { productionParameterLabel } from "../lib/production-labels";
+import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-button";
 
 import { translateMessage } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
@@ -32,6 +33,7 @@ import {
     Eye,
     Film,
     Image as ImageIcon,
+    Pencil,
     Play,
     Plus,
     RefreshCw,
@@ -50,6 +52,15 @@ import { estimateComicDramaGeneration, listComicDramaAssetVersions, readComicDra
 import { cancelAiTasksWithRefundPolicy } from "@/features/generation/lib/cancel-provider-generation";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { useMediaAutoRefresh } from "../hooks/use-media-auto-refresh";
+import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
+import {
+    loadShotGenerationLastUsedSettings,
+    loadShotImageLastUsedSettings,
+    readShotGenerationLastUsedSettingsCache,
+    readShotImageLastUsedSettingsCache,
+    saveShotGenerationLastUsedSettings,
+    saveShotImageLastUsedSettings,
+} from "../lib/shot-generation-last-used-settings";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaAssetVersion, ComicDramaMediaResult, ComicDramaShot } from "../types";
 
@@ -68,7 +79,7 @@ type MediaSettingsState = {
 };
 
 type ImageSettingsKey = "quality" | "imageResolution" | "size" | "count";
-type VideoSettingsKey = "videoGenerationMode" | "vquality" | "size" | "videoSeconds" | "videoWatermark";
+type VideoSettingsKey = "videoGenerationMode" | "vquality" | "size" | "videoSeconds" | "videoWatermark" | "videoAudio";
 
 /** 生成目标类型的中文名，与后端 comic_drama_media_results.target_type 对齐。 */
 const getTargetTypeLabels = (translate = translateMessage): Record<string, string> => ({
@@ -110,6 +121,7 @@ function mediaTargetLabel(media: ComicDramaMediaResult, shots: ComicDramaShot[],
 export function StageMedia() {
     const translate = useTranslation();
     const { message, modal } = App.useApp();
+    const { handleGenerationError } = useComicDramaErrorGuide();
     const config = useEffectiveConfig();
     const workspace = useComicDramaStore((state) => state.workspace);
     const createGenerationTask = useComicDramaStore((state) => state.createGenerationTask);
@@ -117,6 +129,7 @@ export function StageMedia() {
     const selectedShotId = useComicDramaStore((state) => state.selectedShotId);
     const pendingGeneration = useComicDramaStore((state) => state.pendingGeneration);
     const clearPendingGeneration = useComicDramaStore((state) => state.clearPendingGeneration);
+    const navigateToFieldHighlight = useComicDramaStore((state) => state.navigateToFieldHighlight);
 
     // Filters
     const [mediaTypeFilter, setMediaTypeFilter] = useState<string>("all");
@@ -140,6 +153,7 @@ export function StageMedia() {
     const [generating, setGenerating] = useState(false);
     const [syncing, setSyncing] = useState(false);
     const [estimatedCredits, setEstimatedCredits] = useState<CreditAmount | null>(null);
+    const [stalePromptWarning, setStalePromptWarning] = useState<string>("");
     const [cancelingMediaId, setCancelingMediaId] = useState<string | null>(null);
     const [versionsByAsset, setVersionsByAsset] = useState<Record<string, ComicDramaAssetVersion[]>>({});
 
@@ -199,18 +213,29 @@ export function StageMedia() {
     const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
     const settingsTheme = canvasThemes[resolvedTheme];
 
-    // Open creation modal
+    useEffect(() => {
+        void loadShotGenerationLastUsedSettings().catch(() => undefined);
+        void loadShotImageLastUsedSettings().catch(() => undefined);
+    }, []);
+
+    // Open creation modal（优先沿用上次保存的模型、尺寸、画质与清晰度）
     const openGenModal = (defaultShotId?: string, defaultMediaType: "image" | "video" = "image") => {
         setTargetType("shot");
         setTargetShotId(defaultShotId || selectedShotId || shots[0]?.id || "");
         setMediaType(defaultMediaType);
-        setModel(defaultMediaType === "video" ? config.videoModel || "" : config.imageModel || "");
-        // 每次打开都回到项目画幅与全局配置默认值
+        const lastVideo = readShotGenerationLastUsedSettingsCache();
+        const lastImage = readShotImageLastUsedSettingsCache();
+        const resolvedModel = defaultMediaType === "video"
+            ? (lastVideo.model && config.videoModels.includes(lastVideo.model) ? lastVideo.model : config.videoModel || "")
+            : (lastImage.model && config.imageModels.includes(lastImage.model) ? lastImage.model : config.imageModel || "");
+        setModel(resolvedModel);
         setMediaSettings({
-            size: sizeForMediaType(defaultMediaType, config.videoModel || ""),
-            quality: config.quality || "medium",
-            imageResolution: config.imageResolution || "2K",
-            vquality: config.vquality || "720p",
+            size: defaultMediaType === "video"
+                ? (lastVideo.size || sizeForMediaType("video", resolvedModel))
+                : (lastImage.size || sizeForMediaType("image", resolvedModel)),
+            quality: lastImage.quality || config.quality || "medium",
+            imageResolution: lastImage.imageResolution || config.imageResolution || "2K",
+            vquality: lastVideo.vquality || config.vquality || "720p",
             videoSeconds: config.videoSeconds || "5",
         });
         setEstimatedCredits(null);
@@ -304,16 +329,65 @@ export function StageMedia() {
         };
 
     const handleImageSettingChange = (key: ImageSettingsKey, value: string) => {
-        if (key === "size") setMediaSettings((current) => ({ ...current, size: value }));
-        else if (key === "quality") setMediaSettings((current) => ({ ...current, quality: value }));
-        else if (key === "imageResolution") setMediaSettings((current) => ({ ...current, imageResolution: value }));
+        if (key === "size") {
+            setMediaSettings((current) => ({ ...current, size: value }));
+            void saveShotImageLastUsedSettings({ size: value }).catch(() => undefined);
+        } else if (key === "quality") {
+            setMediaSettings((current) => ({ ...current, quality: value }));
+            void saveShotImageLastUsedSettings({ quality: value }).catch(() => undefined);
+        } else if (key === "imageResolution") {
+            setMediaSettings((current) => ({ ...current, imageResolution: value }));
+            void saveShotImageLastUsedSettings({ imageResolution: value }).catch(() => undefined);
+        }
     };
 
     const handleVideoSettingChange = (key: VideoSettingsKey, value: string) => {
-        if (key === "size") setMediaSettings((current) => ({ ...current, size: value }));
-        else if (key === "vquality") setMediaSettings((current) => ({ ...current, vquality: value }));
-        else if (key === "videoSeconds") setMediaSettings((current) => ({ ...current, videoSeconds: value }));
+        if (key === "size") {
+            setMediaSettings((current) => ({ ...current, size: value }));
+            void saveShotGenerationLastUsedSettings({ model, size: value, vquality: mediaSettings.vquality }).catch(() => undefined);
+        } else if (key === "vquality") {
+            setMediaSettings((current) => ({ ...current, vquality: value }));
+            void saveShotGenerationLastUsedSettings({ model, size: mediaSettings.size, vquality: value }).catch(() => undefined);
+        } else if (key === "videoSeconds") {
+            setMediaSettings((current) => ({ ...current, videoSeconds: value }));
+        }
     };
+
+    const currentShotMissingPrompt = Boolean(
+        targetShotId
+        && !(workspace?.promptVersions || []).some((item) => item.shotId === targetShotId && item.status === "adopted"),
+    );
+
+    // 视频模式打开弹窗时自动检查当前镜头参考图是否已相对最终提示词变化（非阻断提示）
+    useEffect(() => {
+        if (!genModalOpen || mediaType !== "video" || !projectId || !targetShotId || !model || constraintIssue || currentShotMissingPrompt) {
+            setStalePromptWarning("");
+            return;
+        }
+        let cancelled = false;
+        const timer = setTimeout(() => {
+            estimateComicDramaGeneration({
+                projectId,
+                targetType: "shot",
+                targetIds: [targetShotId],
+                model,
+                settings: taskSettings,
+            })
+                .then((res) => {
+                    if (!cancelled) {
+                        setStalePromptWarning(res.warnings?.[0] || "");
+                    }
+                })
+                .catch(() => {
+                    if (!cancelled) setStalePromptWarning("");
+                });
+        }, 250);
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [genModalOpen, mediaType, projectId, targetShotId, model, constraintIssue]);
 
     // Estimate Credits
     const handleEstimate = async () => {
@@ -332,9 +406,13 @@ export function StageMedia() {
                 settings: taskSettings,
             });
             setEstimatedCredits(res.estimatedCredits);
+            setStalePromptWarning(res.warnings?.[0] || "");
             message.info(translate("comicDrama.estimatedCostPerTaskCountCredits", { value0: res.estimatedCredits }));
         } catch (error) {
-            if (error instanceof Error) message.error(error.message);
+            handleGenerationError(error, {
+                shotId: targetShotId || undefined,
+                onBeforeNavigate: () => setGenModalOpen(false),
+            });
         } finally {
             setEstimating(false);
         }
@@ -358,7 +436,10 @@ export function StageMedia() {
             message.success(translate("comicDrama.mediaTaskCreatedCheckQueueAndRenderProgressInThe"));
             setGenModalOpen(false);
         } catch (error) {
-            if (error instanceof Error) message.error(error.message);
+            handleGenerationError(error, {
+                shotId: targetShotId || undefined,
+                onBeforeNavigate: () => setGenModalOpen(false),
+            });
         } finally {
             setGenerating(false);
         }
@@ -562,15 +643,20 @@ export function StageMedia() {
                                                 {translate("comicDrama.stop")}</Button>
                                         )}
 
-                                        {media.status === "failed" && targetShot && (
-                                            <Button
-                                                size="small"
-                                                danger
-                                                icon={<RotateCcw className="size-3.5" />}
-                                                onClick={() => openGenModal(targetShot.id, isVideo ? "video" : "image")}
-                                            >
-                                                {translate("comicDrama.retry")}</Button>
-                                        )}
+                                        {media.status === "failed" ? (
+                                            <div className="flex items-center gap-2">
+                                                <RequeryFailedTaskButton taskId={media.taskId || undefined} onRestarted={() => void syncNow()} />
+                                                {targetShot ? (
+                                                    <Button
+                                                        size="small"
+                                                        danger
+                                                        icon={<RotateCcw className="size-3.5" />}
+                                                        onClick={() => openGenModal(targetShot.id, isVideo ? "video" : "image")}
+                                                    >
+                                                        {translate("comicDrama.retry")}</Button>
+                                                ) : null}
+                                            </div>
+                                        ) : null}
                                     </div>
                                 </div>
                             </div>
@@ -611,9 +697,21 @@ export function StageMedia() {
                             value={mediaType}
                             onChange={(val: "image" | "video") => {
                                 setMediaType(val);
-                                setModel(val === "video" ? config.videoModel || "" : config.imageModel || "");
-                                // 视频面板对通用渠道会把比例映射成像素尺寸，这里按项目画面方向换算，避免两个面板的比例表示不一致
-                                setMediaSettings((current) => ({ ...current, size: sizeForMediaType(val, config.videoModel || "") }));
+                                const lastVideo = readShotGenerationLastUsedSettingsCache();
+                                const lastImage = readShotImageLastUsedSettingsCache();
+                                const nextModel = val === "video"
+                                    ? (lastVideo.model && config.videoModels.includes(lastVideo.model) ? lastVideo.model : config.videoModel || "")
+                                    : (lastImage.model && config.imageModels.includes(lastImage.model) ? lastImage.model : config.imageModel || "");
+                                setModel(nextModel);
+                                setMediaSettings((current) => ({
+                                    ...current,
+                                    size: val === "video"
+                                        ? (lastVideo.size || sizeForMediaType("video", nextModel))
+                                        : (lastImage.size || sizeForMediaType("image", nextModel)),
+                                    ...(val === "video" && lastVideo.vquality ? { vquality: lastVideo.vquality } : {}),
+                                    ...(val === "image" && lastImage.quality ? { quality: lastImage.quality } : {}),
+                                    ...(val === "image" && lastImage.imageResolution ? { imageResolution: lastImage.imageResolution } : {}),
+                                }));
                                 setEstimatedCredits(null);
                             }}
                             options={[
@@ -633,6 +731,11 @@ export function StageMedia() {
                                 onChange={(val) => {
                                     setModel(val);
                                     setEstimatedCredits(null);
+                                    if (mediaType === "video") {
+                                        void saveShotGenerationLastUsedSettings({ model: val, size: mediaSettings.size, vquality: mediaSettings.vquality }).catch(() => undefined);
+                                    } else {
+                                        void saveShotImageLastUsedSettings({ model: val }).catch(() => undefined);
+                                    }
                                 }}
                                 fullWidth
                             />
@@ -721,6 +824,67 @@ export function StageMedia() {
                         )}
                     </div>
 
+                    {currentShotMissingPrompt ? (
+                        <Alert
+                            type="warning"
+                            showIcon
+                            title="当前镜头尚无已采用的最终提示词"
+                            description={
+                                <div className="space-y-2 text-xs">
+                                    <div>
+                                        生成镜头媒体前需要先生成或填写最终提示词，补齐后即可继续生成。
+                                    </div>
+                                    <div>
+                                        <Button
+                                            size="small"
+                                            type="primary"
+                                            icon={<Sparkles className="size-3" />}
+                                            onClick={() => {
+                                                setGenModalOpen(false);
+                                                navigateToFieldHighlight({
+                                                    area: "inspector",
+                                                    field: "finalPrompt",
+                                                    shotId: targetShotId || undefined,
+                                                });
+                                            }}
+                                        >
+                                            去生成最终提示词
+                                        </Button>
+                                    </div>
+                                </div>
+                            }
+                        />
+                    ) : null}
+                    {!currentShotMissingPrompt && stalePromptWarning ? (
+                        <Alert
+                            type="warning"
+                            showIcon
+                            title={stalePromptWarning}
+                            description={
+                                <div className="space-y-2 text-xs">
+                                    <div>
+                                        可能在生成最终提示词后新增或更换了资产图。您可以直接点击「确认生成」继续使用原提示词生成，也可以先优化最终提示词后再生成。
+                                    </div>
+                                    <div>
+                                        <Button
+                                            size="small"
+                                            icon={<Pencil className="size-3" />}
+                                            onClick={() => {
+                                                setGenModalOpen(false);
+                                                navigateToFieldHighlight({
+                                                    area: "inspector",
+                                                    field: "finalPrompt",
+                                                    shotId: targetShotId || undefined,
+                                                });
+                                            }}
+                                        >
+                                            修改最终提示词
+                                        </Button>
+                                    </div>
+                                </div>
+                            }
+                        />
+                    ) : null}
                     {constraintIssue ? <p role="alert" className="text-xs text-[var(--studio-danger)]">{constraintIssue}</p> : null}
                     <div className="mt-2 flex items-center justify-between border-t border-[var(--studio-line)] pt-3">
                         <div className="text-xs text-[var(--studio-muted)]">

@@ -4,10 +4,10 @@ import { currentLanguageTag } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { App, Button, Input, Popover, Segmented, Tooltip } from "antd";
+import { App, Button, Input, Modal, Popover, Segmented, Tooltip } from "antd";
 import type { TextAreaRef } from "antd/es/input/TextArea";
 import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
-import { ArrowUp, Bot, LoaderCircle, Square, X } from "lucide-react";
+import { ArrowUp, Bot, Copy, LoaderCircle, Maximize2, Square, X } from "lucide-react";
 
 import type { CreationComposerProps, CreationStyleOption } from "@/features/generation/components/creation-workspace-types";
 import type { CreationMode } from "@/features/generation/lib/creation-mode-preference";
@@ -15,6 +15,7 @@ import { CreditCostDisplay } from "@/features/generation/constants/credits";
 import { GenerationStyleCover, GenerationStyleMenu } from "@/features/generation/components/generation-style-picker";
 import { filterGenerationStyles, MAX_GENERATION_STYLE_SELECTION_COUNT } from "@/features/generation/lib/generation-style-library";
 import { getStyleCommandRange, parseGenerationStyleMessage, removeStyleCommand } from "@/features/generation/lib/style-command";
+import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { useSpaceBrand } from "@/features/team/use-space-brand";
 import { ReferencePromptInput, type ReferencePromptInputHandle } from "@/features/generation/components/reference-prompt-input";
 
@@ -37,6 +38,7 @@ export function CreationComposer({
     queued = false,
     canSubmit,
     creditCost,
+    quoteUnavailableReason,
     compact,
     focusWhenValueSet,
     stopping,
@@ -53,10 +55,12 @@ export function CreationComposer({
 }: CreationComposerProps) {
     const translate = useTranslation();
     const brand = useSpaceBrand();
+    const copyText = useCopyText();
     const { message } = App.useApp();
     const inputRef = useRef<TextAreaRef>(null);
     const referenceInputRef = useRef<ReferencePromptInputHandle>(null);
     const focusedValueRef = useRef(false);
+    const [promptModalOpen, setPromptModalOpen] = useState(false);
     const [styleMenuOpen, setStyleMenuOpenState] = useState(false);
     const [styleQuery, setStyleQuery] = useState("");
     const [styleCommand, setStyleCommand] = useState<{ start: number; end: number } | null>(null);
@@ -206,10 +210,6 @@ export function CreationComposer({
                 return;
             }
         }
-        if (event.key === "Enter" && !event.shiftKey) {
-            event.preventDefault();
-            if (canSubmit && !requestActive) onSubmit();
-        }
     };
 
     const renderAction = (action: CreationComposerProps["actions"][number]) => {
@@ -259,7 +259,19 @@ export function CreationComposer({
                             </span>
                             {headerExtra}
                         </span>
-                        <span>{queued ? translate("generation.queued") : running ? translate("generation.generating") : `${value.length} / 2000`}</span>
+                        <span className="inline-flex shrink-0 items-center gap-2">
+                            <span>{queued ? translate("generation.queued") : running ? translate("generation.generating") : `共 ${value.length} 字`}</span>
+                            <Tooltip title="弹窗查看提示词">
+                                <button
+                                    type="button"
+                                    aria-label="弹窗查看提示词"
+                                    className="inline-flex size-6 items-center justify-center rounded text-[var(--studio-muted)]! opacity-75 transition hover:bg-[var(--studio-surface-hover)] hover:opacity-100"
+                                    onClick={() => setPromptModalOpen(true)}
+                                >
+                                    <Maximize2 className="size-3.5" aria-hidden="true" />
+                                </button>
+                            </Tooltip>
+                        </span>
                     </div>
                     {notice}
 
@@ -276,7 +288,7 @@ export function CreationComposer({
                             ) : null}
                             {activeStyles.map((style) => (
                                 <div key={`style-${style.id}`} className="creation-composer-chip">
-                                    <GenerationStyleCover style={style} className="size-5 shrink-0 overflow-hidden rounded-sm" />
+                                    <GenerationStyleCover style={style} thumbnail="user" className="size-5 shrink-0 overflow-hidden rounded-sm" />
                                     <span className="min-w-0 max-w-32 truncate text-xs font-medium text-[var(--studio-muted)]">{style.name}</span>
                                     <button type="button" className="creation-composer-chip-remove" onClick={() => onStyleRemove?.(style.id)} aria-label={translate("generation.removeStyle", { value0: style.name })}>
                                         <X className="size-3.5" />
@@ -373,28 +385,73 @@ export function CreationComposer({
                                     />
                                 </Tooltip>
                             ) : (
-                                <button
-                                    type="button"
-                                    data-tour="creation-submit"
-                                    className="creation-composer-submit-trigger creation-composer-submit-trigger-cost"
-                                    disabled={!canSubmit || requestActive}
-                                    onClick={onSubmit}
-                                    aria-label={queued ? translate("generation.queued") : running ? translate("generation.generating") : creditCost === undefined ? translate("generation.generate") : creditCost === null ? translate("generation.quoteUnavailableForThisConfiguration") : translate("generation.generateCostsCredits", { value0: creditCost.toLocaleString(currentLanguageTag()) })}
+                                <Tooltip
+                                    title={
+                                        !queued && !running && creditCost === null
+                                            ? quoteUnavailableReason?.trim() || translate("generation.quoteUnavailableForThisConfiguration")
+                                            : undefined
+                                    }
                                 >
-                                    {queued || running ? (
-                                        queued ? translate("generation.queued") : translate("generation.generating")
-                                    ) : (
-                                        <>
-                                            {creditCost === undefined ? null : creditCost === null ? <span className="text-xs font-medium">{translate("generation.quoteUnavailable")}</span> : <CreditCostDisplay creditCost={creditCost} className="text-xs font-medium" />}
-                                            <ArrowUp className="size-[18px] shrink-0" strokeWidth={2.1} />
-                                        </>
-                                    )}
-                                </button>
+                                    <span className="inline-flex">
+                                        <button
+                                            type="button"
+                                            data-tour="creation-submit"
+                                            className="creation-composer-submit-trigger creation-composer-submit-trigger-cost"
+                                            disabled={!canSubmit || requestActive}
+                                            onClick={onSubmit}
+                                            aria-label={queued ? translate("generation.queued") : running ? translate("generation.generating") : creditCost === undefined ? translate("generation.generate") : creditCost === null ? quoteUnavailableReason?.trim() || translate("generation.quoteUnavailableForThisConfiguration") : translate("generation.generateCostsCredits", { value0: creditCost.toLocaleString(currentLanguageTag()) })}
+                                        >
+                                            {queued || running ? (
+                                                queued ? translate("generation.queued") : translate("generation.generating")
+                                            ) : (
+                                                <>
+                                                    {creditCost === undefined ? null : creditCost === null ? <span className="text-xs font-medium">{translate("generation.quoteUnavailable")}</span> : <CreditCostDisplay creditCost={creditCost} className="text-xs font-medium" />}
+                                                    <ArrowUp className="size-[18px] shrink-0" strokeWidth={2.1} />
+                                                </>
+                                            )}
+                                        </button>
+                                    </span>
+                                </Tooltip>
                             )}
                         </div>
                     </div>
                 </div>
             </div>
+            <Modal
+                title={
+                    <div className="flex items-center justify-between gap-3 pr-7">
+                        <span>提示词</span>
+                        <span className="text-xs font-normal text-[var(--studio-muted)]">
+                            共 {value.length} 字
+                        </span>
+                    </div>
+                }
+                open={promptModalOpen}
+                centered
+                width="min(860px, 92vw)"
+                mask={{ closable: true }}
+                destroyOnHidden
+                onCancel={() => setPromptModalOpen(false)}
+                footer={
+                    <div className="flex items-center justify-between gap-2">
+                        <Button icon={<Copy className="size-3.5" />} disabled={!value} onClick={() => copyText(value)}>
+                            复制提示词
+                        </Button>
+                        <Button type="primary" onClick={() => setPromptModalOpen(false)}>
+                            完成
+                        </Button>
+                    </div>
+                }
+            >
+                <textarea
+                    value={value}
+                    placeholder={placeholder}
+                    aria-label="提示词内容"
+                    className="thin-scrollbar block h-[65vh] w-full resize-none rounded-xl border border-[var(--studio-line)] bg-[var(--studio-surface)] p-3.5 text-[15px] leading-7 text-[var(--studio-ink)] outline-none transition focus:border-[#2f80ff] focus:ring-2 focus:ring-[#2f80ff]/25"
+                    style={{ whiteSpace: "pre-wrap", overflowWrap: "break-word" }}
+                    onChange={(event) => onChange(event.target.value)}
+                />
+            </Modal>
         </div>
     );
 }

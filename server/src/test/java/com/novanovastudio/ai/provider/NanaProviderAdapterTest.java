@@ -25,7 +25,7 @@ class NanaProviderAdapterTest {
      */
     @Test
     void shouldSupportTextImageAndVideoTasks() {
-        NanaProviderAdapter adapter = new NanaProviderAdapter(null, null, new NovanovaProperties());
+        NanaProviderAdapter adapter = new NanaProviderAdapter(null, null, new NovanovaProperties(), null);
 
         Assertions.assertEquals("nana", adapter.apiFormat());
         Assertions.assertTrue(adapter.supports(AiTaskTypes.TEXT));
@@ -52,7 +52,7 @@ class NanaProviderAdapterTest {
         Assertions.assertEquals(8, payload.getIntValue("duration"));
         Assertions.assertFalse(payload.getBooleanValue("watermark"));
         JSONArray content = payload.getJSONArray("content");
-        Assertions.assertTrue(content.getJSONObject(0).getString("text").startsWith("参考素材编号：图片1、视频1、音频1。"));
+        Assertions.assertEquals("让图片1中的人物动起来", content.getJSONObject(0).getString("text"));
         Assertions.assertEquals("first_frame", content.getJSONObject(1).getString("role"));
         Assertions.assertEquals("reference_video", content.getJSONObject(2).getString("role"));
         Assertions.assertEquals("reference_audio", content.getJSONObject(3).getString("role"));
@@ -73,7 +73,7 @@ class NanaProviderAdapterTest {
 
         JSONObject input = payload.getJSONObject("input");
         Assertions.assertEquals("wan3.0-video", payload.getString("model"));
-        Assertions.assertTrue(input.getString("prompt").startsWith("参考素材编号：图片1、图片2、视频1。"));
+        Assertions.assertEquals("首帧为图片1，尾帧为图片2", input.getString("prompt"));
         JSONArray media = input.getJSONArray("media");
         Assertions.assertEquals("first_frame", media.getJSONObject(0).getString("type"));
         Assertions.assertEquals("last_frame", media.getJSONObject(1).getString("type"));
@@ -180,6 +180,80 @@ class NanaProviderAdapterTest {
         Assertions.assertEquals("16:9", NanaProviderAdapter.normalizeAspectRatio("1280x720"));
         Assertions.assertEquals("9:16", NanaProviderAdapter.normalizeAspectRatio("720x1280"));
         Assertions.assertEquals("adaptive", NanaProviderAdapter.normalizeAspectRatio("auto"));
+    }
+
+    /**
+     * 视频协议路由应优先按模型 groups 分组标识分发，未命中时回退到模型名规则与 OpenAI 兜底。
+     *
+     * @return void 无返回值
+     */
+    @Test
+    void shouldResolveVideoProtocolForOfficialAndCheapSeedance() {
+        // 优先按 groups 识别，即使模型名没有统一前缀也能准确命中（支持子分组如 seedance-cheap-ml）
+        Assertions.assertEquals(NanaProviderAdapter.VideoProtocol.SEEDANCE_CHEAP,
+                NanaProviderAdapter.resolveVideoProtocol("custom-video-model-1", List.of("seedance-cheap")));
+        Assertions.assertEquals(NanaProviderAdapter.VideoProtocol.SEEDANCE_CHEAP,
+                NanaProviderAdapter.resolveVideoProtocol("qh-vidu-q4", List.of("seedance-cheap-ml")));
+        Assertions.assertEquals(NanaProviderAdapter.VideoProtocol.SEEDANCE_OFFICIAL,
+                NanaProviderAdapter.resolveVideoProtocol("custom-video-model-2", List.of("doubao-gz")));
+        Assertions.assertEquals(NanaProviderAdapter.VideoProtocol.SEEDANCE_OFFICIAL,
+                NanaProviderAdapter.resolveVideoProtocol("custom-video-model-3", List.of("doubao-gz-v2")));
+        Assertions.assertEquals(NanaProviderAdapter.VideoProtocol.SEEDANCE_CHEAP,
+                NanaProviderAdapter.resolveVideoProtocol("doubao-seedance-2-0-mini-260615", List.of("seedance-cheap")));
+        Assertions.assertEquals(NanaProviderAdapter.VideoProtocol.OPENAI,
+                NanaProviderAdapter.resolveVideoProtocol("sora-2", List.of("default")));
+
+        // 未配置 groups 时沿用模型名规则，其余走 OpenAI 兜底
+        Assertions.assertEquals(NanaProviderAdapter.VideoProtocol.SEEDANCE_OFFICIAL,
+                NanaProviderAdapter.resolveVideoProtocol("doubao-seedance-2-0-mini-260615"));
+        for (String cheapModel : List.of("seedance-2.0-933", "seedance-2.0-fast", "seedance-2.5-480p",
+                "seedance-2.5-720p", "seedance-2.5-flash-480p", "seedance-2.5-flash-720p",
+                "seedance-2.5-tk-480p", "seedance-2.5-tk-720p")) {
+            Assertions.assertEquals(NanaProviderAdapter.VideoProtocol.SEEDANCE_CHEAP,
+                    NanaProviderAdapter.resolveVideoProtocol(cheapModel), cheapModel);
+        }
+        Assertions.assertEquals(NanaProviderAdapter.VideoProtocol.WAN, NanaProviderAdapter.resolveVideoProtocol("wan3.0-video"));
+        Assertions.assertEquals(NanaProviderAdapter.VideoProtocol.MINIMAX, NanaProviderAdapter.resolveVideoProtocol("minimax-h3-ref"));
+        Assertions.assertEquals(NanaProviderAdapter.VideoProtocol.OPENAI, NanaProviderAdapter.resolveVideoProtocol("unknown-video-model"));
+    }
+
+    /**
+     * Seedance-cheap 请求应使用 seconds、aspect_ratio 与顶层素材数组，不默认传递 resolution。
+     *
+     * @return void 无返回值
+     */
+    @Test
+    void shouldBuildSeedanceCheapPayloadWithoutResolution() {
+        JSONObject payload = toJsonObject(NanaProviderAdapter.buildSeedanceCheapPayload(
+                "seedance-2.0-933", "清晨的湖面",
+                Map.of("size", "auto", "resolution", "720p", "seconds", "20"),
+                List.of("https://example.com/a.png"), List.of(), List.of("https://example.com/bgm.mp3")));
+
+        Assertions.assertEquals("seedance-2.0-933", payload.getString("model"));
+        Assertions.assertEquals(20, payload.getIntValue("seconds"));
+        Assertions.assertEquals("16:9", payload.getString("aspect_ratio"));
+        Assertions.assertFalse(payload.containsKey("resolution"));
+        Assertions.assertFalse(payload.containsKey("videos"));
+        Assertions.assertEquals("https://example.com/a.png", payload.getJSONArray("images").getString(0));
+        Assertions.assertEquals("https://example.com/bgm.mp3", payload.getJSONArray("audios").getString(0));
+    }
+
+    /**
+     * Seedance-cheap 响应应把 unknown 视作继续轮询状态，并在 completed 时读取顶层 url。
+     *
+     * @return void 无返回值
+     */
+    @Test
+    void shouldReadSeedanceCheapUnknownAndCompletedState() {
+        NanaProviderAdapter.VideoTaskState unknownState = NanaProviderAdapter.readSeedanceCheapState(
+                JSON.parseObject("{\"id\":\"task-1\",\"status\":\"unknown\",\"progress\":0}"));
+        Assertions.assertEquals("queued", unknownState.status());
+
+        NanaProviderAdapter.VideoTaskState completedState = NanaProviderAdapter.readSeedanceCheapState(
+                JSON.parseObject("{\"id\":\"task-1\",\"status\":\"completed\",\"progress\":100,\"url\":\"https://example.com/cheap.mp4\"}"));
+        Assertions.assertEquals("completed", completedState.status());
+        Assertions.assertEquals(100, completedState.progress());
+        Assertions.assertEquals("https://example.com/cheap.mp4", completedState.videoUrl());
     }
 
     /**

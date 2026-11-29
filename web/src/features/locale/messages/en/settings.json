@@ -3,6 +3,7 @@
     "defaultClapperboard": "Default (Clapperboard)",
     "seedanceByteDance": "Seedance (ByteDance)",
     "selectModel": "Select model",
+    "defaultChannel": "Default channel",
     "contactAdministratorForModel": "Please contact an administrator to configure the required model",
     "configureModelOptionsAboveFirst": "Configure model options above first",
     "addAChannelAndModelInSettingsFirst": "Add a channel and model in settings first",
@@ -22,5 +23,6 @@
     "nativeFirstAndLastFrames": "Native first and last frames",
     "defaultObjectStorage": "Default object storage",
     "objectStorage": "Object storage {value0}",
-    "unnamedObjectStorage": "Unnamed object storage"
+    "unnamedObjectStorage": "Unnamed object storage",
+    "modelSuccessRateTooltip": "Last {days}d success rate: {rate}% ({succeeded}/{total})"
 }

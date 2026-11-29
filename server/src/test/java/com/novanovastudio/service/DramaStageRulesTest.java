@@ -23,11 +23,13 @@ class DramaStageRulesTest {
      * 确认只指向下一阶段，修改则把后续阶段列为待更新。
      */
     @Test
-    void stageOrderStopsAtPreviewAndListsDownstream() {
+    void stageOrderStopsAtShotAndListsDownstream() {
         assertEquals("script", DramaStageRules.next("plan"));
-        assertNull(DramaStageRules.next("preview"));
-        assertEquals(java.util.List.of("preview"), DramaStageRules.downstream("shot"));
-        assertTrue(DramaStageRules.canRevise("preview", "script", true));
+        assertEquals("shot", DramaStageRules.next("cast"));
+        assertNull(DramaStageRules.next("shot"));
+        assertEquals(java.util.List.of(), DramaStageRules.downstream("shot"));
+        assertEquals(java.util.List.of("shot"), DramaStageRules.downstream("cast"));
+        assertTrue(DramaStageRules.canRevise("shot", "script", true));
         assertFalse(DramaStageRules.canRevise("plan", "script", false));
         assertEquals("720x1280", DramaArtifacts.videoSize("1280x720", "9:16"));
         assertEquals("720x1280", DramaArtifacts.videoSize("720x1280", "9:16"));
@@ -44,8 +46,8 @@ class DramaStageRulesTest {
         JSONObject content = DramaArtifacts.normalize("cast", raw, previous, null, null, 60);
         assertEquals("kept", content.getJSONArray("characters").getJSONObject(0).getString("id"));
 
-        JSONObject broken = JSON.parseObject("{\"storyboard\":{\"shots\":[{\"ref\":\"sh1\",\"picture\":\"近景\",\"characterRef\":\"c9\"}]}}");
+        JSONObject broken = JSON.parseObject("{\"shot\":{\"shots\":[{\"ref\":\"bad\",\"picture\":\"近景\"}]}}");
         JSONObject cast = JSON.parseObject("{\"characters\":[{\"ref\":\"c1\"}],\"locations\":[{\"ref\":\"l1\"}]}");
-        assertThrows(BusinessException.class, () -> DramaArtifacts.normalize("storyboard", broken, null, cast, null, 60));
+        assertThrows(BusinessException.class, () -> DramaArtifacts.normalize("shot", broken, null, cast, null, 60));
     }
 }

@@ -3,7 +3,7 @@ import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import { IMAGE_RESOLUTIONS } from "@/features/generation/lib/image-size-mappings";
 import type { ImageResolution, ImageSizeMappings } from "@/features/generation/lib/image-size-mappings";
 import { VIDEO_ASPECT_RATIOS } from "@/features/generation/lib/video-generation-constraints";
-import { VIDEO_RESOLUTION_OPTIONS, createVideoBillingConfiguration } from "@/features/generation/lib/video-billing";
+import { DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS, UNLIMITED_VIDEO_DURATION_SECONDS, VIDEO_RESOLUTION_OPTIONS, createVideoBillingConfiguration } from "@/features/generation/lib/video-billing";
 import { MODEL_ICON_OPTIONS } from "@/features/settings/components/model-icon";
 import type { CustomModelGroupConfig, ImageBillingConfiguration, ModelCreditUnit, VideoBillingConfiguration, VideoGenerationConstraints, VideoGenerationMode, VideoResolution } from "@/features/settings/stores/use-config-store";
 import type { ServerModelConfig } from "@/services/api/server";
@@ -29,6 +29,7 @@ export type CustomModelTransferPayload = {
     modelType: "image" | "video";
     displayName: string | null;
     modelIcon: string | null;
+    description?: string | null;
     creditCost: string;
     creditUnit: ModelCreditUnit;
     requestConcurrency: number;
@@ -70,6 +71,7 @@ export function buildCustomModelTransferJson(config: ServerModelConfig): string 
         modelType: config.modelType === "image" ? "image" : "video",
         displayName: config.displayName || null,
         modelIcon: config.modelIcon || null,
+        description: config.description?.trim() || null,
         creditCost: amountText(config.creditCost),
         creditUnit: config.creditUnit === "second" ? "second" : "generation",
         requestConcurrency: Math.max(1, Math.floor(config.requestConcurrency || 1)),
@@ -135,6 +137,7 @@ export function parseCustomModelTransfer(text: string, targetModelType: ServerMo
         isCustomModel: true,
         displayName: readNullableText(raw.displayName, 255),
         modelIcon: readModelIcon(raw.modelIcon),
+        description: readNullableText(raw.description, 500),
         creditCost,
         requestConcurrency,
         capabilities,
@@ -162,7 +165,9 @@ export function parseCustomModelTransfer(text: string, targetModelType: ServerMo
         patch.imageBillingConfiguration = null;
         patch.convertImageSizeToPixels = false;
         patch.imageSizeMappings = null;
-        priceCount = Object.values(videoBilling.modePrices || {}).reduce((total, prices) => total + Object.keys(prices || {}).length, 0);
+        priceCount =
+            Object.values(videoBilling.modePrices || {}).reduce((total, prices) => total + Object.keys(prices || {}).length, 0) +
+            Object.keys(videoBilling.referenceVideoInputPrices || {}).length;
     }
 
     return {
@@ -232,6 +237,16 @@ function parseVideoBilling(value: unknown, capabilities: string[]): VideoBilling
     const billingUnit: ModelCreditUnit = value.billingUnit === "second" ? "second" : "generation";
     const minimumDurationSeconds = value.minimumDurationSeconds === undefined ? 3 : readInteger(value.minimumDurationSeconds, 1);
     if (minimumDurationSeconds === null) return undefined;
+    let maximumDurationSeconds: number;
+    if (value.maximumDurationSeconds === undefined || value.maximumDurationSeconds === null) {
+        maximumDurationSeconds = DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS;
+    } else if (value.maximumDurationSeconds === UNLIMITED_VIDEO_DURATION_SECONDS) {
+        maximumDurationSeconds = UNLIMITED_VIDEO_DURATION_SECONDS;
+    } else {
+        const parsedMax = readInteger(value.maximumDurationSeconds, 1);
+        if (parsedMax === null || parsedMax < minimumDurationSeconds) return undefined;
+        maximumDurationSeconds = parsedMax;
+    }
     const modePrices: VideoBillingConfiguration["modePrices"] = {};
     const sourcePrices = isRecord(value.modePrices) ? value.modePrices : {};
     for (const mode of VIDEO_MODES) {
@@ -245,7 +260,14 @@ function parseVideoBilling(value: unknown, capabilities: string[]): VideoBilling
         }
         modePrices[mode] = resolutionPrices;
     }
-    return { billingUnit, minimumDurationSeconds, modePrices };
+    const referenceVideoInputPrices: Partial<Record<VideoResolution, CreditAmount>> = {};
+    if (capabilities.includes("reference-to-video") && isRecord(value.referenceVideoInputPrices)) {
+        for (const { value: resolution } of VIDEO_RESOLUTION_OPTIONS) {
+            const price = readCreditValue(value.referenceVideoInputPrices[resolution]);
+            if (price !== null) referenceVideoInputPrices[resolution] = price;
+        }
+    }
+    return { billingUnit, minimumDurationSeconds, maximumDurationSeconds, modePrices, referenceVideoInputPrices };
 }
 
 /** 导出时把视频价格统一成普通十进制字符串。 */
@@ -260,10 +282,24 @@ function normalizeVideoBilling(configuration: VideoBillingConfiguration): VideoB
         }
         if (Object.keys(normalized).length) modePrices[mode] = normalized;
     }
+    const referenceVideoInputPrices: Partial<Record<VideoResolution, CreditAmount>> = {};
+    for (const [resolution, price] of Object.entries(configuration.referenceVideoInputPrices || {})) {
+        if (String(price ?? "").trim() !== "") referenceVideoInputPrices[resolution as VideoResolution] = amountText(price);
+    }
+    const minimumDurationSeconds = Math.max(1, Math.floor(configuration.minimumDurationSeconds || 1));
+    const rawMaximum = configuration.maximumDurationSeconds;
+    const maximumDurationSeconds =
+        rawMaximum === undefined || rawMaximum === null
+            ? DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS
+            : rawMaximum === UNLIMITED_VIDEO_DURATION_SECONDS
+              ? UNLIMITED_VIDEO_DURATION_SECONDS
+              : Math.max(minimumDurationSeconds, Math.floor(rawMaximum));
     return {
         billingUnit: configuration.billingUnit === "second" ? "second" : "generation",
-        minimumDurationSeconds: Math.max(1, Math.floor(configuration.minimumDurationSeconds || 1)),
+        minimumDurationSeconds,
+        maximumDurationSeconds,
         modePrices,
+        ...(Object.keys(referenceVideoInputPrices).length ? { referenceVideoInputPrices } : {}),
     };
 }
 

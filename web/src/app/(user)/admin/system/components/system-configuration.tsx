@@ -11,11 +11,12 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { Alert, App, Button, Checkbox, Form, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tabs } from "antd";
 import { nanoid } from "nanoid";
-import { Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, Image, Info, Monitor, Pencil, Plus, RefreshCw, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, Image, Info, Monitor, Pencil, Plus, RefreshCw, Search, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi } from "lucide-react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { canManageCurrentSpace, useTeamStore } from "@/features/team/stores/use-team-store";
 import { ModelIcon } from "@/features/settings/components/model-picker";
+import { groupModelOptionsByChannel } from "@/features/settings/lib/model-picker-groups";
 import { MODEL_ICON_OPTIONS } from "@/features/settings/components/model-icon";
 import {
     createModelCapabilityOptions,
@@ -38,9 +39,9 @@ import {
     type VideoGenerationMode,
     type VideoResolution,
 } from "@/features/settings/stores/use-config-store";
-import { createVideoGenerationCapabilityOptions, VIDEO_GENERATION_CAPABILITY_OPTIONS, VIDEO_RESOLUTION_OPTIONS, createVideoBillingConfiguration } from "@/features/generation/lib/video-billing";
+import { createVideoGenerationCapabilityOptions, DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS, resolveBillingMaximumDurationSeconds, UNLIMITED_VIDEO_DURATION_SECONDS, VIDEO_GENERATION_CAPABILITY_OPTIONS, VIDEO_RESOLUTION_OPTIONS, createVideoBillingConfiguration } from "@/features/generation/lib/video-billing";
 import { isObjectStorageReady, objectStorageReadyMessage, testObjectStorageUpload } from "@/features/storage/services/object-storage";
-import { isOpenAiTextModel, isReasoningEffortDisabled, reasoningEffortOptions } from "@/features/settings/lib/model-thinking-configuration";
+import { isReasoningEffortDisabled, reasoningEffortOptions, supportsThinkingConfiguration } from "@/features/settings/lib/model-thinking-configuration";
 import {
     createChannel,
     createModelConfig,
@@ -52,7 +53,9 @@ import {
     getCheckInRewardSettings,
     getFirstPurchaseBonusSettings,
     getInvitationRewardSettings,
+    getModelStatsSettings,
     getTimeoutSettings,
+    saveModelStatsSettings,
     updateTimeoutSettings,
     refreshChannelModels as refreshServerChannelModels,
     setDefaultModel,
@@ -92,9 +95,10 @@ import { createExternalLinkDraft, emptyExternalLinkDraft, externalLinkDraftIssue
 import { saveExternalLinkConfig } from "@/services/api/external-link";
 import { useExternalLinkStore } from "@/features/external-link/stores/use-external-link-store";
 import { getVideoExportSettings, saveVideoExportSettings } from "@/services/api/video-export-settings";
+import { getClientDownloadSettings, saveClientDownloadSettings, type ClientDownloadSettings } from "@/services/api/client-download-settings";
 import { useVideoExportSettingsStore } from "@/features/comic-drama/stores/use-video-export-settings-store";
 
-export type ConfigurationTabKey = "channels" | "models" | "credits" | "creditProducts" | "invitationReward" | "checkIn" | "firstPurchaseBonus" | "objectStorage" | "timeouts" | "community" | "externalLink" | "videoExport";
+export type ConfigurationTabKey = "channels" | "models" | "credits" | "creditProducts" | "invitationReward" | "checkIn" | "firstPurchaseBonus" | "objectStorage" | "timeouts" | "modelStats" | "community" | "externalLink" | "videoExport" | "clientDownload";
 
 const defaultTimeoutSettings = (): TimeoutSettings => ({
     aiRequestBodyTimeoutSeconds: 60,
@@ -338,6 +342,13 @@ const createObjectStorageProviderFields = (
     },
 });
 
+export type SystemConfigurationHandle = {
+    /** 当前「我的渠道」是否存在未保存的新增、编辑或删除更改 */
+    hasUnsavedChannelChanges: () => boolean;
+    /** 触发保存当前「我的渠道」草稿，保存成功返回 true */
+    saveChannels: () => Promise<boolean>;
+};
+
 /**
  * 系统配置面板。
  *
@@ -345,7 +356,10 @@ const createObjectStorageProviderFields = (
  * @param onTabChange 页签变化回调，用于把当前页签同步给左侧菜单
  * @return 配置面板
  */
-export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChange }: { activeTab?: ConfigurationTabKey; onTabChange?: (tabKey: ConfigurationTabKey) => void }) {
+export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activeTab?: ConfigurationTabKey; onTabChange?: (tabKey: ConfigurationTabKey) => void }>(function SystemConfiguration(
+    { activeTab: controlledActiveTab, onTabChange },
+    ref,
+) {
     const translate = useTranslation();
     const { message, modal } = App.useApp();
     const copyText = useCopyText();
@@ -367,8 +381,12 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
     const [testingObjectStorageId, setTestingObjectStorageId] = useState("");
     const [testedObjectStorageId, setTestedObjectStorageId] = useState("");
     const [objectStorageTestUrl, setObjectStorageTestUrl] = useState("");
-    const [collapsedChannelIds, setCollapsedChannelIds] = useState<string[]>([]);
-    const [collapsedModelCapabilityTypes, setCollapsedModelCapabilityTypes] = useState<ModelCapability[]>([]);
+    const [editingChannelId, setEditingChannelId] = useState<string | null>(null);
+    const [channelFormatFilter, setChannelFormatFilter] = useState<string>("");
+    const [channelSearch, setChannelSearch] = useState("");
+    const [activeModelCapabilityTab, setActiveModelCapabilityTab] = useState<ModelCapability>("image");
+    const [modelCapabilitySearch, setModelCapabilitySearch] = useState("");
+    const [modelCapabilityChannelFilter, setModelCapabilityChannelFilter] = useState<string>("");
     const [collapsedObjectStorageIds, setCollapsedObjectStorageIds] = useState<string[]>([]);
     const [channelBaseline, setChannelBaseline] = useState<ModelChannel[]>([]);
     const [draftChannels, setDraftChannels] = useState<ModelChannel[]>([]);
@@ -392,28 +410,33 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
     const [draftTimeoutSettings, setDraftTimeoutSettings] = useState<TimeoutSettings>(defaultTimeoutSettings);
     const [videoExportBaseline, setVideoExportBaseline] = useState<boolean>(true);
     const [draftVideoExportEnabled, setDraftVideoExportEnabled] = useState<boolean>(true);
+    const [modelStatsBaselineDays, setModelStatsBaselineDays] = useState<number>(3);
+    const [draftModelStatsDays, setDraftModelStatsDays] = useState<number>(3);
+    const [clientDownloadBaseline, setClientDownloadBaseline] = useState<ClientDownloadSettings>({ macIntelUrl: null, macAppleSiliconUrl: null, windowsUrl: null });
+    const [draftClientDownload, setDraftClientDownload] = useState<ClientDownloadSettings>({ macIntelUrl: null, macAppleSiliconUrl: null, windowsUrl: null });
     const [editingModelConfig, setEditingModelConfig] = useState<ServerModelConfig | null>(null);
     const [modelPicker, setModelPicker] = useState<{ capability: ModelCapability; mode: "options" | "default" } | null>(null);
     const [editingCustomBodyParameters, setEditingCustomBodyParameters] = useState("{}");
     const [collapsedEditingCapabilities, setCollapsedEditingCapabilities] = useState<string[]>([]);
+    const [modelEditorTab, setModelEditorTab] = useState<"basic" | "capabilities" | "advanced">("basic");
+    const [activeEditingVideoMode, setActiveEditingVideoMode] = useState<VideoGenerationMode>("text-to-video");
+    const [activeEditingImageMode, setActiveEditingImageMode] = useState<string>("text-to-image");
     const [modelConfigCopyTarget, setModelConfigCopyTarget] = useState<ServerModelConfig | null>(null);
     const [modelConfigImportTarget, setModelConfigImportTarget] = useState<ServerModelConfig | null>(null);
     const [autoFillConfigMode, setAutoFillConfigMode] = useState<VideoGenerationMode | null>(null);
     const editingModelIsMedia = Boolean(editingModelConfig && (editingModelConfig.modelType === "image" || editingModelConfig.modelType === "video"));
 
-    const resetChannelDraft = useCallback((resetCollapsed = false) => {
+    const resetChannelDraft = useCallback(() => {
         const channels = cloneChannels(useConfigStore.getState().managedChannels);
         setChannelBaseline(channels);
         setDraftChannels(cloneChannels(channels));
-        if (resetCollapsed) setCollapsedChannelIds(channels.map((channel) => channel.id));
+        setEditingChannelId(null);
     }, []);
 
-    const resetModelConfigDraft = useCallback((resetCollapsed = false) => {
+    const resetModelConfigDraft = useCallback(() => {
         const configs = cloneModelConfigs(useConfigStore.getState().modelConfigs);
         setModelConfigBaseline(configs);
         setDraftModelConfigs(cloneModelConfigs(configs));
-        // 只有首次进入页签（或重试加载）才默认收起全部能力分组，保存后保留用户当前的展开状态。
-        if (resetCollapsed) setCollapsedModelCapabilityTypes(createCapabilityGroups(translate).map((group) => group.capability));
     }, []);
 
     const resetObjectStorageDraft = useCallback(() => {
@@ -439,8 +462,8 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
     }, []);
 
     const resetAllDrafts = useCallback(() => {
-        resetChannelDraft(true);
-        resetModelConfigDraft(true);
+        resetChannelDraft();
+        resetModelConfigDraft();
         resetObjectStorageDraft();
         resetCommunityDraft();
         resetExternalLinkDraft();
@@ -464,8 +487,10 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
             useTeamStore.getState().team ? Promise.resolve() : useExternalLinkStore.getState().refresh(),
             useTeamStore.getState().team ? Promise.resolve(defaultTimeoutSettings()) : getTimeoutSettings(),
             useTeamStore.getState().team ? Promise.resolve({ enabled: true }) : getVideoExportSettings(),
+            useTeamStore.getState().team ? Promise.resolve({ macIntelUrl: null, macAppleSiliconUrl: null, windowsUrl: null }) : getClientDownloadSettings(),
+            useTeamStore.getState().team ? Promise.resolve({ successRateWindowDays: 3 }) : getModelStatsSettings(),
         ])
-            .then(([, , creditSettings, invitationRewardSettings, checkInSettings, firstPurchaseBonusSettings, , , timeoutSettings, videoExportSettings]) => {
+            .then(([, , creditSettings, invitationRewardSettings, checkInSettings, firstPurchaseBonusSettings, , , timeoutSettings, videoExportSettings, clientDownloadSettings, modelStatsSettings]) => {
                 if (!active) return;
                 resetAllDrafts();
                 setCreditBaseline(creditSettings.initialCredits);
@@ -482,6 +507,18 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
                 setVideoExportBaseline(videoExportEnabled);
                 setDraftVideoExportEnabled(videoExportEnabled);
                 useVideoExportSettingsStore.getState().setEnabled(videoExportEnabled);
+                const normalizedClientDownload: ClientDownloadSettings = {
+                    macIntelUrl: clientDownloadSettings?.macIntelUrl || null,
+                    macAppleSiliconUrl: clientDownloadSettings?.macAppleSiliconUrl || null,
+                    windowsUrl: clientDownloadSettings?.windowsUrl || null,
+                };
+                setClientDownloadBaseline(normalizedClientDownload);
+                setDraftClientDownload(normalizedClientDownload);
+                const windowDays = modelStatsSettings?.successRateWindowDays && modelStatsSettings.successRateWindowDays >= 1
+                    ? modelStatsSettings.successRateWindowDays
+                    : 3;
+                setModelStatsBaselineDays(windowDays);
+                setDraftModelStatsDays(windowDays);
                 setDraftsReady(true);
             })
             .catch((error) => {
@@ -516,10 +553,15 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
     const communityDirty = communityDraftSignature(draftCommunityConfigs) !== communityDraftSignature(communityBaseline);
     const externalLinkDirty = externalLinkDraftSignature(draftExternalLink) !== externalLinkDraftSignature(externalLinkBaseline);
     const timeoutDirty = timeoutSettingsSignature(draftTimeoutSettings) !== timeoutSettingsSignature(timeoutBaseline);
+    const modelStatsDirty = draftModelStatsDays !== modelStatsBaselineDays;
     const videoExportDirty = draftVideoExportEnabled !== videoExportBaseline;
+    const clientDownloadDirty =
+        (draftClientDownload.macIntelUrl?.trim() || null) !== (clientDownloadBaseline.macIntelUrl?.trim() || null) ||
+        (draftClientDownload.macAppleSiliconUrl?.trim() || null) !== (clientDownloadBaseline.macAppleSiliconUrl?.trim() || null) ||
+        (draftClientDownload.windowsUrl?.trim() || null) !== (clientDownloadBaseline.windowsUrl?.trim() || null);
     const editingModelBaseline = editingModelConfig && draftModelConfigs.find((item) => item.id === editingModelConfig.id);
     const modelEditorDirty = Boolean(editingModelConfig && (!sameValue(editingModelConfig, editingModelBaseline) || editingCustomBodyParameters !== JSON.stringify(editingModelBaseline?.customBodyParameters || {}, null, 2)));
-    const hasUnsavedChanges = channelsDirty || modelConfigsDirty || objectStoragesDirty || creditsDirty || invitationRewardDirty || checkInDirty || firstPurchaseBonusDirty || communityDirty || externalLinkDirty || timeoutDirty || videoExportDirty || modelEditorDirty;
+    const hasUnsavedChanges = channelsDirty || modelConfigsDirty || objectStoragesDirty || creditsDirty || invitationRewardDirty || checkInDirty || firstPurchaseBonusDirty || communityDirty || externalLinkDirty || timeoutDirty || modelStatsDirty || videoExportDirty || clientDownloadDirty || modelEditorDirty;
     const isSaving = Boolean(savingTab);
     useConfigurationLeaveGuard(draftsReady && hasUnsavedChanges);
 
@@ -535,7 +577,7 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
     const addChannel = () => {
         const channel = createModelChannel({ name: translate("appShell.channel", { value0: draftChannels.length + 1 }) });
         setDraftChannels((channels) => [channel, ...channels]);
-        setCollapsedChannelIds((ids) => ids.filter((id) => id !== channel.id));
+        setEditingChannelId(channel.id);
     };
 
     const removeChannel = (id: string) => {
@@ -547,13 +589,9 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
             cancelText: translate("appShell.cancel"),
             onOk: () => {
                 setDraftChannels((channels) => channels.filter((channel) => channel.id !== id));
-                setCollapsedChannelIds((ids) => ids.filter((item) => item !== id));
+                setEditingChannelId((current) => (current === id ? null : current));
             },
         });
-    };
-
-    const toggleChannelCollapsed = (id: string) => {
-        setCollapsedChannelIds((ids) => (ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]));
     };
 
     const refreshChannelModels = async (channel: ModelChannel) => {
@@ -564,7 +602,7 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
         setLoadingChannelId(channel.id);
         try {
             const result = await refreshServerChannelModels(channel);
-            updateDraftChannel(channel.id, { models: result.models });
+            updateDraftChannel(channel.id, { models: result.models, modelGroups: result.modelGroups || {} });
             message.success(translate("appShell.modelsUpdatedSaveYourChanges", { value0: channel.name }));
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("appShell.failedToLoadModels"));
@@ -573,13 +611,13 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
         }
     };
 
-    const saveChannels = async () => {
+    const saveChannels = async (): Promise<boolean> => {
         const baselineById = new Map(channelBaseline.map((channel) => [channel.id, channel]));
         const draftIds = new Set(draftChannels.map((channel) => channel.id));
         const deletedChannels = channelBaseline.filter((channel) => !draftIds.has(channel.id));
         if (deletedChannels.some((channel) => modelConfigBaseline.some((model) => model.channelId === channel.id))) {
             message.error(translate("appShell.deleteLinkedModelsInMyModelsAndSaveBefore"));
-            return;
+            return false;
         }
         setSavingTab("channels");
         try {
@@ -605,14 +643,21 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
                 );
             }
             message.success(translate("appShell.channelConfigurationSaved"));
+            return true;
         } catch (error) {
             await refreshChannels().catch(() => undefined);
             setChannelBaseline(cloneChannels(useConfigStore.getState().managedChannels));
             message.error(error instanceof Error ? error.message : translate("appShell.failedToSaveChannelConfiguration"));
+            return false;
         } finally {
             setSavingTab("");
         }
     };
+
+    useImperativeHandle(ref, () => ({
+        hasUnsavedChannelChanges: () => draftsReady && channelsDirty,
+        saveChannels,
+    }));
 
     const updateCapabilityModels = (group: ModelGroup, models: string[]) => {
         const values = uniqueModels(models.map((model) => normalizeModelOptionValue(model, draftChannels)).filter(Boolean));
@@ -630,6 +675,11 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
         setEditingModelConfig(cloneModelConfig(configItem));
         setEditingCustomBodyParameters(JSON.stringify(configItem.customBodyParameters || {}, null, 2));
         setCollapsedEditingCapabilities(defaultCollapsedEditingCapabilities(configItem));
+        setModelEditorTab("basic");
+        const firstVideoMode = VIDEO_GENERATION_CAPABILITY_OPTIONS.find((item) => configItem.capabilities.includes(item.value))?.value || "text-to-video";
+        setActiveEditingVideoMode(firstVideoMode);
+        const firstImageMode = MODEL_CAPABILITY_OPTIONS.image.find((item) => configItem.capabilities.includes(item.value))?.value || "text-to-image";
+        setActiveEditingImageMode(firstImageMode);
         setModelConfigCopyTarget(null);
         setModelConfigImportTarget(null);
     };
@@ -705,6 +755,8 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
         if (!editingModelConfig) return;
         const issue = customVideoConfigurationIssue(editingModelConfig);
         if (issue) {
+            setModelEditorTab("capabilities");
+            setActiveEditingVideoMode(issue.mode);
             setCollapsedEditingCapabilities((current) => current.filter((key) => key !== `video:${issue.mode}`));
             message.error(issue.message);
             requestAnimationFrame(() => {
@@ -722,6 +774,7 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
             customBodyParameters = parsed as Record<string, unknown>;
             imageSizeMappings = editingModelConfig.modelType === "image" ? normalizeImageSizeMappings(editingModelConfig.imageSizeMappings) : null;
         } catch (error) {
+            setModelEditorTab("advanced");
             message.error(error instanceof Error ? error.message : translate("appShell.invalidCustomModelJSON"));
             return;
         }
@@ -744,10 +797,6 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("appShell.invalidCustomModelJSON"));
         }
-    };
-
-    const toggleModelCapabilityCollapsed = (modelType: ModelCapability) => {
-        setCollapsedModelCapabilityTypes((types) => (types.includes(modelType) ? types.filter((type) => type !== modelType) : [...types, modelType]));
     };
 
     const setDefaultDraftModel = (modelType: ModelCapability, model: string) => {
@@ -818,6 +867,7 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
                         imageBillingConfiguration: normalizedConfig.imageBillingConfiguration,
                         displayName: normalizedConfig.displayName,
                         modelIcon: normalizedConfig.modelIcon,
+                        description: normalizedConfig.description ?? null,
                         isCustomModel: normalizedConfig.isCustomModel,
                         customModelConfig: normalizedConfig.customModelConfig,
                     });
@@ -851,6 +901,7 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
                         imageBillingConfiguration: normalizedConfig.imageBillingConfiguration,
                         displayName: normalizedConfig.displayName,
                         modelIcon: normalizedConfig.modelIcon,
+                        description: normalizedConfig.description ?? null,
                         isCustomModel: normalizedConfig.isCustomModel,
                         customModelConfig: normalizedConfig.customModelConfig,
                     });
@@ -1053,6 +1104,45 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
         }
     };
 
+    const saveModelStatsConfigSettings = async () => {
+        setSavingTab("modelStats");
+        try {
+            const saved = await saveModelStatsSettings(draftModelStatsDays);
+            const days = saved.successRateWindowDays;
+            setModelStatsBaselineDays(days);
+            setDraftModelStatsDays(days);
+            await refreshModelConfiguration();
+            message.success(translate("administration.modelStatsSettingsSaved"));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : translate("administration.modelStatsSettingsSaveFailed"));
+        } finally {
+            setSavingTab("");
+        }
+    };
+
+    const saveClientDownloadConfigSettings = async () => {
+        setSavingTab("clientDownload");
+        try {
+            const saved = await saveClientDownloadSettings({
+                macIntelUrl: draftClientDownload.macIntelUrl?.trim() || null,
+                macAppleSiliconUrl: draftClientDownload.macAppleSiliconUrl?.trim() || null,
+                windowsUrl: draftClientDownload.windowsUrl?.trim() || null,
+            });
+            const normalized: ClientDownloadSettings = {
+                macIntelUrl: saved.macIntelUrl || null,
+                macAppleSiliconUrl: saved.macAppleSiliconUrl || null,
+                windowsUrl: saved.windowsUrl || null,
+            };
+            setClientDownloadBaseline(normalized);
+            setDraftClientDownload(normalized);
+            message.success(translate("administration.clientDownloadSettingsSaved"));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : translate("administration.clientDownloadSettingsSaveFailed"));
+        } finally {
+            setSavingTab("");
+        }
+    };
+
     const updateDraftObjectStorage = (id: string, patch: Partial<ObjectStorageConfig>) => {
         setDraftObjectStorages((storages) => storages.map((storage) => (storage.id === id ? { ...storage, ...patch } : storage)));
     };
@@ -1226,96 +1316,252 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
                         {
                             key: "channels",
                             label: translate("appShell.myChannels"),
-                            children: (
-                                <Form layout="vertical" requiredMark={false}>
-                                    <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-3">
-                                        <div className="min-w-0 flex-1">
-                                            <span>{translate("appShell.configureChannelAPIsUsedForGenerationHere")}</span>
+                            children: (() => {
+                                const formatOptions = createApiFormatOptions(translate);
+                                const formatCounts = new Map<ApiCallFormat, number>();
+                                for (const channel of draftChannels) {
+                                    formatCounts.set(channel.apiFormat, (formatCounts.get(channel.apiFormat) || 0) + 1);
+                                }
+                                const activeFormatTabs = formatOptions.filter((option) => formatCounts.has(option.value));
+                                const effectiveFormat = channelFormatFilter && formatCounts.has(channelFormatFilter as ApiCallFormat) ? channelFormatFilter : "";
+                                const keyword = channelSearch.trim().toLowerCase();
+                                const filteredChannels = draftChannels.filter((channel) => {
+                                    if (effectiveFormat && channel.apiFormat !== effectiveFormat) return false;
+                                    if (!keyword) return true;
+                                    return [channel.name, channel.baseUrl, ...channel.models].some((text) => text.toLowerCase().includes(keyword));
+                                });
+                                const editingChannel = editingChannelId ? draftChannels.find((item) => item.id === editingChannelId) || null : null;
+                                return (
+                                    <div>
+                                        <div
+                                            className={`sticky top-2 z-20 mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 shadow-sm backdrop-blur-md transition-colors ${
+                                                channelsDirty
+                                                    ? "border-[var(--studio-primary-line)] bg-[var(--studio-panel)]/95"
+                                                    : "border-[var(--studio-line)] bg-[var(--studio-surface-soft)]/95"
+                                            }`}
+                                        >
+                                            <div className="min-w-0 flex-1">
+                                                <div className="flex items-center gap-2 text-sm font-semibold">
+                                                    <span>{translate("appShell.myChannels")}</span>
+                                                    {channelsDirty ? (
+                                                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--studio-primary-soft)] px-2 py-0.5 text-xs font-medium text-[var(--studio-primary)]">
+                                                            <span className="size-1.5 rounded-full bg-[var(--studio-primary)]" />
+                                                            {translate("appShell.unsavedChanges")}
+                                                        </span>
+                                                    ) : null}
+                                                </div>
+                                                <div className="mt-0.5 text-xs text-[var(--studio-muted)]">{translate("appShell.configureChannelAPIsUsedForGenerationHere")}</div>
+                                            </div>
+                                            <div className="flex shrink-0 gap-2">
+                                                <Button type="primary" disabled={!channelsDirty || isSaving} loading={savingTab === "channels"} onClick={() => void saveChannels()}>
+                                                    {translate("appShell.save")}
+                                                </Button>
+                                                <Button icon={<Plus className="size-4" />} disabled={isSaving} onClick={addChannel}>
+                                                    {translate("appShell.addChannel")}
+                                                </Button>
+                                            </div>
                                         </div>
-                                        <div className="flex shrink-0 gap-2">
-                                            <Button type="primary" disabled={!channelsDirty || isSaving} loading={savingTab === "channels"} onClick={() => void saveChannels()}>
-                                                {translate("appShell.save")}
-                                            </Button>
-                                            <Button icon={<Plus className="size-4" />} disabled={isSaving} onClick={addChannel}>
-                                                {translate("appShell.addChannel")}
-                                            </Button>
+
+                                        <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-3">
+                                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5" role="tablist" aria-label={translate("appShell.aPIFormat")}>
+                                                <button
+                                                    type="button"
+                                                    role="tab"
+                                                    aria-selected={!effectiveFormat}
+                                                    className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs! font-medium transition-colors ${
+                                                        !effectiveFormat
+                                                            ? "border-[var(--studio-primary-line)] bg-[var(--studio-primary-soft)] text-[var(--studio-primary)]!"
+                                                            : "border-transparent bg-[var(--studio-panel)] text-[var(--studio-muted)]! hover:border-[var(--studio-line)] hover:text-[var(--studio-ink)]!"
+                                                    }`}
+                                                    onClick={() => setChannelFormatFilter("")}
+                                                >
+                                                    {translate("appShell.allFormats")} ({draftChannels.length})
+                                                </button>
+                                                {activeFormatTabs.map((option) => {
+                                                    const active = effectiveFormat === option.value;
+                                                    return (
+                                                        <button
+                                                            key={option.value}
+                                                            type="button"
+                                                            role="tab"
+                                                            aria-selected={active}
+                                                            className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-xs! font-medium transition-colors ${
+                                                                active
+                                                                    ? "border-[var(--studio-primary-line)] bg-[var(--studio-primary-soft)] text-[var(--studio-primary)]!"
+                                                                    : "border-transparent bg-[var(--studio-panel)] text-[var(--studio-muted)]! hover:border-[var(--studio-line)] hover:text-[var(--studio-ink)]!"
+                                                            }`}
+                                                            onClick={() => setChannelFormatFilter(option.value)}
+                                                        >
+                                                            <span>{apiFormatLabelNode(option.value)}</span>
+                                                            <span>({formatCounts.get(option.value)})</span>
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                            <Input
+                                                allowClear
+                                                prefix={<Search className="size-3.5 text-[var(--studio-muted)]" />}
+                                                placeholder={translate("appShell.searchChannels")}
+                                                value={channelSearch}
+                                                onChange={(event) => setChannelSearch(event.target.value)}
+                                                className="w-full shrink-0 sm:w-60!"
+                                            />
                                         </div>
-                                    </div>
-                                    <div className="space-y-3">
-                                        {draftChannels.map((channel) => {
-                                            const collapsed = collapsedChannelIds.includes(channel.id);
-                                            return (
-                                                <section key={channel.id} className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-panel)] p-3">
-                                                    <div className={collapsed ? "flex items-center justify-between gap-3" : "mb-3 flex items-center justify-between gap-3"}>
-                                                        <div className="min-w-0">
-                                                            <div className="truncate text-sm font-semibold">{channel.name || translate("appShell.unnamedChannel")}</div>
-                                                            <div className="mt-1 text-xs text-[var(--studio-muted)]">
-                                                                {apiFormatLabelNode(channel.apiFormat)} {translate("appShell.configured")}
-                                                                {channel.models.length} {translate("appShell.models")}
+
+                                        {filteredChannels.length ? (
+                                            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                                                {filteredChannels.map((channel) => {
+                                                    const hasKey = Boolean(channel.apiKey?.trim());
+                                                    const canFetch = channel.apiFormat !== "minimax" && channel.apiFormat !== "custom";
+                                                    return (
+                                                        <section
+                                                            key={channel.id}
+                                                            className="flex flex-col justify-between rounded-xl border border-[var(--studio-line)] bg-[var(--studio-panel)] p-4 transition-colors hover:border-[var(--studio-primary-line)]/60"
+                                                        >
+                                                            <div>
+                                                                <div className="flex items-start justify-between gap-2">
+                                                                    <div className="min-w-0 flex-1">
+                                                                        <div className="truncate text-sm font-semibold text-[var(--studio-ink)]" title={channel.name || translate("appShell.unnamedChannel")}>
+                                                                            {channel.name || translate("appShell.unnamedChannel")}
+                                                                        </div>
+                                                                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-[var(--studio-muted)]">
+                                                                            {apiFormatLabelNode(channel.apiFormat)}
+                                                                        </div>
+                                                                    </div>
+                                                                    <span
+                                                                        className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs ${
+                                                                            hasKey
+                                                                                ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                                                                                : "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                                                                        }`}
+                                                                    >
+                                                                        <span className={`size-1.5 rounded-full ${hasKey ? "bg-emerald-500" : "bg-amber-500"}`} />
+                                                                        {hasKey ? translate("appShell.apiKeyConfigured") : translate("appShell.apiKeyMissing")}
+                                                                    </span>
+                                                                </div>
+                                                                <div className="mt-3 space-y-1.5">
+                                                                    <div className="truncate rounded-md bg-[var(--studio-surface-soft)] px-2.5 py-1.5 font-mono text-xs text-[var(--studio-muted)]" title={channel.baseUrl || "-"}>
+                                                                        {channel.baseUrl || "-"}
+                                                                    </div>
+                                                                    <div className="text-xs text-[var(--studio-muted)]">
+                                                                        {translate("appShell.configured")} {channel.models.length} {translate("appShell.models")}
+                                                                    </div>
+                                                                </div>
                                                             </div>
-                                                        </div>
-                                                        <div className="flex shrink-0 gap-2">
-                                                            <Button size="small" icon={collapsed ? <ChevronDown className="size-3.5" /> : <ChevronUp className="size-3.5" />} onClick={() => toggleChannelCollapsed(channel.id)}>
-                                                                {collapsed ? translate("appShell.expand") : translate("appShell.collapse")}
-                                                            </Button>
-                                                            <Button
-                                                                size="small"
-                                                                disabled={isSaving || channel.apiFormat === "minimax" || channel.apiFormat === "custom"}
-                                                                loading={loadingChannelId === channel.id}
-                                                                title={
-                                                                    channel.apiFormat === "minimax"
-                                                                        ? translate("appShell.configureMiniMaxH3ManuallyForMiniMax")
-                                                                        : channel.apiFormat === "custom"
-                                                                          ? translate("appShell.configureModelListManuallyForCustomFormats")
-                                                                          : undefined
-                                                                }
-                                                                onClick={() => void refreshChannelModels(channel)}
-                                                            >
-                                                                {translate("appShell.fetchModels")}
-                                                            </Button>
-                                                            <Button size="small" danger icon={<Trash2 className="size-3.5" />} disabled={isSaving} onClick={() => removeChannel(channel.id)} />
-                                                        </div>
-                                                    </div>
-                                                    {collapsed ? null : (
-                                                        <div className="grid gap-4 md:grid-cols-2">
-                                                            <Form.Item label={translate("appShell.channelName")} className="mb-0">
-                                                                <Input value={channel.name} disabled={isSaving} onChange={(event) => updateDraftChannel(channel.id, { name: event.target.value })} />
-                                                            </Form.Item>
-                                                            <Form.Item label={translate("appShell.aPIFormat")} className="mb-0">
-                                                                <Select value={channel.apiFormat} disabled={isSaving} options={createApiFormatOptions(translate)} onChange={(value: ApiCallFormat) => updateChannelApiFormat(channel, value)} />
-                                                            </Form.Item>
-                                                            <Form.Item label="Base URL" className="mb-0">
-                                                                <Input value={channel.baseUrl} disabled={isSaving} onChange={(event) => updateDraftChannel(channel.id, { baseUrl: event.target.value })} />
-                                                            </Form.Item>
-                                                            <Form.Item label="API Key" className="mb-0">
-                                                                <Input.Password value={channel.apiKey} disabled={isSaving} onChange={(event) => updateDraftChannel(channel.id, { apiKey: event.target.value })} />
-                                                            </Form.Item>
-                                                            <Form.Item label={translate("appShell.models_ea4bf0")} className="mb-0 md:col-span-2">
-                                                                <Select
-                                                                    mode="tags"
-                                                                    showSearch
-                                                                    allowClear
-                                                                    maxTagCount="responsive"
-                                                                    placeholder={
-                                                                        channel.apiFormat === "minimax"
-                                                                            ? translate("appShell.enterMiniMaxH3")
-                                                                            : channel.apiFormat === "custom"
-                                                                              ? translate("appShell.enterModelNameCustomFormatsCannotFetchModels")
-                                                                              : translate("appShell.enterModelNameOrFetchModels")
-                                                                    }
-                                                                    value={channel.models}
-                                                                    disabled={isSaving}
-                                                                    onChange={(models) => updateDraftChannel(channel.id, { models })}
+                                                            <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--studio-line)] pt-3">
+                                                                <div className="flex items-center gap-1.5">
+                                                                    <Button size="small" icon={<Pencil className="size-3.5" />} disabled={isSaving} onClick={() => setEditingChannelId(channel.id)}>
+                                                                        {translate("appShell.edit")}
+                                                                    </Button>
+                                                                    <Button
+                                                                        size="small"
+                                                                        disabled={isSaving || !canFetch}
+                                                                        loading={loadingChannelId === channel.id}
+                                                                        title={
+                                                                            channel.apiFormat === "minimax"
+                                                                                ? translate("appShell.configureMiniMaxH3ManuallyForMiniMax")
+                                                                                : channel.apiFormat === "custom"
+                                                                                  ? translate("appShell.configureModelListManuallyForCustomFormats")
+                                                                                  : undefined
+                                                                        }
+                                                                        onClick={() => void refreshChannelModels(channel)}
+                                                                    >
+                                                                        {translate("appShell.fetchModels")}
+                                                                    </Button>
+                                                                </div>
+                                                                <Button size="small" danger type="text" icon={<Trash2 className="size-3.5" />} disabled={isSaving} onClick={() => removeChannel(channel.id)} />
+                                                            </div>
+                                                        </section>
+                                                    );
+                                                })}
+                                            </div>
+                                        ) : (
+                                            <div className="rounded-xl border border-[var(--studio-line)] bg-[var(--studio-panel)] px-4 py-10 text-center text-sm text-[var(--studio-muted)]">
+                                                {translate("appShell.noMatchingChannels")}
+                                            </div>
+                                        )}
+
+                                        <Modal
+                                            title={editingChannel ? `${editingChannel.name || translate("appShell.unnamedChannel")} · ${translate("appShell.channelSettings")}` : translate("appShell.channelSettings")}
+                                            open={Boolean(editingChannel)}
+                                            centered
+                                            width={680}
+                                            destroyOnHidden
+                                            footer={
+                                                <div className="flex items-center justify-between gap-2">
+                                                    {editingChannel ? (
+                                                        <Button
+                                                            disabled={isSaving || editingChannel.apiFormat === "minimax" || editingChannel.apiFormat === "custom"}
+                                                            loading={loadingChannelId === editingChannel.id}
+                                                            icon={<RefreshCw className="size-3.5" />}
+                                                            onClick={() => void refreshChannelModels(editingChannel)}
+                                                        >
+                                                            {translate("appShell.fetchModels")}
+                                                        </Button>
+                                                    ) : <span />}
+                                                    <Button type="primary" onClick={() => setEditingChannelId(null)}>
+                                                        {translate("appShell.confirm")}
+                                                    </Button>
+                                                </div>
+                                            }
+                                            onCancel={() => setEditingChannelId(null)}
+                                        >
+                                            {editingChannel ? (
+                                                <Form layout="vertical" requiredMark={false} className="mt-3">
+                                                    <div className="grid gap-4 md:grid-cols-2">
+                                                        <Form.Item label={translate("appShell.channelName")} className="mb-0">
+                                                            <Input value={editingChannel.name} disabled={isSaving} onChange={(event) => updateDraftChannel(editingChannel.id, { name: event.target.value })} />
+                                                        </Form.Item>
+                                                        <Form.Item label={translate("appShell.aPIFormat")} className="mb-0">
+                                                            <Select value={editingChannel.apiFormat} disabled={isSaving} options={createApiFormatOptions(translate)} onChange={(value: ApiCallFormat) => updateChannelApiFormat(editingChannel, value)} />
+                                                        </Form.Item>
+                                                        <Form.Item label="Base URL" className="mb-0">
+                                                            <Space.Compact className="w-full">
+                                                                <Input value={editingChannel.baseUrl} disabled={isSaving} onChange={(event) => updateDraftChannel(editingChannel.id, { baseUrl: event.target.value })} />
+                                                                <Button
+                                                                    icon={<Copy className="size-3.5" />}
+                                                                    disabled={!editingChannel.baseUrl.trim()}
+                                                                    aria-label="复制 Base URL"
+                                                                    onClick={() => copyText(editingChannel.baseUrl.trim(), "Base URL")}
                                                                 />
-                                                            </Form.Item>
-                                                        </div>
-                                                    )}
-                                                </section>
-                                            );
-                                        })}
+                                                            </Space.Compact>
+                                                        </Form.Item>
+                                                        <Form.Item label="API Key" className="mb-0">
+                                                            <Space.Compact className="w-full">
+                                                                <Input.Password value={editingChannel.apiKey} disabled={isSaving} onChange={(event) => updateDraftChannel(editingChannel.id, { apiKey: event.target.value })} />
+                                                                <Button
+                                                                    icon={<Copy className="size-3.5" />}
+                                                                    disabled={!editingChannel.apiKey.trim()}
+                                                                    aria-label="复制 API Key"
+                                                                    onClick={() => copyText(editingChannel.apiKey.trim(), "API Key")}
+                                                                />
+                                                            </Space.Compact>
+                                                        </Form.Item>
+                                                        <Form.Item label={translate("appShell.models_ea4bf0")} className="mb-0 md:col-span-2">
+                                                            <Select
+                                                                mode="tags"
+                                                                showSearch
+                                                                allowClear
+                                                                maxTagCount="responsive"
+                                                                placeholder={
+                                                                    editingChannel.apiFormat === "minimax"
+                                                                        ? translate("appShell.enterMiniMaxH3")
+                                                                        : editingChannel.apiFormat === "custom"
+                                                                          ? translate("appShell.enterModelNameCustomFormatsCannotFetchModels")
+                                                                          : translate("appShell.enterModelNameOrFetchModels")
+                                                                }
+                                                                value={editingChannel.models}
+                                                                disabled={isSaving}
+                                                                onChange={(models) => updateDraftChannel(editingChannel.id, { models })}
+                                                            />
+                                                        </Form.Item>
+                                                    </div>
+                                                </Form>
+                                            ) : null}
+                                        </Modal>
                                     </div>
-                                </Form>
-                            ),
+                                );
+                            })(),
                         },
                         {
                             key: "models",
@@ -1351,94 +1597,236 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
                                             }
                                         />
                                     ) : null}
-                                    <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-3">
+                                    <div
+                                        className={`sticky top-2 z-20 mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 shadow-sm backdrop-blur-md transition-colors ${
+                                            modelConfigsDirty
+                                                ? "border-[var(--studio-primary-line)] bg-[var(--studio-panel)]/95"
+                                                : "border-[var(--studio-line)] bg-[var(--studio-surface-soft)]/95"
+                                        }`}
+                                    >
                                         <div>
-                                            <div className="text-sm font-semibold">{translate("appShell.defaultModelsOptions")}</div>
+                                            <div className="flex items-center gap-2 text-sm font-semibold">
+                                                <span>{translate("appShell.defaultModelsOptions")}</span>
+                                                {modelConfigsDirty ? (
+                                                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--studio-primary-soft)] px-2 py-0.5 text-xs font-medium text-[var(--studio-primary)]">
+                                                        <span className="size-1.5 rounded-full bg-[var(--studio-primary)]" />
+                                                        {translate("appShell.unsavedChanges")}
+                                                    </span>
+                                                ) : null}
+                                            </div>
                                             <div className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.optionsControlModelDropdownsDisplayOrChannelNamesDistinguish")}</div>
                                         </div>
                                         <Button type="primary" disabled={!modelConfigsDirty || isSaving} loading={savingTab === "models"} onClick={() => void saveModelConfigs()}>
                                             {translate("appShell.save")}
                                         </Button>
                                     </div>
-                                    <div className="grid gap-4 md:grid-cols-2">
-                                        {createModelGroups(translate).map((group) => (
-                                            <Form.Item key={group.modelsKey} label={group.optionsLabel} className="mb-0">
-                                                <ModelFieldTrigger
-                                                    config={draftConfig}
-                                                    models={draftConfig[group.modelsKey]}
-                                                    multiple
-                                                    placeholder={draftConfig.models.length ? translate("appShell.selectOrEnter", { value0: group.optionsLabel }) : translate("appShell.enterOrFetchChannelModelsFirst")}
-                                                    actionLabel={translate("appShell.selectModels")}
-                                                    disabled={isSaving}
-                                                    onOpen={() => setModelPicker({ capability: group.capability, mode: "options" })}
-                                                />
-                                            </Form.Item>
-                                        ))}
-                                    </div>
-                                    <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-                                        {createModelGroups(translate).map((group) => (
-                                            <Form.Item key={group.modelKey} label={group.defaultLabel} className="mb-0">
-                                                <ModelFieldTrigger
-                                                    config={draftConfig}
-                                                    models={draftConfig[group.modelKey] ? [draftConfig[group.modelKey]] : []}
-                                                    placeholder={translate("settings.selectModel")}
-                                                    actionLabel={translate("appShell.selectModels")}
-                                                    disabled={isSaving}
-                                                    onOpen={() => setModelPicker({ capability: group.capability, mode: "default" })}
-                                                />
-                                            </Form.Item>
-                                        ))}
-                                    </div>
-                                    <div className="mt-6 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-3">
-                                        <div className="text-sm font-semibold">{translate("appShell.modelCapabilities")}</div>
-                                        <div className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.editAModelToConfigureItsDisplayNameCredits")}</div>
-                                        <div className="mt-3 space-y-4">
-                                            {createCapabilityGroups(translate).map((group) => {
-                                                const models = draftConfig[group.modelsKey];
-                                                if (!models.length) return null;
-                                                const collapsed = collapsedModelCapabilityTypes.includes(group.capability);
-                                                return (
-                                                    <div key={group.capability}>
-                                                        <div className="mb-2 flex items-center justify-between gap-3">
-                                                            <div className="text-xs font-medium text-[var(--studio-muted)]">{group.label}</div>
-                                                            <Button size="small" icon={collapsed ? <ChevronDown className="size-3.5" /> : <ChevronUp className="size-3.5" />} onClick={() => toggleModelCapabilityCollapsed(group.capability)}>
-                                                                {collapsed ? translate("appShell.expand") : translate("appShell.collapse")}
-                                                            </Button>
+                                    <div className="grid gap-4 lg:grid-cols-3">
+                                        {createModelGroups(translate).map((group) => {
+                                            const GroupIcon = group.capability === "image" ? Image : group.capability === "video" ? Video : TextCursorInput;
+                                            const selectedCount = draftConfig[group.modelsKey].length;
+                                            return (
+                                                <section key={group.capability} className="flex flex-col gap-3 rounded-xl border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <div className="flex items-center gap-2 text-sm font-semibold text-[var(--studio-ink)]">
+                                                            <GroupIcon className="size-4 text-[var(--studio-muted)]" />
+                                                            <span>{group.optionsLabel.replace(/可选项$/, "")}</span>
                                                         </div>
-                                                        {collapsed ? null : (
-                                                            <div className="space-y-2">
-                                                                {models.map((model) => {
-                                                                    const modelConfig = draftModelConfigs.find((item) => item.modelType === group.capability && modelConfigValue(item) === model);
-                                                                    if (!modelConfig) return null;
-                                                                    return (
-                                                                        <div key={model} className="flex items-center justify-between gap-3 rounded border border-[var(--studio-line)] bg-[var(--studio-panel)] px-3 py-2">
-                                                                            <span className="min-w-0 truncate text-sm">{modelOptionLabelWithRealName(draftConfig, model)}</span>
-                                                                            <div className="flex shrink-0 items-center gap-2">
-                                                                                {modelConfig.defaultModel ? <span className="text-xs text-[var(--studio-muted)]">{translate("appShell.default")}</span> : null}
-                                                                                <span title={modelConfig.defaultModel ? translate("appShell.defaultModelCannotBeDisabled") : translate("appShell.disabledModelsHiddenFromUserDropdown")}>
-                                                                                    <Switch
-                                                                                        size="small"
-                                                                                        checked={modelConfig.enabled}
-                                                                                        checkedChildren={translate("appShell.modelEnabled")}
-                                                                                        unCheckedChildren={translate("appShell.modelDisabled")}
-                                                                                        disabled={isSaving || modelConfig.defaultModel}
-                                                                                        onChange={(checked) => setDraftModelEnabled(modelConfig.id, checked)}
-                                                                                    />
-                                                                                </span>
-                                                                                <Button size="small" icon={<Pencil className="size-3.5" />} disabled={isSaving} onClick={() => openModelConfigEditor(modelConfig)}>
-                                                                                    {translate("appShell.edit")}
-                                                                                </Button>
-                                                                            </div>
-                                                                        </div>
-                                                                    );
-                                                                })}
-                                                            </div>
-                                                        )}
+                                                        <span className="rounded-full border border-[var(--studio-line)] bg-[var(--studio-panel)] px-2 py-0.5 text-xs text-[var(--studio-muted)]">
+                                                            {translate("appShell.configuredModelCount", { value0: selectedCount })}
+                                                        </span>
                                                     </div>
-                                                );
-                                            })}
-                                        </div>
+                                                    <Form.Item label={group.defaultLabel} className="mb-0">
+                                                        <ModelFieldTrigger
+                                                            config={draftConfig}
+                                                            models={draftConfig[group.modelKey] ? [draftConfig[group.modelKey]] : []}
+                                                            placeholder={translate("settings.selectModel")}
+                                                            actionLabel={translate("appShell.selectModels")}
+                                                            disabled={isSaving}
+                                                            onOpen={() => setModelPicker({ capability: group.capability, mode: "default" })}
+                                                        />
+                                                    </Form.Item>
+                                                    <Form.Item label={group.optionsLabel} className="mb-0">
+                                                        <ModelFieldTrigger
+                                                            config={draftConfig}
+                                                            models={draftConfig[group.modelsKey]}
+                                                            multiple
+                                                            placeholder={draftConfig.models.length ? translate("appShell.selectOrEnter", { value0: group.optionsLabel }) : translate("appShell.enterOrFetchChannelModelsFirst")}
+                                                            actionLabel={translate("appShell.selectModels")}
+                                                            disabled={isSaving}
+                                                            onOpen={() => setModelPicker({ capability: group.capability, mode: "options" })}
+                                                        />
+                                                    </Form.Item>
+                                                </section>
+                                            );
+                                        })}
                                     </div>
+                                    {(() => {
+                                        const capabilityGroups = createCapabilityGroups(translate);
+                                        const activeGroup = capabilityGroups.find((group) => group.capability === activeModelCapabilityTab) || capabilityGroups[0];
+                                        const activeModels = draftConfig[activeGroup.modelsKey];
+                                        const allChannelGroups = groupModelOptionsByChannel(activeModels, draftConfig, translate("settings.defaultChannel"));
+                                        const effectiveChannelFilter = allChannelGroups.some((group) => group.channelId === modelCapabilityChannelFilter) ? modelCapabilityChannelFilter : "";
+                                        const keyword = modelCapabilitySearch.trim().toLowerCase();
+                                        const filteredModels = activeModels.filter((model) => {
+                                            const modelConfig = draftModelConfigs.find((item) => item.modelType === activeGroup.capability && modelConfigValue(item) === model);
+                                            if (!modelConfig) return false;
+                                            if (effectiveChannelFilter) {
+                                                const channelId = modelOptionChannel(draftConfig, model)?.id || "__default__";
+                                                if (channelId !== effectiveChannelFilter) return false;
+                                            }
+                                            if (!keyword) return true;
+                                            const channelName = modelOptionChannel(draftConfig, model)?.name || "";
+                                            return [modelConfig.displayName || "", modelConfig.modelName, channelName, modelConfig.description || ""].some((text) => text.toLowerCase().includes(keyword));
+                                        });
+                                        const groupedByChannel = groupModelOptionsByChannel(filteredModels, draftConfig, translate("settings.defaultChannel"));
+                                        return (
+                                            <div className="mt-5 rounded-xl border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                                <div className="flex flex-wrap items-start justify-between gap-3">
+                                                    <div>
+                                                        <div className="text-sm font-semibold">{translate("appShell.modelCapabilities")}</div>
+                                                        <div className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.editAModelToConfigureItsDisplayNameCredits")}</div>
+                                                    </div>
+                                                    <Segmented
+                                                        value={activeGroup.capability}
+                                                        options={capabilityGroups.map((group) => ({
+                                                            value: group.capability,
+                                                            label: `${group.label} (${draftConfig[group.modelsKey].length})`,
+                                                        }))}
+                                                        onChange={(nextValue) => {
+                                                            setActiveModelCapabilityTab(nextValue as ModelCapability);
+                                                            setModelCapabilityChannelFilter("");
+                                                        }}
+                                                    />
+                                                </div>
+                                                <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--studio-line)] pb-3">
+                                                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5" role="tablist" aria-label={translate("appShell.allChannels")}>
+                                                        <button
+                                                            type="button"
+                                                            role="tab"
+                                                            aria-selected={!effectiveChannelFilter}
+                                                            className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs! font-medium transition-colors ${
+                                                                !effectiveChannelFilter
+                                                                    ? "border-[var(--studio-primary-line)] bg-[var(--studio-primary-soft)] text-[var(--studio-primary)]!"
+                                                                    : "border-transparent bg-[var(--studio-panel)] text-[var(--studio-muted)]! hover:border-[var(--studio-line)] hover:text-[var(--studio-ink)]!"
+                                                            }`}
+                                                            onClick={() => setModelCapabilityChannelFilter("")}
+                                                        >
+                                                            {translate("appShell.allChannels")} ({activeModels.length})
+                                                        </button>
+                                                        {allChannelGroups.map((group) => {
+                                                            const active = effectiveChannelFilter === group.channelId;
+                                                            return (
+                                                                <button
+                                                                    key={group.channelId}
+                                                                    type="button"
+                                                                    role="tab"
+                                                                    aria-selected={active}
+                                                                    className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs! font-medium transition-colors ${
+                                                                        active
+                                                                            ? "border-[var(--studio-primary-line)] bg-[var(--studio-primary-soft)] text-[var(--studio-primary)]!"
+                                                                            : "border-transparent bg-[var(--studio-panel)] text-[var(--studio-muted)]! hover:border-[var(--studio-line)] hover:text-[var(--studio-ink)]!"
+                                                                    }`}
+                                                                    onClick={() => setModelCapabilityChannelFilter(group.channelId)}
+                                                                >
+                                                                    {group.channelName} ({group.models.length})
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                    <Input
+                                                        allowClear
+                                                        prefix={<Search className="size-3.5 text-[var(--studio-muted)]" />}
+                                                        placeholder={translate("appShell.searchModels")}
+                                                        value={modelCapabilitySearch}
+                                                        onChange={(event) => setModelCapabilitySearch(event.target.value)}
+                                                        className="w-full shrink-0 sm:w-56!"
+                                                    />
+                                                </div>
+                                                <div className="mt-3 space-y-3">
+                                                    {groupedByChannel.length ? (
+                                                        groupedByChannel.map((channelGroup) => (
+                                                            <div key={channelGroup.channelId} className="overflow-hidden rounded-lg border border-[var(--studio-line)] bg-[var(--studio-panel)]">
+                                                                {!effectiveChannelFilter ? (
+                                                                    <div className="flex items-center justify-between gap-2 border-b border-[var(--studio-line)] bg-[var(--studio-surface-soft)]/80 px-4 py-2">
+                                                                        <span className="truncate text-xs font-semibold text-[var(--studio-ink)]">{channelGroup.channelName}</span>
+                                                                        <span className="shrink-0 rounded-full border border-[var(--studio-line)] bg-[var(--studio-panel)] px-2 py-0.5 text-xs text-[var(--studio-muted)]">
+                                                                            {channelGroup.models.length}
+                                                                        </span>
+                                                                    </div>
+                                                                ) : null}
+                                                                <div className="divide-y divide-[var(--studio-line)]">
+                                                                    {channelGroup.models.map((model) => {
+                                                                        const modelConfig = draftModelConfigs.find((item) => item.modelType === activeGroup.capability && modelConfigValue(item) === model);
+                                                                        if (!modelConfig) return null;
+                                                                        const displayName = modelConfig.displayName || modelConfig.modelName;
+                                                                        const hasAlias = Boolean(modelConfig.displayName && modelConfig.displayName !== modelConfig.modelName);
+                                                                        const billingSummary = formatModelBillingSummary(modelConfig, translate);
+                                                                        return (
+                                                                            <div key={model} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-[var(--studio-surface-soft)]/70">
+                                                                                <div className="flex min-w-0 flex-1 items-start gap-3">
+                                                                                    <div className="mt-0.5 shrink-0">
+                                                                                        <ModelIcon config={draftConfig} model={model} />
+                                                                                    </div>
+                                                                                    <div className="min-w-0 flex-1">
+                                                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                                                            <span className="truncate text-sm font-medium text-[var(--studio-ink)]">{displayName}</span>
+                                                                                            {hasAlias ? <span className="truncate text-xs text-[var(--studio-muted)]">({modelConfig.modelName})</span> : null}
+                                                                                            {modelConfig.defaultModel ? (
+                                                                                                <span className="rounded bg-[var(--studio-primary-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--studio-primary)]">
+                                                                                                    {translate("appShell.default")}
+                                                                                                </span>
+                                                                                            ) : null}
+                                                                                            {modelConfig.isCustomModel ? (
+                                                                                                <span className="rounded border border-[var(--studio-line)] px-1.5 py-0.5 text-xs text-[var(--studio-muted)]">
+                                                                                                    {translate("appShell.customModel")}
+                                                                                                </span>
+                                                                                            ) : null}
+                                                                                        </div>
+                                                                                        {modelConfig.description ? (
+                                                                                            <div className="mt-1 truncate text-xs text-[var(--studio-muted)]" title={modelConfig.description}>
+                                                                                                {modelConfig.description}
+                                                                                            </div>
+                                                                                        ) : null}
+                                                                                    </div>
+                                                                                </div>
+                                                                                <div className="flex shrink-0 items-center gap-3">
+                                                                                    <div className="hidden items-center gap-2 text-xs text-[var(--studio-muted)] md:flex">
+                                                                                        {billingSummary ? <span>{billingSummary}</span> : null}
+                                                                                        {modelConfig.capabilities.length ? (
+                                                                                            <span className="rounded bg-[var(--studio-surface-soft)] px-1.5 py-0.5">
+                                                                                                {translate("appShell.capabilityCount", { value0: modelConfig.capabilities.length })}
+                                                                                            </span>
+                                                                                        ) : null}
+                                                                                    </div>
+                                                                                    <span title={modelConfig.defaultModel ? translate("appShell.defaultModelCannotBeDisabled") : translate("appShell.disabledModelsHiddenFromUserDropdown")}>
+                                                                                        <Switch
+                                                                                            size="small"
+                                                                                            checked={modelConfig.enabled}
+                                                                                            checkedChildren={translate("appShell.modelEnabled")}
+                                                                                            unCheckedChildren={translate("appShell.modelDisabled")}
+                                                                                            disabled={isSaving || modelConfig.defaultModel}
+                                                                                            onChange={(checked) => setDraftModelEnabled(modelConfig.id, checked)}
+                                                                                        />
+                                                                                    </span>
+                                                                                    <Button size="small" icon={<Pencil className="size-3.5" />} disabled={isSaving} onClick={() => openModelConfigEditor(modelConfig)}>
+                                                                                        {translate("appShell.edit")}
+                                                                                    </Button>
+                                                                                </div>
+                                                                            </div>
+                                                                        );
+                                                                    })}
+                                                                </div>
+                                                            </div>
+                                                        ))
+                                                    ) : (
+                                                        <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-panel)] px-4 py-8 text-center text-sm text-[var(--studio-muted)]">
+                                                            {translate("appShell.noMatchingModels")}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        );
+                                    })()}
                                 </Form>
                             ),
                         },
@@ -1727,6 +2115,45 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
                             ),
                         },
                         {
+                            key: "modelStats",
+                            label: translate("administration.modelStatsSettings"),
+                            children: (
+                                <Form layout="vertical" requiredMark={false} className="max-w-xl">
+                                    <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                        <div className="text-sm font-semibold">{translate("administration.modelStatsSettings")}</div>
+                                        <div className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">{translate("administration.modelStatsSettingsHint")}</div>
+                                        <div className="mt-5">
+                                            <Form.Item
+                                                label={<span className="block">{translate("administration.modelSuccessRateWindowDays")}</span>}
+                                                extra={translate("administration.modelSuccessRateWindowDaysHint")}
+                                                className="mb-0"
+                                            >
+                                                <InputNumber
+                                                    min={1}
+                                                    max={365}
+                                                    precision={0}
+                                                    suffix={translate("administration.modelStatsDaysUnit")}
+                                                    value={draftModelStatsDays}
+                                                    disabled={isSaving}
+                                                    className="w-full!"
+                                                    onChange={(value) => setDraftModelStatsDays((current) => (typeof value === "number" ? value : current))}
+                                                />
+                                            </Form.Item>
+                                        </div>
+                                        <Button
+                                            type="primary"
+                                            className="mt-5"
+                                            disabled={!modelStatsDirty || isSaving}
+                                            loading={savingTab === "modelStats"}
+                                            onClick={() => void saveModelStatsConfigSettings()}
+                                        >
+                                            {translate("appShell.save")}
+                                        </Button>
+                                    </div>
+                                </Form>
+                            ),
+                        },
+                        {
                             key: "community",
                             label: translate("administration.communityConfig"),
                             children: (
@@ -1791,7 +2218,60 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
                                 </Form>
                             ),
                         },
-                    ].filter((item) => !team || !["credits", "creditProducts", "invitationReward", "checkIn", "firstPurchaseBonus", "community", "externalLink", "timeouts", "videoExport"].includes(item.key))}
+                        {
+                            key: "clientDownload",
+                            label: translate("administration.clientDownloadSettings"),
+                            children: (
+                                <Form layout="vertical" requiredMark={false} className="max-w-2xl">
+                                    <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                        <div className="text-sm font-semibold">{translate("administration.clientDownloadSettings")}</div>
+                                        <div className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">{translate("administration.clientDownloadSettingsHint")}</div>
+                                        <div className="mt-4 space-y-4">
+                                            <Form.Item label={translate("administration.clientDownloadMacAppleSiliconUrl")} className="mb-0">
+                                                <Input
+                                                    maxLength={1024}
+                                                    allowClear
+                                                    placeholder={translate("administration.clientDownloadUrlPlaceholder")}
+                                                    value={draftClientDownload.macAppleSiliconUrl || ""}
+                                                    disabled={isSaving}
+                                                    onChange={(event) => setDraftClientDownload((current) => ({ ...current, macAppleSiliconUrl: event.target.value || null }))}
+                                                />
+                                            </Form.Item>
+                                            <Form.Item label={translate("administration.clientDownloadMacIntelUrl")} className="mb-0">
+                                                <Input
+                                                    maxLength={1024}
+                                                    allowClear
+                                                    placeholder={translate("administration.clientDownloadUrlPlaceholder")}
+                                                    value={draftClientDownload.macIntelUrl || ""}
+                                                    disabled={isSaving}
+                                                    onChange={(event) => setDraftClientDownload((current) => ({ ...current, macIntelUrl: event.target.value || null }))}
+                                                />
+                                            </Form.Item>
+                                            <Form.Item label={translate("administration.clientDownloadWindowsUrl")} className="mb-0">
+                                                <Input
+                                                    maxLength={1024}
+                                                    allowClear
+                                                    placeholder="https://example.com/downloads/novanova-studio-setup.exe"
+                                                    value={draftClientDownload.windowsUrl || ""}
+                                                    disabled={isSaving}
+                                                    onChange={(event) => setDraftClientDownload((current) => ({ ...current, windowsUrl: event.target.value || null }))}
+                                                />
+                                            </Form.Item>
+                                        </div>
+                                        <Button
+                                            type="primary"
+                                            className="mt-5"
+                                            disabled={!clientDownloadDirty || isSaving}
+                                            loading={savingTab === "clientDownload"}
+                                            onClick={() => void saveClientDownloadConfigSettings()}
+                                        >
+                                            {translate("appShell.save")}
+                                        </Button>
+                                    </div>
+                                </Form>
+                            ),
+                        },
+                    ].filter((item) => !team || !["credits", "creditProducts", "invitationReward", "checkIn", "firstPurchaseBonus", "community", "externalLink", "timeouts", "modelStats", "videoExport", "clientDownload"].includes(item.key))}
                 />
             )}
             {modelPicker && modelPickerGroup ? (
@@ -1831,141 +2311,256 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
                 centered
                 // 从模型选择弹窗里打开配置时叠在弹窗之上。
                 zIndex={modelPicker ? 1200 : undefined}
-                width={editingModelConfig?.modelType === "video" ? 980 : 760}
+                width={editingModelConfig?.modelType === "video" ? 960 : 780}
+                styles={{ body: { maxHeight: "72vh", overflowY: "auto", paddingTop: 8 } }}
                 destroyOnHidden
                 okText={translate("appShell.confirm")}
                 cancelText={translate("appShell.cancel")}
                 onCancel={() => setEditingModelConfig(null)}
                 onOk={saveModelConfigEditor}
             >
-                {editingModelConfig?.modelType === "video" && editingModelIsMedia ? (
-                    <div className="space-y-5">
-                        <section className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
-                            <div className="flex flex-wrap items-center justify-between gap-3">
-                                <div>
-                                    <div className="flex items-center gap-1.5 text-sm font-semibold">
-                                        {translate("appShell.customModel")}
-                                        <Info className="size-4 text-[var(--studio-muted)]" />
-                                    </div>
-                                    <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.useRequestAndResponseExamplesForEachModeTo")}</p>
-                                </div>
-                                <div className="flex flex-wrap items-center justify-end gap-2">
-                                    {editingModelConfig.isCustomModel ? (
-                                        <>
-                                            <Button size="small" icon={<Copy className="size-3.5" />} disabled={isSaving} onClick={copyEditingModelConfig}>
-                                                {translate("appShell.copyConfig")}
-                                            </Button>
-                                            <Button size="small" icon={<Upload className="size-3.5" />} disabled={isSaving} onClick={() => setModelConfigImportTarget(editingModelConfig)}>
-                                                {translate("appShell.importConfig")}
-                                            </Button>
-                                        </>
-                                    ) : null}
-                                    <Switch checked={Boolean(editingModelConfig.isCustomModel)} onChange={(checked) => updateEditingModelConfig({ isCustomModel: checked })} />
-                                </div>
-                            </div>
-                        </section>
+                {editingModelConfig ? (() => {
+                    const isVideo = editingModelConfig.modelType === "video" && editingModelIsMedia;
+                    const isImage = editingModelConfig.modelType === "image";
+                    const videoModes = createVideoGenerationCapabilityOptions(translate);
+                    const selectedVideoMode = videoModes.find((item) => item.value === activeEditingVideoMode) || videoModes[0];
+                    const selectedVideoModeIndex = videoModes.findIndex((item) => item.value === selectedVideoMode.value);
+                    const imageModes = createModelCapabilityOptions(translate).image;
+                    const selectedImageMode = imageModes.find((item) => item.value === activeEditingImageMode) || imageModes[0];
+                    const hasVideoConstraintError = isVideo && Boolean(customVideoConfigurationIssue(editingModelConfig));
 
-                        <section className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
-                            <div className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
-                                {translate("appShell.displayName")}
-                                <Info className="size-4 text-[var(--studio-muted)]" />
-                            </div>
-                            <Input
-                                maxLength={255}
-                                placeholder={editingModelConfig.modelName}
-                                value={editingModelConfig.displayName || editingModelConfig.modelName}
-                                onChange={(event) => updateEditingModelConfig({ displayName: event.target.value.trim() || null })}
-                            />
-                            <p className="mt-2 text-xs text-[var(--studio-muted)]">{translate("appShell.userFacingNameDefaultsToModelNameAndDoes")}</p>
-                        </section>
-
-                        <section className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
-                            <div className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
-                                {translate("appShell.displayIcon")}
-                                <Info className="size-4 text-[var(--studio-muted)]" />
-                            </div>
-                            <Select value={editingModelConfig.modelIcon || ""} options={modelIconSelectOptions} className="w-full" onChange={(modelIcon: string) => updateEditingModelConfig({ modelIcon: modelIcon || null })} />
-                            <p className="mt-2 text-xs text-[var(--studio-muted)]">{translate("appShell.displayIconAutoMatchDetectsItFromModelOr")}</p>
-                        </section>
-
-                        <section className="grid gap-4 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4 md:grid-cols-2">
-                            <div>
-                                <div className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
-                                    {translate("appShell.billingMethod")}
-                                    <Info className="size-4 text-[var(--studio-muted)]" />
-                                </div>
-                                <Select
-                                    value={editingModelConfig.videoBillingConfiguration?.billingUnit || "generation"}
-                                    options={[
-                                        { value: "generation", label: translate("appShell.perRun") },
-                                        { value: "second", label: translate("appShell.perSecond") },
-                                    ]}
-                                    className="w-full"
-                                    onChange={(billingUnit: ServerModelConfig["creditUnit"]) =>
-                                        updateEditingModelConfig({
-                                            creditUnit: billingUnit,
-                                            videoBillingConfiguration: {
-                                                ...(editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration()),
-                                                billingUnit,
-                                            },
-                                        })
-                                    }
-                                />
-                            </div>
-                            <div>
-                                <div className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
-                                    {editingModelConfig.videoBillingConfiguration?.billingUnit === "second" ? translate("appShell.extensionDurationS") : translate("appShell.minimumDurationS")} <Info className="size-4 text-[var(--studio-muted)]" />
-                                </div>
-                                <Space.Compact className="w-full">
-                                    <InputNumber
-                                        min={1}
-                                        precision={0}
-                                        value={editingModelConfig.videoBillingConfiguration?.minimumDurationSeconds || 3}
-                                        style={{ width: "100%" }}
-                                        onChange={(value) =>
-                                            updateEditingModelConfig({
-                                                videoBillingConfiguration: {
-                                                    ...(editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration()),
-                                                    minimumDurationSeconds: Math.max(1, Math.floor(Number(value) || 1)),
-                                                },
-                                            })
-                                        }
-                                    />
-                                    <Button disabled className="pointer-events-none">
-                                        {translate("appShell.s")}
-                                    </Button>
-                                </Space.Compact>
-                            </div>
-                        </section>
-
-                        <section className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
-                            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-                                <div>
-                                    <div className="flex items-center gap-1.5 text-base font-semibold">
-                                        {translate("appShell.capabilitiesAndResolutionPricing")}
-                                        <Info className="size-4 text-[var(--studio-muted)]" />
-                                    </div>
-                                    <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.configureCapabilitiesAndCreditPricesByResolution")}</p>
-                                </div>
-                                <div className="flex flex-wrap items-center gap-2">
-                                    {editingModelConfig.isCustomModel ? (
-                                        <Button size="small" icon={<Copy className="size-3.5" />} disabled={isSaving} onClick={() => setModelConfigCopyTarget(editingModelConfig)}>
-                                            {translate("appShell.copyConfigFromModel")}
-                                        </Button>
-                                    ) : null}
-                                    <span className="rounded-md border border-[var(--studio-line)] px-2.5 py-1 text-xs text-[var(--studio-muted)]">
-                                        {translate("appShell.pricing")}
-                                        {editingModelConfig.videoBillingConfiguration?.billingUnit === "second" ? translate("appShell.creditsS") : translate("appShell.creditsRun")}
-                                    </span>
-                                </div>
-                            </div>
-                            <div className="space-y-4">
-                                <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--studio-line)] p-4">
+                    const basicTabContent = (
+                        <div className="space-y-4">
+                            <section className="space-y-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                <div className="grid gap-4 md:grid-cols-2">
                                     <div>
-                                        <div className="font-medium">{translate("appShell.audioInputSupported")}</div>
-                                        <p className="text-xs text-[var(--studio-muted)]">{translate("appShell.allowAudioReferencesForThisVideoModelUniversalReference")}</p>
+                                        <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
+                                            {translate("appShell.displayName")}
+                                            <Info className="size-3.5 text-[var(--studio-muted)]" />
+                                        </div>
+                                        <Input
+                                            maxLength={255}
+                                            placeholder={editingModelConfig.modelName}
+                                            value={editingModelConfig.displayName || editingModelConfig.modelName}
+                                            onChange={(event) => updateEditingModelConfig({ displayName: event.target.value.trim() || null })}
+                                        />
+                                        <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.userFacingNameDefaultsToModelNameAndDoes")}</p>
                                     </div>
+                                    <div>
+                                        <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
+                                            {translate("appShell.displayIcon")}
+                                            <Info className="size-3.5 text-[var(--studio-muted)]" />
+                                        </div>
+                                        <Select value={editingModelConfig.modelIcon || ""} options={modelIconSelectOptions} className="w-full" onChange={(modelIcon: string) => updateEditingModelConfig({ modelIcon: modelIcon || null })} />
+                                        <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.displayIconAutoMatchDetectsItFromModelOr")}</p>
+                                    </div>
+                                </div>
+                                <div>
+                                    <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
+                                        {translate("appShell.modelDescription")}
+                                        <Info className="size-3.5 text-[var(--studio-muted)]" />
+                                    </div>
+                                    <Input.TextArea
+                                        maxLength={500}
+                                        showCount
+                                        autoSize={{ minRows: 2, maxRows: 3 }}
+                                        placeholder={translate("appShell.modelDescriptionPlaceholder")}
+                                        value={editingModelConfig.description || ""}
+                                        onChange={(event) => updateEditingModelConfig({ description: event.target.value || null })}
+                                    />
+                                    <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.modelDescriptionHelper")}</p>
+                                </div>
+                            </section>
+
+                            {isVideo ? (
+                                <section className="grid gap-4 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4 md:grid-cols-4">
+                                    <div>
+                                        <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
+                                            {translate("appShell.billingMethod")}
+                                            <Info className="size-3.5 text-[var(--studio-muted)]" />
+                                        </div>
+                                        <Select
+                                            value={editingModelConfig.videoBillingConfiguration?.billingUnit || "generation"}
+                                            options={[
+                                                { value: "generation", label: translate("appShell.perRun") },
+                                                { value: "second", label: translate("appShell.perSecond") },
+                                            ]}
+                                            className="w-full"
+                                            onChange={(billingUnit: ServerModelConfig["creditUnit"]) =>
+                                                updateEditingModelConfig({
+                                                    creditUnit: billingUnit,
+                                                    videoBillingConfiguration: {
+                                                        ...(editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration()),
+                                                        billingUnit,
+                                                    },
+                                                })
+                                            }
+                                        />
+                                    </div>
+                                    <div>
+                                        <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
+                                            {translate("appShell.minimumDurationS")}
+                                            <Info className="size-3.5 text-[var(--studio-muted)]" />
+                                        </div>
+                                        <InputNumber
+                                            min={1}
+                                            precision={0}
+                                            suffix={translate("appShell.s")}
+                                            className="w-full!"
+                                            value={editingModelConfig.videoBillingConfiguration?.minimumDurationSeconds || 3}
+                                            onChange={(value) => {
+                                                const current = editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration();
+                                                const nextMin = Math.max(1, Math.floor(Number(value) || 1));
+                                                updateEditingModelConfig({
+                                                    videoBillingConfiguration: {
+                                                        ...current,
+                                                        minimumDurationSeconds: nextMin,
+                                                        ...(current.maximumDurationSeconds != null && current.maximumDurationSeconds !== UNLIMITED_VIDEO_DURATION_SECONDS && current.maximumDurationSeconds < nextMin ? { maximumDurationSeconds: nextMin } : {}),
+                                                    },
+                                                });
+                                            }}
+                                        />
+                                    </div>
+                                    <div>
+                                        <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
+                                            {translate("appShell.maximumDurationS")}
+                                            <Info className="size-3.5 text-[var(--studio-muted)]" />
+                                        </div>
+                                        <InputNumber
+                                            min={UNLIMITED_VIDEO_DURATION_SECONDS}
+                                            precision={0}
+                                            suffix={translate("appShell.s")}
+                                            placeholder={translate("appShell.maximumDurationPlaceholder")}
+                                            className="w-full!"
+                                            value={editingModelConfig.videoBillingConfiguration?.maximumDurationSeconds ?? null}
+                                            onChange={(value) =>
+                                                updateEditingModelConfig({
+                                                    videoBillingConfiguration: {
+                                                        ...(editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration()),
+                                                        maximumDurationSeconds: value === null || value === undefined ? null : Math.floor(Number(value)),
+                                                    },
+                                                })
+                                            }
+                                        />
+                                    </div>
+                                    <div>
+                                        <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
+                                            {translate("appShell.concurrency")}
+                                            <Info className="size-3.5 text-[var(--studio-muted)]" />
+                                        </div>
+                                        <InputNumber
+                                            min={1}
+                                            precision={0}
+                                            suffix={translate("appShell.tasks")}
+                                            className="w-full!"
+                                            value={editingModelConfig.requestConcurrency}
+                                            onChange={(value) => updateEditingModelConfig({ requestConcurrency: Math.max(1, Math.floor(Number(value) || 1)) })}
+                                        />
+                                    </div>
+                                </section>
+                            ) : (
+                                <section className="space-y-4 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                    <div className="grid gap-4 md:grid-cols-2">
+                                        <div>
+                                            <div className="mb-1.5 text-sm font-semibold">{translate("appShell.creditsPerRun")}</div>
+                                            <InputNumber<string> min="0" stringMode precision={6} value={String(editingModelConfig.creditCost)} className="w-full!" onChange={(value) => updateEditingModelConfig({ creditCost: creditText(value || "0") })} />
+                                        </div>
+                                        {isImage ? (
+                                            <div>
+                                                <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
+                                                    {translate("appShell.concurrency")}
+                                                    <Info className="size-3.5 text-[var(--studio-muted)]" />
+                                                </div>
+                                                <InputNumber
+                                                    min={1}
+                                                    precision={0}
+                                                    suffix={translate("appShell.tasks")}
+                                                    className="w-full!"
+                                                    value={editingModelConfig.requestConcurrency}
+                                                    onChange={(value) => updateEditingModelConfig({ requestConcurrency: Math.max(1, Math.floor(Number(value) || 1)) })}
+                                                />
+                                            </div>
+                                        ) : null}
+                                        {supportsThinkingConfiguration(editingModelConfig) ? (
+                                            <div className="grid grid-cols-[auto_minmax(0,1fr)] items-end gap-3">
+                                                <div>
+                                                    <div className="mb-1.5 text-sm font-semibold">{translate("appShell.enableThinking")}</div>
+                                                    <Switch checked={editingModelConfig.thinkingEnabled} onChange={(thinkingEnabled) => updateEditingModelConfig({ thinkingEnabled })} />
+                                                </div>
+                                                <div>
+                                                    <div className="mb-1.5 text-sm font-semibold">{translate("appShell.thinkingIntensity")}</div>
+                                                    <Select
+                                                        className="w-full"
+                                                        value={editingModelConfig.reasoningEffort}
+                                                        disabled={isReasoningEffortDisabled(false, editingModelConfig.thinkingEnabled)}
+                                                        options={reasoningEffortOptions}
+                                                        onChange={(reasoningEffort: "high" | "max") => updateEditingModelConfig({ reasoningEffort })}
+                                                    />
+                                                </div>
+                                            </div>
+                                        ) : null}
+                                    </div>
+                                    {isImage ? (
+                                        <div className="border-t border-[var(--studio-line)] pt-3">
+                                            <div className="text-sm font-semibold">{translate("appShell.imageResolutionPricing")}</div>
+                                            <div className="mt-0.5 text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.imageResolutionPricingHint")}</div>
+                                            <div className="mt-2.5 grid grid-cols-3 gap-3">
+                                                {IMAGE_RESOLUTIONS.map((resolution) => (
+                                                    <label key={resolution} className="block">
+                                                        <span className="mb-1 block text-xs text-[var(--studio-muted)]">{resolution}</span>
+                                                        <InputNumber<string>
+                                                            stringMode
+                                                            min="0"
+                                                            precision={6}
+                                                            className="w-full!"
+                                                            placeholder={translate("appShell.inheritModelUnitPrice")}
+                                                            value={formatImageResolutionPrice(editingModelConfig.imageBillingConfiguration?.resolutionPrices?.[resolution])}
+                                                            onChange={(value) => updateImageResolutionPrice(resolution, value === null || String(value).trim() === "" ? "" : creditText(value))}
+                                                        />
+                                                    </label>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    ) : null}
+                                </section>
+                            )}
+                        </div>
+                    );
+
+                    const customModelSwitchBar = editingModelConfig.modelType !== "text" ? (
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] px-4 py-3">
+                            <div>
+                                <div className="flex items-center gap-1.5 text-sm font-semibold">
+                                    {translate("appShell.customModel")}
+                                    <Info className="size-3.5 text-[var(--studio-muted)]" />
+                                </div>
+                                <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
+                                    {isVideo ? translate("appShell.useRequestAndResponseExamplesForEachModeTo") : translate("appShell.useRequestAndResponseExamplesForEachCapabilityTo")}
+                                </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                                {editingModelConfig.isCustomModel ? (
+                                    <>
+                                        <Button size="small" icon={<Copy className="size-3.5" />} disabled={isSaving} onClick={copyEditingModelConfig}>
+                                            {translate("appShell.copyConfig")}
+                                        </Button>
+                                        <Button size="small" icon={<Upload className="size-3.5" />} disabled={isSaving} onClick={() => setModelConfigImportTarget(editingModelConfig)}>
+                                            {translate("appShell.importConfig")}
+                                        </Button>
+                                    </>
+                                ) : null}
+                                <Switch checked={Boolean(editingModelConfig.isCustomModel)} onChange={(checked) => updateEditingModelConfig({ isCustomModel: checked })} />
+                            </div>
+                        </div>
+                    ) : null;
+
+                    const capabilitiesTabContent = isVideo ? (
+                        <div className="space-y-3">
+                            {customModelSwitchBar}
+                            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] px-4 py-2.5">
+                                <div className="flex items-center gap-3">
                                     <Switch
+                                        size="small"
                                         aria-label={translate("appShell.audioInputSupported")}
                                         checked={editingModelConfig.capabilities.includes("audio-input")}
                                         disabled={isSaving || (!editingModelConfig.capabilities.includes("audio-input") && !editingModelConfig.capabilities.includes("reference-to-video"))}
@@ -1985,283 +2580,277 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
                                             });
                                         }}
                                     />
+                                    <div>
+                                        <span className="text-sm font-medium">{translate("appShell.audioInputSupported")}</span>
+                                        <span className="ml-2 text-xs text-[var(--studio-muted)]">{translate("appShell.allowAudioReferencesForThisVideoModelUniversalReference")}</span>
+                                    </div>
                                 </div>
-                                {createVideoGenerationCapabilityOptions(translate).map((mode, index) => {
-                                    const prices = editingModelConfig.videoBillingConfiguration?.modePrices?.[mode.value] || {};
-                                    const modeEnabled = editingModelConfig.capabilities.includes(mode.value);
-                                    const modeCollapsed = collapsedEditingCapabilities.includes(`video:${mode.value}`);
-                                    const modeIcon = index === 0 ? <TextCursorInput className="size-5" /> : index === 1 ? <Image className="size-5" /> : <Sparkles className="size-5" />;
-                                    const modeColor = index === 0 ? "border-violet-500/50 bg-violet-500/5" : index === 1 ? "border-blue-500/50 bg-blue-500/5" : "border-emerald-500/50 bg-emerald-500/5";
-                                    const iconColor = index === 0 ? "bg-violet-500/15 text-violet-500" : index === 1 ? "bg-blue-500/15 text-blue-500" : "bg-emerald-500/15 text-emerald-500";
-                                    const description = index === 0 ? translate("appShell.generateVideoFromText") : index === 1 ? translate("appShell.generateVideoFromImage") : translate("appShell.generateVideoFromTextImagesAndMultimodalReferences");
-                                    return (
-                                        <div key={mode.value} className={`rounded-lg border p-4 transition-colors ${modeEnabled ? modeColor : "border-[var(--studio-line)] opacity-70"}`}>
-                                            <div className={modeCollapsed ? "flex items-start justify-between gap-4" : "flex items-start justify-between gap-4 border-b border-[var(--studio-line)] pb-3"}>
-                                                <div className="flex min-w-0 items-center gap-3">
-                                                    <span className={`flex size-10 shrink-0 items-center justify-center rounded-md ${iconColor}`}>{modeIcon}</span>
-                                                    <div>
-                                                        <div className="flex flex-wrap items-center gap-2">
-                                                            <span className="font-semibold">{mode.label}</span>
-                                                            {modeEnabled ? (
-                                                                <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">{translate("appShell.enabled")}</span>
-                                                            ) : (
-                                                                <span className="rounded bg-[var(--studio-panel)] px-2 py-0.5 text-xs text-[var(--studio-muted)]">{translate("appShell.disabled")}</span>
-                                                            )}
-                                                        </div>
-                                                        <p className="mt-1 text-xs text-[var(--studio-muted)]">{description}</p>
-                                                    </div>
-                                                </div>
-                                                <div className="flex shrink-0 items-center gap-2">
-                                                    <Button
-                                                        type="text"
-                                                        size="small"
-                                                        aria-label={`${mode.label}${modeCollapsed ? translate("appShell.expand") : translate("appShell.collapse")}`}
-                                                        aria-expanded={!modeCollapsed}
-                                                        title={translate("appShell.configuration", { value0: modeCollapsed ? translate("appShell.expand") : translate("appShell.collapse"), value1: mode.label })}
-                                                        icon={modeCollapsed ? <ChevronDown className="size-4" /> : <ChevronUp className="size-4" />}
-                                                        onClick={() => toggleEditingCapabilityCollapsed(`video:${mode.value}`)}
-                                                    />
-                                                    <Switch
-                                                        checked={modeEnabled}
-                                                        onChange={(checked) =>
-                                                            updateEditingModelConfig({
-                                                                capabilities: checked ? uniqueModels([...editingModelConfig.capabilities, mode.value]) : editingModelConfig.capabilities.filter((value) => value !== mode.value),
-                                                                ...(!checked ? { videoBillingConfiguration: clearVideoModePrices(editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration(), mode.value) } : {}),
-                                                            })
-                                                        }
-                                                    />
-                                                </div>
-                                            </div>
-                                            {modeCollapsed ? null : (
-                                                <div className="pt-3">
-                                                    <div className="mb-2 text-xs font-medium text-[var(--studio-muted)]">
-                                                        {translate("appShell.resolutionPricing")}
-                                                        {editingModelConfig.videoBillingConfiguration?.billingUnit === "second" ? translate("appShell.creditsS") : translate("appShell.creditsRun")}）
-                                                    </div>
-                                                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-                                                        {VIDEO_RESOLUTION_OPTIONS.filter((resolution) => resolution.value !== "auto").map((resolution) => (
-                                                            <label key={resolution.value} className="flex min-w-0 items-center gap-2 rounded-md border border-[var(--studio-line)] bg-[var(--studio-panel)] px-2.5 py-2">
-                                                                <span
-                                                                    className={`flex size-7 shrink-0 items-center justify-center rounded text-[10px] font-semibold ${resolution.value === "480p" ? "bg-violet-500/15 text-violet-500" : resolution.value === "720p" ? "bg-blue-500/15 text-blue-500" : resolution.value === "1080p" ? "bg-amber-500/15 text-amber-600 dark:text-amber-400" : resolution.value === "2k" ? "bg-rose-500/15 text-rose-500" : resolution.value === "4k" ? "bg-purple-500/15 text-purple-500" : "bg-cyan-500/15 text-cyan-600 dark:text-cyan-400"}`}
-                                                                >
-                                                                    <Monitor className="size-3.5" />
-                                                                </span>
-                                                                <span className="min-w-0 flex-1">
-                                                                    <span className="block text-xs font-medium">{resolution.label}</span>
-                                                                    <InputNumber<string>
-                                                                        stringMode
-                                                                        min="0"
-                                                                        precision={6}
-                                                                        placeholder={translate("appShell.notConfigured")}
-                                                                        value={prices[resolution.value] === undefined ? undefined : String(prices[resolution.value])}
-                                                                        className="mt-0.5 w-full"
-                                                                        disabled={!modeEnabled}
-                                                                        controls={false}
-                                                                        onChange={(value) =>
-                                                                            updateEditingModelConfig({
-                                                                                videoBillingConfiguration: updateVideoResolutionPrice(editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration(), mode.value, resolution.value, value),
-                                                                            })
-                                                                        }
-                                                                    />
-                                                                </span>
-                                                            </label>
-                                                        ))}
-                                                    </div>
-                                                </div>
-                                            )}
-                                            {modeCollapsed || !modeEnabled || !editingModelConfig.isCustomModel ? null : (
-                                                <div>
-                                                    <div className="mt-3 flex items-center justify-between gap-3">
-                                                        <span className="text-sm font-semibold">{translate("appShell.videoConstraintSection")}</span>
-                                                        <AutoFillButton onClick={() => setAutoFillConfigMode(mode.value)} />
-                                                    </div>
-                                                    <VideoGenerationConstraintsEditor
-                                                        mode={mode.value}
-                                                        constraints={editingModelConfig.customModelConfig?.[mode.value]?.videoGenerationConstraints}
-                                                        audioEnabled={editingModelConfig.capabilities.includes("audio-input")}
-                                                        billingMinimum={editingModelConfig.videoBillingConfiguration?.minimumDurationSeconds || 1}
-                                                        onChange={(videoGenerationConstraints) =>
-                                                            updateEditingModelConfig({
-                                                                customModelConfig: {
-                                                                    ...editingModelConfig.customModelConfig,
-                                                                    [mode.value]: { ...emptyCustomModelGroup(), ...editingModelConfig.customModelConfig?.[mode.value], videoGenerationConstraints },
-                                                                },
-                                                            })
-                                                        }
-                                                    />
-                                                </div>
-                                            )}
-                                            {modeCollapsed ? null : editingModelConfig.isCustomModel ? (
-                                                <CustomModelGroupEditor
-                                                    label={mode.label}
-                                                    group={editingModelConfig.customModelConfig?.[mode.value]}
-                                                    isVideo
-                                                    onAutoFill={() => setAutoFillConfigMode(mode.value)}
-                                                    onChange={(group) =>
-                                                        updateEditingModelConfig({
-                                                            customModelConfig: { ...(editingModelConfig.customModelConfig || {}), [mode.value]: group },
-                                                        })
-                                                    }
-                                                />
-                                            ) : null}
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        </section>
-
-                        <div className="grid gap-5 md:grid-cols-[minmax(0,280px)_minmax(0,1fr)]">
-                            <section>
-                                <div className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
-                                    {translate("appShell.concurrency")}
-                                    <Info className="size-4 text-[var(--studio-muted)]" />
-                                </div>
-                                <div className="flex items-center gap-2">
-                                    <InputNumber min={1} precision={0} value={editingModelConfig.requestConcurrency} className="w-52" onChange={(value) => updateEditingModelConfig({ requestConcurrency: Math.max(1, Math.floor(Number(value) || 1)) })} />
-                                    <span className="text-sm text-[var(--studio-muted)]">{translate("appShell.tasks")}</span>
-                                </div>
-                            </section>
-                            <section>
-                                <div className="mb-2 flex items-center gap-1.5 text-sm font-semibold">{translate("appShell.capabilities")}</div>
-                                <div className="flex flex-wrap gap-2">
-                                    {createModelCapabilityOptions(translate)
-                                        .video.filter((option) => editingModelConfig.capabilities.includes(option.value))
-                                        .map((option) => (
-                                            <span key={option.value} className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-600 dark:text-emerald-400">
-                                                <CheckCircle2 className="size-3.5" />
-                                                {option.label}
-                                            </span>
-                                        ))}
-                                    {!editingModelConfig.capabilities.length ? <span className="text-xs text-[var(--studio-muted)]">{translate("appShell.videoGenerationIsDisabled")}</span> : null}
-                                </div>
-                            </section>
-                        </div>
-
-                        <section className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
-                            <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
-                                <div className="flex items-center gap-1.5 text-sm font-semibold">
-                                    {translate("appShell.customJSONOptional")}
-                                    <Info className="size-4 text-[var(--studio-muted)]" />
-                                </div>
-                                <Button size="small" icon={<Braces className="size-3.5" />} onClick={formatEditingCustomBodyParameters}>
-                                    {translate("appShell.format")}
-                                </Button>
-                            </div>
-                            <Input.TextArea value={editingCustomBodyParameters} autoSize={{ minRows: 5, maxRows: 12 }} spellCheck={false} className="font-mono text-xs" onChange={(event) => setEditingCustomBodyParameters(event.target.value)} />
-                            <p className="mt-2 text-xs text-[var(--studio-muted)]">{translate("appShell.mergedOnlyIntoJSONPOSTBodiesDuplicateFieldsOverride")}</p>
-                        </section>
-                    </div>
-                ) : editingModelConfig ? (
-                    <Form layout="vertical" requiredMark={false}>
-                        {editingModelConfig.modelType !== "text" ? (
-                            <Form.Item label={translate("appShell.customModel")} extra={translate("appShell.useRequestAndResponseExamplesForEachCapabilityTo")}>
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <Switch checked={Boolean(editingModelConfig.isCustomModel)} onChange={(checked) => updateEditingModelConfig({ isCustomModel: checked })} />
+                                <div className="flex flex-wrap items-center gap-2">
                                     {editingModelConfig.isCustomModel ? (
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <Button size="small" icon={<Copy className="size-3.5" />} disabled={isSaving} onClick={copyEditingModelConfig}>
-                                                {translate("appShell.copyConfig")}
-                                            </Button>
-                                            <Button size="small" icon={<Upload className="size-3.5" />} disabled={isSaving} onClick={() => setModelConfigImportTarget(editingModelConfig)}>
-                                                {translate("appShell.importConfig")}
-                                            </Button>
-                                        </div>
-                                    ) : null}
-                                </div>
-                            </Form.Item>
-                        ) : null}
-                        <Form.Item label={translate("appShell.displayName")} extra={translate("appShell.userFacingNameDefaultsToModelNameAndDoes")}>
-                            <Input
-                                maxLength={255}
-                                placeholder={editingModelConfig.modelName}
-                                value={editingModelConfig.displayName || editingModelConfig.modelName}
-                                onChange={(event) => updateEditingModelConfig({ displayName: event.target.value.trim() || null })}
-                            />
-                        </Form.Item>
-                        <Form.Item label={translate("appShell.displayIcon")} extra={translate("appShell.displayIconAutoMatchDetectsItFromModelOr")}>
-                            <Select value={editingModelConfig.modelIcon || ""} options={modelIconSelectOptions} className="w-full" onChange={(modelIcon: string) => updateEditingModelConfig({ modelIcon: modelIcon || null })} />
-                        </Form.Item>
-                        {editingModelConfig.modelType !== "video" ? (
-                            <Form.Item label={translate("appShell.creditsPerRun")}>
-                                <InputNumber<string> min="0" stringMode precision={6} value={String(editingModelConfig.creditCost)} className="w-full" onChange={(value) => updateEditingModelConfig({ creditCost: creditText(value || "0") })} />
-                            </Form.Item>
-                        ) : null}
-                        {editingModelConfig.modelType === "image" ? (
-                            <Form.Item label={translate("appShell.concurrency")}>
-                                <InputNumber min={1} precision={0} value={editingModelConfig.requestConcurrency} className="w-full" onChange={(value) => updateEditingModelConfig({ requestConcurrency: Math.max(1, Math.floor(Number(value) || 1)) })} />
-                            </Form.Item>
-                        ) : null}
-                        {editingModelConfig.modelType === "image" ? (
-                            <Form.Item
-                                label={translate("appShell.convertImageSizeToPixels")}
-                                htmlFor="convert-image-size-to-pixels"
-                                extra={<span id="convert-image-size-to-pixels-description">{translate("appShell.convertImageSizeToPixelsDescription")}</span>}
-                            >
-                                <Switch
-                                    id="convert-image-size-to-pixels"
-                                    aria-label={translate("appShell.convertImageSizeToPixels")}
-                                    aria-describedby="convert-image-size-to-pixels-description"
-                                    checked={Boolean(editingModelConfig.convertImageSizeToPixels)}
-                                    onChange={(checked) => updateEditingModelConfig({ convertImageSizeToPixels: checked })}
-                                />
-                            </Form.Item>
-                        ) : null}
-                        {editingModelConfig.modelType === "image" && editingModelConfig.convertImageSizeToPixels ? (
-                            <Form.Item>
-                                <ImageSizeMappingsEditor value={editingModelConfig.imageSizeMappings ?? cloneImageSizeMappings()} onChange={(imageSizeMappings) => updateEditingModelConfig({ imageSizeMappings })} />
-                            </Form.Item>
-                        ) : null}
-                        <Form.Item label={translate("appShell.capabilities")}>
-                            {editingModelConfig.modelType === "image" && editingModelConfig.isCustomModel ? (
-                                <div className="space-y-3">
-                                    <div className="flex flex-wrap items-center justify-end gap-2">
                                         <Button size="small" icon={<Copy className="size-3.5" />} disabled={isSaving} onClick={() => setModelConfigCopyTarget(editingModelConfig)}>
                                             {translate("appShell.copyConfigFromModel")}
                                         </Button>
-                                    </div>
-                                    {createModelCapabilityOptions(translate).image.map((option) => (
-                                        <div key={option.value} className="rounded-md border border-[var(--studio-line)] bg-[var(--studio-panel)] p-3">
-                                            <div className="flex items-center justify-between gap-3">
-                                                <Checkbox
-                                                    checked={editingModelConfig.capabilities.includes(option.value)}
-                                                    onChange={(event) =>
+                                    ) : null}
+                                    <span className="rounded-md border border-[var(--studio-line)] bg-[var(--studio-panel)] px-2 py-0.5 text-xs text-[var(--studio-muted)]">
+                                        {translate("appShell.pricing")}
+                                        {editingModelConfig.videoBillingConfiguration?.billingUnit === "second" ? translate("appShell.creditsS") : translate("appShell.creditsRun")}
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5" role="tablist">
+                                {videoModes.map((mode) => {
+                                    const active = mode.value === selectedVideoMode.value;
+                                    const enabled = editingModelConfig.capabilities.includes(mode.value);
+                                    const modeHasError =
+                                        editingModelConfig.isCustomModel &&
+                                        enabled &&
+                                        videoConstraintConfigurationIssues(
+                                            mode.value,
+                                            editingModelConfig.customModelConfig?.[mode.value]?.videoGenerationConstraints,
+                                            editingModelConfig.capabilities.includes("audio-input"),
+                                            editingModelConfig.videoBillingConfiguration?.minimumDurationSeconds || 1,
+                                            resolveBillingMaximumDurationSeconds(editingModelConfig.videoBillingConfiguration),
+                                        ).length > 0;
+                                    return (
+                                        <button
+                                            key={mode.value}
+                                            type="button"
+                                            role="tab"
+                                            aria-selected={active}
+                                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm! font-medium transition-colors ${
+                                                active
+                                                    ? "border-[var(--studio-primary-line)] bg-[var(--studio-primary-soft)] text-[var(--studio-primary)]!"
+                                                    : "border-[var(--studio-line)] bg-[var(--studio-panel)] text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]!"
+                                            }`}
+                                            onClick={() => setActiveEditingVideoMode(mode.value)}
+                                        >
+                                            <span className={`size-2 rounded-full ${modeHasError ? "bg-rose-500" : enabled ? "bg-emerald-500" : "bg-[var(--studio-line)]"}`} />
+                                            <span>{mode.label}</span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+
+                            {(() => {
+                                const mode = selectedVideoMode;
+                                const prices = editingModelConfig.videoBillingConfiguration?.modePrices?.[mode.value] || {};
+                                const referenceVideoInputPrices = editingModelConfig.videoBillingConfiguration?.referenceVideoInputPrices || {};
+                                const isReferenceMode = mode.value === "reference-to-video";
+                                const modeEnabled = editingModelConfig.capabilities.includes(mode.value);
+                                const description = selectedVideoModeIndex === 0 ? translate("appShell.generateVideoFromText") : selectedVideoModeIndex === 1 ? translate("appShell.generateVideoFromImage") : translate("appShell.generateVideoFromTextImagesAndMultimodalReferences");
+                                return (
+                                    <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                        <div className="flex items-center justify-between gap-3 border-b border-[var(--studio-line)] pb-3">
+                                            <div>
+                                                <div className="flex items-center gap-2">
+                                                    <span className="text-sm font-semibold">{mode.label}</span>
+                                                    <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${modeEnabled ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" : "bg-[var(--studio-panel)] text-[var(--studio-muted)]"}`}>
+                                                        {modeEnabled ? translate("appShell.enabled") : translate("appShell.disabled")}
+                                                    </span>
+                                                </div>
+                                                <p className="mt-0.5 text-xs text-[var(--studio-muted)]">{description}</p>
+                                            </div>
+                                            <Switch
+                                                checked={modeEnabled}
+                                                onChange={(checked) =>
+                                                    updateEditingModelConfig({
+                                                        capabilities: checked ? uniqueModels([...editingModelConfig.capabilities, mode.value]) : editingModelConfig.capabilities.filter((value) => value !== mode.value),
+                                                        ...(!checked ? { videoBillingConfiguration: clearVideoModePrices(editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration(), mode.value) } : {}),
+                                                    })
+                                                }
+                                            />
+                                        </div>
+
+                                        <div className="pt-3">
+                                            <div className="mb-2 text-xs font-medium text-[var(--studio-muted)]">
+                                                {translate("appShell.resolutionPricing")}
+                                                {editingModelConfig.videoBillingConfiguration?.billingUnit === "second" ? translate("appShell.creditsS") : translate("appShell.creditsRun")}）
+                                            </div>
+                                            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                                                {VIDEO_RESOLUTION_OPTIONS.filter((resolution) => resolution.value !== "auto").map((resolution) =>
+                                                    isReferenceMode ? (
+                                                        <div key={resolution.value} className="rounded-md border border-[var(--studio-line)] bg-[var(--studio-panel)] px-2.5 py-2 space-y-2">
+                                                            <div className="text-xs font-semibold text-[var(--studio-ink)]">{resolution.label}</div>
+                                                            <label className="block">
+                                                                <span className="block text-[11px] text-[var(--studio-muted)]">{translate("appShell.withoutVideoInput")}</span>
+                                                                <InputNumber<string>
+                                                                    stringMode
+                                                                    min="0"
+                                                                    precision={6}
+                                                                    size="small"
+                                                                    placeholder={translate("appShell.notConfigured")}
+                                                                    value={prices[resolution.value] === undefined ? undefined : String(prices[resolution.value])}
+                                                                    className="mt-1 w-full!"
+                                                                    disabled={!modeEnabled}
+                                                                    controls={false}
+                                                                    onChange={(value) =>
+                                                                        updateEditingModelConfig({
+                                                                            videoBillingConfiguration: updateVideoResolutionPrice(
+                                                                                editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration(),
+                                                                                mode.value,
+                                                                                resolution.value,
+                                                                                value,
+                                                                            ),
+                                                                        })
+                                                                    }
+                                                                />
+                                                            </label>
+                                                            <label className="block">
+                                                                <span className="block text-[11px] text-[var(--studio-muted)]">{translate("appShell.withVideoInput")}</span>
+                                                                <InputNumber<string>
+                                                                    stringMode
+                                                                    min="0"
+                                                                    precision={6}
+                                                                    size="small"
+                                                                    placeholder={translate("appShell.notConfigured")}
+                                                                    value={referenceVideoInputPrices[resolution.value] === undefined ? undefined : String(referenceVideoInputPrices[resolution.value])}
+                                                                    className="mt-1 w-full!"
+                                                                    disabled={!modeEnabled}
+                                                                    controls={false}
+                                                                    onChange={(value) =>
+                                                                        updateEditingModelConfig({
+                                                                            videoBillingConfiguration: updateVideoReferenceVideoInputPrice(
+                                                                                editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration(),
+                                                                                resolution.value,
+                                                                                value,
+                                                                            ),
+                                                                        })
+                                                                    }
+                                                                />
+                                                            </label>
+                                                        </div>
+                                                    ) : (
+                                                        <label key={resolution.value} className="block rounded-md border border-[var(--studio-line)] bg-[var(--studio-panel)] px-2.5 py-1.5">
+                                                            <span className="block text-xs font-medium text-[var(--studio-muted)]">{resolution.label}</span>
+                                                            <InputNumber<string>
+                                                                stringMode
+                                                                min="0"
+                                                                precision={6}
+                                                                size="small"
+                                                                placeholder={translate("appShell.notConfigured")}
+                                                                value={prices[resolution.value] === undefined ? undefined : String(prices[resolution.value])}
+                                                                className="mt-1 w-full!"
+                                                                disabled={!modeEnabled}
+                                                                controls={false}
+                                                                onChange={(value) =>
+                                                                    updateEditingModelConfig({
+                                                                        videoBillingConfiguration: updateVideoResolutionPrice(editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration(), mode.value, resolution.value, value),
+                                                                    })
+                                                                }
+                                                            />
+                                                        </label>
+                                                    ),
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        {modeEnabled && editingModelConfig.isCustomModel ? (
+                                            <div>
+                                                <div className="mt-3 flex items-center justify-between gap-3">
+                                                    <span className="text-sm font-semibold">{translate("appShell.videoConstraintSection")}</span>
+                                                    <AutoFillButton onClick={() => setAutoFillConfigMode(mode.value)} />
+                                                </div>
+                                                <VideoGenerationConstraintsEditor
+                                                    mode={mode.value}
+                                                    constraints={editingModelConfig.customModelConfig?.[mode.value]?.videoGenerationConstraints}
+                                                    audioEnabled={editingModelConfig.capabilities.includes("audio-input")}
+                                                    billingMinimum={editingModelConfig.videoBillingConfiguration?.minimumDurationSeconds || 1}
+                                                    billingMaximum={resolveBillingMaximumDurationSeconds(editingModelConfig.videoBillingConfiguration)}
+                                                    onChange={(videoGenerationConstraints) =>
                                                         updateEditingModelConfig({
-                                                            capabilities: event.target.checked ? uniqueModels([...editingModelConfig.capabilities, option.value]) : editingModelConfig.capabilities.filter((value) => value !== option.value),
+                                                            customModelConfig: {
+                                                                ...editingModelConfig.customModelConfig,
+                                                                [mode.value]: { ...emptyCustomModelGroup(), ...editingModelConfig.customModelConfig?.[mode.value], videoGenerationConstraints },
+                                                            },
                                                         })
                                                     }
-                                                >
-                                                    {option.label}
-                                                </Checkbox>
-                                                <Button
-                                                    type="text"
-                                                    size="small"
-                                                    aria-label={`${option.label}${collapsedEditingCapabilities.includes(`image:${option.value}`) ? translate("appShell.expand") : translate("appShell.collapse")}`}
-                                                    aria-expanded={!collapsedEditingCapabilities.includes(`image:${option.value}`)}
-                                                    title={translate("appShell.configuration", {
-                                                        value0: collapsedEditingCapabilities.includes(`image:${option.value}`) ? translate("appShell.expand") : translate("appShell.collapse"),
-                                                        value1: option.label,
-                                                    })}
-                                                    icon={collapsedEditingCapabilities.includes(`image:${option.value}`) ? <ChevronDown className="size-4" /> : <ChevronUp className="size-4" />}
-                                                    onClick={() => toggleEditingCapabilityCollapsed(`image:${option.value}`)}
                                                 />
                                             </div>
-                                            {editingModelConfig.capabilities.includes(option.value) && !collapsedEditingCapabilities.includes(`image:${option.value}`) ? (
-                                                <CustomModelGroupEditor
-                                                    label={option.label}
-                                                    group={editingModelConfig.customModelConfig?.[option.value]}
-                                                    isVideo={false}
-                                                    onChange={(group) =>
-                                                        updateEditingModelConfig({
-                                                            customModelConfig: { ...(editingModelConfig.customModelConfig || {}), [option.value]: group },
-                                                        })
-                                                    }
-                                                />
-                                            ) : null}
-                                        </div>
-                                    ))}
+                                        ) : null}
+
+                                        {editingModelConfig.isCustomModel ? (
+                                            <CustomModelGroupEditor
+                                                label={mode.label}
+                                                group={editingModelConfig.customModelConfig?.[mode.value]}
+                                                isVideo
+                                                onAutoFill={() => setAutoFillConfigMode(mode.value)}
+                                                onChange={(group) =>
+                                                    updateEditingModelConfig({
+                                                        customModelConfig: { ...(editingModelConfig.customModelConfig || {}), [mode.value]: group },
+                                                    })
+                                                }
+                                            />
+                                        ) : null}
+                                    </div>
+                                );
+                            })()}
+                        </div>
+                    ) : isImage && editingModelConfig.isCustomModel ? (
+                        <div className="space-y-3">
+                            {customModelSwitchBar}
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5" role="tablist">
+                                    {imageModes.map((option) => {
+                                        const active = option.value === selectedImageMode.value;
+                                        const enabled = editingModelConfig.capabilities.includes(option.value);
+                                        return (
+                                            <button
+                                                key={option.value}
+                                                type="button"
+                                                role="tab"
+                                                aria-selected={active}
+                                                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm! font-medium transition-colors ${
+                                                    active
+                                                        ? "border-[var(--studio-primary-line)] bg-[var(--studio-primary-soft)] text-[var(--studio-primary)]!"
+                                                        : "border-[var(--studio-line)] bg-[var(--studio-panel)] text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]!"
+                                                }`}
+                                                onClick={() => setActiveEditingImageMode(option.value)}
+                                            >
+                                                <span className={`size-2 rounded-full ${enabled ? "bg-emerald-500" : "bg-[var(--studio-line)]"}`} />
+                                                <span>{option.label}</span>
+                                            </button>
+                                        );
+                                    })}
                                 </div>
-                            ) : (
-                                <div className="flex flex-wrap gap-x-4 gap-y-2">
+                                <Button size="small" icon={<Copy className="size-3.5" />} disabled={isSaving} onClick={() => setModelConfigCopyTarget(editingModelConfig)}>
+                                    {translate("appShell.copyConfigFromModel")}
+                                </Button>
+                            </div>
+                            <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                <div className="flex items-center justify-between gap-3 border-b border-[var(--studio-line)] pb-3">
+                                    <span className="text-sm font-semibold">{selectedImageMode.label}</span>
+                                    <Switch
+                                        checked={editingModelConfig.capabilities.includes(selectedImageMode.value)}
+                                        onChange={(checked) =>
+                                            updateEditingModelConfig({
+                                                capabilities: checked
+                                                    ? uniqueModels([...editingModelConfig.capabilities, selectedImageMode.value])
+                                                    : editingModelConfig.capabilities.filter((value) => value !== selectedImageMode.value),
+                                            })
+                                        }
+                                    />
+                                </div>
+                                {editingModelConfig.capabilities.includes(selectedImageMode.value) ? (
+                                    <CustomModelGroupEditor
+                                        label={selectedImageMode.label}
+                                        group={editingModelConfig.customModelConfig?.[selectedImageMode.value]}
+                                        isVideo={false}
+                                        onChange={(group) =>
+                                            updateEditingModelConfig({
+                                                customModelConfig: { ...(editingModelConfig.customModelConfig || {}), [selectedImageMode.value]: group },
+                                            })
+                                        }
+                                    />
+                                ) : null}
+                            </div>
+                        </div>
+                    ) : (
+                        <div className="space-y-3">
+                            {customModelSwitchBar}
+                            <section className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                <div className="mb-3 text-sm font-semibold">{translate("appShell.capabilities")}</div>
+                                <div className="flex flex-wrap gap-x-5 gap-y-2.5">
                                     {createModelCapabilityOptions(translate)[editingModelConfig.modelType].map((option) => (
                                         <Checkbox
                                             key={option.value}
@@ -2276,57 +2865,78 @@ export function SystemConfiguration({ activeTab: controlledActiveTab, onTabChang
                                         </Checkbox>
                                     ))}
                                 </div>
-                            )}
-                        </Form.Item>
-                        {editingModelConfig.modelType === "text" && isOpenAiTextModel(editingModelConfig, draftChannels) ? (
-                            <>
-                                <Form.Item label={translate("appShell.enableThinking")}>
-                                    <Switch checked={editingModelConfig.thinkingEnabled} onChange={(thinkingEnabled) => updateEditingModelConfig({ thinkingEnabled })} />
-                                </Form.Item>
-                                <Form.Item label={translate("appShell.thinkingIntensity")}>
-                                    <Select
-                                        value={editingModelConfig.reasoningEffort}
-                                        disabled={isReasoningEffortDisabled(false, editingModelConfig.thinkingEnabled)}
-                                        options={reasoningEffortOptions}
-                                        onChange={(reasoningEffort: "high" | "max") => updateEditingModelConfig({ reasoningEffort })}
-                                    />
-                                </Form.Item>
-                            </>
-                        ) : null}
-                        {editingModelConfig.modelType === "image" ? (
-                            <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
-                                <div className="text-sm font-semibold">{translate("appShell.imageResolutionPricing")}</div>
-                                <div className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.imageResolutionPricingHint")}</div>
-                                <div className="mt-3 grid grid-cols-3 gap-3">
-                                    {IMAGE_RESOLUTIONS.map((resolution) => (
-                                        <label key={resolution} className="block">
-                                            <span className="mb-1 block text-xs text-[var(--studio-muted)]">{resolution}</span>
-                                            <InputNumber<string>
-                                                stringMode
-                                                min="0"
-                                                precision={6}
-                                                className="w-full!"
-                                                placeholder={translate("appShell.inheritModelUnitPrice")}
-                                                value={formatImageResolutionPrice(editingModelConfig.imageBillingConfiguration?.resolutionPrices?.[resolution])}
-                                                onChange={(value) => updateImageResolutionPrice(resolution, value === null || String(value).trim() === "" ? "" : creditText(value))}
-                                            />
-                                        </label>
-                                    ))}
+                            </section>
+                        </div>
+                    );
+
+                    const advancedTabContent = (
+                        <div className="space-y-4">
+                            {isImage ? (
+                                <section className="space-y-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                    <div className="flex items-center justify-between gap-3">
+                                        <div>
+                                            <div className="text-sm font-semibold">{translate("appShell.convertImageSizeToPixels")}</div>
+                                            <p id="convert-image-size-to-pixels-description" className="mt-0.5 text-xs text-[var(--studio-muted)]">
+                                                {translate("appShell.convertImageSizeToPixelsDescription")}
+                                            </p>
+                                        </div>
+                                        <Switch
+                                            id="convert-image-size-to-pixels"
+                                            aria-label={translate("appShell.convertImageSizeToPixels")}
+                                            aria-describedby="convert-image-size-to-pixels-description"
+                                            checked={Boolean(editingModelConfig.convertImageSizeToPixels)}
+                                            onChange={(checked) => updateEditingModelConfig({ convertImageSizeToPixels: checked })}
+                                        />
+                                    </div>
+                                    {editingModelConfig.convertImageSizeToPixels ? (
+                                        <ImageSizeMappingsEditor value={editingModelConfig.imageSizeMappings ?? cloneImageSizeMappings()} onChange={(imageSizeMappings) => updateEditingModelConfig({ imageSizeMappings })} />
+                                    ) : null}
+                                </section>
+                            ) : null}
+                            <section className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
+                                    <div className="flex items-center gap-1.5 text-sm font-semibold">
+                                        {translate("appShell.customJSONOptional")}
+                                        <Info className="size-3.5 text-[var(--studio-muted)]" />
+                                    </div>
+                                    <Button size="small" icon={<Braces className="size-3.5" />} onClick={formatEditingCustomBodyParameters}>
+                                        {translate("appShell.format")}
+                                    </Button>
                                 </div>
-                            </div>
-                        ) : null}
-                        <Form.Item label={translate("appShell.customJSON")} extra={translate("appShell.mergedOnlyIntoJSONPOSTBodiesDuplicateFieldsOverride")}>
-                            <Input.TextArea value={editingCustomBodyParameters} autoSize={{ minRows: 5, maxRows: 12 }} spellCheck={false} onChange={(event) => setEditingCustomBodyParameters(event.target.value)} />
-                        </Form.Item>
-                    </Form>
-                ) : null}
+                                <Input.TextArea value={editingCustomBodyParameters} autoSize={{ minRows: 5, maxRows: 12 }} spellCheck={false} className="font-mono text-xs" onChange={(event) => setEditingCustomBodyParameters(event.target.value)} />
+                                <p className="mt-2 text-xs text-[var(--studio-muted)]">{translate("appShell.mergedOnlyIntoJSONPOSTBodiesDuplicateFieldsOverride")}</p>
+                            </section>
+                        </div>
+                    );
+
+                    return (
+                        <Tabs
+                            activeKey={modelEditorTab}
+                            onChange={(key) => setModelEditorTab(key as "basic" | "capabilities" | "advanced")}
+                            items={[
+                                { key: "basic", label: translate("appShell.editorTabBasic"), children: basicTabContent },
+                                {
+                                    key: "capabilities",
+                                    label: (
+                                        <span className="inline-flex items-center gap-1.5">
+                                            <span>{translate("appShell.editorTabCapabilities")}</span>
+                                            {hasVideoConstraintError ? <span className="size-2 rounded-full bg-rose-500" /> : null}
+                                        </span>
+                                    ),
+                                    children: capabilitiesTabContent,
+                                },
+                                { key: "advanced", label: translate("appShell.editorTabAdvanced"), children: advancedTabContent },
+                            ]}
+                        />
+                    );
+                })() : null}
             </Modal>
             {modelConfigCopyTarget ? <ModelConfigCopyModal target={modelConfigCopyTarget} configs={draftModelConfigs} config={draftConfig} onCancel={() => setModelConfigCopyTarget(null)} onCopy={copyCustomConfigFromModel} /> : null}
             {modelConfigImportTarget ? <ModelConfigImportModal target={modelConfigImportTarget} onCancel={() => setModelConfigImportTarget(null)} onImport={importEditingModelConfig} /> : null}
             {autoFillConfigMode && editingModelConfig ? <ModelConfigAutoFillModal config={editingModelConfig} mode={autoFillConfigMode} onCancel={() => setAutoFillConfigMode(null)} onFill={autoFillCustomConfig} /> : null}
         </div>
     );
-}
+});
 
 function cloneChannels(channels: ModelChannel[]) {
     return channels.map((channel) => ({ ...channel, models: [...channel.models] }));
@@ -2357,7 +2967,7 @@ function customVideoConfigurationIssue(config: ServerModelConfig) {
     if (!config.isCustomModel || config.modelType !== "video") return null;
     for (const { value: mode } of VIDEO_GENERATION_CAPABILITY_OPTIONS) {
         if (!config.capabilities.includes(mode)) continue;
-        const issue = videoConstraintConfigurationIssues(mode, config.customModelConfig?.[mode]?.videoGenerationConstraints, config.capabilities.includes("audio-input"), config.videoBillingConfiguration?.minimumDurationSeconds || 1)[0];
+        const issue = videoConstraintConfigurationIssues(mode, config.customModelConfig?.[mode]?.videoGenerationConstraints, config.capabilities.includes("audio-input"), config.videoBillingConfiguration?.minimumDurationSeconds || 1, resolveBillingMaximumDurationSeconds(config.videoBillingConfiguration))[0];
         if (issue) return { mode, ...issue };
     }
     return null;
@@ -2382,9 +2992,11 @@ function normalizeModelConfigForSave(config: ServerModelConfig): ServerModelConf
         config.modelType === "video" && config.videoBillingConfiguration
             ? {
                   ...config.videoBillingConfiguration,
+                  maximumDurationSeconds: config.videoBillingConfiguration.maximumDurationSeconds ?? DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS,
                   modePrices: Object.fromEntries(
                       Object.entries(config.videoBillingConfiguration.modePrices || {}).filter(([mode]) => mode !== "audio-input" && supportedCapabilities.has(mode) && capabilities.includes(mode)),
                   ) as VideoBillingConfiguration["modePrices"],
+                  referenceVideoInputPrices: capabilities.includes("reference-to-video") ? { ...(config.videoBillingConfiguration.referenceVideoInputPrices || {}) } : {},
               }
             : config.videoBillingConfiguration;
     // 自定义模型配置只保留已勾选能力的键，避免残留未启用能力的模板。
@@ -2438,6 +3050,7 @@ function createDraftModelConfig(channelId: string, modelName: string, modelType:
         imageBillingConfiguration: null,
         displayName: null,
         modelIcon: null,
+        description: null,
         isCustomModel: false,
         customModelConfig: {},
     };
@@ -2458,6 +3071,21 @@ function sameValue(first: unknown, second: unknown) {
     return JSON.stringify(first) === JSON.stringify(second);
 }
 
+/** 返回模型列表行的紧凑计费摘要（如「按秒 · 3~15秒」或「1 积分/次」）。 */
+function formatModelBillingSummary(config: ServerModelConfig, translator: typeof translate) {
+    if (config.modelType === "video") {
+        const billing = config.videoBillingConfiguration;
+        if (!billing) return "";
+        const unitLabel = billing.billingUnit === "second" ? translator("appShell.perSecond") : translator("appShell.perRun");
+        const min = billing.minimumDurationSeconds || 1;
+        const max = resolveBillingMaximumDurationSeconds(billing);
+        const range = max === null ? `${min}${translator("appShell.s")}+` : `${min}~${max}${translator("appShell.s")}`;
+        return `${unitLabel} · ${range}`;
+    }
+    const cost = creditText(config.creditCost || 0);
+    return `${cost} ${translator("appShell.creditsRun")}`;
+}
+
 function sameModelConfigForUpdate(first: ServerModelConfig, second: ServerModelConfig) {
     return (
         first.modelType === second.modelType &&
@@ -2472,6 +3100,7 @@ function sameModelConfigForUpdate(first: ServerModelConfig, second: ServerModelC
         first.reasoningEffort === second.reasoningEffort &&
         (first.displayName || null) === (second.displayName || null) &&
         (first.modelIcon || null) === (second.modelIcon || null) &&
+        (first.description?.trim() || null) === (second.description?.trim() || null) &&
         first.isCustomModel === second.isCustomModel &&
         sameValue(first.capabilities, second.capabilities) &&
         sameValue(first.customBodyParameters, second.customBodyParameters) &&
@@ -2485,6 +3114,7 @@ function cloneVideoBillingConfiguration(configuration: VideoBillingConfiguration
     return {
         ...configuration,
         modePrices: Object.fromEntries(Object.entries(configuration.modePrices || {}).map(([mode, prices]) => [mode, { ...prices }])) as VideoBillingConfiguration["modePrices"],
+        referenceVideoInputPrices: { ...(configuration.referenceVideoInputPrices || {}) },
     };
 }
 
@@ -2497,10 +3127,18 @@ function updateVideoResolutionPrice(configuration: VideoBillingConfiguration, mo
     return { ...configuration, modePrices };
 }
 
+function updateVideoReferenceVideoInputPrice(configuration: VideoBillingConfiguration, resolution: VideoResolution, value: CreditAmount | null) {
+    const referenceVideoInputPrices = { ...(configuration.referenceVideoInputPrices || {}) };
+    if (value === null) delete referenceVideoInputPrices[resolution];
+    else referenceVideoInputPrices[resolution] = creditText(value);
+    return { ...configuration, referenceVideoInputPrices };
+}
+
 function clearVideoModePrices(configuration: VideoBillingConfiguration, mode: VideoGenerationMode): VideoBillingConfiguration {
     return {
         ...configuration,
         modePrices: { ...configuration.modePrices, [mode]: {} },
+        ...(mode === "reference-to-video" ? { referenceVideoInputPrices: {} } : {}),
     };
 }
 

@@ -17,6 +17,7 @@ import com.novanovastudio.ai.AiTaskExecutionContext;
 import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.ai.GeneratedBinary;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -57,8 +58,10 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     private static final String IMAGE_GENERATION_PATH = "/images/generations";
     /** OpenAI 兼容图片编辑路径。 */
     private static final String IMAGE_EDIT_PATH = "/images/edits";
-    /** Seedance 视频任务路径。 */
+    /** Seedance 官转视频任务路径。 */
     private static final String SEEDANCE_TASK_PATH = "/api/v3/contents/generations/tasks";
+    /** Seedance-cheap 视频任务路径（走 /v1/videos）。 */
+    private static final String SEEDANCE_CHEAP_PATH = "/videos";
     /** Wan 视频创建任务路径。 */
     private static final String WAN_CREATE_PATH = "/bailian-aitoken/api/v1/services/aigc/video-generation/video-synthesis";
     /** Wan 视频查询任务路径前缀。 */
@@ -67,8 +70,6 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     private static final String MINIMAX_CREATE_PATH = "/videos";
     /** MiniMax 视频查询任务路径前缀。 */
     private static final String MINIMAX_QUERY_PATH = "/autodl/v1/video_generation/";
-    /** 视频任务最大轮询次数。 */
-    private static final int MAXIMUM_POLLING_ATTEMPTS = 240;
     /** 最大参考图片数量。 */
     private static final int MAXIMUM_REFERENCE_IMAGE_COUNT = 9;
     /** 最大参考视频数量。 */
@@ -88,12 +89,18 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     /** 支持的输出比例。 */
     private static final List<String> SUPPORTED_ASPECT_RATIOS = List.of("21:9", "16:9", "4:3", "1:1", "3:4", "9:16");
 
+    /** 官转豆包 Seedance 模型分组标识。 */
+    private static final String GROUP_DOUBAO_OFFICIAL = "doubao-gz";
+    /** Seedance-cheap 模型分组标识。 */
+    private static final String GROUP_SEEDANCE_CHEAP = "seedance-cheap";
     /** AI HTTP 客户端。 */
     private final AiHttpClient aiHttpClient;
     /** AI 媒体支持。 */
     private final AiMediaSupport mediaSupport;
     /** 服务配置。 */
     private final NovanovaProperties properties;
+    /** OpenAI 兼容渠道适配器，用作未命中专用分组时的视频兜底调用。 */
+    private final OpenAiProviderAdapter openAiProviderAdapter;
 
     /**
      * 获取渠道调用格式。
@@ -200,23 +207,139 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     }
 
     /**
-     * 执行视频任务，按模型系列选择对应协议。
+     * 执行视频任务，优先按模型分组标识选择协议，其余走 OpenAI 兼容协议兜底。
      *
      * @param context AiTaskExecutionContext 当前任务上下文
      * @return Mono<JSONObject> 视频结果
      */
     private Mono<JSONObject> executeVideoTask(AiTaskExecutionContext context) {
-        String model = normalizeText(context.model());
+        List<String> groups = context.channel().modelGroupsFor(context.model());
+        VideoProtocol protocol = resolveVideoProtocol(context.model(), groups);
+        log.info("NANA-API视频协议路由: taskId={}, model={}, groups={}, protocol={}",
+                context.task().getId(), context.model(), groups, protocol);
+        return switch (protocol) {
+            case SEEDANCE_OFFICIAL -> executeSeedanceVideoTask(context);
+            case SEEDANCE_CHEAP -> executeSeedanceCheapVideoTask(context);
+            case WAN -> executeWanVideoTask(context);
+            case MINIMAX -> executeMiniMaxVideoTask(context);
+            case OPENAI -> executeOpenAiFallbackVideoTask(context);
+        };
+    }
+
+    /**
+     * 按模型名称路由 NANA-API 视频协议（无分组信息时使用）。
+     *
+     * @param modelName String 原始模型名称
+     * @return VideoProtocol 命中的协议，未命中专用协议时回退为 OPENAI
+     */
+    static VideoProtocol resolveVideoProtocol(String modelName) {
+        return resolveVideoProtocol(modelName, List.of());
+    }
+
+    /**
+     * 按模型分组标识与模型名称路由 NANA-API 视频协议。
+     * <p>
+     * 优先按 /v1/models 返回的 groups 识别：doubao-gz 走官转 Seedance，seedance-cheap 走 /v1/videos JSON 通道；
+     * 未配置 groups 时按模型名规则兼容识别；其余模型统一走 OpenAI 兼容视频协议兜底。
+     *
+     * @param modelName String 原始模型名称
+     * @param groups List<String> 模型所属分组标识列表
+     * @return VideoProtocol 命中的协议
+     */
+    static VideoProtocol resolveVideoProtocol(String modelName, List<String> groups) {
+        if (groups != null && !groups.isEmpty()) {
+            for (String rawGroup : groups) {
+                String group = normalizeText(rawGroup);
+                if (matchesGroup(group, GROUP_DOUBAO_OFFICIAL)) {
+                    return VideoProtocol.SEEDANCE_OFFICIAL;
+                }
+                if (matchesGroup(group, GROUP_SEEDANCE_CHEAP)) {
+                    return VideoProtocol.SEEDANCE_CHEAP;
+                }
+            }
+            String model = normalizeText(modelName);
+            if (isWanVideoModel(model)) {
+                return VideoProtocol.WAN;
+            }
+            if (model.contains("minimax")) {
+                return VideoProtocol.MINIMAX;
+            }
+            return VideoProtocol.OPENAI;
+        }
+        String model = normalizeText(modelName);
+        if (model.startsWith("doubao-") && model.contains("seedance")) {
+            return VideoProtocol.SEEDANCE_OFFICIAL;
+        }
         if (model.contains("seedance")) {
-            return executeSeedanceVideoTask(context);
+            return VideoProtocol.SEEDANCE_CHEAP;
         }
         if (isWanVideoModel(model)) {
-            return executeWanVideoTask(context);
+            return VideoProtocol.WAN;
         }
         if (model.contains("minimax")) {
-            return executeMiniMaxVideoTask(context);
+            return VideoProtocol.MINIMAX;
         }
-        return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.nanaSupportsSeedanceWanMiniMaxVideoModels")));
+        return VideoProtocol.OPENAI;
+    }
+
+    /**
+     * 判断模型分组是否命中目标协议分组（支持精确匹配或连字符子分组前缀，如 seedance-cheap-ml）。
+     *
+     * @param group String 规范化后的模型分组标识
+     * @param targetGroup String 目标协议分组标识
+     * @return boolean 是否命中
+     */
+    private static boolean matchesGroup(String group, String targetGroup) {
+        return targetGroup.equals(group) || group.startsWith(targetGroup + "-");
+    }
+
+    /**
+     * 使用 OpenAI 兼容视频协议执行兜底任务。
+     *
+     * @param context AiTaskExecutionContext 当前任务上下文
+     * @return Mono<JSONObject> 视频结果
+     */
+    private Mono<JSONObject> executeOpenAiFallbackVideoTask(AiTaskExecutionContext context) {
+        AiTaskExecutionContext openAiContext = new AiTaskExecutionContext(
+                context.task(), openAiChannel(context), context.model(), context.thinkingEnabled(),
+                context.reasoningEffort(), context.customBodyParameters(), context.request(),
+                context.cancelChecker(), context.progressReporter(), context.deltaEmitter(),
+                context.isCustomModel(), context.customModelConfig(),
+                context.convertImageSizeToPixels(), context.imageSizeMappings());
+        return openAiProviderAdapter.execute(openAiContext);
+    }
+
+    /**
+     * 执行 Seedance-cheap 视频任务（POST /v1/videos、GET /v1/videos/{id}）。
+     *
+     * @param context AiTaskExecutionContext 当前任务上下文
+     * @return Mono<JSONObject> 视频结果
+     */
+    private Mono<JSONObject> executeSeedanceCheapVideoTask(AiTaskExecutionContext context) {
+        List<AiTaskDtos.AiTaskMediaReference> imageReferences = AiTaskParameterReader.safeReferences(context.request().references());
+        List<AiTaskDtos.AiTaskMediaReference> videoReferences = AiTaskParameterReader.safeReferences(context.request().videoReferences());
+        List<AiTaskDtos.AiTaskMediaReference> audioReferences = AiTaskParameterReader.safeReferences(context.request().audioReferences());
+        AiTaskDtos.AiChannelConfig channel = openAiChannel(context);
+        return Mono.zip(resolveReferenceUrls(context, imageReferences), resolveReferenceUrls(context, videoReferences), resolveReferenceUrls(context, audioReferences))
+                .flatMap(urls -> {
+                    Map<String, Object> payload = buildSeedanceCheapPayload(context.model(), context.request().prompt(),
+                            context.request().parameters(), urls.getT1(), urls.getT2(), urls.getT3());
+                    log.info("创建NANA-API Seedance-cheap视频任务: taskId={}, model={}, imageCount={}, videoCount={}, audioCount={}",
+                            context.task().getId(), context.model(), urls.getT1().size(), urls.getT2().size(), urls.getT3().size());
+                    return aiHttpClient.sendJsonRequest(channel, "POST", SEEDANCE_CHEAP_PATH,
+                                    AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
+                            .map(AiJsonUtils::responsePayload)
+                            .flatMap(created -> {
+                                String providerTaskId = AiTaskParameterReader.firstNonEmpty(created.getString("id"), created.getString("task_id"));
+                                if (!StringUtils.hasText(providerTaskId)) {
+                                    return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.nanaVideoRequestReturnedNoTaskID")));
+                                }
+                                return context.updateRunningProgress(10)
+                                        .then(pollVideoTask(context, channel, SEEDANCE_CHEAP_PATH + "/" + providerTaskId,
+                                                NanaProviderAdapter::readSeedanceCheapState, "NANA-API Seedance-cheap视频生成超时，请稍后重试"))
+                                        .flatMap(finished -> storeSeedanceCheapVideoResult(context, channel, providerTaskId, finished));
+                            });
+                });
     }
 
     /**
@@ -231,6 +354,13 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         List<AiTaskDtos.AiTaskMediaReference> audioReferences = AiTaskParameterReader.safeReferences(context.request().audioReferences());
         validateReferenceCounts(imageReferences.size(), videoReferences.size(), audioReferences.size());
         AiTaskDtos.AiChannelConfig channel = originChannel(context);
+        String existingProviderTaskId = context.existingProviderTaskId();
+        if (StringUtils.hasText(existingProviderTaskId)) {
+            log.info("NANA-API Seedance视频任务恢复轮询: taskId={}, providerTaskId={}", context.task().getId(), existingProviderTaskId);
+            return pollVideoTask(context, channel, SEEDANCE_TASK_PATH + "/" + existingProviderTaskId,
+                    NanaProviderAdapter::readSeedanceState, "NANA-API Seedance视频生成超时，请稍后重试")
+                    .flatMap(finished -> storeVideoResult(context, existingProviderTaskId, finished));
+        }
         return Mono.zip(resolveReferenceUrls(context, imageReferences), resolveReferenceUrls(context, videoReferences), resolveReferenceUrls(context, audioReferences))
                 .flatMap(urls -> {
                     Map<String, Object> payload = buildSeedancePayload(context.model(), context.request().prompt(), context.request().parameters(),
@@ -246,7 +376,8 @@ public class NanaProviderAdapter implements AiProviderAdapter {
                                 if (!StringUtils.hasText(providerTaskId)) {
                                     return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.nanaVideoRequestReturnedNoTaskID")));
                                 }
-                                return context.updateRunningProgress(10)
+                                return context.recordProviderTaskId(providerTaskId)
+                                        .then(context.updateRunningProgress(10))
                                         .then(pollVideoTask(context, channel, SEEDANCE_TASK_PATH + "/" + providerTaskId,
                                                 NanaProviderAdapter::readSeedanceState, "NANA-API Seedance视频生成超时，请稍后重试"))
                                         .flatMap(finished -> storeVideoResult(context, providerTaskId, finished));
@@ -265,6 +396,13 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         List<AiTaskDtos.AiTaskMediaReference> videoReferences = AiTaskParameterReader.safeReferences(context.request().videoReferences());
         List<AiTaskDtos.AiTaskMediaReference> audioReferences = AiTaskParameterReader.safeReferences(context.request().audioReferences());
         AiTaskDtos.AiChannelConfig channel = originChannel(context);
+        String existingProviderTaskId = context.existingProviderTaskId();
+        if (StringUtils.hasText(existingProviderTaskId)) {
+            log.info("NANA-API Wan视频任务恢复轮询: taskId={}, providerTaskId={}", context.task().getId(), existingProviderTaskId);
+            return pollVideoTask(context, channel, WAN_QUERY_PATH + existingProviderTaskId,
+                    NanaProviderAdapter::readWanState, "NANA-API Wan视频生成超时，请稍后重试")
+                    .flatMap(finished -> storeVideoResult(context, existingProviderTaskId, finished));
+        }
         return Mono.zip(resolveReferenceUrls(context, imageReferences), resolveReferenceUrls(context, videoReferences), resolveReferenceUrls(context, audioReferences))
                 .flatMap(urls -> {
                     Map<String, Object> payload = buildWanPayload(context.model(), context.request().prompt(), context.request().parameters(),
@@ -281,7 +419,8 @@ public class NanaProviderAdapter implements AiProviderAdapter {
                                 if (!StringUtils.hasText(providerTaskId)) {
                                     return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.nanaVideoRequestReturnedNoTaskID")));
                                 }
-                                return context.updateRunningProgress(10)
+                                return context.recordProviderTaskId(providerTaskId)
+                                        .then(context.updateRunningProgress(10))
                                         .then(pollVideoTask(context, channel, WAN_QUERY_PATH + providerTaskId,
                                                 NanaProviderAdapter::readWanState, "NANA-API Wan视频生成超时，请稍后重试"))
                                         .flatMap(finished -> storeVideoResult(context, providerTaskId, finished));
@@ -303,6 +442,13 @@ public class NanaProviderAdapter implements AiProviderAdapter {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.nanaMiniMaxVideoDoesNotSupportVideoReferences")));
         }
         AiTaskDtos.AiChannelConfig channel = originChannel(context);
+        String existingProviderTaskId = context.existingProviderTaskId();
+        if (StringUtils.hasText(existingProviderTaskId)) {
+            log.info("NANA-API MiniMax视频任务恢复轮询: taskId={}, providerTaskId={}", context.task().getId(), existingProviderTaskId);
+            return pollVideoTask(context, channel, MINIMAX_QUERY_PATH + existingProviderTaskId,
+                    NanaProviderAdapter::readMiniMaxState, "NANA-API MiniMax视频生成超时，请稍后重试")
+                    .flatMap(finished -> storeVideoResult(context, existingProviderTaskId, finished));
+        }
         return Mono.zip(resolveReferenceUrls(context, imageReferences), resolveReferenceUrls(context, audioReferences))
                 .flatMap(urls -> {
                     Map<String, Object> payload = buildMiniMaxPayload(context.model(), context.request().prompt(), context.request().parameters(),
@@ -317,7 +463,8 @@ public class NanaProviderAdapter implements AiProviderAdapter {
                                 if (!StringUtils.hasText(providerTaskId)) {
                                     return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.nanaVideoRequestReturnedNoTaskID")));
                                 }
-                                return context.updateRunningProgress(10)
+                                return context.recordProviderTaskId(providerTaskId)
+                                        .then(context.updateRunningProgress(10))
                                         .then(pollVideoTask(context, channel, MINIMAX_QUERY_PATH + providerTaskId,
                                                 NanaProviderAdapter::readMiniMaxState, "NANA-API MiniMax视频生成超时，请稍后重试"))
                                         .flatMap(finished -> storeVideoResult(context, providerTaskId, finished));
@@ -338,7 +485,8 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     private Mono<JSONObject> pollVideoTask(AiTaskExecutionContext context, AiTaskDtos.AiChannelConfig channel, String path,
                                            Function<JSONObject, VideoTaskState> reader, String timeoutMessage) {
         Duration pollingInterval = AiTaskPollingSupport.pollingInterval(properties);
-        return Flux.range(0, MAXIMUM_POLLING_ATTEMPTS)
+        int maxAttempts = AiTaskPollingSupport.maxPollingAttempts(properties, AiTaskTypes.VIDEO);
+        return Flux.range(0, maxAttempts)
                 .concatMap(attempt -> Mono.delay(pollingInterval)
                         .then(context.isCancelRequested())
                         .flatMap(cancelled -> {
@@ -397,6 +545,38 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     }
 
     /**
+     * 保存 Seedance-cheap 视频结果；优先使用完成响应里的签名直链，缺失时回退 /v1/videos/{id}/content 拉流。
+     *
+     * @param context AiTaskExecutionContext 当前任务上下文
+     * @param channel AiTaskDtos.AiChannelConfig 带 /v1 前缀的渠道配置
+     * @param providerTaskId String 渠道任务ID
+     * @param finished JSONObject 完成状态响应
+     * @return Mono<JSONObject> 视频结果
+     */
+    private Mono<JSONObject> storeSeedanceCheapVideoResult(AiTaskExecutionContext context, AiTaskDtos.AiChannelConfig channel,
+                                                           String providerTaskId, JSONObject finished) {
+        VideoTaskState state = readSeedanceCheapState(finished);
+        Integer durationMilliseconds = state.durationSeconds() == null ? null : state.durationSeconds() * 1000;
+        if (mediaSupport.isHttpUrl(state.videoUrl())) {
+            log.info("NANA-API Seedance-cheap视频任务完成: taskId={}, providerTaskId={}, duration={}",
+                    context.task().getId(), providerTaskId, state.durationSeconds());
+            return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.VIDEO, state.videoUrl(),
+                            "video/mp4", null, null, durationMilliseconds)
+                    .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)));
+        }
+        log.info("NANA-API Seedance-cheap视频任务完成，回退内容接口下载: taskId={}, providerTaskId={}",
+                context.task().getId(), providerTaskId);
+        return aiHttpClient.downloadBinary(channel, SEEDANCE_CHEAP_PATH + "/" + providerTaskId + "/content")
+                .flatMap(binary -> {
+                    String mimeType = AiTaskParameterReader.firstNonEmpty(binary.mimeType(), "video/mp4");
+                    GeneratedBinary video = new GeneratedBinary(binary.data(), mimeType);
+                    return mediaSupport.storeGeneratedMedia(context.task().getUserId(), AiTaskTypes.VIDEO,
+                                    "generated-video.mp4", video, null, null, durationMilliseconds)
+                            .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)));
+                });
+    }
+
+    /**
      * 按响应结构读取视频任务状态，兼容三类视频协议。
      *
      * @param response JSONObject 完成状态响应
@@ -408,6 +588,30 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         VideoTaskState wan = readWanState(response);
         if (StringUtils.hasText(wan.videoUrl())) return wan;
         return readMiniMaxState(response);
+    }
+
+    /**
+     * 读取 Seedance-cheap 任务状态。
+     * <p>
+     * 文档约定 status=unknown 表示上游暂未同步，必须继续轮询不能重提，此处统一映射为 queued。
+     *
+     * @param response JSONObject Seedance-cheap 响应
+     * @return VideoTaskState 任务状态
+     */
+    static VideoTaskState readSeedanceCheapState(JSONObject response) {
+        String rawStatus = normalizeText(response.getString("status"));
+        String status = "unknown".equals(rawStatus) ? "queued" : rawStatus;
+        JSONObject content = response.getJSONObject("content");
+        JSONObject error = response.getJSONObject("error");
+        String videoUrl = AiTaskParameterReader.firstNonEmpty(
+                response.getString("url"),
+                content == null ? "" : content.getString("video_url"));
+        String failureMessage = AiTaskParameterReader.firstNonEmpty(
+                error == null ? "" : error.getString("message"),
+                response.getString("message"),
+                response.getString("msg"));
+        Integer seconds = response.getInteger("seconds") != null ? response.getInteger("seconds") : response.getInteger("duration");
+        return new VideoTaskState(status, readProgress(response, 0), videoUrl, failureMessage, seconds);
     }
 
     /**
@@ -464,6 +668,36 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         }
         String message = AiTaskParameterReader.firstNonEmpty(response.getString("msg"), data.getString("message"));
         return new VideoTaskState(normalizeText(data.getString("status")), readProgress(response, 0), videoUrl, message, null);
+    }
+
+    /**
+     * 构建 Seedance-cheap 视频请求体（POST /v1/videos）。
+     * <p>
+     * 使用 seconds、aspect_ratio 以及顶层 images/videos/audios 数组；清晰度由模型固定，默认省略。
+     *
+     * @param model String 模型名称
+     * @param prompt String 视频提示词
+     * @param parameters Map<String, Object> 页面视频参数
+     * @param imageUrls List<String> 参考图片地址
+     * @param videoUrls List<String> 参考视频地址
+     * @param audioUrls List<String> 参考音频地址
+     * @return Map<String, Object> Seedance-cheap 请求体
+     */
+    static Map<String, Object> buildSeedanceCheapPayload(String model, String prompt, Map<String, Object> parameters,
+                                                         List<String> imageUrls, List<String> videoUrls, List<String> audioUrls) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("model", model);
+        String resolvedPrompt = referenceAwarePrompt(prompt, imageUrls.size(), videoUrls.size(), audioUrls.size());
+        if (StringUtils.hasText(resolvedPrompt)) {
+            payload.put("prompt", resolvedPrompt);
+        }
+        payload.put("seconds", normalizeDuration(parameters, 1, 60, 5));
+        String ratio = normalizeAspectRatio(AiTaskParameterReader.parameterText(parameters, "size", "16:9"));
+        payload.put("aspect_ratio", "adaptive".equals(ratio) ? "16:9" : ratio);
+        if (!imageUrls.isEmpty()) payload.put("images", imageUrls);
+        if (!videoUrls.isEmpty()) payload.put("videos", videoUrls);
+        if (!audioUrls.isEmpty()) payload.put("audios", audioUrls);
+        return payload;
     }
 
     /**
@@ -665,7 +899,8 @@ public class NanaProviderAdapter implements AiProviderAdapter {
      * @return AiChannelConfig 渠道配置
      */
     private static AiTaskDtos.AiChannelConfig channelWithBaseUrl(AiTaskDtos.AiChannelConfig channel, String baseUrl) {
-        return new AiTaskDtos.AiChannelConfig(channel.id(), channel.name(), baseUrl, channel.apiKey(), channel.apiFormat(), channel.models());
+        return new AiTaskDtos.AiChannelConfig(channel.id(), channel.name(), baseUrl, channel.apiKey(),
+                channel.apiFormat(), channel.models(), channel.modelGroups());
     }
 
     /**
@@ -719,23 +954,16 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     }
 
     /**
-     * 为参考素材补充稳定编号。
+     * 透传原始提示词，不再自动拼接参考素材编号前缀。
      *
      * @param prompt String 原始提示词
      * @param imageCount int 参考图片数量
      * @param videoCount int 参考视频数量
      * @param audioCount int 参考音频数量
-     * @return String 带参考素材编号说明的提示词
+     * @return String 原始提示词
      */
     private static String referenceAwarePrompt(String prompt, int imageCount, int videoCount, int audioCount) {
-        String text = prompt == null ? "" : prompt;
-        if (imageCount == 0 && videoCount == 0 && audioCount == 0) return text;
-        if (text.trim().startsWith("参考素材编号：")) return text;
-        List<String> labels = new ArrayList<>();
-        for (int index = 0; index < imageCount; index++) labels.add("图片" + (index + 1));
-        for (int index = 0; index < videoCount; index++) labels.add("视频" + (index + 1));
-        for (int index = 0; index < audioCount; index++) labels.add("音频" + (index + 1));
-        return "参考素材编号：" + String.join("、", labels) + "。请按这些编号理解提示词中的图片、视频和音频引用。\n\n" + text.trim();
+        return prompt == null ? "" : prompt.trim();
     }
 
     /**
@@ -899,6 +1127,22 @@ public class NanaProviderAdapter implements AiProviderAdapter {
      */
     static String normalizeText(String value) {
         return value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * NANA-API 视频协议路由类型。
+     */
+    enum VideoProtocol {
+        /** Seedance 官转通道（/api/v3/contents/generations/tasks）。 */
+        SEEDANCE_OFFICIAL,
+        /** Seedance-cheap 通道（/v1/videos）。 */
+        SEEDANCE_CHEAP,
+        /** Wan 百炼通道。 */
+        WAN,
+        /** MiniMax 通道。 */
+        MINIMAX,
+        /** OpenAI 兼容视频兜底通道。 */
+        OPENAI
     }
 
     /**

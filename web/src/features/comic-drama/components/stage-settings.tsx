@@ -3,9 +3,9 @@
 import { translateMessage } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
-import { useEffect, useState } from "react";
-import { App, Button, Card, Form, Input, InputNumber, Radio, Select, Tag } from "antd";
-import { Check, RotateCcw, Save } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { App, Button, Form, Input, InputNumber, Select, Tag } from "antd";
+import { RotateCcw, Save } from "lucide-react";
 
 import { ProjectCoverField } from "@/features/script/components/project-cover-field";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
@@ -61,15 +61,40 @@ export function StageSettings() {
     const workspace = useComicDramaStore((state) => state.workspace);
     const updateSettings = useComicDramaStore((state) => state.updateSettings);
     const updateCover = useComicDramaStore((state) => state.updateCover);
+    const fieldHighlight = useComicDramaStore((state) => state.fieldHighlight);
+    const clearFieldHighlight = useComicDramaStore((state) => state.clearFieldHighlight);
 
     const [form] = Form.useForm<ComicDramaSettings>();
     const [saving, setSaving] = useState(false);
+    const [highlightedField, setHighlightedField] = useState<string | null>(null);
+    const containerRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
         if (workspace?.settings) {
             form.setFieldsValue(workspace.settings);
         }
     }, [form, workspace?.settings]);
+
+    useEffect(() => {
+        if (fieldHighlight?.area !== "settings" || !fieldHighlight.field) return;
+        const targetField = fieldHighlight.field;
+        setHighlightedField(targetField);
+        const focusTimer = window.setTimeout(() => {
+            const targetEl = containerRef.current?.querySelector<HTMLElement>(`[data-comic-drama-field="${targetField}"]`);
+            if (!targetEl) return;
+            targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+            const focusable = targetEl.querySelector<HTMLElement>("textarea, input, .ant-select-selector");
+            focusable?.focus();
+        }, 260);
+        const clearTimer = window.setTimeout(() => {
+            setHighlightedField((current) => (current === targetField ? null : current));
+            clearFieldHighlight();
+        }, 5500);
+        return () => {
+            window.clearTimeout(focusTimer);
+            window.clearTimeout(clearTimer);
+        };
+    }, [fieldHighlight, clearFieldHighlight]);
 
     if (!workspace) return null;
 
@@ -95,8 +120,16 @@ export function StageSettings() {
         }
     };
 
+    const highlightBadge = (field: string) => highlightedField === field ? (
+        <span className="ml-2 inline-flex items-center rounded bg-[var(--studio-primary-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--studio-action)]">
+            请在此补充并保存
+        </span>
+    ) : null;
+
+    const fieldHighlightClass = (field: string) => highlightedField === field ? "studio-field-highlight p-2 -m-2" : "";
+
     return (
-        <div className="flex flex-col gap-6">
+        <div ref={containerRef} className="flex flex-col gap-6">
             <header className="flex flex-col gap-2 border-b border-[var(--studio-line)] pb-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                     <h2 className="text-xl font-semibold text-[var(--studio-ink)]">{translate("comicDrama.projectProductionSettings")}</h2>
@@ -113,53 +146,72 @@ export function StageSettings() {
 
             <ProjectCoverField className="max-w-4xl" namespace="comicDrama" coverUrl={workspace.scriptProject?.coverUrl || ""} confirmText={translate("comicDrama.coverUpdated")} onChange={updateCover} />
 
-            <Form form={form} layout="vertical" initialValues={workspace.settings} className="max-w-4xl">
+            <Form
+                form={form}
+                layout="vertical"
+                initialValues={workspace.settings}
+                className="max-w-4xl"
+                onValuesChange={(changedValues) => {
+                    if (highlightedField && highlightedField in changedValues) {
+                        setHighlightedField(null);
+                        clearFieldHighlight();
+                    }
+                }}
+            >
                 <div className="grid gap-6 md:grid-cols-2">
-                    <Form.Item
-                        name="projectType"
-                        label={translate("comicDrama.projectType")}
-                        rules={[{ required: true, message: translate("comicDrama.selectAProjectType") }]}
-                    >
-                        <Select options={getProjectTypes(translate)} />
-                    </Form.Item>
+                    <div data-comic-drama-field="projectType" className={fieldHighlightClass("projectType")}>
+                        <Form.Item
+                            name="projectType"
+                            label={<>{translate("comicDrama.projectType")}{highlightBadge("projectType")}</>}
+                            rules={[{ required: true, message: translate("comicDrama.selectAProjectType") }]}
+                        >
+                            <Select options={getProjectTypes(translate)} />
+                        </Form.Item>
+                    </div>
 
-                    <Form.Item
-                        name="orientation"
-                        label={translate("comicDrama.orientation")}
-                        rules={[{ required: true, message: translate("comicDrama.selectAnOrientation") }]}
-                    >
-                        <Select
-                            options={getOrientations(translate)}
-                            onChange={(value) => {
-                                if (value === "portrait") form.setFieldValue("aspectRatio", "9:16");
-                                else if (value === "landscape") form.setFieldValue("aspectRatio", "16:9");
-                                else if (value === "square") form.setFieldValue("aspectRatio", "1:1");
-                            }}
-                        />
-                    </Form.Item>
+                    <div data-comic-drama-field="orientation" className={fieldHighlightClass("orientation")}>
+                        <Form.Item
+                            name="orientation"
+                            label={<>{translate("comicDrama.orientation")}{highlightBadge("orientation")}</>}
+                            rules={[{ required: true, message: translate("comicDrama.selectAnOrientation") }]}
+                        >
+                            <Select
+                                options={getOrientations(translate)}
+                                onChange={(value) => {
+                                    if (value === "portrait") form.setFieldValue("aspectRatio", "9:16");
+                                    else if (value === "landscape") form.setFieldValue("aspectRatio", "16:9");
+                                    else if (value === "square") form.setFieldValue("aspectRatio", "1:1");
+                                }}
+                            />
+                        </Form.Item>
+                    </div>
 
-                    <Form.Item
-                        name="aspectRatio"
-                        label={translate("comicDrama.aspectRatio_f4a23e")}
-                        rules={[{ required: true, message: translate("comicDrama.selectAnAspectRatio") }]}
-                    >
-                        <Select options={getAspectRatios(translate)} />
-                    </Form.Item>
+                    <div data-comic-drama-field="aspectRatio" className={fieldHighlightClass("aspectRatio")}>
+                        <Form.Item
+                            name="aspectRatio"
+                            label={<>{translate("comicDrama.aspectRatio_f4a23e")}{highlightBadge("aspectRatio")}</>}
+                            rules={[{ required: true, message: translate("comicDrama.selectAnAspectRatio") }]}
+                        >
+                            <Select options={getAspectRatios(translate)} />
+                        </Form.Item>
+                    </div>
 
-                    <Form.Item
-                        name="targetEpisodeCount"
-                        label={translate("comicDrama.targetEpisodeCount")}
-                        rules={[{ required: true, message: translate("comicDrama.enterTheTargetEpisodeCount") }]}
-                    >
-                        <InputNumber min={1} max={1000} className="w-full" />
-                    </Form.Item>
+                    <div data-comic-drama-field="targetEpisodeCount" className={fieldHighlightClass("targetEpisodeCount")}>
+                        <Form.Item
+                            name="targetEpisodeCount"
+                            label={<>{translate("comicDrama.targetEpisodeCount")}{highlightBadge("targetEpisodeCount")}</>}
+                            rules={[{ required: true, message: translate("comicDrama.enterTheTargetEpisodeCount") }]}
+                        >
+                            <InputNumber min={1} max={1000} className="w-full!" />
+                        </Form.Item>
+                    </div>
 
                     <Form.Item
                         name="episodeTargetDuration"
                         label={translate("comicDrama.targetEpisodeDurationSeconds")}
                         tooltip={translate("comicDrama.message0MeansUnlimitedShortDramasTypicallyUse60120Seconds")}
                     >
-                        <InputNumber min={0} className="w-full" placeholder={translate("comicDrama.forExample90")} />
+                        <InputNumber min={0} className="w-full!" placeholder={translate("comicDrama.forExample90")} />
                     </Form.Item>
 
                     <Form.Item
@@ -167,14 +219,14 @@ export function StageSettings() {
                         label={translate("comicDrama.estimatedTotalDurationSeconds")}
                         tooltip={translate("comicDrama.message0CalculatesAutomaticallyFromTheEpisodeCount")}
                     >
-                        <InputNumber min={0} className="w-full" placeholder={translate("comicDrama.forExample900")} />
+                        <InputNumber min={0} className="w-full!" placeholder={translate("comicDrama.forExample900")} />
                     </Form.Item>
                 </div>
 
-                <div className="mt-4 flex flex-col gap-2">
+                <div data-comic-drama-field="visualStyle" className={`mt-4 flex flex-col gap-2 ${fieldHighlightClass("visualStyle")}`}>
                     <Form.Item
                         name="visualStyle"
-                        label={translate("comicDrama.defaultVisualStyle")}
+                        label={<>{translate("comicDrama.defaultVisualStyle")}{highlightBadge("visualStyle")}</>}
                         rules={[{ required: true, message: translate("comicDrama.enterAVisualStyle") }]}
                         tooltip={translate("comicDrama.includedInShotPromptsAndAssetImagePrompts")}
                     >
@@ -187,7 +239,13 @@ export function StageSettings() {
                             <Tag
                                 key={preset}
                                 className="cursor-pointer transition-opacity hover:opacity-80"
-                                onClick={() => form.setFieldValue("visualStyle", preset)}
+                                onClick={() => {
+                                    form.setFieldValue("visualStyle", preset);
+                                    if (highlightedField === "visualStyle") {
+                                        setHighlightedField(null);
+                                        clearFieldHighlight();
+                                    }
+                                }}
                             >
                                 {preset.slice(0, 8)}...
                             </Tag>

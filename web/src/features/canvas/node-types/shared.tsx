@@ -10,6 +10,8 @@ import type { CanvasNode } from "../types";
 import { useNodeActions } from "./node-action-context";
 import { useCanvasTheme } from "../components/canvas-theme-provider";
 import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
+import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-button";
+import { modelOptionName, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 
 /** 共享加载状态组件 */
 export function NodeLoading() {
@@ -23,14 +25,42 @@ export function NodeLoading() {
     );
 }
 
+/** 媒体节点（图片/视频）生成中的骨架屏状态组件 */
+export function NodeMediaLoading({ progress }: { progress?: number }) {
+    const translate = useTranslation();
+    const t = useCanvasTheme();
+    const normalizedProgress = typeof progress === "number" && Number.isFinite(progress) ? Math.max(0, Math.min(100, Math.round(progress))) : 0;
+    const showProgress = normalizedProgress > 0;
+    return (
+        <div
+            className="relative h-full min-h-0 w-full min-w-0 overflow-hidden rounded-[inherit]"
+            role="status"
+            aria-live="polite"
+            aria-label={showProgress ? `${translate("canvas.generating")} ${normalizedProgress}%` : translate("canvas.generating")}
+        >
+            <div className="studio-skeleton studio-skeleton-media h-full w-full" aria-hidden="true" />
+            {showProgress ? (
+                <span
+                    className="pointer-events-none absolute right-3 top-3 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums"
+                    style={{ background: t.node.panel, color: t.node.text, border: `1px solid ${t.node.stroke}` }}
+                >
+                    {normalizedProgress}%
+                </span>
+            ) : null}
+        </div>
+    );
+}
+
 /** 共享错误状态组件 */
 export function NodeError({ node, onRetry }: { node: CanvasNode; onRetry?: (node: CanvasNode) => void }) {
     const translate = useTranslation();
+    const actions = useNodeActions();
     const t = useCanvasTheme();
     return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-3 text-center" style={{ color: t.node.muted }}>
             <AlertTriangle className="size-6 text-red-400" />
             <span className="text-xs text-red-400">{node.execution.errorMessage || translate("canvas.generationFailed")}</span>
+            <RequeryFailedTaskButton taskId={node.execution.taskId} onRestarted={() => actions.onResumeFailedTask?.(node)} />
             {onRetry ? (
                 <button type="button" className="mt-1 rounded-full border border-red-400/40 px-3 py-0.5 text-xs text-red-400 transition hover:bg-red-400/10" onClick={() => onRetry(node)}>
                     {translate("canvas.retry")}</button>
@@ -82,10 +112,13 @@ type CanvasNodeTitleProps = {
 export function CanvasNodeTitle({ nodeId, title, defaultTitle, onTitleChange }: CanvasNodeTitleProps) {
     const translate = useTranslation();
     const theme = useCanvasTheme();
+    const fontSize = useCanvasUiStore((state) => state.nodeTitleFontSize);
+    const adjustFontSize = useCanvasUiStore((state) => state.adjustNodeTitleFontSize);
     const inputRef = useRef<HTMLInputElement>(null);
     const cancelRef = useRef(false);
     const [editing, setEditing] = useState(false);
     const [draft, setDraft] = useState(title || defaultTitle);
+    const lineHeight = Math.round(fontSize * 1.4);
 
     useEffect(() => {
         if (!editing) setDraft(title || defaultTitle);
@@ -131,7 +164,7 @@ export function CanvasNodeTitle({ nodeId, title, defaultTitle, onTitleChange }: 
 
     return (
         <div
-            className="nodrag nopan nowheel pointer-events-auto absolute left-0 top-0 z-[65] max-w-[calc(100%-1.5rem)]"
+            className="group nodrag nopan nowheel pointer-events-auto absolute left-0 top-0 z-[65] flex max-w-[calc(100%-1.5rem)] items-center gap-1"
             data-canvas-no-zoom
             style={{ transform: "translateY(calc(-100% - 8px))" }}
             onDoubleClick={(event) => {
@@ -141,15 +174,21 @@ export function CanvasNodeTitle({ nodeId, title, defaultTitle, onTitleChange }: 
             }}
             onMouseDown={stopCanvasEvent}
             onPointerDown={stopCanvasEvent}
-            onWheel={stopCanvasEvent}
+            onWheel={(event) => {
+                event.stopPropagation();
+                if (event.ctrlKey || event.metaKey) {
+                    event.preventDefault();
+                    adjustFontSize(event.deltaY < 0 ? 2 : -2);
+                }
+            }}
         >
             {editing ? (
                 <input
                     ref={inputRef}
                     value={draft}
                     aria-label={translate("canvas.nodeName")}
-                    className="nodrag nopan nowheel h-7 w-40 max-w-full rounded-md border px-2 text-xs font-medium outline-none transition-colors focus-visible:ring-2 motion-reduce:transition-none"
-                    style={{ background: theme.node.panel, borderColor: theme.node.activeStroke, color: theme.node.text, outlineColor: theme.node.activeStroke }}
+                    className="nodrag nopan nowheel min-w-32 max-w-full rounded-md border px-2 py-0.5 font-medium outline-none transition-colors focus-visible:ring-2 motion-reduce:transition-none"
+                    style={{ background: theme.node.panel, borderColor: theme.node.activeStroke, color: theme.node.text, outlineColor: theme.node.activeStroke, fontSize, lineHeight: `${lineHeight}px` }}
                     onChange={(event) => setDraft(event.target.value)}
                     onBlur={() => {
                         if (cancelRef.current) {
@@ -164,10 +203,74 @@ export function CanvasNodeTitle({ nodeId, title, defaultTitle, onTitleChange }: 
                     onWheel={stopCanvasEvent}
                 />
             ) : (
-                <span className="block max-w-40 cursor-text truncate px-1 py-1 text-xs font-medium" title={translate("canvas.doubleClickToRenameNode", { value0: title || defaultTitle })} style={{ color: theme.node.text, textShadow: "0 1px 3px rgba(0,0,0,.55)" }}>
+                <span
+                    className="block min-w-0 cursor-text truncate px-1 py-1 font-medium"
+                    title={translate("canvas.doubleClickToRenameNode", { value0: title || defaultTitle })}
+                    style={{ color: theme.node.text, textShadow: "0 1px 3px rgba(0,0,0,.55)", fontSize, lineHeight: `${lineHeight}px` }}
+                >
                     {title || defaultTitle}
                 </span>
             )}
+            <span
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-md border px-0.5 py-0.5 opacity-0 shadow-sm transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+                style={{ background: theme.node.panel, borderColor: theme.toolbar.border }}
+                onDoubleClick={(event) => event.stopPropagation()}
+            >
+                <button
+                    type="button"
+                    aria-label="缩小节点标题字体"
+                    title={`缩小标题字体 (${fontSize}px)`}
+                    disabled={fontSize <= 10}
+                    className="inline-flex h-5 items-center justify-center rounded px-1 text-[11px]! font-medium opacity-75 transition hover:opacity-100 disabled:opacity-25"
+                    style={{ color: theme.node.text }}
+                    onClick={() => adjustFontSize(-2)}
+                >
+                    A-
+                </button>
+                <button
+                    type="button"
+                    aria-label="放大节点标题字体"
+                    title={`放大标题字体 (${fontSize}px)`}
+                    disabled={fontSize >= 36}
+                    className="inline-flex h-5 items-center justify-center rounded px-1 text-[11px]! font-medium opacity-75 transition hover:opacity-100 disabled:opacity-25"
+                    style={{ color: theme.node.text }}
+                    onClick={() => adjustFontSize(2)}
+                >
+                    A+
+                </button>
+            </span>
+        </div>
+    );
+}
+
+type CanvasNodeGenerationMetaProps = {
+    selected?: boolean;
+    model?: string;
+    resolution?: string;
+    size?: string;
+};
+
+/** 选中图片或视频节点时，在节点右上角展示生成该内容时使用的模型、分辨率与比例。 */
+export function CanvasNodeGenerationMeta({ selected, model, resolution, size }: CanvasNodeGenerationMetaProps) {
+    const theme = useCanvasTheme();
+    const config = useEffectiveConfig();
+    if (!selected) return null;
+    const trimmedModel = model?.trim() || "";
+    const modelName = trimmedModel ? config.modelDisplayNames?.[trimmedModel] || modelOptionName(trimmedModel) : "";
+    const parts = [modelName, resolution?.trim() || "", size?.trim() || ""].filter(Boolean);
+    if (!parts.length) return null;
+
+    return (
+        <div
+            className="pointer-events-none absolute right-2.5 top-2.5 z-[30] flex max-w-[calc(100%-1.25rem)] items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium backdrop-blur-md"
+            style={{
+                background: `${theme.node.panel}d9`,
+                borderColor: theme.node.stroke,
+                color: theme.node.text,
+            }}
+            title={parts.join(" · ")}
+        >
+            <span className="truncate">{parts.join(" · ")}</span>
         </div>
     );
 }

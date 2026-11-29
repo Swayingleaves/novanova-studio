@@ -35,7 +35,13 @@ public final class PersistenceDtos {
     public record ChannelMutationRequest(String id, @NotNull(message = "business.channelNameMustNotBeNull") String name,
                                          String baseUrl, String apiKey,
                                          @NotBlank(message = "business.aPIFormatIsRequired") String apiFormat,
-                                         List<String> models, Integer sortOrder) {
+                                         List<String> models, Map<String, List<String>> modelGroups, Integer sortOrder) {
+
+        /** 保持旧调用方不传模型分组映射。 */
+        public ChannelMutationRequest(String id, String name, String baseUrl, String apiKey, String apiFormat,
+                                      List<String> models, Integer sortOrder) {
+            this(id, name, baseUrl, apiKey, apiFormat, models, null, sortOrder);
+        }
     }
 
     /** 渠道模型拉取请求。 */
@@ -45,7 +51,12 @@ public final class PersistenceDtos {
     }
 
     /** 渠道模型拉取响应。 */
-    public record ChannelModelRefreshResponse(List<String> models) {
+    public record ChannelModelRefreshResponse(List<String> models, Map<String, List<String>> modelGroups) {
+
+        /** 保持旧调用方使用空模型分组映射。 */
+        public ChannelModelRefreshResponse(List<String> models) {
+            this(models, Map.of());
+        }
     }
 
     /**
@@ -106,6 +117,8 @@ public final class PersistenceDtos {
      * @param imageSizeMappings Map<String, Map<String, String>> 图片比例与档位的像素映射，null使用系统默认表
      * @param imageBillingConfiguration ImageBillingConfiguration 图片1K、2K、4K分辨率价目表，null沿用模型单价
      * @param enabled Boolean 模型是否开启，关闭后不出现在用户的模型下拉选择中
+     * @param description String 模型说明，为空时不展示
+     * @param successRateStats ModelSuccessRateStats 最近统计窗口内的模型调用成功率，无调用记录时为null
      */
     public record ModelConfig(String id, String channelId, String modelName, String modelType,
                               List<String> capabilities, Boolean defaultModel, Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal creditCost,
@@ -113,7 +126,34 @@ public final class PersistenceDtos {
                               JSONObject customBodyParameters, VideoBillingConfiguration videoBillingConfiguration, String displayName,
                               String modelIcon, Boolean isCustomModel, Map<String, CustomModelGroupConfig> customModelConfig, Long ownerTeamId,
                               Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                              ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description,
+                              ModelStatsDtos.ModelSuccessRateStats successRateStats) {
+        /** 保持旧调用方不携带成功率统计。 */
+        public ModelConfig(String id, String channelId, String modelName, String modelType,
+                           List<String> capabilities, Boolean defaultModel, Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost,
+                           Boolean thinkingEnabled, String reasoningEffort, String creditUnit, Integer requestConcurrency,
+                           JSONObject customBodyParameters, VideoBillingConfiguration videoBillingConfiguration, String displayName,
+                           String modelIcon, Boolean isCustomModel, Map<String, CustomModelGroupConfig> customModelConfig, Long ownerTeamId,
+                           Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                           ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description) {
+            this(id, channelId, modelName, modelType, capabilities, defaultModel, sortOrder, creditCost, thinkingEnabled,
+                    reasoningEffort, creditUnit, requestConcurrency, customBodyParameters, videoBillingConfiguration, displayName,
+                    modelIcon, isCustomModel, customModelConfig, ownerTeamId, convertImageSizeToPixels, imageSizeMappings,
+                    imageBillingConfiguration, enabled, description, null);
+        }
+        /** 保持旧调用方不配置模型说明。 */
+        public ModelConfig(String id, String channelId, String modelName, String modelType,
+                              List<String> capabilities, Boolean defaultModel, Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost,
+                              Boolean thinkingEnabled, String reasoningEffort, String creditUnit, Integer requestConcurrency,
+                              JSONObject customBodyParameters, VideoBillingConfiguration videoBillingConfiguration, String displayName,
+                              String modelIcon, Boolean isCustomModel, Map<String, CustomModelGroupConfig> customModelConfig, Long ownerTeamId,
+                              Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
                               ImageBillingConfiguration imageBillingConfiguration, Boolean enabled) {
+            this(id, channelId, modelName, modelType, capabilities, defaultModel, sortOrder, creditCost, thinkingEnabled,
+                    reasoningEffort, creditUnit, requestConcurrency, customBodyParameters, videoBillingConfiguration, displayName,
+                    modelIcon, isCustomModel, customModelConfig, ownerTeamId, convertImageSizeToPixels, imageSizeMappings,
+                    imageBillingConfiguration, enabled, null, null);
+        }
         /** 保持旧调用方不配置图片分辨率价目表。 */
         public ModelConfig(String id, String channelId, String modelName, String modelType,
                               List<String> capabilities, Boolean defaultModel, Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost,
@@ -214,7 +254,19 @@ public final class PersistenceDtos {
                                            Boolean isCustomModel,
                                            Map<String, CustomModelGroupConfig> customModelConfig,
                                            Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
-                                           ImageBillingConfiguration imageBillingConfiguration, Boolean enabled) {
+                                           ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description) {
+        /** 保持旧调用方不配置模型说明。 */
+        public CreateModelConfigRequest(String channelId, String modelName, String modelType, List<String> capabilities,
+                                        Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost, Boolean thinkingEnabled, String reasoningEffort,
+                                        String creditUnit, Integer requestConcurrency, JSONObject customBodyParameters,
+                                        VideoBillingConfiguration videoBillingConfiguration, String displayName, String modelIcon,
+                                        Boolean isCustomModel, Map<String, CustomModelGroupConfig> customModelConfig,
+                                        Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                                        ImageBillingConfiguration imageBillingConfiguration, Boolean enabled) {
+            this(channelId, modelName, modelType, capabilities, sortOrder, creditCost, thinkingEnabled, reasoningEffort,
+                    creditUnit, requestConcurrency, customBodyParameters, videoBillingConfiguration, displayName, modelIcon,
+                    isCustomModel, customModelConfig, convertImageSizeToPixels, imageSizeMappings, imageBillingConfiguration, enabled, null);
+        }
         /** 保持旧调用方使用空视频分档计费配置。 */
         public CreateModelConfigRequest(String channelId, String modelName, String modelType, List<String> capabilities,
                                         Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost, Boolean thinkingEnabled, String reasoningEffort,
@@ -280,7 +332,18 @@ public final class PersistenceDtos {
                                            Boolean isCustomModel,
                                            Map<String, CustomModelGroupConfig> customModelConfig,
                                            Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
-                                           ImageBillingConfiguration imageBillingConfiguration, Boolean enabled) {
+                                           ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description) {
+        /** 保持旧调用方不配置模型说明。 */
+        public UpdateModelConfigRequest(String id, String modelType, List<String> capabilities, Integer sortOrder,
+                                        @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost, Boolean thinkingEnabled, String reasoningEffort, String creditUnit,
+                                        Integer requestConcurrency, JSONObject customBodyParameters, VideoBillingConfiguration videoBillingConfiguration,
+                                        String displayName, String modelIcon, Boolean isCustomModel, Map<String, CustomModelGroupConfig> customModelConfig,
+                                        Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                                        ImageBillingConfiguration imageBillingConfiguration, Boolean enabled) {
+            this(id, modelType, capabilities, sortOrder, creditCost, thinkingEnabled, reasoningEffort, creditUnit,
+                    requestConcurrency, customBodyParameters, videoBillingConfiguration, displayName, modelIcon, isCustomModel,
+                    customModelConfig, convertImageSizeToPixels, imageSizeMappings, imageBillingConfiguration, enabled, null);
+        }
         /** 保持旧调用方不配置图片分辨率价目表。 */
         public UpdateModelConfigRequest(String id, String modelType, List<String> capabilities, Integer sortOrder,
                                         @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost, Boolean thinkingEnabled, String reasoningEffort, String creditUnit,
@@ -366,6 +429,16 @@ public final class PersistenceDtos {
      * @param ids List<String> ID列表
      */
     public record DeleteIdsRequest(@NotEmpty(message = "business.iDIsRequired_03ffcc") List<String> ids) {
+    }
+
+    /**
+     * 删除生成会话并检查其中的媒体是否可回收。
+     *
+     * @param ids 会话标识列表
+     * @param storageKeys 可选的媒体回收候选键
+     */
+    public record DeleteGenerationLogsRequest(@NotEmpty(message = "business.iDIsRequired_03ffcc") List<String> ids,
+                                              List<String> storageKeys) {
     }
 
     /**

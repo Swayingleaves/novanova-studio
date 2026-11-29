@@ -6,6 +6,7 @@ import com.novanovastudio.agent.AgentSessionService;
 import com.novanovastudio.agent.CreationAgentRequestDispatcher;
 import com.novanovastudio.agent.dto.AgentSession;
 import com.novanovastudio.common.BusinessException;
+import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.DramaContracts;
 import com.novanovastudio.dto.DramaDtos;
@@ -64,7 +65,7 @@ public class DramaWorkspaceService {
     private final DramaMediaService dramaMediaService;
 
     /** 正在推进的批次，合并并发刷新，避免同一个目标被提交两次。 */
-    private final ConcurrentHashMap<String, Mono<Void>> advancing = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Mono<Boolean>> advancing = new ConcurrentHashMap<>();
 
     /**
      * 创建项目并排队制作方案。
@@ -97,7 +98,15 @@ public class DramaWorkspaceService {
         int resolvedSize = Math.min(Math.max(pageSize, 1), 50);
         return scope(user -> dramaRepository.listProjects(user.userId(), user.teamId(), resolvedSize, (resolvedPage - 1) * resolvedSize).collectList()
                 .zipWith(dramaRepository.countProjects(user.userId(), user.teamId()))
-                .map(pair -> new DramaDtos.ProjectListResponse(pair.getT1().stream().map(this::summary).toList(), pair.getT2() == null ? 0 : pair.getT2())));
+                .flatMap(pair -> {
+                    List<DramaRepository.ProjectRow> rows = pair.getT1();
+                    long total = pair.getT2() == null ? 0 : pair.getT2();
+                    List<String> projectIds = rows.stream().map(DramaRepository.ProjectRow::id).toList();
+                    return dramaMediaService.listFirstImageCovers(projectIds, user.teamId())
+                            .map(covers -> new DramaDtos.ProjectListResponse(
+                                    rows.stream().map(row -> summary(row, covers.get(row.id()))).toList(),
+                                    total));
+                }));
     }
 
     /**
@@ -129,6 +138,42 @@ public class DramaWorkspaceService {
                                 request.name().trim(), request.textModel().trim(), duration, aspect).flatMap(updated -> updated ? workspace(user, project.id()) : Mono.error(conflict()));
                     }
                     return requireIdle(project).then(changeDuration(user, project, request.name().trim(), request.textModel().trim(), duration, aspect));
+                }));
+    }
+
+    /**
+     * 手动批量保存分镜表改动：原地更新当前最新 shot 版本的 content_json，保留已关联媒体记录。
+     *
+     * @param request 分镜保存请求
+     * @return 更新后的工作台
+     */
+    public Mono<DramaDtos.WorkspaceResponse> updateShots(DramaDtos.UpdateShotsRequest request) {
+        return scope(user -> dramaRepository.findProject(user.userId(), user.teamId(), request.projectId())
+                .switchIfEmpty(Mono.error(missing()))
+                .flatMap(project -> {
+                    if (project.revision() != request.revision()) {
+                        return Mono.error(conflict());
+                    }
+                    return requireIdle(project).then(dramaRepository.listVersions(project.id(), user.teamId()).collectList()
+                            .flatMap(versions -> {
+                                DramaRepository.VersionRow latestShot = latest(versions, "shot");
+                                if (latestShot == null || !latestShot.id().equals(request.versionId())) {
+                                    return Mono.error(invalid("只能编辑最新的分镜版本"));
+                                }
+                                JSONObject content = DramaArtifacts.normalizeManualShots(
+                                        request.shots(),
+                                        contentOf(latestShot),
+                                        contentOf(latest(versions, "cast")));
+                                return transactionalOperator.transactional(
+                                                dramaRepository.updateVersionContent(project.id(), latestShot.id(), content.toJSONString())
+                                                        .flatMap(this::requireUpdated)
+                                                        .then(Flux.fromIterable(DramaStageRules.downstream("shot"))
+                                                                .concatMap(stage -> dramaRepository.markLatestStale(project.id(), stage))
+                                                                .then())
+                                                        .then(dramaRepository.bumpRevision(user.userId(), user.teamId(), project.id(), project.revision())
+                                                                .flatMap(this::requireUpdated).then()))
+                                        .then(workspace(user, project.id()));
+                            }));
                 }));
     }
 
@@ -179,21 +224,47 @@ public class DramaWorkspaceService {
                             if (project.revision() != request.revision()) {
                                 return Mono.error(conflict());
                             }
-                            return dramaRepository.claimActive(user.userId(), user.teamId(), project.id(), project.revision(),
-                                            request.clientRequestId(), "").flatMap(claimed -> {
-                                        if (!claimed) {
-                                            return Mono.error(busy());
-                                        }
-                                        JSONObject payload = turn("converse", project.id(), project.currentStage(), request.message().trim(), request.viewedStage());
-                                        payload.put("imageModel", request.imageModel() == null ? "" : request.imageModel());
-                                        payload.put("videoModel", request.videoModel() == null ? "" : request.videoModel());
-                                        payload.put("imageQuality", request.imageQuality() == null ? "" : request.imageQuality());
-                                        payload.put("imageResolution", request.imageResolution() == null ? "" : request.imageResolution());
-                                        payload.put("videoResolution", request.videoResolution() == null ? "" : request.videoResolution());
-                                        return sessionService.appendUserMessage(project.sessionId(), UUID.randomUUID().toString(), request.message().trim())
-                                                .then(enqueue(user, project, request.clientRequestId(), payload))
-                                                .then(workspace(user, project.id()));
-                                    });
+                            String trimmedMessage = request.message().trim();
+                            return dramaRepository.listVersions(project.id(), user.teamId()).collectList().flatMap(versions -> {
+                                boolean waitingPlanDuration = "plan".equals(project.currentStage()) && latest(versions, "plan") == null;
+                                Integer parsedDuration = waitingPlanDuration ? DramaDurationQuestions.parseTotalDurationSeconds(trimmedMessage) : null;
+                                if (parsedDuration != null) {
+                                    String opening = StringUtils.hasText(project.storyText())
+                                            ? project.ideaText() + (StringUtils.hasText(project.ideaText()) ? "\n" : "") + project.storyText()
+                                            : project.ideaText();
+                                    String planPrompt = opening + "\n用户指定总时长：" + parsedDuration + " 秒\n用户回复：" + trimmedMessage;
+                                    JSONObject payload = turn("generate", project.id(), "plan", planPrompt, "plan");
+                                    return requireIdle(project)
+                                            .then(dramaRepository.saveProgress(user.userId(), user.teamId(), project.id(), project.revision(),
+                                                    "plan", "active", request.clientRequestId(), parsedDuration, project.name()))
+                                            .flatMap(this::requireUpdated)
+                                            .then(sessionService.appendUserMessage(project.sessionId(), UUID.randomUUID().toString(), trimmedMessage))
+                                            .then(enqueue(user, project, request.clientRequestId(), payload))
+                                            .then(workspace(user, project.id()));
+                                }
+                                boolean waitingShotDuration = "shot".equals(project.currentStage()) && latest(versions, "shot") == null
+                                        && DramaDurationQuestions.isShotDurationAnswer(trimmedMessage);
+                                return dramaRepository.claimActive(user.userId(), user.teamId(), project.id(), project.revision(),
+                                                request.clientRequestId(), "").flatMap(claimed -> {
+                                            if (!claimed) {
+                                                return Mono.error(busy());
+                                            }
+                                            JSONObject payload;
+                                            if (waitingShotDuration) {
+                                                payload = turn("generate", project.id(), "shot", trimmedMessage, "shot");
+                                            } else {
+                                                payload = turn("converse", project.id(), project.currentStage(), trimmedMessage, request.viewedStage());
+                                                payload.put("imageModel", request.imageModel() == null ? "" : request.imageModel());
+                                                payload.put("videoModel", request.videoModel() == null ? "" : request.videoModel());
+                                                payload.put("imageQuality", request.imageQuality() == null ? "" : request.imageQuality());
+                                                payload.put("imageResolution", request.imageResolution() == null ? "" : request.imageResolution());
+                                                payload.put("videoResolution", request.videoResolution() == null ? "" : request.videoResolution());
+                                            }
+                                            return sessionService.appendUserMessage(project.sessionId(), UUID.randomUUID().toString(), trimmedMessage)
+                                                    .then(enqueue(user, project, request.clientRequestId(), payload))
+                                                    .then(workspace(user, project.id()));
+                                        });
+                            });
                         }))));
     }
 
@@ -248,9 +319,9 @@ public class DramaWorkspaceService {
         return dramaRepository.listVersions(project.id(), teamId).collectList()
                 .flatMap(versions -> dramaRepository.listMedia(project.id(), teamId).collectList().flatMap(media -> {
                     JSONObject cast = contentOf(latest(versions, "cast"));
-                    JSONObject storyboard = contentOf(latest(versions, "storyboard"));
+                    JSONObject shots = contentOf(latest(versions, "shot"));
                     List<String> keys = plannedKeys(requested.stream().map(DramaContracts.MediaItem::targetKey).toList(),
-                            regenerate, cast, storyboard, media);
+                            regenerate, cast, shots, media);
                     if (keys.isEmpty()) {
                         return dramaRepository.clearActive(project.id(), requestId);
                     }
@@ -279,19 +350,18 @@ public class DramaWorkspaceService {
     }
 
     private Mono<String> submitChatMedia(DramaRepository.ProjectRow project, JSONObject payload, DramaContracts.MediaItem item,
-                                         String castVersion, String storyboardVersion) {
+                                         String castVersion, String shotVersion) {
         String targetKey = item.targetKey();
         boolean video = targetKey.startsWith("shot-video:");
-        String versionId = targetKey.startsWith("character:") || targetKey.startsWith("location:") ? castVersion : storyboardVersion;
+        String versionId = targetKey.startsWith("character:") || targetKey.startsWith("location:") ? castVersion : shotVersion;
         if (!StringUtils.hasText(versionId)) {
-            return Mono.error(invalid(video ? "还没有分镜，不能生成视频" : "还没有对应阶段的内容"));
+            return Mono.error(invalid(video ? "还没有分镜镜头，不能生成视频" : "还没有对应阶段的内容"));
         }
         Map<String, Object> parameters = new LinkedHashMap<>();
         if (video) {
             String resolution = payload == null ? "" : payload.getString("videoResolution");
             parameters.put("resolution", StringUtils.hasText(resolution) ? resolution : "720p");
             parameters.put("watermark", false);
-            // 供应商的 size 要的是比例：留空会被兜底成 16:9 再换算成 720x1280，直接被拒。
             parameters.put("size", DramaArtifacts.normalizeAspect(project.aspectRatio()));
         } else {
             String quality = payload == null ? "" : payload.getString("imageQuality");
@@ -299,7 +369,7 @@ public class DramaWorkspaceService {
             parameters.put("count", 1);
             parameters.put("quality", StringUtils.hasText(quality) ? quality : "medium");
             parameters.put("resolution", StringUtils.hasText(resolution) ? resolution : "2K");
-            parameters.put("size", targetKey.startsWith("sheet:") ? "16:9" : targetKey.startsWith("character:") ? "3:2" : project.aspectRatio());
+            parameters.put("size", targetKey.startsWith("character:") ? "3:2" : project.aspectRatio());
         }
         String model = payload == null ? "" : payload.getString(video ? "videoModel" : "imageModel");
         return dramaMediaService.generate(new DramaDtos.GenerateMediaRequest(UUID.randomUUID().toString(), project.id(), versionId, targetKey,
@@ -321,25 +391,25 @@ public class DramaWorkspaceService {
      * @param project 项目
      * @return 完成信号
      */
-    private Mono<Void> advanceChain(User user, DramaRepository.ProjectRow project) {
+    private Mono<Boolean> advanceChain(User user, DramaRepository.ProjectRow project) {
         // 前端每 3 秒刷一次，会有多个 workspace 请求同时在跑；不合并的话同一个目标会被提交两次。
         return advancing.computeIfAbsent(project.id(), key -> advanceAll(user, project)
                 .doFinally(signal -> advancing.remove(key)).cache());
     }
 
-    private Mono<Void> advanceAll(User user, DramaRepository.ProjectRow project) {
+    private Mono<Boolean> advanceAll(User user, DramaRepository.ProjectRow project) {
         return dramaRepository.listChatMedia(project.id(), user.userId(), user.teamId())
                 .concatMap(batch -> advanceBatch(user, project, batch))
-                .then();
+                .any(Boolean::booleanValue);
     }
 
-    private Mono<Void> advanceBatch(User user, DramaRepository.ProjectRow project, DramaRepository.ChatMediaBatch batch) {
+    private Mono<Boolean> advanceBatch(User user, DramaRepository.ProjectRow project, DramaRepository.ChatMediaBatch batch) {
         return advanceOnce(user, project, batch)
                 .flatMap(changed -> changed
                         ? dramaRepository.listChatMedia(project.id(), user.userId(), user.teamId())
                                 .filter(item -> batch.id().equals(item.id()))
-                                .concatMap(item -> advanceBatch(user, project, item)).then()
-                        : Mono.empty());
+                                .concatMap(item -> advanceBatch(user, project, item)).then(Mono.just(true))
+                        : Mono.just(false));
     }
 
     /**
@@ -363,10 +433,10 @@ public class DramaWorkspaceService {
         JSONObject payload = result.getJSONObject("payload");
         return dramaRepository.listVersions(project.id(), user.teamId()).collectList()
                 .flatMap(versions -> dramaMediaService.list(user.userId(), user.teamId(), project.id()).flatMap(media -> {
-                    JSONObject storyboard = contentOf(latest(versions, "storyboard"));
                     JSONObject cast = contentOf(latest(versions, "cast"));
+                    JSONObject shots = contentOf(latest(versions, "shot"));
                     String castVersion = latest(versions, "cast") == null ? "" : latest(versions, "cast").id();
-                    String storyboardVersion = latest(versions, "storyboard") == null ? "" : latest(versions, "storyboard").id();
+                    String shotVersion = latest(versions, "shot") == null ? "" : latest(versions, "shot").id();
                     List<DramaMediaCommands.NameTarget> catalog = new ArrayList<>();
                     catalog.addAll(namedTargets(cast, "characters", "character:"));
                     catalog.addAll(namedTargets(cast, "locations", "location:"));
@@ -375,7 +445,7 @@ public class DramaWorkspaceService {
                     boolean dropped = false;
                     for (int index = 0; index < pending.size(); index++) {
                         String key = pending.getString(index);
-                        String state = chainState(key, storyboard, media);
+                        String state = chainState(key, media, shots);
                         if (target == null && "ready".equals(state)) {
                             target = key;
                             continue;
@@ -395,7 +465,7 @@ public class DramaWorkspaceService {
                         return dramaRepository.updateChatMedia(batch.id(), result.toJSONString()).thenReturn(true);
                     }
                     String key = target;
-                    return submitChatMedia(project, payload, itemOf(items, key), castVersion, storyboardVersion)
+                    return submitChatMedia(project, payload, itemOf(items, key), castVersion, shotVersion)
                             .flatMap(submitted -> appendTask(user, project, result, submitted, catalog))
                             .onErrorResume(error -> {
                                 log.warn("短剧对话提交媒体失败: projectId={}, target={}, message={}", project.id(), key, error.getMessage());
@@ -450,29 +520,25 @@ public class DramaWorkspaceService {
      * 判断一个生成目标现在能不能提交。
      *
      * @param key 生成目标
-     * @param storyboard 最新分镜
      * @param media 当前项目的全部媒体
      * @return ready 可以提交，wait 等前置，dead 前置已经废了
      */
-    private String chainState(String key, JSONObject storyboard, List<DramaDtos.MediaView> media) {
+    private String chainState(String key, List<DramaDtos.MediaView> media, JSONObject shots) {
         if (!chainedTarget(key)) {
             return "ready";
         }
-        String ref = DramaMediaTargets.ref(key);
-        List<String> required;
-        List<String> blockers;
-        if (key.startsWith("sheet:")) {
-            required = DramaMediaTargets.requiredReferences(key, storyboard);
-            String previous = DramaMediaTargets.previousRef(storyboard, ref);
-            blockers = StringUtils.hasText(previous) ? List.of("sheet:" + previous) : List.of();
-        } else {
-            required = List.of("cut:first:" + ref, "cut:last:" + ref);
-            blockers = List.of("sheet:" + ref);
-        }
+        List<String> required = DramaMediaTargets.requiredReferences(key, shots);
         if (required.isEmpty() || ready(media, required)) {
             return "ready";
         }
-        return blocked(media, blockers) ? "dead" : "wait";
+        if (key.startsWith("shot-video:")) {
+            String previous = DramaMediaTargets.previousRef(shots, DramaMediaTargets.ref(key));
+            if (StringUtils.hasText(previous) && blocked(media, List.of("shot-video:" + previous))) {
+                return "dead";
+            }
+            return "wait";
+        }
+        return blocked(media, required) ? "dead" : "wait";
     }
 
     /**
@@ -572,7 +638,7 @@ public class DramaWorkspaceService {
      * @return 需要串行返回 true
      */
     private static boolean chainedTarget(String key) {
-        return key.startsWith("sheet:") || key.startsWith("shot-video:");
+        return key.startsWith("shot-last:") || key.startsWith("shot-video:");
     }
 
     /**
@@ -606,13 +672,13 @@ public class DramaWorkspaceService {
         });
     }
 
-    private List<String> plannedKeys(List<String> requested, boolean regenerate, JSONObject cast, JSONObject storyboard, List<DramaRepository.MediaRow> media) {
+    private List<String> plannedKeys(List<String> requested, boolean regenerate, JSONObject cast, JSONObject shots, List<DramaRepository.MediaRow> media) {
         java.util.Set<String> allowed = new java.util.LinkedHashSet<>();
         allowed.addAll(prefixed("character:", refs(cast, "characters")));
         allowed.addAll(prefixed("location:", refs(cast, "locations")));
-        allowed.addAll(prefixed("board:", refs(storyboard, "shots")));
-        allowed.addAll(prefixed("sheet:", refs(storyboard, "shots")));
-        allowed.addAll(prefixed("shot-video:", refs(storyboard, "shots")));
+        allowed.addAll(prefixed("shot-first:", refs(shots, "shots")));
+        allowed.addAll(prefixed("shot-last:", refs(shots, "shots")));
+        allowed.addAll(prefixed("shot-video:", refs(shots, "shots")));
         List<String> keys = new ArrayList<>();
         for (String key : requested) {
             if (!allowed.contains(key) || keys.contains(key)) {
@@ -664,14 +730,14 @@ public class DramaWorkspaceService {
             }
         }
         String ref = key.substring(key.lastIndexOf(':') + 1);
-        if (key.startsWith("sheet:")) {
-            return ref + " 的连续图";
+        if (key.startsWith("shot-first:")) {
+            return ref + " 的首帧";
+        }
+        if (key.startsWith("shot-last:")) {
+            return ref + " 的尾帧";
         }
         if (key.startsWith("shot-video:")) {
             return ref + " 的视频";
-        }
-        if (key.startsWith("board:")) {
-            return ref + " 的分镜";
         }
         return ref;
     }
@@ -704,9 +770,13 @@ public class DramaWorkspaceService {
                         return Mono.error(conflict());
                     }
                     return requireIdle(project)
-                            .then(dramaMediaService.deleteGenerated(user.userId(), user.teamId(), project.id()))
-                            .then(dramaRepository.deleteProject(user.userId(), user.teamId(), project.id(), project.revision()))
-                            .flatMap(deleted -> deleted ? dramaRepository.deleteSession(project.sessionId(), user.userId()) : Mono.error(conflict()));
+                            .then(Mono.defer(() -> dramaMediaService.collectGeneratedForDeletion(user.userId(), user.teamId(), project.id())))
+                            .flatMap(storageKeys -> transactionalOperator.transactional(
+                                    dramaRepository.deleteProject(user.userId(), user.teamId(), project.id(), project.revision())
+                                            .flatMap(deleted -> deleted
+                                                    ? dramaRepository.deleteSession(project.sessionId(), user.userId())
+                                                            .then(Mono.defer(() -> dramaMediaService.releaseGeneratedAfterDeletion(user.userId(), project.id(), storageKeys)))
+                                                    : Mono.error(conflict()))));
                 })).then();
     }
 
@@ -732,7 +802,7 @@ public class DramaWorkspaceService {
                         return Mono.error(invalid("还不能修改尚未开始的阶段"));
                     }
                     JSONObject content = DramaArtifacts.normalize(stage, raw, contentOf(latest(versions, stage)),
-                            contentOf(latest(versions, "cast")), contentOf(latest(versions, "storyboard")), project.durationSeconds(), project.aspectRatio(), userMessage);
+                            contentOf(latest(versions, "cast")), contentOf(latest(versions, "shot")), project.durationSeconds(), project.aspectRatio(), userMessage);
                     return storeVersion(user, project, versions, stage, requestId, content, true);
                 }));
     }
@@ -798,29 +868,38 @@ public class DramaWorkspaceService {
                                         target.stage().equals(item.stage()) && !item.id().equals(target.id()));
                                 String stage = target.stage().equals(project.currentStage()) && lastOfStage
                                         ? DramaStageRules.previous(target.stage()) : project.currentStage();
-                                return transactionalOperator.transactional(dramaRepository.deleteMediaByVersion(project.id(), target.id())
-                                                .then(dramaRepository.deleteVersion(project.id(), target.id()))
-                                                .then(dramaRepository.saveProgress(user.userId(), user.teamId(), project.id(), project.revision(),
-                                                        stage, "active", "", project.durationSeconds(), project.name())
-                                                        .flatMap(this::requireUpdated).then()))
-                                        .then(workspace(user, project.id()));
+                                return dramaRepository.listMedia(project.id(), user.teamId()).collectList().flatMap(media -> {
+                                    List<String> storageKeys = media.stream()
+                                            .filter(item -> target.id().equals(item.versionId()))
+                                            .map(DramaRepository.MediaRow::storageKey)
+                                            .filter(StringUtils::hasText)
+                                            .distinct()
+                                            .toList();
+                                    return transactionalOperator.transactional(dramaRepository.deleteMediaByVersion(project.id(), target.id())
+                                                    .then(dramaRepository.deleteVersion(project.id(), target.id()))
+                                                    .then(dramaRepository.saveProgress(user.userId(), user.teamId(), project.id(), project.revision(),
+                                                            stage, "active", "", project.durationSeconds(), project.name())
+                                                            .flatMap(this::requireUpdated).then())
+                                                    .then(dramaMediaService.releaseGeneratedAfterDeletion(user.userId(), project.id(), storageKeys)))
+                                            .then(workspace(user, project.id()));
+                                });
                             }));
                 }));
     }
 
     private Mono<DramaDtos.WorkspaceResponse> createNew(User user, String clientRequestId, String idea, String story, String textModel, String aspectRatio) {
-        String requestId = clientRequestId + ":plan";
         String name = defaultName(idea, story);
         OffsetDateTime now = OffsetDateTime.now();
         return sessionService.createSession(user.userId(), DramaStageRules.ENTRY).flatMap(session -> {
             DramaRepository.ProjectRow project = new DramaRepository.ProjectRow(clientRequestId, user.teamId(), user.userId(), name,
-                    idea, story, textModel, session.id(), "plan", "active", 1, requestId, 60, aspectRatio, BigDecimal.ZERO, now, now);
+                    idea, story, textModel, session.id(), "plan", "active", 1, "", 60, aspectRatio, BigDecimal.ZERO, now, now);
             String opening = StringUtils.hasText(story) ? idea + (StringUtils.hasText(idea) ? "\n" : "") + story : idea;
             return dramaRepository.insertProject(project)
                     .then(sessionService.persist(new AgentSession(session.id(), user.userId(), name, DramaStageRules.ENTRY, List.of(), now, now)))
                     .then(sessionService.appendUserMessage(session.id(), UUID.randomUUID().toString(), opening))
-                    .then(enqueue(user, project, requestId, turn("generate", project.id(), "plan", opening, "plan")))
-                    .then(dramaRepository.saveClientResult(clientRequestId, project.id(), done(project.id(), requestId)))
+                    .then(sessionService.appendAssistantMessage(session.id(), UUID.randomUUID().toString(),
+                            DramaDurationQuestions.totalDurationReply(), DramaDurationQuestions.totalDurationMeta()))
+                    .then(dramaRepository.saveClientResult(clientRequestId, project.id(), done(project.id(), "")))
                     .then(workspace(user, project.id()));
         });
     }
@@ -838,6 +917,20 @@ public class DramaWorkspaceService {
                     }
                     Mono<Void> idle = StringUtils.hasText(replacingRequestId) ? Mono.empty() : requireIdle(project);
                     String next = DramaStageRules.next(project.currentStage());
+                    if ("shot".equals(next)) {
+                        return idle.then(transactionalOperator.transactional(dramaRepository.confirmVersion(project.id(), current.id()).flatMap(confirmed -> {
+                            if (!confirmed) {
+                                return Mono.error(conflict());
+                            }
+                            return dramaRepository.saveProgress(user.userId(), user.teamId(), project.id(), project.revision(),
+                                    next, "active", "", project.durationSeconds(), project.name()).flatMap(this::requireUpdated);
+                        }))).then(StringUtils.hasText(replacingRequestId)
+                                        ? Mono.empty()
+                                        : sessionService.appendAssistantMessage(project.sessionId(), UUID.randomUUID().toString(),
+                                                DramaDurationQuestions.shotDurationReply(project.durationSeconds()), DramaDurationQuestions.shotDurationMeta()))
+                                .then(dramaRepository.saveClientResult(request.clientRequestId(), project.id(), done(project.id(), "")))
+                                .then(workspace(user, project.id()));
+                    }
                     String requestId = request.clientRequestId() + ":next";
                     return idle.then(transactionalOperator.transactional(dramaRepository.confirmVersion(project.id(), current.id()).flatMap(confirmed -> {
                         if (!confirmed) {
@@ -942,9 +1035,12 @@ public class DramaWorkspaceService {
                 .flatMap(project -> dramaRepository.listVersions(project.id(), user.teamId()).collectList()
                         .flatMap(versions -> dramaMediaService.list(user.userId(), user.teamId(), project.id())
                                 .flatMap(media -> advanceChain(user, project)
-                                        .then(notifyFinishedChat(user, project, media))
-                                        .then(active(project).map(active -> new DramaDtos.WorkspaceResponse(detail(project),
-                                        versions.stream().map(this::versionView).toList(), active, media))))));
+                                        .flatMap(advanced -> Boolean.TRUE.equals(advanced)
+                                                ? dramaMediaService.list(user.userId(), user.teamId(), project.id())
+                                                : Mono.just(media))
+                                        .flatMap(latestMedia -> notifyFinishedChat(user, project, latestMedia)
+                                                .then(active(project).map(active -> new DramaDtos.WorkspaceResponse(detail(project),
+                                                versions.stream().map(this::versionView).toList(), active, latestMedia)))))));
     }
 
     private Mono<DramaDtos.ActiveRequest> active(DramaRepository.ProjectRow project) {
@@ -953,7 +1049,7 @@ public class DramaWorkspaceService {
         }
         return requestRepository.findById(project.activeRequestId())
                 .map(request -> new DramaDtos.ActiveRequest(request.getId(), request.getStatus(),
-                        request.getErrorMessage() == null ? "" : request.getErrorMessage()))
+                        SystemMessage.sanitizeUserMessage(request.getErrorMessage())))
                 .defaultIfEmpty(new DramaDtos.ActiveRequest(project.activeRequestId(), "", ""));
     }
 
@@ -994,21 +1090,19 @@ public class DramaWorkspaceService {
      * 按生成目标判断这批素材属于哪个阶段。
      *
      * @param keys 生成目标
-     * @return String 阶段；角色和场景归 cast，镜头连续图和视频归 shot，其余归 storyboard
+     * @return String 阶段；角色和场景归 cast，其余归 shot
      */
     private String mediaStage(List<String> keys) {
         if (keys.stream().allMatch(key -> key.startsWith("character:") || key.startsWith("location:"))) {
             return "cast";
         }
-        if (keys.stream().anyMatch(key -> key.startsWith("sheet:") || key.startsWith("shot-video:"))) {
-            return "shot";
-        }
-        return "storyboard";
+        return "shot";
     }
 
-    private DramaDtos.ProjectView summary(DramaRepository.ProjectRow project) {
+    private DramaDtos.ProjectView summary(DramaRepository.ProjectRow project, DramaRepository.ProjectCoverRow cover) {
         return new DramaDtos.ProjectView(project.id(), project.name(), project.currentStage(), project.status(), project.revision(),
-                project.textModel(), project.textCredits(), project.durationSeconds(), DramaArtifacts.normalizeAspect(project.aspectRatio()), text(project.updatedAt()));
+                project.textModel(), project.textCredits(), project.durationSeconds(), DramaArtifacts.normalizeAspect(project.aspectRatio()), text(project.updatedAt()),
+                cover == null ? "" : cover.url(), cover == null ? "" : cover.storageKey());
     }
 
     private DramaDtos.ProjectDetail detail(DramaRepository.ProjectRow project) {

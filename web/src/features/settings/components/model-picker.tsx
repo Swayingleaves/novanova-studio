@@ -2,18 +2,41 @@
 import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
-
 import { useEffect, useId, useMemo, useState } from "react";
-import { Clapperboard } from "lucide-react";
+import { AudioLines, Check, ChevronDown, ChevronRight, Clapperboard, Clock, Image as ImageIcon, Video, Zap } from "lucide-react";
+import { Popover as PopoverPrimitive } from "radix-ui";
 import { App } from "antd";
 
-import { Select, SelectContent, SelectItem, SelectTrigger } from "@/shared/components/ui/select";
 import { cn } from "@/shared/lib/utils";
-import { modelOptionLabel, modelOptionLabelWithRealName, modelOptionName, resolveModelRequestConfig, selectableModelsByCapability, sortModelOptions, type AiConfig, type ModelCapability } from "@/features/settings/stores/use-config-store";
+import {
+    modelOptionLabel,
+    modelOptionLabelWithRealName,
+    modelOptionName,
+    resolveModelRequestConfig,
+    selectableModelsByCapability,
+    sortModelOptions,
+    useConfigStore,
+    type AiConfig,
+    type ModelCapability,
+} from "@/features/settings/stores/use-config-store";
+import { groupModelOptionsByChannel, resolveActiveChannelId, resolveModelOptionPrice, resolveModelOptionSpecs, resolveModelSuccessRateTone, type ModelOptionPriceBadge, type ModelOptionSpecs, type ModelSuccessRateTone } from "@/features/settings/lib/model-picker-groups";
+import type { ModelSuccessRateStats } from "@/services/api/server";
 
 import { MODEL_ICON_MONOCHROME_KEYS, isMonochromeModelIcon, resolveModelIcon, resolveModelIconByKey } from "./model-icon";
 
 const MODEL_PICKER_OPEN_EVENT = "model-picker-open";
+
+const SUCCESS_RATE_DOT_CLASS: Record<ModelSuccessRateTone, string> = {
+    green: "bg-emerald-500",
+    yellow: "bg-amber-500",
+    red: "bg-rose-500",
+};
+
+const SUCCESS_RATE_TEXT_CLASS: Record<ModelSuccessRateTone, string> = {
+    green: "text-emerald-600 dark:text-emerald-400",
+    yellow: "text-amber-600 dark:text-amber-400",
+    red: "text-rose-600 dark:text-rose-400",
+};
 
 type ModelPickerProps = {
     config: AiConfig;
@@ -30,16 +53,42 @@ type ModelPickerProps = {
     showChannel?: boolean;
 };
 
-export function ModelPicker({ config, value, onChange, capability, className, fullWidth = false, placeholder = translate("settings.selectModel"), onMissingConfig, modelOptions, showRealName = false, showChannel = true }: ModelPickerProps) {
+export function ModelPicker({
+    config,
+    value,
+    onChange,
+    capability,
+    className,
+    fullWidth = false,
+    placeholder = translate("settings.selectModel"),
+    onMissingConfig,
+    modelOptions,
+    showRealName = false,
+    showChannel = true,
+}: ModelPickerProps) {
     const translate = useTranslation();
     const { message } = App.useApp();
     const pickerId = useId();
     const [open, setOpen] = useState(false);
+    const [hoveredChannelId, setHoveredChannelId] = useState<string | null>(null);
     const current = value || "";
     const options = useMemo(() => createModelOptions(config, capability, value, modelOptions), [capability, config, modelOptions, value, translate.locale]);
-    const modelLabel = (model: string) => {
+    const channelGroups = useMemo(
+        () => groupModelOptionsByChannel(options, config, translate("settings.defaultChannel")),
+        [config, options, translate],
+    );
+    const activeChannelId = resolveActiveChannelId(channelGroups, current, hoveredChannelId);
+    const activeGroup = channelGroups.find((group) => group.channelId === activeChannelId) || channelGroups[0];
+
+    const triggerLabel = (model: string) => {
         if (!showChannel) return config.modelDisplayNames?.[model.trim()] || modelOptionName(model);
         return showRealName ? modelOptionLabelWithRealName(config, model) : modelOptionLabel(config, model);
+    };
+
+    const itemLabel = (model: string) => {
+        const trimmed = model.trim();
+        if (showRealName) return modelOptionLabelWithRealName(config, trimmed, false);
+        return config.modelDisplayNames?.[trimmed] || modelOptionName(trimmed);
     };
 
     useEffect(() => {
@@ -58,48 +107,139 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
             return;
         }
         if (nextOpen) {
+            setHoveredChannelId(null);
             window.dispatchEvent(new CustomEvent(MODEL_PICKER_OPEN_EVENT, { detail: pickerId }));
+            void useConfigStore.getState().refreshModelSuccessRates();
         }
         setOpen(nextOpen);
     };
 
+    const selectModel = (model: string) => {
+        onChange(model);
+        setOpen(false);
+    };
+
     return (
-        <Select open={open} value={current} onOpenChange={handleOpenChange} onValueChange={onChange}>
-            <SelectTrigger
-                className={cn(
-                    "canvas-composer-model-picker h-8 w-fit max-w-full gap-2 rounded-full border border-input bg-transparent px-3 text-sm font-normal shadow-sm transition-colors",
-                    fullWidth ? "w-full min-w-0 justify-start" : "min-w-[9rem] justify-start",
-                    "data-[state=open]:border-ring data-[state=open]:ring-2 data-[state=open]:ring-ring/20",
-                    className,
-                )}
-                onMouseDown={(event) => event.stopPropagation()}
-                onPointerDown={(event) => event.stopPropagation()}
-                title={current ? modelLabel(current) : placeholder}
-            >
-                <ModelIcon config={config} model={current} />
-                <span className="canvas-model-picker-text min-w-0 flex-1 truncate text-left">{current ? modelLabel(current) : placeholder}</span>
-            </SelectTrigger>
-            {open ? (
-                <SelectContent
-                    data-canvas-no-zoom
-                    className="z-[1200] w-80 max-w-[calc(100vw-24px)] rounded-xl border border-border/70 bg-popover p-1 shadow-xl"
-                    position="popper"
-                    align="start"
-                    side="bottom"
-                    sideOffset={6}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onMouseDown={(event) => event.stopPropagation()}
-                >
-                    {options.length ? (
-                        options.map((model) => <SelectItem key={model} value={model} textValue={modelLabel(model)} label={<ModelLabel config={config} model={model} showRealName={showRealName} />} />)
-                    ) : (
-                        <SelectItem value="__empty__" disabled textValue={translate("settings.contactAdministratorForModel")}>
-                            {translate("settings.contactAdministratorForModel")}
-                        </SelectItem>
+        <PopoverPrimitive.Root open={open} onOpenChange={handleOpenChange}>
+            <PopoverPrimitive.Trigger asChild>
+                <button
+                    type="button"
+                    data-state={open ? "open" : "closed"}
+                    className={cn(
+                        "canvas-composer-model-picker flex h-8 w-fit max-w-full cursor-pointer items-center justify-between gap-2 rounded-full border border-input bg-transparent px-3 text-sm! font-normal text-foreground! shadow-sm transition-colors outline-none select-none",
+                        fullWidth ? "w-full min-w-0 justify-start" : "min-w-[9rem] justify-start",
+                        "focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/20",
+                        "data-[state=open]:border-ring data-[state=open]:ring-2 data-[state=open]:ring-ring/20",
+                        className,
                     )}
-                </SelectContent>
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    title={current ? triggerLabel(current) : placeholder}
+                >
+                    <ModelIcon config={config} model={current} />
+                    <span className="canvas-model-picker-text min-w-0 flex-1 truncate text-left">{current ? triggerLabel(current) : placeholder}</span>
+                    {current ? <ModelSuccessRateIndicator stats={config.modelSuccessRateStats?.[current.trim()]} compact /> : null}
+                    <ChevronDown className="pointer-events-none size-4 shrink-0 text-muted-foreground" />
+                </button>
+            </PopoverPrimitive.Trigger>
+            {open ? (
+                <PopoverPrimitive.Portal>
+                    <PopoverPrimitive.Content
+                        data-canvas-no-zoom
+                        data-model-picker-content
+                        align="start"
+                        side="bottom"
+                        sideOffset={6}
+                        collisionPadding={12}
+                        className="z-[1200] w-[560px] max-w-[calc(100vw-24px)] overflow-hidden rounded-xl border border-border/70 bg-popover text-popover-foreground shadow-xl outline-none"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onWheel={(event) => event.stopPropagation()}
+                    >
+                        {channelGroups.length ? (
+                            <div className="flex h-80 max-h-[calc(100vh-32px)]">
+                                <div className="w-40 shrink-0 overflow-y-auto border-r border-border/60 p-1.5 sm:w-44" role="listbox" aria-label="channels">
+                                    {channelGroups.map((group) => {
+                                        const active = group.channelId === activeGroup?.channelId;
+                                        const containsSelected = Boolean(current && group.models.includes(current));
+                                        return (
+                                            <button
+                                                key={group.channelId}
+                                                type="button"
+                                                role="option"
+                                                aria-selected={active}
+                                                title={group.channelName}
+                                                className={cn(
+                                                    "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm! transition-colors",
+                                                    active
+                                                        ? "bg-accent font-medium text-accent-foreground!"
+                                                        : "text-popover-foreground! hover:bg-accent/60",
+                                                )}
+                                                onMouseEnter={() => setHoveredChannelId(group.channelId)}
+                                                onClick={() => setHoveredChannelId(group.channelId)}
+                                            >
+                                                <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                                                    {containsSelected ? <span className="size-1.5 shrink-0 rounded-full bg-[var(--studio-primary)]" /> : null}
+                                                    <span className="truncate">{group.channelName}</span>
+                                                </span>
+                                                <span className="flex shrink-0 items-center gap-1 text-xs! text-muted-foreground!">
+                                                    <span>{group.models.length}</span>
+                                                    <ChevronRight className="size-3.5 opacity-70" />
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                                <div className="min-w-0 flex-1 overflow-y-auto p-1.5" role="listbox" aria-label="models">
+                                    {activeGroup?.models.map((model) => {
+                                        const selected = model === current;
+                                        const description = config.modelDescriptions?.[model.trim()];
+                                        const price = resolveModelOptionPrice(config, model, capability);
+                                        const specs = resolveModelOptionSpecs(config, model, capability);
+                                        return (
+                                            <button
+                                                key={model}
+                                                type="button"
+                                                role="option"
+                                                aria-selected={selected}
+                                                className={cn(
+                                                    "flex w-full cursor-pointer flex-col rounded-lg px-2.5 py-2 text-left transition-colors",
+                                                    selected
+                                                        ? "bg-accent text-accent-foreground!"
+                                                        : "text-popover-foreground! hover:bg-accent/60",
+                                                )}
+                                                onClick={() => selectModel(model)}
+                                            >
+                                                <span className="flex w-full min-w-0 items-center gap-2">
+                                                    <ModelIcon config={config} model={model} />
+                                                    <span className="min-w-0 flex-1 truncate text-sm! font-medium">{itemLabel(model)}</span>
+                                                    {price ? <ModelPriceBadge price={price} /> : null}
+                                                    <ModelSuccessRateIndicator stats={config.modelSuccessRateStats?.[model.trim()]} />
+                                                    {selected ? <Check className="size-4 shrink-0 text-[var(--studio-primary)]" /> : null}
+                                                </span>
+                                                {specs ? <ModelSpecsBadges specs={specs} /> : null}
+                                                {description ? (
+                                                    <span
+                                                        className="mt-1 line-clamp-2 pl-7 text-xs! leading-4 break-words text-muted-foreground!"
+                                                        title={description}
+                                                    >
+                                                        {description}
+                                                    </span>
+                                                ) : null}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="px-3 py-4 text-center text-sm text-muted-foreground">
+                                {translate("settings.contactAdministratorForModel")}
+                            </div>
+                        )}
+                    </PopoverPrimitive.Content>
+                </PopoverPrimitive.Portal>
             ) : null}
-        </Select>
+        </PopoverPrimitive.Root>
     );
 }
 
@@ -114,11 +254,77 @@ function isFilledText(value: string | undefined): value is string {
     return Boolean(value?.trim());
 }
 
-function ModelLabel({ config, model, showRealName }: { config: AiConfig; model: string; showRealName: boolean }) {
+/** 模型价格胶囊标签，清晰展示按次/按秒单价或区间价。 */
+function ModelPriceBadge({ price }: { price: ModelOptionPriceBadge }) {
     return (
-        <span className="flex min-w-0 items-center gap-2">
-            <ModelIcon config={config} model={model} />
-            <span className="truncate">{showRealName ? modelOptionLabelWithRealName(config, model) : modelOptionLabel(config, model)}</span>
+        <span
+            title={price.title}
+            className={cn(
+                "inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11px]! font-medium leading-none tabular-nums",
+                price.isFree
+                    ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                    : "bg-[var(--studio-surface-raised)] text-[var(--studio-muted)]",
+            )}
+        >
+            {!price.isFree ? <Zap className="size-2.5 shrink-0 fill-current" strokeWidth={2.4} aria-hidden="true" /> : null}
+            <span>{price.label}</span>
+        </span>
+    );
+}
+
+/** 模型最近调用成功率指示灯与百分比展示，无调用记录时不渲染。 */
+function ModelSuccessRateIndicator({ stats, compact = false }: { stats?: ModelSuccessRateStats; compact?: boolean }) {
+    const translate = useTranslation();
+    if (!stats || stats.totalCount <= 0) return null;
+    const rate = Math.max(0, Math.min(100, Math.round(stats.successRate)));
+    const tone = resolveModelSuccessRateTone(rate);
+    const tooltip = translate("settings.modelSuccessRateTooltip", {
+        days: stats.windowDays,
+        rate,
+        succeeded: stats.succeededCount,
+        total: stats.totalCount,
+    });
+    return (
+        <span
+            title={tooltip}
+            aria-label={tooltip}
+            className={cn(
+                "inline-flex shrink-0 items-center gap-1 text-xs! font-medium tabular-nums",
+                SUCCESS_RATE_TEXT_CLASS[tone],
+            )}
+        >
+            <span className={cn("size-2 shrink-0 rounded-full", SUCCESS_RATE_DOT_CLASS[tone])} aria-hidden="true" />
+            {compact ? <span className="hidden sm:inline">{rate}%</span> : <span>{rate}%</span>}
+        </span>
+    );
+}
+
+/** 展示视频模型的最大时长以及支持输入的图片、视频、音频数量上限。 */
+function ModelSpecsBadges({ specs }: { specs: ModelOptionSpecs }) {
+    const items: Array<{ key: string; icon: React.ReactNode; label: string; active: boolean }> = [
+        ...(specs.maxDurationLabel
+            ? [{ key: "duration", icon: <Clock className="size-3 shrink-0" aria-hidden="true" />, label: specs.maxDurationLabel, active: true }]
+            : []),
+        { key: "image", icon: <ImageIcon className="size-3 shrink-0" aria-hidden="true" />, label: `图 ${specs.maxImageCount}`, active: specs.maxImageCount > 0 },
+        { key: "video", icon: <Video className="size-3 shrink-0" aria-hidden="true" />, label: `视频 ${specs.maxVideoCount}`, active: specs.maxVideoCount > 0 },
+        { key: "audio", icon: <AudioLines className="size-3 shrink-0" aria-hidden="true" />, label: `音频 ${specs.maxAudioCount}`, active: specs.maxAudioCount > 0 },
+    ];
+    return (
+        <span className="mt-1 flex flex-wrap items-center gap-1 pl-7">
+            {items.map((item) => (
+                <span
+                    key={item.key}
+                    className={cn(
+                        "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px]! leading-3.5 tabular-nums",
+                        item.active
+                            ? "bg-muted/80 text-muted-foreground!"
+                            : "bg-muted/40 text-muted-foreground/55!",
+                    )}
+                >
+                    {item.icon}
+                    <span>{item.label}</span>
+                </span>
+            ))}
         </span>
     );
 }
@@ -133,7 +339,7 @@ export function ModelIcon({ config, model }: { config: AiConfig; model: string }
     const qwenIcon = icon === "/icons/qwen.svg";
 
     return (
-        <span className={cn("model-picker-icon flex size-5 shrink-0 items-center justify-center rounded-md", monochrome && "model-picker-icon-monochrome", qwenIcon && "model-picker-icon-qwen")}>
+        <span className={cn("model-picker-icon flex size-5 shrink-0 items-center justify-center rounded-md", monochrome && "model-picker-icon-monochrome", qwenIcon && "model-icon-qwen")}>
             {icon ? <img src={icon} alt="" className={cn("size-4", qwenIcon && "model-icon-qwen")} /> : <Clapperboard className="size-4 opacity-70" />}
         </span>
     );

@@ -22,6 +22,8 @@ class ComicDramaShotDurationTest {
         assertEquals("每个镜头时长控制在 5 到 8 秒", ComicDramaService.shotDurationInstruction("medium"));
         assertEquals("每个镜头时长控制在 10 到 15 秒，不要短于 10 秒，也不要超过 15 秒",
                 ComicDramaService.shotDurationInstruction("long"));
+        assertEquals("每个镜头时长固定为 30 秒，所有镜头的 durationSeconds 统一填写 30",
+                ComicDramaService.shotDurationInstruction("extraLong"));
         assertThrows(BusinessException.class, () -> ComicDramaService.shotDurationInstruction("tiny"));
     }
 
@@ -36,19 +38,23 @@ class ComicDramaShotDurationTest {
         assertEquals(10, ComicDramaService.alignShotDuration("long", 6));
         assertEquals(12, ComicDramaService.alignShotDuration("long", 12));
         assertEquals(15, ComicDramaService.alignShotDuration("long", 20));
+        assertEquals(30, ComicDramaService.alignShotDuration("extraLong", 12));
+        assertEquals(30, ComicDramaService.alignShotDuration("extraLong", 30));
+        assertEquals(30, ComicDramaService.alignShotDuration("extraLong", 45));
         assertThrows(BusinessException.class, () -> ComicDramaService.alignShotDuration("tiny", 5));
     }
 
     @Test
     void shouldUseFewerShotsWhenTheSameScriptUsesALongerDuration() {
         String script = "林晚推开门，看见桌上的旧照片。她拿起来擦了擦，低声说了一句我回来了，然后在窗边坐下。"
-                + "雨还在下，她把照片翻过来，背面写着今年冬天。";
+                + "雨还在下，她把照片翻过来，背面写着今年冬天。".repeat(3);
 
         int shortCount = ComicDramaService.estimateShotCount("short", script);
         int mediumCount = ComicDramaService.estimateShotCount("medium", script);
         int longCount = ComicDramaService.estimateShotCount("long", script);
+        int extraLongCount = ComicDramaService.estimateShotCount("extraLong", script);
 
-        assertTrue(shortCount > mediumCount && mediumCount > longCount);
+        assertTrue(shortCount > mediumCount && mediumCount > longCount && longCount > extraLongCount);
         assertEquals("请拆分为约8个镜头", ComicDramaService.shotPlanInstruction(8, "long", script));
         assertTrue(ComicDramaService.shotPlanInstruction(null, "long", script).contains("约" + longCount + "个镜头"));
         assertEquals(1, ComicDramaService.estimateShotCount("long", "……"));

@@ -8,7 +8,9 @@ import com.novanovastudio.ai.AiTaskSources;
 import com.novanovastudio.ai.GeneratedBinary;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
+import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.DramaContracts;
 import com.novanovastudio.dto.DramaDtos;
@@ -16,6 +18,9 @@ import com.novanovastudio.repository.DramaRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.security.TeamScope;
 import com.novanovastudio.storage.MediaAccessService;
+import com.novanovastudio.storage.VideoCoverExtractor;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -46,9 +51,6 @@ public class DramaMediaService {
 
     private static final Set<String> STATUSES = Set.of("pending", "running", "success", "failed", "canceled");
 
-    /** 正在裁切的项目，合并同一项目的并发裁切请求。 */
-    private final Map<String, Mono<Void>> cropping = new ConcurrentHashMap<>();
-
     /** 当前用户。 */
     private final CurrentUserProvider currentUserProvider;
 
@@ -67,14 +69,33 @@ public class DramaMediaService {
     /** 结果地址签名。 */
     private final MediaAccessService mediaAccessService;
 
-    /** 视频合成任务，用于把成片结果落回项目。 */
-    private final VideoCompositionTaskService videoCompositionTaskService;
-
     /** 媒体库和对象存储。 */
     private final PersistenceService persistenceService;
 
-    /** 对象存储的实际删除。 */
-    private final StorageBillingService storageBillingService;
+    /** 应用配置，用于获取 FFmpeg 可执行路径。 */
+    private final NovanovaProperties properties;
+
+    /** 正在截取视频尾帧的任务防重表。 */
+    private final ConcurrentHashMap<String, Boolean> extractingLastFrames = new ConcurrentHashMap<>();
+
+    /**
+     * 批量读取项目封面图，并按需签名可预览地址。
+     *
+     * @param projectIds 项目ID列表
+     * @param teamId 团队空间
+     * @return 按项目ID索引的封面记录
+     */
+    public Mono<Map<String, DramaRepository.ProjectCoverRow>> listFirstImageCovers(List<String> projectIds, long teamId) {
+        return dramaRepository.findFirstImageCovers(projectIds, teamId)
+                .flatMap(row -> {
+                    String url = text(row.url());
+                    Mono<String> signed = StringUtils.hasText(url)
+                            ? mediaAccessService.signUrl(url, MediaAccessService.Purpose.PREVIEW)
+                            : Mono.just("");
+                    return signed.map(resolved -> new DramaRepository.ProjectCoverRow(row.projectId(), resolved, text(row.storageKey())));
+                })
+                .collectMap(DramaRepository.ProjectCoverRow::projectId);
+    }
 
     /**
      * 为角色、场景或镜头创建一个真实的图片或视频任务。
@@ -95,35 +116,38 @@ public class DramaMediaService {
                     if (version == null) {
                         return Mono.error(invalid("版本不存在"));
                     }
-                    JSONObject storyboard = contentOf(latest(versions, "storyboard"));
-                    JSONObject production = contentOf(latest(versions, "shot"));
+                    JSONObject shots = contentOf(latest(versions, "shot"));
                     JSONObject cast = contentOf(latest(versions, "cast"));
                     JSONObject plan = contentOf(latest(versions, "plan"));
-                    DramaMediaTargets.Spec spec = DramaMediaTargets.resolve(request.targetKey(), contentOf(version), storyboard);
+                    DramaMediaTargets.Spec spec = DramaMediaTargets.resolve(request.targetKey(), contentOf(version), shots);
                     if (!spec.stage().equals(version.stage())) {
                         return Mono.error(invalid("请在对应阶段生成"));
                     }
                     return dramaRepository.listMedia(project.id(), teamId).collectList()
-                            .flatMap(media -> prepareFrames(userId, teamId, project.id(), request.targetKey(), media))
                             .flatMap(media -> {
                         if (media.stream().anyMatch(item -> request.targetKey().equals(item.targetKey()) && open(item.status()))) {
                             return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "这一项正在生成"));
                         }
-                        return prompt(userId, project, request, spec, storyboard, cast, plan, production, media)
+                        return prompt(userId, project, request, spec, shots, cast, plan, media)
                                 // 提示词 Agent 要跑十几秒，参考图可能在这期间才落库，写完再读一次
                                 .flatMap(item -> dramaRepository.listMedia(project.id(), teamId).collectList().flatMap(fresh -> {
-                            List<AiTaskDtos.AiTaskMediaReference> references = references(request.targetKey(), item.referenceKeys(), spec, fresh, storyboard);
-                            String mode = videoMode(request.targetKey(), spec.mediaType(), references);
-                            Map<String, Object> parameters = parameters(request, spec);
-                            applyAspect(parameters, request.targetKey(), spec.mediaType(), project.aspectRatio());
-                            AiTaskDtos.CreateAiTaskRequest taskRequest = new AiTaskDtos.CreateAiTaskRequest(spec.mediaType(), item.prompt(),
-                                    request.model().trim(), parameters, references, null, AiTaskSources.DRAMA, null, null, mode);
-                            return validateFrameSizes(userId, references)
-                                    .then(aiTaskService.createTask(taskRequest, created -> persist(userId, teamId, project.id(), version.id(), request, spec, item, created)))
-                                    .doOnNext(created -> log.info("短剧已提交媒体任务: projectId={}, target={}, mediaType={}, model={}, taskId={}",
-                                            project.id(), request.targetKey(), spec.mediaType(), request.model().trim(), created.id()))
-                                    .onErrorMap(error -> duplicateTarget(error) ? new BusinessException(ErrorCode.BUSINESS_ERROR, "这一项正在生成") : error)
-                                    .then();
+                            List<AiTaskDtos.AiTaskMediaReference> rawReferences = references(request.targetKey(), item.referenceKeys(), spec, shots, fresh);
+                            Mono<List<String>> capabilitiesMono = "video".equals(spec.mediaType())
+                                    ? aiTaskService.resolveModelCapabilities("video", request.model().trim())
+                                    : Mono.just(List.of());
+                            return capabilitiesMono.flatMap(capabilities -> {
+                                String mode = resolveVideoMode(request.targetKey(), spec.mediaType(), rawReferences, capabilities);
+                                List<AiTaskDtos.AiTaskMediaReference> references = adjustReferenceRolesForVideoMode(rawReferences, mode);
+                                Map<String, Object> parameters = parameters(request, spec);
+                                applyAspect(parameters, request.targetKey(), spec.mediaType(), project.aspectRatio());
+                                AiTaskDtos.CreateAiTaskRequest taskRequest = new AiTaskDtos.CreateAiTaskRequest(spec.mediaType(), item.prompt(),
+                                        request.model().trim(), parameters, references, null, AiTaskSources.DRAMA, null, null, mode);
+                                return aiTaskService.createTask(taskRequest, created -> persist(userId, teamId, project.id(), version.id(), request, spec, item, created))
+                                        .doOnNext(created -> log.info("短剧已提交媒体任务: projectId={}, target={}, mediaType={}, model={}, mode={}, taskId={}",
+                                                project.id(), request.targetKey(), spec.mediaType(), request.model().trim(), mode, created.id()))
+                                        .onErrorMap(error -> duplicateTarget(error) ? new BusinessException(ErrorCode.BUSINESS_ERROR, "这一项正在生成") : error)
+                                        .then();
+                            });
                         }));
                     });
                 }));
@@ -131,15 +155,15 @@ public class DramaMediaService {
 
     /** 提示词必须来自 Agent：调用方带了就用，没带就让短剧提示词 Agent 现写。 */
     private Mono<DramaContracts.MediaItem> prompt(long userId, DramaRepository.ProjectRow project, DramaDtos.GenerateMediaRequest request,
-                                                  DramaMediaTargets.Spec spec, JSONObject storyboard, JSONObject cast, JSONObject plan,
-                                                  JSONObject production, List<DramaRepository.MediaRow> media) {
+                                                  DramaMediaTargets.Spec spec, JSONObject shots, JSONObject cast, JSONObject plan,
+                                                  List<DramaRepository.MediaRow> media) {
         if (StringUtils.hasText(request.prompt())) {
             List<String> keys = request.referenceKeys() == null ? List.of() : request.referenceKeys().stream()
                     .filter(StringUtils::hasText).map(String::trim).toList();
             return Mono.just(new DramaContracts.MediaItem(request.targetKey(), request.prompt().trim(), keys));
         }
         return dramaMediaPromptService.write(new DramaMediaPromptService.Request(request.targetKey(), spec.mediaType(), spec.seconds(),
-                storyboard, cast, plan, production, availableReferences(media), DramaArtifacts.normalizeAspect(project.aspectRatio()),
+                shots, cast, plan, availableReferences(media), DramaArtifacts.normalizeAspect(project.aspectRatio()),
                 project.textModel(), userId));
     }
 
@@ -148,11 +172,13 @@ public class DramaMediaService {
         List<String> keys = new ArrayList<>();
         for (DramaRepository.MediaRow row : media) {
             String key = row.targetKey();
-            if (!"success".equals(row.status()) || !StringUtils.hasText(row.storageKey()) || !StringUtils.hasText(key)) {
+            if (!"success".equals(row.status())
+                    || (!StringUtils.hasText(row.storageKey()) && !StringUtils.hasText(row.resultUrl()))
+                    || !StringUtils.hasText(key)) {
                 continue;
             }
-            if (!(key.startsWith("character:") || key.startsWith("location:") || key.startsWith("board:")
-                    || key.startsWith("sheet:") || key.startsWith("cut:first:") || key.startsWith("cut:last:"))) {
+            if (!(key.startsWith("character:") || key.startsWith("location:")
+                    || key.startsWith("shot-first:") || key.startsWith("shot-last:"))) {
                 continue;
             }
             if (!keys.contains(key)) {
@@ -163,48 +189,18 @@ public class DramaMediaService {
     }
 
     /**
-     * 把当前用户已成功的合成成片记到项目上，刷新后仍可播放和导出。
-     *
-     * @param projectId 项目ID
-     * @param taskId 合成任务ID
-     * @return 完成信号。同一任务重复保存直接返回
-     */
-    public Mono<Void> saveCut(String projectId, String taskId) {
-        return scope((userId, teamId) -> dramaRepository.findProject(userId, teamId, projectId)
-                .switchIfEmpty(Mono.error(missing()))
-                .then(videoCompositionTaskService.getTask(taskId))
-                .flatMap(task -> {
-                    JSONObject result = task.resultData() == null ? new JSONObject() : task.resultData();
-                    String storageKey = text(result, "storageKey");
-                    if (!"succeeded".equals(task.status()) || !StringUtils.hasText(storageKey)) {
-                        return Mono.error(invalid("成片还没有合成完成"));
-                    }
-                    return dramaRepository.listMedia(projectId, teamId).collectList().flatMap(rows -> {
-                        boolean saved = rows.stream().anyMatch(row -> "cut".equals(row.targetKey()) && taskId.equals(row.taskId()));
-                        if (saved) {
-                            return Mono.empty();
-                        }
-                        DramaRepository.MediaRow row = new DramaRepository.MediaRow(UUID.randomUUID().toString(), projectId, "", "cut", "video",
-                                taskId, "compose", "成片", "success", text(result, "url"), storageKey,
-                                StringUtils.hasText(text(result, "mimeType")) ? text(result, "mimeType") : "video/mp4", "", OffsetDateTime.now());
-                        return dramaRepository.insertMedia(teamId, userId, row).then();
-                    });
-                }));
-    }
-
-    /**
-     * 删除项目已经生成的图片和视频，并尽量取消还没发出的生成任务。
+     * 删除项目之前收集已生成媒体，并尽量取消还没发出的生成任务。
      *
      * @param userId 用户ID
      * @param teamId 团队空间
      * @param projectId 项目ID
-     * @return 完成信号
+     * @return 待检查和回收的媒体键
      */
-    public Mono<Void> deleteGenerated(long userId, long teamId, String projectId) {
+    public Mono<List<String>> collectGeneratedForDeletion(long userId, long teamId, String projectId) {
         return dramaRepository.listMedia(projectId, teamId).collectList()
                 .flatMap(rows -> cancelOpenTasks(userId, rows).then(refresh(userId, teamId, rows)))
                 .then(dramaRepository.listMedia(projectId, teamId).collectList())
-                .flatMap(rows -> deleteStoredMedia(userId, projectId, storageKeys(rows)));
+                .map(this::storageKeys);
     }
 
     /**
@@ -218,7 +214,6 @@ public class DramaMediaService {
     public Mono<List<DramaDtos.MediaView>> list(long userId, long teamId, String projectId) {
         return dramaRepository.listMedia(projectId, teamId).collectList()
                 .flatMap(rows -> refresh(userId, teamId, rows).then(dramaRepository.listMedia(projectId, teamId).collectList()))
-                .flatMap(rows -> cropSheet(userId, teamId, projectId).then(dramaRepository.listMedia(projectId, teamId).collectList()))
                 .flatMap(rows -> Flux.fromIterable(rows).concatMap(row -> view(userId, row)).collectList());
     }
 
@@ -237,16 +232,18 @@ public class DramaMediaService {
         return rows.stream().map(DramaRepository.MediaRow::storageKey).filter(StringUtils::hasText).distinct().toList();
     }
 
-    private Mono<Void> deleteStoredMedia(long userId, String projectId, List<String> storageKeys) {
-        if (storageKeys.isEmpty()) {
-            return Mono.empty();
-        }
-        log.info("删除短剧生成的图片和视频: projectId={}, count={}", projectId, storageKeys.size());
-        return persistenceService.deleteMediaForUser(userId, storageKeys)
-                .then(storageBillingService.deletePendingObjects().onErrorResume(error -> {
-                    log.warn("短剧媒体对象删除将稍后重试: projectId={}, message={}", projectId, error.getMessage());
-                    return Mono.empty();
-                }));
+    /**
+     * 在项目记录移除后登记未被其他内容引用的媒体。
+     *
+     * @param userId 所属用户
+     * @param projectId 已删除的项目标识
+     * @param storageKeys 待回收媒体
+     * @return 登记完成信号
+     */
+    public Mono<Void> releaseGeneratedAfterDeletion(long userId, String projectId, List<String> storageKeys) {
+        if (storageKeys.isEmpty()) return Mono.empty();
+        log.info("检查已删除短剧的生成媒体：项目标识={}，候选数量={}", projectId, storageKeys.size());
+        return persistenceService.deleteMediaForUser(userId, storageKeys);
     }
 
     private Mono<Void> persist(long userId, long teamId, String projectId, String versionId, DramaDtos.GenerateMediaRequest request,
@@ -265,36 +262,158 @@ public class DramaMediaService {
     }
 
     private Mono<Void> refresh(long userId, long teamId, List<DramaRepository.MediaRow> rows) {
-        return Flux.fromIterable(rows).filter(row -> open(row.status())).concatMap(row -> aiTaskService.getTaskForUser(userId, row.taskId())
-                .flatMap(task -> syncMedia(userId, teamId, row, task))
-                .onErrorResume(error -> {
-                    log.warn("同步短剧媒体任务失败: mediaId={}, taskId={}, message={}", row.id(), row.taskId(), error.getMessage());
-                    return Mono.empty();
-                })).then();
+        Mono<Void> syncOpen = Flux.fromIterable(rows)
+                .filter(row -> open(row.status()) || "failed".equals(row.status()))
+                .concatMap(row -> aiTaskService.getTaskForUser(userId, row.taskId())
+                        .flatMap(task -> syncMedia(userId, teamId, row, task))
+                        .onErrorResume(error -> {
+                            log.warn("同步短剧媒体任务失败: mediaId={}, taskId={}, message={}", row.id(), row.taskId(), error.getMessage());
+                            return Mono.empty();
+                        }))
+                .then();
+        // 对已经成功的镜头视频，若尚未截取对应尾帧（例如历史已生成视频），刷新时自动补截。
+        Mono<Void> backfillLastFrames = Flux.fromIterable(rows)
+                .filter(row -> "success".equals(row.status())
+                        && row.targetKey() != null
+                        && row.targetKey().startsWith("shot-video:")
+                        && (StringUtils.hasText(row.storageKey()) || StringUtils.hasText(row.resultUrl())))
+                .filter(row -> {
+                    String lastKey = "shot-last:" + DramaMediaTargets.ref(row.targetKey());
+                    return rows.stream().noneMatch(item ->
+                            lastKey.equals(item.targetKey())
+                                    && text(row.taskId()).equals(text(item.taskId()))
+                                    && "success".equals(item.status()));
+                })
+                .concatMap(row -> ensureExtractedLastFrame(userId, teamId, row, text(row.resultUrl()), text(row.storageKey())))
+                .then();
+        return syncOpen.then(backfillLastFrames);
     }
 
-    /** 任务成功但文件没进对象存储时，卡片改为失败，避免一直停在生成中。 */
+    /** 同步任务结果；转存对象存储失败时 AiMediaSupport 已回退登记原始链接，短剧直接保留原结果链接并标记成功。 */
     private Mono<Void> syncMedia(long userId, long teamId, DramaRepository.MediaRow row, AiTaskDtos.AiGenerationTaskResponse task) {
         String status = status(task.status());
         JSONObject item = firstItem(task.resultData());
         String url = text(item, "url");
         String storageKey = text(item, "storageKey");
         String mimeType = text(item, "mimeType");
-        String error = task.errorMessage() == null ? "" : task.errorMessage();
+        String error = SystemMessage.sanitizeUserMessage(task.errorMessage());
         if ("success".equals(status) && !StringUtils.hasText(url)) {
             status = "failed";
             error = StringUtils.hasText(error) ? error : "生成结果没有媒体地址";
         }
-        if (!"success".equals(status) || !StringUtils.hasText(storageKey)) {
-            return writeMedia(teamId, row, status, url, storageKey, mimeType, error);
+        String finalStatus = status;
+        return writeMedia(teamId, row, finalStatus, url, storageKey, mimeType, "success".equals(finalStatus) ? "" : error)
+                .then(Mono.defer(() -> "success".equals(finalStatus) && row.targetKey().startsWith("shot-video:")
+                        ? ensureExtractedLastFrame(userId, teamId, row, url, storageKey)
+                        : Mono.empty()));
+    }
+
+    /**
+     * 强制从指定镜头的已成功视频重新截取高清尾帧并落库，覆盖历史记录供下一镜作为首帧使用。
+     *
+     * @param projectId 项目ID
+     * @param shotRef 镜头短序号，如 sh1
+     * @return 完成信号
+     */
+    public Mono<Void> extractLastFrame(String projectId, String shotRef) {
+        String ref = shotRef == null ? "" : shotRef.trim();
+        if (!StringUtils.hasText(ref)) {
+            return Mono.error(invalid("镜头序号不能为空"));
         }
-        String savedUrl = url;
-        String savedKey = storageKey;
-        String savedMime = mimeType;
-        return locallyStored(userId, storageKey)
-                .flatMap(stored -> Boolean.TRUE.equals(stored)
-                        ? writeMedia(teamId, row, "success", savedUrl, savedKey, savedMime, "")
-                        : writeMedia(teamId, row, "failed", "", "", "", unsavedMessage(row)));
+        String videoKey = "shot-video:" + ref;
+        return scope((userId, teamId) -> dramaRepository.findProject(userId, teamId, projectId)
+                .switchIfEmpty(Mono.error(missing()))
+                .then(dramaRepository.listMedia(projectId, teamId).collectList())
+                .flatMap(rows -> {
+                    DramaRepository.MediaRow videoRow = usableMedia(rows, videoKey);
+                    if (videoRow == null) {
+                        return Mono.error(invalid("请先生成 " + ref + " 的视频后再截取尾帧"));
+                    }
+                    return extractAndSaveLastFrame(userId, teamId, videoRow, text(videoRow.resultUrl()), text(videoRow.storageKey()));
+                }));
+    }
+
+    /**
+     * 镜头视频生成成功后，自动截取该视频尾帧并落库为 shot-last:<ref>，供下一镜自动作为首帧参考图。
+     */
+    private Mono<Void> ensureExtractedLastFrame(long userId, long teamId, DramaRepository.MediaRow videoRow,
+                                                String videoUrl, String videoStorageKey) {
+        String ref = DramaMediaTargets.ref(videoRow.targetKey());
+        String lastKey = "shot-last:" + ref;
+        String lockKey = videoRow.projectId() + ":" + lastKey + ":" + videoRow.taskId();
+        if (extractingLastFrames.putIfAbsent(lockKey, Boolean.TRUE) != null) {
+            return Mono.empty();
+        }
+        return dramaRepository.listMedia(videoRow.projectId(), teamId).collectList()
+                .flatMap(existing -> {
+                    boolean alreadyExtracted = existing.stream().anyMatch(item ->
+                            lastKey.equals(item.targetKey())
+                                    && videoRow.taskId().equals(item.taskId())
+                                    && "success".equals(item.status()));
+                    if (alreadyExtracted) {
+                        return Mono.<Void>empty();
+                    }
+                    return extractAndSaveLastFrame(userId, teamId, videoRow, videoUrl, videoStorageKey);
+                })
+                .onErrorResume(error -> {
+                    log.warn("自动截取短剧视频尾帧失败: projectId={}, videoTarget={}, message={}",
+                            videoRow.projectId(), videoRow.targetKey(), error.getMessage());
+                    return Mono.empty();
+                })
+                .doFinally(signal -> extractingLastFrames.remove(lockKey));
+    }
+
+    private Mono<Void> extractAndSaveLastFrame(long userId, long teamId, DramaRepository.MediaRow videoRow,
+                                               String videoUrl, String videoStorageKey) {
+        String ref = DramaMediaTargets.ref(videoRow.targetKey());
+        String lastKey = "shot-last:" + ref;
+        AiTaskDtos.AiTaskMediaReference videoRef = new AiTaskDtos.AiTaskMediaReference(
+                videoRow.id(), videoRow.targetKey(), "video/mp4", text(videoStorageKey), text(videoUrl), "reference_video");
+        return mediaSupport.resolveReferenceBinary(userId, videoRef, "video/mp4")
+                .flatMap(binary -> Mono.fromCallable(() -> extractLastFrameBytes(binary.data()))
+                        .subscribeOn(Schedulers.boundedElastic()))
+                .flatMap(frameBytes -> {
+                    if (frameBytes == null || frameBytes.length == 0) {
+                        return Mono.<Void>error(new BusinessException(ErrorCode.BUSINESS_ERROR, "截取视频尾帧失败，请稍后重试"));
+                    }
+                    return mediaSupport.storeGeneratedMedia(userId, "image", "drama-last-frame-" + ref + ".jpg",
+                                    new GeneratedBinary(frameBytes, "image/jpeg"), null, null, null)
+                            .flatMap(stored -> {
+                                DramaRepository.MediaRow lastRow = new DramaRepository.MediaRow(
+                                        UUID.randomUUID().toString(),
+                                        videoRow.projectId(),
+                                        videoRow.versionId(),
+                                        lastKey,
+                                        "image",
+                                        videoRow.taskId(),
+                                        "extract-last-frame",
+                                        "自动截取自 " + videoRow.targetKey() + " 尾帧",
+                                        "success",
+                                        text(stored.url()),
+                                        text(stored.storageKey()),
+                                        "image/jpeg",
+                                        "",
+                                        OffsetDateTime.now());
+                                log.info("短剧视频尾帧截取完成: projectId={}, target={}, storageKey={}",
+                                        videoRow.projectId(), lastKey, stored.storageKey());
+                                return dramaRepository.insertMedia(teamId, userId, lastRow).then();
+                            });
+                })
+                .then();
+    }
+
+    private byte[] extractLastFrameBytes(byte[] videoBytes) throws Exception {
+        if (videoBytes == null || videoBytes.length == 0) {
+            return null;
+        }
+        Path tempVideo = Files.createTempFile("novanova-drama-video-", ".mp4");
+        try {
+            Files.write(tempVideo, videoBytes);
+            String ffmpeg = properties.getAi().getVideoComposition().getFfmpegExecutable();
+            return VideoCoverExtractor.extractLastFrame(tempVideo, ffmpeg);
+        } finally {
+            Files.deleteIfExists(tempVideo);
+        }
     }
 
     private Mono<Void> writeMedia(long teamId, DramaRepository.MediaRow row, String status, String url, String storageKey, String mimeType, String error) {
@@ -305,111 +424,12 @@ public class DramaMediaService {
         return dramaRepository.updateMedia(row.id(), teamId, status, url, storageKey, mimeType, error);
     }
 
-    /** 文件在对象存储里才算保存成功。查不到记录视为没保存；查询本身失败时留给下次同步。 */
-    private Mono<Boolean> locallyStored(long userId, String storageKey) {
-        if (!StringUtils.hasText(storageKey)) {
-            return Mono.just(false);
-        }
-        return persistenceService.getMediaInfoForUser(userId, storageKey)
-                .map(info -> info.objectStorage() != null && StringUtils.hasText(info.objectStorage().key()))
-                .onErrorResume(error -> missingMedia(error) ? Mono.just(false) : Mono.error(error));
-    }
-
-    private Mono<Void> failUnsaved(long teamId, DramaRepository.MediaRow sheet) {
-        return writeMedia(teamId, sheet, "failed", "", "", "", unsavedMessage(sheet));
-    }
-
-    private static String unsavedMessage(DramaRepository.MediaRow row) {
-        if (row.targetKey() != null && row.targetKey().startsWith("sheet:")) {
-            return "连续图已生成，但保存到本地失败，请重新生成";
-        }
-        if ("video".equals(row.mediaType())) {
-            return "视频已生成，但保存到本地失败，请重新生成";
-        }
-        return "图片已生成，但保存到本地失败，请重新生成";
-    }
-
-    private boolean missingMedia(Throwable error) {
-        for (Throwable current = error; current != null; current = current.getCause()) {
-            if (current instanceof BusinessException business && business.getCode() == ErrorCode.RESOURCE_NOT_FOUND) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private Mono<List<DramaRepository.MediaRow>> prepareFrames(long userId, long teamId, String projectId, String targetKey, List<DramaRepository.MediaRow> media) {
-        if (!targetKey.startsWith("sheet:") && !targetKey.startsWith("shot-video:")) {
-            return Mono.just(media);
-        }
-        return cropSheet(userId, teamId, projectId).then(dramaRepository.listMedia(projectId, teamId).collectList());
-    }
-
-    private Mono<Void> cropSheet(long userId, long teamId, String projectId) {
-        return cropping.computeIfAbsent(projectId, key -> dramaRepository.listMedia(projectId, teamId).collectList()
-                .flatMap(rows -> cutFrames(userId, teamId, projectId, rows))
-                .doFinally(signal -> cropping.remove(projectId))
-                .cache());
-    }
-
-    /** 把成功的连续图裁成首帧和尾帧。并发请求共用同一次裁切，上传完成前不再重复进来。 */
-    private Mono<Void> cutFrames(long userId, long teamId, String projectId, List<DramaRepository.MediaRow> rows) {
-        java.util.LinkedHashMap<String, DramaRepository.MediaRow> newest = new java.util.LinkedHashMap<>();
-        for (DramaRepository.MediaRow row : rows) {
-            if (!row.targetKey().startsWith("sheet:") || !"success".equals(row.status()) || !StringUtils.hasText(row.storageKey())) {
-                continue;
-            }
-            newest.putIfAbsent(row.targetKey().substring("sheet:".length()), row);
-        }
-        return Flux.fromIterable(newest.entrySet()).concatMap(entry -> {
-            String ref = entry.getKey();
-            DramaRepository.MediaRow sheet = entry.getValue();
-            boolean hasFirst = rows.stream().anyMatch(row -> ("cut:first:" + ref).equals(row.targetKey()) && sheet.taskId().equals(row.taskId()));
-            boolean hasLast = rows.stream().anyMatch(row -> ("cut:last:" + ref).equals(row.targetKey()) && sheet.taskId().equals(row.taskId()));
-            if (hasFirst && hasLast) {
-                return Mono.empty();
-            }
-            return locallyStored(userId, sheet.storageKey())
-                    .flatMap(stored -> {
-                        if (!Boolean.TRUE.equals(stored)) {
-                            return failUnsaved(teamId, sheet);
-                        }
-                        return mediaSupport.resolveReferenceBinary(userId, new AiTaskDtos.AiTaskMediaReference(sheet.id(), sheet.targetKey(), "image/png",
-                                        sheet.storageKey(), sheet.resultUrl()), "image/png")
-                                .flatMap(binary -> Mono.fromCallable(() -> DramaArtifacts.cropSheet(binary.data())).subscribeOn(Schedulers.boundedElastic()))
-                                .flatMap(cells -> storeFrame(userId, teamId, projectId, sheet, "cut:first:" + ref, "drama-first-frame.png", cells[0], hasFirst)
-                                        .then(storeFrame(userId, teamId, projectId, sheet, "cut:last:" + ref, "drama-last-frame.png", cells[1], hasLast)))
-                                .onErrorResume(error -> {
-                                    // 下载或上传抖一下不该把已经生成成功的连续图判死：这里不写 failed，
-                                    // 下一次 list 会重新裁一次，链式生成也能自己接上。
-                                    log.warn("裁切短剧连续图失败: projectId={}, target={}, message={}", projectId, sheet.targetKey(), error.getMessage());
-                                    return Mono.empty();
-                                });
-                    })
-                    .onErrorResume(error -> {
-                        log.warn("确认连续图是否已保存失败: projectId={}, target={}, message={}", projectId, sheet.targetKey(), error.getMessage());
-                        return Mono.empty();
-                    });
-        }).then();
-    }
-
-    private Mono<Void> storeFrame(long userId, long teamId, String projectId, DramaRepository.MediaRow sheet, String targetKey,
-                                  String fileName, byte[] png, boolean alreadyStored) {
-        if (alreadyStored) {
-            return Mono.empty();
-        }
-        return mediaSupport.storeGeneratedMedia(userId, "image", fileName, new GeneratedBinary(png, "image/png"), null, null, null)
-                .flatMap(stored -> dramaRepository.insertMedia(teamId, userId, new DramaRepository.MediaRow(UUID.randomUUID().toString(), projectId,
-                        text(sheet.versionId()), targetKey, "image", sheet.taskId(), "crop", targetKey, "success",
-                        text(stored.url()), text(stored.storageKey()), "image/png", "", OffsetDateTime.now())).then());
-    }
-
     private Mono<DramaDtos.MediaView> view(long userId, DramaRepository.MediaRow row) {
         String url = text(row.resultUrl());
         return (StringUtils.hasText(url) ? mediaAccessService.signUrl(url, MediaAccessService.Purpose.PREVIEW) : Mono.just(""))
                 .zipWith(mediaProgress(userId, row))
                 .map(pair -> new DramaDtos.MediaView(row.id(), row.versionId(), row.targetKey(), row.mediaType(), row.taskId(), row.model(),
-                        row.status(), pair.getT2(), pair.getT1(), text(row.storageKey()), text(row.mimeType()), text(row.errorMessage()),
+                        row.status(), pair.getT2(), pair.getT1(), text(row.storageKey()), text(row.mimeType()), SystemMessage.sanitizeUserMessage(text(row.errorMessage())),
                         row.createdAt() == null ? "" : row.createdAt().toString()));
     }
 
@@ -427,19 +447,52 @@ public class DramaMediaService {
     }
 
     /**
-     * 组装参考图。必需的参考图由服务端决定并排在最前，不能依赖提示词 Agent 有没有写进来；
-     * 它给的其余参考图按顺序补在后面，库里没有就跳过。
+     * 组装参考图。
+     * <p>镜头视频：第 1 镜默认不强制首帧（若用户手动生成了自定义首帧则排首位），随后挂载角色与场景图；
+     * 第 2~N 镜优先使用上一镜视频自动截取的尾帧作为首帧，同时挂载本镜的角色与场景图。</p>
      */
     private List<AiTaskDtos.AiTaskMediaReference> references(String targetKey, List<String> keys, DramaMediaTargets.Spec spec,
-                                                             List<DramaRepository.MediaRow> media, JSONObject storyboard) {
+                                                             JSONObject shots, List<DramaRepository.MediaRow> media) {
+        if (targetKey.startsWith("shot-video:")) {
+            String ref = DramaMediaTargets.ref(targetKey);
+            String previousRef = DramaMediaTargets.previousRef(shots, ref);
+            List<AiTaskDtos.AiTaskMediaReference> videoRefs = new ArrayList<>();
+            DramaRepository.MediaRow customFirst = usableMedia(media, "shot-first:" + ref);
+            if (customFirst != null) {
+                videoRefs.add(reference(customFirst, "first_frame"));
+            } else if (StringUtils.hasText(previousRef)) {
+                DramaRepository.MediaRow prevLast = usableMedia(media, "shot-last:" + previousRef);
+                if (prevLast == null) {
+                    throw invalid("请先生成上一镜（" + previousRef + "）的视频，完成后会自动截取尾帧作为本镜首帧");
+                }
+                videoRefs.add(reference(prevLast, "first_frame"));
+            }
+            JSONObject shot = findShot(shots, ref);
+            if (shot != null) {
+                String characterRef = text(shot, "characterRef");
+                if (StringUtils.hasText(characterRef)) {
+                    appendUniqueRef(videoRefs, usableMedia(media, "character:" + characterRef), "reference_image");
+                }
+                String locationRef = text(shot, "locationRef");
+                if (StringUtils.hasText(locationRef)) {
+                    appendUniqueRef(videoRefs, usableMedia(media, "location:" + locationRef), "reference_image");
+                }
+            }
+            for (String key : keys) {
+                if (key.startsWith("character:") || key.startsWith("location:")) {
+                    appendUniqueRef(videoRefs, usableMedia(media, key), "reference_image");
+                }
+            }
+            return videoRefs;
+        }
         String fixedRole = "image".equals(spec.mediaType()) ? "reference_image" : null;
         List<AiTaskDtos.AiTaskMediaReference> references = new ArrayList<>();
-        for (String key : DramaMediaTargets.requiredReferences(targetKey, storyboard)) {
+        for (String key : DramaMediaTargets.requiredReferences(targetKey, shots)) {
             DramaRepository.MediaRow row = usableMedia(media, key);
             if (row == null) {
-                throw invalid("请先生成上一个镜头的连续图，等它的尾帧准备好后，再生成这一张");
+                throw invalid("缺少前置参考图: " + key);
             }
-            references.add(reference(row, fixedRole != null ? fixedRole : role(key)));
+            references.add(reference(row, fixedRole));
         }
         for (String key : keys) {
             if (references.stream().anyMatch(item -> key.equals(item.name()))) {
@@ -447,15 +500,31 @@ public class DramaMediaService {
             }
             DramaRepository.MediaRow row = usableMedia(media, key);
             if (row != null) {
-                references.add(reference(row, fixedRole != null ? fixedRole : role(key)));
+                references.add(reference(row, fixedRole));
             }
         }
-        if (targetKey.startsWith("shot-video:") && references.size() != 3) {
-            String ref = DramaMediaTargets.ref(targetKey);
-            throw invalid(media.stream().anyMatch(item -> ("sheet:" + ref).equals(item.targetKey()) && "success".equals(item.status()))
-                    ? "连续图的首尾帧还没准备好，请稍后再试" : "请先生成这个镜头的4×3连续图");
-        }
         return references;
+    }
+
+    private void appendUniqueRef(List<AiTaskDtos.AiTaskMediaReference> target, DramaRepository.MediaRow row, String role) {
+        if (row == null || target.stream().anyMatch(item -> row.targetKey().equals(item.name()))) {
+            return;
+        }
+        target.add(reference(row, role));
+    }
+
+    private JSONObject findShot(JSONObject shots, String ref) {
+        JSONArray array = shots == null ? null : shots.getJSONArray("shots");
+        if (array == null) {
+            return null;
+        }
+        for (int index = 0; index < array.size(); index++) {
+            JSONObject item = array.getJSONObject(index);
+            if (item != null && ref.equals(item.getString("ref"))) {
+                return item;
+            }
+        }
+        return null;
     }
 
     /**
@@ -470,46 +539,101 @@ public class DramaMediaService {
                 && (StringUtils.hasText(item.storageKey()) || StringUtils.hasText(item.resultUrl()))).findFirst().orElse(null);
     }
 
-    /** 首帧和尾帧只有连续图的 1/4×1/3，高度低于 300px 会被视频渠道的素材处理拒绝，提交前给出可读提示。 */
-    private Mono<Void> validateFrameSizes(long userId, List<AiTaskDtos.AiTaskMediaReference> references) {
-        return Flux.fromIterable(references)
-                .filter(reference -> reference.name() != null
-                        && (reference.name().startsWith("cut:first:") || reference.name().startsWith("cut:last:")))
-                .concatMap(reference -> mediaSupport.resolveReferenceBinary(userId, reference, reference.mimeType())
-                        .flatMap(binary -> Mono.fromCallable(() -> DramaArtifacts.imageSize(binary.data()))
-                                .subscribeOn(Schedulers.boundedElastic()))
-                        .flatMap(size -> size[1] >= 300 && size[0] >= 300 ? Mono.empty()
-                                : Mono.error(invalid("首帧或尾帧只有 " + size[0] + "×" + size[1]
-                                        + "，高度低于 300px，请把连续图分辨率调到 2K 后重新生成"))))
-                .then();
-    }
-
     private AiTaskDtos.AiTaskMediaReference reference(DramaRepository.MediaRow item, String role) {
         String mimeType = item.mimeType() != null && item.mimeType().startsWith("image/") ? item.mimeType() : "image/png";
         return new AiTaskDtos.AiTaskMediaReference(item.id(), item.targetKey(), mimeType, text(item.storageKey()), text(item.resultUrl()), role);
     }
 
-    private String role(String key) {
-        if (key.startsWith("cut:first:")) {
-            return "first_frame";
-        }
-        if (key.startsWith("cut:last:")) {
-            return "last_frame";
-        }
-        if (key.startsWith("sheet:")) {
-            return "reference_image";
-        }
-        return null;
-    }
-
-    private String videoMode(String targetKey, String mediaType, List<AiTaskDtos.AiTaskMediaReference> references) {
+    /**
+     * 按分镜参考图数量与模型已启用能力决定视频生成模式：
+     * <ul>
+     *     <li>有首尾帧时优先使用首尾帧模式；若模型未开启首尾帧但开启了全能参考，则自动回退到全能参考。</li>
+     *     <li>仅有首帧时优先使用图生视频；若模型未开启图生视频但开启了全能参考，同样回退到全能参考。</li>
+     * </ul>
+     *
+     * @param targetKey String 目标键
+     * @param mediaType String 媒体类型
+     * @param references List<AiTaskMediaReference> 参考图列表
+     * @param modelCapabilities List<String> 模型已启用的能力列表
+     * @return String 视频生成模式；非视频目标返回 null
+     */
+    static String resolveVideoMode(String targetKey, String mediaType,
+                                   List<AiTaskDtos.AiTaskMediaReference> references,
+                                   List<String> modelCapabilities) {
         if (!"video".equals(mediaType)) {
             return null;
         }
+        List<String> capabilities = modelCapabilities == null ? List.of() : modelCapabilities;
+        boolean supportsFirstLast = capabilities.contains(VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO);
+        boolean supportsReference = capabilities.contains(VideoGenerationMode.REFERENCE_TO_VIDEO);
+        boolean supportsImageToVideo = capabilities.contains(VideoGenerationMode.IMAGE_TO_VIDEO);
         if (targetKey.startsWith("shot-video:")) {
-            return VideoGenerationMode.REFERENCE_TO_VIDEO;
+            if (references == null || references.isEmpty()) {
+                return VideoGenerationMode.TEXT_TO_VIDEO;
+            }
+            boolean isPureFirstLastPair = references.size() == 2
+                    && "first_frame".equals(references.get(0).role())
+                    && "last_frame".equals(references.get(1).role());
+            if (isPureFirstLastPair) {
+                if (supportsFirstLast) {
+                    return VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO;
+                }
+                if (supportsReference) {
+                    return VideoGenerationMode.REFERENCE_TO_VIDEO;
+                }
+                return VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO;
+            }
+            if (references.size() >= 2) {
+                if (supportsReference) {
+                    return VideoGenerationMode.REFERENCE_TO_VIDEO;
+                }
+                if (supportsImageToVideo) {
+                    return VideoGenerationMode.IMAGE_TO_VIDEO;
+                }
+                return VideoGenerationMode.REFERENCE_TO_VIDEO;
+            }
+            boolean onlyFirstFrame = "first_frame".equals(references.get(0).role());
+            if (onlyFirstFrame) {
+                if (supportsImageToVideo) {
+                    return VideoGenerationMode.IMAGE_TO_VIDEO;
+                }
+                if (supportsReference) {
+                    return VideoGenerationMode.REFERENCE_TO_VIDEO;
+                }
+                return VideoGenerationMode.IMAGE_TO_VIDEO;
+            }
+            if (supportsReference) {
+                return VideoGenerationMode.REFERENCE_TO_VIDEO;
+            }
+            return supportsImageToVideo ? VideoGenerationMode.IMAGE_TO_VIDEO : VideoGenerationMode.REFERENCE_TO_VIDEO;
         }
         return references.isEmpty() ? VideoGenerationMode.TEXT_TO_VIDEO : VideoGenerationMode.IMAGE_TO_VIDEO;
+    }
+
+    /**
+     * 当视频模式回退为全能参考时，把首尾帧角色统一转为 reference_image，兼容全能参考协议。
+     *
+     * @param references List<AiTaskMediaReference> 原始参考图列表
+     * @param mode String 最终视频生成模式
+     * @return List<AiTaskMediaReference> 适配角色后的参考图列表
+     */
+    static List<AiTaskDtos.AiTaskMediaReference> adjustReferenceRolesForVideoMode(
+            List<AiTaskDtos.AiTaskMediaReference> references, String mode) {
+        if (references == null || references.isEmpty()) {
+            return references;
+        }
+        if (VideoGenerationMode.REFERENCE_TO_VIDEO.equals(mode)) {
+            return references.stream()
+                    .map(ref -> new AiTaskDtos.AiTaskMediaReference(
+                            ref.id(), ref.name(), ref.mimeType(), ref.storageKey(), ref.url(), "reference_image"))
+                    .toList();
+        }
+        if (VideoGenerationMode.IMAGE_TO_VIDEO.equals(mode) && references.size() > 1) {
+            AiTaskDtos.AiTaskMediaReference first = references.get(0);
+            return List.of(new AiTaskDtos.AiTaskMediaReference(
+                    first.id(), first.name(), first.mimeType(), first.storageKey(), first.url(), "first_frame"));
+        }
+        return references;
     }
 
     private Map<String, Object> parameters(DramaDtos.GenerateMediaRequest request, DramaMediaTargets.Spec spec) {
@@ -520,12 +644,7 @@ public class DramaMediaService {
         parameters.remove("videoGenerationMode");
         if ("image".equals(spec.mediaType())) {
             parameters.put("count", 1);
-            if (request.targetKey().startsWith("sheet:")) {
-                // 连续图会被等分成 4×3，单格高度低于 300px 时 Seedance 会拒绝，固定用 2K。
-                parameters.put("resolution", "2K");
-            } else {
-                fill(parameters, "resolution", "2K");
-            }
+            fill(parameters, "resolution", "2K");
             fill(parameters, "quality", "medium");
             fill(parameters, "size", request.targetKey().startsWith("character:") ? "3:2" : "16:9");
             return parameters;
@@ -543,10 +662,6 @@ public class DramaMediaService {
             return;
         }
         String ratio = DramaArtifacts.normalizeAspect(aspectRatio);
-        if (targetKey.startsWith("sheet:")) {
-            parameters.put("size", "16:9");
-            return;
-        }
         if ("image".equals(mediaType)) {
             parameters.put("size", ratio);
             return;

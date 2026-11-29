@@ -12,7 +12,6 @@ import com.novanovastudio.ai.AiTaskExecutionContext;
 import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
-import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -51,9 +50,6 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
 
     /** 最大参考视频数量 */
     private static final int MAXIMUM_REFERENCE_VIDEO_COUNT = 3;
-
-    /** 视频任务最大轮询次数 */
-    private static final int MAXIMUM_POLLING_ATTEMPTS = 120;
 
     /** 仍需继续轮询的任务状态 */
     private static final Set<String> PROCESSING_STATUSES = Set.of("queued", "running");
@@ -112,16 +108,25 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
         if (!supports(context.task().getTaskType())) {
             return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.seedanceSupportsVideoTasksOnly")));
         }
+        String existingProviderTaskId = context.existingProviderTaskId();
+        if (StringUtils.hasText(existingProviderTaskId)) {
+            log.info("Seedance视频任务恢复轮询: taskId={}, providerTaskId={}", context.task().getId(), existingProviderTaskId);
+            return pollSeedanceVideoTask(context, existingProviderTaskId)
+                    .flatMap(finished -> storeSeedanceVideo(context, existingProviderTaskId, finished));
+        }
         List<AiTaskDtos.AiTaskMediaReference> imageReferences =
                 AiTaskParameterReader.safeReferences(context.request().references());
         List<AiTaskDtos.AiTaskMediaReference> videoReferences =
                 AiTaskParameterReader.safeReferences(context.request().videoReferences());
-        validateReferenceCounts(imageReferences.size(), videoReferences.size());
+        List<AiTaskDtos.AiTaskMediaReference> audioReferences =
+                AiTaskParameterReader.safeReferences(context.request().audioReferences());
+        validateReferenceCounts(imageReferences.size(), videoReferences.size(), audioReferences.size());
 
         Mono<List<String>> imageUrls = resolveReferenceUrls(context, imageReferences);
         Mono<List<String>> videoUrls = resolveReferenceUrls(context, videoReferences);
-        return Mono.zip(imageUrls, videoUrls)
-                .flatMap(urls -> createSeedanceVideoTask(context, urls.getT1(), urls.getT2(), imageReferences));
+        Mono<List<String>> audioUrls = resolveReferenceUrls(context, audioReferences);
+        return Mono.zip(imageUrls, videoUrls, audioUrls)
+                .flatMap(urls -> createSeedanceVideoTask(context, urls.getT1(), urls.getT2(), urls.getT3(), imageReferences));
     }
 
     /**
@@ -148,14 +153,14 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
      * @return Mono<JSONObject> 视频生成结果
      */
     private Mono<JSONObject> createSeedanceVideoTask(
-            AiTaskExecutionContext context, List<String> imageUrls, List<String> videoUrls,
+            AiTaskExecutionContext context, List<String> imageUrls, List<String> videoUrls, List<String> audioUrls,
             List<AiTaskDtos.AiTaskMediaReference> imageReferences) {
         Map<String, Object> payload = buildRequestPayload(
-                context.model(), context.request().prompt(), context.request().parameters(), imageUrls, videoUrls,
+                context.model(), context.request().prompt(), context.request().parameters(), imageUrls, videoUrls, audioUrls,
                 context.request().videoGenerationMode(), imageReferences.stream()
                         .map(AiTaskDtos.AiTaskMediaReference::role).toList());
-        log.info("创建Seedance视频任务: taskId={}, model={}, imageCount={}, videoCount={}",
-                context.task().getId(), context.model(), imageUrls.size(), videoUrls.size());
+        log.info("创建Seedance视频任务: taskId={}, model={}, imageCount={}, videoCount={}, audioCount={}",
+                context.task().getId(), context.model(), imageUrls.size(), videoUrls.size(), audioUrls.size());
         return aiHttpClient.sendJsonRequest(context.channel(), "POST", VIDEO_TASK_PATH, com.novanovastudio.ai.AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
                 .map(AiJsonUtils::responsePayload)
                 .flatMap(created -> {
@@ -164,7 +169,8 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
                         return Mono.error(new BusinessException(
                                 ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.seedanceReturnedNoTaskID")));
                     }
-                    return context.updateRunningProgress(20)
+                    return context.recordProviderTaskId(providerTaskId)
+                            .then(context.updateRunningProgress(20))
                             .then(pollSeedanceVideoTask(context, providerTaskId))
                             .flatMap(finished -> storeSeedanceVideo(context, providerTaskId, finished));
                 });
@@ -180,7 +186,8 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
     private Mono<JSONObject> pollSeedanceVideoTask(AiTaskExecutionContext context, String providerTaskId) {
         String taskPath = VIDEO_TASK_PATH + "/" + providerTaskId;
         Duration pollingInterval = AiTaskPollingSupport.pollingInterval(properties);
-        return Flux.range(0, MAXIMUM_POLLING_ATTEMPTS)
+        int maxAttempts = AiTaskPollingSupport.maxPollingAttempts(properties, AiTaskTypes.VIDEO);
+        return Flux.range(0, maxAttempts)
                 .concatMap(attempt -> Mono.delay(pollingInterval)
                         .then(context.isCancelRequested())
                         .flatMap(cancelRequested -> Boolean.TRUE.equals(cancelRequested)
@@ -208,7 +215,7 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
                 .flatMap(response -> {
                     String status = AiTaskParameterReader.firstNonEmpty(response.getString("status"))
                             .toLowerCase(Locale.ROOT);
-                    int progress = Math.min(95, 20 + attempt);
+                    int progress = AiTaskPollingSupport.readProgress(response, Math.min(95, 20 + attempt));
                     return context.updateRunningProgress(progress).then(Mono.defer(() -> {
                         if ("succeeded".equals(status)) {
                             return Mono.just(response);
@@ -338,15 +345,13 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
     static Map<String, Object> buildRequestPayload(
             String model, String prompt, Map<String, Object> parameters,
             List<String> imageUrls, List<String> videoUrls, String videoGenerationMode) {
-        return buildRequestPayload(model, prompt, parameters, imageUrls, videoUrls, videoGenerationMode, List.of());
+        return buildRequestPayload(model, prompt, parameters, imageUrls, videoUrls, List.of(), videoGenerationMode, List.of());
     }
 
-    /**
-     * 构建带媒体角色的Seedance请求体；「生成音频」只给 2.0 / 2.5 等认 generate_audio 的模型写（1.0 不认，方舟强校验会报错），没传按模型默认。
-     */
-    private static Map<String, Object> buildRequestPayload(
+    /** 构建带媒体角色与参考音频的Seedance请求体。 */
+    static Map<String, Object> buildRequestPayload(
             String model, String prompt, Map<String, Object> parameters,
-            List<String> imageUrls, List<String> videoUrls, String videoGenerationMode,
+            List<String> imageUrls, List<String> videoUrls, List<String> audioUrls, String videoGenerationMode,
             List<String> imageRoles) {
         String mode = VideoGenerationMode.defaultIfBlank(videoGenerationMode);
         if (!VideoGenerationMode.isSupported(mode)) {
@@ -354,14 +359,12 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
         }
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", model);
-        payload.put("content", buildContent(prompt, imageUrls, videoUrls, mode, imageRoles));
+        payload.put("content", buildContent(prompt, imageUrls, videoUrls, audioUrls, mode, imageRoles));
         payload.put("ratio", normalizeRatio(AiTaskParameterReader.parameterText(parameters, "size", "adaptive")));
         payload.put("resolution", normalizeResolution(AiTaskParameterReader.parameterText(parameters, "resolution", "720p")));
         payload.put("duration", parseDuration(AiTaskParameterReader.parameterText(parameters, "seconds", "5")));
         Boolean watermark = booleanParameter(parameters, "watermark");
         if (watermark != null) payload.put("watermark", watermark);
-        Boolean audio = VideoAudioSupport.nativeValue(VideoAudioSupport.seedanceOutput(model), parameters);
-        if (audio != null) payload.put("generate_audio", audio);
         return payload;
     }
 
@@ -375,15 +378,16 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
      */
     private static List<Map<String, Object>> buildContent(
             String prompt, List<String> imageUrls, List<String> videoUrls, String videoGenerationMode) {
-        return buildContent(prompt, imageUrls, videoUrls, videoGenerationMode, List.of());
+        return buildContent(prompt, imageUrls, videoUrls, List.of(), videoGenerationMode, List.of());
     }
 
-    /** 构建保留工作流媒体角色的Seedance多模态内容列表。 */
+    /** 构建保留工作流媒体角色与参考音频的Seedance多模态内容列表。 */
     private static List<Map<String, Object>> buildContent(
-            String prompt, List<String> imageUrls, List<String> videoUrls, String videoGenerationMode,
-            List<String> imageRoles) {
+            String prompt, List<String> imageUrls, List<String> videoUrls, List<String> audioUrls,
+            String videoGenerationMode, List<String> imageRoles) {
+        List<String> safeAudios = audioUrls == null ? List.of() : audioUrls;
         List<Map<String, Object>> content = new ArrayList<>();
-        content.add(Map.of("type", "text", "text", referenceAwarePrompt(prompt, imageUrls.size(), videoUrls.size())));
+        content.add(Map.of("type", "text", "text", referenceAwarePrompt(prompt, imageUrls.size(), videoUrls.size(), safeAudios.size())));
         for (int index = 0; index < imageUrls.size(); index++) {
             String imageUrl = imageUrls.get(index);
             content.add(Map.of(
@@ -402,30 +406,27 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
                     "role", "reference_video"
             ));
         }
+        for (String audioUrl : safeAudios) {
+            content.add(Map.of(
+                    "type", "audio_url",
+                    "audio_url", Map.of("url", audioUrl),
+                    "role", "reference_audio"
+            ));
+        }
         return content;
     }
 
     /**
-     * 为多模态参考素材补充稳定编号。
+     * 透传原始提示词，不再自动拼接参考素材编号前缀。
      *
      * @param prompt String 原始提示词
      * @param imageCount int 参考图片数量
      * @param videoCount int 参考视频数量
-     * @return String 带参考素材编号说明的提示词
+     * @param audioCount int 参考音频数量
+     * @return String 原始提示词
      */
-    private static String referenceAwarePrompt(String prompt, int imageCount, int videoCount) {
-        if (imageCount == 0 && videoCount == 0) {
-            return prompt;
-        }
-        List<String> labels = new ArrayList<>();
-        for (int index = 0; index < imageCount; index++) {
-            labels.add("图片" + (index + 1));
-        }
-        for (int index = 0; index < videoCount; index++) {
-            labels.add("视频" + (index + 1));
-        }
-        return "参考素材编号：" + String.join("、", labels)
-                + "。请按这些编号理解提示词中的图片和视频引用。\n\n" + prompt.trim();
+    private static String referenceAwarePrompt(String prompt, int imageCount, int videoCount, int audioCount) {
+        return prompt == null ? "" : prompt.trim();
     }
 
     /**
@@ -433,14 +434,17 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
      *
      * @param imageCount int 参考图片数量
      * @param videoCount int 参考视频数量
-     * @return void 无返回值
+     * @param audioCount int 参考音频数量
      */
-    private static void validateReferenceCounts(int imageCount, int videoCount) {
+    private static void validateReferenceCounts(int imageCount, int videoCount, int audioCount) {
         if (imageCount > MAXIMUM_REFERENCE_IMAGE_COUNT) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostSeedanceReferenceImages", MAXIMUM_REFERENCE_IMAGE_COUNT));
         }
         if (videoCount > MAXIMUM_REFERENCE_VIDEO_COUNT) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostSeedanceReferenceVideos", MAXIMUM_REFERENCE_VIDEO_COUNT));
+        }
+        if (audioCount > 3) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostSeedanceReferenceAudios", 3));
         }
     }
 

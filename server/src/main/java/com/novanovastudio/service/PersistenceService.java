@@ -7,6 +7,7 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.ai.AudioInputSupport;
+import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationConstraintSupport;
 import com.alibaba.fastjson2.TypeReference;
 import com.novanovastudio.ai.AudioMediaProbe;
@@ -136,6 +137,10 @@ public class PersistenceService {
     /** 私有存储桶读地址签发。 */
     private final MediaAccessService mediaAccessService;
 
+    /** 模型调用成功率统计服务。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ModelSuccessRateService modelSuccessRateService;
+
     /** 当前用户提供器 */
     private final CurrentUserProvider currentUserProvider;
 
@@ -188,16 +193,17 @@ public class PersistenceService {
     }
 
     /**
-     * 使用当前请求中的临时渠道配置拉取模型列表。
+     * 使用当前请求中的临时渠道配置拉取模型列表及分组映射。
      * <p>
      * 该操作仅访问第三方渠道，不创建或修改数据库中的渠道。
      *
      * @param request ChannelModelRefreshRequest 渠道连接配置
-     * @return Mono<List<String>> 去重并排序后的模型列表
+     * @return Mono<AiHttpClient.ChannelModelsResult> 去重并排序后的模型列表与分组映射
      */
-    public Mono<List<String>> refreshChannelModels(PersistenceDtos.ChannelModelRefreshRequest request) {
-        return aiHttpClient.fetchChannelModels(request.baseUrl(), request.apiKey(), request.apiFormat())
-                .doOnSuccess(models -> log.info("拉取渠道模型列表成功: apiFormat={}, models={}", request.apiFormat(), models.size()));
+    public Mono<AiHttpClient.ChannelModelsResult> refreshChannelModels(PersistenceDtos.ChannelModelRefreshRequest request) {
+        return aiHttpClient.fetchChannelModelList(request.baseUrl(), request.apiKey(), request.apiFormat())
+                .doOnSuccess(result -> log.info("拉取渠道模型列表成功: apiFormat={}, models={}, groupedModels={}",
+                        request.apiFormat(), result.models().size(), result.modelGroups().size()));
     }
 
     /** 删除全站渠道。 */
@@ -231,12 +237,19 @@ public class PersistenceService {
                     : teamRepository.listPreferences(scope.teamId())
                         .filter(item -> "model".equals(item.getString("resourceType")) && item.getBooleanValue("isDefault"))
                         .map(item -> item.getString("resourceId")).collectList();
-            return defaultModelIds.flatMap(defaults -> repository.listPlatformAiModelConfigs()
-                    .filter(record -> scope.teamId() == 0 || java.util.Objects.equals(record.getTeamId(), scope.teamId()))
-                    .map(record -> {
-                        if (scope.teamId() > 0) record.setDefaultModel(defaults.contains(record.getModelConfigId()));
-                        return modelConfigDto(record);
-                    }).collectList());
+            Mono<Map<String, com.novanovastudio.dto.ModelStatsDtos.ModelSuccessRateStats>> statsMono = modelSuccessRateService == null
+                    ? Mono.just(Map.of())
+                    : modelSuccessRateService.getSuccessRateStatsMap();
+            return Mono.zip(defaultModelIds, statsMono).flatMap(tuple -> {
+                List<String> defaults = tuple.getT1();
+                Map<String, com.novanovastudio.dto.ModelStatsDtos.ModelSuccessRateStats> statsByModelConfigId = tuple.getT2();
+                return repository.listPlatformAiModelConfigs()
+                        .filter(record -> scope.teamId() == 0 || java.util.Objects.equals(record.getTeamId(), scope.teamId()))
+                        .map(record -> {
+                            if (scope.teamId() > 0) record.setDefaultModel(defaults.contains(record.getModelConfigId()));
+                            return modelConfigDto(record, statsByModelConfigId.get(record.getModelConfigId()));
+                        }).collectList();
+            });
         });
     }
 
@@ -297,6 +310,7 @@ public class PersistenceService {
                     record.setCustomModelConfig(JSON.toJSONString(normalizeCustomModelConfig(request.modelType(), isCustomModel, capabilities, request.customModelConfig(), videoBillingConfiguration)));
                     record.setDisplayName(normalizeDisplayName(request.displayName(), request.modelName()));
                     record.setModelIcon(normalizeModelIcon(request.modelIcon()));
+                    record.setDescription(normalizeModelDescription(request.description()));
                     return repository.createPlatformAiModelConfig(record)
                             .onErrorMap(DuplicateKeyException.class, exception -> {
                                 // 数据库约束仍负责并发保护，只把同渠道同类型同名模型冲突转换为业务提示。
@@ -359,6 +373,7 @@ public class PersistenceService {
                     record.setCustomModelConfig(JSON.toJSONString(normalizeCustomModelConfig(request.modelType(), isCustomModel, capabilities, request.customModelConfig(), videoBillingConfiguration)));
                     record.setDisplayName(normalizeDisplayName(request.displayName(), record.getModelName()));
                     record.setModelIcon(normalizeModelIcon(request.modelIcon()));
+                    record.setDescription(normalizeModelDescription(request.description()));
                     PersistenceDtos.ModelConfig modelConfig = modelConfigDto(record);
                     return repository.updatePlatformAiModelConfig(record)
                             .then(isModelQueueType(modelConfig.modelType())
@@ -404,6 +419,7 @@ public class PersistenceService {
         record.setBaseUrl(firstNonEmpty(request.baseUrl())); record.setApiKeyEncrypted(encryptedApiKey);
         record.setApiFormat(firstNonEmpty(request.apiFormat(), "openai"));
         record.setModels(JSON.toJSONString(request.models() == null ? List.of() : request.models()));
+        record.setModelGroups(JSON.toJSONString(normalizeModelGroups(request.modelGroups())));
         record.setSortOrder(request.sortOrder() == null ? 0 : request.sortOrder()); record.setStatus(1);
         return record;
     }
@@ -411,11 +427,95 @@ public class PersistenceService {
     /** 构建渠道响应。 */
     private AiTaskDtos.AiChannelConfig channelDto(PersistenceRecords.UserAiChannelRecord record, String apiKey) {
         return new AiTaskDtos.AiChannelConfig(record.getChannelId(), record.getName(), record.getBaseUrl(), apiKey,
-                record.getApiFormat(), parseStringList(record.getModels()));
+                record.getApiFormat(), parseStringList(record.getModels()), parseModelGroups(record.getModelGroups()));
+    }
+
+    /**
+     * 规范化模型分组映射，过滤空模型名与空分组项。
+     *
+     * @param source Map<String, List<String>> 原始模型分组映射
+     * @return Map<String, List<String>> 规范化后的模型分组映射
+     */
+    private static Map<String, List<String>> normalizeModelGroups(Map<String, List<String>> source) {
+        if (source == null || source.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, List<String>> normalized = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> entry : source.entrySet()) {
+            if (!StringUtils.hasText(entry.getKey()) || entry.getValue() == null) {
+                continue;
+            }
+            List<String> groups = entry.getValue().stream()
+                    .filter(StringUtils::hasText)
+                    .map(String::trim)
+                    .distinct()
+                    .toList();
+            if (!groups.isEmpty()) {
+                normalized.put(entry.getKey().trim(), groups);
+            }
+        }
+        return normalized;
+    }
+
+    /**
+     * 解析数据库保存的模型分组映射JSON。
+     *
+     * @param json String 模型分组映射JSON文本
+     * @return Map<String, List<String>> 模型分组映射
+     */
+    private static Map<String, List<String>> parseModelGroups(String json) {
+        if (!StringUtils.hasText(json)) {
+            return Map.of();
+        }
+        try {
+            JSONObject object = JSON.parseObject(json);
+            if (object == null || object.isEmpty()) {
+                return Map.of();
+            }
+            Map<String, List<String>> result = new LinkedHashMap<>();
+            for (String key : object.keySet()) {
+                if (!StringUtils.hasText(key)) {
+                    continue;
+                }
+                JSONArray array = object.getJSONArray(key);
+                if (array == null || array.isEmpty()) {
+                    continue;
+                }
+                List<String> groups = new ArrayList<>();
+                for (int index = 0; index < array.size(); index++) {
+                    String value = array.getString(index);
+                    if (StringUtils.hasText(value)) {
+                        String trimmed = value.trim();
+                        if (!groups.contains(trimmed)) {
+                            groups.add(trimmed);
+                        }
+                    }
+                }
+                if (!groups.isEmpty()) {
+                    result.put(key.trim(), groups);
+                }
+            }
+            return result;
+        } catch (Exception exception) {
+            return Map.of();
+        }
     }
 
     /** 构建模型配置响应。 */
     private PersistenceDtos.ModelConfig modelConfigDto(PersistenceRecords.UserAiModelConfigRecord record) {
+        return modelConfigDto(record, null);
+    }
+
+    /**
+     * 组装携带调用成功率统计的模型配置响应。
+     *
+     * @param record UserAiModelConfigRecord 模型配置持久化记录
+     * @param successRateStats ModelSuccessRateStats 最近窗口成功率统计，无调用记录时为null
+     * @return PersistenceDtos.ModelConfig 模型配置响应
+     */
+    private PersistenceDtos.ModelConfig modelConfigDto(
+            PersistenceRecords.UserAiModelConfigRecord record,
+            com.novanovastudio.dto.ModelStatsDtos.ModelSuccessRateStats successRateStats) {
         return new PersistenceDtos.ModelConfig(record.getModelConfigId(), record.getChannelId(), record.getModelName(), record.getModelType(),
                 parseStringList(record.getCapabilities()), Boolean.TRUE.equals(record.getDefaultModel()), record.getSortOrder(), record.getCreditCost(),
                 thinkingEnabled(record.getThinkingEnabled()), reasoningEffort(record.getReasoningEffort()),
@@ -431,7 +531,9 @@ public class PersistenceService {
                         record.getImageSizeMappings() == null ? null : JSON.parseObject(record.getImageSizeMappings(),
                                 new TypeReference<Map<String, Map<String, String>>>() {})) : null,
                 parseImageBillingConfiguration(record.getImageBillingConfiguration()),
-                record.getEnabled() == null || Boolean.TRUE.equals(record.getEnabled()));
+                record.getEnabled() == null || Boolean.TRUE.equals(record.getEnabled()),
+                record.getDescription(),
+                successRateStats);
     }
 
     /**
@@ -463,6 +565,23 @@ public class PersistenceService {
     }
 
     /**
+     * 规范化模型说明，空白返回 null，超过 500 字符抛出参数异常。
+     *
+     * @param description String 请求模型说明
+     * @return String 规范化后的模型说明，可为 null
+     */
+    private String normalizeModelDescription(String description) {
+        if (description == null || description.isBlank()) {
+            return null;
+        }
+        String trimmed = description.trim();
+        if (trimmed.length() > 500) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.modelDescriptionMustNotExceed500Characters"));
+        }
+        return trimmed;
+    }
+
+    /**
      * 规范化视频模型的模式分辨率分档计费配置。
      *
      * @param modelType String 模型类型
@@ -490,6 +609,17 @@ public class PersistenceService {
         if (minimumDurationSeconds == null || minimumDurationSeconds < 1) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.minimumVideoDurationMustBePositiveIntegerSeconds"));
         }
+        Integer maximumDurationSeconds = configuration.maximumDurationSeconds() == null
+                ? VideoBillingConfiguration.DEFAULT_MAXIMUM_DURATION_SECONDS
+                : configuration.maximumDurationSeconds();
+        if (maximumDurationSeconds != VideoBillingConfiguration.UNLIMITED_MAXIMUM_DURATION_SECONDS) {
+            if (maximumDurationSeconds < 1) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.maximumVideoDurationMustBePositiveIntegerSeconds"));
+            }
+            if (maximumDurationSeconds < minimumDurationSeconds) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.maximumVideoDurationMustNotBeLessThanMinimum"));
+            }
+        }
         Map<String, Map<String, BigDecimal>> inputPrices = configuration.modePrices() == null ? Map.of() : configuration.modePrices();
         if (inputPrices.keySet().stream().anyMatch(mode -> !VideoGenerationMode.isSupported(mode))) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoPriceTableContainsAnUnsupportedMode"));
@@ -515,7 +645,24 @@ public class PersistenceService {
             }
             normalizedPrices.put(mode, Map.copyOf(normalizedModePrices));
         }
-        return new VideoBillingConfiguration(billingUnit, minimumDurationSeconds, Map.copyOf(normalizedPrices));
+        Map<String, BigDecimal> normalizedReferenceVideoInputPrices = new LinkedHashMap<>();
+        Map<String, BigDecimal> inputReferenceVideoPrices = configuration.referenceVideoInputPrices();
+        if (inputReferenceVideoPrices != null && !inputReferenceVideoPrices.isEmpty()) {
+            if (!capabilities.contains(VideoGenerationMode.REFERENCE_TO_VIDEO)) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.onlySelectedModesMayHavePrices"));
+            }
+            for (Map.Entry<String, BigDecimal> entry : inputReferenceVideoPrices.entrySet()) {
+                if (!VideoResolution.isSupported(entry.getKey())) {
+                    throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoPriceTableContainsAnUnsupportedResolution"));
+                }
+                if (entry.getValue() == null || entry.getValue().signum() < 0) {
+                    throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoResolutionPriceMustBeANonnegativeInteger"));
+                }
+                normalizedReferenceVideoInputPrices.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return new VideoBillingConfiguration(billingUnit, minimumDurationSeconds, maximumDurationSeconds,
+                Map.copyOf(normalizedPrices), Map.copyOf(normalizedReferenceVideoInputPrices));
     }
 
     /**
@@ -726,9 +873,24 @@ public class PersistenceService {
                 PersistenceDtos.CustomModelGroupConfig group = normalized.get(mode);
                 VideoGenerationConstraintSupport.validateConfiguration(mode,
                         group == null ? null : group.videoGenerationConstraints(), capabilities, billing);
+                // 设为可开关声音却没把 {{generateAudio}} 写进请求，开关就发不出去
+                if (group != null && VideoAudioSupport.SWITCHABLE.equals(group.videoGenerationConstraints().audioOutput())
+                        && !mentionsGenerateAudio(group.requestTemplate()) && !mentionsGenerateAudio(group.aiRequestPrompt())) {
+                    throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoConstraintAudioPlaceholderMissing", mode));
+                }
             }
         }
         return Map.copyOf(normalized);
+    }
+
+    /**
+     * 自定义模型的请求示例或 AI 构造提示词里有没有写生成音频占位符。
+     *
+     * @param text String 请求示例或 AI 构造提示词
+     * @return boolean 写了 {{generateAudio}} 时为 true
+     */
+    private static boolean mentionsGenerateAudio(String text) {
+        return text != null && text.contains("{{" + VideoAudioSupport.PARAMETER + "}}");
     }
 
     /** 规范化模型自定义JSON请求体参数。 */
@@ -927,7 +1089,7 @@ public class PersistenceService {
         return repository.listPlatformAiChannels()
                 .filter(record -> !SERVER_CHANNEL_ID.equals(record.getChannelId()))
                 .concatMap(record -> decryptSecret(record.getApiKeyEncrypted())
-                        .map(apiKey -> new AiTaskDtos.AiChannelConfig(record.getChannelId(), record.getName(), record.getBaseUrl(), apiKey, record.getApiFormat(), parseStringList(record.getModels()))))
+                        .map(apiKey -> channelDto(record, apiKey)))
                 .collectList();
     }
 
@@ -975,7 +1137,9 @@ public class PersistenceService {
             record.setUserId(userId);
             record.setTitle(metadata.title());
             record.setData(toJson(project));
-            return repository.saveProject(record);
+            return repository.findProjectData(userId, metadata.id()).defaultIfEmpty("")
+                    .flatMap(previous -> repository.saveProject(record).thenReturn(previous))
+                    .flatMap(previous -> releaseRemovedMedia(userId, previous, record.getData()));
         });
     }
 
@@ -998,8 +1162,10 @@ public class PersistenceService {
      * @return Mono<Void> 操作结果
      */
     public Mono<Void> deleteProjects(List<String> ids) {
-        // 批量删除时仍限定当前用户，避免删除他人项目。
-        return currentUserProvider.currentUserId().flatMap(userId -> repository.deleteProjects(userId, ids));
+        // 批量删除时仍限定当前用户，避免删除他人项目。软删除后按引用检查回收已无引用的媒体。
+        return currentUserProvider.currentUserId().flatMap(userId -> repository.listProjectData(userId, ids).collectList()
+                .flatMap(payloads -> repository.deleteProjects(userId, ids)
+                        .then(deleteMediaForUser(userId, MediaStorageKeys.fromPayloads(payloads)))));
     }
 
     /**
@@ -1046,8 +1212,10 @@ public class PersistenceService {
      * @return Mono<Void> 操作结果
      */
     public Mono<Void> deleteAssets(List<String> ids) {
-        // 素材删除限定当前用户范围。
-        return currentUserProvider.currentUserId().flatMap(userId -> repository.deleteAssets(userId, ids));
+        // 素材删除限定当前用户范围。软删除后按引用检查回收已无引用的媒体。
+        return currentUserProvider.currentUserId().flatMap(userId -> repository.listAssetData(userId, ids).collectList()
+                .flatMap(payloads -> repository.deleteAssets(userId, ids)
+                        .then(deleteMediaForUser(userId, MediaStorageKeys.fromPayloads(payloads)))));
     }
 
     /**
@@ -1372,12 +1540,14 @@ public class PersistenceService {
     /**
      * 删除生成记录
      *
-     * @param ids List<String> 记录ID列表
-     * @return Mono<Void> 操作结果
+     * @param ids 记录标识列表
+     * @param storageKeys 界面提交的生成产物候选键
+     * @return 操作结果
      */
-    public Mono<Void> deleteGenerationLogs(List<String> ids) {
-        // 批量删除限定当前用户范围。
-        return currentUserProvider.currentUserId().flatMap(userId -> repository.deleteGenerationLogs(userId, ids));
+    @Transactional
+    public Mono<Void> deleteGenerationLogs(List<String> ids, List<String> storageKeys) {
+        return currentUserProvider.currentUserId().flatMap(userId -> repository.deleteGenerationLogs(userId, ids)
+                .then(Mono.defer(() -> deleteMediaForUser(userId, storageKeys))));
     }
 
     /**
@@ -1419,17 +1589,44 @@ public class PersistenceService {
                                         String objectMimeType = "audio".equals(kind) ? probeResult.mimeType() : storedMimeType;
                                         String objectKey = buildObjectKey(objectStorageConfig, kind, storedFileName, objectMimeType);
                                         Integer actualDuration = probeResult.durationMs();
-                                        return putObject(objectStorageConfig, objectKey, storedBytes, objectMimeType,
+                                        return Mono.usingWhen(
+                                                captureVideoCover(objectStorageConfig, kind, storedBytes, storedFileName),
+                                                coverObjectKey -> putObject(objectStorageConfig, objectKey, storedBytes, objectMimeType,
                                                         StorageFileService.describe(storedFileName, kind, objectMimeType, "upload"))
-                                                .flatMap(publicUrl -> {
-                                                    Integer storedDuration = actualDuration < 0 ? null : actualDuration;
-                                                    PersistenceRecords.MediaFileRecord record = buildMediaRecord(userId, storageKey, kind, null, publicUrl, objectKey, objectStorageConfig, objectMimeType, (long) storedBytes.length, storedWidth, storedHeight, storedDuration, input.metadata());
-                                                    return saveUploadedMedia(record);
-                                                });
+                                                        .flatMap(publicUrl -> {
+                                                            Integer storedDuration = actualDuration < 0 ? null : actualDuration;
+                                                            JSONObject metadata = uploadMediaMetadata(input.metadata(), kind, coverObjectKey);
+                                                            PersistenceRecords.MediaFileRecord record = buildMediaRecord(userId, storageKey, kind, null, publicUrl, objectKey, objectStorageConfig, objectMimeType, (long) storedBytes.length, storedWidth, storedHeight, storedDuration, metadata);
+                                                            return saveUploadedMedia(record);
+                                                        }),
+                                                coverObjectKey -> Mono.empty(),
+                                                (coverObjectKey, error) -> discardVideoCover(objectStorageConfig.id(), coverObjectKey),
+                                                coverObjectKey -> discardVideoCover(objectStorageConfig.id(), coverObjectKey));
                                     });
                                 });
                             });
                         }));
+    }
+
+    /**
+     * 把服务端提取的视频封面关联到上传媒体，保留调用方提供的其他元数据。
+     *
+     * @param source 上传请求中的元数据
+     * @param kind 已规范化的媒体类型
+     * @param coverObjectKey 服务端生成的封面对象键
+     * @return 写入媒体记录的元数据
+     */
+    private JSONObject uploadMediaMetadata(JSONObject source, String kind, String coverObjectKey) {
+        if (!"video".equals(kind)) {
+            return source;
+        }
+        JSONObject metadata = source == null ? new JSONObject() : new JSONObject(source);
+        // 封面对象键由服务端分配，不能直接使用客户端提交的值。
+        metadata.remove("coverObjectKey");
+        if (StringUtils.hasText(coverObjectKey)) {
+            metadata.put("coverObjectKey", coverObjectKey);
+        }
+        return metadata;
     }
 
     /**
@@ -2092,9 +2289,9 @@ public class PersistenceService {
      * @param storageKeys List<String> 媒体存储键列表
      * @return Mono<Void> 操作结果
      */
+    @Transactional
     public Mono<Void> deleteMedia(List<String> storageKeys) {
-        // 删除媒体只移除当前用户的媒体记录。
-        return currentUserProvider.currentUserId().flatMap(userId -> storageBillingService.requestMediaDeletion(userId, storageKeys).then(repository.deleteMedia(userId, storageKeys)));
+        return currentUserProvider.currentUserId().flatMap(userId -> deleteMediaForUser(userId, storageKeys));
     }
 
     /**
@@ -2106,8 +2303,55 @@ public class PersistenceService {
      * @param storageKeys List<String> 媒体存储键列表
      * @return Mono<Void> 删除结果
      */
+    @Transactional
+    /**
+     * 按对象地址回收当前空间中已无引用的媒体。地址对不上已登记文件时不处理。
+     *
+     * @param urls 去掉查询参数后的对象地址
+     * @return 回收完成信号
+     */
+    public Mono<Void> releaseUnreferencedMediaByUrls(List<String> urls) {
+        List<String> normalized = urls == null ? List.of() : urls.stream()
+                .filter(StringUtils::hasText)
+                .map(url -> {
+                    String value = url.trim();
+                    int query = value.indexOf('?');
+                    int hash = value.indexOf('#');
+                    int end = query < 0 ? hash : hash < 0 ? query : Math.min(query, hash);
+                    return end < 0 ? value : value.substring(0, end);
+                })
+                .distinct()
+                .toList();
+        if (normalized.isEmpty()) {
+            return Mono.empty();
+        }
+        return repository.findMediaByUrls(normalized).collectList().flatMap(records -> Flux.fromIterable(records)
+                .groupBy(PersistenceRecords.MediaFileRecord::getUserId)
+                .concatMap(group -> group.map(PersistenceRecords.MediaFileRecord::getStorageKey).collectList()
+                        .flatMap(keys -> deleteMediaForUser(group.key(), keys)))
+                .then());
+    }
+
+    /**
+     * 保存替换快照后，回收旧快照里已经没有引用的媒体。
+     *
+     * @param userId 媒体所属用户
+     * @param previous 保存前快照
+     * @param next 保存后快照
+     * @return 回收完成信号
+     */
+    private Mono<Void> releaseRemovedMedia(Long userId, String previous, String next) {
+        return deleteMediaForUser(userId, MediaStorageKeys.removed(previous, next));
+    }
+
     public Mono<Void> deleteMediaForUser(Long userId, List<String> storageKeys) {
-        return storageBillingService.requestMediaDeletion(userId, storageKeys).then(repository.deleteMedia(userId, storageKeys));
+        if (storageKeys == null || storageKeys.isEmpty()) return Mono.empty();
+        List<String> candidates = storageKeys.stream().filter(StringUtils::hasText).map(String::trim).distinct().toList();
+        return storageBillingService.referencedMediaKeys(userId, candidates).flatMap(referenced -> {
+            List<String> unreferenced = candidates.stream().filter(key -> !referenced.contains(key)).toList();
+            return storageBillingService.requestMediaDeletion(userId, unreferenced)
+                    .then(repository.deleteUntrackedMedia(userId, unreferenced));
+        });
     }
 
     /**
@@ -2616,6 +2860,8 @@ public class PersistenceService {
                         record.setApiKeyEncrypted(encrypted);
                         record.setApiFormat(firstNonEmpty(textField(item, "apiFormat"), "openai"));
                         record.setModels(toJsonArrayString(item.getJSONArray("models")));
+                        JSONObject modelGroups = item.getJSONObject("modelGroups");
+                        record.setModelGroups(modelGroups == null ? "{}" : modelGroups.toJSONString());
                         record.setSortOrder(index);
                         record.setStatus(1);
                         return record;

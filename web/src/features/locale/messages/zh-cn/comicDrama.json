@@ -577,10 +577,12 @@
     "shotDuration": "单镜头时长",
     "shotDurationShort": "简短",
     "shotDurationMedium": "中等",
-    "shotDurationLong": "超长",
+    "shotDurationLong": "较长",
+    "shotDurationExtraLong": "超长 (30s)",
     "shotDurationShortHint": "生成的单个分镜头大约 5 秒，同样的正文会拆成更多镜头",
     "shotDurationMediumHint": "生成的单个分镜头大约 5–8 秒",
-    "shotDurationLongHint": "生成的单个分镜头在 10 秒以上，同样的正文会合并成更少镜头",
+    "shotDurationLongHint": "生成的单个分镜头大约 10–15 秒，同样的正文会合并成更少镜头",
+    "shotDurationExtraLongHint": "生成的单个分镜头固定为 30 秒，适合完整连续动作与长镜头段",
     "tightAndBriskFastPacedDrama": "紧凑利落 (短剧快节奏)",
     "climacticTwistsSuspenseAndRelease": "高潮反转 (悬疑与爆发)",
     "relaxedAndExpressiveEmotionalAtmosphere": "舒缓写意 (情感烘托)",
@@ -997,5 +999,6 @@
     "confirmOverwriteExistingShotsTitle": "确认覆盖原有镜头？",
     "confirmOverwriteExistingShotsContent": "当前范围内原有的 {value0} 个镜头将被替换为 {value1} 个新镜头，关联的 {value2} 个已生成媒体与提示词记录将一并清理。此操作不可逆，是否继续？",
     "confirmOverwriteAction": "确认覆盖生效",
-    "shotDraftReplacedExistingSuccess": "镜头草稿已确认生效，已覆盖替换原有 {value0} 个镜头"
+    "shotDraftReplacedExistingSuccess": "镜头草稿已确认生效，已覆盖替换原有 {value0} 个镜头",
+    "nanaAgent": "Nana助手"
 }

@@ -15,6 +15,7 @@ import com.novanovastudio.ai.AiTaskExecutionContext;
 import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.agent.AgentScopeModelFactory;
 import com.novanovastudio.common.BusinessException;
@@ -65,9 +66,6 @@ import reactor.util.retry.Retry;
 @RequiredArgsConstructor
 @Slf4j
 public class CustomProviderAdapter implements AiProviderAdapter {
-
-    /** 查询轮询最大次数，配合默认轮询间隔约10分钟总超时 */
-    private static final int MAX_POLLING_ATTEMPTS = 120;
 
     /** AI构造请求体返回空内容或非法JSON时的最大重试次数 */
     private static final int BODY_BUILD_MAX_RETRIES = 2;
@@ -182,6 +180,14 @@ public class CustomProviderAdapter implements AiProviderAdapter {
     private Mono<String> submitAndResolveResult(AiTaskExecutionContext context, PersistenceDtos.CustomModelGroupConfig group,
                                              String mode, String taskKind, List<String> referenceUrls, List<String> videoReferenceUrls,
                                              List<String> audioReferenceUrls) {
+        boolean imageTask = AiTaskTypes.IMAGE.equals(taskKind);
+        boolean asyncEnabled = !imageTask || Boolean.TRUE.equals(group.asyncQuery());
+        String existingProviderTaskId = context.existingProviderTaskId();
+        if (asyncEnabled && StringUtils.hasText(group.queryPath()) && StringUtils.hasText(existingProviderTaskId)) {
+            log.info("自定义模型恢复轮询上游任务: taskId={}, taskKind={}, mode={}, providerTaskId={}",
+                    context.task().getId(), taskKind, mode, existingProviderTaskId);
+            return pollQuery(context, group, existingProviderTaskId, taskKind);
+        }
         if (!StringUtils.hasText(group.requestPath())) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.customModelRequestPathIsMissing")));
         }
@@ -208,17 +214,16 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                         return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.customModelRequestFailed", errorMessage)));
                     }
                     String extracted = extractByPath(response, group.resultPath());
-                    boolean imageTask = AiTaskTypes.IMAGE.equals(taskKind);
                     // 提交响应直接给出媒体地址时无需轮询
                     if (isHttpUrl(extracted)) {
                         return Mono.just(extracted);
                     }
                     // 视频沿用"配置查询路径即异步"的隐式判定；图片只看能力级异步开关
-                    boolean asyncEnabled = !imageTask || Boolean.TRUE.equals(group.asyncQuery());
                     if (asyncEnabled && StringUtils.hasText(group.queryPath()) && StringUtils.hasText(extracted)) {
                         log.info("自定义模型提交响应返回任务ID，开始轮询: taskId={}, taskKind={}, mode={}, providerTaskId={}",
                                 context.task().getId(), taskKind, mode, extracted);
-                        return pollQuery(context, group, extracted, taskKind);
+                        return context.recordProviderTaskId(extracted)
+                                .then(pollQuery(context, group, extracted, taskKind));
                     }
                     // 图片同步结果路径可指向纯Base64或data URL，无需交给文本模型提取HTTP地址。
                     if (imageTask && StringUtils.hasText(extracted)) {
@@ -272,9 +277,11 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         // 查询请求体只构造一次：AI构造模式避免每轮重复调用LLM，模板模式渲染结果幂等。
         Mono<JSONObject> bodyMono = resolveQueryBody(context, group, taskId).cache();
         AtomicReference<JSONObject> lastResponse = new AtomicReference<>();
-        // 进度只增不减，渠道偶尔回退时不让前端百分比跳动。
-        AtomicInteger lastProgress = new AtomicInteger(20);
-        Mono<String> polling = Flux.range(0, MAX_POLLING_ATTEMPTS)
+        // 进度只增不减，渠道偶尔回退或重启恢复时不让前端百分比倒退。
+        int initialProgress = context.task().getProgress() == null ? 20 : Math.max(20, Math.min(95, context.task().getProgress()));
+        AtomicInteger lastProgress = new AtomicInteger(initialProgress);
+        int maxAttempts = AiTaskPollingSupport.maxPollingAttempts(properties, taskKind);
+        Mono<String> polling = Flux.range(0, maxAttempts)
                 .concatMap(attempt -> Mono.delay(interval)
                         .then(context.isCancelRequested())
                         .<JSONObject>flatMap(cancelRequested -> {
@@ -320,12 +327,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
      * @return int 进度，1 到 95
      */
     private static int providerProgress(JSONObject response, int fallback) {
-        Integer value = response == null ? null : response.getInteger("progress");
-        if (value == null && response != null) {
-            JSONObject data = response.getJSONObject("data");
-            value = data == null ? null : data.getInteger("progress");
-        }
-        int progress = value == null ? fallback : value;
+        int progress = AiTaskPollingSupport.readProgress(response, fallback);
         return Math.max(1, Math.min(95, progress));
     }
 
@@ -368,7 +370,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                                                 String userPrompt, String purpose, List<String> referenceUrls,
                                                 List<String> videoReferenceUrls, List<String> audioReferenceUrls, String taskId) {
         String prompt = "你是AI请求体构造助手。请严格按用户要求构造JSON请求体对象。\n\n"
-                + "用户构造要求：\n" + renderPromptPlaceholders(userPrompt, group) + "\n\n"
+                + "用户构造要求：\n" + renderPromptPlaceholders(userPrompt, group, generateAudioPlaceholder(context)) + "\n\n"
                 + "本次请求信息：\n" + describeRequestParameters(context, group, referenceUrls, videoReferenceUrls, audioReferenceUrls, taskId) + "\n\n"
                 + "【约束规则】：严格仅包含用户构造要求或示例中明确需要的字段，严禁自行扩展未提及的额外字段（如 count、batch 等）。\n"
                 + "【重要】请求模型名称必须原样使用「请求模型名称」给出的值，不得改写、缩写或推测变体。\n"
@@ -411,17 +413,29 @@ public class CustomProviderAdapter implements AiProviderAdapter {
      *
      * @param userPrompt 用户配置的AI构造提示词
      * @param group      PersistenceDtos.CustomModelGroupConfig 当前能力或模式配置
+     * @param generateAudio Boolean 视频任务的生成音频开关，非视频任务为空（不替换 {{generateAudio}}）
      * @return String 替换后的提示词
      */
-    private static String renderPromptPlaceholders(String userPrompt, PersistenceDtos.CustomModelGroupConfig group) {
+    private static String renderPromptPlaceholders(String userPrompt, PersistenceDtos.CustomModelGroupConfig group, Boolean generateAudio) {
         if (!StringUtils.hasText(userPrompt)) {
             return userPrompt;
         }
         String requestModelName = group.requestModelName();
-        if (!StringUtils.hasText(requestModelName)) {
-            return userPrompt;
+        String rendered = StringUtils.hasText(requestModelName) ? userPrompt.replace("{{model}}", escapeJsonString(requestModelName)) : userPrompt;
+        return generateAudio == null ? rendered : rendered.replace("{{generateAudio}}", String.valueOf(generateAudio));
+    }
+
+    /**
+     * 视频任务「生成音频」占位符的值：按本次开关，没传按开启（接口只认布尔时不能给 null）；非视频任务为空。
+     *
+     * @param context AiTaskExecutionContext AI任务执行上下文
+     * @return Boolean 占位符值
+     */
+    private static Boolean generateAudioPlaceholder(AiTaskExecutionContext context) {
+        if (!AiTaskTypes.VIDEO.equals(context.task().getTaskType())) {
+            return null;
         }
-        return userPrompt.replace("{{model}}", escapeJsonString(requestModelName));
+        return !Boolean.FALSE.equals(VideoAudioSupport.requested(context.request().parameters()));
     }
 
     /**
@@ -510,6 +524,11 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         String seconds = AiTaskParameterReader.stringParameter(parameters, "seconds", "");
         if (StringUtils.hasText(seconds)) {
             builder.append("- 时长(秒): ").append(seconds).append('\n');
+        }
+        Boolean generateAudio = AiTaskTypes.VIDEO.equals(context.task().getTaskType()) ? VideoAudioSupport.requested(parameters) : null;
+        if (generateAudio != null) {
+            builder.append("- 生成音频: ").append(generateAudio ? "开启" : "关闭")
+                    .append("（接口有生成声音、音效或背景音乐的开关字段时按此填写，没有时不要编造字段）").append('\n');
         }
         if (AiTaskTypes.IMAGE.equals(context.task().getTaskType())) {
             builder.append("- 数量: ").append(AiTaskParameterReader.intParameter(parameters, "count", 1, 1, 10)).append('\n');
@@ -669,6 +688,10 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         String seconds = AiTaskParameterReader.stringParameter(parameters, "seconds", "");
         if (StringUtils.hasText(seconds)) {
             placeholders.put("seconds", seconds);
+        }
+        Boolean generateAudio = generateAudioPlaceholder(context);
+        if (generateAudio != null) {
+            placeholders.put(VideoAudioSupport.PARAMETER, generateAudio);
         }
         placeholders.put("count", AiTaskParameterReader.intParameter(parameters, "count", 1, 1, 10));
         if (StringUtils.hasText(taskId)) {

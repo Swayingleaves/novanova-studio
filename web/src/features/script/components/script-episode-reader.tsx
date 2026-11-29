@@ -7,9 +7,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { App, Button, Empty, Modal, Spin } from "antd";
 import { ArrowLeft, ArrowRight, Bot, Pencil, Plus, Sparkles, X } from "lucide-react";
 
-import { createScriptScene } from "../lib/script-episode-editing";
+import { createScriptScene, replaceScriptBlock } from "../lib/script-episode-editing";
 import { useScriptStore } from "../stores/use-script-store";
-import type { ScriptBlock, ScriptCharacter } from "../types";
+import type { ScriptBlock, ScriptCharacter, ScriptScene } from "../types";
 import { EpisodeDetailEditor } from "./section-editors";
 import { ScriptAiPanel } from "./script-ai-panel";
 import styles from "./script-episode-reader.module.css";
@@ -17,7 +17,47 @@ import styles from "./script-episode-reader.module.css";
 const getBlockLabels = (translate = translateMessage): Record<ScriptBlock["blockType"], string> => ({ action: translate("script.action"), dialogue: translate("script.dialogue"), narration: translate("script.narration"), transition: translate("script.transition") });
 const getStatusLabels = (translate = translateMessage) => ({ planning: translate("script.planning"), draft: translate("script.draft"), complete: translate("script.completed") });
 
-/** 按分集浏览封面与场次，并在弹窗中编辑指定卡片。 */
+/** 按单集目标时长与各场正文权重估算每场秒数；未设目标时长时按每 5 字约 1 秒估算。 */
+function estimateSceneSeconds(scenes: ScriptScene[], targetDurationSeconds: number): number[] {
+    if (!scenes.length) return [];
+    const weights = scenes.map((scene) => scene.blocks.reduce((sum, block) => sum + Math.max(12, block.content.trim().length), 0));
+    const totalWeight = weights.reduce((sum, value) => sum + value, 0);
+    if (targetDurationSeconds > 0) {
+        if (totalWeight <= 0) {
+            const even = Math.max(5, Math.round(targetDurationSeconds / scenes.length));
+            return scenes.map(() => even);
+        }
+        return weights.map((weight) => Math.max(5, Math.round((targetDurationSeconds * (weight || 12)) / totalWeight)));
+    }
+    return weights.map((weight) => (weight > 0 ? Math.max(5, Math.round(weight / 5)) : 0));
+}
+
+/** 汇总本场明确配置及对白中出现的出场人物名称（去重）。 */
+function resolveSceneCharacterNames(scene: ScriptScene, characters: ScriptCharacter[]): string[] {
+    const idSet = new Set<string>(scene.characterIds || []);
+    for (const block of scene.blocks) {
+        if (block.blockType === "dialogue" && block.characterId) idSet.add(block.characterId);
+    }
+    const nameMap = new Map(characters.map((character) => [character.id, character.name]));
+    const names: string[] = [];
+    for (const id of idSet) {
+        const name = nameMap.get(id)?.trim();
+        if (name && !names.includes(name)) names.push(name);
+    }
+    return names;
+}
+
+/** 合并本场「启下」与「转场说明」，避免重复文本。 */
+function buildSceneNextSummary(scene: ScriptScene): string {
+    const next = scene.nextRelation?.trim() || "";
+    const transition = scene.transitionDescription?.trim() || "";
+    if (!next) return transition;
+    if (!transition || next.includes(transition)) return next;
+    if (transition.includes(next)) return transition;
+    return `${next} · ${transition}`;
+}
+
+/** 按分集浏览封面与场次，支持卡片内原地微调及完整结构弹窗编辑。 */
 export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneEditRequestId, onSceneEditRequestHandled, onSelectEpisode, onSelectScene, onOpenAiGeneration }: { selectedEpisodeId: string; selectedSceneId: string; sceneEditRequestId: string; onSceneEditRequestHandled: () => void; onSelectEpisode: (episodeId: string) => void; onSelectScene: (sceneId: string, episodeId?: string) => void; onOpenAiGeneration: () => void }) {
     const translate = useTranslation();
     const { message, modal } = App.useApp();
@@ -30,8 +70,11 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
     const [loadError, setLoadError] = useState("");
     const [editingPage, setEditingPage] = useState<{ episodeId: string; sceneId: string } | null>(null);
     const [aiPage, setAiPage] = useState<{ episodeId: string; sceneId: string } | null>(null);
+    const [editingBlock, setEditingBlock] = useState<{ sceneId: string; blockId: string; value: string } | null>(null);
+    const [editingGoal, setEditingGoal] = useState<{ sceneId: string; value: string } | null>(null);
     const trackRef = useRef<HTMLDivElement>(null);
     const pageRefs = useRef<Array<HTMLElement | null>>([]);
+    const pillRefs = useRef<Array<HTMLButtonElement | null>>([]);
     const scrollingRef = useRef(false);
     const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const wheelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -53,6 +96,8 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
             : { targetType: "episode" as const, targetId: selectedEpisodeId, label: detail?.episode.title || translate("script.untitledEpisode") }
         : null;
     const totalPages = (scenes?.length || 0) + 1;
+    const targetDurationSeconds = currentEpisode?.targetDurationSeconds ?? detail?.episode.targetDurationSeconds ?? 0;
+    const estimatedDurations = estimateSceneSeconds(scenes || [], targetDurationSeconds);
     pageIndexRef.current = pageIndex;
     selectionRef.current = { episodeId: selectedEpisodeId, sceneId: selectedSceneId };
 
@@ -74,7 +119,15 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
     useEffect(() => {
         setEditingPage(null);
         setAiPage(null);
+        setEditingBlock(null);
+        setEditingGoal(null);
     }, [selectedEpisodeId]);
+
+    useEffect(() => {
+        setEditingBlock(null);
+        setEditingGoal(null);
+        pillRefs.current[pageIndex]?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+    }, [pageIndex]);
 
     useEffect(() => {
         if (sceneEditRequestId && sceneEditRequestId === selectedSceneId) {
@@ -177,6 +230,32 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
         setEditingPage({ episodeId: detail.episode.id, sceneId: scene.id });
     };
 
+    /** 在场次卡片内直接保存单块正文微调。 */
+    const saveInlineBlock = (sceneId: string, block: ScriptBlock, nextContent: string) => {
+        if (!detail) return;
+        const trimmed = nextContent.trim();
+        updateEpisode({
+            ...detail,
+            scenes: detail.scenes.map((scene) => scene.id === sceneId
+                ? { ...scene, blocks: replaceScriptBlock(scene.blocks, { ...block, content: trimmed }) }
+                : scene),
+        });
+        setEditingBlock(null);
+        message.success(translate("script.blockSavedInline"));
+    };
+
+    /** 在场次卡片头部直接保存本场意图。 */
+    const saveInlineGoal = (sceneId: string, nextGoal: string) => {
+        if (!detail) return;
+        updateEpisode({
+            ...detail,
+            scenes: detail.scenes.map((scene) => scene.id === sceneId
+                ? { ...scene, sceneGoal: nextGoal.trim() }
+                : scene),
+        });
+        setEditingGoal(null);
+    };
+
     const confirmDeleteScene = (sceneId: string) => {
         if (!detail) return;
         const sceneIndex = detail.scenes.findIndex((scene) => scene.id === sceneId);
@@ -219,11 +298,17 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
         if (event.key === "End") { event.preventDefault(); selectPage(totalPages - 1); }
     };
 
+    const formatDurationTag = (seconds: number) => seconds % 60 === 0
+        ? translate("script.targetDurationCountMinutes_9ce3ae", { value0: seconds / 60 })
+        : translate("script.targetDurationCountSeconds", { value0: seconds });
+
+    const coverEpisode = currentEpisode ?? detail?.episode;
+
     return <section className={styles.reader} onKeyDown={onKeyDown} tabIndex={-1} aria-label={translate("script.episodeScriptReader")}>
         <header className={styles.header}>
             <div className="min-w-0"><h2 className="truncate text-base font-semibold text-[var(--studio-ink)]">{detail ? translate("script.episodeCountCount", { value0: currentEpisode?.episodeNumber ?? detail.episode.episodeNumber, value1: detail.episode.title }) : translate("script.episodeScript_110f7a")}</h2><p className="mt-1 truncate text-xs text-[var(--studio-muted)]">{currentScene ? translate("script.sceneCountCount", { value0: currentScene.sceneNumber, value1: currentScene.title }) : detail ? getStatusLabels(translate)[detail.episode.completionStatus] : translate("script.selectAnEpisodeToStartWriting")}</p></div>
-            {/* 宽屏下右侧常驻「AI剧本助手」，这个入口只在窄屏（面板隐藏时）保留 */}
-            <Button className="xl:hidden" size="small" icon={<Bot className="size-4" />} onClick={onOpenAiGeneration}>{translate("script.generateWithAi")}</Button>
+            {/* 宽屏下右侧常驻「Nana助手」，这个入口只在窄屏（面板隐藏时）保留 */}
+            <Button className="xl:hidden!" size="small" icon={<Bot className="size-4" />} onClick={onOpenAiGeneration}>{translate("script.generateWithAi")}</Button>
         </header>
         {!selectedEpisodeId ? <div className="flex min-h-0 flex-1 items-center justify-center p-6"><button type="button" className={styles.newEpisodeCard} onClick={addEpisode} aria-label={translate("script.addEpisode")}><Plus className="size-9" aria-hidden="true" /><span className="text-base font-semibold">{translate("script.addEpisode")}</span><span className="text-xs text-[var(--studio-faint)]">{translate("script.createYourFirstEpisodeToStartWriting")}</span></button></div>
             : loadError ? <div className="flex min-h-0 flex-1 items-center justify-center"><Empty description={loadError}><Button onClick={() => { setLoadError(""); void loadEpisode(selectedEpisodeId).catch((error: unknown) => setLoadError(error instanceof Error ? error.message : translate("script.couldNotLoadEpisodeText"))); }}>{translate("script.reloadEpisode")}</Button></Empty></div>
@@ -231,22 +316,179 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
                     <div className={styles.stage} tabIndex={0} aria-label={translate("script.scriptCardsUseTheLeftAndRightArrowKeysTo")}>
                         <div ref={trackRef} className={styles.track} onScroll={onScroll}>
                             <article ref={(element) => { pageRefs.current[0] = element; }} className={`${styles.page} ${pageIndex === 0 ? styles.active : ""} ${pageIndex > 1 ? styles.distant : ""}`}>
-                                <div className={`${styles.card} ${styles.cover}`}><span className={styles.eyebrow}>{translate("script.episodeCount_0399e1", { value0: currentEpisode?.episodeNumber ?? detail.episode.episodeNumber })}</span><h3>{detail.episode.title || translate("script.untitledEpisode")}</h3><span className={styles.rule} /><p className={styles.synopsis}>{detail.episode.summary || translate("script.noEpisodeSummaryYet")}</p><div className={styles.tags}><span>{translate("script.countScenes_e0fd98", { value0: scenes?.length || 0 })}</span><span>{getStatusLabels(translate)[detail.episode.completionStatus]}</span>{detail.episode.targetDurationSeconds > 0 ? <span>{translate("script.targetDurationCountMinutes_9ce3ae", { value0: Math.ceil(detail.episode.targetDurationSeconds / 60) })}</span> : null}</div>{scenes?.length ? null : <button type="button" className={styles.addCard} onClick={addScene} aria-label={translate("script.addScene")}><Plus className="size-5" aria-hidden="true" /><span>{translate("script.addScene")}</span></button>}{pageIndex === 1 ? <button type="button" className={styles.previewTarget} aria-label={translate("script.viewEpisodeCover")} onClick={() => selectPage(0)} /> : null}<div className={styles.cardActions}><button type="button" className={styles.cardAction} aria-label={translate("script.editEpisodeCover")} onClick={() => setEditingPage({ episodeId: selectedEpisodeId, sceneId: "" })}><Pencil className="size-4" /></button><button type="button" className={styles.cardAction} aria-label={translate("script.generateScenesAndTextForThisEpisodeWithAi")} onClick={() => setAiPage({ episodeId: selectedEpisodeId, sceneId: "" })}><Sparkles className="size-4" /></button></div></div>
-                            </article>
-                            {scenes?.map((scene, index) => <article key={scene.id} ref={(element) => { pageRefs.current[index + 1] = element; }} className={`${styles.page} ${pageIndex === index + 1 ? styles.active : ""} ${Math.abs(pageIndex - index - 1) > 1 ? styles.distant : ""}`}>
-                                <div className={styles.card}>
-                                    <header className={styles.sceneHeader}><span className={styles.eyebrow}>{translate("script.sceneCount_306fbf", { value0: scene.sceneNumber })}</span><h3>{scene.title || translate("script.untitledScene")}</h3><div className={styles.metadata}><span>{project.locations.find((location) => location.id === scene.locationId)?.name || translate("script.locationNotSet")}</span><span>·</span><span>{scene.timeDescription || translate("script.timeNotSet")}</span><span>·</span><span>{({ interior: translate("script.interior"), exterior: translate("script.exterior"), mixed: translate("script.mixed") })[scene.interiorExterior]}</span></div></header>
-                                    <div className={styles.body}>{scene.blocks.length ? scene.blocks.map((block) => <ScriptReadingBlock key={block.id} block={block} characters={project.characters} />) : <p className="text-sm text-[var(--studio-muted)]">{translate("script.thisSceneHasNoTextYetSwitchToEditMode")}</p>}</div>
-                                    {Math.abs(pageIndex - index - 1) === 1 ? <button type="button" className={styles.previewTarget} aria-label={translate("script.viewSceneCount", { value0: scene.sceneNumber })} onClick={() => selectPage(index + 1)} /> : null}
-                                    <div className={styles.cardActions}><button type="button" className={styles.cardAction} aria-label={translate("script.editSceneCount", { value0: scene.sceneNumber })} onClick={() => setEditingPage({ episodeId: selectedEpisodeId, sceneId: scene.id })}><Pencil className="size-4" /></button><button type="button" className={styles.cardAction} aria-label={translate("script.useAiOnSceneCount", { value0: scene.sceneNumber })} onClick={() => setAiPage({ episodeId: selectedEpisodeId, sceneId: scene.id })}><Sparkles className="size-4" /></button></div>
-                                    <button type="button" className={styles.sceneDelete} aria-label={translate("script.deleteSceneCount_bd555e", { value0: scene.sceneNumber })} onClick={() => confirmDeleteScene(scene.id)}><X className="size-4" /></button>
+                                <div className={`${styles.card} ${styles.cover}`}>
+                                    <span className={styles.eyebrow}>{translate("script.episodeCount_0399e1", { value0: coverEpisode?.episodeNumber ?? detail.episode.episodeNumber })}</span>
+                                    <h3>{coverEpisode?.title || translate("script.untitledEpisode")}</h3>
+                                    <span className={styles.rule} />
+                                    <p className={styles.synopsis}>{coverEpisode?.summary || translate("script.noEpisodeSummaryYet")}</p>
+                                    {coverEpisode?.climax?.trim() || coverEpisode?.endingHook?.trim() ? (
+                                        <div className={styles.coverHighlights}>
+                                            {coverEpisode.climax?.trim() ? <div className={styles.coverHighlight}><span className={styles.coverHighlightLabel}>{translate("script.climax")}：</span>{coverEpisode.climax}</div> : null}
+                                            {coverEpisode.endingHook?.trim() ? <div className={styles.coverHighlight}><span className={`${styles.coverHighlightLabel} ${styles.coverHighlightHook}`}>{translate("script.cliffhanger")}：</span>{coverEpisode.endingHook}</div> : null}
+                                        </div>
+                                    ) : null}
+                                    <div className={styles.tags}>
+                                        <span>{translate("script.countScenes_e0fd98", { value0: scenes?.length || 0 })}</span>
+                                        <span>{getStatusLabels(translate)[detail.episode.completionStatus]}</span>
+                                        {targetDurationSeconds > 0 ? <span>{formatDurationTag(targetDurationSeconds)}</span> : null}
+                                    </div>
+                                    {scenes?.length ? null : <button type="button" className={styles.addCard} onClick={addScene} aria-label={translate("script.addScene")}><Plus className="size-5" aria-hidden="true" /><span>{translate("script.addScene")}</span></button>}
+                                    {pageIndex === 1 ? <button type="button" className={styles.previewTarget} aria-label={translate("script.viewEpisodeCover")} onClick={() => selectPage(0)} /> : null}
+                                    <div className={styles.cardActions}>
+                                        <button type="button" className={styles.cardAction} aria-label={translate("script.editEpisodeCover")} onClick={() => setEditingPage({ episodeId: selectedEpisodeId, sceneId: "" })}><Pencil className="size-4" /></button>
+                                        <button type="button" className={styles.cardAction} aria-label={translate("script.generateScenesAndTextForThisEpisodeWithAi")} onClick={() => setAiPage({ episodeId: selectedEpisodeId, sceneId: "" })}><Sparkles className="size-4" /></button>
+                                    </div>
                                 </div>
-                            </article>)}
+                            </article>
+                            {scenes?.map((scene, index) => {
+                                const isActiveCard = pageIndex === index + 1;
+                                const isPeekCard = Math.abs(pageIndex - index - 1) === 1;
+                                const characterNames = resolveSceneCharacterNames(scene, project.characters);
+                                const estimatedSec = estimatedDurations[index] || 0;
+                                const intentText = scene.sceneGoal?.trim() || scene.actionSummary?.trim() || "";
+                                const prevSummary = scene.previousRelation?.trim() || "";
+                                const nextSummary = buildSceneNextSummary(scene);
+                                const isEditingThisGoal = isActiveCard && editingGoal?.sceneId === scene.id;
+
+                                return <article key={scene.id} ref={(element) => { pageRefs.current[index + 1] = element; }} className={`${styles.page} ${isActiveCard ? styles.active : ""} ${Math.abs(pageIndex - index - 1) > 1 ? styles.distant : ""}`}>
+                                    <div className={styles.card}>
+                                        <header className={styles.sceneHeader}>
+                                            <div className={styles.sceneTopBar}>
+                                                <div className={styles.sceneBadgeGroup}>
+                                                    <span className={styles.eyebrow}>{translate("script.sceneCount_306fbf", { value0: scene.sceneNumber })}</span>
+                                                    {estimatedSec > 0 ? <span className={styles.durationPill}>{translate("script.estimatedSceneSeconds", { value0: estimatedSec })}</span> : null}
+                                                </div>
+                                                {isActiveCard ? (
+                                                    <div className={styles.sceneHeaderActions}>
+                                                        <button type="button" className={styles.headerActionBtn} aria-label={translate("script.useAiOnSceneCount", { value0: scene.sceneNumber })} onClick={() => setAiPage({ episodeId: selectedEpisodeId, sceneId: scene.id })}>
+                                                            <Sparkles className="size-3.5" />
+                                                            <span className={styles.headerActionText}>{translate("script.askAiForScene")}</span>
+                                                        </button>
+                                                        <button type="button" className={styles.headerActionBtn} aria-label={translate("script.editSceneCount", { value0: scene.sceneNumber })} onClick={() => setEditingPage({ episodeId: selectedEpisodeId, sceneId: scene.id })}>
+                                                            <Pencil className="size-3.5" />
+                                                            <span className={styles.headerActionText}>{translate("script.edit")}</span>
+                                                        </button>
+                                                        <button type="button" className={styles.headerIconBtn} aria-label={translate("script.deleteSceneCount_bd555e", { value0: scene.sceneNumber })} onClick={() => confirmDeleteScene(scene.id)}>
+                                                            <X className="size-4" />
+                                                        </button>
+                                                    </div>
+                                                ) : null}
+                                            </div>
+                                            <h3>{scene.title || translate("script.untitledScene")}</h3>
+                                            <div className={styles.metadataRow}>
+                                                <span>{project.locations.find((location) => location.id === scene.locationId)?.name || translate("script.locationNotSet")}</span>
+                                                <span>·</span>
+                                                <span>{scene.timeDescription || translate("script.timeNotSet")}</span>
+                                                <span>·</span>
+                                                <span>{({ interior: translate("script.interior"), exterior: translate("script.exterior"), mixed: translate("script.mixed") })[scene.interiorExterior]}</span>
+                                                {characterNames.length ? <>
+                                                    <span className={styles.metaDivider}>|</span>
+                                                    <div className={styles.characterPills}>
+                                                        {characterNames.map((name) => <span key={name} className={styles.characterPill}>{name}</span>)}
+                                                    </div>
+                                                </> : null}
+                                            </div>
+                                            {isEditingThisGoal ? (
+                                                <div className={styles.goalBox}>
+                                                    <textarea
+                                                        rows={2}
+                                                        autoFocus
+                                                        className={styles.inlineTextarea}
+                                                        value={editingGoal.value}
+                                                        onChange={(event) => setEditingGoal({ sceneId: scene.id, value: event.target.value })}
+                                                        onKeyDown={(event) => {
+                                                            if (event.key === "Escape") { event.preventDefault(); setEditingGoal(null); }
+                                                            if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); saveInlineGoal(scene.id, editingGoal.value); }
+                                                        }}
+                                                    />
+                                                    <div className={styles.inlineActions}>
+                                                        <button type="button" className={styles.inlineCancelBtn} onClick={() => setEditingGoal(null)}>{translate("script.cancel")}</button>
+                                                        <button type="button" className={styles.inlineSaveBtn} onClick={() => saveInlineGoal(scene.id, editingGoal.value)}>{translate("script.save")}</button>
+                                                    </div>
+                                                </div>
+                                            ) : isActiveCard ? (
+                                                <button
+                                                    type="button"
+                                                    className={`${styles.goalBox} ${styles.goalBoxInteractive} ${intentText ? "" : styles.goalBoxEmpty}`}
+                                                    onClick={() => setEditingGoal({ sceneId: scene.id, value: scene.sceneGoal || "" })}
+                                                >
+                                                    <span className={styles.goalLabel}>{translate("script.sceneIntent")}：</span>
+                                                    <span>{intentText || translate("script.sceneIntentEmpty")}</span>
+                                                </button>
+                                            ) : intentText ? (
+                                                <div className={styles.goalBox}>
+                                                    <span className={styles.goalLabel}>{translate("script.sceneIntent")}：</span>
+                                                    <span>{intentText}</span>
+                                                </div>
+                                            ) : null}
+                                        </header>
+
+                                        <div className={styles.body}>
+                                            {scene.blocks.length ? scene.blocks.map((block) => (
+                                                <ScriptReadingBlock
+                                                    key={block.id}
+                                                    block={block}
+                                                    characters={project.characters}
+                                                    canInlineEdit={isActiveCard}
+                                                    editingValue={editingBlock?.sceneId === scene.id && editingBlock.blockId === block.id ? editingBlock.value : null}
+                                                    onStartEdit={() => setEditingBlock({ sceneId: scene.id, blockId: block.id, value: block.content })}
+                                                    onChangeEdit={(value) => setEditingBlock({ sceneId: scene.id, blockId: block.id, value })}
+                                                    onCancelEdit={() => setEditingBlock(null)}
+                                                    onSaveEdit={(value) => saveInlineBlock(scene.id, block, value)}
+                                                />
+                                            )) : <p className="text-sm text-[var(--studio-muted)]">{translate("script.thisSceneHasNoTextYetSwitchToEditMode")}</p>}
+                                        </div>
+
+                                        <footer className={styles.sceneFooter}>
+                                            {prevSummary || nextSummary ? <>
+                                                {prevSummary ? <div className={styles.sceneLinkLine} title={prevSummary}><span className={styles.scenePrevLabel}>{translate("script.scenePrevLink")}：</span><span className={styles.sceneLinkText}>{prevSummary}</span></div> : null}
+                                                {nextSummary ? <div className={styles.sceneLinkLine} title={nextSummary}><span className={styles.sceneNextLabel}>{translate("script.sceneNextLink")} ↳</span><span className={styles.sceneLinkText}>{nextSummary}</span></div> : null}
+                                            </> : (
+                                                <button type="button" className={styles.sceneLinkEmptyBtn} onClick={() => setEditingPage({ episodeId: selectedEpisodeId, sceneId: scene.id })}>
+                                                    {translate("script.sceneLinkEmpty")}
+                                                </button>
+                                            )}
+                                        </footer>
+
+                                        {isPeekCard ? <button type="button" className={styles.previewTarget} aria-label={translate("script.viewSceneCount", { value0: scene.sceneNumber })} onClick={() => selectPage(index + 1)} /> : null}
+                                    </div>
+                                </article>;
+                            })}
                         </div>
                         <button type="button" className={`${styles.sideArrow} ${styles.previous}`} aria-label={translate("script.previousPage")} disabled={!pageIndex && !previousEpisode} onClick={() => void selectPreviousPage()}><ArrowLeft className="size-5" /></button>
                         <button type="button" className={`${styles.sideArrow} ${styles.next}`} aria-label={translate("script.nextPage")} disabled={pageIndex === totalPages - 1 && !nextEpisode} onClick={selectNextPage}><ArrowRight className="size-5" /></button>
                     </div>
-                    <footer className={styles.footer}><Button aria-label={translate("script.previousPage")} icon={<ArrowLeft className="size-4" />} disabled={!pageIndex && !previousEpisode} onClick={() => void selectPreviousPage()} /><input type="range" min={0} max={totalPages - 1} value={pageIndex} onChange={(event) => selectPage(Number(event.target.value))} aria-label={translate("script.goToEpisodePage")} className={styles.progress} /><span className="text-xs tabular-nums text-[var(--studio-muted)]">{pageIndex + 1} / {totalPages}</span><Button aria-label={translate("script.nextPage")} icon={<ArrowRight className="size-4" />} disabled={pageIndex === totalPages - 1 && !nextEpisode} onClick={selectNextPage} /></footer>
+                    <footer className={styles.footer}>
+                        <Button aria-label={translate("script.previousPage")} icon={<ArrowLeft className="size-4" />} disabled={!pageIndex && !previousEpisode} onClick={() => void selectPreviousPage()} />
+                        <div className={styles.scenePills} role="tablist" aria-label={translate("script.goToEpisodePage")}>
+                            <button
+                                ref={(element) => { pillRefs.current[0] = element; }}
+                                type="button"
+                                role="tab"
+                                aria-selected={pageIndex === 0}
+                                className={`${styles.scenePill} ${pageIndex === 0 ? styles.scenePillActive : ""}`}
+                                onClick={() => selectPage(0)}
+                            >
+                                {translate("script.episodeCoverShort")}
+                            </button>
+                            {scenes?.map((scene, index) => (
+                                <button
+                                    key={scene.id}
+                                    ref={(element) => { pillRefs.current[index + 1] = element; }}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={pageIndex === index + 1}
+                                    className={`${styles.scenePill} ${pageIndex === index + 1 ? styles.scenePillActive : ""}`}
+                                    title={translate("script.sceneCountCount", { value0: scene.sceneNumber, value1: scene.title || translate("script.untitledScene") })}
+                                    onClick={() => selectPage(index + 1)}
+                                >
+                                    {translate("script.sceneCountCount", { value0: scene.sceneNumber, value1: scene.title || translate("script.untitledScene") })}
+                                </button>
+                            ))}
+                        </div>
+                        <span className={styles.pageCounter}>{pageIndex + 1} / {totalPages}</span>
+                        <Button aria-label={translate("script.nextPage")} icon={<ArrowRight className="size-4" />} disabled={pageIndex === totalPages - 1 && !nextEpisode} onClick={selectNextPage} />
+                    </footer>
                     <Modal title={editingPage?.sceneId ? translate("script.editSceneCountCount", { value0: editingScene?.sceneNumber ?? "", value1: editingScene?.title || translate("script.untitledScene") }) : translate("script.editEpisodeCover")} open={Boolean(editingPage && editingPage.episodeId === selectedEpisodeId && (!editingPage.sceneId || editingScene))} onCancel={() => setEditingPage(null)} footer={null} width={900} styles={{ body: { maxHeight: "70vh", overflowY: "auto" } }} destroyOnHidden>
                         {editingPage && editingPage.episodeId === selectedEpisodeId && (!editingPage.sceneId || editingScene) ? <EpisodeDetailEditor detail={currentEpisode ? { ...detail, episode: currentEpisode } : detail} sceneId={editingPage.sceneId || undefined} onChange={updateEpisode} onDelete={() => { setEditingPage(null); confirmDelete(); }} onSelectScene={(sceneId) => { onSelectScene(sceneId); setEditingPage({ episodeId: selectedEpisodeId, sceneId }); }} /> : null}
                     </Modal>
@@ -257,9 +499,59 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
     </section>;
 }
 
-/** 根据正文块类型排版阅读内容。 */
-function ScriptReadingBlock({ block, characters }: { block: ScriptBlock; characters: ScriptCharacter[] }) {
+/** 根据正文块类型排版阅读内容，并支持在当前场次卡片内原地微调。 */
+function ScriptReadingBlock({
+    block,
+    characters,
+    canInlineEdit,
+    editingValue,
+    onStartEdit,
+    onChangeEdit,
+    onCancelEdit,
+    onSaveEdit,
+}: {
+    block: ScriptBlock;
+    characters: ScriptCharacter[];
+    canInlineEdit: boolean;
+    editingValue: string | null;
+    onStartEdit: () => void;
+    onChangeEdit: (value: string) => void;
+    onCancelEdit: () => void;
+    onSaveEdit: (value: string) => void;
+}) {
     const translate = useTranslation();
     const speaker = block.blockType === "dialogue" ? characters.find((character) => character.id === block.characterId)?.name || translate("script.noCharacterSelected") : "";
-    return <div className={`${styles.block} ${styles[block.blockType]}`}><span className={styles.blockLabel}>{speaker || getBlockLabels(translate)[block.blockType]}{block.origin === "adapted" ? <span className={styles.blockOrigin}>{translate("script.adaptation")}</span> : null}</span><p>{block.content || translate("script.noCountContentYet", { value0: getBlockLabels(translate)[block.blockType] })}</p></div>;
+    const isEditing = editingValue !== null;
+    return <div className={`${styles.block} ${styles[block.blockType]}`}>
+        <div className={styles.blockHeader}>
+            <span className={styles.blockLabel}>
+                {speaker || getBlockLabels(translate)[block.blockType]}
+                {block.origin === "adapted" ? <span className={styles.blockOrigin}>{translate("script.adaptation")}</span> : null}
+            </span>
+            {canInlineEdit && !isEditing ? (
+                <button type="button" className={styles.inlineEditTrigger} onClick={onStartEdit}>
+                    {translate("script.quickEditBlock")}
+                </button>
+            ) : null}
+        </div>
+        {isEditing ? <>
+            <textarea
+                rows={Math.min(6, Math.max(2, Math.ceil(editingValue.length / 32)))}
+                autoFocus
+                className={styles.inlineTextarea}
+                value={editingValue}
+                onChange={(event) => onChangeEdit(event.target.value)}
+                onKeyDown={(event) => {
+                    if (event.key === "Escape") { event.preventDefault(); onCancelEdit(); }
+                    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); onSaveEdit(editingValue); }
+                }}
+            />
+            <div className={styles.inlineActions}>
+                <button type="button" className={styles.inlineCancelBtn} onClick={onCancelEdit}>{translate("script.cancel")}</button>
+                <button type="button" className={styles.inlineSaveBtn} onClick={() => onSaveEdit(editingValue)}>{translate("script.save")}</button>
+            </div>
+        </> : (
+            <p>{block.content || translate("script.noCountContentYet", { value0: getBlockLabels(translate)[block.blockType] })}</p>
+        )}
+    </div>;
 }

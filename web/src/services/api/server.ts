@@ -105,6 +105,7 @@ export type ServerAiTask = {
     status: ServerAiTaskStatus;
     progress: number;
     providerRequestSent?: boolean;
+    canRequery?: boolean;
     requestData: unknown;
     resultData?: unknown;
     errorMessage?: string;
@@ -208,11 +209,14 @@ export type GenerationStyleOption = {
     id: number;
     name: string;
     generationType: GenerationStyleType;
+    thumbnailVersion?: string;
     coverUrl: string;
     category: string;
 };
 
 export type ServerGenerationStyle = GenerationStyleSnapshot & {
+    thumbnailVersion?: string;
+    coverRevision: string;
     coverUrl: string;
     category: string;
     status: number;
@@ -228,6 +232,19 @@ export type GenerationStyleListResponse = {
 
 export type GenerationStyleOptionListResponse = {
     styles: GenerationStyleOption[];
+};
+
+/** 单个模型在最近统计窗口内的调用成功率快照。 */
+export type ModelSuccessRateStats = {
+    successRate: number;
+    succeededCount: number;
+    totalCount: number;
+    windowDays: number;
+};
+
+/** 平台模型成功率统计配置。 */
+export type ModelStatsSettings = {
+    successRateWindowDays: number;
 };
 
 export type ServerAiModelList = {
@@ -247,6 +264,8 @@ export type ServerAiModelList = {
         videoGenerationConstraints: Partial<Record<VideoGenerationMode, VideoGenerationConstraints>>;
         imageBillingConfiguration: ImageBillingConfiguration | null;
         icon: string | null;
+        description?: string | null;
+        successRateStats?: ModelSuccessRateStats | null;
     }>;
     imageModels: string[];
     videoModels: string[];
@@ -317,6 +336,7 @@ export type ServerChannel = {
     apiKey: string;
     apiFormat: ApiCallFormat;
     models: string[];
+    modelGroups?: Record<string, string[]>;
 };
 
 /** 渠道列表响应 */
@@ -326,6 +346,7 @@ export type ServerChannelList = {
 
 export type ServerChannelModelList = {
     models: string[];
+    modelGroups?: Record<string, string[]>;
 };
 
 /** 平台 OAuth 渠道配置，配置由管理后台维护，替代 .env 中的固定配置。 */
@@ -467,8 +488,10 @@ export type ServerModelConfig = {
     imageBillingConfiguration: ImageBillingConfiguration | null;
     displayName: string | null;
     modelIcon: string | null;
+    description?: string | null;
     isCustomModel: boolean;
     customModelConfig: Record<string, CustomModelGroupConfig>;
+    successRateStats?: ModelSuccessRateStats | null;
 };
 
 export type CreditSettings = {
@@ -626,6 +649,10 @@ export type ServerAdminTaskRecord = ServerTaskRecord & {
     username: string | null;
     nickname: string | null;
     email: string | null;
+    channelName?: string | null;
+    referenceImageUrls?: string[];
+    referenceVideoUrls?: string[];
+    referenceAudioUrls?: string[];
 };
 
 export type ServerAdminTaskRecordList = {
@@ -852,6 +879,14 @@ export function changeCurrentUserPassword(input: { currentPassword: string; newP
     return serverPost("/auth/changePassword", input);
 }
 
+export function sendBindEmailCode(email: string) {
+    return serverPost("/auth/sendBindEmailCode", { email });
+}
+
+export function bindCurrentUserEmail(input: { email: string; code: string }) {
+    return serverPost<ServerUserProfile>("/auth/bindEmail", input);
+}
+
 export function listServerUsers(params: { page: number; pageSize: number; filterTeamId?: number; keyword?: string; userId?: string; role?: string; status?: number; createdAfter?: string; createdBefore?: string }) {
     const query = new URLSearchParams({ page: String(params.page), pageSize: String(params.pageSize) });
     if (params.filterTeamId !== undefined) query.set("filterTeamId", String(params.filterTeamId));
@@ -931,6 +966,10 @@ export type SystemNotification = {
     id: number;
     title: string;
     content: string;
+    imageUrl?: string | null;
+    actionLabel?: string | null;
+    targetPath?: string | null;
+    targetModel?: string | null;
     priority: "normal" | "high";
     status: number;
     publishedAt?: string;
@@ -1316,18 +1355,51 @@ export type ServerGenerationStyleInput = {
     generationType: GenerationStyleType;
     name: string;
     stylePrompt: string;
-    coverUrl: string;
+    coverUrl?: string;
+    coverThumbnail?: string;
     category: string;
     status?: number;
     sortOrder?: number;
 };
 
-export function createAdminGenerationStyle(input: Omit<ServerGenerationStyleInput, "id">) {
+export function createAdminGenerationStyle(input: Omit<ServerGenerationStyleInput, "id"> & { coverUrl: string }) {
     return serverPost("/admin/style/createStyle", input);
 }
 
 export function updateAdminGenerationStyle(input: ServerGenerationStyleInput & { id: number }) {
     return serverPost("/admin/style/updateStyle", input);
+}
+
+export function replaceAdminGenerationStyleCover(input: { id: number; coverRevision: string; coverUrl: string; coverThumbnail: string }) {
+    return serverPost("/admin/style/replaceCover", input);
+}
+
+export async function readAdminGenerationStyleCover(style: Pick<ServerGenerationStyle, "id" | "coverRevision">) {
+    const query = new URLSearchParams({ styleId: String(style.id), coverRevision: style.coverRevision });
+    const response = await requestServer(`/admin/style/readCoverForCompression?${query}`, { method: "GET" });
+    if (response.status === 204) return null;
+    if (response.ok) return response.blob();
+    const error = (await response.json().catch(() => null)) as ApiResponse<unknown> | null;
+    throw new Error(error?.msg || translate("administration.failedToCompressStyleCover"));
+}
+
+export function getGenerationStyleCoverPreview(styleId: number, admin: boolean, signal: AbortSignal) {
+    return serverGet<string>(`${admin ? "/admin" : ""}/style/getCoverPreview?styleId=${styleId}`, { signal });
+}
+
+const pendingStyleThumbnails = new Map<string, Promise<Blob | null>>();
+
+export function getGenerationStyleThumbnail(styleId: number, version: string, admin: boolean) {
+    const query = new URLSearchParams({ styleId: String(styleId), version });
+    const path = `${admin ? "/admin" : ""}/style/getCoverThumbnail?${query}`;
+    const key = JSON.stringify([path, useTeamStore.getState().team?.id, getAuthToken()]);
+    const pending = pendingStyleThumbnails.get(key);
+    if (pending) return pending;
+    const request = requestServer(path, { method: "GET", cache: "default" })
+        .then((response) => response.ok ? response.blob() : null)
+        .finally(() => pendingStyleThumbnails.delete(key));
+    pendingStyleThumbnails.set(key, request);
+    return request;
 }
 
 export function updateAdminGenerationStyleStatus(id: number, status: number) {
@@ -1342,7 +1414,15 @@ export function listAdminNotifications() {
     return serverGet<{ notifications: SystemNotification[] }>("/admin/notification/list");
 }
 
-export function createAdminNotification(input: { title: string; content?: string; priority?: string }) {
+export function createAdminNotification(input: {
+    title?: string;
+    content?: string;
+    imageUrl?: string | null;
+    actionLabel?: string | null;
+    targetPath?: string | null;
+    targetModel?: string | null;
+    priority?: string;
+}) {
     return serverPost("/admin/notification/create", input);
 }
 
@@ -1350,7 +1430,15 @@ export function publishAdminNotification(id: number) {
     return serverPost(`/admin/notification/publish?id=${id}`, {});
 }
 
-export function updateAdminNotification(input: { id: number; title: string; content?: string }) {
+export function updateAdminNotification(input: {
+    id: number;
+    title?: string;
+    content?: string;
+    imageUrl?: string | null;
+    actionLabel?: string | null;
+    targetPath?: string | null;
+    targetModel?: string | null;
+}) {
     return serverPost("/admin/notification/update", input);
 }
 
@@ -1427,8 +1515,8 @@ export function renameGenerationLogTitle(id: string, title: string) {
     return serverPost("/generationLogs/renameGenerationLogTitle", { id, title });
 }
 
-export function deleteGenerationLogs(ids: string[]) {
-    return serverPost("/generationLogs/deleteGenerationLogs", { ids });
+export function deleteGenerationLogs(ids: string[], storageKeys: string[] = []) {
+    return serverPost("/generationLogs/deleteGenerationLogs", { ids, storageKeys: [...new Set(storageKeys)] });
 }
 
 export function markGenerationLogViewed(id: string) {
@@ -1569,6 +1657,11 @@ export function markGenerationCancelForfeit(taskIds: string[]) {
     taskIds.forEach((taskId) => generationCancelForfeitTaskIds.add(taskId));
 }
 
+/** 继续查询已失败、但保存了供应商任务号的任务，不重新提交生成。 */
+export function requeryAiTask(taskId: string) {
+    return serverPost<ServerAiTask>("/ai/task/requeryTask", { taskId });
+}
+
 export function cancelAiTask(taskId: string, options: { forfeitRefund?: boolean } = {}) {
     return serverPost<ServerAiTask>("/ai/task/cancelTask", { taskId, forfeitRefund: options.forfeitRefund === true });
 }
@@ -1700,6 +1793,7 @@ export function updateModelConfig(
         | "imageBillingConfiguration"
         | "displayName"
         | "modelIcon"
+        | "description"
         | "isCustomModel"
         | "customModelConfig"
     >,
@@ -1721,6 +1815,14 @@ export function getTimeoutSettings() {
 
 export function updateTimeoutSettings(settings: TimeoutSettings) {
     return serverPost<TimeoutSettings>("/config/timeout/updateTimeoutSettings", settings);
+}
+
+export function getModelStatsSettings() {
+    return serverGet<ModelStatsSettings>("/admin/platform/getModelStatsSettings");
+}
+
+export function saveModelStatsSettings(successRateWindowDays: number) {
+    return serverPost<ModelStatsSettings>("/admin/platform/saveModelStatsSettings", { successRateWindowDays });
 }
 
 export function getFirstPurchaseBonusSettings() {
@@ -2100,7 +2202,7 @@ async function requestServer(path: string, init: RequestInit, options: ServerReq
     const response = await fetch(`${serverBaseUrl()}${path}`, {
         ...init,
         headers,
-        cache: "no-store",
+        cache: init.cache ?? "no-store",
         credentials: "include",
     });
     if (response.status === 401 && options.auth !== false && !init.signal?.aborted) {

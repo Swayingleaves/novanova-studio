@@ -164,6 +164,9 @@ public final class PersistenceRecords {
         /** 模型列表JSON */
         private String models;
 
+        /** 模型分组映射JSON */
+        private String modelGroups;
+
         /** 排序值 */
         private Integer sortOrder;
 
@@ -252,6 +255,9 @@ public final class PersistenceRecords {
 
         /** 模型展示图标标识，为空时按模型名或渠道自动匹配，仅影响展示不影响调用 */
         private String modelIcon;
+
+        /** 模型说明，展示在生成页模型选择列表中，为空时不展示 */
+        private String description;
 
         /** 是否启用自定义模型调用，独立于渠道格式，仅图片/视频模型支持 */
         private Boolean isCustomModel;

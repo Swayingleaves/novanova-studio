@@ -24,12 +24,12 @@ import { requestEdit, requestGeneration, requestImageQuestion } from "@/features
 import { requestVideoGeneration, storeGeneratedVideo } from "@/features/generation/api/video";
 import { composeStoryboardPrompts, createStoryboardAssetImageTask, generateStoryboard, readStoryboardAssetImage } from "@/services/api/storyboard";
 import { cancelAiTasksWithRefundPolicy, isSubmittedMediaTask, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
-import { cancelAiTask, createAiTask, getAiTaskInfo, markGenerationCancelForfeit, readAiTaskError, subscribeAiTaskDeltas, waitAiTask, type AiTaskErrorDetails, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server";
+import { cancelAiTask, createAiTask, getAiTaskInfo, listSkills, markGenerationCancelForfeit, readAiTaskError, subscribeAiTaskDeltas, waitAiTask, type AiTaskErrorDetails, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server";
 import { cancelCompositionTask, composeVideo, waitVideoCompositionTask, type VideoCompositionTask } from "@/services/api/video-composition";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
 import { normalizeVideoGenerationCount } from "@/features/generation/components/video-settings-panel";
-import { quoteVideoGeneration } from "@/features/generation/lib/video-billing";
+import { quoteVideoGeneration, reconcileVideoSettingsForModel, resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
 import { defaultConfig, normalizeModelOptionValue, type AiConfig, useConfigStore, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { getImageBlob, resolveImageUrl, reuseOrUploadImage, uploadImage, type UploadedImage } from "@/features/storage/services/image-storage";
 import { stopCanvasAudio } from "../services/canvas-audio-playback";
@@ -75,6 +75,7 @@ import {
 import {
     applyCanvasNodeConfig,
     applyGeneratedImageToBatchNodes,
+    arrangeCanvasAgentTaskNodes,
     createCanvasConnection,
     findCanvasConnectionDropTarget,
     findNonOverlappingCanvasNodePosition,
@@ -97,13 +98,25 @@ import { canvasNodeContainsPoint, planBatchNodesToVideoConnections, readCanvasNo
 import { createFirstLastFrameVideoTemplate } from "../domain/canvas-first-last-frame-template";
 import { ActiveConnectionPath, ConnectionPath } from "../components/canvas-connections";
 import { CanvasChatPanel } from "../components/canvas-chat-panel";
+import type { CanvasAgentSkillOption } from "../components/canvas-agent-composer";
+import { CreationSettingsModal } from "@/features/generation/components/creation-settings-modal";
+import { ModelPicker } from "@/features/settings/components/model-picker";
+import type {
+    CanvasAgentBatchItem,
+    CanvasAgentBatchState,
+    CanvasAgentPendingApproval,
+    CanvasAgentQueuedPrompt,
+    CanvasAssistantReference,
+    CanvasAssistantTraceStep,
+    CanvasDefaultModels,
+} from "../types";
 import type { CanvasImageCropRect } from "../components/canvas-node-crop-dialog";
 import { CanvasThemeProvider, useCanvasTheme } from "../components/canvas-theme-provider";
 import type { CanvasImageSplitParams } from "../components/canvas-node-split-dialog";
 import { readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
 import { buildNodeGenerationContext, buildNodeResponseMessages, hasNodeGenerationInputs, hydrateNodeGenerationContext, resolveNodeGenerationPrompt } from "../components/canvas-node-generation";
 import { CanvasNodeHoverToolbar } from "../components/canvas-node-hover-toolbar";
-import { CanvasNavigationPanel, CanvasStoryboardAssetPreviewDialog, type CanvasNavigationAsset, type CanvasNavigationPanelState, type CanvasNavigationTab } from "../components/canvas-navigation-panel";
+import { CanvasNavigationPanel, CanvasStoryboardAssetPreviewDialog, type CanvasNavigationAsset, type CanvasNavigationPanelState } from "../components/canvas-navigation-panel";
 import { CanvasFlow } from "../components/canvas-flow";
 import { StoryboardWorkspace } from "../components/storyboard-workspace";
 import { StoryboardVideoGenerationModal, type StoryboardVideoGenerationSettings } from "../components/storyboard-video-generation-modal";
@@ -239,7 +252,7 @@ const PROMPT_PANEL_HEIGHT = 196;
 const PROMPT_PANEL_GAP = 16;
 const IMAGE_GENERATION_NODE_WIDTH = 480;
 const IMAGE_GENERATION_NODE_HEIGHT = 330;
-const PROMPT_PANEL_INTERACTION_IGNORE_SELECTOR = '[data-canvas-prompt-panel],[data-canvas-settings-popover],[data-slot="select-content"],.react-flow__node,.ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown';
+const PROMPT_PANEL_INTERACTION_IGNORE_SELECTOR = '[data-canvas-prompt-panel],[data-canvas-settings-popover],[data-model-picker-content],[data-radix-popper-content-wrapper],[data-slot="select-content"],.react-flow__node,.ant-modal,.ant-modal-root,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown';
 const NODE_STATUS_IDLE = "idle" as const;
 const NODE_STATUS_LOADING = "loading" as const;
 const NODE_STATUS_SUCCESS = "success" as const;
@@ -295,7 +308,7 @@ function CanvasWorkspacePage() {
     const containerRef = useRef<HTMLDivElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const mediaUploadScopeRef = useRef<CanvasMediaUploadScope | null>(null);
-    const uploadTargetRef = useRef<{ nodeId?: string; position: CanvasPoint; scope: CanvasMediaUploadScope } | null>(null);
+    const uploadTargetRef = useRef<{ nodeId?: string; position: CanvasPoint; scope: CanvasMediaUploadScope; agentUploadKind?: "image" | "video" } | null>(null);
     useLayoutEffect(() => {
         const scope: CanvasMediaUploadScope = { controller: new AbortController(), messageKeys: new Set(), replacingNodeIds: new Set() };
         mediaUploadScopeRef.current = scope;
@@ -443,13 +456,46 @@ function CanvasWorkspacePage() {
     selectedBackgroundLabelRef.current = selectedBackgroundLabel;
     const [runningNodeId, setRunningNodeId] = useState<string | null>(null);
     const [backgroundMode, setBackgroundMode] = useState<CanvasBackgroundMode>("dots");
+    const [edgeFlowEnabled, setEdgeFlowEnabled] = useState(() => {
+        if (typeof window === "undefined") return false;
+        try {
+            return window.localStorage.getItem("novanova:canvas:edge_flow_enabled") === "1";
+        } catch {
+            return false;
+        }
+    });
+    const toggleEdgeFlow = useCallback(() => {
+        setEdgeFlowEnabled((current) => {
+            const next = !current;
+            try {
+                window.localStorage.setItem("novanova:canvas:edge_flow_enabled", next ? "1" : "0");
+            } catch {
+                // 忽略本地存储异常
+            }
+            return next;
+        });
+    }, []);
     const [showImageInfo, setShowImageInfo] = useState(false);
+    const [canvasDefaultModels, setCanvasDefaultModels] = useState<CanvasDefaultModels>({});
+    const [canvasModelSettingsOpen, setCanvasModelSettingsOpen] = useState(false);
+    const resolvedCanvasTextModel = canvasDefaultModels.textModel || effectiveConfig.textModel;
+    const resolvedCanvasImageModel = canvasDefaultModels.imageModel || effectiveConfig.imageModel;
+    const resolvedCanvasVideoModel = canvasDefaultModels.videoModel || effectiveConfig.videoModel;
+    const canvasEffectiveConfig = useMemo<AiConfig>(
+        () => ({
+            ...effectiveConfig,
+            textModel: resolvedCanvasTextModel,
+            imageModel: resolvedCanvasImageModel,
+            videoModel: resolvedCanvasVideoModel,
+            agentModel: canvasDefaultModels.textModel || effectiveConfig.agentModel || resolvedCanvasTextModel,
+        }),
+        [canvasDefaultModels.textModel, effectiveConfig, resolvedCanvasImageModel, resolvedCanvasTextModel, resolvedCanvasVideoModel],
+    );
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [canvasAssetPickerOpen, setCanvasAssetPickerOpen] = useState(false);
     const [canvasAssetReplaceNodeId, setCanvasAssetReplaceNodeId] = useState<string | null>(null);
     const [navigationPanelState, setNavigationPanelState] = useState<CanvasNavigationPanelState | "hidden">("expanded");
-    const [navigationPanelTab, setNavigationPanelTab] = useState<CanvasNavigationTab>("nodes");
     const [previewAsset, setPreviewAsset] = useState<CanvasNavigationAsset | null>(null);
     const [projectLoaded, setProjectLoaded] = useState(false);
     /** 进入项目后图片等媒体地址还在后台换取，期间不把未水合的地址写回服务端。 */
@@ -474,6 +520,48 @@ function CanvasWorkspacePage() {
     const [agentQueued, setAgentQueued] = useState(false);
     const agentResumeAttemptedRef = useRef(false);
     const { completedThinkings, activeThinking, onThoughtDelta, onThoughtComplete, resetThinkings } = useAgentThinking();
+    const [approvalMode, setApprovalMode] = useState<"auto" | "manual">("manual");
+    const [agentSkillOptions, setAgentSkillOptions] = useState<CanvasAgentSkillOption[]>([]);
+    const [selectedAgentSkill, setSelectedAgentSkill] = useState<CanvasAgentSkillOption | null>(null);
+    const [activeAgentSteps, setActiveAgentSteps] = useState<CanvasAssistantTraceStep[]>([]);
+    const activeAgentStepsRef = useRef<CanvasAssistantTraceStep[]>([]);
+    const latestThinkingsRef = useRef<Array<{ id: string; text: string; durationMs: number }>>([]);
+    /** 当前轮次的计划消息 ID；有值时生成步骤由消息里的时间线呈现，不再重复追加工具对话行。 */
+    const activePlanMessageIdRef = useRef<string | null>(null);
+    const [queuedAgentPrompts, setQueuedAgentPrompts] = useState<CanvasAgentQueuedPrompt[]>([]);
+    const [pendingAgentApproval, setPendingAgentApproval] = useState<CanvasAgentPendingApproval | null>(null);
+
+    latestThinkingsRef.current = [
+        ...completedThinkings.map((item) => ({ id: item.id, text: item.text, durationMs: item.durationMs })),
+        ...(activeThinking ? [{ id: activeThinking.id, text: activeThinking.text, durationMs: activeThinking.durationMs }] : []),
+    ];
+
+    useEffect(() => {
+        if (!assistantMounted || agentSkillOptions.length > 0) return;
+        let cancelled = false;
+        void Promise.all([
+            listSkills("video").catch(() => ({ skills: [] as SkillOption[] })),
+            listSkills("image").catch(() => ({ skills: [] as SkillOption[] })),
+        ]).then(([videoRes, imageRes]) => {
+            if (cancelled) return;
+            const merged = new Map<string, CanvasAgentSkillOption>();
+            for (const item of [...(videoRes.skills || []), ...(imageRes.skills || [])]) {
+                const key = String(item.id);
+                if (!merged.has(key)) {
+                    merged.set(key, {
+                        id: key,
+                        name: item.name,
+                        description: item.description,
+                        targetType: item.targetType,
+                    });
+                }
+            }
+            setAgentSkillOptions(Array.from(merged.values()));
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [agentSkillOptions.length, assistantMounted]);
     const [titleEditing, setTitleEditing] = useState(false);
     const [titleDraft, setTitleDraft] = useState("");
     const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
@@ -499,11 +587,12 @@ function CanvasWorkspacePage() {
     }, []);
     useEffect(() => {
         setNavigationPanelState("expanded");
-        setNavigationPanelTab("nodes");
         setPreviewAsset(null);
+        agentTaskCreatedNodeIdsRef.current = [];
     }, [projectId]);
     const { start: startGenerationRequest, finish: finishGenerationRequest, stopByRunningId: stopRegisteredGenerationRequests, listTargetNodeIds: listGenerationTargetNodeIds, isRunning: isGenerationRunning } = useCanvasGenerationRequests();
 
+    const agentTaskCreatedNodeIdsRef = useRef<string[]>([]);
     const nodesRef = useRef(nodes);
     const connectionsRef = useRef(connections);
     const selectedNodeIdsRef = useRef(selectedNodeIds);
@@ -731,6 +820,7 @@ function CanvasWorkspacePage() {
             setActiveChatId(document.conversation.activeSessionId);
             setBackgroundMode(document.preferences.background);
             setShowImageInfo(document.preferences.showImageInformation);
+            setCanvasDefaultModels(document.preferences.defaultModels || {});
             setViewport({
                 x: document.scene.viewport.offsetX,
                 y: document.scene.viewport.offsetY,
@@ -898,8 +988,9 @@ function CanvasWorkspacePage() {
         updatePreferences(projectId, {
             background: backgroundMode,
             showImageInformation: showImageInfo,
+            defaultModels: canvasDefaultModels,
         });
-    }, [backgroundMode, projectId, projectLoaded, showImageInfo, updatePreferences]);
+    }, [backgroundMode, canvasDefaultModels, projectId, projectLoaded, showImageInfo, updatePreferences]);
 
     useEffect(() => {
         if (!dialogNodeId) setNodeImageSettingsOpen(false);
@@ -1017,7 +1108,7 @@ function CanvasWorkspacePage() {
     const readVideoReferenceAdditionIssue = useCallback((nextNodes: CanvasDomainNode[], nextConnections: CanvasConnection[]) => {
         for (const node of nextNodes) {
             if (!isVideoNode(node)) continue;
-            const config = buildGenerationConfig(effectiveConfig, node, "video");
+            const config = buildGenerationConfig(canvasEffectiveConfig, node, "video");
             if (!readVideoModelConfiguration(config)?.isCustomModel) continue;
             const previous = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, "");
             const next = buildNodeGenerationContext(node.id, nextNodes, nextConnections, "");
@@ -1034,11 +1125,19 @@ function CanvasWorkspacePage() {
         (current: ConnectionHandle, targetNodeId: string) => {
             if (current.nodeId === targetNodeId) return;
 
-            const connection = normalizeCanvasConnection(current.nodeId, targetNodeId, nodesRef.current);
-            if (!connection) {
+            const normalized = normalizeCanvasConnection(current.nodeId, targetNodeId, nodesRef.current);
+            if (!normalized) {
                 message.warning(translate("canvas.configurationNodesCannotConnect"));
                 return;
             }
+            const sourceNode = nodesRef.current.find((node) => node.id === normalized.source.nodeId);
+            const targetNode = nodesRef.current.find((node) => node.id === normalized.target.nodeId);
+            const sourceIsLeftOfTarget = !sourceNode || !targetNode || sourceNode.frame.position.x <= targetNode.frame.position.x;
+            const connection = {
+                ...normalized,
+                source: { ...normalized.source, portId: normalized.source.portId ?? (sourceIsLeftOfTarget ? "right" : "left") },
+                target: { ...normalized.target, portId: normalized.target.portId ?? (sourceIsLeftOfTarget ? "left" : "right") },
+            };
             const errorMessage = readVideoCompositionConnectionError(connection.source.nodeId, connection.target.nodeId, nodesRef.current, connectionsRef.current)
                 || readVideoReferenceAdditionIssue(nodesRef.current, [...connectionsRef.current, { id: "pending", ...connection }]);
             if (errorMessage) {
@@ -1111,6 +1210,15 @@ function CanvasWorkspacePage() {
                 return;
             }
             const defaultStoryboardModel = type === "storyboard" ? normalizeModelOptionValue(effectiveConfig.textModel, effectiveConfig.channels) : "";
+            const hasAudioSource = type === "video" && sourceNodes.some(isAudioNode);
+            const defaultVideoModelSupportsAudio = hasAudioSource
+                && Boolean(effectiveConfig.modelCapabilities.find((item) => item.model === effectiveConfig.videoModel)?.capabilities.includes("audio-input"));
+            const defaultAudioVideoModel = hasAudioSource && !defaultVideoModelSupportsAudio
+                ? effectiveConfig.videoModels.find((candidate) => {
+                      const capabilities = effectiveConfig.modelCapabilities.find((item) => item.model === candidate)?.capabilities || [];
+                      return capabilities.includes("audio-input") && capabilities.includes("reference-to-video");
+                  }) || ""
+                : "";
             const settingGraph = settingGraphSkill
                 ? ({
                       id: settingGraphSkill.id,
@@ -1123,6 +1231,8 @@ function CanvasWorkspacePage() {
             const initialNode = {
                 ...createCanvasNode(type, pending.position, {
                     ...(defaultStoryboardModel ? { model: defaultStoryboardModel } : {}),
+                    ...(defaultAudioVideoModel ? { model: defaultAudioVideoModel } : {}),
+                    ...(hasAudioSource ? { videoGenerationMode: "reference-to-video" as const } : {}),
                     ...(settingGraph ? { settingGraph } : {}),
                     ...(settingGraph ? { count: 1 } : {}),
                 }),
@@ -1157,7 +1267,7 @@ function CanvasWorkspacePage() {
                 }
             }
             const nextConnections = [...connectionsRef.current, ...createdConnections];
-            const referenceIssue = readVideoReferenceAdditionIssue(nodesWithNewNode, nextConnections);
+            const referenceIssue = hasAudioSource ? "" : readVideoReferenceAdditionIssue(nodesWithNewNode, nextConnections);
             if (referenceIssue) {
                 message.warning(referenceIssue);
                 return;
@@ -1172,7 +1282,7 @@ function CanvasWorkspacePage() {
             setPendingConnectionCreate(null);
             setConnecting(null);
         },
-        [effectiveConfig.channels, effectiveConfig.textModel, message, readVideoReferenceAdditionIssue, requestFocusNodes, setConnecting],
+        [effectiveConfig.channels, effectiveConfig.modelCapabilities, effectiveConfig.textModel, effectiveConfig.videoModel, effectiveConfig.videoModels, message, readVideoReferenceAdditionIssue, requestFocusNodes, setConnecting],
     );
 
     const cancelPendingConnectionCreate = useCallback(() => {
@@ -1362,6 +1472,24 @@ function CanvasWorkspacePage() {
         [cancelVideoCompositionTasksForDeletedNodes],
     );
 
+    const finalizeAgentTaskNodesLayout = useCallback(() => {
+        const createdIds = agentTaskCreatedNodeIdsRef.current;
+        if (!createdIds.length) return;
+        agentTaskCreatedNodeIdsRef.current = [];
+        const currentNodes = nodesRef.current;
+        const existingIds = new Set(currentNodes.map((node) => node.id));
+        const aliveCreatedIds = createdIds.filter((id) => existingIds.has(id));
+        if (!aliveCreatedIds.length) return;
+        const arranged = arrangeCanvasAgentTaskNodes(currentNodes, aliveCreatedIds);
+        if (arranged !== currentNodes) {
+            requestFocusNodes(aliveCreatedIds);
+            nodesRef.current = arranged;
+            setNodes(arranged);
+        } else {
+            focusCanvasNodes(aliveCreatedIds);
+        }
+    }, [focusCanvasNodes, requestFocusNodes]);
+
     const applyAgentOps = useCallback(
         async (ops: CanvasAgentOp[] | undefined, signal: AbortSignal) => {
             const safeOps = positionCanvasAgentAddNodeOps(Array.isArray(ops) ? ops.filter((op) => op?.type) : [], getCanvasCenter());
@@ -1370,13 +1498,19 @@ function CanvasWorkspacePage() {
             const stateOps: CanvasAgentOp[] = [];
             safeOps.forEach((operation) => (operation.type === "run_generation" ? generationOps : stateOps).push(operation));
             const next = applyCanvasAgentOps(before, stateOps);
+            const beforeNodeIds = new Set(before.nodes.map((node) => node.id));
+            next.nodes.forEach((node) => {
+                if (!beforeNodeIds.has(node.id) && !agentTaskCreatedNodeIdsRef.current.includes(node.id)) {
+                    agentTaskCreatedNodeIdsRef.current.push(node.id);
+                }
+            });
             for (const operation of generationOps) {
                 if (!operation.nodeId) throw new Error(translate("canvas.generationNodeIDIsRequired"));
                 const target = next.nodes.find((node) => node.id === operation.nodeId);
                 if (!target) throw new Error(translate("canvas.generationNodeNotFound", { value0: operation.nodeId }));
                 const mode = readCanvasGenerationMode(operation.mode ?? target.kind);
                 if (!mode) throw new Error(translate("canvas.useTheStoryboardGenerationActionInsteadOfGenericGeneration"));
-                const generationConfig = buildGenerationConfig(effectiveConfig, target, mode);
+                const generationConfig = buildGenerationConfig(canvasEffectiveConfig, target, mode);
                 if (isAiConfigReady(generationConfig, generationConfig.model)) continue;
                 showMissingAiConfig(mode);
                 throw new Error(translate("settings.contactAdministratorForModel"));
@@ -1428,7 +1562,19 @@ function CanvasWorkspacePage() {
             const targetPosition = position || getCanvasCenter();
             // 工具栏创建时随机错开节点，指定位置创建时仍优先保持落点并自动避开重叠。
             const offset = position ? { x: 0, y: 0 } : { x: (Math.random() - 0.5) * 200, y: (Math.random() - 0.5) * 200 };
-            const newNode = createCanvasNode(type, { x: targetPosition.x + offset.x, y: targetPosition.y + offset.y });
+            const defaultModel =
+                type === "text"
+                    ? resolvedCanvasTextModel
+                    : type === "image"
+                      ? resolvedCanvasImageModel
+                      : type === "video"
+                        ? resolvedCanvasVideoModel
+                        : "";
+            const newNode = createCanvasNode(
+                type,
+                { x: targetPosition.x + offset.x, y: targetPosition.y + offset.y },
+                defaultModel ? { model: normalizeModelOptionValue(defaultModel, effectiveConfig.channels) } : undefined,
+            );
             const safePosition = findNonOverlappingCanvasNodePosition(nodesRef.current, newNode.frame.position, newNode.frame.width, newNode.frame.height);
             const positionedNode = updateCanvasNodeFrame(newNode, { position: safePosition });
 
@@ -1438,7 +1584,7 @@ function CanvasWorkspacePage() {
             setSelectedConnectionId(null);
             setDialogNodeId(type === "background" ? null : positionedNode.id);
         },
-        [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, getCanvasCenter, requestFocusNodes],
+        [effectiveConfig.canvasImageCount, effectiveConfig.channels, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, getCanvasCenter, requestFocusNodes, resolvedCanvasImageModel, resolvedCanvasTextModel, resolvedCanvasVideoModel],
     );
 
     const createFirstLastFrameVideoTemplateNodes = useCallback((position: CanvasPoint) => {
@@ -2212,16 +2358,16 @@ function CanvasWorkspacePage() {
     );
 
     /** 整批完成后一次性插入节点，进度与取消作用域均不进入画布文档。 */
-    const uploadCanvasMediaFiles = useCallback(async (files: File[], position: CanvasPoint) => {
+    const uploadCanvasMediaFiles = useCallback(async (files: File[], position: CanvasPoint, options?: { openNodeDialog?: boolean }) => {
         const scope = mediaUploadScopeRef.current;
-        if (!files.length || !scope || scope.controller.signal.aborted) return;
+        if (!files.length || !scope || scope.controller.signal.aborted) return [] as CanvasDomainNode[];
         const { signal } = scope.controller;
         const messageKey = `canvas-media-upload-${nanoid()}`;
         scope.messageKeys.add(messageKey);
         const showProgress = (completed: number) => message.open({ key: messageKey, type: "loading", duration: 0, content: translate("canvas.mediaUploadProgress", { value0: completed, value1: files.length }) });
         showProgress(0);
         const results = await uploadCanvasFiles(files, uploadCanvasMediaNode, signal, showProgress);
-        if (signal.aborted) return;
+        if (signal.aborted) return [] as CanvasDomainNode[];
         const uploadedNodes: CanvasDomainNode[] = [];
         const failures: Array<{ name: string; reason: string }> = [];
         results.forEach((result, index) => {
@@ -2234,7 +2380,7 @@ function CanvasWorkspacePage() {
             setSelectedNodeIds(new Set(nodeIds));
             setSelectedConnectionId(null);
             setSelectionBox(null);
-            setDialogNodeId(files.length === 1 && !isAudioNode(uploadedNodes[0]) ? nodeIds[0] : null);
+            setDialogNodeId(options?.openNodeDialog === false ? null : files.length === 1 && !isAudioNode(uploadedNodes[0]) ? nodeIds[0] : null);
             requestFocusNodes(nodeIds);
         }
         message.open({
@@ -2250,6 +2396,7 @@ function CanvasWorkspacePage() {
                 {failures.length ? <ul className="mt-2 max-h-40 overflow-y-auto break-words text-xs">{failures.map((failure, index) => <li key={index}>{failure.name}：{failure.reason}</li>)}</ul> : null}
             </div>,
         });
+        return uploadedNodes;
     }, [message, requestFocusNodes, translate]);
 
     /** 将音频裁剪为新节点，并保留原节点的完整媒体与波形。 */
@@ -3237,7 +3384,7 @@ function CanvasWorkspacePage() {
             addAsset({
                 kind: "image",
                 title: node.generation.prompt.slice(0, 24) || translate("canvas.canvasImage"),
-                coverUrl: node.content.source,
+                coverUrl: node.content.storageKey ? "" : node.content.source,
                 tags: [],
                 source: "Canvas",
                 data: {
@@ -3256,7 +3403,7 @@ function CanvasWorkspacePage() {
         [addAsset, message],
     );
 
-    const captureVideoFrame = useCallback(async (node: CanvasVideoNode, video: HTMLVideoElement) => {
+    const captureVideoFrame = useCallback(async (node: CanvasVideoNode, video: HTMLVideoElement | "first" | "last") => {
         const signal = mediaUploadScopeRef.current?.controller.signal;
         if (!signal || signal.aborted) return;
         const { source, storageKey } = node.content;
@@ -3265,7 +3412,7 @@ function CanvasWorkspacePage() {
             return current && isVideoNode(current) && current.content.source === source && current.content.storageKey === storageKey ? current : null;
         };
         try {
-            const videoUrl = video.currentSrc;
+            const videoUrl = typeof video === "string" ? source : video.currentSrc;
             const frame = await captureCanvasVideoFrame(video, async () => {
                 const stored = storageKey ? await getMediaBlob(storageKey) : null;
                 if (stored) return stored;
@@ -3280,7 +3427,7 @@ function CanvasWorkspacePage() {
             const size = fitNodeSize(image.width, image.height);
             const anchor = { x: current.frame.position.x + current.frame.width + CONNECTED_NODE_GAP, y: current.frame.position.y };
             const position = findNonOverlappingCanvasNodePosition(nodesRef.current, anchor, size.width, size.height);
-            const child = updateCanvasNodeFrame({ ...createCanvasNode("image", position, imageAttributes(image)), title: translate("canvas.capturedVideoFrame") }, { position, ...size });
+            const child = updateCanvasNodeFrame({ ...createCanvasNode("image", position, imageAttributes(image)), title: translate(video === "first" ? "canvas.firstFrame" : video === "last" ? "canvas.lastFrame" : "canvas.capturedVideoFrame") }, { position, ...size });
             setNodes((previous) => [...previous, child]);
             setConnections((previous) => [...previous, createRightToLeftConnection(current.id, child.id)]);
             setSelectedNodeIds(new Set([child.id]));
@@ -3315,6 +3462,87 @@ function CanvasWorkspacePage() {
             }
         },
         [message, requestFocusNodes],
+    );
+
+    const reversePromptFromImageNode = useCallback(
+        async (node: CanvasDomainNode) => {
+            if (!isImageNode(node) || !node.content.source) return;
+            const textModel = canvasEffectiveConfig.textModel || canvasEffectiveConfig.model;
+            if (!isAiConfigReady(canvasEffectiveConfig, textModel)) {
+                showMissingAiConfig("text");
+                return;
+            }
+            const textConfig = getCanvasNodeTemplate("text");
+            const childId = nanoid();
+            const position = findNonOverlappingCanvasNodePosition(
+                nodesRef.current,
+                {
+                    x: node.frame.position.x + node.frame.width + CONNECTED_NODE_GAP,
+                    y: node.frame.position.y + node.frame.height / 2 - textConfig.height / 2,
+                },
+                textConfig.width,
+                textConfig.height,
+            );
+            const childNode = updateCanvasNodeFrame(
+                {
+                    ...createCanvasNode("text", { x: 0, y: 0 }, { content: "", status: NODE_STATUS_LOADING, fontSize: 14 }),
+                    id: childId,
+                    title: "反推提示词",
+                },
+                { position, width: textConfig.width, height: textConfig.height },
+            );
+            setNodes((prev) => [...prev, childNode]);
+            setConnections((prev) => [...prev, createRightToLeftConnection(node.id, childId)]);
+            requestFocusNodes([childId]);
+
+            const imageUrl = node.content.objectStorage?.url || (/^https?:\/\//i.test(node.content.source) ? node.content.source : undefined);
+            const reference = {
+                id: node.id,
+                name: node.title || "image.png",
+                mimeType: node.content.mimeType || "image/png",
+                storageKey: node.content.storageKey,
+                url: imageUrl,
+            };
+            const controller = new AbortController();
+            startGenerationRequest(childId, node.id, node.id, controller);
+            try {
+                const task = await createAiTask({
+                    taskType: "text",
+                    prompt: "请仔细观察这张图片，反推出可直接用于 AI 绘图的中文提示词。准确描述画面主体、外观细节、场景环境、构图视角、艺术风格、光线色彩与氛围质感。只返回提示词正文，不要包含解释、前缀或 Markdown 标题。",
+                    model: textModel,
+                    parameters: {
+                        systemPrompt: "你是专业的 AI 绘画提示词反推专家。根据用户提供的图片，输出一段完整、细腻、可直接用于生图的中文提示词正文，不要输出多余解释。",
+                    },
+                    references: [reference],
+                    generationSource: "canvas",
+                });
+                setNodes((prev) => prev.map((item) => (item.id === childId ? updateCanvasNodeExecution(item, { taskId: task.id }) : item)));
+                let streamed = "";
+                const unsubscribe = subscribeAiTaskDeltas((deltaTaskId, delta) => {
+                    if (deltaTaskId !== task.id || controller.signal.aborted) return;
+                    streamed += delta;
+                    setNodes((prev) => prev.map((item) => (item.id === childId ? replaceCanvasNodeWithText(item, streamed, item.title, "running") : item)));
+                });
+                try {
+                    const completed = await waitAiTask(task.id, { signal: controller.signal });
+                    const content = ((completed.resultData as { content?: string } | null)?.content || streamed).trim();
+                    setNodes((prev) => prev.map((item) => (item.id === childId ? replaceCanvasNodeWithText(item, content, item.title, "succeeded") : item)));
+                } finally {
+                    unsubscribe();
+                }
+            } catch (error) {
+                if (isGenerationCanceled(error)) {
+                    setNodes((prev) => prev.map((item) => (item.id === childId ? updateCanvasNodeExecution(item, { phase: "idle", errorMessage: "" }) : item)));
+                    return;
+                }
+                const errorText = error instanceof Error ? error.message : "反推提示词失败";
+                setNodes((prev) => prev.map((item) => (item.id === childId ? updateCanvasNodeExecution(item, { phase: "failed", errorMessage: errorText }) : item)));
+                message.error(errorText);
+            } finally {
+                finishGenerationRequest(childId, controller);
+            }
+        },
+        [canvasEffectiveConfig, finishGenerationRequest, message, requestFocusNodes, showMissingAiConfig, startGenerationRequest],
     );
 
     const splitImageNode = useCallback(
@@ -3364,12 +3592,12 @@ function CanvasWorkspacePage() {
         setNodes((prev) => prev.map((node) => (node.id === nodeId ? applyCanvasNodeAttributes(node, { fontSize }) : node)));
     }, []);
 
-    const handleUploadRequest = useCallback((nodeId?: string, position?: CanvasPoint, accept?: string) => {
+    const handleUploadRequest = useCallback((nodeId?: string, position?: CanvasPoint, accept?: string, agentUploadKind?: "image" | "video") => {
         if (nodeId && useCanvasUiStore.getState().uploadingNodeIds.has(nodeId)) return;
         const input = imageInputRef.current;
         const scope = mediaUploadScopeRef.current;
         if (!input || !scope || scope.controller.signal.aborted) return;
-        uploadTargetRef.current = { nodeId, position: position || getCanvasCenter(), scope };
+        uploadTargetRef.current = { nodeId, position: position || getCanvasCenter(), scope, agentUploadKind };
         input.multiple = !nodeId;
         input.accept = accept || (nodeId && nodesRef.current.some((node) => node.id === nodeId && isAudioNode(node)) ? ".mp3,.wav,audio/mpeg,audio/wav" : "image/*,video/*,.mp3,.wav,audio/mpeg,audio/wav");
         input.click();
@@ -3384,7 +3612,23 @@ function CanvasWorkspacePage() {
             event.target.value = "";
             if (!files.length || !target || target.scope.controller.signal.aborted) return;
             if (!target.nodeId) {
-                void uploadCanvasMediaFiles(files, target.position);
+                const uploaded = await uploadCanvasMediaFiles(files, target.position, { openNodeDialog: !target.agentUploadKind });
+                // 由画布 Agent 对话中的「上传图片 / 上传视频」按钮触发时，上传完毕后自动回复 Agent 继续流程。
+                if (target.agentUploadKind && uploaded.length > 0) {
+                    const refs: CanvasAssistantReference[] = uploaded.map((node) => ({
+                        id: node.id,
+                        type: node.kind,
+                        title: node.title.trim() || (node.kind === "video" ? "视频" : "图片"),
+                        dataUrl: isImageNode(node) || isVideoNode(node) ? node.content.source || undefined : undefined,
+                        storageKey: isImageNode(node) || isVideoNode(node) ? node.content.storageKey : undefined,
+                        objectStorage: isImageNode(node) || isVideoNode(node) ? node.content.objectStorage : undefined,
+                    }));
+                    const displayText = target.agentUploadKind === "video" ? "已上传参考视频" : "已上传产品图片";
+                    const agentText = `${displayText}：${uploaded.map((node) => `${node.title || node.id}（节点ID: ${node.id}）`).join("、")}`;
+                    window.setTimeout(() => {
+                        void dispatchCanvasAgentPromptRef.current(displayText, refs, [], [], agentText);
+                    }, 60);
+                }
                 return;
             }
             const file = files[0];
@@ -3580,6 +3824,91 @@ function CanvasWorkspacePage() {
         [updateAssistantSession],
     );
 
+    /** 就地更新最后一条满足条件的消息上的执行计划，计划随消息持久化。 */
+    const updateMessagePlan = useCallback(
+        (sessionId: string, match: (plan: CanvasAgentBatchState) => boolean, updater: (plan: CanvasAgentBatchState) => CanvasAgentBatchState) => {
+            updateAssistantSession(sessionId, (session) => {
+                const index = session.messages.findLastIndex((item) => Boolean(item.plan) && match(item.plan as CanvasAgentBatchState));
+                if (index < 0) return session;
+                const current = session.messages[index].plan as CanvasAgentBatchState;
+                const next = updater(current);
+                if (next === current) return session;
+                return {
+                    ...session,
+                    messages: session.messages.map((item, idx) => (idx === index ? { ...item, plan: next } : item)),
+                    updatedAt: new Date().toISOString(),
+                };
+            });
+        },
+        [updateAssistantSession],
+    );
+
+    /** 把新计划挂到指定消息上，消息不存在时忽略。 */
+    const attachMessagePlan = useCallback(
+        (sessionId: string, messageId: string, plan: CanvasAgentBatchState) => {
+            updateAssistantSession(sessionId, (session) => {
+                const index = session.messages.findIndex((item) => item.id === messageId);
+                if (index < 0) return session;
+                return {
+                    ...session,
+                    messages: session.messages.map((item, idx) => (idx === index ? { ...item, plan } : item)),
+                    updatedAt: new Date().toISOString(),
+                };
+            });
+        },
+        [updateAssistantSession],
+    );
+
+    /** 生成类工具调用并入计划时间线，没有计划时在消息上补一个。 */
+    const mergeGenerationCallIntoPlan = useCallback(
+        (sessionId: string, messageId: string, call: { callId: string; taskId?: string; label: string }) => {
+            updateAssistantSession(sessionId, (session) => {
+                // 优先落在当前消息的计划上，其次才复用仍在执行的计划，避免并到上一轮残留的计划里。
+                let index = session.messages.findIndex((item) => item.id === messageId && Boolean(item.plan));
+                if (index < 0) index = session.messages.findLastIndex((item) => item.plan?.status === "running");
+                if (index < 0) index = session.messages.findIndex((item) => item.id === messageId);
+                if (index < 0) return session;
+                const current = session.messages[index].plan;
+                const items = current ? [...current.items] : [];
+                let targetIndex = items.findIndex(
+                    (item) => item.callId === call.callId || (call.taskId && item.taskId === call.taskId) || item.taskId === call.callId,
+                );
+                if (targetIndex < 0) targetIndex = items.findIndex((item) => !item.callId && /^任务\s+\d+$/.test(item.label));
+                if (targetIndex >= 0) {
+                    items[targetIndex] = {
+                        ...items[targetIndex],
+                        taskId: items[targetIndex].taskId || call.taskId || call.callId,
+                        callId: call.callId,
+                        label: call.label,
+                        status: "running",
+                    };
+                } else {
+                    items.push({ index: items.length + 1, taskId: call.taskId || call.callId, callId: call.callId, label: call.label, status: "running" });
+                }
+                const plan: CanvasAgentBatchState = current
+                    ? { ...current, status: "running", items }
+                    : { batchId: `batch-${Date.now()}`, title: "批量生成", status: "running", startedAt: Date.now(), items };
+                return {
+                    ...session,
+                    messages: session.messages.map((item, idx) => (idx === index ? { ...item, plan } : item)),
+                    updatedAt: new Date().toISOString(),
+                };
+            });
+        },
+        [updateAssistantSession],
+    );
+
+    /** 轮次结束时把仍在运行的步骤收敛为成功；取消或报错时收敛为对应终态。 */
+    const terminateActivePlan = useCallback(
+        (sessionId: string, status: "done" | "failed" | "canceled") => {
+            updateMessagePlan(sessionId, (plan) => plan.status === "running", (plan) => settlePlan({
+                ...plan,
+                items: plan.items.map((item) => (item.status === "running" || item.status === "pending" ? { ...item, status } : item)),
+            }));
+        },
+        [updateMessagePlan],
+    );
+
     const {
         sendMessage: sendAgentMessage,
         cancelMessage: cancelAgentMessage,
@@ -3588,9 +3917,14 @@ function CanvasWorkspacePage() {
         detachRequest: detachAgentRequest,
         readActiveToolCallIds,
         readAttachedRequestId,
+        resolveApproval: resolveAgentApproval,
     } = useAgentSSE({
         snapshot: agentSnapshot,
+        approvalMode,
         onApplyOps: applyAgentOps,
+        onApprovalRequired: (approval) => {
+            setPendingAgentApproval(approval);
+        },
         onToolExecute: (call) => {
             // 工具开始执行时保留当前流式规划对话，并追加与图片/视频页一致的工具调用对话行。
             resetTextStream(true);
@@ -3604,9 +3938,56 @@ function CanvasWorkspacePage() {
                 progress: 0,
             });
             const lines = buildActivityDialogueLines([activity]);
-            if (lines[0]) {
+            const stepLabel = lines[0] || call.name;
+            const nextSteps: CanvasAssistantTraceStep[] = [
+                ...activeAgentStepsRef.current.filter((step) => step.callId !== call.callId),
+                { callId: call.callId, name: call.name, label: stepLabel, status: "running" },
+            ];
+            activeAgentStepsRef.current = nextSteps;
+            setActiveAgentSteps(nextSteps);
+            const isGenerationCall = call.name === "canvas_generate_image" || call.name === "canvas_generate_video" || call.name === "canvas_run_generation";
+            // 计划模式下生成步骤已经由时间线逐条呈现，不再往正文重复追加一行工具调用。
+            if (lines[0] && !(isGenerationCall && activePlanMessageIdRef.current)) {
                 appendCanvasDialogueLine(sessionId, lines[0]);
             }
+            if (!isGenerationCall) return;
+            const taskName = typeof call.arguments.title === "string" && call.arguments.title.trim()
+                ? call.arguments.title.trim()
+                : generationTaskName(call.name);
+            const title = activity.description ? `${taskName}（${activity.description}）` : taskName;
+            const planMessageId = activePlanMessageIdRef.current || activeAgentAssistantMessageIdRef.current;
+            if (!planMessageId) return;
+            mergeGenerationCallIntoPlan(sessionId, planMessageId, {
+                callId: call.callId,
+                taskId: extractPlanTaskIdFromCallId(call.callId),
+                label: title,
+            });
+        },
+        onToolResult: (callId, ok, _resultMessage, data) => {
+            setPendingAgentApproval((current) => (current?.callId === callId ? null : current));
+            const nextSteps: CanvasAssistantTraceStep[] = activeAgentStepsRef.current.map((step) =>
+                step.callId === callId ? { ...step, status: ok ? "done" : "error" } : step,
+            );
+            activeAgentStepsRef.current = nextSteps;
+            setActiveAgentSteps(nextSteps);
+            const sessionId = activeAgentSessionIdRef.current;
+            if (!sessionId) return;
+            const createdNodeId = typeof data?.nodeId === "string" ? data.nodeId : undefined;
+            const extractedTaskId = extractPlanTaskIdFromCallId(callId);
+            updateMessagePlan(
+                sessionId,
+                (plan) => plan.items.some(
+                    (item) => item.callId === callId || item.taskId === callId || (extractedTaskId && item.taskId === extractedTaskId),
+                ),
+                (plan) => settlePlan({
+                    ...plan,
+                    items: plan.items.map((item) =>
+                        item.callId === callId || item.taskId === callId || (extractedTaskId && item.taskId === extractedTaskId)
+                            ? { ...item, status: ok ? "done" : "failed", ...(createdNodeId ? { nodeId: createdNodeId } : {}) }
+                            : item,
+                    ),
+                }),
+            );
         },
         onTextDelta: (_messageId, delta) => {
             const sessionId = activeAgentSessionIdRef.current;
@@ -3618,8 +3999,26 @@ function CanvasWorkspacePage() {
         onThoughtDelta,
         onThoughtComplete,
         onTaskComplete: (_messageId, text, action) => {
+            const capturedTrace =
+                latestThinkingsRef.current.length > 0 || activeAgentStepsRef.current.length > 0
+                    ? {
+                          thinkings: latestThinkingsRef.current.map((item) => ({ ...item })),
+                          steps: activeAgentStepsRef.current.map((step) => ({
+                              ...step,
+                              status: step.status === "running" ? ("done" as const) : step.status,
+                          })),
+                      }
+                    : undefined;
             resetThinkings();
+            activeAgentStepsRef.current = [];
+            setActiveAgentSteps([]);
+            setPendingAgentApproval(null);
             const sessionId = activeAgentSessionIdRef.current;
+            if (sessionId) {
+                terminateActivePlan(sessionId, "done");
+                activePlanMessageIdRef.current = null;
+            }
+            finalizeAgentTaskNodesLayout();
             if (!sessionId) return;
             const displayMessageId = activeAgentAssistantMessageIdRef.current || nanoid();
             activeAgentAssistantMessageIdRef.current = displayMessageId;
@@ -3631,34 +4030,61 @@ function CanvasWorkspacePage() {
             if (isGenericPlanSummary) {
                 // 保留已展示的多行规划与执行对话，并将“正在… ”收敛为“已…。”，避免被机械汇总覆写。
                 resetTextStream(true);
-                updateAssistantSession(sessionId, (session) => ({
-                    ...session,
-                    messages: session.messages.map((item) => {
-                        if (item.id !== displayMessageId) return item;
-                        const settledText = item.text
-                            .split("\n")
-                            .map((line) => (/^正在.+…$/.test(line) ? `已${line.slice(2, -1)}。` : line))
-                            .join("\n");
-                        return {
-                            ...item,
-                            text: settledText,
-                            ...(action?.type === "choice" && action.options?.length
-                                ? { action: { type: action.type, options: action.options } }
-                                : {}),
-                        };
-                    }),
-                    updatedAt: new Date().toISOString(),
-                }));
+                updateAssistantSession(sessionId, (session) => {
+                    const hasDisplayMsg = session.messages.some((item) => item.id === displayMessageId);
+                    const targetId = hasDisplayMsg
+                        ? displayMessageId
+                        : [...session.messages].reverse().find((item) => item.role === "assistant")?.id;
+                    return {
+                        ...session,
+                        messages: session.messages.map((item) => {
+                            if (item.id !== targetId) return item;
+                            const settledText = item.text
+                                .split("\n")
+                                .map((line) => (/^正在.+…$/.test(line) ? `已${line.slice(2, -1)}。` : line))
+                                .join("\n");
+                            return {
+                                ...item,
+                                text: settledText,
+                                ...(capturedTrace ? { trace: capturedTrace } : {}),
+                                ...(action?.type === "choice" && action.options?.length
+                                    ? { action: { type: action.type, options: action.options } }
+                                    : {}),
+                            };
+                        }),
+                        updatedAt: new Date().toISOString(),
+                    };
+                });
                 activeAgentAssistantMessageIdRef.current = null;
                 setAgentRunning(false);
                 setAgentQueued(false);
                 return;
             }
             completeTextMessage(sessionId, displayMessageId, text);
+            if (capturedTrace) {
+                updateAssistantSession(sessionId, (session) => {
+                    const hasDisplayMsg = session.messages.some((item) => item.id === displayMessageId);
+                    const targetId = hasDisplayMsg
+                        ? displayMessageId
+                        : [...session.messages].reverse().find((item) => item.role === "assistant")?.id;
+                    return {
+                        ...session,
+                        messages: session.messages.map((item) => (item.id === targetId ? { ...item, trace: capturedTrace } : item)),
+                        updatedAt: new Date().toISOString(),
+                    };
+                });
+            }
         },
         onCanceled: () => {
             resetThinkings();
+            activeAgentStepsRef.current = [];
+            setActiveAgentSteps([]);
+            setPendingAgentApproval(null);
             resetTextStream(false);
+            agentTaskCreatedNodeIdsRef.current = [];
+            const sessionId = activeAgentSessionIdRef.current;
+            if (sessionId) terminateActivePlan(sessionId, "canceled");
+            activePlanMessageIdRef.current = null;
             activeAgentAssistantMessageIdRef.current = null;
             setAgentRunning(false);
             setAgentQueued(false);
@@ -3675,23 +4101,67 @@ function CanvasWorkspacePage() {
             const sessionId = activeAgentSessionIdRef.current;
             if (!sessionId) return;
             const cleanSummary = summary.trim().replace(/([。！？])，\s*共/g, "$1 共");
+            const alreadyHasTaskCount = /共\s*\d+\s*个任务/.test(cleanSummary);
             const planLine = cleanSummary
-                ? /[。！？]$/.test(cleanSummary)
-                    ? `${cleanSummary} 共 ${taskCount} 个任务`
-                    : `${cleanSummary}，共 ${taskCount} 个任务`
+                ? alreadyHasTaskCount
+                    ? cleanSummary
+                    : /[。！？]$/.test(cleanSummary)
+                      ? `${cleanSummary} 共 ${taskCount} 个任务`
+                      : `${cleanSummary}，共 ${taskCount} 个任务`
                 : translate("canvas.tasks", { value0: taskCount });
-            appendCanvasDialogueLine(sessionId, planLine, `plan-${planId}`);
+            // 规划句会并进当前正在流式输出的那条消息，计划也挂在同一条消息上，避免时间线与对话分家。
+            const planMessageId = activeAgentAssistantMessageIdRef.current || `plan-${planId}`;
+            activeAgentAssistantMessageIdRef.current = planMessageId;
+            activePlanMessageIdRef.current = planMessageId;
+            appendCanvasDialogueLine(sessionId, planLine, planMessageId);
+            if (taskCount <= 0) return;
+            attachMessagePlan(sessionId, planMessageId, {
+                batchId: planId || planMessageId,
+                title: cleanSummary || "批量生成",
+                status: "running",
+                startedAt: Date.now(),
+                items: Array.from({ length: taskCount }, (_, index) => ({
+                    index: index + 1,
+                    label: `任务 ${index + 1}`,
+                    status: "pending" as const,
+                })),
+            });
         },
-        onPlanTaskStatus: (planId, _taskId, status, statusMessage) => {
+        onPlanTaskStatus: (planId, taskId, taskStatus, statusMessage) => {
             const sessionId = activeAgentSessionIdRef.current;
             if (!sessionId) return;
+            const mappedStatus: CanvasAgentBatchItem["status"] =
+                taskStatus === "succeeded" || taskStatus === "completed" || taskStatus === "done"
+                    ? "done"
+                    : taskStatus === "canceled"
+                      ? "canceled"
+                      : taskStatus === "failed"
+                        ? "failed"
+                        : "running";
+            updateMessagePlan(
+                sessionId,
+                (plan) => (planId ? plan.batchId === planId : plan.status === "running"),
+                (plan) => {
+                    // 计划已经收尾后，诊断/重试之类的中间状态乱序到达时不要把它重新拉回执行中。
+                    if (plan.status !== "running" && mappedStatus === "running") return plan;
+                    const items = [...plan.items];
+                    let idx = items.findIndex((item) => item.taskId === taskId);
+                    if (idx < 0) idx = items.findIndex((item) => !item.taskId);
+                    if (idx >= 0) {
+                        items[idx] = { ...items[idx], taskId, status: mappedStatus };
+                    } else {
+                        items.push({ index: items.length + 1, taskId, label: `任务 ${items.length + 1}`, status: mappedStatus });
+                    }
+                    return settlePlan({ ...plan, status: "running", items });
+                },
+            );
             const trimmed = (statusMessage || "").trim();
             if (!trimmed || /^子\s*agent\s*正在准备任务$/i.test(trimmed) || /^agent\s+is\s+preparing\s+the\s+task$/i.test(trimmed)) {
                 return;
             }
-            if (status === "failed" || status === "canceled" || status === "retrying" || status === "diagnosing") {
-                const line = status === "failed" ? translate("canvas.failed_ae7e3c", { value0: trimmed }) : trimmed;
-                appendCanvasDialogueLine(sessionId, line, `plan-${planId}`, status);
+            if (taskStatus === "failed" || taskStatus === "canceled" || taskStatus === "retrying" || taskStatus === "diagnosing") {
+                const line = taskStatus === "failed" ? translate("canvas.failed_ae7e3c", { value0: trimmed }) : trimmed;
+                appendCanvasDialogueLine(sessionId, line, `plan-${planId}`, taskStatus);
             }
         },
         onPromptPrepared: (planId, _taskId, strategy) => {
@@ -3703,11 +4173,15 @@ function CanvasWorkspacePage() {
         },
         onError: (errorMessage) => {
             resetThinkings();
+            agentTaskCreatedNodeIdsRef.current = [];
             const sessionId = activeAgentSessionIdRef.current;
             const messageId = activeAgentAssistantMessageIdRef.current;
             resetTextStream(false);
-            if (sessionId && messageId) removeAssistantMessage(sessionId, messageId);
+            if (sessionId) terminateActivePlan(sessionId, "failed");
+            // 计划消息上有时间线，保留它并把失败项标出来；普通流式消息仍然清掉避免留下半句话。
+            if (sessionId && messageId && !activePlanMessageIdRef.current) removeAssistantMessage(sessionId, messageId);
             activeAgentAssistantMessageIdRef.current = null;
+            activePlanMessageIdRef.current = null;
             if (sessionId) {
                 appendAssistantMessage(sessionId, { id: nanoid(), role: "error", title: translate("canvas.operationFailed"), text: translate("canvas.error", { value0: errorMessage }) });
             }
@@ -3765,6 +4239,11 @@ function CanvasWorkspacePage() {
     const handleCreateAgentSession = useCallback(() => {
         if (agentRunning || agentQueued) return;
         resetThinkings();
+        activeAgentStepsRef.current = [];
+        setActiveAgentSteps([]);
+        setPendingAgentApproval(null);
+        activePlanMessageIdRef.current = null;
+        setQueuedAgentPrompts([]);
         const activeSession = chatSessions.find((session) => session.id === activeChatId);
         if (activeSession && activeSession.messages.length === 0) {
             resetAgentSession();
@@ -3787,7 +4266,191 @@ function CanvasWorkspacePage() {
         handleAssistantSessionsChange([...chatSessions, newSession], sessionId);
     }, [activeChatId, agentQueued, agentRunning, chatSessions, handleAssistantSessionsChange, resetAgentSession, resetThinkings]);
 
+    const handleSelectAgentSession = useCallback(
+        (nextSessionId: string) => {
+            if (agentRunning || agentQueued || nextSessionId === activeChatId) return;
+            resetThinkings();
+            activeAgentStepsRef.current = [];
+            setActiveAgentSteps([]);
+            setPendingAgentApproval(null);
+            activePlanMessageIdRef.current = null;
+            setQueuedAgentPrompts([]);
+            activeAgentSessionIdRef.current = nextSessionId;
+            activeAgentAssistantMessageIdRef.current = null;
+            resetAgentSession();
+            handleAssistantSessionsChange(chatSessions, nextSessionId);
+        },
+        [activeChatId, agentQueued, agentRunning, chatSessions, handleAssistantSessionsChange, resetAgentSession, resetThinkings],
+    );
+
     const activeSessionMessages = useMemo(() => chatSessions.find((s) => s.id === activeChatId)?.messages || [], [chatSessions, activeChatId, translate.locale]);
+
+    const dispatchCanvasAgentPrompt = useCallback(
+        async (
+            text: string,
+            references: CanvasAssistantReference[] = [],
+            _generationStyleIds: number[] = [],
+            generationStyles: Array<{ id: number; name: string; generationType: "image" | "video" }> = [],
+            agentText = text,
+            skillIdOverride?: string,
+        ) => {
+            if (agentRunning || agentQueued) {
+                setQueuedAgentPrompts((current) => [
+                    ...current,
+                    {
+                        id: nanoid(),
+                        text,
+                        agentText,
+                        references,
+                        generationStyleIds: _generationStyleIds,
+                        generationStyles,
+                        skillId: skillIdOverride ?? selectedAgentSkill?.id,
+                    },
+                ]);
+                return;
+            }
+            const now = new Date().toISOString();
+            const sessionId = activeChatId || nanoid();
+            const userMessage: CanvasAssistantMessage = { id: nanoid(), role: "user", text, references, generationStyles };
+            const history = buildAgentChatHistory(activeSessionMessages);
+            activeAgentSessionIdRef.current = sessionId;
+            activeAgentAssistantMessageIdRef.current = null;
+            activePlanMessageIdRef.current = null;
+            activeAgentStepsRef.current = [];
+            setActiveAgentSteps([]);
+            setPendingAgentApproval(null);
+            resetTextStream(false);
+            resetThinkings();
+            setAgentRunning(false);
+            setAgentQueued(true);
+
+            if (!activeChatId) {
+                const newSession: CanvasAssistantSession = {
+                    id: sessionId,
+                    title: text.slice(0, 30) || translate("canvas.newConversation"),
+                    messages: [userMessage],
+                    createdAt: now,
+                    updatedAt: now,
+                    skillId: skillIdOverride ?? selectedAgentSkill?.id,
+                    skillName: selectedAgentSkill?.name,
+                };
+                handleAssistantSessionsChange([...chatSessions, newSession], sessionId);
+            } else {
+                appendAssistantMessage(sessionId, userMessage);
+            }
+
+            try {
+                agentTaskCreatedNodeIdsRef.current = [];
+                const reconciledVideo = reconcileVideoSettingsForModel(canvasEffectiveConfig, resolvedCanvasVideoModel);
+                const effectiveVideoMode = reconciledVideo.videoGenerationMode || config.videoGenerationMode;
+                const effectiveVideoResolution = reconciledVideo.vquality || config.vquality || "720p";
+                const effectiveVideoSeconds = reconciledVideo.videoSeconds || config.videoSeconds || "5";
+                const selectedVideoModelConfig = readVideoModelConfiguration(canvasEffectiveConfig, resolvedCanvasVideoModel);
+                const selectedVideoConstraints = selectedVideoModelConfig?.videoGenerationConstraints?.[effectiveVideoMode];
+                const minDurationSeconds =
+                    selectedVideoConstraints?.minimumDurationSeconds ?? selectedVideoModelConfig?.videoBillingConfiguration?.minimumDurationSeconds;
+                const maxDurationSeconds =
+                    selectedVideoConstraints?.maximumDurationSeconds ??
+                    resolveBillingMaximumDurationSeconds(selectedVideoModelConfig?.videoBillingConfiguration) ??
+                    undefined;
+                const supportedRatios = selectedVideoConstraints?.supportedAspectRatios;
+                const resolvedAgentSize =
+                    reconciledVideo.size ||
+                    (supportedRatios?.length && config.size && !supportedRatios.includes(config.size)
+                        ? supportedRatios[0]
+                        : config.size || "16:9");
+                const videoModelCapabilities =
+                    minDurationSeconds || maxDurationSeconds || supportedRatios?.length
+                        ? {
+                              ...(minDurationSeconds ? { minDurationSeconds } : {}),
+                              ...(maxDurationSeconds ? { maxDurationSeconds } : {}),
+                              ...(supportedRatios?.length ? { supportedAspectRatios: supportedRatios } : {}),
+                          }
+                        : undefined;
+                const submitted = await sendAgentMessage(
+                    agentText,
+                    references.map((reference) => ({ title: reference.title, text: reference.text || "" })),
+                    canvasEffectiveConfig.agentModel || undefined,
+                    history,
+                    {
+                        image: generationStyles.filter((style) => style.generationType === "image").map((style) => style.id),
+                        video: generationStyles.filter((style) => style.generationType === "video").map((style) => style.id),
+                    },
+                    {
+                        size: resolvedAgentSize,
+                        resolution: effectiveVideoResolution,
+                        quality: String(effectiveVideoResolution).includes("1080") || String(effectiveVideoResolution).includes("1088") || String(effectiveVideoResolution).includes("1440")
+                            ? "high"
+                            : String(effectiveVideoResolution).includes("480")
+                              ? "low"
+                              : "medium",
+                        count: normalizeVideoGenerationCount(config.canvasVideoCount),
+                        seconds: effectiveVideoSeconds,
+                        watermark: String(config.videoWatermark).toLowerCase() === "true",
+                        videoGenerationMode: effectiveVideoMode,
+                        imageModel: resolvedCanvasImageModel || undefined,
+                        imageResolution: config.imageResolution || "2K",
+                        imageQuality: config.quality || "medium",
+                        videoModel: resolvedCanvasVideoModel || undefined,
+                    },
+                    skillIdOverride ?? selectedAgentSkill?.id,
+                    "agent",
+                    videoModelCapabilities,
+                );
+                if (!submitted) {
+                    setAgentRunning(false);
+                    setAgentQueued(false);
+                    appendAssistantMessage(sessionId, { id: nanoid(), role: "error", title: translate("canvas.operationFailed"), text: translate("canvas.previousCanvasAgentTaskIsStillRunningWaitFor") });
+                }
+            } catch (error) {
+                resetThinkings();
+                appendAssistantMessage(sessionId, { id: nanoid(), role: "error", title: translate("canvas.operationFailed"), text: error instanceof Error ? error.message : translate("canvas.operationFailed") });
+                setAgentRunning(false);
+                setAgentQueued(false);
+            }
+        },
+        [
+            activeChatId,
+            activeSessionMessages,
+            agentQueued,
+            agentRunning,
+            appendAssistantMessage,
+            chatSessions,
+            canvasEffectiveConfig,
+            config.canvasVideoCount,
+            config.size,
+            config.videoGenerationMode,
+            config.videoSeconds,
+            config.videoWatermark,
+            config.vquality,
+            handleAssistantSessionsChange,
+            resetTextStream,
+            resetThinkings,
+            resolvedCanvasImageModel,
+            resolvedCanvasVideoModel,
+            selectedAgentSkill?.id,
+            selectedAgentSkill?.name,
+            sendAgentMessage,
+        ],
+    );
+
+    const dispatchCanvasAgentPromptRef = useRef(dispatchCanvasAgentPrompt);
+    dispatchCanvasAgentPromptRef.current = dispatchCanvasAgentPrompt;
+
+    // 当前 Agent 任务结束后自动弹出并执行队列中的下一条用户指令。
+    useEffect(() => {
+        if (agentRunning || agentQueued || queuedAgentPrompts.length === 0) return;
+        const [nextPrompt, ...rest] = queuedAgentPrompts;
+        setQueuedAgentPrompts(rest);
+        void dispatchCanvasAgentPromptRef.current(
+            nextPrompt.text,
+            nextPrompt.references,
+            nextPrompt.generationStyleIds,
+            nextPrompt.generationStyles,
+            nextPrompt.agentText,
+            nextPrompt.skillId,
+        );
+    }, [agentQueued, agentRunning, queuedAgentPrompts]);
 
     const handleSettingGraphGenerate = useCallback(
         async (nodeId: string, prompt: string, skill: CanvasSettingGraphSkillSnapshot) => {
@@ -3803,6 +4466,7 @@ function CanvasWorkspacePage() {
             const sessionId = activeChatId || nanoid();
             activeAgentSessionIdRef.current = sessionId;
             activeAgentAssistantMessageIdRef.current = null;
+            activePlanMessageIdRef.current = null;
             resetThinkings();
             resetTextStream(false);
             setAgentQueued(true);
@@ -3816,6 +4480,7 @@ function CanvasWorkspacePage() {
                 appendAssistantMessage(sessionId, userMessage);
             }
             try {
+                agentTaskCreatedNodeIdsRef.current = [];
                 const submitted = await sendAgentMessage(
                     effectivePrompt,
                     [],
@@ -3898,7 +4563,7 @@ function CanvasWorkspacePage() {
             if (sourceNode?.execution.phase === "running" && sourceNode.execution.taskId) {
                 return failedCanvasGenerationResult(nodeId, canvasError("configuration", translate("canvas.nodeIsGeneratingWaitForCompletion")));
             }
-            let generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
+            let generationConfig = buildGenerationConfig(canvasEffectiveConfig, sourceNode, mode);
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
                 showMissingAiConfig(mode);
                 return failedCanvasGenerationResult(nodeId, canvasError("configuration", translate("canvas.incompleteModelConfiguration")));
@@ -4110,18 +4775,25 @@ function CanvasWorkspacePage() {
                                 // 任务号写回节点，刷新后可以按任务号续订进度。
                                 const markTaskCreated = (taskId: string) =>
                                     setNodes((prev) => prev.map((node) => (node.id === targetId ? updateCanvasNodeExecution(node, { taskId }) : node)));
+                                const updateTargetProgress = (progress: number) => {
+                                    if (!controller.signal.aborted) {
+                                        setNodes((prev) => prev.map((node) => (node.id === targetId ? updateCanvasNodeExecution(node, { progress }) : node)));
+                                    }
+                                };
                                 const generationRequest = referenceImages.length
                                     ? requestEdit({ ...generationConfig, size: generationSize, count: "1" }, effectivePrompt, referenceImages, undefined, "canvas", {
                                           signal: controller.signal,
                                           generationStyleIds: styleSnapshots.length ? undefined : styleIds,
                                           generationStyleSnapshots: styleSnapshots.length ? styleSnapshots : undefined,
                                           onTaskCreated: markTaskCreated,
+                                          onProgress: updateTargetProgress,
                                       })
                                     : requestGeneration({ ...generationConfig, size: generationSize, count: "1" }, effectivePrompt, "canvas", {
                                           signal: controller.signal,
                                           generationStyleIds: styleSnapshots.length ? undefined : styleIds,
                                           generationStyleSnapshots: styleSnapshots.length ? styleSnapshots : undefined,
                                           onTaskCreated: markTaskCreated,
+                                          onProgress: updateTargetProgress,
                                       });
                                 const [image] = await generationRequest;
                                 if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
@@ -4461,7 +5133,7 @@ function CanvasWorkspacePage() {
                           imageResolution: savedImageGeneration.resolution || effectiveConfig.imageResolution,
                           count: "1",
                       }
-                    : { ...buildGenerationConfig(effectiveConfig, sourceNode, retryMode), ...(settingGraphRatio ? { size: settingGraphRatio } : {}), count: "1" };
+                    : { ...buildGenerationConfig(canvasEffectiveConfig, sourceNode, retryMode), ...(settingGraphRatio ? { size: settingGraphRatio } : {}), count: "1" };
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
                 showMissingAiConfig(retryMode);
                 return failedCanvasGenerationResult(node.id, canvasError("configuration", translate("canvas.incompleteModelConfiguration")));
@@ -4531,7 +5203,7 @@ function CanvasWorkspacePage() {
             if (externalSignal?.aborted) return canceledCanvasGenerationResult();
 
             setRunningNodeId(node.id);
-            setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { phase: "running", errorMessage: "" }) : item)));
+            setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { phase: "running", progress: 0, errorMessage: "" }) : item)));
             const controller = startGenerationRequest(node.id, sourceNode.id, node.id);
             const detachExternalAbort = bindAbortSignal(externalSignal, controller);
 
@@ -4608,18 +5280,25 @@ function CanvasWorkspacePage() {
 
                 // 任务号写回节点，刷新后可以按任务号续订进度。
                 const markRetryTaskCreated = (taskId: string) => setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { taskId }) : item)));
+                const updateRetryProgress = (progress: number) => {
+                    if (!controller.signal.aborted) {
+                        setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { progress }) : item)));
+                    }
+                };
                 const image = useReferenceImages
                     ? await requestEdit(generationConfig, prompt, retryImages, undefined, "canvas", {
                           signal: controller.signal,
                           generationStyleIds: savedStyleSnapshots.length ? undefined : savedStyleIds,
                           generationStyleSnapshots: savedStyleSnapshots.length ? savedStyleSnapshots : undefined,
                           onTaskCreated: markRetryTaskCreated,
+                          onProgress: updateRetryProgress,
                       }).then((items) => items[0])
                     : await requestGeneration(generationConfig, prompt, "canvas", {
                           signal: controller.signal,
                           generationStyleIds: savedStyleSnapshots.length ? undefined : savedStyleIds,
                           generationStyleSnapshots: savedStyleSnapshots.length ? savedStyleSnapshots : undefined,
                           onTaskCreated: markRetryTaskCreated,
+                          onProgress: updateRetryProgress,
                       }).then((items) => items[0]);
                 if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
                 const completedStyleSnapshots = image.generationStyleSnapshots?.length ? image.generationStyleSnapshots : savedStyleSnapshots;
@@ -5112,6 +5791,18 @@ function CanvasWorkspacePage() {
             },
             onCaptureVideoFrame: captureVideoFrame,
             onRetry: (n) => (isStoryboardNode(n) ? void handleGenerateStoryboard(n) : void handleRetryNode(n)),
+            onResumeFailedTask: (node) => {
+                const taskId = node.execution.taskId;
+                if (!taskId) return;
+                setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { phase: "running", errorMessage: "", progress: node.execution.progress || 0 }) : item)));
+                void waitAiTask(taskId, {
+                    onProgress: (current) => setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { progress: current.progress || 0 }) : item))),
+                }).then((completed) => {
+                    setNodes((prev) => updateNodeWithTaskResult(prev, node.id, completed));
+                }).catch((error) => {
+                    setNodes((prev) => markTaskNodeFailed(prev, node.id, error instanceof Error ? error.message : translate("canvas.failedToRecoverGeneration")));
+                });
+            },
             onOpenStoryboard: (node) => setStoryboardWorkspaceNodeId(node.id),
             onOpenDirectorDesk: (node) => setDirectorDeskWorkspaceNodeId(node.id),
             onStoryboardInstructionChange: handleStoryboardInstructionChange,
@@ -5131,6 +5822,22 @@ function CanvasWorkspacePage() {
             onDelete: (n) => confirmDeleteNodes(new Set([n.id])),
             onKeepToolbar: keepNodeToolbar,
             onHideToolbar: hideNodeToolbar,
+            onMediaDimensions: (nodeId, source, naturalWidth, naturalHeight) => {
+                if (naturalWidth <= 0 || naturalHeight <= 0) return;
+                setNodes((nodes) => {
+                    const node = nodes.find((item) => item.id === nodeId);
+                    if (!node || !(isVideoNode(node) || isImageNode(node)) || node.content.source !== source) return nodes;
+                    const { frame } = node;
+                    const scale = Math.max(frame.width, frame.height) / Math.max(naturalWidth, naturalHeight);
+                    const width = naturalWidth * scale;
+                    const height = naturalHeight * scale;
+                    const resize = !frame.freeResize && (Math.abs(frame.width - width) > 1 || Math.abs(frame.height - height) > 1);
+                    if (!resize && frame.naturalWidth === naturalWidth && frame.naturalHeight === naturalHeight) return nodes;
+                    // 保留当前长边与左上角位置，自由缩放的图片仅更新原始分辨率。
+                    const updated = updateCanvasNodeFrame(node, { naturalWidth, naturalHeight, ...(resize ? { width, height } : {}) });
+                    return nodes.map((item) => item.id === nodeId ? updated : item);
+                });
+            },
             onResize: (nodeId, width, height, position) => {
                 handleNodeResize(nodeId, width, height, position);
             },
@@ -5302,12 +6009,21 @@ function CanvasWorkspacePage() {
             if (!startedConnection) return;
             if (connectionState.toNode) return;
             if (!nodesRef.current.some((node) => node.id === startedConnection.nodeId)) return;
-            if (!("clientX" in event) || !("clientY" in event)) return;
+            const point = "clientX" in event && "clientY" in event
+                ? { clientX: event.clientX, clientY: event.clientY }
+                : "changedTouches" in event && event.changedTouches[0]
+                    ? { clientX: event.changedTouches[0].clientX, clientY: event.changedTouches[0].clientY }
+                    : null;
+            if (!point) return;
 
-            const dropTarget = getConnectionDropTarget(event.clientX, event.clientY, startedConnection);
-            if (dropTarget.nodeId || dropTarget.isNearNode) return;
+            const dropTarget = getConnectionDropTarget(point.clientX, point.clientY, startedConnection);
+            if (dropTarget.nodeId) {
+                connectNodes(startedConnection, dropTarget.nodeId);
+                return;
+            }
+            if (dropTarget.isNearNode) return;
 
-            const position = screenToCanvas(event.clientX, event.clientY);
+            const position = screenToCanvas(point.clientX, point.clientY);
             const rect = containerRef.current?.getBoundingClientRect();
             setSelectedNodeIds(new Set());
             setSelectedConnectionId(null);
@@ -5318,12 +6034,12 @@ function CanvasWorkspacePage() {
                 connection: startedConnection,
                 position,
                 menuPosition: {
-                    x: event.clientX - (rect?.left || 0),
-                    y: event.clientY - (rect?.top || 0),
+                    x: point.clientX - (rect?.left || 0),
+                    y: point.clientY - (rect?.top || 0),
                 },
             });
         },
-        [getConnectionDropTarget, screenToCanvas],
+        [connectNodes, getConnectionDropTarget, screenToCanvas],
     );
 
     if (!projectLoaded) return <CanvasLoadingShell />;
@@ -5342,7 +6058,7 @@ function CanvasWorkspacePage() {
             onDragOver={(event) => event.preventDefault()}
             onDrop={handleDrop}
         >
-            <section ref={containerRef} className="relative min-w-0 flex-1 overflow-hidden">
+            <section ref={containerRef} data-canvas-edge-flow={edgeFlowEnabled ? "on" : "off"} className="relative min-w-0 flex-1 overflow-hidden">
                 <CanvasTopBar
                     onShare={canShare ? () => openCanvasShare() : undefined}
                     title={currentDocument?.identity.title || translate("canvas.untitledCanvas")}
@@ -5425,13 +6141,9 @@ function CanvasWorkspacePage() {
                 {navigationPanelState !== "hidden" ? (
                     <CanvasNavigationPanel
                         state={navigationPanelState === "collapsed" ? "collapsed" : "expanded"}
-                        activeTab={navigationPanelTab}
                         nodes={navigationNodes}
-                        assets={navigationAssets}
                         selectedNodeIds={selectedNodeIds}
-                        onTabChange={setNavigationPanelTab}
                         onLocateNode={handleNavigationNodeLocate}
-                        onPreviewAsset={setPreviewAsset}
                         onCollapse={() => setNavigationPanelState("collapsed")}
                         onExpand={openNavigationPanel}
                         onHide={() => setNavigationPanelState("hidden")}
@@ -5531,7 +6243,7 @@ function CanvasWorkspacePage() {
                 ) : null}
 
                 <CanvasNodeHoverToolbar
-                    onShare={canShare ? openCanvasShare : undefined}
+                    onCaptureFrame={captureVideoFrame}
                     node={isNodeDragging || nodeImageSettingsOpen || selectedSourceNodes.length >= 2 ? null : toolbarNode}
                     viewport={viewport}
                     onKeep={keepNodeToolbar}
@@ -5547,14 +6259,11 @@ function CanvasWorkspacePage() {
                     onUploadObjectStorage={(node) => void uploadNodeObjectStorage(node)}
                     onDownload={downloadNodeImage}
                     onSaveAsset={(node) => void saveNodeAsset(node)}
-                    onChooseAsset={(node) => {
-                        setCanvasAssetReplaceNodeId(node.id);
-                        setCanvasAssetPickerOpen(true);
-                    }}
                     onCrop={(node) => setCropNodeId(node.id)}
                     onTrim={(node) => setAudioTrimNodeId(node.id)}
                     onSplit={(node) => setSplitNodeId(node.id)}
                     onViewImage={(node) => setPreviewNodeId(node.id)}
+                    onReversePrompt={(node) => void reversePromptFromImageNode(node)}
                     onRetry={(node) => (isStoryboardNode(node) ? void handleGenerateStoryboard(node) : void handleRetryNode(node))}
                     onGenerateStoryboardVideos={(node) => {
                         if (isStoryboardNode(node)) setStoryboardVideoGenerationNodeId(node.id);
@@ -5582,6 +6291,9 @@ function CanvasWorkspacePage() {
                     onOpenMyAssets={() => {
                         setAssetPickerOpen(true);
                     }}
+                    edgeFlowEnabled={edgeFlowEnabled}
+                    onToggleEdgeFlow={toggleEdgeFlow}
+                    onOpenSettings={() => setCanvasModelSettingsOpen(true)}
                     selectedBackground={
                         selectedNodeIds.size === 1
                             ? (() => {
@@ -5689,88 +6401,143 @@ function CanvasWorkspacePage() {
             {assistantMounted ? (
                 <CanvasChatPanel
                     onCollapse={closeAgent}
-                    onUploadImage={() => handleUploadRequest(undefined, undefined, "image/*")}
-                    onUploadVideo={() => handleUploadRequest(undefined, undefined, "video/mp4,video/quicktime,video/*")}
+                    onUploadImage={() => handleUploadRequest(undefined, undefined, "image/*", "image")}
+                    onUploadVideo={() => handleUploadRequest(undefined, undefined, "video/mp4,video/quicktime,video/*", "video")}
                     nodes={nodes}
+                    selectedNodeIds={selectedNodeIds}
                     onNodeDropRef={onNodeDropRef}
                     messages={activeSessionMessages}
+                    sessions={chatSessions}
+                    onSelectSession={handleSelectAgentSession}
                     completedThinkings={completedThinkings}
                     activeThinking={activeThinking}
+                    activeSteps={activeAgentSteps}
+                    onFocusNode={(nodeId) => {
+                        setSelectedNodeIds(new Set([nodeId]));
+                        requestFocusNodes([nodeId]);
+                    }}
+                    onRetryBatchItem={(item) => {
+                        const targetDesc = item.nodeId ? `节点 ${item.label}（${item.nodeId}）` : item.label;
+                        void dispatchCanvasAgentPrompt(`请只重跑 ${targetDesc}，保持规格不变。`);
+                    }}
+                    queuedPrompts={queuedAgentPrompts}
+                    onRemoveQueuedPrompt={(id) => setQueuedAgentPrompts((current) => current.filter((item) => item.id !== id))}
+                    pendingApproval={pendingAgentApproval}
+                    onResolveApproval={(approved) => {
+                        if (!pendingAgentApproval) return;
+                        resolveAgentApproval(pendingAgentApproval.callId, approved);
+                        setPendingAgentApproval(null);
+                    }}
+                    approvalMode={approvalMode}
+                    onApprovalModeChange={setApprovalMode}
+                    skillOptions={agentSkillOptions}
+                    selectedSkill={selectedAgentSkill}
+                    onSkillSelect={setSelectedAgentSkill}
                     onNewSession={handleCreateAgentSession}
                     onStop={() => void runCancelWithProviderRequestPolicy(modal, (forfeit) => cancelAgentMessage(forfeit)).catch((error) => message.error(error instanceof Error ? error.message : translate("canvas.failedToStop")))}
                     initialPrompt={initialPrompt}
                     sessionId={activeChatId}
-                    onSend={async (text, references = [], generationStyleIds = [], generationStyles = [], agentText = text) => {
-                        if (agentRunning || agentQueued) return;
-                        const now = new Date().toISOString();
-                        const sessionId = activeChatId || nanoid();
-                        const userMessage: CanvasAssistantMessage = { id: nanoid(), role: "user", text, references, generationStyles };
-                        const history = buildAgentChatHistory(activeSessionMessages);
-                        activeAgentSessionIdRef.current = sessionId;
-                        activeAgentAssistantMessageIdRef.current = null;
-                        resetTextStream(false);
-                        resetThinkings();
-                        setAgentRunning(false);
-                        setAgentQueued(true);
-
-                        if (!activeChatId) {
-                            const newSession: CanvasAssistantSession = {
-                                id: sessionId,
-                                title: text.slice(0, 30) || translate("canvas.newConversation"),
-                                messages: [userMessage],
-                                createdAt: now,
-                                updatedAt: now,
-                            };
-                            handleAssistantSessionsChange([...chatSessions, newSession], sessionId);
-                        } else {
-                            appendAssistantMessage(sessionId, userMessage);
-                        }
-
-                        try {
-                            const submitted = await sendAgentMessage(
-                                agentText,
-                                references.map((reference) => ({ title: reference.title, text: reference.text || "" })),
-                                config.agentModel || undefined,
-                                history,
-                                {
-                                    image: generationStyles.filter((style) => style.generationType === "image").map((style) => style.id),
-                                    video: generationStyles.filter((style) => style.generationType === "video").map((style) => style.id),
-                                },
-                                {
-                                    size: config.size || "16:9",
-                                    resolution: config.vquality || "720p",
-                                    quality: String(config.vquality || "720p").includes("1080") ? "high" : String(config.vquality || "720p").includes("480") ? "low" : "medium",
-                                    count: normalizeVideoGenerationCount(config.canvasVideoCount),
-                                    seconds: config.videoSeconds || "5",
-                                    watermark: String(config.videoWatermark).toLowerCase() === "true",
-                                    videoGenerationMode: config.videoGenerationMode,
-                                    videoModel: config.videoModel || undefined,
-                                },
-                            );
-                            if (!submitted) {
-                                setAgentRunning(false);
-                                setAgentQueued(false);
-                                appendAssistantMessage(sessionId, { id: nanoid(), role: "error", title: translate("canvas.operationFailed"), text: translate("canvas.previousCanvasAgentTaskIsStillRunningWaitFor") });
-                            }
-                        } catch (error) {
-                            resetThinkings();
-                            appendAssistantMessage(sessionId, { id: nanoid(), role: "error", title: translate("canvas.operationFailed"), text: error instanceof Error ? error.message : translate("canvas.operationFailed") });
-                            setAgentRunning(false);
-                            setAgentQueued(false);
-                        }
+                    onSend={(text, references = [], generationStyleIds = [], generationStyles = [], agentText = text) => {
+                        void dispatchCanvasAgentPrompt(text, references, generationStyleIds, generationStyles, agentText);
                     }}
                     isStreaming={agentRunning}
                     isQueued={agentQueued}
-                    config={config}
-                    model={config.agentModel}
-                    onModelChange={(model) => updateConfig("agentModel", model)}
-                    onImageModelChange={(model) => updateConfig("imageModel", model)}
-                    onVideoModelChange={(model) => updateConfig("videoModel", model)}
+                    config={canvasEffectiveConfig}
+                    model={canvasEffectiveConfig.agentModel}
+                    onModelChange={(model) => setCanvasDefaultModels((prev) => ({ ...prev, textModel: model }))}
+                    onImageModelChange={(model) => setCanvasDefaultModels((prev) => ({ ...prev, imageModel: model }))}
+                    onVideoModelChange={(model) => setCanvasDefaultModels((prev) => ({ ...prev, videoModel: model }))}
                     onMissingConfig={() => showMissingAiConfig("text")}
                 />
             ) : null}
+            <CreationSettingsModal
+                open={canvasModelSettingsOpen}
+                title="画布默认模型设置"
+                onClose={() => setCanvasModelSettingsOpen(false)}
+            >
+                <div className="space-y-4">
+                    <p className="text-xs leading-5 opacity-70">
+                        仅对当前画布生效：新建节点与 {translate("canvas.canvasAgent")} 将优先使用这里的默认模型，你仍可随时单独修改单个节点的模型。
+                    </p>
+                    <div>
+                        <label className="mb-1.5 block text-sm font-semibold">默认文本模型</label>
+                        <ModelPicker
+                            config={canvasEffectiveConfig}
+                            value={resolvedCanvasTextModel}
+                            onChange={(model) => setCanvasDefaultModels((prev) => ({ ...prev, textModel: model }))}
+                            capability="text"
+                            fullWidth
+                            placeholder={translate("canvas.selectTextModel")}
+                            onMissingConfig={() => showMissingAiConfig("text")}
+                        />
+                    </div>
+                    <div>
+                        <label className="mb-1.5 block text-sm font-semibold">默认图片模型</label>
+                        <ModelPicker
+                            config={canvasEffectiveConfig}
+                            value={resolvedCanvasImageModel}
+                            onChange={(model) => setCanvasDefaultModels((prev) => ({ ...prev, imageModel: model }))}
+                            capability="image"
+                            fullWidth
+                            onMissingConfig={() => showMissingAiConfig("image")}
+                        />
+                    </div>
+                    <div>
+                        <label className="mb-1.5 block text-sm font-semibold">默认视频模型</label>
+                        <ModelPicker
+                            config={canvasEffectiveConfig}
+                            value={resolvedCanvasVideoModel}
+                            onChange={(model) => setCanvasDefaultModels((prev) => ({ ...prev, videoModel: model }))}
+                            capability="video"
+                            fullWidth
+                            onMissingConfig={() => showMissingAiConfig("video")}
+                        />
+                    </div>
+                    {(canvasDefaultModels.textModel || canvasDefaultModels.imageModel || canvasDefaultModels.videoModel) ? (
+                        <div className="flex justify-end pt-1">
+                            <button
+                                type="button"
+                                className="rounded-lg border px-3 py-1.5 text-xs! opacity-80 transition hover:opacity-100"
+                                onClick={() => setCanvasDefaultModels({})}
+                            >
+                                恢复全局默认
+                            </button>
+                        </div>
+                    ) : null}
+                </div>
+            </CreationSettingsModal>
         </main>
     );
+}
+
+/** 从后端生成的 callId（格式 planId:taskId 或 planId:taskId:recovery:N）中提取任务 ID。 */
+function extractPlanTaskIdFromCallId(callId: string): string | undefined {
+    const parts = callId.split(":");
+    if (parts.length >= 2 && parts[1]) return parts[1];
+    return undefined;
+}
+
+/** 时间线里用任务化的短名，避免直接展示“调用某某工具”。 */
+function generationTaskName(toolName: string): string {
+    if (toolName === "canvas_generate_image") return "生成图片";
+    if (toolName === "canvas_generate_video") return "生成视频";
+    if (toolName === "canvas_generate_text") return "生成文本";
+    return "执行画布生成";
+}
+
+/** 所有步骤进入终态时收敛计划状态并记录完成时间，否则保持执行中。 */
+function settlePlan(plan: CanvasAgentBatchState): CanvasAgentBatchState {
+    if (!plan.items.length) return plan;
+    const settled = plan.items.every((item) => item.status === "done" || item.status === "failed" || item.status === "canceled");
+    if (!settled) {
+        return plan.status === "running" ? plan : { ...plan, status: "running", finishedAt: undefined };
+    }
+    const status = plan.items.some((item) => item.status === "failed")
+        ? "failed"
+        : plan.items.some((item) => item.status === "canceled")
+          ? "canceled"
+          : "completed";
+    return { ...plan, status, finishedAt: plan.finishedAt ?? Date.now() };
 }
 
 function applyVideoCompositionTaskToNodes(nodes: CanvasDomainNode[], compositionNodeId: string, fallbackResultVideoNodeId: string | undefined, task: VideoCompositionTask): CanvasDomainNode[] {
@@ -6217,12 +6984,15 @@ function buildGenerationConfig(config: AiConfig, node: CanvasDomainNode | undefi
     const defaultModel = mode === "image" ? config.imageModel : mode === "video" ? config.videoModel : config.textModel;
     const generation = node && (isImageNode(node) || isVideoNode(node)) ? node.generation : null;
     const model = normalizeModelOptionValue(generation?.model || defaultModel || config.model || defaultConfig.model, config.channels);
+    const rawImageResolution = node && isImageNode(node) ? (node.generation.resolution || "").trim().toUpperCase() : "";
+    const validNodeImageResolution =
+        rawImageResolution === "1K" || rawImageResolution === "2K" || rawImageResolution === "4K" ? rawImageResolution : "";
     return {
         ...config,
         model,
         videoModel: mode === "video" ? model : config.videoModel,
         quality: node && isImageNode(node) ? node.generation.quality || config.quality || defaultConfig.quality : config.quality || defaultConfig.quality,
-        imageResolution: node && isImageNode(node) ? node.generation.resolution || config.imageResolution || defaultConfig.imageResolution : config.imageResolution || defaultConfig.imageResolution,
+        imageResolution: validNodeImageResolution || config.imageResolution || defaultConfig.imageResolution,
         size: generation?.size || config.size || defaultConfig.size,
         videoSeconds: node && isVideoNode(node) ? node.generation.seconds || config.videoSeconds || defaultConfig.videoSeconds : config.videoSeconds || defaultConfig.videoSeconds,
         vquality: node && isVideoNode(node) ? node.generation.quality || config.vquality || defaultConfig.vquality : config.vquality || defaultConfig.vquality,

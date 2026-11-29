@@ -30,7 +30,8 @@ public class PersistenceRepository {
     public Flux<PersistenceRecords.UserAiChannelRecord> listUserAiChannels(Long userId) {
         // 渠道按用户和排序值读取，只返回正常状态记录。
         return databaseClient.sql("""
-                SELECT id, team_id, user_id, channel_id, name, base_url, api_key_encrypted, api_format, models::text AS models, sort_order, status, created_at, updated_at
+                SELECT id, team_id, user_id, channel_id, name, base_url, api_key_encrypted, api_format, models::text AS models,
+                       model_groups::text AS model_groups, sort_order, status, created_at, updated_at
                 FROM user_ai_channels
                 WHERE user_id = :userId AND status = 1
                 ORDER BY sort_order ASC, id ASC
@@ -64,8 +65,8 @@ public class PersistenceRepository {
     private Mono<Void> insertUserAiChannel(PersistenceRecords.UserAiChannelRecord record) {
         // 渠道模型以JSONB保存，API Key只保存加密结果。
         return databaseClient.sql("""
-                INSERT INTO user_ai_channels(user_id, channel_id, name, base_url, api_key_encrypted, api_format, models, sort_order, status)
-                VALUES (:userId, :channelId, :name, :baseUrl, :apiKeyEncrypted, :apiFormat, CAST(:models AS jsonb), :sortOrder, 1)
+                INSERT INTO user_ai_channels(user_id, channel_id, name, base_url, api_key_encrypted, api_format, models, model_groups, sort_order, status)
+                VALUES (:userId, :channelId, :name, :baseUrl, :apiKeyEncrypted, :apiFormat, CAST(:models AS jsonb), CAST(:modelGroups AS jsonb), :sortOrder, 1)
                 """)
                 .bind("userId", record.getUserId())
                 .bind("channelId", record.getChannelId())
@@ -74,6 +75,7 @@ public class PersistenceRepository {
                 .bind("apiKeyEncrypted", record.getApiKeyEncrypted())
                 .bind("apiFormat", record.getApiFormat())
                 .bind("models", record.getModels())
+                .bind("modelGroups", record.getModelGroups() == null || record.getModelGroups().isBlank() ? "{}" : record.getModelGroups())
                 .bind("sortOrder", record.getSortOrder())
                 .fetch()
                 .rowsUpdated()
@@ -83,7 +85,8 @@ public class PersistenceRepository {
     /** 查询单个用户渠道。 */
     public Mono<PersistenceRecords.UserAiChannelRecord> getUserAiChannel(Long userId, String channelId) {
         return databaseClient.sql("""
-                SELECT id, team_id, user_id, channel_id, name, base_url, api_key_encrypted, api_format, models::text AS models, sort_order, status, created_at, updated_at
+                SELECT id, team_id, user_id, channel_id, name, base_url, api_key_encrypted, api_format, models::text AS models,
+                       model_groups::text AS model_groups, sort_order, status, created_at, updated_at
                 FROM user_ai_channels WHERE user_id = :userId AND channel_id = :channelId AND status = 1
                 """).bind("userId", userId).bind("channelId", channelId)
                 .map((row, metadata) -> RowMappers.userAiChannel(row)).one();
@@ -98,11 +101,13 @@ public class PersistenceRepository {
     public Mono<Long> updateUserAiChannel(PersistenceRecords.UserAiChannelRecord record) {
         return databaseClient.sql("""
                 UPDATE user_ai_channels SET name=:name, base_url=:baseUrl, api_key_encrypted=:apiKeyEncrypted,
-                api_format=:apiFormat, models=CAST(:models AS jsonb), sort_order=:sortOrder, updated_at=CURRENT_TIMESTAMP
+                api_format=:apiFormat, models=CAST(:models AS jsonb), model_groups=CAST(:modelGroups AS jsonb), sort_order=:sortOrder, updated_at=CURRENT_TIMESTAMP
                 WHERE user_id=:userId AND channel_id=:channelId AND status=1
                 """).bind("name", record.getName()).bind("baseUrl", record.getBaseUrl())
                 .bind("apiKeyEncrypted", record.getApiKeyEncrypted()).bind("apiFormat", record.getApiFormat())
-                .bind("models", record.getModels()).bind("sortOrder", record.getSortOrder())
+                .bind("models", record.getModels())
+                .bind("modelGroups", record.getModelGroups() == null || record.getModelGroups().isBlank() ? "{}" : record.getModelGroups())
+                .bind("sortOrder", record.getSortOrder())
                 .bind("userId", record.getUserId()).bind("channelId", record.getChannelId()).fetch().rowsUpdated();
     }
 
@@ -316,7 +321,7 @@ public class PersistenceRepository {
     public Flux<PersistenceRecords.UserAiChannelRecord> listPlatformAiChannels() {
         return databaseClient.sql("""
                 SELECT id, team_id, NULL::BIGINT AS user_id, channel_id, name, base_url, api_key_encrypted, api_format,
-                       models::text AS models, sort_order, status, created_at, updated_at
+                       models::text AS models, model_groups::text AS model_groups, sort_order, status, created_at, updated_at
                 FROM platform_ai_channels
                 WHERE status = 1
                 ORDER BY created_at DESC, id DESC
@@ -332,7 +337,7 @@ public class PersistenceRepository {
     public Mono<PersistenceRecords.UserAiChannelRecord> getPlatformAiChannel(String channelId) {
         return databaseClient.sql("""
                 SELECT id, team_id, NULL::BIGINT AS user_id, channel_id, name, base_url, api_key_encrypted, api_format,
-                       models::text AS models, sort_order, status, created_at, updated_at
+                       models::text AS models, model_groups::text AS model_groups, sort_order, status, created_at, updated_at
                 FROM platform_ai_channels
                 WHERE channel_id = :channelId AND status = 1
                 """).bind("channelId", channelId).map((row, metadata) -> RowMappers.userAiChannel(row)).one();
@@ -346,11 +351,12 @@ public class PersistenceRepository {
      */
     public Mono<Void> createPlatformAiChannel(PersistenceRecords.UserAiChannelRecord record) {
         return databaseClient.sql("""
-                INSERT INTO platform_ai_channels(channel_id, name, base_url, api_key_encrypted, api_format, models, sort_order, status)
-                VALUES (:channelId, :name, :baseUrl, :apiKeyEncrypted, :apiFormat, CAST(:models AS jsonb), :sortOrder, 1)
+                INSERT INTO platform_ai_channels(channel_id, name, base_url, api_key_encrypted, api_format, models, model_groups, sort_order, status)
+                VALUES (:channelId, :name, :baseUrl, :apiKeyEncrypted, :apiFormat, CAST(:models AS jsonb), CAST(:modelGroups AS jsonb), :sortOrder, 1)
                 """).bind("channelId", record.getChannelId()).bind("name", record.getName())
                 .bind("baseUrl", record.getBaseUrl()).bind("apiKeyEncrypted", record.getApiKeyEncrypted())
                 .bind("apiFormat", record.getApiFormat()).bind("models", record.getModels())
+                .bind("modelGroups", record.getModelGroups() == null || record.getModelGroups().isBlank() ? "{}" : record.getModelGroups())
                 .bind("sortOrder", record.getSortOrder()).fetch().rowsUpdated().then();
     }
 
@@ -364,11 +370,13 @@ public class PersistenceRepository {
         return databaseClient.sql("""
                 UPDATE platform_ai_channels
                 SET name = :name, base_url = :baseUrl, api_key_encrypted = :apiKeyEncrypted, api_format = :apiFormat,
-                    models = CAST(:models AS jsonb), sort_order = :sortOrder, updated_at = CURRENT_TIMESTAMP
+                    models = CAST(:models AS jsonb), model_groups = CAST(:modelGroups AS jsonb), sort_order = :sortOrder, updated_at = CURRENT_TIMESTAMP
                 WHERE channel_id = :channelId AND status = 1
                 """).bind("name", record.getName()).bind("baseUrl", record.getBaseUrl())
                 .bind("apiKeyEncrypted", record.getApiKeyEncrypted()).bind("apiFormat", record.getApiFormat())
-                .bind("models", record.getModels()).bind("sortOrder", record.getSortOrder())
+                .bind("models", record.getModels())
+                .bind("modelGroups", record.getModelGroups() == null || record.getModelGroups().isBlank() ? "{}" : record.getModelGroups())
+                .bind("sortOrder", record.getSortOrder())
                 .bind("channelId", record.getChannelId()).fetch().rowsUpdated();
     }
 
@@ -405,7 +413,7 @@ public class PersistenceRepository {
                 SELECT id, team_id, NULL::BIGINT AS user_id, model_config_id, channel_id, model_name, model_type,
                        capabilities::text AS capabilities, is_default, is_enabled, sort_order, credit_cost, credit_unit,
                        thinking_enabled, reasoning_effort, request_concurrency, convert_image_size_to_pixels, image_size_mappings::text AS image_size_mappings, custom_body_parameters::text AS custom_body_parameters,
-                       video_billing_configuration::text AS video_billing_configuration, image_billing_configuration::text AS image_billing_configuration, display_name, model_icon,
+                       video_billing_configuration::text AS video_billing_configuration, image_billing_configuration::text AS image_billing_configuration, display_name, model_icon, description,
                        is_custom_model, custom_model_config::text AS custom_model_config, created_at, updated_at
                 FROM platform_ai_model_configs
                 ORDER BY LOWER(COALESCE(NULLIF(BTRIM(display_name), ''), model_name)) ASC, LOWER(model_name) ASC, channel_id ASC, id ASC
@@ -423,7 +431,7 @@ public class PersistenceRepository {
                 SELECT id, team_id, NULL::BIGINT AS user_id, model_config_id, channel_id, model_name, model_type,
                        capabilities::text AS capabilities, is_default, is_enabled, sort_order, credit_cost, credit_unit,
                        thinking_enabled, reasoning_effort, request_concurrency, convert_image_size_to_pixels, image_size_mappings::text AS image_size_mappings, custom_body_parameters::text AS custom_body_parameters,
-                       video_billing_configuration::text AS video_billing_configuration, image_billing_configuration::text AS image_billing_configuration, display_name, model_icon,
+                       video_billing_configuration::text AS video_billing_configuration, image_billing_configuration::text AS image_billing_configuration, display_name, model_icon, description,
                        is_custom_model, custom_model_config::text AS custom_model_config, created_at, updated_at
                 FROM platform_ai_model_configs
                 WHERE model_config_id = :modelConfigId
@@ -453,10 +461,10 @@ public class PersistenceRepository {
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                 INSERT INTO platform_ai_model_configs(model_config_id, channel_id, model_name, model_type, capabilities, is_default, is_enabled, sort_order,
                                                       credit_cost, credit_unit, thinking_enabled, reasoning_effort, request_concurrency, custom_body_parameters,
-                                                      video_billing_configuration, image_billing_configuration, display_name, model_icon, is_custom_model, custom_model_config, convert_image_size_to_pixels, image_size_mappings)
+                                                      video_billing_configuration, image_billing_configuration, display_name, model_icon, description, is_custom_model, custom_model_config, convert_image_size_to_pixels, image_size_mappings)
                 VALUES (:modelConfigId, :channelId, :modelName, :modelType, CAST(:capabilities AS jsonb), :isDefault, :isEnabled, :sortOrder,
                         :creditCost, :creditUnit, :thinkingEnabled, :reasoningEffort, :requestConcurrency, CAST(:customBodyParameters AS jsonb),
-                        CAST(:videoBillingConfiguration AS jsonb), CAST(:imageBillingConfiguration AS jsonb), :displayName, :modelIcon, :isCustomModel, CAST(:customModelConfig AS jsonb), :convertImageSizeToPixels, CAST(:imageSizeMappings AS jsonb))
+                        CAST(:videoBillingConfiguration AS jsonb), CAST(:imageBillingConfiguration AS jsonb), :displayName, :modelIcon, :description, :isCustomModel, CAST(:customModelConfig AS jsonb), :convertImageSizeToPixels, CAST(:imageSizeMappings AS jsonb))
                 """).bind("modelConfigId", record.getModelConfigId()).bind("channelId", record.getChannelId())
                 .bind("modelName", record.getModelName()).bind("modelType", record.getModelType())
                 .bind("capabilities", record.getCapabilities()).bind("isDefault", Boolean.TRUE.equals(record.getDefaultModel()))
@@ -474,6 +482,7 @@ public class PersistenceRepository {
                 .bind("customModelConfig", record.getCustomModelConfig() == null ? "null" : record.getCustomModelConfig());
         spec = R2dbcBindings.bindNullable(spec, "displayName", record.getDisplayName(), String.class);
         spec = R2dbcBindings.bindNullable(spec, "modelIcon", record.getModelIcon(), String.class);
+        spec = R2dbcBindings.bindNullable(spec, "description", record.getDescription(), String.class);
         return spec.fetch()
                 .rowsUpdated()
                 .then();
@@ -490,7 +499,7 @@ public class PersistenceRepository {
                 UPDATE platform_ai_model_configs
                 SET model_type = :modelType, capabilities = CAST(:capabilities AS jsonb), is_enabled = :isEnabled, sort_order = :sortOrder, credit_cost = :creditCost,
                     credit_unit = :creditUnit, request_concurrency = :requestConcurrency, custom_body_parameters = CAST(:customBodyParameters AS jsonb),
-                    video_billing_configuration = CAST(:videoBillingConfiguration AS jsonb), image_billing_configuration = CAST(:imageBillingConfiguration AS jsonb), display_name = :displayName, model_icon = :modelIcon,
+                    video_billing_configuration = CAST(:videoBillingConfiguration AS jsonb), image_billing_configuration = CAST(:imageBillingConfiguration AS jsonb), display_name = :displayName, model_icon = :modelIcon, description = :description,
                     thinking_enabled = :thinkingEnabled, reasoning_effort = :reasoningEffort,
                     is_custom_model = :isCustomModel, custom_model_config = CAST(:customModelConfig AS jsonb), convert_image_size_to_pixels = :convertImageSizeToPixels,
                     image_size_mappings = CAST(:imageSizeMappings AS jsonb),
@@ -512,6 +521,7 @@ public class PersistenceRepository {
                 .bind("modelConfigId", record.getModelConfigId());
         spec = R2dbcBindings.bindNullable(spec, "displayName", record.getDisplayName(), String.class);
         spec = R2dbcBindings.bindNullable(spec, "modelIcon", record.getModelIcon(), String.class);
+        spec = R2dbcBindings.bindNullable(spec, "description", record.getDescription(), String.class);
         return spec.fetch().rowsUpdated();
     }
 
@@ -716,12 +726,78 @@ public class PersistenceRepository {
     }
 
     /**
-     * 删除画布项目
+     * 读取仍有效的画布项目快照，用于比较被移除的媒体。
      *
-     * @param userId Long 用户ID
-     * @param ids List<String> 项目ID列表
-     * @return Mono<Void> 操作结果
+     * @param userId 用户标识
+     * @param id 项目标识
+     * @return 项目快照文本
      */
+    public Mono<String> findProjectData(Long userId, String id) {
+        return databaseClient.sql("""
+                SELECT project_data::text AS record_data FROM canvas_projects
+                WHERE user_id = :userId AND id = :id AND status = 1
+                """).bind("userId", userId).bind("id", id)
+                .map((row, metadata) -> row.get("record_data", String.class)).one();
+    }
+
+    /**
+     * 读取即将软删除的画布项目快照。
+     *
+     * @param userId 用户标识
+     * @param ids 项目标识
+     * @return 项目快照文本
+     */
+    public Flux<String> listProjectData(Long userId, List<String> ids) {
+        return listSnapshotData("canvas_projects", "project_data", userId, ids);
+    }
+
+    /**
+     * 读取即将软删除的素材快照。
+     *
+     * @param userId 用户标识
+     * @param ids 素材标识
+     * @return 素材快照文本
+     */
+    public Flux<String> listAssetData(Long userId, List<String> ids) {
+        return listSnapshotData("assets", "asset_data", userId, ids);
+    }
+
+    /**
+     * 按规范化地址查找当前空间里的媒体键。
+     *
+     * @param urls 去掉查询参数后的地址
+     * @return 媒体所属用户和存储键
+     */
+    public Flux<PersistenceRecords.MediaFileRecord> findMediaByUrls(List<String> urls) {
+        if (urls == null || urls.isEmpty()) {
+            return Flux.empty();
+        }
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                SELECT storage_key, user_id, kind, source_url, object_storage_config_id, object_storage_provider,
+                       object_storage_url, object_storage_key, bucket, region, mime_type, bytes, width, height,
+                       duration_ms, metadata::text AS metadata, status, created_at, updated_at
+                FROM media_files
+                WHERE team_id = current_team_id() AND status = 1
+                  AND (split_part(split_part(COALESCE(object_storage_url, ''), '?', 1), '#', 1) IN (%s)
+                    OR split_part(split_part(COALESCE(source_url, ''), '?', 1), '#', 1) IN (%s))
+                """.formatted(R2dbcBindings.namedPlaceholders("url", urls.size()), R2dbcBindings.namedPlaceholders("sourceUrl", urls.size())));
+        spec = R2dbcBindings.bindList(spec, "url", urls);
+        spec = R2dbcBindings.bindList(spec, "sourceUrl", urls);
+        return spec.map((row, metadata) -> RowMappers.media(row)).all();
+    }
+
+    private Flux<String> listSnapshotData(String table, String dataColumn, Long userId, List<String> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return Flux.empty();
+        }
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                SELECT %s::text AS record_data FROM %s
+                WHERE user_id = :userId AND status = 1 AND id IN (%s)
+                """.formatted(dataColumn, table, R2dbcBindings.namedPlaceholders("id", ids.size())))
+                .bind("userId", userId);
+        return R2dbcBindings.bindList(spec, "id", ids).map((row, metadata) -> row.get("record_data", String.class)).all();
+    }
+
     public Mono<Void> deleteProjects(Long userId, List<String> ids) {
         if (ids == null || ids.isEmpty()) {
             return Mono.empty();
@@ -1068,6 +1144,27 @@ public class PersistenceRepository {
         String sql = "SELECT storage_key, user_id, kind, source_url, object_storage_config_id, object_storage_provider, object_storage_url, object_storage_key, bucket, region, mime_type, bytes, width, height, duration_ms, metadata::text AS metadata, status, created_at, updated_at FROM media_files WHERE status = 1 AND storage_key IN (" + R2dbcBindings.namedPlaceholders("storageKey", storageKeys.size()) + ")";
         DatabaseClient.GenericExecuteSpec spec = R2dbcBindings.bindList(databaseClient.sql(sql), "storageKey", storageKeys);
         return spec.map((row, metadata) -> RowMappers.media(row)).all();
+    }
+
+    /**
+     * 仅软删除没有活动台账对象的媒体，例如未转存的远程链接。
+     * 已入队的文件由物理删除成功后的台账结算同步更新元数据。
+     *
+     * @param userId 媒体所属用户
+     * @param storageKeys 通过引用检查的媒体键
+     * @return 完成信号
+     */
+    public Mono<Void> deleteUntrackedMedia(Long userId, List<String> storageKeys) {
+        if (storageKeys.isEmpty()) return Mono.empty();
+        return databaseClient.sql("""
+                UPDATE media_files media SET status = 0, updated_at = CURRENT_TIMESTAMP
+                WHERE media.team_id = current_team_id() AND media.user_id = :userId AND media.storage_key IN (:storageKeys)
+                  AND media.status = 1 AND NOT EXISTS (
+                      SELECT 1 FROM storage_objects file
+                      WHERE file.team_id = media.team_id AND file.user_id = media.user_id AND file.deleted_at IS NULL
+                        AND file.storage_id = media.object_storage_config_id AND file.object_key = media.object_storage_key
+                  )
+                """).bind("userId", userId).bind("storageKeys", storageKeys).fetch().rowsUpdated().then();
     }
 
     /**

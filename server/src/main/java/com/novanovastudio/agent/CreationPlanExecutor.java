@@ -47,6 +47,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -1379,11 +1380,11 @@ public class CreationPlanExecutor {
             Set<String> capabilities = modelConfig.capabilities() == null ? Set.of() : Set.copyOf(modelConfig.capabilities());
             List<String> modes = definition.videoGenerationModes(task, configuredMode, capabilities);
             String resolution = settings.resolution() == null ? "" : settings.resolution().trim().toLowerCase();
+            boolean hasVideoReference = attachments != null
+                    && attachments.stream().anyMatch(item -> item.type() != null && item.type().startsWith("video/"));
             List<String> pricedModes = modes.stream()
                     .filter(mode -> modelConfig.videoBillingConfiguration() != null
-                            && modelConfig.videoBillingConfiguration().modePrices() != null
-                            && modelConfig.videoBillingConfiguration().modePrices().get(mode) != null
-                            && modelConfig.videoBillingConfiguration().modePrices().get(mode).containsKey(resolution))
+                            && modelConfig.videoBillingConfiguration().hasPrice(mode, resolution, hasVideoReference))
                     .toList();
             if (pricedModes.isEmpty()) throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.noPriceForResolutionInThisWorkflowMode", resolution));
             if (!Boolean.TRUE.equals(modelConfig.isCustomModel())) return pricedModes.getFirst();
@@ -1497,10 +1498,21 @@ public class CreationPlanExecutor {
             return;
         }
         if (StringUtils.hasText(settings.videoModel())) arguments.put("model", settings.videoModel());
-        if (StringUtils.hasText(settings.size())) arguments.put("size", settings.size());
-        if (StringUtils.hasText(settings.seconds())) arguments.put("seconds", settings.seconds());
+        if (!hasTextArgument(arguments, "size") && StringUtils.hasText(settings.size())) {
+            arguments.put("size", settings.size());
+        }
+        if (!hasTextArgument(arguments, "seconds") && StringUtils.hasText(settings.seconds())) {
+            arguments.put("seconds", settings.seconds());
+        }
         if (StringUtils.hasText(settings.resolution())) arguments.put("vquality", settings.resolution());
         arguments.put("videoGenerationMode", VideoGenerationMode.defaultIfBlank(settings.videoGenerationMode()));
+    }
+
+    /** 判断工具参数中指定字符串字段是否已有非空值。 */
+    private static boolean hasTextArgument(Map<String, Object> arguments, String key) {
+        if (arguments == null) return false;
+        Object value = arguments.get(key);
+        return value != null && StringUtils.hasText(String.valueOf(value));
     }
 
     /**
@@ -1902,7 +1914,7 @@ public class CreationPlanExecutor {
         round.put("workflowType", plan.workflowType());
         round.put("workflowStatus", workflowStatus);
         round.put("references", workflowResultReferences(plan, resultByTaskId));
-        round.put("videoReferences", List.of());
+        round.put("videoReferences", workflowVideoReferences(request == null ? List.of() : request.attachments()));
         round.put("audioReferences", workflowAudioReferences(request == null ? List.of() : request.attachments()));
         round.put("createdAt", System.currentTimeMillis());
         if (StringUtils.hasText(error)) {
@@ -2009,6 +2021,34 @@ public class CreationPlanExecutor {
             reference.put("storageKey", attachment.storageKey());
             reference.put("url", attachment.url());
             reference.put("role", attachment.role());
+            references.add(reference);
+        }
+        return List.copyOf(references);
+    }
+
+    /**
+     * 将工作流请求中的视频附件转换为可恢复的生成记录引用。
+     *
+     * @param attachments List<Attachment> 当前工作流的全部附件
+     * @return List<Map<String, Object>> 视频引用列表
+     */
+    private List<Map<String, Object>> workflowVideoReferences(List<AgentChatRequest.Attachment> attachments) {
+        if (attachments == null || attachments.isEmpty()) {
+            return List.of();
+        }
+        List<Map<String, Object>> references = new ArrayList<>();
+        for (AgentChatRequest.Attachment attachment : attachments) {
+            if (attachment == null || !StringUtils.hasText(attachment.type())
+                    || !attachment.type().toLowerCase(Locale.ROOT).startsWith("video/")
+                    || !StringUtils.hasText(attachment.storageKey())) {
+                continue;
+            }
+            Map<String, Object> reference = new LinkedHashMap<>();
+            reference.put("id", attachment.storageKey());
+            reference.put("name", StringUtils.hasText(attachment.name()) ? attachment.name() : "参考视频");
+            reference.put("mimeType", attachment.type());
+            reference.put("storageKey", attachment.storageKey());
+            reference.put("url", "");
             references.add(reference);
         }
         return List.copyOf(references);

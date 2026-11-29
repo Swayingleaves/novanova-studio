@@ -114,6 +114,18 @@ final class ComicDramaPromptReferences {
     }
 
     /**
+     * 判断当前提交的参考图片相比已采用提示词快照是否发生变化。
+     * @param version 已采用提示词
+     * @param references 当前图片
+     * @return 参考图片数量、顺序或媒体身份有变化时返回 true
+     */
+    static boolean hasReferenceChanges(ComicDramaDtos.PromptVersion version, List<ShotReferenceImage> references) {
+        JSONArray current = mapping(references);
+        JSONArray saved = version.sourceSnapshot() == null ? null : version.sourceSnapshot().getJSONArray("referenceImages");
+        return saved == null ? !current.isEmpty() : !Objects.equals(saved, current);
+    }
+
+    /**
      * 在报价、建任务与扣费前核对当前图片和提示词版本。
      * @param version 已采用提示词
      * @param references 当前图片
@@ -121,9 +133,7 @@ final class ComicDramaPromptReferences {
      * @throws BusinessException 参考图片已变化或旧版本缺少必要映射
      */
     static void validate(ComicDramaDtos.PromptVersion version, List<ShotReferenceImage> references, int shotNumber) {
-        JSONArray current = mapping(references);
-        JSONArray saved = version.sourceSnapshot() == null ? null : version.sourceSnapshot().getJSONArray("referenceImages");
-        if (saved == null ? !current.isEmpty() : !Objects.equals(saved, current)) {
+        if (hasReferenceChanges(version, references)) {
             throw new BusinessException(ErrorCode.BUSINESS_ERROR,
                     "镜头" + shotNumber + "：参考图片已变化，请重新生成最终提示词");
         }

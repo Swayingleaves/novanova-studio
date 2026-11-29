@@ -577,10 +577,12 @@
     "shotDuration": "Shot duration",
     "shotDurationShort": "Short",
     "shotDurationMedium": "Medium",
-    "shotDurationLong": "Extra long",
+    "shotDurationLong": "Long",
+    "shotDurationExtraLong": "Extra long (30s)",
     "shotDurationShortHint": "Each generated shot is about 5 seconds, so the same script is split into more shots",
     "shotDurationMediumHint": "Each generated shot is about 5-8 seconds",
-    "shotDurationLongHint": "Each generated shot is longer than 10 seconds, so the same script is merged into fewer shots",
+    "shotDurationLongHint": "Each generated shot is about 10-15 seconds, so the same script is merged into fewer shots",
+    "shotDurationExtraLongHint": "Each generated shot is fixed at 30 seconds for continuous beats or long takes",
     "tightAndBriskFastPacedDrama": "Tight and brisk (fast-paced drama)",
     "climacticTwistsSuspenseAndRelease": "Climactic twists (suspense and release)",
     "relaxedAndExpressiveEmotionalAtmosphere": "Relaxed and expressive (emotional atmosphere)",
@@ -997,5 +999,6 @@
     "confirmOverwriteExistingShotsTitle": "Replace existing shots?",
     "confirmOverwriteExistingShotsContent": "{value0} existing shots in this scope will be replaced with {value1} new shots, and {value2} linked generated media items and prompt records will be removed. Continue?",
     "confirmOverwriteAction": "Replace and apply",
-    "shotDraftReplacedExistingSuccess": "Shot draft applied, replacing {value0} existing shots"
+    "shotDraftReplacedExistingSuccess": "Shot draft applied, replacing {value0} existing shots",
+    "nanaAgent": "Nana Agent"
 }

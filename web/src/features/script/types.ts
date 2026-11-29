@@ -348,7 +348,6 @@ export type StoryBibleItem = {
     narrativeOffset: number | null;
     storyTime: string;
     storyTimeStatus: "known" | "uncertain";
-    storyOrder: number | null;
     revision: number;
     aliases: string[];
     evidenceCount: number;
@@ -378,7 +377,6 @@ export type StoryBibleSaveItemInput = {
     links?: Array<{ relatedItemId: string; role: StoryBibleLinkRole }>;
     storyTime: string;
     storyTimeStatus: "known" | "uncertain";
-    storyOrder: number | null;
 };
 export type StoryBiblePricingTier = { minChars: number; maxChars: number | null; credits: CreditAmount };
 export type StoryBibleModelPricing = { modelConfigId: string; model: string; displayName: string; tiers: StoryBiblePricingTier[]; revision: number; quickConfiguration: StoryBibleQuickConfiguration | null };
@@ -396,4 +394,51 @@ export type ScriptAiActionModelPricing = {
     displayName: string;
     actions: ScriptAiActionPricing[];
     revision: number;
+};
+
+/** 剧本对话式编剧助手历史消息。 */
+export type ScriptAgentHistoryMessage = {
+    id: string;
+    role: "user" | "assistant" | string;
+    text: string;
+    meta?: string | null;
+    createdAt?: string | null;
+};
+
+/** 剧本对话式编剧助手推荐的可执行草稿动作。 */
+export type ScriptAgentActionRecommendation = {
+    actionType: string;
+    label: string;
+    description: string;
+    instruction: string;
+    targetType: string;
+    targetId: string;
+    targetLabel: string;
+    episodeDurationSeconds?: number | null;
+};
+
+/** 剧本对话式编剧助手生成的待确认写入提案（支持概览、大纲、人物、世界观）。 */
+export type ScriptAgentProposedWrite = {
+    id: string;
+    targetSection: "overview" | "outline" | "characters" | "world" | string;
+    title: string;
+    summary: string;
+    hasExistingContent: boolean;
+    overwrittenFields: string[];
+    payload: Record<string, unknown>;
+};
+
+/** 剧本对话式编剧助手单轮回复。 */
+export type ScriptAgentChatResponse = {
+    sessionId: string;
+    messageId: string;
+    reply: string;
+    recommendations: ScriptAgentActionRecommendation[];
+    proposedWrites?: ScriptAgentProposedWrite[];
+};
+
+/** 剧本对话式编剧助手会话历史响应。 */
+export type ScriptAgentHistoryResponse = {
+    sessionId: string;
+    messages: ScriptAgentHistoryMessage[];
 };

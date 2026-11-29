@@ -66,14 +66,30 @@ type VideoGenerationQuoteInput = {
     requireReferences?: boolean;
 };
 
+export const DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS = 15;
+export const UNLIMITED_VIDEO_DURATION_SECONDS = -1;
+
+/** 返回生效的最长时间（秒）；未填或为空默认 15 秒，-1 表示不限制并返回 null。 */
+export function resolveBillingMaximumDurationSeconds(configuration?: Pick<VideoBillingConfiguration, "maximumDurationSeconds"> | null): number | null {
+    const value = configuration?.maximumDurationSeconds;
+    if (value === undefined || value === null) return DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS;
+    return value === UNLIMITED_VIDEO_DURATION_SECONDS ? null : value;
+}
+
 export function readVideoModelBillingConfiguration(config: AiConfig, model: string) {
     return config.videoModelBillingConfigurations.find((item) => item.model === model) || null;
 }
 
 export function videoModelSupportsMode(config: AiConfig, model: string, mode: VideoGenerationMode) {
     const billing = readVideoModelBillingConfiguration(config, model);
-    const prices = billing?.videoBillingConfiguration?.modePrices?.[mode];
-    return Boolean(billing?.capabilities.includes(mode) && prices && Object.values(prices).some(isValidVideoPrice));
+    if (!billing?.capabilities.includes(mode)) return false;
+    const prices = billing.videoBillingConfiguration?.modePrices?.[mode];
+    if (prices && Object.values(prices).some(isValidVideoPrice)) return true;
+    if (mode === "reference-to-video") {
+        const videoInputPrices = billing.videoBillingConfiguration?.referenceVideoInputPrices;
+        if (videoInputPrices && Object.values(videoInputPrices).some(isValidVideoPrice)) return true;
+    }
+    return false;
 }
 
 export function availableVideoModelsForMode(config: AiConfig, mode: VideoGenerationMode) {
@@ -81,8 +97,24 @@ export function availableVideoModelsForMode(config: AiConfig, mode: VideoGenerat
 }
 
 export function availableVideoResolutions(config: AiConfig, model: string, mode: VideoGenerationMode) {
-    const prices = readVideoModelBillingConfiguration(config, model)?.videoBillingConfiguration?.modePrices?.[mode] || {};
-    return VIDEO_RESOLUTION_OPTIONS.filter((option) => isValidVideoPrice(prices[option.value])).map((option) => option.value);
+    const configuration = readVideoModelBillingConfiguration(config, model)?.videoBillingConfiguration;
+    const prices = configuration?.modePrices?.[mode] || {};
+    const videoInputPrices = mode === "reference-to-video" ? configuration?.referenceVideoInputPrices || {} : {};
+    return VIDEO_RESOLUTION_OPTIONS.filter((option) => isValidVideoPrice(prices[option.value]) || isValidVideoPrice(videoInputPrices[option.value])).map((option) => option.value);
+}
+
+/** 根据模式、分辨率和是否包含视频参考输入解析单价；全能参考有视频输入时优先使用独立价格，未配置时回退无视频输入价格。 */
+export function resolveVideoUnitPrice(
+    configuration: VideoBillingConfiguration | null | undefined,
+    mode: VideoGenerationMode,
+    resolution: VideoResolution,
+    hasVideoReference: boolean,
+): CreditAmount | undefined {
+    if (mode === "reference-to-video" && hasVideoReference) {
+        const videoInputPrice = configuration?.referenceVideoInputPrices?.[resolution];
+        if (isValidVideoPrice(videoInputPrice)) return videoInputPrice;
+    }
+    return configuration?.modePrices?.[mode]?.[resolution];
 }
 
 export function quoteVideoGeneration(input: VideoGenerationQuoteInput): VideoGenerationQuote {
@@ -104,15 +136,26 @@ export function quoteVideoGeneration(input: VideoGenerationQuoteInput): VideoGen
     if (!VIDEO_RESOLUTION_OPTIONS.some((option) => option.value === resolution)) {
         return { available: false, reason: translate("generation.selectedVideoResolutionIsUnsupported") };
     }
-    const unitPrice = configuration.modePrices?.[input.mode]?.[resolution];
+    const hasVideoReference = (input.videoReferenceCount || 0) > 0;
+    const unitPrice = resolveVideoUnitPrice(configuration, input.mode, resolution, hasVideoReference);
     if (!isValidVideoPrice(unitPrice)) return { available: false, reason: translate("generation.selectedResolutionHasNoPrice") };
     const seconds = parsePositiveInteger(input.seconds);
     if (seconds === null) return { available: false, reason: translate("generation.videoDurationMustBeAPositiveInteger") };
     if (!Number.isSafeInteger(configuration.minimumDurationSeconds) || configuration.minimumDurationSeconds < 1) {
         return { available: false, reason: translate("generation.invalidMinimumVideoDuration") };
     }
+    const rawMaximum = configuration.maximumDurationSeconds;
+    if (rawMaximum !== undefined && rawMaximum !== null && rawMaximum !== UNLIMITED_VIDEO_DURATION_SECONDS) {
+        if (!Number.isSafeInteger(rawMaximum) || rawMaximum < 1 || rawMaximum < configuration.minimumDurationSeconds) {
+            return { available: false, reason: translate("generation.invalidMaximumVideoDuration") };
+        }
+    }
+    const effectiveMaximum = resolveBillingMaximumDurationSeconds(configuration);
     if (seconds < configuration.minimumDurationSeconds) {
         return { available: false, reason: translate("generation.videoDurationMustBeAtLeastSeconds", { value0: configuration.minimumDurationSeconds }) };
+    }
+    if (effectiveMaximum !== null && seconds > effectiveMaximum) {
+        return { available: false, reason: translate("generation.videoDurationMustNotExceedSeconds", { value0: effectiveMaximum }) };
     }
     const taskCount = parsePositiveInteger(input.taskCount ?? 1);
     if (taskCount === null) return { available: false, reason: translate("generation.videoTaskCountMustBeAPositiveInteger") };
@@ -121,16 +164,98 @@ export function quoteVideoGeneration(input: VideoGenerationQuoteInput): VideoGen
     return { available: true, credits: total, billingUnit: configuration.billingUnit, unitPrice, durationSeconds: seconds, taskCount };
 }
 
+/**
+ * 切换视频模型或生成模式后，自动校准分辨率、画幅比例、生成模式和时长，
+ * 避免残留上一个模型不支持的配置导致计费不可用或按钮置灰。
+ */
+export function reconcileVideoSettingsForModel(
+    config: AiConfig,
+    nextModel: string,
+    nextMode?: VideoGenerationMode,
+    resolutionOptionsOverride?: VideoResolution[],
+): {
+    videoGenerationMode?: VideoGenerationMode;
+    vquality?: VideoResolution;
+    size?: string;
+    videoSeconds?: string;
+} {
+    const trimmedModel = (nextModel || "").trim();
+    if (!trimmedModel) return {};
+
+    const patch: {
+        videoGenerationMode?: VideoGenerationMode;
+        vquality?: VideoResolution;
+        size?: string;
+        videoSeconds?: string;
+    } = {};
+
+    // 1. 生成模式：新模型不支持当前模式时，回退到该模型支持的首个模式
+    const currentMode = nextMode || config.videoGenerationMode;
+    let effectiveMode = currentMode;
+    const allModes: VideoGenerationMode[] = ["text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video"];
+    if (!videoModelSupportsMode(config, trimmedModel, currentMode)) {
+        const fallbackMode = allModes.find((mode) => videoModelSupportsMode(config, trimmedModel, mode));
+        if (fallbackMode && fallbackMode !== currentMode) {
+            effectiveMode = fallbackMode;
+            patch.videoGenerationMode = fallbackMode;
+        }
+    }
+
+    // 2. 分辨率：当前分辨率不在新模型/模式的计费档位内时，回退到首个可用分辨率
+    const pricedResolutions = resolutionOptionsOverride || availableVideoResolutions(config, trimmedModel, effectiveMode);
+    const currentRes = (config.vquality || "").trim().toLowerCase();
+    if (pricedResolutions.length > 0 && !pricedResolutions.includes(currentRes as VideoResolution)) {
+        patch.vquality = pricedResolutions[0];
+    }
+
+    // 3. 画幅比例：若新模型配置了支持比例清单且当前比例不在其中，回退到首个支持比例
+    const billingEntry = readVideoModelBillingConfiguration(config, trimmedModel);
+    const constraints = billingEntry?.videoGenerationConstraints?.[effectiveMode];
+    const supportedRatios = constraints?.supportedAspectRatios;
+    if (supportedRatios?.length) {
+        const rawSize = (config.size || "").trim();
+        const normalizedSize = rawSize === "adaptive" ? "auto" : rawSize;
+        if (!supportedRatios.includes(normalizedSize)) {
+            patch.size = supportedRatios[0];
+        }
+    }
+
+    // 4. 时长：将当前时长钳制到新模型（含计费与模式约束）的有效区间内
+    const billingMin = billingEntry?.videoBillingConfiguration?.minimumDurationSeconds || 1;
+    const billingMax = resolveBillingMaximumDurationSeconds(billingEntry?.videoBillingConfiguration);
+    const customMin = constraints?.minimumDurationSeconds;
+    const customMax = constraints?.maximumDurationSeconds;
+    const effectiveMin = typeof customMin === "number" && Number.isSafeInteger(customMin) && customMin > 0
+        ? Math.max(customMin, billingMin)
+        : billingMin;
+    const effectiveMax = typeof customMax === "number" && Number.isSafeInteger(customMax) && customMax > 0
+        ? (billingMax !== null ? Math.min(customMax, billingMax) : customMax)
+        : billingMax;
+    const parsedSeconds = parsePositiveInteger(config.videoSeconds);
+    if (parsedSeconds !== null && (effectiveMax === null || effectiveMin <= effectiveMax)) {
+        const clamped = effectiveMax !== null
+            ? Math.min(effectiveMax, Math.max(effectiveMin, parsedSeconds))
+            : Math.max(effectiveMin, parsedSeconds);
+        if (clamped !== parsedSeconds) {
+            patch.videoSeconds = String(clamped);
+        }
+    }
+
+    return patch;
+}
+
 export function createVideoBillingConfiguration(): VideoBillingConfiguration {
     return {
         billingUnit: "generation",
         minimumDurationSeconds: 3,
+        maximumDurationSeconds: DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS,
         modePrices: {
             "text-to-video": {},
             "image-to-video": {},
             "reference-to-video": {},
             "first-last-frame-to-video": {},
         },
+        referenceVideoInputPrices: {},
     };
 }
 

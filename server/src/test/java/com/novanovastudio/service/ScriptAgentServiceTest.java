@@ -20,6 +20,7 @@ import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.ScriptDtos;
 import com.novanovastudio.dto.NovelAdaptationDtos;
+import com.novanovastudio.dto.WholeBookAdaptationDtos;
 import com.novanovastudio.repository.NovelAdaptationRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import io.agentscope.core.ReActAgent;
@@ -308,6 +309,53 @@ class ScriptAgentServiceTest {
     }
 
     /**
+     * 验证对白引用了正式人物但未列在场次 characterIds 时（如电话/画外音），自动补齐并放行；非法人物标识仍拒绝。
+     */
+    @Test
+    void shouldSyncValidDialogueCharacterIntoSceneAndStillRejectUnknown() {
+        ScriptDtos.ProjectSnapshot snapshot = adaptationSnapshot();
+        ScriptDtos.EpisodeSummary episode = snapshot.project().episodes().getFirst();
+        ScriptDtos.ScriptBlock phoneReply = new ScriptDtos.ScriptBlock("block-1", "dialogue", "character-1",
+                "喂，爸，怎么了？", "adapted", 0);
+        ScriptDtos.Scene scene = new ScriptDtos.Scene("scene-a", "location-0", 1, "电话报丧", "interior", "夜",
+                "", "", "", "", "", 0, List.of("character-0"), List.of(phoneReply));
+        JSONObject validDraft = JSON.parseObject(JSON.toJSONString(new ScriptDtos.EpisodeDetail(episode, List.of(scene))));
+
+        JSONObject validated = service.validateWholeBookDraft(validDraft, "episode", episode.id(), snapshot).block();
+        assertEquals(List.of("character-0", "character-1"),
+                validated.getJSONArray("scenes").getJSONObject(0).getJSONArray("characterIds").toJavaList(String.class));
+
+        ScriptDtos.ScriptBlock unknownReply = new ScriptDtos.ScriptBlock("block-2", "dialogue", "invented-character",
+                "未知人物台词", "adapted", 0);
+        ScriptDtos.Scene invalidScene = new ScriptDtos.Scene("scene-b", "location-0", 1, "非法对白", "interior", "夜",
+                "", "", "", "", "", 0, List.of("character-0"), List.of(unknownReply));
+        JSONObject invalidDraft = JSON.parseObject(JSON.toJSONString(new ScriptDtos.EpisodeDetail(episode, List.of(invalidScene))));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.validateWholeBookDraft(invalidDraft, "episode", episode.id(), snapshot).block());
+        assertTrue(error.getMessage().contains("无效的正文人物引用"));
+    }
+
+    /** 模型只输出正文时，提示重新生成并保留失败状态。 */
+    @Test
+    void shouldReportMissingStructuredMaterialResult() {
+        AgentScopeModelFactory.TextModelSelection model = new AgentScopeModelFactory.TextModelSelection(
+                null, "model-config", "text-model", "测试模型", "openai", java.math.BigDecimal.ZERO, 0L);
+        ReActAgent agent = mock(ReActAgent.class);
+        Msg message = mock(Msg.class);
+        when(modelFactory.resolveTextModel("text-model")).thenReturn(Mono.just(model));
+        when(agentFactory.scriptAgent(null)).thenReturn(agent);
+        when(agent.call(anyString(), eq(WholeBookAdaptationDtos.Material.class), any(RuntimeContext.class))).thenReturn(Mono.just(message));
+        when(message.getTextContent()).thenReturn("素材摘要正文");
+
+        BusinessException failure = assertThrows(BusinessException.class, () -> service.callWholeBookUnit(
+                8L, "job-a:material:1", "text-model", Map.of("requestType", "material"),
+                WholeBookAdaptationDtos.Material.class).block());
+
+        assertEquals("剧本Agent未返回结构化结果，请重试", failure.getMessage());
+    }
+
+    /**
      * 验证整集、单场与正文块生成在模型输入中使用短序号，并在结构校验前还原正式引用。
      *
      * @param targetType String 本次生成的局部目标类型
@@ -337,6 +385,7 @@ class ScriptAgentServiceTest {
         // 使用实际调用入口验证转换接线，模型由测试替身返回固定结构，不访问外部服务。
         when(agentFactory.scriptAgent(null)).thenReturn(agent);
         when(agent.call(anyString(), eq(resultType), any(RuntimeContext.class))).thenReturn(Mono.just(message));
+        when(message.hasStructuredData()).thenReturn(true);
         when(message.getStructuredData(any())).thenReturn(structured);
         Map<String, Object> context = Map.of("project", snapshot.project());
         if (adaptation) {

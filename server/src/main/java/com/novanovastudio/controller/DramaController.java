@@ -98,6 +98,22 @@ public class DramaController {
     }
 
     /**
+     * 手动保存分镜表的行内编辑、时长调整、排序与删除。
+     *
+     * @param request 分镜保存请求
+     * @param httpRequest 当前HTTP请求
+     * @return 更新后的工作台
+     */
+    @PostMapping("/updateShots")
+    public Mono<ApiResponse<DramaDtos.WorkspaceResponse>> updateShots(@Valid @RequestBody DramaDtos.UpdateShotsRequest request, ServerHttpRequest httpRequest) {
+        log.info("保存短剧分镜编辑: url={}, headers={}, projectId={}, versionId={}, count={}",
+                httpRequest.getURI(), headers(httpRequest), request.projectId(), request.versionId(), request.shots().size());
+        return dramaWorkspaceService.updateShots(request).map(ApiResponse::ok)
+                .doOnNext(response -> log.info("保存短剧分镜编辑响应: projectId={}, revision={}",
+                        request.projectId(), response.data() == null ? null : response.data().project().revision()));
+    }
+
+    /**
      * 确认当前阶段版本。确认本身不扣费，下一阶段生成另行计费。
      *
      * @param request 确认请求
@@ -140,17 +156,20 @@ public class DramaController {
     }
 
     /**
-     * 保存已合成的成片，刷新后仍可播放和导出。
+     * 手动从指定镜头的已成功视频重新截取尾帧，作为下一镜的首帧参考图。
      *
-     * @param request 成片任务
+     * @param request 截帧请求
      * @param httpRequest 当前HTTP请求
-     * @return 带有成片记录的工作台
+     * @return 更新后的工作台
      */
-    @PostMapping("/saveCut")
-    public Mono<ApiResponse<DramaDtos.WorkspaceResponse>> saveCut(@Valid @RequestBody DramaDtos.SaveCutRequest request, ServerHttpRequest httpRequest) {
-        log.debug("保存短剧成片: url={}, headers={}, body={}", httpRequest.getURI(), headers(httpRequest), request);
-        return dramaMediaService.saveCut(request.projectId(), request.taskId()).then(dramaWorkspaceService.getWorkspace(request.projectId())).map(ApiResponse::ok)
-                .doOnNext(response -> log.debug("保存短剧成片响应: projectId={}, taskId={}", request.projectId(), request.taskId()));
+    @PostMapping("/extractLastFrame")
+    public Mono<ApiResponse<DramaDtos.WorkspaceResponse>> extractLastFrame(@Valid @RequestBody DramaDtos.ExtractLastFrameRequest request, ServerHttpRequest httpRequest) {
+        log.debug("重新截取短剧镜头尾帧: url={}, headers={}, projectId={}, shotRef={}",
+                httpRequest.getURI(), headers(httpRequest), request.projectId(), request.shotRef());
+        return dramaMediaService.extractLastFrame(request.projectId(), request.shotRef())
+                .then(dramaWorkspaceService.getWorkspace(request.projectId()))
+                .map(ApiResponse::ok)
+                .doOnNext(response -> log.debug("重新截取短剧镜头尾帧响应: projectId={}, shotRef={}", request.projectId(), request.shotRef()));
     }
 
     /**
@@ -162,9 +181,9 @@ public class DramaController {
      */
     @PostMapping("/regenerateStage")
     public Mono<ApiResponse<DramaDtos.WorkspaceResponse>> regenerateStage(@Valid @RequestBody DramaDtos.RegenerateStageRequest request, ServerHttpRequest httpRequest) {
-        log.info("重做短剧阶段: url={}, headers={}, body={}", httpRequest.getURI(), headers(httpRequest), request);
+        log.debug("重做短剧阶段: url={}, headers={}, body={}", httpRequest.getURI(), headers(httpRequest), request);
         return dramaWorkspaceService.regenerateStage(request).map(ApiResponse::ok)
-                .doOnNext(response -> log.info("重做短剧阶段响应: projectId={}, stage={}", request.projectId(), request.stage()));
+                .doOnNext(response -> log.debug("重做短剧阶段响应: projectId={}, stage={}", request.projectId(), request.stage()));
     }
 
     /**
@@ -176,9 +195,9 @@ public class DramaController {
      */
     @PostMapping("/discardVersion")
     public Mono<ApiResponse<DramaDtos.WorkspaceResponse>> discardVersion(@Valid @RequestBody DramaDtos.DiscardVersionRequest request, ServerHttpRequest httpRequest) {
-        log.info("撤销短剧版本: url={}, headers={}, body={}", httpRequest.getURI(), headers(httpRequest), request);
+        log.debug("撤销短剧版本: url={}, headers={}, body={}", httpRequest.getURI(), headers(httpRequest), request);
         return dramaWorkspaceService.discardVersion(request).map(ApiResponse::ok)
-                .doOnNext(response -> log.info("撤销短剧版本响应: projectId={}, versionId={}", request.projectId(), request.versionId()));
+                .doOnNext(response -> log.debug("撤销短剧版本响应: projectId={}, versionId={}", request.projectId(), request.versionId()));
     }
 
     /**

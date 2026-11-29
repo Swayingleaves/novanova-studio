@@ -1663,10 +1663,13 @@ html[data-theme="purple"] {
         }
     }
 
-    .canvas-edge-flow {
-        animation: none;
+    .canvas-edge-flow-group {
         opacity: 0;
         transition: opacity 140ms ease;
+    }
+
+    .canvas-edge-flow {
+        animation: none;
     }
 
     .canvas-edge-base {
@@ -1677,9 +1680,22 @@ html[data-theme="purple"] {
         stroke-width: 3.25px !important;
     }
 
-    .react-flow__edge:hover .canvas-edge-flow {
+    .react-flow__edge:hover .canvas-edge-flow-group,
+    [data-canvas-edge-flow="on"] .canvas-edge-flow-group {
+        opacity: 0.92;
+    }
+
+    .react-flow__edge:hover .canvas-edge-flow,
+    [data-canvas-edge-flow="on"] .canvas-edge-flow {
         animation: canvas-edge-flow 3.2s linear infinite;
-        opacity: 0.88;
+    }
+
+    [data-canvas-edge-flow="off"] .react-flow__edge:hover .canvas-edge-flow-group {
+        opacity: 0;
+    }
+
+    [data-canvas-edge-flow="off"] .react-flow__edge:hover .canvas-edge-flow {
+        animation: none;
     }
 }
 
@@ -2183,6 +2199,10 @@ html[data-theme="dark"] .creation-composer-submit-trigger:disabled {
         opacity: 0 !important;
     }
 
+    .canvas-edge-flow-group {
+        opacity: 0 !important;
+    }
+
     .canvas-edge-flow {
         animation: none !important;
         opacity: 0 !important;
@@ -2248,5 +2268,33 @@ body[data-onboarding="active"] [data-tour="user-menu"] {
         animation: none;
         background: none;
         color: var(--studio-muted);
+    }
+}
+
+/* 缺项引导跳转后的目标字段定位高亮动效。 */
+@keyframes studio-field-highlight-pulse {
+    0% {
+        box-shadow: 0 0 0 0 color-mix(in srgb, var(--studio-action) 55%, transparent);
+    }
+    50% {
+        box-shadow: 0 0 0 6px color-mix(in srgb, var(--studio-action) 26%, transparent);
+    }
+    100% {
+        box-shadow: 0 0 0 0 color-mix(in srgb, var(--studio-action) 0%, transparent);
+    }
+}
+
+.studio-field-highlight {
+    border-radius: 10px;
+    outline: 2px solid var(--studio-action);
+    outline-offset: 4px;
+    background: color-mix(in srgb, var(--studio-action) 7%, transparent);
+    animation: studio-field-highlight-pulse 1.1s ease-out 2;
+    transition: outline-color 0.35s ease, background-color 0.35s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .studio-field-highlight {
+        animation: none;
     }
 }

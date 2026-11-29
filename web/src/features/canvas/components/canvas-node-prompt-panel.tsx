@@ -7,9 +7,10 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { ArrowUp, BookOpenText, ChevronDown, FileText, Image as ImageIcon, Info, LoaderCircle, Plus, Search, Sparkles, Square, AudioLines, Video, X } from "lucide-react";
+import { cloneElement, forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { ArrowUp, BookOpenText, ChevronDown, Copy, FileText, Image as ImageIcon, Info, LoaderCircle, Maximize2, Plus, Search, Sparkles, Square, AudioLines, Video, X } from "lucide-react";
 import { App, Button, Modal, Tooltip } from "antd";
+import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { listSkills, type SkillOption } from "@/services/api/server";
@@ -18,7 +19,7 @@ import { normalizeImageGenerationCount } from "@/features/generation/components/
 import { normalizeVideoGenerationCount } from "@/features/generation/components/video-settings-panel";
 import { modelCreditBalance } from "@/features/team/credit-balance";
 import { CreditCostDisplay, requestCreditCost } from "@/features/generation/constants/credits";
-import { availableVideoModelsForMode, quoteVideoGeneration } from "@/features/generation/lib/video-billing";
+import { availableVideoModelsForMode, quoteVideoGeneration, reconcileVideoSettingsForModel } from "@/features/generation/lib/video-billing";
 import { readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
 import { uploadImage } from "@/features/storage/services/image-storage";
 import { isAudioFile, uploadAudioFile } from "@/features/storage/services/audio-storage";
@@ -103,6 +104,7 @@ export function CanvasNodePromptPanel({
     const [mentionRange, setMentionRange] = useState<{ start: number; end: number } | null>(null);
     const [mentionHighlightedIndex, setMentionHighlightedIndex] = useState(0);
     const [mentionPosition, setMentionPosition] = useState<{ left: number; top: number } | null>(null);
+    const [editorModalOpen, setEditorModalOpen] = useState(false);
     const [pendingMentionReference, setPendingMentionReference] = useState<CanvasResourceReference | null>(null);
     const promptEditorRef = useRef<PromptEditorHandle>(null);
     const promptPanelRef = useRef<HTMLDivElement>(null);
@@ -142,8 +144,10 @@ export function CanvasNodePromptPanel({
     const [prompt, setPrompt] = useState(nodePrompt);
     const filteredMentionCandidates = useMemo(() => {
         const query = mentionQuery.trim().toLowerCase();
-        return mentionCandidates.filter((reference) => reference.nodeId !== node.id).filter((reference) => !query || `${reference.title} ${reference.label} ${reference.kind}`.toLowerCase().includes(query));
-    }, [mentionCandidates, mentionQuery, node.id, translate.locale]);
+        // 图片/视频节点的 @ 仅允许引用与当前节点关联的素材（连线素材及节点已保存的参考素材）。
+        const source = mode === "image" || mode === "video" ? displayReferences.map((item) => item.reference) : mentionCandidates.filter((reference) => reference.nodeId !== node.id);
+        return source.filter((reference) => !query || `${reference.title} ${reference.label} ${reference.kind}`.toLowerCase().includes(query));
+    }, [displayReferences, mentionCandidates, mentionQuery, mode, node.id, translate.locale]);
     const videoReferenceCounts = displayReferences.reduce(
         (counts, item) => {
             if (item.reference.kind === "image") counts.images += 1;
@@ -232,9 +236,9 @@ export function CanvasNodePromptPanel({
         setPrompt("");
     }, [isEditingExistingContent, node.id, nodePrompt]);
 
-    // 从连线引用中提取非文本类型标签，用于点击缩略图后生成引用芯片
+    // 从连线及节点关联素材中提取标签，用于点击缩略图或 @ 选择后生成引用芯片
     const editorReferences = useMemo(() => {
-        const references = [...mentionReferences.filter((reference) => reference.kind !== "audio"), ...displayReferences.filter((item) => item.reference.kind === "audio").map((item) => item.reference)];
+        const references = [...displayReferences.map((item) => item.reference), ...mentionReferences.filter((reference) => reference.kind === "text")];
         if (!pendingMentionReference) return references;
         const hasReference = references.some((reference) => reference.nodeId === pendingMentionReference.nodeId);
         if (!hasReference) return [...references, pendingMentionReference];
@@ -271,27 +275,30 @@ export function CanvasNodePromptPanel({
         closeStyleMenu();
     };
 
-    const closeMentionMenu = () => {
+    const closeMentionMenu = useCallback(() => {
         setMentionMenuOpen(false);
         setMentionQuery("");
         setMentionRange(null);
         setMentionHighlightedIndex(0);
         setMentionPosition(null);
-    };
+    }, []);
+    const handleEditorModalOpenChange = useCallback((open: boolean) => {
+        setEditorModalOpen(open);
+        if (!open) closeMentionMenu();
+    }, [closeMentionMenu]);
 
     const chooseMention = (reference: CanvasResourceReference) => {
-        if (!mentionRange || !onMentionSelect) return;
-        if (reference.kind === "audio") {
-            if (!modelSupportsAudio) {
-                message.error(translate("canvas.audioInputIsUnsupportedByThisModelOrMode"));
-                return;
-            }
+        if (!mentionRange) return;
+        if (reference.kind === "audio" && !modelSupportsAudio) {
+            message.error(translate("canvas.audioInputIsUnsupportedByThisModelOrMode"));
+            return;
         }
-        if (!onMentionSelect(reference)) return;
+        const isAssociatedMedia = mode === "image" || mode === "video";
+        if (!isAssociatedMedia && (!onMentionSelect || !onMentionSelect(reference))) return;
         if (reference.kind === "audio" && !audioModeAllowed && !isCustomVideoModel) {
             onConfigChange(node.id, { videoGenerationMode: "reference-to-video" });
         }
-        const existingReference = mentionReferences.find((item) => item.nodeId === reference.nodeId);
+        const existingReference = isAssociatedMedia ? reference : mentionReferences.find((item) => item.nodeId === reference.nodeId);
         const nextKindIndex = mentionReferences.filter((item) => item.active && item.kind === reference.kind).length;
         const label = existingReference?.label || labelForKind(reference.kind, nextKindIndex);
         setPendingMentionReference({ ...reference, active: true, label });
@@ -403,6 +410,27 @@ export function CanvasNodePromptPanel({
         });
     };
 
+    const mentionMenu = mentionMenuOpen ? (
+        <MentionAssetMenu
+            query={mentionQuery}
+            candidates={filteredMentionCandidates}
+            highlightedIndex={mentionHighlightedIndex}
+            theme={theme}
+            onSelect={chooseMention}
+            onHighlight={setMentionHighlightedIndex}
+            onQueryChange={(value) => {
+                setMentionQuery(value);
+                setMentionHighlightedIndex(0);
+            }}
+            onConfirm={() => {
+                const reference = filteredMentionCandidates[mentionHighlightedIndex];
+                if (reference) chooseMention(reference);
+            }}
+            onClose={closeMentionMenu}
+            position={mentionPosition}
+        />
+    ) : null;
+
     return (
         <div
             data-canvas-no-zoom
@@ -473,18 +501,17 @@ export function CanvasNodePromptPanel({
                 placeholder={promptPlaceholder(mode, hasImageContent, hasTextContent)}
                 theme={theme}
                 onChange={updatePrompt}
-                onSubmit={submit}
                 onBlur={handleBlur}
                 onMentionInput={(value, cursor, caretRect) => {
                     const beforeCursor = value.slice(0, cursor);
-                    const match = beforeCursor.match(/(^|\s)@([^\s@]*)$/);
+                    const match = beforeCursor.match(/@([^\s@]*)$/);
                     if (!match) {
                         if (mentionMenuOpen) closeMentionMenu();
                         return;
                     }
-                    const start = cursor - match[0].length + (match[1] ? match[1].length : 0);
+                    const start = cursor - match[0].length;
                     setMentionRange({ start, end: cursor });
-                    setMentionQuery(match[2]);
+                    setMentionQuery(match[1]);
                     setMentionHighlightedIndex(0);
                     const panelRect = promptPanelRef.current?.getBoundingClientRect();
                     if (caretRect && panelRect) {
@@ -567,28 +594,12 @@ export function CanvasNodePromptPanel({
                     }
                     return false;
                 }}
+                mentionMenu={editorModalOpen ? mentionMenu : null}
+                mentionMenuOpen={mentionMenuOpen}
+                onPromptModalOpenChange={handleEditorModalOpenChange}
             />
 
-            {mentionMenuOpen ? (
-                <MentionAssetMenu
-                    query={mentionQuery}
-                    candidates={filteredMentionCandidates}
-                    highlightedIndex={mentionHighlightedIndex}
-                    theme={theme}
-                    onSelect={chooseMention}
-                    onHighlight={setMentionHighlightedIndex}
-                    onQueryChange={(value) => {
-                        setMentionQuery(value);
-                        setMentionHighlightedIndex(0);
-                    }}
-                    onConfirm={() => {
-                        const reference = filteredMentionCandidates[mentionHighlightedIndex];
-                        if (reference) chooseMention(reference);
-                    }}
-                    onClose={closeMentionMenu}
-                    position={mentionPosition}
-                />
-            ) : null}
+            {editorModalOpen ? null : mentionMenu}
 
             {mode === "image" && isImageNode(node) && node.generation.settingGraph ? <SettingGraphSelector selected={node.generation.settingGraph} onSelect={(skill) => onConfigChange(node.id, { settingGraph: toSettingGraphSnapshot(skill) })} /> : null}
 
@@ -635,11 +646,11 @@ export function CanvasNodePromptPanel({
                     ) : null}
                     {mode === "image" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" className="!h-10 !min-w-0 !max-w-[180px] flex-1" onMissingConfig={() => onMissingConfig("image")} />
+                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" showChannel={false} className="!h-10 !min-w-0 !max-w-[180px] flex-1" onMissingConfig={() => onMissingConfig("image")} />
                             <CanvasImageSettingsPopover
                                 config={config}
                                 placement="topLeft"
-                                buttonClassName="!h-10 !w-[140px] !justify-start !rounded-full !px-3"
+                                buttonClassName="h-10! w-auto! max-w-[260px]! justify-start! rounded-full! px-3!"
                                 onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: normalizeImageGenerationCount(value) } : { [key]: value })}
                                 onOpenChange={onImageSettingsOpenChange}
                             />
@@ -650,15 +661,42 @@ export function CanvasNodePromptPanel({
                                 config={config}
                                 value={config.model}
                                 modelOptions={availableVideoModelsForMode(config, config.videoGenerationMode)}
-                                onChange={(model) => onConfigChange(node.id, { model })}
+                                onChange={(model) => {
+                                    const reconciled = reconcileVideoSettingsForModel(config, model);
+                                    onConfigChange(node.id, {
+                                        model,
+                                        ...(reconciled.videoGenerationMode ? { videoGenerationMode: reconciled.videoGenerationMode } : {}),
+                                        ...(reconciled.vquality ? { vquality: reconciled.vquality } : {}),
+                                        ...(reconciled.size ? { size: reconciled.size } : {}),
+                                        ...(reconciled.videoSeconds ? { seconds: reconciled.videoSeconds } : {}),
+                                    });
+                                }}
                                 capability="video"
+                                showChannel={false}
                                 className="!h-10 !min-w-0 !max-w-[180px] flex-1"
                                 onMissingConfig={() => onMissingConfig("video")}
                             />
-                            <CanvasVideoSettingsPopover config={config} buttonClassName="!h-10 !w-[140px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
+                            <CanvasVideoSettingsPopover
+                                config={config}
+                                buttonClassName="h-10! w-auto! max-w-[260px]! justify-start! rounded-full! px-3!"
+                                onConfigChange={(key, value) => {
+                                    const basePatch = videoConfigPatch(key, value);
+                                    if (key === "videoGenerationMode") {
+                                        const reconciled = reconcileVideoSettingsForModel(config, config.model, value as AiConfig["videoGenerationMode"]);
+                                        onConfigChange(node.id, {
+                                            ...basePatch,
+                                            ...(reconciled.vquality ? { vquality: reconciled.vquality } : {}),
+                                            ...(reconciled.size ? { size: reconciled.size } : {}),
+                                            ...(reconciled.videoSeconds ? { seconds: reconciled.videoSeconds } : {}),
+                                        });
+                                        return;
+                                    }
+                                    onConfigChange(node.id, basePatch);
+                                }}
+                            />
                         </>
                     ) : (
-                        <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="text" className="!h-10 !min-w-0 !max-w-[180px] flex-1" onMissingConfig={() => onMissingConfig("text")} />
+                        <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="text" showChannel={false} className="!h-10 !min-w-0 !max-w-[180px] flex-1" onMissingConfig={() => onMissingConfig("text")} />
                     )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
@@ -683,29 +721,33 @@ export function CanvasNodePromptPanel({
                             />
                         </Tooltip>
                     ) : null}
-                    <Button
-                        type="primary"
-                        className="!h-10 !min-w-[88px] shrink-0 !justify-center !rounded-full !px-3"
-                        danger={isRunning}
-                        disabled={isPromptGenerating || uploadingReference || (!isRunning && (!canSubmit || balanceInsufficient || (mode === "video" && !videoQuote?.available)))}
-                        onClick={() => (isRunning ? onStop(node.id) : submit())}
-                        aria-label={isRunning ? translate("canvas.stopGeneration") : creditCost === null ? translate("canvas.videoQuoteUnavailable") : translate("canvas.generateCostsCredits", { value0: creditCost.toLocaleString(currentLanguageTag()) })}
-                    >
-                        <span className="flex items-center gap-1.5">
-                            {isRunning ? (
-                                <>
-                                    <LoaderCircle className="size-4 animate-spin" />
-                                    <Square className="size-3.5 fill-current" />
-                                    <span className="text-xs font-medium">{translate("canvas.stop")}</span>
-                                </>
-                            ) : (
-                                <>
-                                    {creditCost === null ? <span className="text-xs font-medium">{translate("canvas.quoteUnavailable")}</span> : <CreditCostDisplay creditCost={creditCost} className="text-xs font-medium" />}
-                                    <ArrowUp className="size-4" />
-                                </>
-                            )}
+                    <Tooltip title={!isRunning && creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : undefined}>
+                        <span className="inline-flex shrink-0">
+                            <Button
+                                type="primary"
+                                className="!h-10 !min-w-[88px] shrink-0 !justify-center !rounded-full !px-3"
+                                danger={isRunning}
+                                disabled={isPromptGenerating || uploadingReference || (!isRunning && (!canSubmit || balanceInsufficient || (mode === "video" && !videoQuote?.available)))}
+                                onClick={() => (isRunning ? onStop(node.id) : submit())}
+                                aria-label={isRunning ? translate("canvas.stopGeneration") : creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : translate("canvas.generateCostsCredits", { value0: creditCost.toLocaleString(currentLanguageTag()) })}
+                            >
+                                <span className="flex items-center gap-1.5">
+                                    {isRunning ? (
+                                        <>
+                                            <LoaderCircle className="size-4 animate-spin" />
+                                            <Square className="size-3.5 fill-current" />
+                                            <span className="text-xs font-medium">{translate("canvas.stop")}</span>
+                                        </>
+                                    ) : (
+                                        <>
+                                            {creditCost === null ? <span className="text-xs font-medium">{translate("canvas.quoteUnavailable")}</span> : <CreditCostDisplay creditCost={creditCost} className="text-xs font-medium" />}
+                                            <ArrowUp className="size-4" />
+                                        </>
+                                    )}
+                                </span>
+                            </Button>
                         </span>
-                    </Button>
+                    </Tooltip>
                 </div>
             </div>
             <Modal title={referencePreview?.title || translate("canvas.referenceImage")} open={Boolean(referencePreview?.previewUrl)} centered footer={null} width="auto" destroyOnHidden onCancel={() => setReferencePreview(null)}>
@@ -797,12 +839,14 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNode, mode: CanvasN
     const defaultModel = mode === "image" ? globalConfig.imageModel : mode === "video" ? globalConfig.videoModel : globalConfig.textModel;
     const generation = isImageNode(node) || isVideoNode(node) ? node.generation : null;
     const model = normalizeModelOptionValue(generation?.model || defaultModel || globalConfig.model || defaultConfig.model, globalConfig.channels);
+    const rawImageResolution = isImageNode(node) ? (node.generation.resolution || "").trim().toUpperCase() : "";
+    const validImageResolution = rawImageResolution === "1K" || rawImageResolution === "2K" || rawImageResolution === "4K" ? rawImageResolution : "";
     return {
         ...globalConfig,
         model,
         videoModel: mode === "video" ? model : globalConfig.videoModel,
         quality: isImageNode(node) ? node.generation.quality || globalConfig.quality || defaultConfig.quality : globalConfig.quality || defaultConfig.quality,
-        imageResolution: isImageNode(node) ? node.generation.resolution || globalConfig.imageResolution || defaultConfig.imageResolution : globalConfig.imageResolution || defaultConfig.imageResolution,
+        imageResolution: validImageResolution || globalConfig.imageResolution || defaultConfig.imageResolution,
         size: generation?.size || globalConfig.size || defaultConfig.size,
         videoSeconds: isVideoNode(node) ? node.generation.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds : globalConfig.videoSeconds || defaultConfig.videoSeconds,
         vquality: isVideoNode(node) ? node.generation.quality || globalConfig.vquality || defaultConfig.vquality : globalConfig.vquality || defaultConfig.vquality,
@@ -879,6 +923,7 @@ function MentionAssetMenu({
     onConfirm,
     onClose,
     position,
+    placement = "above",
 }: {
     query: string;
     candidates: CanvasResourceReference[];
@@ -890,6 +935,7 @@ function MentionAssetMenu({
     onConfirm: () => void;
     onClose: () => void;
     position: { left: number; top: number } | null;
+    placement?: "above" | "below";
 }) {
     const translate = useTranslation();
     const referenced = candidates.filter((reference) => reference.active);
@@ -907,8 +953,9 @@ function MentionAssetMenu({
 
     return (
         <div
+            data-canvas-mention-menu
             className="absolute z-[110] w-[min(24rem,calc(100% - 1.5rem))] overflow-hidden rounded-xl border p-2 shadow-2xl"
-            style={{ left: position?.left ?? 12, top: position?.top ?? 48, transform: "translateY(calc(-100% - 0.5rem))", background: theme.node.panel, borderColor: theme.node.stroke }}
+            style={{ left: position?.left ?? 12, top: position?.top ?? 48, transform: placement === "below" ? "translateY(0.5rem)" : "translateY(calc(-100% - 0.5rem))", background: theme.node.panel, borderColor: theme.node.stroke }}
             role="listbox"
             aria-label={translate("canvas.referenceCanvasAsset")}
         >
@@ -1010,7 +1057,6 @@ function MentionAssetGroup({
 // @Param              onHighlight Function 更新高亮索引
 // @Return             JSX.Element 资产选项
 function MentionAssetOption({ reference, selected, highlighted, theme, onSelect, onHighlight }: { reference: CanvasResourceReference; selected: boolean; highlighted: boolean; theme: CanvasTheme; onSelect: () => void; onHighlight: () => void }) {
-    const translate = useTranslation();
     const Icon = reference.kind === "audio" ? AudioLines : reference.kind === "video" ? Video : reference.kind === "image" ? ImageIcon : FileText;
     return (
         <button
@@ -1018,9 +1064,9 @@ function MentionAssetOption({ reference, selected, highlighted, theme, onSelect,
             role="option"
             aria-selected={selected}
             className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm transition"
-            style={{ background: highlighted ? theme.node.fill : "transparent", color: theme.node.text, opacity: selected ? 0.65 : 1 }}
+            style={{ background: highlighted ? theme.node.fill : "transparent", color: theme.node.text }}
             onMouseEnter={onHighlight}
-            onClick={(event) => {
+            onMouseDown={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
                 onSelect();
@@ -1038,10 +1084,9 @@ function MentionAssetOption({ reference, selected, highlighted, theme, onSelect,
                 )}
             </span>
             <span className="min-w-0 flex-1 truncate">{reference.title}</span>
-            {selected ? (
-                <span className="text-[11px]" style={{ color: theme.node.muted }}>
-                    {translate("canvas.referenced")}</span>
-            ) : null}
+            <span className="shrink-0 text-[11px]" style={{ color: theme.node.muted }}>
+                {reference.label}
+            </span>
         </button>
     );
 }
@@ -1139,23 +1184,28 @@ type PromptEditorProps = {
     placeholder: string;
     theme: CanvasTheme;
     onChange: (value: string) => void;
-    onSubmit: () => void;
     onBlur: () => void;
     onMentionInput?: (value: string, cursor: number, caretRect: DOMRect | null) => void;
     onMentionMenuKeyDown?: (event: React.KeyboardEvent) => boolean;
     onPasteText?: (value: string) => boolean;
     onStyleInput?: (value: string, cursor: number) => void;
     onStyleMenuKeyDown?: (event: React.KeyboardEvent) => boolean;
+    mentionMenu?: React.ReactElement<{ position: { left: number; top: number } | null; placement?: "above" | "below" }> | null;
+    mentionMenuOpen?: boolean;
+    onPromptModalOpenChange?: (open: boolean) => void;
 };
 
 export type PromptEditorHandle = { insertAtCursor: (text: string) => void; replaceTextRange: (start: number, end: number, text: string) => void; focus: () => void };
 
 const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function PromptEditor(
-    { prompt, requiredLabels, references, placeholder, theme, onChange, onSubmit, onBlur, onMentionInput, onMentionMenuKeyDown, onPasteText, onStyleInput, onStyleMenuKeyDown },
+    { prompt, requiredLabels, references, placeholder, theme, onChange, onBlur, onMentionInput, onMentionMenuKeyDown, onPasteText, onStyleInput, onStyleMenuKeyDown, mentionMenu = null, mentionMenuOpen = false, onPromptModalOpenChange },
     ref,
 ) {
     const translate = useTranslation();
+    const copyText = useCopyText();
     const editorRef = useRef<HTMLDivElement>(null);
+    const modalEditorHostRef = useRef<HTMLDivElement>(null);
+    const promptModalOpenRef = useRef(false);
     const isComposingRef = useRef(false);
     const pendingRef = useRef<string | null>(null);
     const suppressInputRef = useRef(false);
@@ -1171,7 +1221,8 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
     const buildHTML = useCallback(
         (text: string) => {
             // 生成请求可能为引用标签增加反引号，编辑器回显时隐藏这些协议标记，避免出现在缩略图两侧。
-            let html = escapeHTML(stripPromptReferenceDelimiters(text, requiredLabels));
+            const normalized = stripPromptReferenceDelimiters(text, requiredLabels).replace(/\r\n?/g, "\n");
+            let html = escapeHTML(normalized);
             const sorted = [...requiredLabels].sort((a, b) => b.length - a.length);
             sorted.forEach((label) => {
                 const ref = refByLabel.get(label);
@@ -1180,10 +1231,27 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
                 const chip = `<span contenteditable="false" data-ref-label="${escapeAttr(label)}" class="prompt-ref-chip" style="display:inline-flex;align-items:center;gap:2px;padding:0 2px 0 5px;margin:0 2px;border-radius:4px;font-size:13px;line-height:1.4;vertical-align:middle;background:rgba(47,128,255,.12);color:#2f80ff;font-weight:500;border:1px solid rgba(47,128,255,.24);user-select:none;white-space:nowrap;cursor:grab;">${thumbHTML}${escapeHTML(label)}<span data-ref-close="" class="ref-chip-close" style="display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;margin-left:1px;border-radius:50%;font-size:12px;line-height:1;cursor:pointer;flex-shrink:0;">×</span></span>`;
                 html = html.replace(new RegExp(escapeRegExp(label), "g"), chip);
             });
+            // 末尾为换行时补一个占位 <br>，保证末尾空行在 pre-wrap 下可见且可定位光标
+            if (normalized.endsWith("\n")) {
+                html += '<br data-prompt-sentinel="true" />';
+            }
             return html;
         },
         [requiredLabels, refByLabel],
     );
+    const promptValueRef = useRef(prompt);
+    promptValueRef.current = prompt;
+    const buildHTMLRef = useRef(buildHTML);
+    buildHTMLRef.current = buildHTML;
+    const bindEditor = useCallback((node: HTMLDivElement | null) => {
+        if (!node) return;
+        editorRef.current = node;
+        const value = promptValueRef.current;
+        suppressInputRef.current = true;
+        node.innerHTML = buildHTMLRef.current(value);
+        pendingRef.current = value;
+        suppressInputRef.current = false;
+    }, []);
 
     // 挂载时设置初始内容
     useEffect(() => {
@@ -1232,25 +1300,11 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
         };
     }, []);
 
-    // 从 DOM 提取纯文本：芯片用 data-ref-label，跳过关闭按钮文字
+    // 从 DOM 提取纯文本：保留用户原有的换行与空格排版，芯片用 data-ref-label，跳过关闭按钮和占位节点
     const extractText = useCallback(() => {
         const editor = editorRef.current;
         if (!editor) return "";
-        let text = "";
-        const walk = (node: Node) => {
-            if (node.nodeType === 3) {
-                text += node.textContent || "";
-            } else if (node.nodeType === 1) {
-                const el = node as Element;
-                if (el.classList.contains("prompt-ref-chip")) {
-                    text += el.getAttribute("data-ref-label") || "";
-                } else if (!el.hasAttribute("data-ref-close")) {
-                    el.childNodes.forEach(walk);
-                }
-            }
-        };
-        editor.childNodes.forEach(walk);
-        return text.replace(/\n/g, "").trim();
+        return extractPromptDOMText(editor);
     }, []);
 
     // 获取光标在纯文本中的偏移位置（与 extractText 使用相同的 DOM 遍历逻辑）
@@ -1264,16 +1318,27 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
         let offset = 0;
         const walk = (node: Node): boolean => {
             if (node === anchorNode) {
-                if (node.nodeType === 3) offset += anchorOffset;
+                if (node.nodeType === 3) {
+                    offset += anchorOffset;
+                } else {
+                    for (let i = 0; i < anchorOffset && i < node.childNodes.length; i++) {
+                        walk(node.childNodes[i]);
+                    }
+                }
                 return true;
             }
             if (node.nodeType === 3) {
                 offset += (node.textContent || "").length;
             } else if (node.nodeType === 1) {
                 const el = node as Element;
+                if (el.hasAttribute("data-ref-close") || el.hasAttribute("data-prompt-sentinel")) {
+                    return false;
+                }
                 if (el.classList.contains("prompt-ref-chip")) {
                     offset += (el.getAttribute("data-ref-label") || "").length;
-                } else if (!el.hasAttribute("data-ref-close")) {
+                } else if (el.tagName === "BR") {
+                    offset += 1;
+                } else {
                     for (let i = 0; i < el.childNodes.length; i++) {
                         if (walk(el.childNodes[i])) return true;
                     }
@@ -1344,36 +1409,32 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
         return new DOMRect(editorRect.left, editorRect.top, 0, 0);
     }, []);
 
+    const [modalMentionAnchor, setModalMentionAnchor] = useState<{ left: number; top: number; placement: "above" | "below" } | null>(null);
+
     const handleInput = useCallback(() => {
         if (suppressInputRef.current) return;
-        // 清理浏览器自动插入的 <br> 标签（会导致异常换行）
-        const editor = editorRef.current;
-        if (editor) {
-            const brs = editor.querySelectorAll("br");
-            if (brs.length) {
-                suppressInputRef.current = true;
-                brs.forEach((br) => br.remove());
-                suppressInputRef.current = false;
-            }
-        }
         const text = extractText();
         pendingRef.current = text;
         onChange(text);
         const cursor = getTextOffset() ?? text.length;
-        onStyleInput?.(text, cursor);
-        onMentionInput?.(text, cursor, getCaretRect());
+        if (!promptModalOpenRef.current) onStyleInput?.(text, cursor);
+        const caretRect = getCaretRect();
+        if (promptModalOpenRef.current) {
+            const host = modalEditorHostRef.current?.getBoundingClientRect();
+            if (caretRect && host) setModalMentionAnchor(readMentionAnchor(caretRect, host));
+        }
+        onMentionInput?.(text, cursor, caretRect);
     }, [extractText, getCaretRect, getTextOffset, onChange, onMentionInput, onStyleInput]);
 
     const handleKeyDown = useCallback(
         (event: React.KeyboardEvent) => {
-            if (onMentionMenuKeyDown?.(event)) return;
-            if (onStyleMenuKeyDown?.(event)) return;
-            if (event.key === "Enter" && !event.shiftKey && !isComposingRef.current) {
-                event.preventDefault();
-                onSubmit();
+            if (onMentionMenuKeyDown?.(event)) {
+                event.stopPropagation();
+                return;
             }
+            if (!promptModalOpenRef.current && onStyleMenuKeyDown?.(event)) return;
         },
-        [onMentionMenuKeyDown, onStyleMenuKeyDown, onSubmit],
+        [onMentionMenuKeyDown, onStyleMenuKeyDown],
     );
 
     const handleBlur = useCallback(() => {
@@ -1467,11 +1528,8 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
                     range.collapse(true);
                     range.insertNode(chip);
                 }
-                // 提取文本后立即重建 innerHTML，修复 DOM 操作造成的结构损坏
-                // 清理因芯片移动留下的多余空格
-                const text = extractText()
-                    .replace(/\s{2,}/g, " ")
-                    .trim();
+                // 提取文本后立即重建 innerHTML，修复 DOM 操作造成的结构损坏，保留原有排版
+                const text = extractText();
                 editor.innerHTML = buildHTML(text);
                 pendingRef.current = text;
                 onChange(text);
@@ -1497,13 +1555,20 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
         return () => window.removeEventListener("mouseup", handleGlobalMouseUp);
     }, [hideDragIndicator]);
 
-    // 阻止浏览器在 contentEditable 中插入块级元素（<div>、<p>、<br>）
-    const handleBeforeInput = useCallback((event: React.FormEvent<HTMLDivElement>) => {
-        const inputType = (event as unknown as { inputType?: string }).inputType;
-        if (inputType === "insertParagraph" || inputType === "insertLineBreak") {
-            event.preventDefault();
-        }
-    }, []);
+    // 换行时统一插入纯文本换行符，避免浏览器在 contentEditable 中混入 <div>/<p> 破坏排版
+    const handleBeforeInput = useCallback(
+        (event: React.FormEvent<HTMLDivElement>) => {
+            const inputType = (event as unknown as { inputType?: string }).inputType;
+            if (inputType === "insertParagraph" || inputType === "insertLineBreak") {
+                event.preventDefault();
+                const editor = editorRef.current;
+                if (!editor) return;
+                insertPlainTextAtSelection(editor, "\n");
+                handleInput();
+            }
+        },
+        [handleInput],
+    );
 
     // 点击芯片关闭按钮时删除芯片
     const handleEditorClick = useCallback(
@@ -1525,10 +1590,8 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
             // 移除芯片 DOM
             chip.remove();
 
-            // 提取文本并重建（清理多余空格）
-            const text = extractText()
-                .replace(/\s{2,}/g, " ")
-                .trim();
+            // 提取文本并重建，保留原有换行和缩进排版
+            const text = extractText();
             pendingRef.current = text;
             onChange(text);
             // 重建 innerHTML 规范化结构
@@ -1546,19 +1609,14 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
         isComposingRef.current = true;
     }, []);
 
-    // 复制时把芯片替换为标签文字，避免 contenteditable="false" 导致复制为空
+    // 复制时把芯片替换为标签文字，避免 contenteditable="false" 导致复制为空，并保留原有换行
     const handleCopy = useCallback((event: React.ClipboardEvent) => {
         const sel = window.getSelection();
         if (!sel || !sel.rangeCount) return;
         const range = sel.getRangeAt(0);
         if (range.collapsed) return;
         const fragment = range.cloneContents();
-        fragment.querySelectorAll(".prompt-ref-chip").forEach((chip) => {
-            const label = chip.getAttribute("data-ref-label") || "";
-            chip.replaceWith(document.createTextNode(`\`${label}\``));
-        });
-        fragment.querySelectorAll("[data-ref-close]").forEach((el) => el.remove());
-        const text = (fragment.textContent || "").replace(/\n/g, "");
+        const text = extractPromptDOMText(fragment, { quoteChips: true });
         event.clipboardData.setData("text/plain", text);
         event.preventDefault();
     }, []);
@@ -1571,40 +1629,247 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
     const handlePaste = useCallback(
         (event: React.ClipboardEvent<HTMLDivElement>) => {
             const text = event.clipboardData.getData("text/plain");
-            if (text && onPasteText?.(text)) event.preventDefault();
+            if (!text) return;
+            event.preventDefault();
+            if (onPasteText?.(text)) return;
+            const editor = editorRef.current;
+            if (!editor) return;
+            insertPlainTextAtSelection(editor, text);
+            handleInput();
         },
-        [onPasteText],
+        [handleInput, onPasteText],
     );
 
     const isEmpty = !prompt;
+    const [editorHeight, setEditorHeight] = useState(128);
+    const [promptModalOpen, setPromptModalOpen] = useState(false);
+    promptModalOpenRef.current = promptModalOpen;
+    const [fontSize, setFontSize] = useState(() => {
+        if (typeof window === "undefined") return 14;
+        const stored = Number(window.localStorage.getItem("novanova:canvas_prompt_font_size"));
+        return Number.isFinite(stored) && stored >= 12 && stored <= 28 ? stored : 14;
+    });
+
+    const updateFontSize = useCallback((delta: number) => {
+        setFontSize((current) => {
+            const next = Math.max(12, Math.min(28, current + delta));
+            try {
+                window.localStorage.setItem("novanova:canvas_prompt_font_size", String(next));
+            } catch {
+                // 忽略本地存储异常
+            }
+            return next;
+        });
+    }, []);
+
+    const handleResizeMouseDown = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const startY = event.clientY;
+        const startHeight = editorHeight;
+        const onMove = (moveEvent: MouseEvent) => {
+            const next = Math.max(80, Math.min(480, Math.round(startHeight + (moveEvent.clientY - startY))));
+            setEditorHeight(next);
+        };
+        const onUp = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+    }, [editorHeight]);
+
+    const lineHeight = Math.round(fontSize * 1.5);
+    const setModalOpen = (open: boolean) => {
+        promptModalOpenRef.current = open;
+        setPromptModalOpen(open);
+        onPromptModalOpenChange?.(open);
+    };
+    const editorNode = (
+        <div
+            ref={bindEditor}
+            contentEditable
+            suppressContentEditableWarning
+            aria-label="提示词内容"
+            className={promptModalOpen
+                ? "prompt-editor thin-scrollbar block h-[65vh] w-full cursor-text resize-none select-text rounded-xl border px-3.5 py-3.5 outline-none transition focus:border-[#2f80ff] focus:ring-2 focus:ring-[#2f80ff]/25"
+                : "prompt-editor thin-scrollbar absolute inset-0 cursor-text resize-none select-text rounded-xl border px-3 py-2 pr-24 outline-none transition focus:border-[#2f80ff] focus:ring-2 focus:ring-[#2f80ff]/25"}
+            style={{ background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text, fontSize, lineHeight: `${lineHeight}px`, whiteSpace: "pre-wrap", overflowWrap: "break-word", overflowY: "auto" }}
+            onInput={handleInput}
+            onBeforeInput={handleBeforeInput}
+            onKeyDown={handleKeyDown}
+            onBlur={handleBlur}
+            onClick={handleEditorClick}
+            onCopy={handleCopy}
+            onPaste={handlePaste}
+            onMouseDown={handleEditorMouseDown}
+            onMouseMove={handleEditorMouseMove}
+            onMouseUp={handleEditorMouseUp}
+            onCompositionStart={handleCompositionStart}
+            onCompositionEnd={handleCompositionEnd}
+        />
+    );
 
     return (
-        <div className="relative h-32 w-full">
+        <div
+            className="relative w-full"
+            style={{ height: editorHeight }}
+            onWheel={(event) => {
+                if (!event.ctrlKey && !event.metaKey) return;
+                event.preventDefault();
+                event.stopPropagation();
+                updateFontSize(event.deltaY < 0 ? 2 : -2);
+            }}
+        >
             {isEmpty ? (
-                <div className="pointer-events-none absolute inset-0 z-10 flex items-center px-3 py-2 text-sm leading-5 opacity-45" style={{ color: theme.node.text }}>
+                <div
+                    className="pointer-events-none absolute inset-0 z-10 flex items-center px-3 py-2 pr-24 opacity-45"
+                    style={{ color: theme.node.text, fontSize, lineHeight: `${lineHeight}px` }}
+                >
                     {placeholder}
                 </div>
             ) : null}
-            <style>{".prompt-editor div{display:inline!important}.prompt-editor br{display:none!important}.ref-chip-close{opacity:.45}.prompt-ref-chip:hover .ref-chip-close{opacity:1}.ref-chip-close:hover{background:rgba(0,0,0,.12)}"}</style>
+            <style>{".ref-chip-close{opacity:.45}.prompt-ref-chip:hover .ref-chip-close{opacity:1}.ref-chip-close:hover{background:rgba(0,0,0,.12)}"}</style>
+            {promptModalOpen ? null : editorNode}
             <div
-                ref={editorRef}
-                contentEditable
-                suppressContentEditableWarning
-                className="prompt-editor thin-scrollbar absolute inset-0 cursor-text resize-none select-text rounded-xl border px-3 py-2 text-sm leading-5 outline-none transition focus:border-[#2f80ff] focus:ring-2 focus:ring-[#2f80ff]/25"
-                style={{ background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text, whiteSpace: "pre-wrap", overflowWrap: "break-word", overflowY: "auto" }}
-                onInput={handleInput}
-                onBeforeInput={handleBeforeInput}
-                onKeyDown={handleKeyDown}
-                onBlur={handleBlur}
-                onClick={handleEditorClick}
-                onCopy={handleCopy}
-                onPaste={handlePaste}
-                onMouseDown={handleEditorMouseDown}
-                onMouseMove={handleEditorMouseMove}
-                onMouseUp={handleEditorMouseUp}
-                onCompositionStart={handleCompositionStart}
-                onCompositionEnd={handleCompositionEnd}
-            />
+                className="absolute right-2 top-2 z-20 inline-flex items-center gap-0.5 rounded-md p-0.5"
+                style={{ background: theme.node.panel }}
+                onMouseDown={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                }}
+            >
+                <Tooltip title={`缩小字体 (${fontSize}px)`}>
+                    <button
+                        type="button"
+                        aria-label="缩小字体"
+                        disabled={fontSize <= 12}
+                        className="inline-flex h-6 px-1.5 items-center justify-center rounded text-[11px]! font-medium opacity-70 transition hover:opacity-100 disabled:opacity-25"
+                        style={{ color: theme.node.muted }}
+                        onClick={() => updateFontSize(-2)}
+                    >
+                        A-
+                    </button>
+                </Tooltip>
+                <Tooltip title={`放大字体 (${fontSize}px)`}>
+                    <button
+                        type="button"
+                        aria-label="放大字体"
+                        disabled={fontSize >= 28}
+                        className="inline-flex h-6 px-1.5 items-center justify-center rounded text-[11px]! font-medium opacity-70 transition hover:opacity-100 disabled:opacity-25"
+                        style={{ color: theme.node.muted }}
+                        onClick={() => updateFontSize(2)}
+                    >
+                        A+
+                    </button>
+                </Tooltip>
+                <Tooltip title="弹窗查看提示词">
+                    <button
+                        type="button"
+                        aria-label="弹窗查看提示词"
+                        className="inline-flex size-6 items-center justify-center rounded opacity-70 transition hover:opacity-100"
+                        style={{ color: theme.node.muted }}
+                        onClick={() => setModalOpen(true)}
+                    >
+                        <Maximize2 className="size-3.5" aria-hidden="true" />
+                    </button>
+                </Tooltip>
+            </div>
+            <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="拖动调整提示词输入框高度"
+                title="拖动调整高度"
+                className="group absolute inset-x-3 bottom-0 z-20 flex h-2.5 cursor-ns-resize items-center justify-center"
+                onMouseDown={handleResizeMouseDown}
+                onPointerDown={(event) => event.stopPropagation()}
+            >
+                <span className="h-0.5 w-8 rounded-full opacity-30 transition group-hover:opacity-80" style={{ background: theme.node.muted }} />
+            </div>
+            <Modal
+                title={
+                    <div className="flex items-center justify-between gap-3 pr-7">
+                        <div className="flex items-center gap-2">
+                            <span>提示词</span>
+                            <span className="text-xs font-normal" style={{ color: theme.node.muted }}>
+                                共 {prompt.length} 字
+                            </span>
+                        </div>
+                        <div className="inline-flex items-center gap-0.5 rounded-md border p-0.5" style={{ borderColor: theme.node.stroke, background: theme.node.fill }}>
+                            <Tooltip title={`缩小字体 (${fontSize}px)`}>
+                                <button
+                                    type="button"
+                                    aria-label="弹窗缩小字体"
+                                    disabled={fontSize <= 12}
+                                    className="inline-flex h-6 px-1.5 items-center justify-center rounded text-[11px]! font-medium opacity-75 transition hover:opacity-100 disabled:opacity-25"
+                                    style={{ color: theme.node.muted }}
+                                    onClick={() => updateFontSize(-2)}
+                                >
+                                    A-
+                                </button>
+                            </Tooltip>
+                            <span className="px-1 text-[11px] font-normal tabular-nums" style={{ color: theme.node.muted }}>
+                                {fontSize}px
+                            </span>
+                            <Tooltip title={`放大字体 (${fontSize}px)`}>
+                                <button
+                                    type="button"
+                                    aria-label="弹窗放大字体"
+                                    disabled={fontSize >= 28}
+                                    className="inline-flex h-6 px-1.5 items-center justify-center rounded text-[11px]! font-medium opacity-75 transition hover:opacity-100 disabled:opacity-25"
+                                    style={{ color: theme.node.muted }}
+                                    onClick={() => updateFontSize(2)}
+                                >
+                                    A+
+                                </button>
+                            </Tooltip>
+                        </div>
+                    </div>
+                }
+                open={promptModalOpen}
+                centered
+                width="min(860px, 92vw)"
+                keyboard={!mentionMenuOpen}
+                mask={{ closable: true }}
+                destroyOnHidden
+                afterOpenChange={(open) => {
+                    if (!open) return;
+                    const editor = editorRef.current;
+                    if (!editor || document.activeElement === editor) return;
+                    editor.focus();
+                    placeCaretAtEnd(editor);
+                }}
+                onCancel={() => setModalOpen(false)}
+                footer={
+                    <div className="flex items-center justify-between gap-2">
+                        <Button icon={<Copy className="size-3.5" />} disabled={!prompt} onClick={() => copyText(prompt)}>
+                            复制提示词
+                        </Button>
+                        <Button type="primary" onClick={() => setModalOpen(false)}>
+                            完成
+                        </Button>
+                    </div>
+                }
+            >
+                <div
+                    ref={modalEditorHostRef}
+                    className="relative"
+                    onWheel={(event) => {
+                        event.stopPropagation();
+                        if (!event.ctrlKey && !event.metaKey) return;
+                        event.preventDefault();
+                        updateFontSize(event.deltaY < 0 ? 2 : -2);
+                    }}
+                >
+                    {isEmpty ? (
+                        <div className="pointer-events-none absolute inset-0 z-10 px-3.5 py-3.5 opacity-45" style={{ color: theme.node.text, fontSize, lineHeight: `${lineHeight}px` }}>
+                            {placeholder}
+                        </div>
+                    ) : null}
+                    {promptModalOpen ? editorNode : null}
+                    {mentionMenu ? cloneElement(mentionMenu, { position: modalMentionAnchor ? { left: modalMentionAnchor.left, top: modalMentionAnchor.top } : null, placement: modalMentionAnchor?.placement || "above" }) : null}
+                </div>
+            </Modal>
         </div>
     );
 });
@@ -1630,6 +1895,17 @@ function escapeAttr(value: string) {
     return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+/** 按弹窗编辑区的可视范围，把 @ 引用菜单放到光标上方或下方。 */
+function readMentionAnchor(caret: DOMRect, host: DOMRect): { left: number; top: number; placement: "above" | "below" } {
+    const top = caret.top - host.top;
+    const menuWidth = Math.min(384, Math.max(160, host.width - 24));
+    const left = Math.max(8, Math.min(caret.right - host.left + 6, Math.max(8, host.width - menuWidth - 8)));
+    const spaceAbove = top;
+    const spaceBelow = host.height - top - caret.height;
+    const placement = spaceBelow > spaceAbove ? "below" : "above";
+    return { left, top: placement === "below" ? top + Math.max(caret.height, 20) + 8 : top - 6, placement };
+}
+
 function placeCaretAtEnd(element: HTMLElement) {
     const range = document.createRange();
     range.selectNodeContents(element);
@@ -1637,6 +1913,78 @@ function placeCaretAtEnd(element: HTMLElement) {
     const sel = window.getSelection();
     sel?.removeAllRanges();
     sel?.addRange(range);
+}
+
+const PROMPT_BLOCK_TAGS = new Set(["DIV", "P", "LI"]);
+
+/** 从 contentEditable DOM 或选区片段中提取纯文本，保留用户原有的换行与空格排版 */
+function extractPromptDOMText(root: Node, options?: { quoteChips?: boolean }): string {
+    // 浏览器清空 contentEditable 后常残留单个占位 <br> 或 <div><br></div>，视为空内容
+    if (root.childNodes.length === 1) {
+        const only = root.firstChild;
+        if (only?.nodeType === 1) {
+            const el = only as Element;
+            if (el.tagName === "BR") return "";
+            if (PROMPT_BLOCK_TAGS.has(el.tagName) && el.childNodes.length === 1 && el.firstChild?.nodeType === 1 && (el.firstChild as Element).tagName === "BR") {
+                return "";
+            }
+        }
+    }
+    let text = "";
+    const walk = (node: Node) => {
+        if (node.nodeType === 3) {
+            text += (node.textContent || "").replace(/\r\n?/g, "\n");
+            return;
+        }
+        if (node.nodeType !== 1) return;
+        const el = node as Element;
+        if (el.hasAttribute("data-ref-close") || el.hasAttribute("data-prompt-sentinel")) return;
+        if (el.classList.contains("prompt-ref-chip")) {
+            const label = el.getAttribute("data-ref-label") || "";
+            text += options?.quoteChips ? `\`${label}\`` : label;
+            return;
+        }
+        if (el.tagName === "BR") {
+            text += "\n";
+            return;
+        }
+        if (PROMPT_BLOCK_TAGS.has(el.tagName)) {
+            if (text.length > 0 && !text.endsWith("\n")) {
+                text += "\n";
+            }
+            if (el.childNodes.length === 1 && el.firstChild?.nodeType === 1 && (el.firstChild as Element).tagName === "BR") {
+                text += "\n";
+                return;
+            }
+            el.childNodes.forEach(walk);
+            return;
+        }
+        el.childNodes.forEach(walk);
+    };
+    root.childNodes.forEach(walk);
+    return text;
+}
+
+/** 在 contentEditable 当前选区位置插入纯文本，完整保留换行与空格并维护末尾占位换行 */
+function insertPlainTextAtSelection(editor: HTMLElement, rawText: string) {
+    const normalized = rawText.replace(/\r\n?/g, "\n");
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !editor.contains(sel.anchorNode)) return;
+    const range = sel.getRangeAt(0);
+    range.deleteContents();
+    const textNode = document.createTextNode(normalized);
+    range.insertNode(textNode);
+    const nextRange = document.createRange();
+    nextRange.setStart(textNode, normalized.length);
+    nextRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(nextRange);
+    editor.querySelectorAll("[data-prompt-sentinel]").forEach((el) => el.remove());
+    if (extractPromptDOMText(editor).endsWith("\n")) {
+        const sentinel = document.createElement("br");
+        sentinel.setAttribute("data-prompt-sentinel", "true");
+        editor.appendChild(sentinel);
+    }
 }
 
 /** 在 contentEditable 中将光标定位到纯文本的指定偏移位置 */
@@ -1659,6 +2007,9 @@ function setCaretAtTextOffset(editor: HTMLElement, fullText: string, offset: num
             remaining -= len;
         } else if (node.nodeType === 1) {
             const el = node as Element;
+            if (el.hasAttribute("data-ref-close") || el.hasAttribute("data-prompt-sentinel")) {
+                return false;
+            }
             if (el.classList.contains("prompt-ref-chip")) {
                 const label = el.getAttribute("data-ref-label") || "";
                 if (remaining <= label.length) {
@@ -1671,7 +2022,17 @@ function setCaretAtTextOffset(editor: HTMLElement, fullText: string, offset: num
                     return true;
                 }
                 remaining -= label.length;
-            } else if (!el.hasAttribute("data-ref-close")) {
+            } else if (el.tagName === "BR") {
+                if (remaining <= 1) {
+                    const range = document.createRange();
+                    range.setStartAfter(el);
+                    range.collapse(true);
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                    return true;
+                }
+                remaining -= 1;
+            } else {
                 for (let i = 0; i < el.childNodes.length; i++) {
                     if (walk(el.childNodes[i])) return true;
                 }

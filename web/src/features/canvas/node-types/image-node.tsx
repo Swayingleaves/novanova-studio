@@ -4,13 +4,14 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { NodeResizer, useUpdateNodeInternals, type NodeProps, type Node } from "@xyflow/react";
-import { AlertTriangle, ChevronRight, Image as ImageIcon, Images, LoaderCircle, Sparkles } from "lucide-react";
+import { AlertTriangle, ChevronRight, Image as ImageIcon, Images, Sparkles } from "lucide-react";
 import type { CanvasImageNode } from "../types";
 import { type BatchImagePreview, useNodeActions } from "./node-action-context";
-import { CanvasConnectionHandles, CanvasNodeTitle, NodeHoverSurface, NodeMediaUnavailable } from "./shared";
+import { CanvasConnectionHandles, CanvasNodeGenerationMeta, CanvasNodeTitle, NodeHoverSurface, NodeMediaLoading, NodeMediaUnavailable } from "./shared";
 import { useCanvasTheme } from "../components/canvas-theme-provider";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
 import { WatermarkBadge } from "@/features/watermark/components/watermark-badge";
+import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-button";
 
 const BATCH_COLLAPSE_TRANSITION_MS = 260;
 
@@ -124,6 +125,12 @@ export const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<N
                 >
                     <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-[inherit] p-4">
                         <CanvasNodeTitle nodeId={data.id} title={data.title} defaultTitle={translate("canvas.image_37e4e4")} onTitleChange={actions.onTitleChange} />
+                    <CanvasNodeGenerationMeta
+                        selected={selected}
+                        model={data.generation.model}
+                        resolution={readValidImageResolution(data.generation.resolution)}
+                        size={data.generation.size}
+                    />
                         <div className="flex items-center justify-between gap-3">
                             <div className="flex min-w-0 items-center gap-2.5">
                                 <span className="grid size-8 shrink-0 place-items-center rounded-lg" style={{ background: theme.node.fill, color: theme.node.activeStroke }}>
@@ -220,22 +227,26 @@ export const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<N
                     }}
                 >
                     <CanvasNodeTitle nodeId={data.id} title={data.title} defaultTitle={translate("canvas.image_37e4e4")} onTitleChange={actions.onTitleChange} />
+                    <CanvasNodeGenerationMeta
+                        selected={selected}
+                        model={data.generation.model}
+                        resolution={readValidImageResolution(data.generation.resolution)}
+                        size={data.generation.size}
+                    />
                     <div className="flex h-full w-full overflow-hidden rounded-[inherit]">
                         {isLoading ? (
-                            <div className="flex h-full w-full items-center justify-center gap-2" style={{ color: theme.node.muted }}>
-                                <LoaderCircle className="size-5 animate-spin" />
-                                <span className="text-sm">{translate("canvas.generating")}</span>
-                            </div>
+                            <NodeMediaLoading progress={data.execution.progress} />
                         ) : isError ? (
                             <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-3 text-center" style={{ color: theme.node.muted }}>
                                 <AlertTriangle className="size-6 text-red-400" />
                                 <span className="text-xs text-red-400">{data.execution.errorMessage || translate("canvas.generationFailed")}</span>
+                                <RequeryFailedTaskButton taskId={data.execution.taskId} onRestarted={() => actions.onResumeFailedTask?.(data)} />
                             </div>
                         ) : isMediaUnavailable ? (
                             <NodeMediaUnavailable kind="image" />
                         ) : hasContent ? (
                             <div className="relative h-full w-full">
-                                <img src={displaySource} alt={data.title || ""} className="h-full w-full object-contain" draggable={false} onError={() => { if (data.content.storageKey) media.onError(); else setFailedSource(data.content.source); }} />
+                                <img src={displaySource} alt={data.title || ""} className="h-full w-full object-contain" draggable={false} onLoad={({ currentTarget }) => actions.onMediaDimensions?.(data.id, data.content.source, currentTarget.naturalWidth, currentTarget.naturalHeight)} onError={() => { if (data.content.storageKey) media.onError(); else setFailedSource(data.content.source); }} />
                                 <WatermarkBadge />
                             </div>
                         ) : (
@@ -298,4 +309,10 @@ function CollapsedBatchImagePreview({ preview }: { preview: BatchImagePreview })
 
     if (failed) return <NodeMediaUnavailable kind="image" compact />;
     return <img src={preview.source} alt="" className="h-full w-full object-contain" draggable={false} onError={() => setFailed(true)} />;
+}
+
+/** 仅展示合法的图片清晰度（1K / 2K / 4K），避免历史脏值（如 480p）误显。 */
+function readValidImageResolution(value?: string): string {
+    const normalized = (value || "").trim().toUpperCase();
+    return normalized === "1K" || normalized === "2K" || normalized === "4K" ? normalized : "";
 }

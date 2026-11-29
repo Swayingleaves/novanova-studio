@@ -57,9 +57,6 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
     /** 最大参考视频数量。 */
     private static final int MAXIMUM_REFERENCE_VIDEO_COUNT = 3;
 
-    /** 视频任务最大轮询次数。 */
-    private static final int MAXIMUM_POLLING_ATTEMPTS = 120;
-
     /** 处理中任务状态。 */
     private static final Set<String> PROCESSING_STATUSES = Set.of("queued", "running");
 
@@ -122,6 +119,12 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
             return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.miniMaxSupportsVideoTasksOnly")));
         }
         validateModel(context.model());
+        String existingProviderTaskId = context.existingProviderTaskId();
+        if (StringUtils.hasText(existingProviderTaskId)) {
+            log.info("MiniMax视频任务恢复轮询: taskId={}, providerTaskId={}", context.task().getId(), existingProviderTaskId);
+            return pollMiniMaxVideoTask(context, existingProviderTaskId)
+                    .flatMap(finished -> storeMiniMaxVideo(context, existingProviderTaskId, finished));
+        }
         List<AiTaskDtos.AiTaskMediaReference> imageReferences =
                 AiTaskParameterReader.safeReferences(context.request().references());
         List<AiTaskDtos.AiTaskMediaReference> videoReferences =
@@ -172,7 +175,8 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
                         return Mono.error(new BusinessException(
                                 ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.miniMaxH3ReturnedNoTaskID")));
                     }
-                    return context.updateRunningProgress(20)
+                    return context.recordProviderTaskId(providerTaskId)
+                            .then(context.updateRunningProgress(20))
                             .then(pollMiniMaxVideoTask(context, providerTaskId))
                             .flatMap(finished -> storeMiniMaxVideo(context, providerTaskId, finished));
                 });
@@ -188,7 +192,8 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
     private Mono<JSONObject> pollMiniMaxVideoTask(AiTaskExecutionContext context, String providerTaskId) {
         String taskPath = VIDEO_QUERY_PATH + providerTaskId;
         Duration pollingInterval = AiTaskPollingSupport.pollingInterval(properties);
-        return Flux.range(0, MAXIMUM_POLLING_ATTEMPTS)
+        int maxAttempts = AiTaskPollingSupport.maxPollingAttempts(properties, AiTaskTypes.VIDEO);
+        return Flux.range(0, maxAttempts)
                 .concatMap(attempt -> Mono.delay(pollingInterval)
                         .then(context.isCancelRequested())
                         .flatMap(cancelRequested -> Boolean.TRUE.equals(cancelRequested)
@@ -217,7 +222,7 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
                 .flatMap(task -> {
                     String status = AiTaskParameterReader.firstNonEmpty(task.getString("status"))
                             .toLowerCase(Locale.ROOT);
-                    int progress = Math.min(95, 20 + attempt);
+                    int progress = AiTaskPollingSupport.readProgress(task, Math.min(95, 20 + attempt));
                     return context.updateRunningProgress(progress).then(Mono.defer(() -> {
                         if ("succeeded".equals(status)) {
                             return Mono.just(task);

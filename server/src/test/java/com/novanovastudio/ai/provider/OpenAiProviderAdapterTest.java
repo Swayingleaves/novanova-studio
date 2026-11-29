@@ -55,6 +55,44 @@ class OpenAiProviderAdapterTest {
     }
 
     /**
+     * 文本任务携带参考图片时，应以 OpenAI 多模态 image_url 数组发送给文本模型识图。
+     */
+    @Test
+    void shouldSendVisionImageUrlPartsForTextTaskWithReferences() {
+        AiHttpClient aiHttpClient = mock(AiHttpClient.class);
+        AiMediaSupport mediaSupport = mock(AiMediaSupport.class);
+        OpenAiProviderAdapter adapter = new OpenAiProviderAdapter(aiHttpClient, mediaSupport, new NovanovaProperties());
+        AiTaskDtos.AiTaskMediaReference imageRef = new AiTaskDtos.AiTaskMediaReference("img-1", "图1", "image/png", "image:1", "https://example.com/cat.png");
+        when(mediaSupport.resolveReferenceUrl(1L, imageRef)).thenReturn(Mono.just("https://example.com/cat.png"));
+
+        List<JSONObject> payloads = new ArrayList<>();
+        when(aiHttpClient.sendJsonRequest(any(AiTaskDtos.AiChannelConfig.class), eq("POST"), eq("/chat/completions"), any()))
+                .thenAnswer(invocation -> {
+                    payloads.add(JSON.parseObject(JSON.toJSONString(invocation.getArgument(3))));
+                    return Mono.just(JSON.parseObject("{\"choices\":[{\"message\":{\"content\":\"一只橘猫在窗台晒太阳\"}}]}"));
+                });
+
+        AiGenerationTask task = new AiGenerationTask();
+        task.setTaskType(AiTaskTypes.TEXT);
+        task.setUserId(1L);
+        AiTaskExecutionContext context = new AiTaskExecutionContext(task,
+                new AiTaskDtos.AiChannelConfig("channel-1", "OpenAI", "https://api.example.com", "test-key", "openai", List.of("gpt-4o")),
+                "gpt-4o", false, "",
+                new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.TEXT, "反推这张图的提示词", "gpt-4o", Map.of(), List.of(imageRef), List.of(), "canvas"),
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty());
+
+        JSONObject result = adapter.execute(context).block();
+
+        Assertions.assertNotNull(result);
+        Assertions.assertEquals("一只橘猫在窗台晒太阳", result.getString("content"));
+        var content = payloads.get(0).getJSONArray("messages").getJSONObject(0).getJSONArray("content");
+        Assertions.assertEquals(2, content.size());
+        Assertions.assertEquals("text", content.getJSONObject(0).getString("type"));
+        Assertions.assertEquals("image_url", content.getJSONObject(1).getString("type"));
+        Assertions.assertEquals("https://example.com/cat.png", content.getJSONObject(1).getJSONObject("image_url").getString("url"));
+    }
+
+    /**
      * 图片比例必须结合清晰度转换为像素尺寸，已有像素尺寸保持不变。
      */
     @Test
@@ -73,6 +111,59 @@ class OpenAiProviderAdapterTest {
 
         Assertions.assertEquals("1152x2048", payloads.get(0).getString("size"));
         Assertions.assertEquals("1024x1024", payloads.get(1).getString("size"));
+    }
+
+    /**
+     * OpenAI兼容视频接口应通过JSON提交images、videos、audios参考数组，且空数组字段不提交。
+     */
+    @Test
+    void shouldSendVideoJsonPayloadWithImagesVideosAndAudios() {
+        AiHttpClient aiHttpClient = mock(AiHttpClient.class);
+        AiMediaSupport mediaSupport = mock(AiMediaSupport.class);
+        OpenAiProviderAdapter adapter = new OpenAiProviderAdapter(aiHttpClient, mediaSupport, new NovanovaProperties());
+        AiTaskDtos.AiTaskMediaReference imageRef = new AiTaskDtos.AiTaskMediaReference("img-1", "图1", "image/png", "image:1", "https://example.com/1.png");
+        AiTaskDtos.AiTaskMediaReference videoRef = new AiTaskDtos.AiTaskMediaReference("vid-1", "视频1", "video/mp4", "video:1", "https://example.com/1.mp4");
+        AiTaskDtos.AiTaskMediaReference audioRef = new AiTaskDtos.AiTaskMediaReference("aud-1", "音频1", "audio/mpeg", "audio:1", "https://example.com/1.mp3");
+        when(mediaSupport.resolveReferenceUrl(1L, imageRef)).thenReturn(Mono.just("https://example.com/1.png"));
+        when(mediaSupport.resolveReferenceUrl(1L, videoRef)).thenReturn(Mono.just("https://example.com/1.mp4"));
+        when(mediaSupport.resolveReferenceUrl(1L, audioRef)).thenReturn(Mono.just("https://example.com/1.mp3"));
+
+        List<JSONObject> payloads = new ArrayList<>();
+        when(aiHttpClient.sendJsonRequest(any(AiTaskDtos.AiChannelConfig.class), eq("POST"), eq("/videos"), any()))
+                .thenAnswer(invocation -> {
+                    payloads.add(JSON.parseObject(JSON.toJSONString(invocation.getArgument(3))));
+                    return Mono.error(new IllegalStateException("captured"));
+                });
+
+        AiGenerationTask task = new AiGenerationTask();
+        task.setId("task-video-1");
+        task.setTaskType(AiTaskTypes.VIDEO);
+        task.setUserId(1L);
+        AiTaskDtos.AiChannelConfig channel = new AiTaskDtos.AiChannelConfig("channel-1", "OpenAI", "https://api.example.com", "test-key", "openai", List.of("sora-2"));
+
+        AiTaskDtos.CreateAiTaskRequest withRefs = new AiTaskDtos.CreateAiTaskRequest(
+                AiTaskTypes.VIDEO, "参考图片1、视频1和音频1生成视频", "sora-2",
+                Map.of("seconds", "10", "size", "16:9", "resolution", "720p"),
+                List.of(imageRef), List.of(videoRef), "canvas", null, null, "reference-to-video", List.of(audioRef));
+        AiTaskExecutionContext ctxWithRefs = new AiTaskExecutionContext(task, channel, "sora-2", false, "", withRefs,
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty());
+        Assertions.assertThrows(IllegalStateException.class, () -> adapter.execute(ctxWithRefs).block());
+
+        AiTaskDtos.CreateAiTaskRequest withoutRefs = new AiTaskDtos.CreateAiTaskRequest(
+                AiTaskTypes.VIDEO, "纯文生视频", "sora-2",
+                Map.of("seconds", "5", "size", "9:16", "resolution", "480p"),
+                List.of(), List.of(), "canvas", null, null, "text-to-video", List.of());
+        AiTaskExecutionContext ctxWithoutRefs = new AiTaskExecutionContext(task, channel, "sora-2", false, "", withoutRefs,
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty());
+        Assertions.assertThrows(IllegalStateException.class, () -> adapter.execute(ctxWithoutRefs).block());
+
+        Assertions.assertEquals(2, payloads.size());
+        Assertions.assertEquals(List.of("https://example.com/1.png"), payloads.get(0).getList("images", String.class));
+        Assertions.assertEquals(List.of("https://example.com/1.mp4"), payloads.get(0).getList("videos", String.class));
+        Assertions.assertEquals(List.of("https://example.com/1.mp3"), payloads.get(0).getList("audios", String.class));
+        Assertions.assertFalse(payloads.get(1).containsKey("images"));
+        Assertions.assertFalse(payloads.get(1).containsKey("videos"));
+        Assertions.assertFalse(payloads.get(1).containsKey("audios"));
     }
 
     /**

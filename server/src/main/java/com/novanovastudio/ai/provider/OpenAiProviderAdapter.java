@@ -10,6 +10,7 @@ import com.novanovastudio.ai.*;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
+import com.novanovastudio.dto.AiTaskDtos;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -89,19 +90,31 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
      * @return Mono<JSONObject> 文本结果
      */
     private Mono<JSONObject> executeTextTask(AiTaskExecutionContext context) {
-        Map<String, Object> payload = new java.util.LinkedHashMap<>();
-        payload.put("model", context.model());
-        String systemPrompt = AiTaskParameterReader.stringParameter(context.request().parameters(), "systemPrompt", "");
-        List<Map<String, String>> messages = new ArrayList<>();
-        if (StringUtils.hasText(systemPrompt)) {
-            messages.add(Map.of("role", "system", "content", systemPrompt));
-        }
-        messages.add(Map.of("role", "user", "content", context.request().prompt()));
-        payload.put("messages", messages);
-        applyThinkingConfiguration(payload, context);
-        return aiHttpClient.sendJsonRequest(context.channel(), "POST", "/chat/completions", AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
-                .map(AiJsonUtils::responsePayload)
-                .map(response -> AiJsonUtils.jsonObject(Map.of("content", requireChatCompletionsText(response))));
+        return resolveReferenceUrls(context.task().getUserId(), AiTaskParameterReader.safeReferences(context.request().references()))
+                .flatMap(imageUrls -> {
+                    Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                    payload.put("model", context.model());
+                    String systemPrompt = AiTaskParameterReader.stringParameter(context.request().parameters(), "systemPrompt", "");
+                    List<Map<String, Object>> messages = new ArrayList<>();
+                    if (StringUtils.hasText(systemPrompt)) {
+                        messages.add(Map.of("role", "system", "content", systemPrompt));
+                    }
+                    if (imageUrls.isEmpty()) {
+                        messages.add(Map.of("role", "user", "content", context.request().prompt()));
+                    } else {
+                        List<Map<String, Object>> contentParts = new ArrayList<>();
+                        contentParts.add(Map.of("type", "text", "text", context.request().prompt()));
+                        for (String imageUrl : imageUrls) {
+                            contentParts.add(Map.of("type", "image_url", "image_url", Map.of("url", imageUrl)));
+                        }
+                        messages.add(Map.of("role", "user", "content", contentParts));
+                    }
+                    payload.put("messages", messages);
+                    applyThinkingConfiguration(payload, context);
+                    return aiHttpClient.sendJsonRequest(context.channel(), "POST", "/chat/completions", AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
+                            .map(AiJsonUtils::responsePayload)
+                            .map(response -> AiJsonUtils.jsonObject(Map.of("content", requireChatCompletionsText(response))));
+                });
     }
 
     /**
@@ -141,54 +154,90 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
      * @return Mono<JSONObject> 视频结果
      */
     private Mono<JSONObject> executeVideoTask(AiTaskExecutionContext context) {
-        // OpenAI兼容视频接口只支持提示词和图片参考。
-        if (!AiTaskParameterReader.safeReferences(context.request().videoReferences()).isEmpty()) {
-            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.openAICompatibleVideoDoesNotSupportVideoReferences")));
+        String existingProviderTaskId = context.existingProviderTaskId();
+        if (StringUtils.hasText(existingProviderTaskId)) {
+            log.info("OpenAI视频任务恢复轮询: taskId={}, providerTaskId={}", context.task().getId(), existingProviderTaskId);
+            return finishVideoTask(context, existingProviderTaskId);
         }
-        return Flux.fromIterable(AiTaskParameterReader.safeReferences(context.request().references()).stream().limit(7).toList())
-                .concatMap(reference -> mediaSupport.resolveReferenceUrl(context.task().getUserId(), reference))
-                .collectList()
-                .flatMap(referenceUrls -> {
-                    String boundary = "----NovanovaVideoBoundary" + UUID.randomUUID();
-                    List<MultipartPart> parts = new ArrayList<>();
-                    parts.add(aiHttpClient.formPart("model", context.model()));
-                    parts.add(aiHttpClient.formPart("prompt", context.request().prompt()));
-                    parts.add(aiHttpClient.formPart("seconds", AiTaskParameterReader.parameterText(context.request().parameters(), "seconds", "6")));
+        // OpenAI兼容视频接口以 JSON 方式提交，按非空列表附加 images / videos / audios 参考链接。
+        Mono<List<String>> imageUrlsMono = resolveReferenceUrls(context.task().getUserId(),
+                AiTaskParameterReader.safeReferences(context.request().references()));
+        Mono<List<String>> videoUrlsMono = resolveReferenceUrls(context.task().getUserId(),
+                AiTaskParameterReader.safeReferences(context.request().videoReferences()));
+        Mono<List<String>> audioUrlsMono = resolveReferenceUrls(context.task().getUserId(),
+                AiTaskParameterReader.safeReferences(context.request().audioReferences()));
+        return Mono.zip(imageUrlsMono, videoUrlsMono, audioUrlsMono)
+                .flatMap(tuple -> {
+                    List<String> imageUrls = tuple.getT1();
+                    List<String> videoUrls = tuple.getT2();
+                    List<String> audioUrls = tuple.getT3();
+                    Map<String, Object> payload = new LinkedHashMap<>();
+                    payload.put("model", context.model());
+                    payload.put("prompt", context.request().prompt());
+                    payload.put("seconds", AiTaskParameterReader.parameterText(context.request().parameters(), "seconds", "6"));
                     String size = AiTaskParameterReader.parameterText(context.request().parameters(), "size", "");
                     if (StringUtils.hasText(size) && !"auto".equals(size)) {
-                        parts.add(aiHttpClient.formPart("size", normalizeVideoSize(size)));
+                        payload.put("size", normalizeVideoSize(size));
                     }
                     String resolution = AiTaskParameterReader.parameterText(context.request().parameters(), "resolution", "720p");
                     if (StringUtils.hasText(resolution)) {
-                        parts.add(aiHttpClient.formPart("resolution_name", normalizeVideoResolution(resolution)));
+                        payload.put("resolution_name", normalizeVideoResolution(resolution));
                     }
-                    parts.add(aiHttpClient.formPart("preset", "normal"));
-                    for (String referenceUrl : referenceUrls) {
-                        parts.add(aiHttpClient.formPart("input_reference[]", referenceUrl));
+                    payload.put("preset", "normal");
+                    if (!imageUrls.isEmpty()) {
+                        payload.put("images", imageUrls);
                     }
-                    logRequest(context, "视频请求", "/videos", formSummary(parts));
-                    return aiHttpClient.sendMultipartRequest(context.channel(), "/videos", boundary, parts);
+                    if (!videoUrls.isEmpty()) {
+                        payload.put("videos", videoUrls);
+                    }
+                    if (!audioUrls.isEmpty()) {
+                        payload.put("audios", audioUrls);
+                    }
+                    logRequest(context, "视频请求", "/videos", payload);
+                    return aiHttpClient.sendJsonRequest(context.channel(), "POST", "/videos", payload);
                 }).flatMap(created -> {
                     JSONObject createdPayload = AiJsonUtils.responsePayload(created);
                     String providerTaskId = AiTaskParameterReader.firstNonEmpty(createdPayload.getString("id"), createdPayload.getString("task_id"));
                     if (!StringUtils.hasText(providerTaskId)) {
                         return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.videoAPIReturnedNoTaskID")));
                     }
-                    return context.updateRunningProgress(20)
-                            .then(pollVideoTask(context, providerTaskId))
-                            .flatMap(finished -> {
-                                String resultUrl = AiTaskParameterReader.firstNonEmpty(finished.getString("url"), finished.getString("output_url"), finished.getString("video_url"), finished.getString("content_url"));
-                                if (mediaSupport.isHttpUrl(resultUrl)) {
-                                    return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.VIDEO, resultUrl, AiTaskParameterReader.firstNonEmpty(finished.getString("mime_type"), finished.getString("mimeType"), "video/mp4"), null, null, null)
-                                            .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)));
-                                }
-                                return aiHttpClient.downloadBinary(context.channel(), "/videos/" + providerTaskId + "/content").flatMap(binary -> {
-                                        String mimeType = AiTaskParameterReader.firstNonEmpty(finished.getString("mime_type"), finished.getString("mimeType"), binary.mimeType(), "video/mp4");
-                                        GeneratedBinary video = new GeneratedBinary(binary.data(), mimeType);
-                                        return mediaSupport.storeGeneratedMedia(context.task().getUserId(), AiTaskTypes.VIDEO, "generated-video.mp4", video, null, null, null)
-                                                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)));
-                                    });
-                            });
+                    return context.recordProviderTaskId(providerTaskId)
+                            .then(context.updateRunningProgress(20))
+                            .then(finishVideoTask(context, providerTaskId));
+                });
+    }
+
+    /**
+     * 解析并过滤非空参考素材公网访问链接。
+     *
+     * @param userId Long 用户ID
+     * @param references List<AiTaskMediaReference> 参考素材列表
+     * @return Mono<List<String>> 公网链接列表
+     */
+    private Mono<List<String>> resolveReferenceUrls(Long userId, List<AiTaskDtos.AiTaskMediaReference> references) {
+        if (references == null || references.isEmpty()) {
+            return Mono.just(List.of());
+        }
+        return Flux.fromIterable(references)
+                .concatMap(reference -> mediaSupport.resolveReferenceUrl(userId, reference))
+                .filter(StringUtils::hasText)
+                .collectList();
+    }
+
+    private Mono<JSONObject> finishVideoTask(AiTaskExecutionContext context, String providerTaskId) {
+        return pollVideoTask(context, providerTaskId)
+                .flatMap(finished -> {
+                    String resultUrl = AiTaskParameterReader.firstNonEmpty(finished.getString("url"), finished.getString("output_url"), finished.getString("video_url"), finished.getString("content_url"));
+                    if (mediaSupport.isHttpUrl(resultUrl)) {
+                        return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.VIDEO, resultUrl, AiTaskParameterReader.firstNonEmpty(finished.getString("mime_type"), finished.getString("mimeType"), "video/mp4"), null, null, null)
+                                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)));
+                    }
+                    return aiHttpClient.downloadBinary(context.channel(), "/videos/" + providerTaskId + "/content").flatMap(binary -> {
+                        String mimeType = AiTaskParameterReader.firstNonEmpty(finished.getString("mime_type"), finished.getString("mimeType"), binary.mimeType(), "video/mp4");
+                        GeneratedBinary video = new GeneratedBinary(binary.data(), mimeType);
+                        return mediaSupport.storeGeneratedMedia(context.task().getUserId(), AiTaskTypes.VIDEO, "generated-video.mp4", video, null, null, null)
+                                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)));
+                    });
                 });
     }
 
@@ -261,7 +310,8 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
      */
     private Mono<JSONObject> pollVideoTask(AiTaskExecutionContext context, String providerTaskId) {
         Duration pollingInterval = AiTaskPollingSupport.pollingInterval(properties);
-        return Flux.range(0, 120)
+        int maxAttempts = AiTaskPollingSupport.maxPollingAttempts(properties, AiTaskTypes.VIDEO);
+        return Flux.range(0, maxAttempts)
                 .concatMap(attempt -> Mono.delay(pollingInterval)
                         .then(context.isCancelRequested())
                         .flatMap(cancelRequested -> {
@@ -272,7 +322,7 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
                                     .map(AiJsonUtils::responsePayload)
                                     .flatMap(response -> {
                                         String status = AiTaskParameterReader.firstNonEmpty(response.getString("status")).toLowerCase();
-                                        int progress = Math.min(95, 20 + attempt);
+                                        int progress = AiTaskPollingSupport.readProgress(response, Math.min(95, 20 + attempt));
                                         return context.updateRunningProgress(progress).then(Mono.defer(() -> {
                                             if (List.of("completed", "succeeded", "success").contains(status)) {
                                                 return Mono.just(response);

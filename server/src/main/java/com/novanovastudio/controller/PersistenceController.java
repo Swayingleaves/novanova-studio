@@ -218,7 +218,7 @@ public class PersistenceController {
     public Mono<ApiResponse<PersistenceDtos.ChannelModelRefreshResponse>> refreshChannelModels(
             @Valid @RequestBody PersistenceDtos.ChannelModelRefreshRequest request) {
         return persistenceService.refreshChannelModels(request)
-                .map(models -> ApiResponse.ok(new PersistenceDtos.ChannelModelRefreshResponse(models)));
+                .map(result -> ApiResponse.ok(new PersistenceDtos.ChannelModelRefreshResponse(result.models(), result.modelGroups())));
     }
 
     /** 删除当前用户渠道。 */
@@ -543,8 +543,8 @@ public class PersistenceController {
      * @return Mono<ApiResponse<String>> 响应
      */
     @PostMapping("/generationLogs/deleteGenerationLogs")
-    public Mono<ApiResponse<String>> deleteGenerationLogs(@Valid @RequestBody PersistenceDtos.DeleteIdsRequest request) {
-        return persistenceService.deleteGenerationLogs(request.ids()).thenReturn(ApiResponse.ok("ok"));
+    public Mono<ApiResponse<String>> deleteGenerationLogs(@Valid @RequestBody PersistenceDtos.DeleteGenerationLogsRequest request) {
+        return persistenceService.deleteGenerationLogs(request.ids(), request.storageKeys()).thenReturn(ApiResponse.ok("ok"));
     }
 
     /**

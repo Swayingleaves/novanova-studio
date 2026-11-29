@@ -140,6 +140,7 @@ public final class RowMappers {
         record.setApiKeyEncrypted(row.get("api_key_encrypted", String.class));
         record.setApiFormat(row.get("api_format", String.class));
         record.setModels(jsonText(row, "models"));
+        record.setModelGroups(jsonText(row, "model_groups"));
         record.setSortOrder(row.get("sort_order", Integer.class));
         record.setStatus(row.get("status", Integer.class));
         record.setCreatedAt(row.get("created_at", OffsetDateTime.class));
@@ -178,6 +179,7 @@ public final class RowMappers {
         record.setImageBillingConfiguration(row.get("image_billing_configuration", String.class));
         record.setDisplayName(row.get("display_name", String.class));
         record.setModelIcon(row.get("model_icon", String.class));
+        record.setDescription(row.get("description", String.class));
         record.setIsCustomModel(row.get("is_custom_model", Boolean.class));
         record.setCustomModelConfig(row.get("custom_model_config", String.class));
         record.setCreatedAt(row.get("created_at", OffsetDateTime.class));
@@ -307,6 +309,7 @@ public final class RowMappers {
         task.setStatus(row.get("status", String.class));
         task.setProgress(row.get("progress", Integer.class));
         task.setProviderRequestSent(Boolean.TRUE.equals(row.get("provider_request_sent", Boolean.class)));
+        task.setProviderTaskId(row.get("provider_task_id", String.class));
         task.setRequestData(jsonText(row, "request_data"));
         task.setResultData(jsonText(row, "result_data"));
         task.setErrorMessage(row.get("error_message", String.class));

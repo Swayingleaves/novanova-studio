@@ -12,8 +12,8 @@ import { Popover, Tooltip } from "antd";
 import { LanguageMenu } from "@/features/locale/components/language-menu";
 import { SidebarInstallEntry } from "@/features/pwa/components/sidebar-install-entry";
 import { ThemePreferenceMenu } from "@/features/theme/components/theme-preference-menu";
-import { navigationTools, type NavigationTool, type NavigationToolSlug } from "@/shared/constants/navigation-tools";
-import { resolveVisibleNavigationTools } from "@/features/navigation-menu/lib/navigation-menu-config";
+import { navigationTools, type NavigationToolSlug } from "@/shared/constants/navigation-tools";
+import { resolveVisibleNavigationTools, type ResolvedNavigationTool } from "@/features/navigation-menu/lib/navigation-menu-config";
 import { useNavigationMenuStore } from "@/features/navigation-menu/stores/use-navigation-menu-store";
 import { canManageCurrentSpace, useTeamStore } from "@/features/team/stores/use-team-store";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
@@ -72,17 +72,26 @@ export function AppSidebar() {
     const activeSlug = navigationTools.some((tool) => tool.slug === slug) ? (slug as NavigationToolSlug) : undefined;
     const showTeamSwitcher = Boolean(user && user.role !== "admin" && myTeams.data?.length);
 
-    const renderNavItem = (tool: NavigationTool) => {
+    const renderNavItem = (tool: ResolvedNavigationTool) => {
         const Icon = tool.icon;
         const active = tool.slug === activeSlug;
+        const label = tool.displayName || translate(tool.labelKey);
 
         return (
             <Link key={tool.slug} href={`/${tool.slug}`} className={cn("sidebar-rail-item", active ? "sidebar-rail-item-active" : "sidebar-rail-item-inactive")} aria-current={active ? "page" : undefined}>
                 <span className="sidebar-rail-icon">
                     <Icon className="size-5" />
                 </span>
-                <span className="sidebar-rail-label">{translate(tool.labelKey)}</span>
-                {tool.isNew ? <span className="new-badge right-0.5 top-0.5" title={translate("common.newFeature")}>NEW</span> : null}
+                <span className="sidebar-rail-label">{label}</span>
+                {tool.badgeText ? (
+                    <span
+                        className="new-badge right-0.5 top-0.5 max-w-[44px] truncate"
+                        style={!active && tool.badgeColor ? { color: tool.badgeColor } : undefined}
+                        title={tool.badgeText}
+                    >
+                        {tool.badgeText}
+                    </span>
+                ) : null}
             </Link>
         );
     };
@@ -106,10 +115,16 @@ export function AppSidebar() {
                                 }}
                             >
                                 <span className="flex items-start justify-between gap-2">
-                                    <span className="line-clamp-1 text-sm font-medium text-[var(--studio-ink)]">{notification.title}</span>
+                                    <span className="line-clamp-1 text-sm font-medium text-[var(--studio-ink)]">
+                                        {notification.title?.trim() || (notification.imageUrl ? "图片公告" : translate("notification.announcementDetails"))}
+                                    </span>
                                     {!notification.read ? <span className="mt-1 size-1.5 shrink-0 rounded-full bg-[var(--studio-primary)]" /> : null}
                                 </span>
-                                {notification.content ? <span className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--studio-muted)]">{notification.content}</span> : null}
+                                {notification.content ? (
+                                    <span className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--studio-muted)]">{notification.content}</span>
+                                ) : notification.imageUrl ? (
+                                    <span className="mt-1 block text-xs text-[var(--studio-faint)]">[图片]</span>
+                                ) : null}
                             </button>
                         ))}
                     </>

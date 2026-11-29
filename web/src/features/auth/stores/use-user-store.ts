@@ -4,6 +4,7 @@ import type { CreditAmount } from "@/shared/lib/credit-amounts";
 
 import { create } from "zustand";
 import { authenticationPath } from "@/features/auth/lib/authentication-path";
+import { clearSessionDismissedAnnouncements } from "@/features/notification/lib/announcement-popup-policy";
 import { parseSpacePath } from "@/features/team/space-path";
 
 const USER_SESSION_KEY = "novanova:user_session:v1";
@@ -26,6 +27,7 @@ export type ServerUserProfile = {
     creationTourVersion: number;
     passwordLockedUntil: string | null;
     canResetPassword: boolean;
+    emailBindingRequired?: boolean;
 };
 
 export type LocalUser = {
@@ -40,6 +42,7 @@ export type LocalUser = {
     welcomeRead: boolean;
     onboardingVersion: number;
     creationTourVersion: number;
+    emailBindingRequired: boolean;
 };
 
 export type UserSession = {
@@ -87,6 +90,7 @@ export const useUserStore = create<UserStore>()((set, get) => ({
         set({ hydrated: true, ...session });
     },
     setSession: (session, authenticationRedirect = "") => {
+        clearSessionDismissedAnnouncements();
         const nextSession = { token: session.token, expiresAt: session.expiresAt, user: normalizeUser(session.user) };
         writeStoredSession(nextSession);
         set({ ...nextSession, authenticationRedirect });
@@ -126,6 +130,7 @@ export const useUserStore = create<UserStore>()((set, get) => ({
         set({ user });
     },
     clearSession: () => {
+        clearSessionDismissedAnnouncements();
         removeStoredSession();
         set({ token: "", expiresAt: "", user: null, hydrated: true, showAuthModal: false, pendingRedirect: "", authenticationRedirect: "" });
     },
@@ -171,6 +176,7 @@ function normalizeUser(user: ServerUserProfile): LocalUser {
         welcomeRead: user.welcomeRead,
         onboardingVersion: user.onboardingVersion ?? 0,
         creationTourVersion: user.creationTourVersion ?? 0,
+        emailBindingRequired: Boolean(user.emailBindingRequired),
     };
 }
 

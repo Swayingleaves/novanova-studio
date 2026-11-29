@@ -55,6 +55,42 @@ import type {
     ComicDramaWorkspace,
 } from "../types";
 
+/** 缺项提示点击「去修改」后的目标定位与字段高亮指令。 */
+export type ComicDramaFieldHighlight = {
+    area: "settings" | "assets" | "inspector" | "script";
+    settingsTab?: "settings" | "readiness" | "sound";
+    field?: string;
+    shotId?: string;
+    nonce: number;
+};
+
+/** 拆镜内联确认卡片的参数载荷。 */
+export type ComicDramaSplitDraftPayload = {
+    episodeId?: string;
+    rhythm: string;
+    shotDuration: "short" | "medium" | "long" | "extraLong";
+    shotCount: number | null;
+    focus: string;
+    model: string;
+};
+
+/** 漫剧 Nana助手对话流内的交互确认卡片、缺项引导与任务执行进度项。 */
+export type ComicDramaAgentEvent = {
+    id: string;
+    kind: "approval" | "missing" | "running" | "info" | "splitConfig";
+    title: string;
+    description?: string;
+    details?: string[];
+    status: "pending" | "running" | "done" | "dismissed" | "error";
+    confirmLabel?: string;
+    cancelLabel?: string;
+    danger?: boolean;
+    splitDefaults?: ComicDramaSplitDraftPayload;
+    onConfirm?: (payload?: ComicDramaSplitDraftPayload) => void | Promise<void>;
+    onCancel?: () => void;
+    createdAt: number;
+};
+
 type ComicDramaState = {
     workspace: ComicDramaWorkspace | null;
     loading: boolean;
@@ -62,6 +98,14 @@ type ComicDramaState = {
     refreshing: boolean;
     activeStage: ComicDramaStage;
     pendingStage: ComicDramaStage | null;
+    /** 顶栏按需抽屉：资产库 / 设置(含准备度与声音) / 媒体中心 / 待更新 / 画布联动。 */
+    activeDrawer: "assets" | "settings" | "media" | "updates" | "canvas" | null;
+    /** 缺项报错点击「去修改」后的目标定位与高亮状态。 */
+    fieldHighlight: ComicDramaFieldHighlight | null;
+    /** Nana助手对话流内的待确认卡片、缺项提示与运行状态。 */
+    agentEvents: ComicDramaAgentEvent[];
+    /** 每次新增 Agent 内联事件时递增，驱动工作台自动展开右侧 Nana助手。 */
+    agentFocusNonce: number;
     selectedShotId: string | null;
     selectedAssetId: string | null;
     /** 其他阶段请求在资产库定位的资产版本，资产库定位后清空。 */
@@ -80,6 +124,19 @@ type ComicDramaState = {
     reloadWorkspace: () => Promise<void>;
     setActiveStage: (stage: ComicDramaStage) => void;
     clearPendingStage: () => void;
+    setActiveDrawer: (drawer: "assets" | "settings" | "media" | "updates" | "canvas" | null) => void;
+    /** 打开目标面板并高亮需要补充填写的字段。 */
+    navigateToFieldHighlight: (target: Omit<ComicDramaFieldHighlight, "nonce">) => void;
+    /** 清除当前字段高亮状态。 */
+    clearFieldHighlight: () => void;
+    /** 向 Nana助手对话流追加一条交互卡片或进度状态，并自动唤起右侧面板。 */
+    pushAgentEvent: (event: Omit<ComicDramaAgentEvent, "id" | "createdAt">) => string;
+    /** 更新指定 Agent 对话流卡片状态。 */
+    updateAgentEvent: (id: string, patch: Partial<ComicDramaAgentEvent>) => void;
+    /** 移除指定 Agent 对话流卡片。 */
+    removeAgentEvent: (id: string) => void;
+    /** 清空 Agent 对话流内的临时交互卡片。 */
+    clearAgentEvents: () => void;
     setSelectedShotId: (id: string | null) => void;
     setSelectedAssetId: (id: string | null) => void;
     /** 跳转到资产库并定位到指定资产版本所属的资产卡片。 */
@@ -102,8 +159,8 @@ type ComicDramaState = {
         shotCount?: number;
         rhythm: string;
         focus: string;
-        /** 单镜头时长档位：short 约 5 秒，medium 为 5 到 8 秒，long 为 10 到 15 秒。 */
-        shotDuration: "short" | "medium" | "long";
+        /** 单镜头时长档位：short 约 5 秒，medium 为 5 到 8 秒，long 为 10 到 15 秒，extraLong 固定 30 秒。 */
+        shotDuration: "short" | "medium" | "long" | "extraLong";
         model: string;
     }) => Promise<ComicDramaShotDraft>;
     confirmShotDraft: (draftId: string) => Promise<ComicDramaMutationResult>;
@@ -113,7 +170,7 @@ type ComicDramaState = {
     reorderShots: (shotIds: string[]) => Promise<void>;
     deleteShot: (shotId: string, confirm: boolean) => Promise<ComicDramaMutationResult>;
     composePrompt: (projectId: string, shotId: string, model: string, expectedPricingRevision: number) => Promise<ComicDramaPromptVersion>;
-    savePrompt: (shotId: string, prompt: string, expectedPromptVersion?: number, sourcePromptVersionId?: string) => Promise<ComicDramaPromptVersion>;
+    savePrompt: (shotId: string, prompt: string, expectedPromptVersion?: number, sourcePromptVersionId?: string, syncReferences?: boolean) => Promise<ComicDramaPromptVersion>;
     /** AI 合成并立即采用为后续视频生成所使用的最终提示词。 */
     generateFinalVideoPrompt: (projectId: string, shotId: string, model: string, expectedPricingRevision: number) => Promise<ComicDramaPromptVersion>;
     /** 一次提交多个镜头，由服务端并发合成并统一采用，完成后只刷新一次工作区。 */
@@ -187,6 +244,10 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
     refreshing: false,
     activeStage: "readiness",
     pendingStage: null,
+    activeDrawer: null,
+    fieldHighlight: null,
+    agentEvents: [],
+    agentFocusNonce: 0,
     selectedShotId: null,
     selectedAssetId: null,
     focusAssetVersionId: null,
@@ -217,6 +278,7 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
                     activeStage: workspace.shots.length > 0 ? "shots" : workspace.readiness.ready ? "settings" : "readiness",
                     pendingStage: null,
                     selectedEpisodeId: workspace.scriptProject.episodes[0]?.id || null,
+                    agentEvents: [],
                 } : {}),
             });
         } catch (requestError) {
@@ -248,16 +310,39 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
         ? { pendingStage: activeStage }
         : { activeStage, pendingStage: null }),
     clearPendingStage: () => set({ pendingStage: null }),
+    setActiveDrawer: (activeDrawer) => set({ activeDrawer }),
+    navigateToFieldHighlight: (target) => set(() => ({
+        fieldHighlight: { ...target, nonce: Date.now() + Math.random() },
+        ...(target.area === "settings" ? { activeDrawer: "settings" as const } : {}),
+        ...(target.area === "assets" ? { activeDrawer: "assets" as const } : {}),
+        ...(target.area === "inspector" ? { activeDrawer: null, ...(target.shotId ? { selectedShotId: target.shotId } : {}) } : {}),
+    })),
+    clearFieldHighlight: () => set({ fieldHighlight: null }),
+    pushAgentEvent: (event) => {
+        const id = `agent_evt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        set((state) => ({
+            agentEvents: [...state.agentEvents.slice(-19), { ...event, id, createdAt: Date.now() }],
+            agentFocusNonce: state.agentFocusNonce + 1,
+        }));
+        return id;
+    },
+    updateAgentEvent: (id, patch) => set((state) => ({
+        agentEvents: state.agentEvents.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+    })),
+    removeAgentEvent: (id) => set((state) => ({
+        agentEvents: state.agentEvents.filter((item) => item.id !== id),
+    })),
+    clearAgentEvents: () => set({ agentEvents: [] }),
     setSelectedShotId: (selectedShotId) => set({ selectedShotId }),
     setSelectedAssetId: (selectedAssetId) => set({ selectedAssetId }),
-    focusAssetVersion: (focusAssetVersionId) => set({ focusAssetVersionId, ...(focusAssetVersionId ? { activeStage: "assets", pendingStage: null } : {}) }),
+    focusAssetVersion: (focusAssetVersionId) => set({ focusAssetVersionId, ...(focusAssetVersionId ? { activeDrawer: "assets" } : {}) }),
     setSelectedEpisodeId: (selectedEpisodeId) => set({ selectedEpisodeId }),
     setSelectedSceneId: (selectedSceneId) => set({ selectedSceneId }),
 
     requestShotGeneration: (shotId, mediaType) => set({
         selectedShotId: shotId,
         pendingGeneration: { shotId, mediaType },
-        activeStage: "media",
+        activeDrawer: "media",
     }),
 
     clearPendingGeneration: () => set({ pendingGeneration: null }),
@@ -364,10 +449,10 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
         return prompt;
     },
 
-    savePrompt: async (shotId, prompt, expectedPromptVersion, sourcePromptVersionId) => {
+    savePrompt: async (shotId, prompt, expectedPromptVersion, sourcePromptVersionId, syncReferences) => {
         const workspace = get().workspace;
         if (!workspace) throw new Error(translate("comicDrama.workspaceNotInitialized"));
-        const saved = await saveComicDramaPrompt(workspace.projectId, workspace.revision, shotId, prompt, expectedPromptVersion, sourcePromptVersionId);
+        const saved = await saveComicDramaPrompt(workspace.projectId, workspace.revision, shotId, prompt, expectedPromptVersion, sourcePromptVersionId, syncReferences);
         await get().reloadWorkspace();
         return saved;
     },
@@ -610,6 +695,10 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
         refreshing: false,
         activeStage: "readiness",
         pendingStage: null,
+        activeDrawer: null,
+        fieldHighlight: null,
+        agentEvents: [],
+        agentFocusNonce: 0,
         selectedShotId: null,
         selectedAssetId: null,
         focusAssetVersionId: null,

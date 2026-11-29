@@ -159,6 +159,7 @@ public final class AiTaskDtos {
      * @param createdAt String 创建时间
      * @param updatedAt String 更新时间
      * @param providerRequestSent Boolean 图片或视频生成请求是否已经发往供应商
+     * @param canRequery Boolean 失败任务是否还能按已保存的供应商任务号再次查询
      */
     public record AiGenerationTaskResponse(String id,
                                            String taskType,
@@ -174,14 +175,15 @@ public final class AiTaskDtos {
                                            String completedAt,
                                            String createdAt,
                                            String updatedAt,
-                                           Boolean providerRequestSent) {
+                                           Boolean providerRequestSent,
+                                           Boolean canRequery) {
         /**
-         * 保持尚未返回供应商请求标记的调用，默认视为尚未发出。
+         * 保持尚未返回供应商请求标记的调用，默认视为尚未发出，也不能再次查询。
          */
         public AiGenerationTaskResponse(String id, String taskType, String model, String provider, String status, Integer progress,
                                         JSONObject requestData, JSONObject resultData, String errorMessage, SystemMessage systemMessage,
                                         String startedAt, String completedAt, String createdAt, String updatedAt) {
-            this(id, taskType, model, provider, status, progress, requestData, resultData, errorMessage, systemMessage, startedAt, completedAt, createdAt, updatedAt, false);
+            this(id, taskType, model, provider, status, progress, requestData, resultData, errorMessage, systemMessage, startedAt, completedAt, createdAt, updatedAt, false, false);
         }
 
         /**
@@ -190,7 +192,7 @@ public final class AiTaskDtos {
          * @return AiGenerationTaskResponse 当前语言任务快照
          */
         public AiGenerationTaskResponse withLocale(java.util.Locale locale) {
-            return new AiGenerationTaskResponse(id, taskType, model, provider, status, progress, requestData, resultData, systemMessage == null ? errorMessage : systemMessage.render(locale), systemMessage, startedAt, completedAt, createdAt, updatedAt, providerRequestSent);
+            return new AiGenerationTaskResponse(id, taskType, model, provider, status, progress, requestData, resultData, systemMessage == null ? errorMessage : systemMessage.render(locale), systemMessage, startedAt, completedAt, createdAt, updatedAt, providerRequestSent, canRequery);
         }
     }
 
@@ -310,12 +312,35 @@ public final class AiTaskDtos {
      * @param imageBillingConfiguration ImageBillingConfiguration 图片分辨率价目表，可为null
      * @param isCustomModel Boolean 是否使用自定义调用，独立于渠道格式
      * @param videoGenerationConstraints Map 按视频模式分组的公开限制
+     * @param description String 模型说明，为空时不展示
+     * @param successRateStats ModelSuccessRateStats 最近统计窗口内的模型调用成功率，无调用记录时为null
      */
     public record AiModelOption(String value, String label, String capability, String provider, String apiFormat,
                                 Boolean defaultModel, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal creditCost, String creditUnit, List<String> capabilities,
                                 VideoBillingConfiguration videoBillingConfiguration, String icon, Long ownerTeamId,
                                 ImageBillingConfiguration imageBillingConfiguration, Boolean isCustomModel,
-                                Map<String, VideoGenerationConstraints> videoGenerationConstraints) {
+                                Map<String, VideoGenerationConstraints> videoGenerationConstraints, String description,
+                                ModelStatsDtos.ModelSuccessRateStats successRateStats) {
+        /** 保持旧调用方不返回调用成功率统计。 */
+        public AiModelOption(String value, String label, String capability, String provider, String apiFormat,
+                             Boolean defaultModel, BigDecimal creditCost, String creditUnit, List<String> capabilities,
+                             VideoBillingConfiguration videoBillingConfiguration, String icon, Long ownerTeamId,
+                             ImageBillingConfiguration imageBillingConfiguration, Boolean isCustomModel,
+                             Map<String, VideoGenerationConstraints> videoGenerationConstraints, String description) {
+            this(value, label, capability, provider, apiFormat, defaultModel, creditCost, creditUnit, capabilities,
+                    videoBillingConfiguration, icon, ownerTeamId, imageBillingConfiguration, isCustomModel,
+                    videoGenerationConstraints, description, null);
+        }
+        /** 保持旧调用方不返回模型说明。 */
+        public AiModelOption(String value, String label, String capability, String provider, String apiFormat,
+                             Boolean defaultModel, BigDecimal creditCost, String creditUnit, List<String> capabilities,
+                             VideoBillingConfiguration videoBillingConfiguration, String icon, Long ownerTeamId,
+                             ImageBillingConfiguration imageBillingConfiguration, Boolean isCustomModel,
+                             Map<String, VideoGenerationConstraints> videoGenerationConstraints) {
+            this(value, label, capability, provider, apiFormat, defaultModel, creditCost, creditUnit, capabilities,
+                    videoBillingConfiguration, icon, ownerTeamId, imageBillingConfiguration, isCustomModel,
+                    videoGenerationConstraints, null, null);
+        }
         /**
          * 构造普通模型目录项。
          * @param value String 模型标识
@@ -391,7 +416,28 @@ public final class AiTaskDtos {
      * @param apiKey String API Key
      * @param apiFormat String 调用格式
      * @param models List<String> 模型列表
+     * @param modelGroups Map<String, List<String>> 模型分组映射
      */
-    public record AiChannelConfig(String id, String name, String baseUrl, String apiKey, String apiFormat, List<String> models) {
+    public record AiChannelConfig(String id, String name, String baseUrl, String apiKey, String apiFormat,
+                                  List<String> models, Map<String, List<String>> modelGroups) {
+
+        /** 保持旧调用方使用空模型分组映射。 */
+        public AiChannelConfig(String id, String name, String baseUrl, String apiKey, String apiFormat, List<String> models) {
+            this(id, name, baseUrl, apiKey, apiFormat, models, Map.of());
+        }
+
+        /**
+         * 读取指定模型的分组标识列表。
+         *
+         * @param modelName String 模型名称
+         * @return List<String> 分组标识列表，未配置时返回空列表
+         */
+        public List<String> modelGroupsFor(String modelName) {
+            if (modelGroups == null || modelGroups.isEmpty() || modelName == null) {
+                return List.of();
+            }
+            List<String> groups = modelGroups.get(modelName.trim());
+            return groups == null ? List.of() : groups;
+        }
     }
 }

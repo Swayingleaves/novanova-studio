@@ -15,7 +15,7 @@ import { type Key, type ReactNode, useCallback, useEffect, useMemo, useRef, useS
 import dynamic from "next/dynamic";
 import dayjs, { type Dayjs } from "dayjs";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, App, Button, Checkbox, DatePicker, Drawer, Empty, Form, Input, InputNumber, Modal, Pagination, Segmented, Select, Skeleton, Space, Table, Tabs, Tag, Tooltip } from "antd";
+import { Alert, App, Button, Checkbox, DatePicker, Drawer, Empty, Form, Image as AntdImage, Input, InputNumber, Modal, Pagination, Segmented, Select, Skeleton, Space, Table, Tabs, Tag, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { Activity, Bell, BookText, Check, ChevronDown, ClipboardCheck, Coins, Edit, HardDrive, Image as ImageIcon, LayoutTemplate, Mail, Menu as MenuIcon, Palette, PanelLeft, Plus, Power, Search, Send, Settings2, ShieldCheck, Sparkles, Tags, Ticket, Trash2, Upload, UserRound, UsersRound, Video, Wallet, X } from "lucide-react";
 
@@ -38,6 +38,8 @@ import {
     updateAdminPromptStatus,
     deleteAdminPrompts,
     listAdminGenerationStyles,
+    readAdminGenerationStyleCover,
+    replaceAdminGenerationStyleCover,
     createAdminGenerationStyle,
     updateAdminGenerationStyle,
     updateAdminGenerationStyleStatus,
@@ -69,13 +71,19 @@ import {
 import { canManageCurrentSpace, useTeamStore } from "@/features/team/stores/use-team-store";
 import { useUserStore, type ServerUserProfile, type ServerUserRole } from "@/features/auth/stores/use-user-store";
 import { getHomepageTargetPath } from "@/features/homepage/api/homepage-showcases";
+import { AssetPickerModal, type InsertAssetPayload } from "@/features/assets/components/asset-picker-modal";
+import { useAssetStore } from "@/features/assets/stores/use-asset-store";
+import { ANNOUNCEMENT_TARGET_PAGE_OPTIONS, announcementTargetCapability } from "@/features/notification/lib/announcement-action";
+import { AnnouncementPopupPreviewModal } from "@/features/notification/components/announcement-popup-modal";
+import { ModelPicker } from "@/features/settings/components/model-picker";
+import { modelOptionLabel, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { adminCreditFilterKey, adminCreditUserLabel } from "./admin-credit-utils";
 import { TeamContentScope } from "./components/team-content-scope";
 import { TeamManagement, CurrentTeamManagement } from "./components/team-management";
 import { ModelConfigTextArea } from "./components/model-config-textarea";
 import { SkillPromptLabel } from "@/features/skill-market/components/skill-prompt-help";
 import { SKILL_PROMPT_ACTIONS } from "@/features/skill-market/lib/skill-prompt-actions";
-import { SystemConfiguration, type ConfigurationTabKey } from "./components/system-configuration";
+import { SystemConfiguration, type ConfigurationTabKey, type SystemConfigurationHandle } from "./components/system-configuration";
 import { NavigationMenuManagement } from "./components/navigation-menu-management";
 import { OAuthClientManagement } from "./components/oauth-client-management";
 import { OAuthIntegrationManagement } from "./components/oauth-integration-management";
@@ -91,7 +99,8 @@ import { StoryBiblePricingManagement } from "./components/story-bible-pricing-ma
 import { ComicDramaFinalPromptPricingManagement } from "./components/comic-drama-final-prompt-pricing-management";
 import { EpisodeBodiesPricingManagement } from "./components/episode-bodies-pricing-management";
 import { ScriptAiActionPricingManagement } from "./components/script-ai-action-pricing-management";
-import { GenerationStyleCover } from "@/features/generation/components/generation-style-picker";
+import { GenerationStyleCover, GenerationStylePreviewModal } from "@/features/generation/components/generation-style-picker";
+import { readExternalGenerationStyleCover, uploadGenerationStyleCover } from "@/features/generation/lib/generation-style-cover-upload";
 import { uploadImage } from "@/features/storage/services/image-storage";
 import { createCreditDirectionOptions, createCreditSourceOptions, CREDIT_TRANSACTION_PAGE_SIZE, creditTransactionDetail, creditTransactionIcon, creditTransactionTypeLabel, formatCreditChange, formatCredits, formatCreditTime, normalizeGenerationDistribution, normalizeModelDistribution } from "@/app/(user)/credits/credit-page-utils";
 import { TaskRecordPanel } from "@/app/(user)/credits/components/task-record-panel";
@@ -132,7 +141,10 @@ export default function AdminSystemPage() {
     const [identityAuthTabKey, setIdentityAuthTabKey] = useState<IdentityAuthTabKey>("oauth");
     const [expandedMenuKeys, setExpandedMenuKeys] = useState<string[]>(["configuration"]);
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+    const [pendingChannelLeaveTarget, setPendingChannelLeaveTarget] = useState<{ tab: string; sub?: string } | null>(null);
+    const [savingChannelsBeforeLeave, setSavingChannelsBeforeLeave] = useState(false);
     const pageRef = useRef<HTMLElement>(null);
+    const systemConfigRef = useRef<SystemConfigurationHandle>(null);
     const currentUser = useUserStore((state) => state.user);
     const isAdmin = canManageCurrentSpace();
     const team = useTeamStore((state) => state.team);
@@ -164,9 +176,11 @@ export default function AdminSystemPage() {
                 { key: "configuration:firstPurchaseBonus", label: translate("appShell.firstPurchaseBonus"), tab: "configuration", sub: "firstPurchaseBonus" },
                 { key: "configuration:objectStorage", label: translate("appShell.objectStorage_2caed1"), tab: "configuration", sub: "objectStorage" },
                 ...(!team ? [{ key: "configuration:timeouts", label: translate("administration.timeoutSettings"), tab: "configuration", sub: "timeouts" }] : []),
+                ...(!team ? [{ key: "configuration:modelStats", label: translate("administration.modelStatsSettings"), tab: "configuration", sub: "modelStats" }] : []),
                 { key: "configuration:community", label: translate("administration.communityConfig"), tab: "configuration", sub: "community" },
                 { key: "configuration:externalLink", label: translate("administration.externalLinkConfig"), tab: "configuration", sub: "externalLink" },
                 ...(!team ? [{ key: "configuration:videoExport", label: translate("administration.videoExportSettings"), tab: "configuration", sub: "videoExport" }] : []),
+                ...(!team ? [{ key: "configuration:clientDownload", label: translate("administration.clientDownloadSettings"), tab: "configuration", sub: "clientDownload" }] : []),
             ],
         },
         ...(!team ? [{ key: "navigationMenus", label: translate("administration.menuManagement"), icon: <PanelLeft className="size-4" />, tab: "navigationMenus" }] : []),
@@ -204,7 +218,7 @@ export default function AdminSystemPage() {
 
     // 内容区仍交给 antd Tabs 管理，保留首次访问才挂载、切回不丢表单草稿的行为，左侧菜单只负责切换。
     const tabItems = [
-        { key: "configuration", label: translate("appShell.configurationPreferences"), children: <SystemConfiguration activeTab={configurationTabKey} onTabChange={setConfigurationTabKey} /> },
+        { key: "configuration", label: translate("appShell.configurationPreferences"), children: <SystemConfiguration ref={systemConfigRef} activeTab={configurationTabKey} onTabChange={setConfigurationTabKey} /> },
         ...(!team ? [{ key: "navigationMenus", label: translate("administration.menuManagement"), children: <NavigationMenuManagement /> }] : []),
         ...(!team ? [{ key: "identityAuth", label: translate("administration.identityAuthentication"), children: <Tabs
             activeKey={identityAuthTabKey}
@@ -249,13 +263,37 @@ export default function AdminSystemPage() {
     const currentTabKey = tabItems.some((item) => item.key === activeTabKey) ? activeTabKey : tabItems[0].key;
     const activeMenuLeafKey = currentTabKey === "configuration" ? `configuration:${configurationTabKey}` : currentTabKey === "scriptPricing" ? `scriptPricing:${pricingTabKey}` : currentTabKey === "identityAuth" ? `identityAuth:${identityAuthTabKey}` : currentTabKey;
 
-    const selectMenu = (tab: string, sub?: string) => {
+    const applyMenuSelection = (tab: string, sub?: string) => {
         setActiveTabKey(tab);
         if (tab === "configuration" && sub) setConfigurationTabKey(sub as ConfigurationTabKey);
         if (tab === "scriptPricing" && sub) setPricingTabKey(sub);
         if (tab === "identityAuth" && sub) setIdentityAuthTabKey(sub as IdentityAuthTabKey);
         setMobileMenuOpen(false);
         pageRef.current?.scrollTo({ top: 0 });
+    };
+
+    const selectMenu = (tab: string, sub?: string) => {
+        const targetLeafKey = tab === "configuration" && sub ? `configuration:${sub}` : tab;
+        if (activeMenuLeafKey === "configuration:channels" && targetLeafKey !== "configuration:channels" && systemConfigRef.current?.hasUnsavedChannelChanges()) {
+            setPendingChannelLeaveTarget({ tab, sub });
+            return;
+        }
+        applyMenuSelection(tab, sub);
+    };
+
+    const handleSaveAndLeaveChannels = async () => {
+        const target = pendingChannelLeaveTarget;
+        if (!target) return;
+        setSavingChannelsBeforeLeave(true);
+        try {
+            const saved = await systemConfigRef.current?.saveChannels();
+            if (saved) {
+                setPendingChannelLeaveTarget(null);
+                applyMenuSelection(target.tab, target.sub);
+            }
+        } finally {
+            setSavingChannelsBeforeLeave(false);
+        }
     };
 
     const toggleMenuGroup = (key: string) => {
@@ -347,6 +385,38 @@ export default function AdminSystemPage() {
                     </div>
                 </div>
             </div>
+            <Modal
+                title="未保存的渠道更改"
+                open={Boolean(pendingChannelLeaveTarget)}
+                centered
+                mask={{ closable: !savingChannelsBeforeLeave }}
+                closable={!savingChannelsBeforeLeave}
+                onCancel={() => {
+                    if (!savingChannelsBeforeLeave) setPendingChannelLeaveTarget(null);
+                }}
+                footer={
+                    <div className="flex justify-end gap-2">
+                        <Button disabled={savingChannelsBeforeLeave} onClick={() => setPendingChannelLeaveTarget(null)}>
+                            取消
+                        </Button>
+                        <Button
+                            disabled={savingChannelsBeforeLeave}
+                            onClick={() => {
+                                const target = pendingChannelLeaveTarget;
+                                setPendingChannelLeaveTarget(null);
+                                if (target) applyMenuSelection(target.tab, target.sub);
+                            }}
+                        >
+                            不保存离开
+                        </Button>
+                        <Button type="primary" loading={savingChannelsBeforeLeave} onClick={() => void handleSaveAndLeaveChannels()}>
+                            保存并离开
+                        </Button>
+                    </div>
+                }
+            >
+                <p className="text-sm text-[var(--studio-text)]">「我的渠道」中有未保存的新增或编辑内容，离开前是否需要保存？</p>
+            </Modal>
         </main>
     );
 }
@@ -1154,15 +1224,30 @@ function UserManagement() {
 function NotificationManagement() {
     const translate = useTranslation();
     const { message, modal } = App.useApp();
+    const effectiveConfig = useEffectiveConfig();
     const [notifications, setNotifications] = useState<SystemNotification[]>([]);
     const [loading, setLoading] = useState(false);
     const [createOpen, setCreateOpen] = useState(false);
     const [newTitle, setNewTitle] = useState("");
     const [newContent, setNewContent] = useState("");
+    const [newImageUrl, setNewImageUrl] = useState("");
+    const [newTargetPath, setNewTargetPath] = useState("");
+    const [newTargetModel, setNewTargetModel] = useState("");
+    const [newActionLabel, setNewActionLabel] = useState("");
+    const [uploadingCreateImage, setUploadingCreateImage] = useState(false);
     const [editOpen, setEditOpen] = useState(false);
     const [editId, setEditId] = useState<number | null>(null);
     const [editTitle, setEditTitle] = useState("");
     const [editContent, setEditContent] = useState("");
+    const [editImageUrl, setEditImageUrl] = useState("");
+    const [editTargetPath, setEditTargetPath] = useState("");
+    const [editTargetModel, setEditTargetModel] = useState("");
+    const [editActionLabel, setEditActionLabel] = useState("");
+    const [uploadingEditImage, setUploadingEditImage] = useState(false);
+    const [assetPickerTarget, setAssetPickerTarget] = useState<"create" | "edit" | null>(null);
+    const [previewNotification, setPreviewNotification] = useState<SystemNotification | null>(null);
+    const createImageInputRef = useRef<HTMLInputElement>(null);
+    const editImageInputRef = useRef<HTMLInputElement>(null);
 
     const loadNotifications = useCallback(async () => {
         setLoading(true);
@@ -1180,17 +1265,85 @@ function NotificationManagement() {
         void loadNotifications();
     }, [loadNotifications]);
 
+    const handleUploadAnnouncementImage = async (file: File | undefined, target: "create" | "edit") => {
+        if (!file) return;
+        if (!file.type.startsWith("image/")) {
+            message.error(translate("administration.selectAnImageFile"));
+            return;
+        }
+        const setUploading = target === "create" ? setUploadingCreateImage : setUploadingEditImage;
+        const setUrl = target === "create" ? setNewImageUrl : setEditImageUrl;
+        setUploading(true);
+        try {
+            const uploaded = await uploadImage(file);
+            setUrl(uploaded.url);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "图片上传失败");
+        } finally {
+            setUploading(false);
+        }
+    };
+
+    const handleOpenAssetPicker = (target: "create" | "edit") => {
+        void useAssetStore.getState().hydrateAssets();
+        setAssetPickerTarget(target);
+    };
+
+    const handleInsertAssetImage = async (payload: InsertAssetPayload) => {
+        const target = assetPickerTarget;
+        if (!target) return;
+        if (payload.kind !== "image") {
+            message.warning("请选择图片类型的资产");
+            return;
+        }
+        setAssetPickerTarget(null);
+        const setUploading = target === "create" ? setUploadingCreateImage : setUploadingEditImage;
+        const setUrl = target === "create" ? setNewImageUrl : setEditImageUrl;
+        const directUrl = payload.objectStorage?.url?.trim() || (/^https?:\/\//i.test(payload.dataUrl || "") ? payload.dataUrl.trim() : "");
+        if (directUrl) {
+            setUrl(directUrl);
+            return;
+        }
+        if (!payload.dataUrl) {
+            message.error("所选资产缺少有效图片地址");
+            return;
+        }
+        setUploading(true);
+        try {
+            const uploaded = await uploadImage(payload.dataUrl);
+            setUrl(uploaded.url);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "图片上传失败");
+        } finally {
+            setUploading(false);
+        }
+    };
+
     const handleCreate = async () => {
-        if (!newTitle.trim()) {
-            message.warning(translate("administration.enterAnnouncementTitle"));
+        const title = newTitle.trim();
+        const content = newContent.trim();
+        const imageUrl = newImageUrl.trim();
+        if (!title && !content && !imageUrl) {
+            message.warning("标题、内容和图片至少填写一项");
             return;
         }
         try {
-            await createAdminNotification({ title: newTitle.trim(), content: newContent.trim() });
+            await createAdminNotification({
+                title,
+                content,
+                imageUrl: imageUrl || null,
+                targetPath: newTargetPath.trim() || null,
+                targetModel: newTargetPath.trim() ? newTargetModel.trim() || null : null,
+                actionLabel: newTargetPath.trim() ? newActionLabel.trim() || null : null,
+            });
             message.success(translate("administration.announcementCreated"));
             setCreateOpen(false);
             setNewTitle("");
             setNewContent("");
+            setNewImageUrl("");
+            setNewTargetPath("");
+            setNewTargetModel("");
+            setNewActionLabel("");
             await loadNotifications();
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("administration.failedToCreateAnnouncement"));
@@ -1199,18 +1352,41 @@ function NotificationManagement() {
 
     const handleEdit = (record: SystemNotification) => {
         setEditId(record.id);
-        setEditTitle(record.title);
+        setEditTitle(record.title || "");
         setEditContent(record.content || "");
+        setEditImageUrl(record.imageUrl || "");
+        setEditTargetPath(record.targetPath || "");
+        setEditTargetModel(record.targetModel || "");
+        setEditActionLabel(record.actionLabel || "");
         setEditOpen(true);
     };
 
     const handleEditSave = async () => {
-        if (!editTitle.trim() || editId === null) return;
+        if (editId === null) return;
+        const title = editTitle.trim();
+        const content = editContent.trim();
+        const imageUrl = editImageUrl.trim();
+        if (!title && !content && !imageUrl) {
+            message.warning("标题、内容和图片至少填写一项");
+            return;
+        }
         try {
-            await updateAdminNotification({ id: editId, title: editTitle.trim(), content: editContent.trim() });
+            await updateAdminNotification({
+                id: editId,
+                title,
+                content,
+                imageUrl: imageUrl || null,
+                targetPath: editTargetPath.trim() || null,
+                targetModel: editTargetPath.trim() ? editTargetModel.trim() || null : null,
+                actionLabel: editTargetPath.trim() ? editActionLabel.trim() || null : null,
+            });
             message.success(translate("administration.announcementUpdated"));
             setEditOpen(false);
             setEditId(null);
+            setEditImageUrl("");
+            setEditTargetPath("");
+            setEditTargetModel("");
+            setEditActionLabel("");
             await loadNotifications();
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("administration.failedToUpdateAnnouncement"));
@@ -1236,8 +1412,44 @@ function NotificationManagement() {
     };
 
     const columns: ColumnsType<SystemNotification> = [
-        { title: translate("administration.title"), dataIndex: "title", ellipsis: true },
+        {
+            title: translate("administration.title"),
+            dataIndex: "title",
+            ellipsis: true,
+            render: (text: string, record) => text?.trim() || (record.imageUrl ? "（图片公告）" : "-"),
+        },
         { title: translate("administration.content"), dataIndex: "content", ellipsis: true, render: (text: string) => text || "-" },
+        {
+            title: "图片",
+            dataIndex: "imageUrl",
+            width: 96,
+            render: (url?: string | null) =>
+                url ? (
+                    <AntdImage src={url} alt="公告图片" width={48} height={32} className="rounded object-cover" />
+                ) : (
+                    "-"
+                ),
+        },
+        {
+            title: "引导跳转",
+            dataIndex: "targetPath",
+            width: 190,
+            render: (path: string | null | undefined, record) =>
+                path ? (
+                    <div className="space-y-0.5 text-xs">
+                        <div className="font-medium text-[var(--studio-ink)]">
+                            {record.actionLabel?.trim() || "去试一试"} → {path}
+                        </div>
+                        {record.targetModel ? (
+                            <div className="truncate text-[var(--studio-muted)]" title={modelOptionLabel(effectiveConfig, record.targetModel)}>
+                                {modelOptionLabel(effectiveConfig, record.targetModel)}
+                            </div>
+                        ) : null}
+                    </div>
+                ) : (
+                    "-"
+                ),
+        },
         {
             title: translate("administration.priority"),
             dataIndex: "priority",
@@ -1264,9 +1476,12 @@ function NotificationManagement() {
         },
         {
             title: translate("administration.actions"),
-            width: 180,
+            width: 220,
             render: (_, record) => (
                 <span className="inline-flex gap-1">
+                    <Button size="small" onClick={() => setPreviewNotification(record)}>
+                        预览
+                    </Button>
                     <Button size="small" onClick={() => handleEdit(record)}>
                         {translate("administration.edit")}</Button>
                     {record.status === 0 ? (
@@ -1278,6 +1493,126 @@ function NotificationManagement() {
         },
     ];
 
+    const renderImageUploader = (target: "create" | "edit", imageUrl: string, uploading: boolean) => {
+        const inputRef = target === "create" ? createImageInputRef : editImageInputRef;
+        const clearUrl = target === "create" ? () => setNewImageUrl("") : () => setEditImageUrl("");
+        return (
+            <div className="space-y-2">
+                <input
+                    ref={inputRef}
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = "";
+                        void handleUploadAnnouncementImage(file, target);
+                    }}
+                />
+                <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-medium text-[var(--studio-ink)]">公告图片（可选）</label>
+                    <div className="flex items-center gap-2">
+                        <Button size="small" icon={<ImageIcon className="size-3.5" />} disabled={uploading} onClick={() => handleOpenAssetPicker(target)}>
+                            从我的资产选择
+                        </Button>
+                        <Button size="small" icon={<Upload className="size-3.5" />} loading={uploading} onClick={() => inputRef.current?.click()}>
+                            {imageUrl ? "更换图片" : "上传图片"}
+                        </Button>
+                        {imageUrl ? (
+                            <Button size="small" danger icon={<Trash2 className="size-3.5" />} disabled={uploading} onClick={clearUrl}>
+                                移除
+                            </Button>
+                        ) : null}
+                    </div>
+                </div>
+                {imageUrl ? (
+                    <div className="flex justify-center overflow-hidden rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-2">
+                        <AntdImage src={imageUrl} alt="公告图片预览" className="max-h-48 w-auto object-contain" />
+                    </div>
+                ) : (
+                    <div className="rounded-lg border border-dashed border-[var(--studio-line)] bg-[var(--studio-surface-soft)] px-3 py-4 text-center text-xs text-[var(--studio-muted)]">
+                        支持纯图片公告；标题、内容、图片三者至少填写一项
+                    </div>
+                )}
+            </div>
+        );
+    };
+
+    const renderActionFields = (
+        targetPath: string,
+        setTargetPath: (value: string) => void,
+        targetModel: string,
+        setTargetModel: (value: string) => void,
+        actionLabel: string,
+        setActionLabel: (value: string) => void,
+    ) => {
+        const capability = announcementTargetCapability(targetPath);
+        return (
+            <div className="space-y-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-3">
+                <div className="text-xs font-semibold text-[var(--studio-ink)]">点击引导跳转（可选）</div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                        <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">目标页面</label>
+                        <Select
+                            allowClear
+                            value={targetPath || undefined}
+                            placeholder="选择跳转页面（留空则无跳转按钮）"
+                            className="w-full!"
+                            options={ANNOUNCEMENT_TARGET_PAGE_OPTIONS.map((item) => ({ value: item.value, label: item.label }))}
+                            onChange={(value) => {
+                                const nextPath = value || "";
+                                setTargetPath(nextPath);
+                                if (!nextPath) {
+                                    setTargetModel("");
+                                    setActionLabel("");
+                                } else {
+                                    const nextCap = announcementTargetCapability(nextPath);
+                                    if (nextCap && nextCap !== capability) {
+                                        setTargetModel("");
+                                    }
+                                }
+                            }}
+                        />
+                    </div>
+                    <div>
+                        <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">按钮文案</label>
+                        <Input
+                            value={actionLabel}
+                            maxLength={32}
+                            disabled={!targetPath}
+                            placeholder="默认：去试一试"
+                            onChange={(e) => setActionLabel(e.target.value)}
+                        />
+                    </div>
+                </div>
+                {targetPath ? (
+                    <div>
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                            <label className="block text-xs font-medium text-[var(--studio-ink)]">跳转后预选模型（可选）</label>
+                            {targetModel ? (
+                                <button
+                                    type="button"
+                                    className="cursor-pointer text-xs! text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]!"
+                                    onClick={() => setTargetModel("")}
+                                >
+                                    清除模型
+                                </button>
+                            ) : null}
+                        </div>
+                        <ModelPicker
+                            config={effectiveConfig}
+                            value={targetModel}
+                            onChange={setTargetModel}
+                            capability={capability}
+                            fullWidth
+                            placeholder="可选：选择用户点击后自动切换的模型"
+                        />
+                    </div>
+                ) : null}
+            </div>
+        );
+    };
+
     return (
         <div>
             <div className="mb-4 flex justify-end">
@@ -1286,19 +1621,71 @@ function NotificationManagement() {
             </div>
             <Table rowKey="id" columns={columns} dataSource={notifications} loading={loading} pagination={false} />
 
-            <Modal title={translate("administration.newAnnouncement")} open={createOpen} onOk={handleCreate} onCancel={() => setCreateOpen(false)} okText={translate("administration.create")} cancelText={translate("administration.cancel")}>
-                <div className="flex flex-col gap-4">
-                    <Input value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder={translate("administration.announcementTitle")} />
-                    <Input.TextArea value={newContent} onChange={(e) => setNewContent(e.target.value)} rows={4} placeholder={translate("administration.announcementContentOptional")} />
+            <Modal
+                title={translate("administration.newAnnouncement")}
+                open={createOpen}
+                width={580}
+                mask={{ closable: false }}
+                onOk={handleCreate}
+                okButtonProps={{ disabled: uploadingCreateImage }}
+                onCancel={() => setCreateOpen(false)}
+                okText={translate("administration.create")}
+                cancelText={translate("administration.cancel")}
+            >
+                <div className="flex flex-col gap-4 pt-2">
+                    <div>
+                        <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">{translate("administration.announcementTitle")}（可选）</label>
+                        <Input value={newTitle} maxLength={200} onChange={(e) => setNewTitle(e.target.value)} placeholder="可选，留空可仅发送正文或图片" />
+                    </div>
+                    <div>
+                        <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">{translate("administration.content")}（可选）</label>
+                        <Input.TextArea value={newContent} onChange={(e) => setNewContent(e.target.value)} rows={4} placeholder={translate("administration.announcementContentOptional")} />
+                    </div>
+                    {renderImageUploader("create", newImageUrl, uploadingCreateImage)}
+                    {renderActionFields(newTargetPath, setNewTargetPath, newTargetModel, setNewTargetModel, newActionLabel, setNewActionLabel)}
                 </div>
             </Modal>
 
-            <Modal title={translate("administration.editAnnouncement")} open={editOpen} onOk={handleEditSave} onCancel={() => setEditOpen(false)} okText={translate("administration.save")} cancelText={translate("administration.cancel")}>
-                <div className="flex flex-col gap-4">
-                    <Input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} placeholder={translate("administration.announcementTitle")} />
-                    <Input.TextArea value={editContent} onChange={(e) => setEditContent(e.target.value)} rows={4} placeholder={translate("administration.announcementContentOptional")} />
+            <Modal
+                title={translate("administration.editAnnouncement")}
+                open={editOpen}
+                width={580}
+                mask={{ closable: false }}
+                onOk={handleEditSave}
+                okButtonProps={{ disabled: uploadingEditImage }}
+                onCancel={() => setEditOpen(false)}
+                okText={translate("administration.save")}
+                cancelText={translate("administration.cancel")}
+            >
+                <div className="flex flex-col gap-4 pt-2">
+                    <div>
+                        <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">{translate("administration.announcementTitle")}（可选）</label>
+                        <Input value={editTitle} maxLength={200} onChange={(e) => setEditTitle(e.target.value)} placeholder="可选，留空可仅发送正文或图片" />
+                    </div>
+                    <div>
+                        <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">{translate("administration.content")}（可选）</label>
+                        <Input.TextArea value={editContent} onChange={(e) => setEditContent(e.target.value)} rows={4} placeholder={translate("administration.announcementContentOptional")} />
+                    </div>
+                    {renderImageUploader("edit", editImageUrl, uploadingEditImage)}
+                    {renderActionFields(editTargetPath, setEditTargetPath, editTargetModel, setEditTargetModel, editActionLabel, setEditActionLabel)}
                 </div>
             </Modal>
+
+            <AssetPickerModal
+                open={assetPickerTarget !== null}
+                defaultTab="image"
+                onInsert={(payload) => void handleInsertAssetImage(payload)}
+                onClose={() => setAssetPickerTarget(null)}
+            />
+
+            <AnnouncementPopupPreviewModal
+                notification={previewNotification}
+                onClose={() => setPreviewNotification(null)}
+                onTryAction={(item) => {
+                    const modelText = item.targetModel ? `，并预选模型「${modelOptionLabel(effectiveConfig, item.targetModel)}」` : "";
+                    message.info(`预览模式：点击后将跳转到 ${item.targetPath}${modelText}`);
+                }}
+            />
         </div>
     );
 }
@@ -1748,9 +2135,14 @@ function GenerationStyleManagement() {
     const [generationType, setGenerationType] = useState<"all" | "image" | "video">("all");
     const [status, setStatus] = useState<number | undefined>();
     const [loading, setLoading] = useState(false);
+    const [refreshVersion, setRefreshVersion] = useState(0);
     const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([]);
     const [editOpen, setEditOpen] = useState(false);
     const [editingStyle, setEditingStyle] = useState<ServerGenerationStyle | null>(null);
+    const [previewStyle, setPreviewStyle] = useState<ServerGenerationStyle | null>(null);
+    const [compressingStyles, setCompressingStyles] = useState<ReadonlySet<number>>(() => new Set());
+    const [preparedCover, setPreparedCover] = useState<Awaited<ReturnType<typeof uploadGenerationStyleCover>> | null>(null);
+    const [savingStyle, setSavingStyle] = useState(false);
     const [coverUploading, setCoverUploading] = useState(false);
     const coverInputRef = useRef<HTMLInputElement>(null);
     const coverUrl = Form.useWatch("coverUrl", form) || "";
@@ -1781,15 +2173,17 @@ function GenerationStyleManagement() {
 
     useEffect(() => {
         void loadStyles(page);
-    }, [loadStyles, page]);
+    }, [loadStyles, page, refreshVersion]);
 
     const openCreate = () => {
+        setPreparedCover(null);
         setEditingStyle(null);
         form.setFieldsValue({ generationType: "image", name: "", stylePrompt: "", coverUrl: "", category: "", sortOrder: 1000, status: 1 });
         setEditOpen(true);
     };
 
     const openEdit = (style: ServerGenerationStyle) => {
+        setPreparedCover(null);
         setEditingStyle(style);
         form.setFieldsValue({
             generationType: style.generationType,
@@ -1804,13 +2198,22 @@ function GenerationStyleManagement() {
     };
 
     const saveStyle = async () => {
+        if (coverUploading || savingStyle) return;
+        setSavingStyle(true);
         try {
             const values = await form.validateFields();
+            const enteredCoverUrl = values.coverUrl.trim();
+            const updatedCover = editingStyle && enteredCoverUrl === editingStyle.coverUrl
+                ? null
+                : preparedCover?.coverUrl === enteredCoverUrl
+                  ? preparedCover
+                  : await uploadGenerationStyleCover(await readExternalGenerationStyleCover(enteredCoverUrl));
             const input = {
                 generationType: values.generationType,
                 name: values.name.trim(),
                 stylePrompt: values.stylePrompt.trim(),
-                coverUrl: values.coverUrl.trim(),
+                coverUrl: updatedCover?.coverUrl,
+                coverThumbnail: updatedCover?.coverThumbnail,
                 category: values.category.trim(),
                 sortOrder: values.sortOrder ?? 1000,
                 status: values.status ?? 1,
@@ -1819,7 +2222,8 @@ function GenerationStyleManagement() {
                 await updateAdminGenerationStyle({ id: editingStyle.id, ...input });
                 message.success(translate("administration.styleUpdated"));
             } else {
-                await createAdminGenerationStyle(input);
+                if (!updatedCover) return;
+                await createAdminGenerationStyle({ ...input, coverUrl: updatedCover.coverUrl });
                 message.success(translate("administration.styleCreated"));
             }
             setEditOpen(false);
@@ -1827,6 +2231,29 @@ function GenerationStyleManagement() {
             if (!editingStyle) setPage(1);
         } catch (error) {
             if (error instanceof Error) message.error(error.message);
+        } finally {
+            setSavingStyle(false);
+        }
+    };
+
+    const compressAndUpdateCover = async (style: ServerGenerationStyle) => {
+        if (compressingStyles.has(style.id)) return;
+        setCompressingStyles((current) => new Set(current).add(style.id));
+        try {
+            const storedCover = await readAdminGenerationStyleCover(style);
+            const source = storedCover ?? await readExternalGenerationStyleCover(style.coverUrl);
+            const { coverUrl, coverThumbnail } = await uploadGenerationStyleCover(source);
+            await replaceAdminGenerationStyleCover({ id: style.id, coverRevision: style.coverRevision, coverUrl, coverThumbnail });
+            message.success(translate("administration.styleCoverCompressed"));
+            setRefreshVersion((current) => current + 1);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : translate("administration.failedToCompressStyleCover"));
+        } finally {
+            setCompressingStyles((current) => {
+                const remaining = new Set(current);
+                remaining.delete(style.id);
+                return remaining;
+            });
         }
     };
 
@@ -1879,8 +2306,9 @@ function GenerationStyleManagement() {
         }
         setCoverUploading(true);
         try {
-            const uploaded = await uploadImage(file);
-            form.setFieldValue("coverUrl", uploaded.url);
+            const cover = await uploadGenerationStyleCover(file);
+            setPreparedCover(cover);
+            form.setFieldValue("coverUrl", cover.coverUrl);
             message.success(translate("administration.coverUploaded"));
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("administration.failedToUploadCover"));
@@ -1955,7 +2383,7 @@ function GenerationStyleManagement() {
                                     className={`group relative overflow-hidden rounded-md border bg-[var(--studio-surface)] transition ${selected ? "border-[var(--studio-action)] ring-1 ring-[var(--studio-action)]" : "border-[var(--studio-line)] hover:border-[var(--studio-line-strong)]"}`}
                                 >
                                     <div className="relative aspect-[3/4] overflow-hidden bg-[var(--studio-surface-raised)]">
-                                        <GenerationStyleCover key={style.coverUrl} style={style} className="size-full transition duration-200 group-hover:scale-[1.02] motion-reduce:transform-none" />
+                                        <GenerationStyleCover style={style} thumbnail="admin" className="size-full transition duration-200 group-hover:scale-[1.02] motion-reduce:transform-none" />
                                         <span className="absolute left-2 top-2">
                                             <Checkbox
                                                 checked={selected}
@@ -1978,7 +2406,13 @@ function GenerationStyleManagement() {
                                             <span className="shrink-0 text-[11px] text-[var(--studio-muted)]">#{style.sortOrder}</span>
                                         </div>
                                         <p className="mt-1 truncate text-xs text-[var(--studio-muted)]">{style.category || translate("administration.uncategorized")}</p>
-                                        <div className="mt-2 flex items-center justify-end gap-1">
+                                        <div className="mt-2 flex flex-wrap items-center justify-end gap-1">
+                                            <Button type="text" size="small" disabled={!style.coverUrl} onClick={() => setPreviewStyle(style)}>
+                                                {translate("administration.viewStyleCover")}
+                                            </Button>
+                                            <Button type="text" size="small" disabled={!style.coverUrl} loading={compressingStyles.has(style.id)} onClick={() => void compressAndUpdateCover(style)}>
+                                                {translate("administration.compressAndUpdateStyleCover")}
+                                            </Button>
                                             <Tooltip title={translate("administration.edit")}>
                                                 <Button type="text" size="small" shape="circle" icon={<Edit className="size-3.5" />} onClick={() => openEdit(style)} aria-label={translate("administration.editStyle", { value0: style.name })} />
                                             </Tooltip>
@@ -1998,7 +2432,11 @@ function GenerationStyleManagement() {
             ) : (
                 <Empty description={translate("administration.noStyles")} className="border border-dashed border-[var(--studio-line)] py-12" />
             )}
-            <Modal title={editingStyle ? translate("administration.editStyle_1fa17d") : translate("administration.addStyle")} open={editOpen} onOk={saveStyle} onCancel={() => setEditOpen(false)} okText={translate("administration.save")} cancelText={translate("administration.cancel")} confirmLoading={coverUploading}>
+            <Modal title={editingStyle ? translate("administration.editStyle_1fa17d") : translate("administration.addStyle")} open={editOpen} onOk={saveStyle} onCancel={() => setEditOpen(false)} okText={translate("administration.save")} cancelText={translate("administration.cancel")}
+                confirmLoading={coverUploading || savingStyle} closable={!coverUploading && !savingStyle}
+                keyboard={!coverUploading && !savingStyle} mask={{ closable: !coverUploading && !savingStyle }}
+                cancelButtonProps={{ disabled: coverUploading || savingStyle }}
+            >
                 <Form form={form} layout="vertical">
                     <Form.Item name="name" label={translate("administration.styleName")} rules={[{ required: true, message: translate("administration.enterStyleName") }]}>
                         <Input placeholder={translate("administration.eGCinematic")} />
@@ -2011,7 +2449,11 @@ function GenerationStyleManagement() {
                     </Form.Item>
                     <div className="mb-4 flex items-start gap-3">
                         <div className="h-28 w-[84px] shrink-0 overflow-hidden rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface-raised)]">
-                            <GenerationStyleCover key={coverUrl} style={{ name: coverName, coverUrl }} className="size-full" />
+                            {editingStyle && coverUrl === editingStyle.coverUrl ? (
+                                <GenerationStyleCover style={editingStyle} thumbnail="admin" className="size-full" />
+                            ) : (
+                                <GenerationStyleCover style={{ name: coverName, coverUrl: preparedCover?.coverUrl === coverUrl ? preparedCover.previewUrl : "" }} className="size-full" />
+                            )}
                         </div>
                         <div className="min-w-0">
                             <input
@@ -2024,9 +2466,9 @@ function GenerationStyleManagement() {
                                     event.target.value = "";
                                 }}
                             />
-                            <Button icon={<Upload className="size-3.5" />} loading={coverUploading} onClick={() => coverInputRef.current?.click()}>
+                            <Button icon={<Upload className="size-3.5" />} disabled={savingStyle} loading={coverUploading} onClick={() => coverInputRef.current?.click()}>
                                 {translate("administration.uploadCover")}</Button>
-                            <p className="mt-2 text-xs text-[var(--studio-muted)]">{translate("administration.thePublicStorageURLWillBeSaved")}</p>
+                            <p className="mt-2 text-xs text-[var(--studio-muted)]">{translate("administration.styleCoverUploadDescription")}</p>
                         </div>
                     </div>
                     <Form.Item name="stylePrompt" label={translate("administration.stylePrompt")} rules={[{ required: true, message: translate("administration.enterStylePrompt") }]}>
@@ -2055,6 +2497,7 @@ function GenerationStyleManagement() {
                     </div>
                 </Form>
             </Modal>
+            <GenerationStylePreviewModal style={previewStyle} admin onClose={() => setPreviewStyle(null)} />
         </div>
     );
 }

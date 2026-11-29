@@ -18,6 +18,7 @@ import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.ai.MultipartPart;
 import com.novanovastudio.ai.VideoAudioSupport;
+import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
@@ -51,8 +52,6 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
 
     /** 视频创建接口路径。 */
     private static final String VIDEO_GENERATION_PATH = "/video/generations";
-    /** 视频任务最大轮询次数。 */
-    private static final int MAXIMUM_POLLING_ATTEMPTS = 120;
     /** 最大参考图片数量。 */
     private static final int MAXIMUM_REFERENCE_IMAGE_COUNT = 9;
     /** 最大参考视频数量。 */
@@ -172,13 +171,23 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
      * @return Mono<JSONObject> 视频结果
      */
     private Mono<JSONObject> executeVideoTask(AiTaskExecutionContext context) {
+        String existingProviderTaskId = context.existingProviderTaskId();
+        if (StringUtils.hasText(existingProviderTaskId)) {
+            log.info("New API视频任务恢复轮询: taskId={}, providerTaskId={}", context.task().getId(), existingProviderTaskId);
+            return pollVideoTask(context, existingProviderTaskId)
+                    .flatMap(finished -> storeVideoResult(context, existingProviderTaskId, finished));
+        }
         List<AiTaskDtos.AiTaskMediaReference> imageReferences = AiTaskParameterReader.safeReferences(context.request().references());
         List<AiTaskDtos.AiTaskMediaReference> videoReferences = AiTaskParameterReader.safeReferences(context.request().videoReferences());
+        List<AiTaskDtos.AiTaskMediaReference> audioReferences = AiTaskParameterReader.safeReferences(context.request().audioReferences());
         if (imageReferences.size() > MAXIMUM_REFERENCE_IMAGE_COUNT || videoReferences.size() > MAXIMUM_REFERENCE_VIDEO_COUNT) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.newAPISupportsUpTo9ImagesAnd3Videos")));
         }
-        return Mono.zip(resolveReferenceUrls(context, imageReferences), resolveReferenceUrls(context, videoReferences))
-                .flatMap(urls -> createVideoTask(context, urls.getT1(), urls.getT2()));
+        if (audioReferences.size() > 3) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMost3ReferenceAudioClips")));
+        }
+        return Mono.zip(resolveReferenceUrls(context, imageReferences), resolveReferenceUrls(context, videoReferences), resolveReferenceUrls(context, audioReferences))
+                .flatMap(urls -> createVideoTask(context, urls.getT1(), urls.getT2(), urls.getT3()));
     }
 
     /**
@@ -202,12 +211,12 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
      * @param videoUrls List<String> 参考视频URL
      * @return Mono<JSONObject> 视频结果
      */
-    private Mono<JSONObject> createVideoTask(AiTaskExecutionContext context, List<String> imageUrls, List<String> videoUrls) {
+    private Mono<JSONObject> createVideoTask(AiTaskExecutionContext context, List<String> imageUrls, List<String> videoUrls, List<String> audioUrls) {
         List<String> imageRoles = AiTaskParameterReader.safeReferences(context.request().references()).stream()
                 .map(AiTaskDtos.AiTaskMediaReference::role).toList();
         Map<String, Object> payload = buildVideoRequestPayload(context.model(), context.request().prompt(), context.request().parameters(),
-                imageUrls, videoUrls, context.request().videoGenerationMode(), imageRoles);
-        log.info("创建New API视频任务: taskId={}, model={}, imageCount={}, videoCount={}", context.task().getId(), context.model(), imageUrls.size(), videoUrls.size());
+                imageUrls, videoUrls, audioUrls, context.request().videoGenerationMode(), imageRoles);
+        log.info("创建New API视频任务: taskId={}, model={}, imageCount={}, videoCount={}, audioCount={}", context.task().getId(), context.model(), imageUrls.size(), videoUrls.size(), audioUrls.size());
         return aiHttpClient.sendJsonRequest(context.channel(), "POST", VIDEO_GENERATION_PATH, com.novanovastudio.ai.AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
                 .map(AiJsonUtils::responsePayload)
                 .flatMap(created -> {
@@ -215,7 +224,8 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
                     if (!StringUtils.hasText(providerTaskId)) {
                         return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.newAPIVideoRequestReturnedNoTaskID")));
                     }
-                    return context.updateRunningProgress(10)
+                    return context.recordProviderTaskId(providerTaskId)
+                            .then(context.updateRunningProgress(10))
                             .then(pollVideoTask(context, providerTaskId))
                             .flatMap(finished -> storeVideoResult(context, providerTaskId, finished));
                 });
@@ -231,7 +241,8 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
     private Mono<JSONObject> pollVideoTask(AiTaskExecutionContext context, String providerTaskId) {
         String taskPath = VIDEO_GENERATION_PATH + "/" + providerTaskId;
         Duration pollingInterval = AiTaskPollingSupport.pollingInterval(properties);
-        return Flux.range(0, MAXIMUM_POLLING_ATTEMPTS)
+        int maxAttempts = AiTaskPollingSupport.maxPollingAttempts(properties, AiTaskTypes.VIDEO);
+        return Flux.range(0, maxAttempts)
                 .concatMap(attempt -> Mono.delay(pollingInterval)
                         .then(context.isCancelRequested())
                         .flatMap(cancelled -> {
@@ -347,6 +358,13 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
     static Map<String, Object> buildVideoRequestPayload(String model, String prompt, Map<String, Object> parameters,
                                                         List<String> imageUrls, List<String> videoUrls,
                                                         String videoGenerationMode, List<String> imageRoles) {
+        return buildVideoRequestPayload(model, prompt, parameters, imageUrls, videoUrls, List.of(), videoGenerationMode, imageRoles);
+    }
+
+    static Map<String, Object> buildVideoRequestPayload(String model, String prompt, Map<String, Object> parameters,
+                                                        List<String> imageUrls, List<String> videoUrls, List<String> audioUrls,
+                                                        String videoGenerationMode, List<String> imageRoles) {
+        List<String> safeAudios = audioUrls == null ? List.of() : audioUrls;
         int duration = AiTaskParameterReader.intParameter(parameters, "seconds", 5, 1, 15);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", model);
@@ -361,9 +379,15 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
         if (size.matches("^\\d+x\\d+$")) payload.put("size", size);
         if (!imageUrls.isEmpty()) {
             payload.put("images", imageUrls);
-            payload.put("image", imageUrls.getFirst());
-            payload.put("input_reference", imageUrls.getFirst());
+            // 全能参考的图都是参考图：首帧字段只给图生视频、首尾帧用，否则渠道会当成「参考图 + 一张不同的首帧」
+            if (!VideoGenerationMode.REFERENCE_TO_VIDEO.equals(mode)) {
+                payload.put("image", imageUrls.getFirst());
+                payload.put("input_reference", imageUrls.getFirst());
+            }
             payload.put("reference_image_roles", imageRoles == null ? List.of() : imageRoles);
+        }
+        if (!safeAudios.isEmpty()) {
+            payload.put("audios", safeAudios);
         }
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("aspect_ratio", normalizeAspectRatio(size));
@@ -374,6 +398,7 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
         if (audio != null) metadata.put("generate_audio", audio);
         if (!imageUrls.isEmpty()) metadata.put("reference_images", imageUrls);
         if (!videoUrls.isEmpty()) metadata.put("reference_videos", videoUrls);
+        if (!safeAudios.isEmpty()) metadata.put("reference_audios", safeAudios);
         if (!metadata.isEmpty()) payload.put("metadata", metadata);
         return payload;
     }

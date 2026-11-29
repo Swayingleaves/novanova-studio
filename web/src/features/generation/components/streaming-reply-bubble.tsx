@@ -1,7 +1,9 @@
 "use client";
 
+import { LoaderCircle } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 
 type Spring = {
     x: number;
@@ -31,10 +33,14 @@ type StreamingReplyBubbleProps = {
     thinking?: boolean;
     /** 思考胶囊文案，默认“思考中”。 */
     thinkingLabel?: string;
+    /** 已有正文但后续步骤仍在执行时，在气泡文字末尾显示旋转加载指示器。 */
+    loading?: boolean;
     /** 是否启用实时流式弹簧动效；历史轮次传 false 直接静态渲染。 */
     animated?: boolean;
     /** 气泡高度增长时的回调，便于外层保持滚动贴底。 */
     onHeightChange?: () => void;
+    /** 弹簧展开与词片显影全部落定后的回调，便于外层切换为静态 Markdown 渲染。 */
+    onSettled?: () => void;
     /** 可选：自定义气泡背景色（供画布主题透传）。 */
     bubbleBackground?: string;
     /** 可选：自定义正文颜色（供画布主题透传）。 */
@@ -106,8 +112,10 @@ export function StreamingReplyBubble({
     text,
     thinking = false,
     thinkingLabel = "思考中",
+    loading = false,
     animated = false,
     onHeightChange,
+    onSettled,
     bubbleBackground,
     bubbleTextColor,
     bubbleBorderColor,
@@ -127,15 +135,65 @@ export function StreamingReplyBubble({
         const markdownText = text.replace(/\r\n/g, "\n").replace(/\n/g, "  \n");
         return (
             <div
-                className="inline-block max-w-3xl rounded-[20px] bg-[color-mix(in_srgb,var(--studio-ink)_6%,var(--studio-panel-solid))] px-4 py-2.5 text-sm leading-6 text-[var(--studio-ink)]"
+                className="inline-block max-w-[min(100%,48rem)] rounded-[20px] bg-[color-mix(in_srgb,var(--studio-ink)_6%,var(--studio-panel-solid))] px-4 py-2.5 text-sm leading-6 text-[var(--studio-ink)]"
                 style={surfaceStyle}
             >
                 {text ? (
                     <div
-                        className="prose prose-sm max-w-none text-sm leading-6 text-[var(--studio-ink)] dark:prose-invert [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_p]:my-1.5"
+                        className="min-w-0 max-w-none break-words text-left text-sm leading-6 text-[var(--studio-ink)] [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
                         style={bubbleTextColor ? { color: bubbleTextColor } : undefined}
                     >
-                        <ReactMarkdown>{markdownText}</ReactMarkdown>
+                        <ReactMarkdown
+                            remarkPlugins={[remarkGfm]}
+                            components={{
+                                a: ({ href, children }) => (
+                                    <a href={href} target="_blank" rel="noreferrer" className="text-[var(--studio-primary)] underline underline-offset-2">
+                                        {children}
+                                    </a>
+                                ),
+                                blockquote: ({ children }) => (
+                                    <blockquote className="my-2 border-l-3 border-[var(--studio-line-strong)] py-0.5 pl-3 text-[var(--studio-muted)]">
+                                        {children}
+                                    </blockquote>
+                                ),
+                                code: ({ className, children, ...props }) => {
+                                    const isInline = !className;
+                                    if (isInline) {
+                                        return (
+                                            <code className="rounded bg-[var(--studio-surface-soft)] px-1 py-0.5 text-[12px]" {...props}>
+                                                {children}
+                                            </code>
+                                        );
+                                    }
+                                    return (
+                                        <pre className="my-2 overflow-x-auto rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-3 text-[12px] leading-5">
+                                            <code className={className} {...props}>
+                                                {children}
+                                            </code>
+                                        </pre>
+                                    );
+                                },
+                                h1: ({ children }) => <h1 className="mb-2 mt-2 text-base font-semibold">{children}</h1>,
+                                h2: ({ children }) => <h2 className="mb-1.5 mt-2 text-[15px] font-semibold">{children}</h2>,
+                                h3: ({ children }) => <h3 className="mb-1 mt-1.5 text-sm font-semibold">{children}</h3>,
+                                hr: () => <hr className="my-2.5 border-[var(--studio-line)]" />,
+                                li: ({ children }) => <li className="my-0.5 pl-0.5">{children}</li>,
+                                ol: ({ children }) => <ol className="my-1.5 list-decimal pl-5">{children}</ol>,
+                                p: ({ children }) => <p className="my-1.5 leading-6">{children}</p>,
+                                pre: ({ children }) => <>{children}</>,
+                                strong: ({ children }) => <strong className="font-semibold text-[var(--studio-ink)]">{children}</strong>,
+                                table: ({ children }) => (
+                                    <div className="my-2 overflow-x-auto">
+                                        <table className="w-full border-collapse text-left text-xs">{children}</table>
+                                    </div>
+                                ),
+                                td: ({ children }) => <td className="border border-[var(--studio-line)] px-2 py-1.5 align-top">{children}</td>,
+                                th: ({ children }) => <th className="border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] px-2 py-1.5 align-top font-medium">{children}</th>,
+                                ul: ({ children }) => <ul className="my-1.5 list-disc pl-5">{children}</ul>,
+                            }}
+                        >
+                            {markdownText}
+                        </ReactMarkdown>
                     </div>
                 ) : (
                     <span className="streaming-reply-think-shine font-medium">{thinkingLabel}</span>
@@ -149,7 +207,9 @@ export function StreamingReplyBubble({
             text={text}
             thinking={thinking}
             thinkingLabel={thinkingLabel}
+            loading={loading}
             onHeightChange={onHeightChange}
+            onSettled={onSettled}
             surfaceStyle={surfaceStyle}
         />
     );
@@ -159,19 +219,25 @@ function AnimatedStreamingReplyBubble({
     text,
     thinking,
     thinkingLabel,
+    loading,
     onHeightChange,
+    onSettled,
     surfaceStyle,
-}: Required<Pick<StreamingReplyBubbleProps, "text" | "thinking" | "thinkingLabel">> & {
+}: Required<Pick<StreamingReplyBubbleProps, "text" | "thinking" | "thinkingLabel" | "loading">> & {
     onHeightChange?: () => void;
+    onSettled?: () => void;
     surfaceStyle?: React.CSSProperties;
 }) {
     const containerRef = useRef<HTMLDivElement>(null);
     const bubbleRef = useRef<HTMLDivElement>(null);
     const thinkRef = useRef<HTMLSpanElement>(null);
     const textLayerRef = useRef<HTMLDivElement>(null);
+    const loadingRef = useRef<HTMLSpanElement>(null);
     const tokenElMapRef = useRef<Map<number, HTMLSpanElement>>(new Map());
     const onHeightChangeRef = useRef(onHeightChange);
     onHeightChangeRef.current = onHeightChange;
+    const onSettledRef = useRef(onSettled);
+    onSettledRef.current = onSettled;
 
     const reducedMotionRef = useRef(
         typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches,
@@ -252,6 +318,12 @@ function AnimatedStreamingReplyBubble({
             if (!el) continue;
             maxRight = Math.max(maxRight, el.offsetLeft + el.offsetWidth);
             maxBottom = Math.max(maxBottom, el.offsetTop + el.offsetHeight);
+        }
+        // 正文尾部附带加载指示器时，将其尺寸一并计入气泡目标宽高，避免贴边截断
+        const loader = loading ? loadingRef.current : null;
+        if (loader && maxRight > 0) {
+            maxRight = Math.max(maxRight, loader.offsetLeft + loader.offsetWidth);
+            maxBottom = Math.max(maxBottom, loader.offsetTop + loader.offsetHeight);
         }
         const pill = getThinkPillSize();
         const targetWidth = maxRight > 0 ? Math.min(maxWidth, Math.max(pill.width, maxRight + PAD_X * 2 + 2)) : maxWidth;
@@ -352,6 +424,9 @@ function AnimatedStreamingReplyBubble({
             } else {
                 rafIdRef.current = null;
                 onHeightChangeRef.current?.();
+                if (currentTokens.length > 0 && !thinking) {
+                    onSettledRef.current?.();
+                }
             }
         };
         rafIdRef.current = requestAnimationFrame(tick);
@@ -427,7 +502,7 @@ function AnimatedStreamingReplyBubble({
     useLayoutEffect(() => {
         updateTargetDimensions();
         scheduleLoop();
-    }, [tokens, layoutWidth]);
+    }, [tokens, layoutWidth, loading]);
 
     useEffect(() => () => {
         if (rafIdRef.current !== null) {
@@ -480,6 +555,16 @@ function AnimatedStreamingReplyBubble({
                             </span>
                         );
                     })}
+                    {loading && tokens.length > 0 ? (
+                        <span
+                            ref={loadingRef}
+                            role="status"
+                            aria-label="加载中"
+                            className="ml-1.5 inline-flex align-middle text-[var(--studio-muted)]"
+                        >
+                            <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
+                        </span>
+                    ) : null}
                 </div>
             </div>
         </div>
