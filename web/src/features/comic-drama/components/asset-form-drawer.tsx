@@ -1,0 +1,424 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { App, Button, Drawer, Form, Input, Select, Spin } from "antd";
+import { ImagePlus, Trash2, Upload } from "lucide-react";
+
+import { useTranslation } from "@/features/locale/use-translation";
+import { listComicDramaAssetVersions } from "@/services/api/comic-drama";
+import { uploadServerMedia } from "@/services/api/server";
+import { useComicDramaStore } from "../stores/use-comic-drama-store";
+import type {
+    ComicDramaAsset,
+    ComicDramaAssetInput,
+    ComicDramaAssetType,
+    ComicDramaAssetVersion,
+    ComicDramaShot,
+} from "../types";
+
+type UploadedAssetImage = {
+    id: string;
+    storageKey: string;
+    url: string;
+    mimeType: string;
+    name: string;
+};
+
+type AssetFormDrawerProps = {
+    open: boolean;
+    editingAsset?: ComicDramaAsset | null;
+    defaultAssetType?: ComicDramaAssetType;
+    /** 传入时，新建资产后会自动创建默认版本并关联到该镜头。 */
+    targetShot?: ComicDramaShot | null;
+    onClose: () => void;
+    onSaved?: () => void;
+};
+
+const ASSET_TYPE_LABELS: Record<ComicDramaAssetType, string> = {
+    character: "人物",
+    scene: "场景",
+    prop: "道具",
+};
+
+function newVersionId(): string {
+    return `ver_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function readFirstReferenceMedia(version?: ComicDramaAssetVersion | null): UploadedAssetImage | null {
+    if (!version || !Array.isArray(version.referenceMedia)) return null;
+    for (const raw of version.referenceMedia) {
+        if (!raw || typeof raw !== "object") continue;
+        const item = raw as Record<string, unknown>;
+        const url = typeof item.url === "string" ? item.url.trim() : "";
+        const storageKey = typeof item.storageKey === "string" ? item.storageKey.trim() : "";
+        if (!url && !storageKey) continue;
+        return {
+            id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : `ref_${Date.now()}`,
+            storageKey,
+            url,
+            mimeType: typeof item.mimeType === "string" && item.mimeType.trim() ? item.mimeType.trim() : "image/png",
+            name: typeof item.name === "string" ? item.name : "",
+        };
+    }
+    return null;
+}
+
+/** 漫剧新建 / 编辑视觉资产抽屉（支持上传资产图，并可在指定镜头场景下保存后自动关联）。 */
+export function AssetFormDrawer({
+    open,
+    editingAsset = null,
+    defaultAssetType = "character",
+    targetShot = null,
+    onClose,
+    onSaved,
+}: AssetFormDrawerProps) {
+    const translate = useTranslation();
+    const { message } = App.useApp();
+    const workspace = useComicDramaStore((state) => state.workspace);
+    const saveAsset = useComicDramaStore((state) => state.saveAsset);
+    const saveAssetVersion = useComicDramaStore((state) => state.saveAssetVersion);
+    const saveShot = useComicDramaStore((state) => state.saveShot);
+
+    const [form] = Form.useForm<ComicDramaAssetInput>();
+    const fileInputRef = useRef<HTMLInputElement>(null);
+    const [uploadedImage, setUploadedImage] = useState<UploadedAssetImage | null>(null);
+    const [initialVersion, setInitialVersion] = useState<ComicDramaAssetVersion | null>(null);
+    const [imageTouched, setImageTouched] = useState(false);
+    const [uploading, setUploading] = useState(false);
+    const [saving, setSaving] = useState(false);
+
+    useEffect(() => {
+        if (!open) return;
+        setImageTouched(false);
+        setUploadedImage(null);
+        setInitialVersion(null);
+        if (editingAsset) {
+            form.setFieldsValue({
+                id: editingAsset.id,
+                assetType: editingAsset.assetType,
+                sourceEntityId: editingAsset.sourceEntityId,
+                name: editingAsset.name,
+                description: editingAsset.description,
+                usageStatus: editingAsset.usageStatus,
+                voicePreference: editingAsset.voicePreference,
+                revision: editingAsset.revision,
+            });
+            if (workspace?.projectId) {
+                let cancelled = false;
+                listComicDramaAssetVersions(workspace.projectId, editingAsset.id)
+                    .then((versions) => {
+                        if (cancelled) return;
+                        const first = versions[0] || null;
+                        setInitialVersion(first);
+                        setUploadedImage(readFirstReferenceMedia(first));
+                    })
+                    .catch(() => undefined);
+                return () => { cancelled = true; };
+            }
+        } else {
+            form.resetFields();
+            form.setFieldsValue({
+                id: `asset_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                assetType: defaultAssetType,
+                name: "",
+                description: "",
+                usageStatus: "active",
+                voicePreference: {},
+                revision: 0,
+            });
+        }
+    }, [open, editingAsset, defaultAssetType, form, workspace?.projectId]);
+
+    const handleFileSelect = async (file: File) => {
+        if (!file.type.startsWith("image/")) {
+            message.warning("请选择图片文件");
+            return;
+        }
+        if (file.size > 20 * 1024 * 1024) {
+            message.warning("图片大小不能超过 20MB");
+            return;
+        }
+        setUploading(true);
+        try {
+            const media = await uploadServerMedia(
+                file,
+                { kind: "image", mimeType: file.type || "image/png" },
+                file.name || "asset.png",
+            );
+            setUploadedImage({
+                id: `ref_${Date.now()}`,
+                storageKey: media.storageKey,
+                url: media.url,
+                mimeType: media.mimeType || file.type || "image/png",
+                name: file.name || "",
+            });
+            setImageTouched(true);
+            // 若用户还没填资产名，用文件名（去后缀）自动预填，减少重复输入
+            const currentName = String(form.getFieldValue("name") || "").trim();
+            if (!currentName && file.name) {
+                const baseName = file.name.replace(/\.[^.]+$/, "").trim();
+                if (baseName) form.setFieldValue("name", baseName.slice(0, 40));
+            }
+            message.success("资产图上传成功");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "上传图片失败");
+        } finally {
+            setUploading(false);
+        }
+    };
+
+    const handleSave = async () => {
+        if (uploading) {
+            message.warning("图片正在上传中，请稍候");
+            return;
+        }
+        setSaving(true);
+        try {
+            const values = await form.validateFields();
+            const savedAsset = await saveAsset({
+                ...values,
+                sourceEntityId: editingAsset?.sourceEntityId ?? null,
+                voicePreference: editingAsset?.voicePreference ?? {},
+            });
+
+            const nextReferenceMedia = uploadedImage
+                ? [{
+                    id: uploadedImage.id,
+                    storageKey: uploadedImage.storageKey,
+                    url: uploadedImage.url,
+                    mimeType: uploadedImage.mimeType,
+                    name: savedAsset.name,
+                }]
+                : [];
+
+            let linkedVersion: ComicDramaAssetVersion | null = null;
+            if (!editingAsset) {
+                if (uploadedImage || targetShot) {
+                    linkedVersion = await saveAssetVersion({
+                        id: newVersionId(),
+                        assetId: savedAsset.id,
+                        versionName: "默认外观",
+                        variantType: "default",
+                        appearanceDescription: savedAsset.description ?? "",
+                        referenceMedia: nextReferenceMedia,
+                        attributes: {},
+                        status: "active",
+                        revision: 0,
+                    });
+                }
+            } else if (imageTouched) {
+                if (initialVersion) {
+                    await saveAssetVersion({
+                        id: initialVersion.id,
+                        assetId: savedAsset.id,
+                        versionName: initialVersion.versionName,
+                        variantType: initialVersion.variantType,
+                        appearanceDescription: savedAsset.description ?? "",
+                        referenceMedia: nextReferenceMedia,
+                        attributes: initialVersion.attributes || {},
+                        status: initialVersion.status || "active",
+                        revision: initialVersion.revision,
+                    });
+                } else if (uploadedImage) {
+                    await saveAssetVersion({
+                        id: newVersionId(),
+                        assetId: savedAsset.id,
+                        versionName: "默认外观",
+                        variantType: "default",
+                        appearanceDescription: savedAsset.description ?? "",
+                        referenceMedia: nextReferenceMedia,
+                        attributes: {},
+                        status: "active",
+                        revision: 0,
+                    });
+                }
+            }
+
+            if (targetShot && linkedVersion) {
+                const latestShot = useComicDramaStore.getState().workspace?.shots.find((item) => item.id === targetShot.id) || targetShot;
+                const nextAssetVersionIds = latestShot.assetVersionIds.includes(linkedVersion.id)
+                    ? latestShot.assetVersionIds
+                    : [...latestShot.assetVersionIds, linkedVersion.id];
+                await saveShot({
+                    id: latestShot.id,
+                    sourceEpisodeId: latestShot.sourceEpisodeId,
+                    sourceSceneId: latestShot.sourceSceneId,
+                    sourceScriptExcerpt: latestShot.sourceScriptExcerpt,
+                    shotNumber: latestShot.shotNumber,
+                    sortOrder: latestShot.sortOrder,
+                    durationSeconds: latestShot.durationSeconds,
+                    shotSize: latestShot.shotSize,
+                    composition: latestShot.composition,
+                    visualDescription: latestShot.visualDescription,
+                    actionDescription: latestShot.actionDescription,
+                    cameraMovement: latestShot.cameraMovement,
+                    lightingAtmosphere: latestShot.lightingAtmosphere,
+                    dialogueVoiceover: latestShot.dialogueVoiceover,
+                    soundDescription: latestShot.soundDescription,
+                    styleOverride: latestShot.styleOverride,
+                    includeSubtitles: Boolean(latestShot.includeSubtitles),
+                    productionStatus: latestShot.productionStatus,
+                    assetVersionIds: nextAssetVersionIds,
+                    revision: latestShot.revision,
+                });
+                message.success(`已新建${ASSET_TYPE_LABELS[savedAsset.assetType]}资产「${savedAsset.name}」并关联到镜头 #${latestShot.shotNumber}`);
+            } else {
+                message.success(editingAsset ? translate("comicDrama.assetUpdated") : translate("comicDrama.assetCreated"));
+            }
+
+            onSaved?.();
+            onClose();
+        } catch (error) {
+            if (error instanceof Error && error.message) {
+                message.error(error.message);
+            }
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const drawerTitle = editingAsset
+        ? translate("comicDrama.editVisualAsset")
+        : targetShot
+            ? `添加${ASSET_TYPE_LABELS[defaultAssetType]}资产 · 镜头 #${String(targetShot.shotNumber).padStart(2, "0")}`
+            : translate("comicDrama.newVisualAsset");
+
+    return (
+        <Drawer
+            title={drawerTitle}
+            open={open}
+            onClose={onClose}
+            size="large"
+            destroyOnHidden
+            extra={
+                <Button type="primary" loading={saving} disabled={uploading} onClick={() => void handleSave()}>
+                    {targetShot ? "保存并关联" : translate("comicDrama.save")}
+                </Button>
+            }
+        >
+            <Form form={form} layout="vertical">
+                <Form.Item name="id" hidden>
+                    <Input />
+                </Form.Item>
+                <Form.Item name="revision" hidden>
+                    <Input />
+                </Form.Item>
+
+                <Form.Item
+                    name="assetType"
+                    label={translate("comicDrama.assetType")}
+                    rules={[{ required: true, message: translate("comicDrama.selectAnAssetType") }]}
+                >
+                    <Select
+                        options={[
+                            { value: "character", label: translate("comicDrama.character_41f8f3") },
+                            { value: "scene", label: translate("comicDrama.scene_5b0cfe") },
+                            { value: "prop", label: translate("comicDrama.prop_2ca2eb") },
+                        ]}
+                    />
+                </Form.Item>
+
+                <Form.Item
+                    name="name"
+                    label={translate("comicDrama.assetName")}
+                    rules={[{ required: true, message: translate("comicDrama.enterAnAssetName") }]}
+                >
+                    <Input placeholder={translate("comicDrama.forExampleAWanderingSwordsmanAnInnLobbyAWooden")} />
+                </Form.Item>
+
+                {/* 上传资产参考图 */}
+                <div className="mb-5">
+                    <label className="mb-1.5 block text-sm text-[var(--studio-ink)]">
+                        资产图片（可选，支持本地上传）
+                    </label>
+                    <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = "";
+                            if (file) void handleFileSelect(file);
+                        }}
+                    />
+                    {uploadedImage ? (
+                        <div className="flex items-start gap-3 rounded-xl border border-[var(--studio-line)] bg-[var(--studio-page)] p-3">
+                            <img
+                                src={uploadedImage.url}
+                                alt={uploadedImage.name || "已上传资产图"}
+                                className="size-24 shrink-0 rounded-lg border border-[var(--studio-line)] object-cover"
+                            />
+                            <div className="flex min-w-0 flex-1 flex-col gap-2">
+                                <div className="truncate text-xs font-medium text-[var(--studio-ink)]">
+                                    {uploadedImage.name || "已上传参考图片"}
+                                </div>
+                                <div className="text-[11px] text-[var(--studio-muted)]">
+                                    保存后将自动作为该资产的默认参考图，用于镜头关联展示与视频生成参考。
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <Button
+                                        size="small"
+                                        icon={<Upload className="size-3.5" />}
+                                        loading={uploading}
+                                        onClick={() => fileInputRef.current?.click()}
+                                    >
+                                        更换图片
+                                    </Button>
+                                    <Button
+                                        size="small"
+                                        danger
+                                        icon={<Trash2 className="size-3.5" />}
+                                        onClick={() => {
+                                            setUploadedImage(null);
+                                            setImageTouched(true);
+                                        }}
+                                    >
+                                        移除
+                                    </Button>
+                                </div>
+                            </div>
+                        </div>
+                    ) : (
+                        <button
+                            type="button"
+                            disabled={uploading}
+                            onClick={() => fileInputRef.current?.click()}
+                            className="flex w-full cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--studio-line-strong)] bg-[var(--studio-page)] px-4 py-6 text-center transition-colors hover:border-[var(--studio-action)] hover:bg-[var(--studio-surface-hover)]"
+                        >
+                            {uploading ? (
+                                <Spin size="small" />
+                            ) : (
+                                <ImagePlus className="size-6 text-[var(--studio-muted)]" />
+                            )}
+                            <span className="text-xs! font-medium text-[var(--studio-ink)]!">
+                                {uploading ? "正在上传图片…" : "点击上传本地资产图"}
+                            </span>
+                            <span className="text-[11px]! text-[var(--studio-muted)]!">
+                                支持 PNG / JPG / WebP，单张不超过 20MB；上传后可直接作为该资产的参考图
+                            </span>
+                        </button>
+                    )}
+                </div>
+
+                <Form.Item
+                    name="description"
+                    label={translate("comicDrama.appearanceAndVisualFeatures")}
+                    tooltip={translate("comicDrama.describeAppearanceClothingLightingTexturesAndDistinctiveFeatures")}
+                >
+                    <Input.TextArea rows={4} placeholder={translate("comicDrama.describeTheAssetSVisualBaseline")} />
+                </Form.Item>
+
+                <Form.Item name="usageStatus" label={translate("comicDrama.usageStatus")}>
+                    <Select
+                        options={[
+                            { value: "active", label: translate("comicDrama.active") },
+                            { value: "needsUpdate", label: translate("comicDrama.needsUpdate_66840b") },
+                            { value: "archived", label: translate("comicDrama.archived") },
+                        ]}
+                    />
+                </Form.Item>
+            </Form>
+        </Drawer>
+    );
+}

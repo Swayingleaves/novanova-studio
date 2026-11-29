@@ -53,6 +53,8 @@ import type {
     ComicDramaPromptVersion,
     ComicDramaShot,
 } from "../types";
+import { readAssetVersionReferenceImageUrl } from "../lib/shot-reference-images";
+import { AssetFormDrawer } from "./asset-form-drawer";
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
 import { ComicDramaAgentPanel } from "./comic-drama-agent-panel";
 import { FinalPromptPreviewModal } from "./final-prompt-preview-modal";
@@ -233,6 +235,9 @@ export function UnifiedStudioStage({
         return map;
     }, [workspace?.promptVersions]);
 
+    const [createAssetTarget, setCreateAssetTarget] = useState<{ shot: ComicDramaShot; assetType: ComicDramaAssetType } | null>(null);
+    const [uploadedAssetImageMap, setUploadedAssetImageMap] = useState<Map<string, string>>(() => new Map());
+
     const assetImageByVersionId = useMemo(() => {
         const map = new Map<string, string>();
         for (const media of activeMedia) {
@@ -241,15 +246,19 @@ export function UnifiedStudioStage({
             const url = readComicDramaMediaUrl(media.resultData);
             if (url && !map.has(media.targetId)) map.set(media.targetId, url);
         }
+        // 未通过 AI 生图但已手动上传参考图的资产版本，直接展示上传图
+        for (const [versionId, url] of uploadedAssetImageMap.entries()) {
+            if (url && !map.has(versionId)) map.set(versionId, url);
+        }
         return map;
-    }, [activeMedia]);
+    }, [activeMedia, uploadedAssetImageMap]);
 
     const generatingAssetVersionIds = useMemo(
         () => new Set(activeMedia.filter((m) => m.targetType === "assetVersion" && (m.status === "queued" || m.status === "processing")).map((m) => m.targetId)),
         [activeMedia],
     );
 
-    // 批量加载本集镜头引用的资产版本元数据，用于在每镜中区分展示「人物」「场景」「道具」。
+    // 批量加载本集镜头引用的资产版本元数据及手动上传图，用于在每镜中区分展示「人物」「场景」「道具」。
     const allShotAssetVersionIdsKey = useMemo(() => {
         const ids = Array.from(new Set(episodeShots.flatMap((shot) => shot.assetVersionIds || []))).sort();
         return JSON.stringify(ids);
@@ -262,6 +271,7 @@ export function UnifiedStudioStage({
         const versionIds = JSON.parse(allShotAssetVersionIdsKey) as string[];
         if (!projectId || versionIds.length === 0) {
             setAssetVersionMetaMap(new Map());
+            setUploadedAssetImageMap(new Map());
             return;
         }
         let cancelled = false;
@@ -270,6 +280,7 @@ export function UnifiedStudioStage({
             .then((versions) => {
                 if (cancelled) return;
                 const next = new Map<string, ShotAssetVersionMeta>();
+                const nextUploaded = new Map<string, string>();
                 for (const version of versions) {
                     const asset = assetById.get(version.assetId);
                     if (!asset) continue;
@@ -279,8 +290,13 @@ export function UnifiedStudioStage({
                         assetName: asset.name,
                         versionName: version.versionName,
                     });
+                    const uploadedUrl = readAssetVersionReferenceImageUrl(version);
+                    if (uploadedUrl) {
+                        nextUploaded.set(version.id, uploadedUrl);
+                    }
                 }
                 setAssetVersionMetaMap(next);
+                setUploadedAssetImageMap(nextUploaded);
             })
             .catch(() => undefined);
         return () => { cancelled = true; };
@@ -775,16 +791,17 @@ export function UnifiedStudioStage({
         );
     };
 
-    const renderInlineAssets = (shot: ComicDramaShot) => {
-        if (!shot.assetVersionIds || shot.assetVersionIds.length === 0) return null;
+    const renderInlineAssets = (shot: ComicDramaShot, showAllGroups = true) => {
+        const assetVersionIds = shot.assetVersionIds || [];
+        if (!showAllGroups && assetVersionIds.length === 0) return null;
         return (
             <div className="space-y-2">
                 {INLINE_ASSET_GROUPS.map((group) => {
-                    const groupIds = shot.assetVersionIds.filter((versionId) => {
+                    const groupIds = assetVersionIds.filter((versionId) => {
                         const meta = assetVersionMetaMap.get(versionId);
                         return meta ? meta.assetType === group.type : group.type === "character";
                     });
-                    if (groupIds.length === 0) return null;
+                    if (!showAllGroups && groupIds.length === 0) return null;
                     const missingIds = groupIds.filter((id) => !assetImageByVersionId.has(id) && !generatingAssetVersionIds.has(id));
                     const loadingKey = `${shot.id}:${group.type}`;
                     const isBatchLoading = loadingAssetBatchId === loadingKey;
@@ -829,22 +846,37 @@ export function UnifiedStudioStage({
                                         </button>
                                     );
                                 })}
-                                <button
-                                    type="button"
-                                    disabled={isBatchLoading}
-                                    onClick={(e) => {
-                                        e.stopPropagation();
-                                        void openAssetBatchForShots([shot], hasMissing, group.type);
-                                    }}
-                                    className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded border px-2 text-[11px]! font-medium transition-colors hover:bg-[var(--studio-surface-hover)] ${
-                                        hasMissing
-                                            ? "border-dashed border-[var(--studio-warning)] text-[var(--studio-warning)]!"
-                                            : "border-[var(--studio-line)] text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]!"
-                                    }`}
-                                >
-                                    {isBatchLoading ? <Loader2 className="size-3 animate-spin" /> : <Sparkles className="size-3" />}
-                                    <span>{hasMissing ? `${group.missingLabel} (${missingIds.length})` : group.batchLabel}</span>
-                                </button>
+                                <Tooltip title={`添加${group.label}资产并上传图片`}>
+                                    <button
+                                        type="button"
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            setCreateAssetTarget({ shot, assetType: group.type });
+                                        }}
+                                        aria-label={`添加${group.label}资产`}
+                                        className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded border border-dashed border-[var(--studio-line-strong)] bg-[var(--studio-surface-raised)] text-[var(--studio-muted)]! transition-colors hover:border-[var(--studio-action)] hover:text-[var(--studio-ink)]!"
+                                    >
+                                        <Plus className="size-3.5" />
+                                    </button>
+                                </Tooltip>
+                                {groupIds.length > 0 ? (
+                                    <button
+                                        type="button"
+                                        disabled={isBatchLoading}
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            void openAssetBatchForShots([shot], hasMissing, group.type);
+                                        }}
+                                        className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded border px-2 text-[11px]! font-medium transition-colors hover:bg-[var(--studio-surface-hover)] ${
+                                            hasMissing
+                                                ? "border-dashed border-[var(--studio-warning)] text-[var(--studio-warning)]!"
+                                                : "border-[var(--studio-line)] text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]!"
+                                        }`}
+                                    >
+                                        {isBatchLoading ? <Loader2 className="size-3 animate-spin" /> : <Sparkles className="size-3" />}
+                                        <span>{hasMissing ? `${group.missingLabel} (${missingIds.length})` : group.batchLabel}</span>
+                                    </button>
+                                ) : null}
                             </div>
                         </div>
                     );
@@ -1132,7 +1164,7 @@ export function UnifiedStudioStage({
                                                         </div>
                                                         <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--studio-line)] pt-2">
                                                             <div className="flex items-center gap-2">
-                                                                {renderInlineAssets(shot) || <span className="text-[11px] text-[var(--studio-faint)]">无绑定资产</span>}
+                                                                {renderInlineAssets(shot, false) || <span className="text-[11px] text-[var(--studio-faint)]">无绑定资产</span>}
                                                                 <Tooltip title="勾选后，AI 合成最终视频提示词时会要求画面显示字幕">
                                                                     <Checkbox
                                                                         checked={Boolean(shot.includeSubtitles)}
@@ -1362,6 +1394,7 @@ export function UnifiedStudioStage({
                                 onComposePrompt={handleComposeSinglePrompt}
                                 onGenerateVideo={(shotId) => setGenerationShotIds([shotId])}
                                 onGenerateShotAssets={(shot, assetType, onlyMissing = true) => void openAssetBatchForShots([shot], onlyMissing, assetType)}
+                                onAddShotAsset={(shot, assetType) => setCreateAssetTarget({ shot, assetType })}
                                 onDeleteShot={setDeleteTargetShot}
                             />
                         </div>
@@ -1463,6 +1496,7 @@ export function UnifiedStudioStage({
                                     onComposePrompt={handleComposeSinglePrompt}
                                     onGenerateVideo={(shotId) => setGenerationShotIds([shotId])}
                                     onGenerateShotAssets={(shot, assetType, onlyMissing = true) => void openAssetBatchForShots([shot], onlyMissing, assetType)}
+                                    onAddShotAsset={(shot, assetType) => setCreateAssetTarget({ shot, assetType })}
                                     onDeleteShot={setDeleteTargetShot}
                                 />
                             </div>
@@ -1572,6 +1606,12 @@ export function UnifiedStudioStage({
                 composingPrompt={Boolean(previewPromptShotId && composingShotId === previewPromptShotId)}
                 onComposePrompt={handleComposeSinglePrompt}
                 onClose={() => setPreviewPromptShotId(null)}
+            />
+            <AssetFormDrawer
+                open={Boolean(createAssetTarget)}
+                defaultAssetType={createAssetTarget?.assetType || "character"}
+                targetShot={createAssetTarget?.shot || null}
+                onClose={() => setCreateAssetTarget(null)}
             />
         </div>
     );

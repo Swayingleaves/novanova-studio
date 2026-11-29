@@ -13,8 +13,10 @@ import { Bot, Check, Copy, ExternalLink, ImagePlus, Layers, Plus, RefreshCw, Spa
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { estimateComicDramaGeneration, listComicDramaAssetVersions, readComicDramaMediaUrl } from "@/services/api/comic-drama";
+import { AssetFormDrawer } from "./asset-form-drawer";
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
 import { assetImageShapeHint, defaultAssetGenSize, getAssetGenSizeOptions } from "../lib/asset-image-options";
+import { readAssetVersionReferenceImageUrl } from "../lib/shot-reference-images";
 import {
     loadAssetImageLastUsedSettings,
     readAssetImageLastUsedSettingsCache,
@@ -63,18 +65,18 @@ function ThumbSkeleton() {
     return <Skeleton.Image active styles={{ root: fill, content: fill }} />;
 }
 
-/** 读取某个资产版本最新一张已完成生成的图片地址。 */
-/** 读取某个资产版本已生成图片的地址；需要更新只代表上游有变更，历史结果仍要展示给用户。 */
-function resolveVersionImageUrl(versionId: string, media: ComicDramaMediaResult[]): string {
-    const matched = media.find((item) => item.targetType === "assetVersion" && item.targetId === versionId
+/** 读取某个资产版本已生成图片或手动上传参考图的预览地址。 */
+function resolveVersionImageUrl(version: ComicDramaAssetVersion, media: ComicDramaMediaResult[]): string {
+    const matched = media.find((item) => item.targetType === "assetVersion" && item.targetId === version.id
         && (item.status === "completed" || item.status === "needsUpdate"));
-    return matched ? readComicDramaMediaUrl(matched.resultData) : "";
+    const generatedUrl = matched ? readComicDramaMediaUrl(matched.resultData) : "";
+    return generatedUrl || readAssetVersionReferenceImageUrl(version);
 }
 
-/** 读取某个资产名下最新一张已完成生成的图片地址。 */
+/** 读取某个资产名下最新一张已完成生成或上传的图片地址。 */
 function resolveAssetImageUrl(versions: ComicDramaAssetVersion[], media: ComicDramaMediaResult[]): string {
     for (const version of versions) {
-        const url = resolveVersionImageUrl(version.id, media);
+        const url = resolveVersionImageUrl(version, media);
         if (url) return url;
     }
     return "";
@@ -115,7 +117,7 @@ function listReferenceAssetImages(
     const images: ReferenceAssetImage[] = [];
     for (const asset of assets) {
         for (const version of versionsByAsset[asset.id] || []) {
-            const url = resolveVersionImageUrl(version.id, media);
+            const url = resolveVersionImageUrl(version, media);
             if (!url) continue;
             images.push({
                 versionId: version.id,
@@ -146,7 +148,8 @@ export function StageAssets() {
     // Asset editing drawer
     const [assetDrawerOpen, setAssetDrawerOpen] = useState(false);
     const [editingAsset, setEditingAsset] = useState<ComicDramaAsset | null>(null);
-    const [assetForm] = Form.useForm<ComicDramaAssetInput>();
+    const [createAssetType, setCreateAssetType] = useState<ComicDramaAssetType>("character");
+    const [versionsReloadNonce, setVersionsReloadNonce] = useState(0);
 
     // Version management drawer
     const [versionDrawerOpen, setVersionDrawerOpen] = useState(false);
@@ -206,7 +209,7 @@ export function StageAssets() {
         return () => {
             cancelled = true;
         };
-    }, [workspaceId, assets, message]);
+    }, [workspaceId, assets, versionsReloadNonce, message]);
 
     // 从镜头清单跳转而来：展开全部资产，滚动到目标卡片并短暂高亮
     const focusAssetVersionId = useComicDramaStore((state) => state.focusAssetVersionId);
@@ -287,50 +290,15 @@ export function StageAssets() {
     // Open asset creation
     const openCreateAsset = (assetType: ComicDramaAssetType = "character") => {
         setEditingAsset(null);
-        assetForm.resetFields();
-        assetForm.setFieldsValue({
-            id: `asset_${Date.now()}`,
-            assetType,
-            name: "",
-            description: "",
-            usageStatus: "active",
-            voicePreference: {},
-            revision: 0,
-        });
+        setCreateAssetType(assetType);
         setAssetDrawerOpen(true);
     };
 
     // Open asset edit
     const openEditAsset = (asset: ComicDramaAsset) => {
         setEditingAsset(asset);
-        assetForm.setFieldsValue({
-            id: asset.id,
-            assetType: asset.assetType,
-            sourceEntityId: asset.sourceEntityId,
-            name: asset.name,
-            description: asset.description,
-            usageStatus: asset.usageStatus,
-            voicePreference: asset.voicePreference,
-            revision: asset.revision,
-        });
+        setCreateAssetType(asset.assetType);
         setAssetDrawerOpen(true);
-    };
-
-    // Submit asset save
-    const handleSaveAsset = async () => {
-        try {
-            const values = await assetForm.validateFields();
-            // sourceEntityId 与 voicePreference 没有对应表单项，必须从原资产回填，否则后端会把它们清空
-            await saveAsset({
-                ...values,
-                sourceEntityId: editingAsset?.sourceEntityId ?? null,
-                voicePreference: editingAsset?.voicePreference ?? {},
-            });
-            message.success(editingAsset ? translate("comicDrama.assetUpdated") : translate("comicDrama.assetCreated"));
-            setAssetDrawerOpen(false);
-        } catch (error) {
-            if (error instanceof Error) message.error(error.message);
-        }
     };
 
     // 为新建版本准备一个全新的版本标识，避免重复保存时覆盖同一版本
@@ -720,66 +688,14 @@ export function StageAssets() {
                 </div>
             )}
 
-            {/* Asset Create/Edit Drawer */}
-            <Drawer
-                title={editingAsset ? translate("comicDrama.editVisualAsset") : translate("comicDrama.newVisualAsset")}
+            {/* Asset Create/Edit Drawer（复用支持上传图片的公共抽屉） */}
+            <AssetFormDrawer
                 open={assetDrawerOpen}
+                editingAsset={editingAsset}
+                defaultAssetType={createAssetType}
                 onClose={() => setAssetDrawerOpen(false)}
-                size="large"
-                extra={
-                    <Button type="primary" onClick={handleSaveAsset}>
-                        {translate("comicDrama.save")}</Button>
-                }
-            >
-                <Form form={assetForm} layout="vertical">
-                    <Form.Item name="id" hidden>
-                        <Input />
-                    </Form.Item>
-                    <Form.Item name="revision" hidden>
-                        <Input />
-                    </Form.Item>
-
-                    <Form.Item
-                        name="assetType"
-                        label={translate("comicDrama.assetType")}
-                        rules={[{ required: true, message: translate("comicDrama.selectAnAssetType") }]}
-                    >
-                        <Select
-                            options={[
-                                { value: "character", label: translate("comicDrama.character_41f8f3") },
-                                { value: "scene", label: translate("comicDrama.scene_5b0cfe") },
-                                { value: "prop", label: translate("comicDrama.prop_2ca2eb") },
-                            ]}
-                        />
-                    </Form.Item>
-
-                    <Form.Item
-                        name="name"
-                        label={translate("comicDrama.assetName")}
-                        rules={[{ required: true, message: translate("comicDrama.enterAnAssetName") }]}
-                    >
-                        <Input placeholder={translate("comicDrama.forExampleAWanderingSwordsmanAnInnLobbyAWooden")} />
-                    </Form.Item>
-
-                    <Form.Item
-                        name="description"
-                        label={translate("comicDrama.appearanceAndVisualFeatures")}
-                        tooltip={translate("comicDrama.describeAppearanceClothingLightingTexturesAndDistinctiveFeatures")}
-                    >
-                        <Input.TextArea rows={4} placeholder={translate("comicDrama.describeTheAssetSVisualBaseline")} />
-                    </Form.Item>
-
-                    <Form.Item name="usageStatus" label={translate("comicDrama.usageStatus")}>
-                        <Select
-                            options={[
-                                { value: "active", label: translate("comicDrama.active") },
-                                { value: "needsUpdate", label: translate("comicDrama.needsUpdate_66840b") },
-                                { value: "archived", label: translate("comicDrama.archived") },
-                            ]}
-                        />
-                    </Form.Item>
-                </Form>
-            </Drawer>
+                onSaved={() => setVersionsReloadNonce((value) => value + 1)}
+            />
 
             {/* Version Management Drawer */}
             <Drawer
@@ -833,7 +749,7 @@ export function StageAssets() {
                                 />
                             ) : (
                                 activeVersions.map((version) => {
-                                    const versionImageUrl = resolveVersionImageUrl(version.id, mediaList);
+                                    const versionImageUrl = resolveVersionImageUrl(version, mediaList);
                                     const versionGenerating = versionHasRunningImage(version.id, mediaList);
 
                                     return (

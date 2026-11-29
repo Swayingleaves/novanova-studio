@@ -17,6 +17,17 @@ function hasSelectedGeneratedImage(media: ComicDramaMediaResult[], targetType: s
     return hasImageLocation(selected.resultData.item ?? (Array.isArray(items) ? items[0] : undefined));
 }
 
+/** 读取资产版本上传参考图的首张有效预览地址。 */
+export function readAssetVersionReferenceImageUrl(version?: ComicDramaAssetVersion | null): string {
+    if (!version || !Array.isArray(version.referenceMedia)) return "";
+    for (const item of version.referenceMedia) {
+        if (!item || typeof item !== "object") continue;
+        const url = (item as Record<string, unknown>).url;
+        if (typeof url === "string" && url.trim()) return url.trim();
+    }
+    return "";
+}
+
 /** 按服务端实际选择规则计数：分镜图在前，每个资产选择生成图或首张有效上传图。 */
 export function countShotReferenceImages(shot: ComicDramaShot, media: ComicDramaMediaResult[], versions: ComicDramaAssetVersion[]): number {
     const versionsById = new Map(versions.map((version) => [version.id, version]));

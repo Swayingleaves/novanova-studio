@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { App, Button, Checkbox, Input, InputNumber, Select, Tag, Tooltip } from "antd";
-import { AtSign, Maximize2, Play, Save, Sparkles, Trash2, Video } from "lucide-react";
+import { AtSign, Maximize2, Play, Plus, Save, Sparkles, Trash2, Video } from "lucide-react";
 
 import { readComicDramaMediaUrl } from "@/services/api/comic-drama";
 import { readPromptBody, syncSubtitleInPromptBody } from "../lib/prompt-references";
@@ -44,6 +44,7 @@ type UnifiedShotInspectorProps = {
     onComposePrompt: (shot: ComicDramaShot) => void;
     onGenerateVideo: (shotId: string) => void;
     onGenerateShotAssets: (shot: ComicDramaShot, assetType?: ComicDramaAssetType, onlyMissing?: boolean) => void;
+    onAddShotAsset: (shot: ComicDramaShot, assetType: ComicDramaAssetType) => void;
     onDeleteShot: (shot: ComicDramaShot) => void;
 };
 
@@ -60,6 +61,7 @@ export function UnifiedShotInspector({
     onComposePrompt,
     onGenerateVideo,
     onGenerateShotAssets,
+    onAddShotAsset,
     onDeleteShot,
 }: UnifiedShotInspectorProps) {
     const { message } = App.useApp();
@@ -334,30 +336,25 @@ export function UnifiedShotInspector({
                     />
                 </div>
 
-                {/* 关联视觉资产：按人物 / 场景 / 道具分组展示，各自配备独立批量生图按钮 */}
+                {/* 关联视觉资产：按人物 / 场景 / 道具分组展示，各自配备独立批量生图按钮与尾部添加按钮 */}
                 <div>
                     <div className="mb-1.5 flex items-center justify-between">
                         <span className="text-xs text-[var(--studio-muted)]">本镜参考资产 ({shot.assetVersionIds.length})</span>
                     </div>
-                    {shot.assetVersionIds.length === 0 ? (
-                        <div className="rounded border border-dashed border-[var(--studio-line)] px-2.5 py-2 text-xs text-[var(--studio-faint)]">
-                            暂无绑定资产，生视频时将走文生视频
-                        </div>
-                    ) : (
-                        <div className="space-y-2.5">
-                            {ASSET_GROUP_ORDER.map((group) => {
-                                const groupIds = shot.assetVersionIds.filter((versionId) => {
-                                    const meta = assetVersionMetaMap.get(versionId);
-                                    return meta ? meta.assetType === group.type : group.type === "character";
-                                });
-                                if (groupIds.length === 0) return null;
-                                const missingCount = groupIds.filter((id) => !assetImageByVersionId.has(id)).length;
-                                return (
-                                    <div key={group.type} className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-page)] p-2">
-                                        <div className="mb-1.5 flex items-center justify-between gap-2">
-                                            <span className="text-[11px] font-medium text-[var(--studio-muted)]">
-                                                {group.label} ({groupIds.length})
-                                            </span>
+                    <div className="space-y-2.5">
+                        {ASSET_GROUP_ORDER.map((group) => {
+                            const groupIds = shot.assetVersionIds.filter((versionId) => {
+                                const meta = assetVersionMetaMap.get(versionId);
+                                return meta ? meta.assetType === group.type : group.type === "character";
+                            });
+                            const missingCount = groupIds.filter((id) => !assetImageByVersionId.has(id)).length;
+                            return (
+                                <div key={group.type} className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-page)] p-2">
+                                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                                        <span className="text-[11px] font-medium text-[var(--studio-muted)]">
+                                            {group.label} ({groupIds.length})
+                                        </span>
+                                        {groupIds.length > 0 ? (
                                             <button
                                                 type="button"
                                                 onClick={() => onGenerateShotAssets(shot, group.type, missingCount > 0)}
@@ -367,37 +364,47 @@ export function UnifiedShotInspector({
                                             >
                                                 {missingCount > 0 ? `${group.missingLabel} (${missingCount})` : group.batchLabel}
                                             </button>
-                                        </div>
-                                        <div className="flex flex-wrap gap-1.5">
-                                            {groupIds.map((versionId) => {
-                                                const imgUrl = assetImageByVersionId.get(versionId);
-                                                const meta = assetVersionMetaMap.get(versionId);
-                                                const displayName = meta?.assetName || versionId.split("_")[1] || versionId;
-                                                return (
-                                                    <button
-                                                        key={versionId}
-                                                        type="button"
-                                                        onClick={() => focusAssetVersion(versionId)}
-                                                        className="flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] p-1 pr-2 text-xs! text-[var(--studio-ink)]! hover:border-[var(--studio-action)]"
-                                                        title={meta ? `${meta.assetName} · ${meta.versionName}（点击在资产库查看）` : "点击在资产库中查看"}
-                                                    >
-                                                        {imgUrl ? (
-                                                            <img src={imgUrl} alt={displayName} className="size-7 rounded object-cover" />
-                                                        ) : (
-                                                            <span className="flex size-7 items-center justify-center rounded border border-dashed border-[var(--studio-warning)] text-[10px] text-[var(--studio-warning)]">
-                                                                缺图
-                                                            </span>
-                                                        )}
-                                                        <span className="max-w-24 truncate">{displayName}</span>
-                                                    </button>
-                                                );
-                                            })}
-                                        </div>
+                                        ) : null}
                                     </div>
-                                );
-                            })}
-                        </div>
-                    )}
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {groupIds.map((versionId) => {
+                                            const imgUrl = assetImageByVersionId.get(versionId);
+                                            const meta = assetVersionMetaMap.get(versionId);
+                                            const displayName = meta?.assetName || versionId.split("_")[1] || versionId;
+                                            return (
+                                                <button
+                                                    key={versionId}
+                                                    type="button"
+                                                    onClick={() => focusAssetVersion(versionId)}
+                                                    className="flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] p-1 pr-2 text-xs! text-[var(--studio-ink)]! hover:border-[var(--studio-action)]"
+                                                    title={meta ? `${meta.assetName} · ${meta.versionName}（点击在资产库查看）` : "点击在资产库中查看"}
+                                                >
+                                                    {imgUrl ? (
+                                                        <img src={imgUrl} alt={displayName} className="size-7 rounded object-cover" />
+                                                    ) : (
+                                                        <span className="flex size-7 items-center justify-center rounded border border-dashed border-[var(--studio-warning)] text-[10px] text-[var(--studio-warning)]">
+                                                            缺图
+                                                        </span>
+                                                    )}
+                                                    <span className="max-w-24 truncate">{displayName}</span>
+                                                </button>
+                                            );
+                                        })}
+                                        <Tooltip title={`添加${group.label}资产并上传图片`}>
+                                            <button
+                                                type="button"
+                                                onClick={() => onAddShotAsset(shot, group.type)}
+                                                aria-label={`添加${group.label}资产`}
+                                                className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-md border border-dashed border-[var(--studio-line-strong)] bg-[var(--studio-surface-raised)] text-[var(--studio-muted)]! transition-colors hover:border-[var(--studio-action)] hover:text-[var(--studio-ink)]!"
+                                            >
+                                                <Plus className="size-4" />
+                                            </button>
+                                        </Tooltip>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
                 </div>
 
                 {/* 底部主操作 */}
