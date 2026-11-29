@@ -243,3 +243,13 @@ Docker 部署会由 Flyway 自动执行数据库迁移。新建开源库默认�
 
 - [开源社区Linux Do](https://linux.do/)
 - [Agentscope-Java](https://java.agentscope.io/v2/en/intro.html)
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=swayingleaves%2Fnovanova-studio&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=swayingleaves/novanova-studio&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=swayingleaves/novanova-studio&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=swayingleaves/novanova-studio&type=date&legend=top-left" />
+ </picture>
+</a>
