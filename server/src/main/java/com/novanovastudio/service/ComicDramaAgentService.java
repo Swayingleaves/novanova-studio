@@ -252,8 +252,8 @@ public class ComicDramaAgentService {
         String sound = pick(edit.soundDescription(), base.soundDescription(), "音效", updatedFields);
         return new ComicDramaDtos.Shot(base.id(), base.sourceEpisodeId(), base.sourceSceneId(), base.sourceScriptExcerpt(),
                 base.shotNumber(), base.sortOrder(), duration, shotSize, base.composition(), visual, action,
-                cameraMovement, lighting, dialogue, sound, base.styleOverride(), base.productionStatus(),
-                base.assetVersionIds(), base.revision(), base.createdAt(), base.updatedAt());
+                cameraMovement, lighting, dialogue, sound, base.styleOverride(), base.includeSubtitles(),
+                base.productionStatus(), base.assetVersionIds(), base.revision(), base.createdAt(), base.updatedAt());
     }
 
     private String pick(String incoming, String fallback, String label, List<String> updatedFields) {

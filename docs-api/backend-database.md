@@ -1187,3 +1187,9 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | `system_notifications` | `action_label` | `VARCHAR(32)` | 引导按钮文案，留空且配置了 `target_path` 时前端默认展示「去试一试」 |
 | `system_notifications` | `target_path` | `VARCHAR(255)` | 点击按钮或公告图片后跳转的站内路由路径（必须以 `/` 开头） |
 | `system_notifications` | `target_model` | `VARCHAR(255)` | 跳转后自动预选的模型标识（`channelId::modelName`） |
+
+## 漫剧镜头画面字幕开关（V119 / 社区版 V120）
+
+| 表 | 新增字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `comic_drama_shots` | `include_subtitles` | `BOOLEAN NOT NULL DEFAULT FALSE` | 是否生成画面字幕：勾选后合成最终视频提示词时要求画面呈现对应字幕 |

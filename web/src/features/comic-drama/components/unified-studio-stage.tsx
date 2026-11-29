@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Empty, Spin, Tag } from "antd";
+import { App, Button, Checkbox, Empty, Spin, Tag, Tooltip } from "antd";
 import {
     AlertCircle,
     ArrowDown,
@@ -36,6 +36,7 @@ import { useEffectiveConfig } from "@/features/settings/stores/use-config-store"
 import {
     exportComicDramaVideo,
     listComicDramaAssetVersions,
+    listComicDramaAssetVersionsByIds,
     readComicDramaMediaUrl,
 } from "@/services/api/comic-drama";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
@@ -59,7 +60,13 @@ import { ShotDeleteImpactModal } from "./shot-delete-impact-modal";
 import { ShotDraftModal } from "./shot-draft-modal";
 import { ShotGenerationModal } from "./shot-generation-modal";
 import { StageStoryboard } from "./stage-storyboard";
-import { UnifiedShotInspector } from "./unified-shot-inspector";
+import { UnifiedShotInspector, type ShotAssetVersionMeta } from "./unified-shot-inspector";
+
+const INLINE_ASSET_GROUPS: Array<{ type: ComicDramaAssetType; label: string; batchLabel: string; missingLabel: string }> = [
+    { type: "character", label: "人物", batchLabel: "批量生成人物", missingLabel: "补人物图" },
+    { type: "scene", label: "场景", batchLabel: "批量生成场景", missingLabel: "补场景图" },
+    { type: "prop", label: "道具", batchLabel: "批量生成道具", missingLabel: "补道具图" },
+];
 
 type MainViewMode = "list" | "grid" | "preview" | "timeline";
 type ShotFilter = "all" | "missingVideo" | "failed";
@@ -142,6 +149,7 @@ export function UnifiedStudioStage({
 
     // 弹窗与异步状态
     const [splitting, setSplitting] = useState(false);
+    const [togglingSubtitleShotId, setTogglingSubtitleShotId] = useState<string | null>(null);
 
     const [draftReviewOpen, setDraftReviewOpen] = useState(false);
     const [previewPromptShotId, setPreviewPromptShotId] = useState<string | null>(null);
@@ -240,6 +248,43 @@ export function UnifiedStudioStage({
         () => new Set(activeMedia.filter((m) => m.targetType === "assetVersion" && (m.status === "queued" || m.status === "processing")).map((m) => m.targetId)),
         [activeMedia],
     );
+
+    // 批量加载本集镜头引用的资产版本元数据，用于在每镜中区分展示「人物」「场景」「道具」。
+    const allShotAssetVersionIdsKey = useMemo(() => {
+        const ids = Array.from(new Set(episodeShots.flatMap((shot) => shot.assetVersionIds || []))).sort();
+        return JSON.stringify(ids);
+    }, [episodeShots]);
+    const [assetVersionMetaMap, setAssetVersionMetaMap] = useState<Map<string, ShotAssetVersionMeta>>(() => new Map());
+
+    useEffect(() => {
+        const projectId = workspace?.projectId;
+        const assets = workspace?.assets || [];
+        const versionIds = JSON.parse(allShotAssetVersionIdsKey) as string[];
+        if (!projectId || versionIds.length === 0) {
+            setAssetVersionMetaMap(new Map());
+            return;
+        }
+        let cancelled = false;
+        const assetById = new Map(assets.map((asset) => [asset.id, asset]));
+        listComicDramaAssetVersionsByIds(projectId, versionIds)
+            .then((versions) => {
+                if (cancelled) return;
+                const next = new Map<string, ShotAssetVersionMeta>();
+                for (const version of versions) {
+                    const asset = assetById.get(version.assetId);
+                    if (!asset) continue;
+                    next.set(version.id, {
+                        assetId: asset.id,
+                        assetType: asset.assetType,
+                        assetName: asset.name,
+                        versionName: version.versionName,
+                    });
+                }
+                setAssetVersionMetaMap(next);
+            })
+            .catch(() => undefined);
+        return () => { cancelled = true; };
+    }, [workspace?.projectId, workspace?.assets, allShotAssetVersionIdsKey]);
 
     const shotMediaMap = useMemo(() => {
         const map = new Map<string, ComicDramaMediaResult>();
@@ -373,6 +418,7 @@ export function UnifiedStudioStage({
                 dialogueVoiceover: "",
                 soundDescription: "",
                 styleOverride: "",
+                includeSubtitles: false,
                 productionStatus: "draft",
                 assetVersionIds: [],
                 revision: 0,
@@ -383,6 +429,42 @@ export function UnifiedStudioStage({
             message.success(`已添加镜头 #${saved.shotNumber}`);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "添加镜头失败");
+        }
+    };
+
+    const handleToggleShotSubtitles = async (shot: ComicDramaShot, checked: boolean) => {
+        if (togglingSubtitleShotId === shot.id) return;
+        setTogglingSubtitleShotId(shot.id);
+        try {
+            await saveShot({
+                id: shot.id,
+                sourceEpisodeId: shot.sourceEpisodeId,
+                sourceSceneId: shot.sourceSceneId,
+                sourceScriptExcerpt: shot.sourceScriptExcerpt,
+                shotNumber: shot.shotNumber,
+                sortOrder: shot.sortOrder,
+                durationSeconds: shot.durationSeconds,
+                shotSize: shot.shotSize,
+                composition: shot.composition,
+                visualDescription: shot.visualDescription,
+                actionDescription: shot.actionDescription,
+                cameraMovement: shot.cameraMovement,
+                lightingAtmosphere: shot.lightingAtmosphere,
+                dialogueVoiceover: shot.dialogueVoiceover,
+                soundDescription: shot.soundDescription,
+                styleOverride: shot.styleOverride,
+                includeSubtitles: checked,
+                productionStatus: shot.productionStatus,
+                assetVersionIds: shot.assetVersionIds,
+                revision: shot.revision,
+            });
+            message.success(checked
+                ? `镜头 #${shot.shotNumber} 已开启画面字幕，AI 合成提示词时将自动包含字幕显示`
+                : `镜头 #${shot.shotNumber} 已关闭画面字幕`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "更新字幕开关失败");
+        } finally {
+            setTogglingSubtitleShotId(null);
         }
     };
 
@@ -404,8 +486,8 @@ export function UnifiedStudioStage({
         }
     };
 
-    const openAssetBatchForShots = async (shots: ComicDramaShot[], onlyMissing = true) => {
-        const targetKey = shots.length === 1 ? shots[0].id : "__episode__";
+    const openAssetBatchForShots = async (shots: ComicDramaShot[], onlyMissing = true, filterType?: ComicDramaAssetType) => {
+        const targetKey = `${shots.length === 1 ? shots[0].id : "__episode__"}:${filterType || "all"}`;
         setLoadingAssetBatchId(targetKey);
         try {
             const candidateIds = new Set<string>();
@@ -417,18 +499,36 @@ export function UnifiedStudioStage({
                 }
             }
             if (candidateIds.size === 0) {
-                message.info("没有需要补齐的资产图");
+                message.info(filterType === "character"
+                    ? "没有需要生成的人物资产图"
+                    : filterType === "scene"
+                        ? "没有需要生成的场景资产图"
+                        : "没有需要补齐的资产图");
                 return;
             }
             const typeByVersionId = new Map<string, ComicDramaAssetType>();
-            await Promise.all(workspace.assets.map(async (asset) => {
-                for (const version of await listComicDramaAssetVersions(workspace.projectId, asset.id)) {
-                    if (candidateIds.has(version.id)) typeByVersionId.set(version.id, asset.assetType);
-                }
-            }));
-            const versionIds = [...candidateIds].filter((id) => typeByVersionId.has(id));
+            for (const id of candidateIds) {
+                const meta = assetVersionMetaMap.get(id);
+                if (meta) typeByVersionId.set(id, meta.assetType);
+            }
+            if ([...candidateIds].some((id) => !typeByVersionId.has(id))) {
+                await Promise.all(workspace.assets.map(async (asset) => {
+                    for (const version of await listComicDramaAssetVersions(workspace.projectId, asset.id)) {
+                        if (candidateIds.has(version.id)) typeByVersionId.set(version.id, asset.assetType);
+                    }
+                }));
+            }
+            const versionIds = [...candidateIds].filter((id) => {
+                const assetType = typeByVersionId.get(id);
+                if (!assetType) return false;
+                return filterType ? assetType === filterType : true;
+            });
             if (versionIds.length === 0) {
-                message.info("没有找到可生成的资产版本");
+                message.info(filterType === "character"
+                    ? "没有找到可生成的人物资产版本"
+                    : filterType === "scene"
+                        ? "没有找到可生成的场景资产版本"
+                        : "没有找到可生成的资产版本");
                 return;
             }
             setAssetBatch({ versionIds, types: versionIds.map((id) => typeByVersionId.get(id)!) });
@@ -670,51 +770,78 @@ export function UnifiedStudioStage({
 
     const renderInlineAssets = (shot: ComicDramaShot) => {
         if (!shot.assetVersionIds || shot.assetVersionIds.length === 0) return null;
-        const hasMissing = shot.assetVersionIds.some((id) => !assetImageByVersionId.has(id) && !generatingAssetVersionIds.has(id));
         return (
-            <div className="flex flex-wrap items-center gap-1.5">
-                {shot.assetVersionIds.map((versionId) => {
-                    const img = assetImageByVersionId.get(versionId);
-                    const loading = generatingAssetVersionIds.has(versionId);
+            <div className="space-y-2">
+                {INLINE_ASSET_GROUPS.map((group) => {
+                    const groupIds = shot.assetVersionIds.filter((versionId) => {
+                        const meta = assetVersionMetaMap.get(versionId);
+                        return meta ? meta.assetType === group.type : group.type === "character";
+                    });
+                    if (groupIds.length === 0) return null;
+                    const missingIds = groupIds.filter((id) => !assetImageByVersionId.has(id) && !generatingAssetVersionIds.has(id));
+                    const loadingKey = `${shot.id}:${group.type}`;
+                    const isBatchLoading = loadingAssetBatchId === loadingKey;
+                    const hasMissing = missingIds.length > 0;
+
                     return (
-                        <button
-                            key={versionId}
-                            type="button"
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                focusAssetVersion(versionId);
-                            }}
-                            title={img ? "点击查看资产详情" : "缺少资产图，点击前往资产库或右侧一键补齐"}
-                            className={`flex size-8 cursor-pointer items-center justify-center overflow-hidden rounded border ${
-                                img
-                                    ? "border-[var(--studio-line)]"
-                                    : "border-dashed border-[var(--studio-warning)] bg-[var(--studio-surface-raised)] text-[var(--studio-warning)]"
-                            }`}
-                        >
-                            {loading ? (
-                                <Loader2 className="size-3.5 animate-spin" />
-                            ) : img ? (
-                                <img src={img} alt="" className="h-full w-full object-cover" />
-                            ) : (
-                                <ImageIcon className="size-3.5" />
-                            )}
-                        </button>
+                        <div key={group.type} className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="shrink-0 text-[11px] font-medium text-[var(--studio-muted)]">
+                                    {group.label}
+                                </span>
+                                {groupIds.map((versionId) => {
+                                    const img = assetImageByVersionId.get(versionId);
+                                    const loading = generatingAssetVersionIds.has(versionId);
+                                    const meta = assetVersionMetaMap.get(versionId);
+                                    const name = meta?.assetName || group.label;
+                                    return (
+                                        <button
+                                            key={versionId}
+                                            type="button"
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                focusAssetVersion(versionId);
+                                            }}
+                                            title={img ? `${name}（点击查看资产详情）` : `${name} · 缺少资产图，点击前往资产库或右侧批量生成`}
+                                            className={`flex h-7 cursor-pointer items-center gap-1 overflow-hidden rounded border pr-1.5 text-[11px]! ${
+                                                img
+                                                    ? "border-[var(--studio-line)] bg-[var(--studio-surface-raised)] text-[var(--studio-ink)]!"
+                                                    : "border-dashed border-[var(--studio-warning)] bg-[var(--studio-surface-raised)] text-[var(--studio-warning)]!"
+                                            }`}
+                                        >
+                                            <span className="flex size-7 shrink-0 items-center justify-center overflow-hidden">
+                                                {loading ? (
+                                                    <Loader2 className="size-3.5 animate-spin" />
+                                                ) : img ? (
+                                                    <img src={img} alt={name} className="h-full w-full object-cover" />
+                                                ) : (
+                                                    <ImageIcon className="size-3.5" />
+                                                )}
+                                            </span>
+                                            <span className="max-w-16 truncate">{name}</span>
+                                        </button>
+                                    );
+                                })}
+                                <button
+                                    type="button"
+                                    disabled={isBatchLoading}
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        void openAssetBatchForShots([shot], hasMissing, group.type);
+                                    }}
+                                    className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded border px-2 text-[11px]! font-medium transition-colors hover:bg-[var(--studio-surface-hover)] ${
+                                        hasMissing
+                                            ? "border-dashed border-[var(--studio-warning)] text-[var(--studio-warning)]!"
+                                            : "border-[var(--studio-line)] text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]!"
+                                    }`}
+                                >
+                                    {isBatchLoading ? <Loader2 className="size-3 animate-spin" /> : <Sparkles className="size-3" />}
+                                    <span>{hasMissing ? `${group.missingLabel} (${missingIds.length})` : group.batchLabel}</span>
+                                </button>
+                            </div>
+                        </div>
                     );
                 })}
-                {hasMissing ? (
-                    <button
-                        type="button"
-                        disabled={loadingAssetBatchId === shot.id}
-                        onClick={(e) => {
-                            e.stopPropagation();
-                            void openAssetBatchForShots([shot], true);
-                        }}
-                        className="inline-flex h-8 cursor-pointer items-center gap-1 rounded border border-dashed border-[var(--studio-warning)] px-2 text-xs! text-[var(--studio-warning)]! hover:bg-[var(--studio-surface-hover)]"
-                    >
-                        {loadingAssetBatchId === shot.id ? <Loader2 className="size-3 animate-spin" /> : <Sparkles className="size-3" />}
-                        <span>补缺图</span>
-                    </button>
-                ) : null}
             </div>
         );
     };
@@ -997,7 +1124,20 @@ export function UnifiedStudioStage({
                                                             </p>
                                                         </div>
                                                         <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--studio-line)] pt-2">
-                                                            {renderInlineAssets(shot) || <span className="text-[11px] text-[var(--studio-faint)]">无绑定资产</span>}
+                                                            <div className="flex items-center gap-2">
+                                                                {renderInlineAssets(shot) || <span className="text-[11px] text-[var(--studio-faint)]">无绑定资产</span>}
+                                                                <Tooltip title="勾选后，AI 合成最终视频提示词时会要求画面显示字幕">
+                                                                    <Checkbox
+                                                                        checked={Boolean(shot.includeSubtitles)}
+                                                                        disabled={togglingSubtitleShotId === shot.id}
+                                                                        onClick={(e) => e.stopPropagation()}
+                                                                        onChange={(e) => void handleToggleShotSubtitles(shot, e.target.checked)}
+                                                                        className="text-[11px]!"
+                                                                    >
+                                                                        <span className="text-[11px] text-[var(--studio-muted)]">生成字幕</span>
+                                                                    </Checkbox>
+                                                                </Tooltip>
+                                                            </div>
                                                             <div className="flex items-center gap-1">
                                                                 <Button size="small" type="text" onClick={(e) => { e.stopPropagation(); handleMentionShot(shot.id); }}>
                                                                     @AI
@@ -1031,7 +1171,7 @@ export function UnifiedStudioStage({
                                                 >
                                                     {/* 顶部单行元信息与操作条 */}
                                                     <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--studio-line)] pb-2">
-                                                        <div className="flex items-center gap-2">
+                                                        <div className="flex flex-wrap items-center gap-2">
                                                             <span className="font-mono text-xs font-semibold text-[var(--studio-ink)] tabular-nums">
                                                                 #{String(shot.shotNumber).padStart(2, "0")}
                                                             </span>
@@ -1040,6 +1180,16 @@ export function UnifiedStudioStage({
                                                                 {Number(shot.durationSeconds || 0).toFixed(1)}s
                                                             </span>
                                                             {renderShotStatusTag(shot, media)}
+                                                            <Tooltip title="勾选后，AI 合成最终视频提示词时会要求画面显示字幕">
+                                                                <Checkbox
+                                                                    checked={Boolean(shot.includeSubtitles)}
+                                                                    disabled={togglingSubtitleShotId === shot.id}
+                                                                    onClick={(e) => e.stopPropagation()}
+                                                                    onChange={(e) => void handleToggleShotSubtitles(shot, e.target.checked)}
+                                                                >
+                                                                    <span className="text-xs text-[var(--studio-muted)]">生成字幕</span>
+                                                                </Checkbox>
+                                                            </Tooltip>
                                                         </div>
 
                                                         <div className="flex items-center gap-1">
@@ -1198,12 +1348,13 @@ export function UnifiedStudioStage({
                                 media={activeShot ? shotMediaMap.get(activeShot.id) : undefined}
                                 adoptedPrompt={activeShot ? adoptedPrompts.get(activeShot.id) : undefined}
                                 assetImageByVersionId={assetImageByVersionId}
+                                assetVersionMetaMap={assetVersionMetaMap}
                                 composingPrompt={Boolean(activeShot && composingShotId === activeShot.id)}
                                 onOpenBigPreview={() => setViewMode("preview")}
                                 onMentionInAgent={handleMentionShot}
                                 onComposePrompt={handleComposeSinglePrompt}
                                 onGenerateVideo={(shotId) => setGenerationShotIds([shotId])}
-                                onGenerateShotAssets={(shot) => void openAssetBatchForShots([shot], true)}
+                                onGenerateShotAssets={(shot, assetType, onlyMissing = true) => void openAssetBatchForShots([shot], onlyMissing, assetType)}
                                 onDeleteShot={setDeleteTargetShot}
                             />
                         </div>
@@ -1298,12 +1449,13 @@ export function UnifiedStudioStage({
                                     media={activeShot ? shotMediaMap.get(activeShot.id) : undefined}
                                     adoptedPrompt={activeShot ? adoptedPrompts.get(activeShot.id) : undefined}
                                     assetImageByVersionId={assetImageByVersionId}
+                                    assetVersionMetaMap={assetVersionMetaMap}
                                     composingPrompt={Boolean(activeShot && composingShotId === activeShot.id)}
                                     onOpenBigPreview={() => setViewMode("preview")}
                                     onMentionInAgent={handleMentionShot}
                                     onComposePrompt={handleComposeSinglePrompt}
                                     onGenerateVideo={(shotId) => setGenerationShotIds([shotId])}
-                                    onGenerateShotAssets={(shot) => void openAssetBatchForShots([shot], true)}
+                                    onGenerateShotAssets={(shot, assetType, onlyMissing = true) => void openAssetBatchForShots([shot], onlyMissing, assetType)}
                                     onDeleteShot={setDeleteTargetShot}
                                 />
                             </div>

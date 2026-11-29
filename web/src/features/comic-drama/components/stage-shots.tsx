@@ -386,7 +386,10 @@ export function StageShots() {
                 return;
             }
             setSavingShot(true);
-            const saved = await saveShot(values);
+            const saved = await saveShot({
+                ...values,
+                includeSubtitles: values.includeSubtitles ?? Boolean(editingShot?.includeSubtitles),
+            });
             const shotId = saved.id || values.id || "";
             if (shotId && nextPrompt && nextPrompt !== readPromptBody(currentPrompt)) {
                 // 不传期望版本号：清单展示的是「已采用」版本，可能落后于表内更大版本的草稿，传了会误判冲突。

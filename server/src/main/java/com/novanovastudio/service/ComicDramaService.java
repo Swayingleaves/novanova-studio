@@ -372,7 +372,7 @@ public class ComicDramaService {
                                                         insertOffset + index + 1, insertOffset + index,
                                                         BigDecimal.valueOf(source.durationSeconds()), source.shotSize(), "",
                                                         source.visualDescription(), "", source.cameraMovement(), source.lightingAtmosphere(),
-                                                        source.dialogueVoiceover(), source.soundEffect(), "", "draft",
+                                                        source.dialogueVoiceover(), source.soundEffect(), "", false, "draft",
                                                         assetVersionIds, 0, null, null));
                                             }
                                             List<String> orderedShotIds = new ArrayList<>(
@@ -588,15 +588,16 @@ public class ComicDramaService {
                         shot.dialogueVoiceover(), shot.soundDescription(), shot.cameraMovement(), "",
                         assets.stream().map(StoryboardDtos.StoryboardAsset::id).toList());
                 StoryboardDtos.ComposePromptsRequest agentRequest = new StoryboardDtos.ComposePromptsRequest(
-                        script, shot.visualDescription(), settings.visualStyle(), pricing.model().modelValue(), List.of(agentShot), assets);
+                        script, buildComposeInstruction(shot), settings.visualStyle(), pricing.model().modelValue(), List.of(agentShot), assets);
                 String operationId = id();
                 return storyboardAgentService.composePrompts(agentRequest, pricing.model(), pricing.credits(), operationId)
                         .flatMap(response -> Mono.fromCallable(() -> {
                             JSONObject source = new JSONObject();
                             source.put("shot", shot);
                             source.put("settings", settings);
+                            String finalPrompt = ensureSubtitleInFinalPrompt(response.prompts().getFirst().finalPrompt(), shot);
                             JSONObject snapshot = ComicDramaPromptReferences.snapshot(
-                                    response.prompts().getFirst().finalPrompt(), inputs.getT2(), source);
+                                    finalPrompt, inputs.getT2(), source);
                             return new ComposedShotPrompt(shot.id(), shot, settings,
                                     ComicDramaPromptReferences.fullPrompt(snapshot), snapshot,
                                     pricing.credits(), operationId, pricing.model().ownerTeamId(), "");
@@ -642,6 +643,7 @@ public class ComicDramaService {
                     snapshot.put("lightingAtmosphere", item.shot().lightingAtmosphere());
                     snapshot.put("dialogueVoiceover", item.shot().dialogueVoiceover());
                     snapshot.put("soundDescription", item.shot().soundDescription());
+                    snapshot.put("includeSubtitles", item.shot().includeSubtitles());
                     snapshot.put("sourceEpisodeId", item.shot().sourceEpisodeId());
                     snapshot.put("sourceSceneId", item.shot().sourceSceneId());
                     snapshot.put("settings", item.settings());
@@ -1742,6 +1744,46 @@ public class ComicDramaService {
 
     /** 删除前暂存的项目媒体文本。 */
     private record ProjectMedia(ComicDramaDtos.ProjectDeletion project, List<String> payloads) {
+    }
+
+    /**
+     * 构造发给分镜提示词 Agent 的单镜指令；当镜头勾选生成字幕时追加明确的画面字幕要求。
+     *
+     * @param shot 当前镜头
+     * @return 合成指令文本
+     */
+    static String buildComposeInstruction(ComicDramaDtos.Shot shot) {
+        String base = shot.visualDescription() == null ? "" : shot.visualDescription().trim();
+        if (!shot.includeSubtitles()) {
+            return base;
+        }
+        String dialogue = shot.dialogueVoiceover() == null ? "" : shot.dialogueVoiceover().trim();
+        String subtitleRule = StringUtils.hasText(dialogue)
+                ? "本镜头需要生成画面字幕：请在「画面内容」段落明确描述画面底部居中同步呈现清晰易读的中文字幕，字幕文字严格显示「" + dialogue + "」，字体简洁醒目、不遮挡人物面部。"
+                : "本镜头需要生成画面字幕：请在「画面内容」段落明确描述画面底部居中同步呈现简洁清晰的中文字幕，内容贴合本镜画面与剧情，不遮挡画面主体。";
+        return base.isEmpty() ? subtitleRule : base + "\n" + subtitleRule;
+    }
+
+    /**
+     * 兜底保障勾选生成字幕的镜头在最终视频提示词中包含画面字幕显示描述，并保持八段固定结构不变。
+     *
+     * @param finalPrompt 模型生成的最终提示词正文
+     * @param shot 当前镜头
+     * @return 补齐字幕显示描述后的提示词
+     */
+    static String ensureSubtitleInFinalPrompt(String finalPrompt, ComicDramaDtos.Shot shot) {
+        if (!shot.includeSubtitles() || !StringUtils.hasText(finalPrompt) || finalPrompt.contains("字幕")) {
+            return finalPrompt;
+        }
+        String dialogue = shot.dialogueVoiceover() == null ? "" : shot.dialogueVoiceover().trim();
+        String clause = StringUtils.hasText(dialogue)
+                ? "画面底部居中同步显示清晰简洁的中文字幕「" + dialogue + "」，字体干净易读且不遮挡人物面部。"
+                : "画面底部居中同步显示清晰简洁的中文字幕，字体干净易读且不遮挡画面主体。";
+        int sceneSectionIndex = finalPrompt.indexOf("\n场景：");
+        if (sceneSectionIndex > 0) {
+            return finalPrompt.substring(0, sceneSectionIndex) + clause + finalPrompt.substring(sceneSectionIndex);
+        }
+        return finalPrompt + "\n" + clause;
     }
 
     /** 标准化可选文本。 */

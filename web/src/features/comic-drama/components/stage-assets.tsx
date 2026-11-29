@@ -173,6 +173,7 @@ export function StageAssets() {
     // 批量生成资产图
     const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
     const [batchModalOpen, setBatchModalOpen] = useState(false);
+    const [quickBatchType, setQuickBatchType] = useState<ComicDramaAssetType | null>(null);
     const assets = useMemo(() => workspace?.assets || [], [workspace]);
     const mediaList = useMemo(() => workspace?.media || [], [workspace]);
     const shots = workspace?.shots;
@@ -492,7 +493,32 @@ export function StageAssets() {
         setSelectedAssetIds(missing.map((asset) => asset.id));
     };
 
-    const openBatchGen = () => setBatchModalOpen(true);
+    const openBatchGen = () => {
+        setQuickBatchType(null);
+        setBatchModalOpen(true);
+    };
+
+    /** 按单一资产类别（人物或场景）发起批量生图，避免混合构图冲突。 */
+    const openCategoryBatchGen = (category: "character" | "scene") => {
+        const categoryAssets = assets.filter((asset) => asset.assetType === category);
+        const missing = categoryAssets.filter((asset) => {
+            const versions = versionsByAsset[asset.id] || [];
+            return versions.length > 0 && !resolveAssetImageUrl(versions, mediaList) && !assetHasRunningImage(versions, mediaList);
+        });
+        const targets = missing.length > 0
+            ? missing
+            : categoryAssets.filter((asset) => {
+                const versions = versionsByAsset[asset.id] || [];
+                return versions.length > 0 && !assetHasRunningImage(versions, mediaList);
+            });
+        if (targets.length === 0) {
+            message.info(category === "character" ? "当前没有可批量生成的人物资产" : "当前没有可批量生成的场景资产");
+            return;
+        }
+        setSelectedAssetIds(targets.map((asset) => asset.id));
+        setQuickBatchType(category);
+        setBatchModalOpen(true);
+    };
 
     const pickerImages = referenceAssetImages.filter((image) => {
         const keyword = referenceKeyword.trim().toLowerCase();
@@ -561,7 +587,21 @@ export function StageAssets() {
                     <Button type="text" size="small" onClick={selectAssetsMissingImage}>
                         {translate("comicDrama.selectWithoutImages")}</Button>
                     <span className="text-xs text-[var(--studio-muted)]">{translate("comicDrama.countItemsSelected_380fef", { value0: selectedAssetIds.length })}</span>
-                    <div className="ml-auto">
+                    <div className="ml-auto flex flex-wrap items-center gap-2">
+                        <Button
+                            icon={<Sparkles className="size-3.5" />}
+                            disabled={!assets.some((a) => a.assetType === "character")}
+                            onClick={() => openCategoryBatchGen("character")}
+                        >
+                            批量生成人物
+                        </Button>
+                        <Button
+                            icon={<Sparkles className="size-3.5" />}
+                            disabled={!assets.some((a) => a.assetType === "scene")}
+                            onClick={() => openCategoryBatchGen("scene")}
+                        >
+                            批量生成场景
+                        </Button>
                         <Button
                             type="primary"
                             disabled={selectedAssetIds.length === 0}
@@ -1045,15 +1085,15 @@ export function StageAssets() {
             <AssetImageBatchModal
                 open={batchModalOpen}
                 versionIds={batchTargetVersionIds}
-                assetTypes={selectedAssets.map((asset) => asset.assetType)}
+                assetTypes={quickBatchType ? batchTargetVersionIds.map(() => quickBatchType) : selectedAssets.map((asset) => asset.assetType)}
                 notice={(
                     <>
                         {skippedAssetCount > 0 ? <span className="text-amber-500">{translate("comicDrama.batchAssetsSkipped", { value0: skippedAssetCount })}</span> : null}
                         {busyAssetCount > 0 ? <span className="text-amber-500">{translate("comicDrama.batchAssetsGeneratingSkipped", { value0: busyAssetCount })}</span> : null}
                     </>
                 )}
-                onClose={() => setBatchModalOpen(false)}
-                onSubmitted={() => setSelectedAssetIds([])}
+                onClose={() => { setBatchModalOpen(false); setQuickBatchType(null); }}
+                onSubmitted={() => { setSelectedAssetIds([]); setQuickBatchType(null); }}
             />
         </div>
     );

@@ -91,6 +91,7 @@ public final class ComicDramaDtos {
                        @Size(max = 12000) String actionDescription, @Size(max = 8000) String cameraMovement,
                        @Size(max = 8000) String lightingAtmosphere, @Size(max = 8000) String dialogueVoiceover,
                        @Size(max = 8000) String soundDescription, @Size(max = 8000) String styleOverride,
+                       boolean includeSubtitles,
                        @NotBlank @Size(max = 24) String productionStatus,
                        @NotNull List<@NotBlank @Size(max = 64) String> assetVersionIds,
                        @Min(0) long revision, OffsetDateTime createdAt, OffsetDateTime updatedAt) {

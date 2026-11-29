@@ -1281,7 +1281,10 @@ export function StageStoryboard({
         try {
             const values = await editForm.validateFields();
             setSavingShot(true);
-            await saveShot(values);
+            await saveShot({
+                ...values,
+                includeSubtitles: values.includeSubtitles ?? Boolean(activeShot?.includeSubtitles),
+            });
             message.success(translate("comicDrama.settingsUpdatedForShotCount", { value0: activeShot?.shotNumber }));
             setEditModalOpen(false);
         } catch (err) {

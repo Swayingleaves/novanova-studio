@@ -183,7 +183,7 @@ class ComicDramaShotBreakdownTest {
                                                     int shotNumber, int sortOrder) {
         return new ComicDramaDtos.Shot(id, episodeId, sceneId, "旧摘录", shotNumber, sortOrder,
                 BigDecimal.valueOf(5), "中景", "", "旧画面", "", "固定", "", "", "", "",
-                "draft", List.of(), 0, null, null);
+                false, "draft", List.of(), 0, null, null);
     }
 
     /** 构造测试用场次源数据。 */

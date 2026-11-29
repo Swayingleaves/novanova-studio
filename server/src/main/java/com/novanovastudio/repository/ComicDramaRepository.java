@@ -616,9 +616,9 @@ public class ComicDramaRepository {
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                 INSERT INTO comic_drama_shots(id,script_project_id,source_episode_id,source_scene_id,source_script_excerpt,
                     shot_number,sort_order,duration_seconds,shot_size,composition,visual_description,action_description,
-                    camera_movement,lighting_atmosphere,dialogue_voiceover,sound_description,style_override,production_status)
+                    camera_movement,lighting_atmosphere,dialogue_voiceover,sound_description,style_override,include_subtitles,production_status)
                 VALUES (:id,:projectId,:episodeId,:sceneId,:excerpt,:shotNumber,:sortOrder,:duration,:shotSize,:composition,
-                    :visual,:action,:camera,:lighting,:dialogue,:sound,:style,:status)
+                    :visual,:action,:camera,:lighting,:dialogue,:sound,:style,:includeSubtitles,:status)
                 ON CONFLICT (id) DO UPDATE SET source_episode_id=EXCLUDED.source_episode_id, source_scene_id=EXCLUDED.source_scene_id,
                     source_script_excerpt=EXCLUDED.source_script_excerpt, shot_number=EXCLUDED.shot_number,
                     sort_order=EXCLUDED.sort_order,duration_seconds=EXCLUDED.duration_seconds,shot_size=EXCLUDED.shot_size,
@@ -626,6 +626,7 @@ public class ComicDramaRepository {
                     action_description=EXCLUDED.action_description,camera_movement=EXCLUDED.camera_movement,
                     lighting_atmosphere=EXCLUDED.lighting_atmosphere,dialogue_voiceover=EXCLUDED.dialogue_voiceover,
                     sound_description=EXCLUDED.sound_description,style_override=EXCLUDED.style_override,
+                    include_subtitles=EXCLUDED.include_subtitles,
                     production_status=EXCLUDED.production_status,revision=comic_drama_shots.revision+1,updated_at=CURRENT_TIMESTAMP
                 WHERE comic_drama_shots.script_project_id=EXCLUDED.script_project_id AND comic_drama_shots.revision=:revision
                 RETURNING revision
@@ -638,6 +639,7 @@ public class ComicDramaRepository {
                 .bind("action", text(shot.actionDescription())).bind("camera", text(shot.cameraMovement()))
                 .bind("lighting", text(shot.lightingAtmosphere())).bind("dialogue", text(shot.dialogueVoiceover()))
                 .bind("sound", text(shot.soundDescription())).bind("style", text(shot.styleOverride()))
+                .bind("includeSubtitles", shot.includeSubtitles())
                 .bind("status", shot.productionStatus()).bind("revision", shot.revision())
                 .map((row, metadata) -> value(row, "revision", Long.class, 0L)).one();
     }
@@ -1548,6 +1550,7 @@ public class ComicDramaRepository {
                 row.get("action_description", String.class), row.get("camera_movement", String.class),
                 row.get("lighting_atmosphere", String.class), row.get("dialogue_voiceover", String.class),
                 row.get("sound_description", String.class), row.get("style_override", String.class),
+                Boolean.TRUE.equals(value(row, "include_subtitles", Boolean.class, Boolean.FALSE)),
                 row.get("production_status", String.class), array(row, "asset_version_ids").toJavaList(String.class),
                 value(row, "revision", Long.class, 0L), row.get("created_at", OffsetDateTime.class),
                 row.get("updated_at", OffsetDateTime.class));

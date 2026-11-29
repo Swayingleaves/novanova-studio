@@ -459,6 +459,33 @@ class ComicDramaPromptServiceTest {
         return shot(id, number, BigDecimal.valueOf(5));
     }
 
+    /** 勾选生成字幕的镜头在合成最终提示词时应向 AI 传入字幕要求，并兜底确保最终提示词包含画面字幕显示。 */
+    @Test
+    void shouldIncludeSubtitleDisplayWhenShotEnablesSubtitles() {
+        ComicDramaDtos.Shot subtitleShot = new ComicDramaDtos.Shot("shot-sub", null, null, "来源剧本", 1, 1,
+                BigDecimal.valueOf(5), "中景", "", "林川站在雨夜武馆门口", "", "缓慢推进", "冷色调雨夜",
+                "名字划掉了，我自己挣回来。", "雨声", "", true, "ready", List.of("actor"), 0, null, null);
+        when(repository.getShot("project", "shot-sub")).thenReturn(Mono.just(subtitleShot));
+        when(repository.getSettings("project")).thenReturn(Mono.just(new ComicDramaDtos.ProductionSettings(
+                "comicDrama", 1, 60, 60, "landscape", "16:9", "国风", "", "", "")));
+        when(repository.listShotStoryboardAssets("project", "shot-sub")).thenReturn(Flux.empty());
+        when(repository.listShotReferencesForVideo("project", "shot-sub")).thenReturn(Mono.just(List.of()));
+        when(repository.nextPromptVersion("project", "shot-sub")).thenReturn(Mono.just(1));
+        when(storyboardAgentService.composePrompts(any(), eq(model), eq(BigDecimal.ONE), anyString())).thenReturn(Mono.just(
+                new StoryboardDtos.ComposePromptsResponse(List.of(new StoryboardDtos.StoryboardPrompt(
+                        "shot-sub", "镜头规格：中景，5 秒。\n画面内容：林川站在武馆门口。\n场景：林氏武馆。\n视觉风格：国风")), BigDecimal.ONE)));
+
+        ComicDramaDtos.PromptVersion composed = service.composePrompt(
+                new ComicDramaDtos.ComposePromptRequest("project", "shot-sub", "model", 1L, true)).block();
+
+        ArgumentCaptor<StoryboardDtos.ComposePromptsRequest> agent = ArgumentCaptor.forClass(StoryboardDtos.ComposePromptsRequest.class);
+        verify(storyboardAgentService).composePrompts(agent.capture(), eq(model), eq(BigDecimal.ONE), anyString());
+        assertTrue(agent.getValue().instruction().contains("画面字幕"));
+        assertTrue(agent.getValue().instruction().contains("名字划掉了，我自己挣回来。"));
+        assertTrue(composed.prompt().contains("中文字幕「名字划掉了，我自己挣回来。」"));
+        assertTrue(composed.prompt().indexOf("中文字幕") < composed.prompt().indexOf("\n场景："));
+    }
+
     /** 创建指定规划时长的测试镜头。
      * @param id 镜头标识
      * @param number 镜头序号
@@ -467,6 +494,6 @@ class ComicDramaPromptServiceTest {
      */
     private static ComicDramaDtos.Shot shot(String id, int number, BigDecimal durationSeconds) {
         return new ComicDramaDtos.Shot(id, null, null, "来源剧本", number, number, durationSeconds,
-                "中景", "", "画面", "", "固定", "", "", "", "", "ready", List.of("actor"), 0, null, null);
+                "中景", "", "画面", "", "固定", "", "", "", "", false, "ready", List.of("actor"), 0, null, null);
     }
 }

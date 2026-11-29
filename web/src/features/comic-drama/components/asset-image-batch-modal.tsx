@@ -107,8 +107,17 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
         }
     };
 
+    const sharedType = assetTypes.length > 0 && assetTypes.every((item) => item === assetTypes[0]) ? assetTypes[0] : null;
+    const modalTitle = sharedType === "character"
+        ? "批量生成人物资产图"
+        : sharedType === "scene"
+            ? "批量生成场景资产图"
+            : sharedType === "prop"
+                ? "批量生成道具资产图"
+                : translate("comicDrama.generateAssetImagesInBatch");
+
     return (
-        <Modal title={translate("comicDrama.generateAssetImagesInBatch")} open={open} onCancel={onClose} footer={null} width={600}>
+        <Modal title={modalTitle} open={open} onCancel={onClose} footer={null} width={600}>
             <div className="flex flex-col gap-4 py-2">
                 <div className="rounded-lg bg-[var(--studio-panel-solid)] p-3 text-xs leading-5 text-[var(--studio-muted)]">
                     {translate("comicDrama.batchAssetTargets", { value0: versionIds.length })}

@@ -18,7 +18,7 @@ export type ComicDramaAssetVersion = { id: string; assetId: string; versionName:
 /** 保存视觉资产版本所需字段。 */
 export type ComicDramaAssetVersionInput = Omit<ComicDramaAssetVersion, "createdAt" | "updatedAt">;
 /** 正式镜头。 */
-export type ComicDramaShot = { id: string; sourceEpisodeId?: string | null; sourceSceneId?: string | null; sourceScriptExcerpt: string; shotNumber: number; sortOrder: number; durationSeconds: number; shotSize: string; composition: string; visualDescription: string; actionDescription: string; cameraMovement: string; lightingAtmosphere: string; dialogueVoiceover: string; soundDescription: string; styleOverride: string; productionStatus: "draft" | "ready" | "generating" | "completed" | "failed" | "needsUpdate"; assetVersionIds: string[]; revision: number; createdAt?: string; updatedAt?: string };
+export type ComicDramaShot = { id: string; sourceEpisodeId?: string | null; sourceSceneId?: string | null; sourceScriptExcerpt: string; shotNumber: number; sortOrder: number; durationSeconds: number; shotSize: string; composition: string; visualDescription: string; actionDescription: string; cameraMovement: string; lightingAtmosphere: string; dialogueVoiceover: string; soundDescription: string; styleOverride: string; includeSubtitles?: boolean; productionStatus: "draft" | "ready" | "generating" | "completed" | "failed" | "needsUpdate"; assetVersionIds: string[]; revision: number; createdAt?: string; updatedAt?: string };
 /** 保存正式镜头所需字段。 */
 export type ComicDramaShotInput = Omit<ComicDramaShot, "createdAt" | "updatedAt">;
 /** 镜头拆分草稿。 */
