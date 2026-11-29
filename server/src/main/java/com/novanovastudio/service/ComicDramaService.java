@@ -28,6 +28,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -1828,16 +1829,24 @@ public class ComicDramaService {
         if (!shot.includeSubtitles()) {
             return base;
         }
-        String dialogue = shot.dialogueVoiceover() == null ? "" : shot.dialogueVoiceover().trim();
-        String subtitleRule = StringUtils.hasText(dialogue)
-                ? "本镜头需要生成画面字幕：请在「画面内容」段落明确描述画面底部居中同步呈现清晰易读的中文字幕，字幕文字严格显示「" + dialogue + "」，字体简洁醒目、不遮挡人物面部。"
-                : "本镜头需要生成画面字幕：请在「画面内容」段落明确描述画面底部居中同步呈现简洁清晰的中文字幕，内容贴合本镜画面与剧情，不遮挡画面主体。";
+        List<DialogueLine> lines = parseDialogueLines(shot.dialogueVoiceover());
+        String subtitleRule;
+        if (!lines.isEmpty()) {
+            String texts = lines.stream().map(line -> "「" + line.text() + "」").collect(java.util.stream.Collectors.joining("、"));
+            subtitleRule = "本镜头需要生成画面字幕：请在「画面内容」分段描述中，将字幕精确绑定到对应台词发生的时间段内（例如“2~4.5 秒：……，该时段画面底部居中同步显示清晰简洁的中文字幕”），字幕文字严格显示"
+                    + texts
+                    + "（不带说话人名前缀），字体干净易读且不遮挡人物面部，并明确说明仅在对应台词时段出现、其余无台词时段画面保持干净无字幕。";
+        } else {
+            subtitleRule = "本镜头需要生成画面字幕：请在「画面内容」对应的时间段内明确描述画面底部居中同步呈现简洁清晰的中文字幕，标注具体出现和消失的秒数区间，不遮挡画面主体。";
+        }
         return base.isEmpty() ? subtitleRule : base + "\n" + subtitleRule;
     }
 
-    /** 自动补齐或同步的字幕段落正则。 */
+    /** 自动补齐或同步的字幕段落正则（兼容单句时间段、多句时间段及旧格式）。 */
     private static final Pattern AUTO_SUBTITLE_SEGMENT_PATTERN = Pattern.compile(
-            "(?:\\r?\\n)?【字幕】[^\\r\\n]*|(?:\\r?\\n)?画面底部居中同步显示清晰简洁的中文字幕(?:「[^」]*」)?，字体干净易读且不遮挡(?:人物面部|画面主体)。");
+            "(?:\\r?\\n)?【字幕】[^\\r\\n]*"
+            + "|(?:\\r?\\n)?(?:(?:\\d+(?:\\.\\d+)?\\s*[~～\\-—至到]\\s*\\d+(?:\\.\\d+)?\\s*秒(?:台词时段)?|仅在人物开口说出台词的对应时段)[，,]?)?画面底部居中同步显示清晰简洁的中文字幕(?:「[^」]*」)?，字体干净易读且不遮挡(?:人物面部|画面主体)(?:，其余无台词时段不显示字幕)?。"
+            + "|(?:\\r?\\n)?(?:(?:\\d+(?:\\.\\d+)?\\s*[~～\\-—至到]\\s*\\d+(?:\\.\\d+)?\\s*秒|对应台词时段)显示中文字幕「[^」]*」[；;、，,]?)+画面底部居中、字体干净易读且不遮挡(?:人物面部|画面主体)(?:，其余无台词时段不显示字幕)?。");
 
     /** 提示词中表示禁止或关闭字幕的否定短语正则。 */
     private static final Pattern NEGATIVE_SUBTITLE_PHRASE_PATTERN = Pattern.compile(
@@ -1847,17 +1856,142 @@ public class ComicDramaService {
     private static final Pattern AI_SUBTITLE_SENTENCE_PATTERN = Pattern.compile(
             "(?:\\r?\\n)?[^。！？\\r\\n]*(?:显示|呈现|叠加|配有)[^。！？\\r\\n]*字幕[^。！？\\r\\n]*[。！？]?");
 
-    /** 构造标准字幕显示说明句子。 */
-    private static String buildSubtitleClause(ComicDramaDtos.Shot shot) {
-        String dialogue = shot.dialogueVoiceover() == null ? "" : shot.dialogueVoiceover().trim();
-        return StringUtils.hasText(dialogue)
-                ? "画面底部居中同步显示清晰简洁的中文字幕「" + dialogue + "」，字体干净易读且不遮挡人物面部。"
-                : "画面底部居中同步显示清晰简洁的中文字幕，字体干净易读且不遮挡画面主体。";
+    /** 画面内容分段时间戳正则，例如 2~4.5 秒：... */
+    private static final Pattern TIME_SLICE_PATTERN = Pattern.compile(
+            "(\\d+(?:\\.\\d+)?)\\s*[~～\\-—至到]\\s*(\\d+(?:\\.\\d+)?)\\s*秒\\s*[：:]([^；;\\r\\n]+)");
+
+    /** 对白行中的说话人前缀正则，例如 林承岳：名字想要，自己挣回来。 */
+    private static final Pattern SPEAKER_PREFIX_PATTERN = Pattern.compile(
+            "^([\\u4e00-\\u9fa5A-Za-z0-9·]{1,12})[：:]\\s*(.+)$");
+
+    /** 说话动作关键词正则，用于无原文匹配时的兜底时间段识别。 */
+    private static final Pattern SPEECH_CUE_PATTERN = Pattern.compile(
+            "说出|开口|低声|沉声|喊|说道|台词|旁白|嘴唇开合|冷笑说|问道|轻声说|喝道");
+
+    /** 解析后的单条对白（分离说话人前缀与纯字幕文本）。 */
+    private record DialogueLine(String speaker, String text) {
+    }
+
+    /** 从画面内容解析出的单个时间片。 */
+    private record TimeSlice(String rangeLabel, String content) {
+    }
+
+    /** 去除外层引号。 */
+    private static String stripOuterQuotes(String value) {
+        String s = value == null ? "" : value.trim();
+        while (s.length() >= 2 && (
+                (s.startsWith("“") && s.endsWith("”"))
+                || (s.startsWith("\"") && s.endsWith("\""))
+                || (s.startsWith("「") && s.endsWith("」")))) {
+            s = s.substring(1, s.length() - 1).trim();
+        }
+        return s;
+    }
+
+    /** 将对白/旁白文本拆分为逐条结构化字幕行，自动剥离「人物：」前缀。 */
+    private static List<DialogueLine> parseDialogueLines(String dialogueVoiceover) {
+        if (!StringUtils.hasText(dialogueVoiceover)) {
+            return List.of();
+        }
+        List<DialogueLine> result = new ArrayList<>();
+        for (String rawLine : dialogueVoiceover.split("\\r?\\n")) {
+            String trimmed = stripOuterQuotes(rawLine);
+            if (!StringUtils.hasText(trimmed)) {
+                continue;
+            }
+            Matcher matcher = SPEAKER_PREFIX_PATTERN.matcher(trimmed);
+            if (matcher.matches()) {
+                String speaker = matcher.group(1).trim();
+                String spoken = stripOuterQuotes(matcher.group(2));
+                if (StringUtils.hasText(spoken)) {
+                    result.add(new DialogueLine(speaker, spoken));
+                }
+            } else {
+                result.add(new DialogueLine("", trimmed));
+            }
+        }
+        return result;
+    }
+
+    /** 提取提示词中的时间片列表。 */
+    private static List<TimeSlice> extractTimeSlices(String promptText) {
+        List<TimeSlice> slices = new ArrayList<>();
+        Matcher matcher = TIME_SLICE_PATTERN.matcher(promptText);
+        while (matcher.find()) {
+            slices.add(new TimeSlice(matcher.group(1) + "~" + matcher.group(2) + " 秒", matcher.group(3)));
+        }
+        return slices;
+    }
+
+    /** 归一化比对文本，忽略中英文标点与空白。 */
+    private static String normalizeForMatch(String value) {
+        return value == null ? "" : value.replaceAll("[，。！？、；：,.!?;:“”\"'‘’《》「」\\s]", "");
+    }
+
+    /** 在时间片中为指定对白匹配最准确的秒数区间。 */
+    private static String findBestTimeRange(DialogueLine line, List<TimeSlice> slices) {
+        if (slices.isEmpty()) {
+            return "";
+        }
+        String normLine = normalizeForMatch(line.text());
+        if (normLine.length() >= 2) {
+            for (TimeSlice slice : slices) {
+                String normContent = normalizeForMatch(slice.content());
+                if (normContent.contains(normLine)) {
+                    return slice.rangeLabel();
+                }
+            }
+            if (normLine.length() >= 4) {
+                String prefix = normLine.substring(0, Math.min(6, normLine.length()));
+                for (TimeSlice slice : slices) {
+                    if (normalizeForMatch(slice.content()).contains(prefix)) {
+                        return slice.rangeLabel();
+                    }
+                }
+            }
+        }
+        if (StringUtils.hasText(line.speaker())) {
+            for (TimeSlice slice : slices) {
+                if (slice.content().contains(line.speaker()) && SPEECH_CUE_PATTERN.matcher(slice.content()).find()) {
+                    return slice.rangeLabel();
+                }
+            }
+        }
+        for (TimeSlice slice : slices) {
+            if (SPEECH_CUE_PATTERN.matcher(slice.content()).find()) {
+                return slice.rangeLabel();
+            }
+        }
+        return "";
+    }
+
+    /** 构造绑定时间区间的标准字幕显示说明。 */
+    private static String buildSubtitleClause(String cleanedPrompt, ComicDramaDtos.Shot shot) {
+        List<DialogueLine> lines = parseDialogueLines(shot.dialogueVoiceover());
+        if (lines.isEmpty()) {
+            return "画面底部居中同步显示清晰简洁的中文字幕，字体干净易读且不遮挡画面主体。";
+        }
+        List<TimeSlice> slices = extractTimeSlices(cleanedPrompt);
+        if (lines.size() == 1) {
+            DialogueLine line = lines.getFirst();
+            String range = findBestTimeRange(line, slices);
+            String timingPrefix = StringUtils.hasText(range)
+                    ? range + "台词时段，"
+                    : "仅在人物开口说出台词的对应时段，";
+            return timingPrefix + "画面底部居中同步显示清晰简洁的中文字幕「" + line.text()
+                    + "」，字体干净易读且不遮挡人物面部，其余无台词时段不显示字幕。";
+        }
+        String joined = lines.stream().map(line -> {
+            String range = findBestTimeRange(line, slices);
+            String prefix = StringUtils.hasText(range) ? range : "对应台词时段";
+            return prefix + "显示中文字幕「" + line.text() + "」";
+        }).collect(java.util.stream.Collectors.joining("；"));
+        return joined + "，画面底部居中、字体干净易读且不遮挡人物面部，其余无台词时段不显示字幕。";
     }
 
     /**
      * 按镜头当前「生成字幕」状态与对白内容同步最终提示词正文：
-     * 开启字幕时移除否定字幕词并补充/更新字幕说明；关闭字幕时移除字幕显示说明。
+     * 开启字幕时移除否定字幕词并补充/更新绑定时间段的字幕说明；关闭字幕时移除字幕显示说明。
      *
      * @param finalPrompt 当前最终提示词正文
      * @param shot 最新镜头信息
@@ -1876,10 +2010,10 @@ public class ComicDramaService {
         if (cleaned.contains("字幕")) {
             return cleaned.replaceAll("\\n{3,}", "\n\n").trim();
         }
-        String clause = buildSubtitleClause(shot);
+        String clause = buildSubtitleClause(cleaned, shot);
         int sceneSectionIndex = cleaned.indexOf("\n场景：");
         if (sceneSectionIndex > 0) {
-            return cleaned.substring(0, sceneSectionIndex) + clause + cleaned.substring(sceneSectionIndex);
+            return cleaned.substring(0, sceneSectionIndex) + "\n" + clause + cleaned.substring(sceneSectionIndex);
         }
         return cleaned.isEmpty() ? "【字幕】" + clause : cleaned + "\n【字幕】" + clause;
     }

@@ -554,7 +554,7 @@ class ComicDramaPromptServiceTest {
         assertEquals(2, v2.versionNumber());
         assertEquals("adopted", v2.status());
         assertFalse(ComicDramaPromptReferences.body(v2).contains("无字幕"));
-        assertTrue(v2.prompt().contains("【字幕】画面底部居中同步显示清晰简洁的中文字幕「从今日起，你不配列在这本册子上。」"));
+        assertTrue(v2.prompt().contains("【字幕】仅在人物开口说出台词的对应时段，画面底部居中同步显示清晰简洁的中文字幕「从今日起，你不配列在这本册子上。」"));
         assertEquals(baseSnapshot.getJSONArray("referenceImages"), v2.sourceSnapshot().getJSONArray("referenceImages"));
 
         // 关闭生成字幕时自动移除已追加的字幕段落
@@ -569,6 +569,42 @@ class ComicDramaPromptServiceTest {
         String updatedDialogue = ComicDramaService.syncSubtitleInFinalPrompt(ComicDramaPromptReferences.body(v2), editedDialogueShot);
         assertTrue(updatedDialogue.contains("「这笔账，今天连本带利算清。」"));
         assertFalse(updatedDialogue.contains("你不配列在这本册子上"));
+    }
+
+    /** 分段时间戳提示词应自动把字幕绑定到台词所在秒数区间，剥离说话人前缀，并声明其余无台词时段不显示字幕。 */
+    @Test
+    void shouldBindSubtitleToExactDialogueTimeRangeInSlicedPrompt() {
+        String slicedPrompt = "画面内容：0~2 秒：中景，林承岳背手站在木柱前；"
+                + "2~4.5 秒：镜头向右侧横移，林承岳嘴唇开合，平直地说出“名字想要，自己挣回来。”；"
+                + "4.5~7 秒：人群从前景掠过；"
+                + "7~10 秒：林川抬头低声说“我会拿回来。”；"
+                + "10~14 秒：镜头缓缓拉开。\n"
+                + "场景：林氏武馆前厅。";
+        ComicDramaDtos.Shot singleDialogueShot = new ComicDramaDtos.Shot("shot-time", null, null, "来源剧本", 1, 1,
+                BigDecimal.valueOf(14), "中景", "", "画面描述", "", "横移", "暖斜光",
+                "林承岳：名字想要，自己挣回来。", "底噪", "", true, "ready", List.of("actor"), 0, null, null);
+
+        String synced = ComicDramaService.syncSubtitleInFinalPrompt(slicedPrompt, singleDialogueShot);
+        assertTrue(synced.contains("2~4.5 秒台词时段，画面底部居中同步显示清晰简洁的中文字幕「名字想要，自己挣回来。」"));
+        assertFalse(synced.contains("「林承岳："));
+        assertTrue(synced.contains("其余无台词时段不显示字幕"));
+        assertTrue(synced.indexOf("2~4.5 秒台词时段") < synced.indexOf("\n场景："));
+
+        // 取消勾选后完整还原，不残留时间段字幕描述
+        ComicDramaDtos.Shot disabledShot = new ComicDramaDtos.Shot("shot-time", null, null, "来源剧本", 1, 1,
+                BigDecimal.valueOf(14), "中景", "", "画面描述", "", "横移", "暖斜光",
+                "林承岳：名字想要，自己挣回来。", "底噪", "", false, "ready", List.of("actor"), 0, null, null);
+        String restored = ComicDramaService.syncSubtitleInFinalPrompt(synced, disabledShot);
+        assertFalse(restored.contains("字幕"));
+        assertEquals(slicedPrompt, restored);
+
+        // 多句台词分别绑定各自秒数区间
+        ComicDramaDtos.Shot multiDialogueShot = new ComicDramaDtos.Shot("shot-time", null, null, "来源剧本", 1, 1,
+                BigDecimal.valueOf(14), "中景", "", "画面描述", "", "横移", "暖斜光",
+                "林承岳：名字想要，自己挣回来。\n林川：我会拿回来。", "底噪", "", true, "ready", List.of("actor"), 0, null, null);
+        String multiSynced = ComicDramaService.syncSubtitleInFinalPrompt(slicedPrompt, multiDialogueShot);
+        assertTrue(multiSynced.contains("2~4.5 秒显示中文字幕「名字想要，自己挣回来。」"));
+        assertTrue(multiSynced.contains("7~10 秒显示中文字幕「我会拿回来。」"));
     }
 
     /** 创建指定规划时长的测试镜头。
