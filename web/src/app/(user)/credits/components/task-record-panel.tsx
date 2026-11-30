@@ -5,12 +5,13 @@ import dayjs, { type Dayjs } from "dayjs";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "@/features/locale/use-translation";
 import { Button, Empty, Input, Modal, Pagination, Segmented, Skeleton, Table, Tag, DatePicker, type TableProps } from "antd";
-import { Image as ImageIcon, Play, Search, Video } from "lucide-react";
+import { Copy, Image as ImageIcon, Play, Search, Video } from "lucide-react";
 
 import { listAdminTaskRecords, listTaskRecords, type ServerAdminTaskRecord, type ServerTaskRecord } from "@/services/api/server";
 import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-button";
 import { ImageListThumbnail } from "@/features/generation/components/image-list-thumbnail";
 import { VideoListCover } from "@/features/generation/components/video-list-cover";
+import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 import { formatCreditTime, generationTypeLabel } from "../credit-page-utils";
 import { formatConsumedCredits, formatTaskElapsedTime, TASK_RECORD_PAGE_SIZE, taskRecordStatusLabel, taskRecordStatusTone, taskRecordUserLabel } from "../task-record-utils";
@@ -86,7 +87,14 @@ export function TaskRecordPanel({ admin = false }: { admin?: boolean } = {}) {
     useEffect(() => {
         if (freshDetail) setDetailSnapshot(freshDetail);
     }, [freshDetail]);
+    const searchPlaceholder = admin ? translate("credits.searchTaskIdPromptOrModel") : translate("credits.searchPromptOrModel");
     const columns = useMemo<TableProps<TaskRecordView>["columns"]>(() => [
+        ...(admin ? [{
+            title: translate("credits.taskId"),
+            dataIndex: "taskId",
+            width: 180,
+            render: (taskId: string) => <TaskIdCell taskId={taskId} />,
+        }] : []),
         ...(admin ? [{
             title: translate("administration.user"),
             dataIndex: "username",
@@ -191,9 +199,9 @@ export function TaskRecordPanel({ admin = false }: { admin?: boolean } = {}) {
                         allowClear
                         className="w-full sm:w-64"
                         value={keywordDraft}
-                        placeholder={translate("credits.searchPromptOrModel")}
+                        placeholder={searchPlaceholder}
                         prefix={<Search className="size-3.5 text-[var(--studio-faint)]" />}
-                        aria-label={translate("credits.searchPromptOrModel")}
+                        aria-label={searchPlaceholder}
                         onChange={(event) => setKeywordDraft(event.target.value)}
                         onPressEnter={(event) => {
                             if (!event.nativeEvent.isComposing) queryRecords();
@@ -213,7 +221,7 @@ export function TaskRecordPanel({ admin = false }: { admin?: boolean } = {}) {
                     dataSource={records}
                     loading={recordsQuery.isLoading}
                     pagination={false}
-                    scroll={{ x: admin ? 1_184 : 884 }}
+                    scroll={{ x: admin ? 1_364 : 884 }}
                     locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={translate("credits.noTaskRecordsInThisPeriod")} /> }}
                 />
             </div>
@@ -233,6 +241,12 @@ export function TaskRecordPanel({ admin = false }: { admin?: boolean } = {}) {
                                 <span className="tabular-nums">{formatCreditTime(record.createdAt)}</span>
                                 {admin ? <span className="tabular-nums">{formatTaskElapsedTime(record.createdAt, record.completedAt)}</span> : null}
                             </div>
+                            {admin ? (
+                                <div className="mt-1 flex items-center gap-1.5 text-xs text-[var(--studio-muted)]">
+                                    <span className="shrink-0">{translate("credits.taskId")} ·</span>
+                                    <TaskIdCell taskId={record.taskId} />
+                                </div>
+                            ) : null}
                             {admin ? <p className="mt-1 truncate text-xs text-[var(--studio-muted)]">{translate("administration.user")} · {taskRecordUserLabel(record)}{record.email ? ` · ${record.email}` : ""}</p> : null}
                             <p className="mt-1 truncate text-xs text-[var(--studio-muted)]" title={record.model}>{record.model || "—"}</p>
                             <p className="mt-1 line-clamp-2 text-xs text-[var(--studio-muted)]">{record.prompt || translate("credits.noPrompt")}</p>
@@ -252,6 +266,33 @@ export function TaskRecordPanel({ admin = false }: { admin?: boolean } = {}) {
 
             <TaskRecordDetail record={detail} admin={admin} onClose={() => setDetailId(null)} onPreview={setPreview} onExpired={refreshExpiredResult} onRequeried={() => void recordsQuery.refetch()} />
             <MediaPreviewDialog preview={preview} url={previewUrl} onClose={() => setPreview(null)} onExpired={refreshExpiredResult} />
+        </div>
+    );
+}
+
+/**
+ * 渲染可复制的任务 ID。
+ *
+ * @param props 任务 ID 与是否允许换行展示
+ * @return 任务 ID 文本与复制按钮
+ */
+function TaskIdCell({ taskId, wrap = false }: { taskId: string; wrap?: boolean }) {
+    const translate = useTranslation();
+    const copyText = useCopyText();
+    return (
+        <div className="flex min-w-0 items-center gap-1">
+            <span className={`font-mono text-xs text-[var(--studio-text)] ${wrap ? "break-all" : "truncate"}`} title={taskId}>{taskId}</span>
+            <Button
+                type="text"
+                size="small"
+                className="shrink-0 text-[var(--studio-muted)]!"
+                aria-label={translate("credits.taskId")}
+                icon={<Copy className="size-3.5" />}
+                onClick={(event) => {
+                    event.stopPropagation();
+                    copyText(taskId);
+                }}
+            />
         </div>
     );
 }
@@ -321,6 +362,7 @@ function TaskRecordThumbnails({ record, onPreview, onExpired, compact }: { recor
 function TaskRecordDetail({ record, admin = false, onClose, onPreview, onExpired, onRequeried }: { record: TaskRecordView | null; admin?: boolean; onClose: () => void; onPreview: (preview: MediaPreview) => void; onExpired: (taskId: string) => void; onRequeried?: () => void }) {
     const translate = useTranslation();
     const details = record ? [
+        ...(admin ? [{ label: translate("credits.taskId"), value: <TaskIdCell taskId={record.taskId} wrap /> }] : []),
         { label: translate("credits.model"), value: record.model || "—" },
         ...(admin ? [{ label: translate("credits.channel"), value: record.channelName || "—" }] : []),
         { label: translate("credits.taskType"), value: generationTypeLabel(record.taskType) },

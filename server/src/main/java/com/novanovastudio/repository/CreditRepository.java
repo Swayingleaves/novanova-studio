@@ -1085,7 +1085,7 @@ public class CreditRepository {
             sql.append(" AND tasks.task_type = :taskType\n");
         }
         if (query.keyword() != null) {
-            sql.append(" AND (tasks.request_data ->> 'prompt' ILIKE :keyword OR tasks.model ILIKE :keyword)\n");
+            sql.append(" AND (tasks.id ILIKE :keyword OR tasks.request_data ->> 'prompt' ILIKE :keyword OR tasks.model ILIKE :keyword)\n");
         }
         return sql.toString();
     }
