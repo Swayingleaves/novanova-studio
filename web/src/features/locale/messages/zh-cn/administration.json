@@ -164,6 +164,7 @@
   "totalUsers": "总用户数",
   "newUsersThisMonth": "本月用户增量",
   "newUsersToday": "今日用户增量",
+  "onlineUsers": "实时在线人数",
   "failedToLoadUserStatistics": "用户统计加载失败",
   "searchDisplayNameUsernameOrEmail": "搜索昵称、用户名或邮箱",
   "userID_2b8eac": "用户ID",

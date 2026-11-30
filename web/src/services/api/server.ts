@@ -310,6 +310,7 @@ export type UserStatisticsResponse = {
     totalUsers: number;
     monthlyNewUsers: number;
     dailyNewUsers: number;
+    onlineUsers: number;
 };
 
 /** 用户增长趋势的单日数据，totalUsers 为截至当日结束的累计用户数。 */
@@ -849,6 +850,10 @@ export function exchangeOAuth2LoginCode(loginCode: string) {
 
 export function logoutCurrentUser() {
     return serverPost("/auth/logout", {});
+}
+
+export function sendAuthHeartbeat() {
+    return serverPost("/auth/heartbeat", {});
 }
 
 export function acknowledgeWelcome() {

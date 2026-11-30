@@ -158,8 +158,9 @@ public final class UserDtos {
      * @param totalUsers long 总用户数
      * @param monthlyNewUsers long 本月新增用户数
      * @param dailyNewUsers long 今日新增用户数
+     * @param onlineUsers long 实时在线人数
      */
-    public record UserStatisticsResponse(long totalUsers, long monthlyNewUsers, long dailyNewUsers) {
+    public record UserStatisticsResponse(long totalUsers, long monthlyNewUsers, long dailyNewUsers, long onlineUsers) {
     }
 
     /**

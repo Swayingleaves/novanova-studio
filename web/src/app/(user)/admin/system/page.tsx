@@ -135,11 +135,11 @@ type AdminMenuItem = { key: string; label: string; icon?: ReactNode; tab?: strin
 export default function AdminSystemPage() {
     const translate = useTranslation();
     const { message, modal } = App.useApp();
-    const [activeTabKey, setActiveTabKey] = useState("configuration");
+    const [activeTabKey, setActiveTabKey] = useState("users");
     const [configurationTabKey, setConfigurationTabKey] = useState<ConfigurationTabKey>("channels");
     const [pricingTabKey, setPricingTabKey] = useState("storyBible");
     const [identityAuthTabKey, setIdentityAuthTabKey] = useState<IdentityAuthTabKey>("oauth");
-    const [expandedMenuKeys, setExpandedMenuKeys] = useState<string[]>(["configuration"]);
+    const [expandedMenuKeys, setExpandedMenuKeys] = useState<string[]>([]);
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
     const [pendingChannelLeaveTarget, setPendingChannelLeaveTarget] = useState<{ tab: string; sub?: string } | null>(null);
     const [savingChannelsBeforeLeave, setSavingChannelsBeforeLeave] = useState(false);
@@ -836,6 +836,7 @@ function UserManagement() {
     const statisticsQuery = useQuery({
         queryKey: ["admin-user-statistics", filterTeamId],
         queryFn: () => getServerUserStatistics(filterTeamId),
+        refetchInterval: 30_000,
     });
     // 趋势图跟随搜索区的时间范围；没选范围时默认最近 30 天（含今天）
     const trendRange = useMemo(() => {
@@ -1054,13 +1055,14 @@ function UserManagement() {
 
     return (
         <div>
-            <section className="mb-5 grid grid-cols-1 border border-[var(--studio-line)] bg-[var(--studio-surface)] sm:grid-cols-3" aria-label={translate("administration.userStatistics")}>
+            <section className="mb-5 grid grid-cols-1 gap-px border border-[var(--studio-line)] bg-[var(--studio-line)] sm:grid-cols-2 lg:grid-cols-4" aria-label={translate("administration.userStatistics")}>
                 {[
                     { label: translate("administration.totalUsers"), value: statisticsQuery.data?.totalUsers },
                     { label: translate("administration.newUsersThisMonth"), value: statisticsQuery.data?.monthlyNewUsers },
                     { label: translate("administration.newUsersToday"), value: statisticsQuery.data?.dailyNewUsers },
-                ].map((item, index) => (
-                    <div key={item.label} className={`min-w-0 px-5 py-4 ${index > 0 ? "border-t border-[var(--studio-line)] sm:border-l sm:border-t-0" : ""}`}>
+                    { label: translate("administration.onlineUsers"), value: statisticsQuery.data?.onlineUsers },
+                ].map((item) => (
+                    <div key={item.label} className="min-w-0 bg-[var(--studio-surface)] px-5 py-4">
                         <div className="text-sm text-[var(--studio-muted)]">{item.label}</div>
                         {statisticsQuery.isLoading ? <Skeleton.Input active size="small" className="mt-2 !h-8 !w-24" /> : <div className="mt-2 text-2xl font-semibold tabular-nums text-[var(--studio-ink)]">{item.value?.toLocaleString(currentLanguageTag()) ?? "--"}</div>}
                     </div>

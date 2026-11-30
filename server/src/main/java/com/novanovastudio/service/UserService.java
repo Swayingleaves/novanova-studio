@@ -160,6 +160,9 @@ public class UserService {
     /** 响应式事务操作器 */
     private final TransactionalOperator transactionalOperator;
 
+    /** 在线用户统计服务 */
+    private final OnlineUserService onlineUserService;
+
     /**
      * 初始化管理员账号
      */
@@ -608,12 +611,17 @@ public class UserService {
         LocalDate today = LocalDate.now(USER_STATISTICS_TIME_ZONE);
         OffsetDateTime dayStart = today.atStartOfDay(USER_STATISTICS_TIME_ZONE).toOffsetDateTime();
         OffsetDateTime monthStart = today.withDayOfMonth(1).atStartOfDay(USER_STATISTICS_TIME_ZONE).toOffsetDateTime();
-        return userRepository.getUserStatistics(monthStart, dayStart)
-                .map(statistics -> new UserDtos.UserStatisticsResponse(
-                        statistics.totalUsers(), statistics.monthlyNewUsers(), statistics.dailyNewUsers()))
+        return Mono.zip(
+                        userRepository.getUserStatistics(monthStart, dayStart),
+                        onlineUserService.countOnlineUsers())
+                .map(tuple -> {
+                    UserRepository.UserStatistics statistics = tuple.getT1();
+                    return new UserDtos.UserStatisticsResponse(
+                            statistics.totalUsers(), statistics.monthlyNewUsers(), statistics.dailyNewUsers(), tuple.getT2());
+                })
                 .doOnSuccess(statistics -> log.info(
-                        "查询用户统计成功: totalUsers={}, monthlyNewUsers={}, dailyNewUsers={}",
-                        statistics.totalUsers(), statistics.monthlyNewUsers(), statistics.dailyNewUsers()));
+                        "查询用户统计成功: totalUsers={}, monthlyNewUsers={}, dailyNewUsers={}, onlineUsers={}",
+                        statistics.totalUsers(), statistics.monthlyNewUsers(), statistics.dailyNewUsers(), statistics.onlineUsers()));
     }
 
     /**
