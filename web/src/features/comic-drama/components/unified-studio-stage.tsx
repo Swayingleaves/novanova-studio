@@ -22,6 +22,7 @@ import {
     Pause,
     Play,
     Plus,
+    RefreshCw,
     SkipBack,
     SkipForward,
     SlidersHorizontal,
@@ -1178,6 +1179,16 @@ export function UnifiedStudioStage({
                                                                 </Tooltip>
                                                             </div>
                                                             <div className="flex items-center gap-1">
+                                                                {media?.mediaType === "video" && (media.status === "completed" || media.status === "needsUpdate") && readComicDramaMediaUrl(media.resultData) ? (
+                                                                    <Button
+                                                                        size="small"
+                                                                        type="text"
+                                                                        icon={<RefreshCw className="size-3" />}
+                                                                        onClick={(e) => { e.stopPropagation(); setGenerationShotIds([shot.id]); }}
+                                                                    >
+                                                                        重生成
+                                                                    </Button>
+                                                                ) : null}
                                                                 <Button size="small" type="text" onClick={(e) => { e.stopPropagation(); handleMentionShot(shot.id); }}>
                                                                     @AI
                                                                 </Button>
@@ -1275,9 +1286,22 @@ export function UnifiedStudioStage({
 
                                                     {/* 四栏响应式主体：画面预览 | 剧情与运镜 | 关联资产与光影 | 最终视频提示词 */}
                                                     <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-[176px_minmax(0,1.4fr)_minmax(200px,0.85fr)] 2xl:grid-cols-[188px_minmax(0,1.45fr)_minmax(220px,0.85fr)_minmax(260px,1fr)]">
-                                                        {/* 第 1 栏：视频/分镜图预览槽（垂直居中） */}
+                                                        {/* 第 1 栏：视频/分镜图预览槽（垂直居中，完成后下方提供重新生成入口） */}
                                                         <div className="flex flex-col items-center justify-center gap-1.5">
                                                             {renderShotThumb(shot, media, false)}
+                                                            {media?.mediaType === "video" && (media.status === "completed" || media.status === "needsUpdate") && readComicDramaMediaUrl(media.resultData) ? (
+                                                                <Button
+                                                                    size="small"
+                                                                    icon={<RefreshCw className="size-3" />}
+                                                                    onClick={(e) => {
+                                                                        e.stopPropagation();
+                                                                        setGenerationShotIds([shot.id]);
+                                                                    }}
+                                                                    className="w-full!"
+                                                                >
+                                                                    重新生成
+                                                                </Button>
+                                                            ) : null}
                                                         </div>
 
                                                         {/* 第 2 栏：画面描述、对白与运镜调度 */}
