@@ -132,7 +132,8 @@ export function EmailCampaignManagement() {
         try {
             await updateEmailServiceSettings({
                 smtpHost: values.smtpHost?.trim() || "", smtpPort: values.smtpPort, smtpUsername: values.smtpUsername?.trim() || "",
-                smtpPassword: values.smtpPassword?.trim() || "", fromEmail: values.fromEmail?.trim() || "", allowedSuffixes: values.allowedSuffixes?.trim() || "",
+                smtpPassword: values.smtpPassword?.trim() || "", fromEmail: values.fromEmail?.trim() || "",
+                fromName: values.fromName?.trim() || "", allowedSuffixes: values.allowedSuffixes?.trim() || "",
             });
             message.success("邮件配置已保存");
             setServiceOpen(false);
@@ -254,7 +255,7 @@ export function EmailCampaignManagement() {
                 <div className="flex gap-2"><Button icon={<Settings size={16} aria-hidden="true" />} onClick={() => setServiceOpen(true)}>邮件配置</Button><Button icon={<RefreshCw size={16} aria-hidden="true" />} onClick={refresh} loading={campaignsQuery.isFetching}>刷新</Button><Button type="primary" icon={<MailPlus size={16} aria-hidden="true" />} disabled={!settings?.configured} onClick={openCompose}>新建邮件</Button></div>
             </div>
             {settingsQuery.isError && <Alert type="error" showIcon title="群发配置加载失败" action={<Button onClick={() => void settingsQuery.refetch()}>重试</Button>} />}
-            {settings && <Alert showIcon type={settings.configured ? "info" : "warning"} title={settings.configured ? `发件人：${settings.fromEmail}` : "尚未配置邮件服务器与发件人地址，请先点击「邮件配置」"}
+            {settings && <Alert showIcon type={settings.configured ? "info" : "warning"} title={settings.configured ? `发件人：${settings.fromName ? `${settings.fromName} <${settings.fromEmail}>` : settings.fromEmail}` : "尚未配置邮件服务器与发件人地址，请先点击「邮件配置」"}
                 description={`发送间隔至少${settings.minimumIntervalSeconds}秒，连续一分钟最多${settings.maximumPerMinute}封，连续一小时最多${settings.maximumPerHour}封。额度由所有群发任务共享，达到上限后继续排队。`} />}
             {campaignsQuery.isError && <Alert type="error" showIcon title="发送记录加载失败" action={<Button onClick={() => void campaignsQuery.refetch()}>重试</Button>} />}
             <Table<EmailCampaign> rowKey="id" columns={columns} dataSource={campaignsQuery.data?.campaigns || []} loading={campaignsQuery.isPending} scroll={{ x: 1100 }}
@@ -282,6 +283,10 @@ export function EmailCampaignManagement() {
                         </Form.Item>
                         <Form.Item name="fromEmail" label="发件人邮箱" rules={[{ validator: async (_, value: string) => { if (!value?.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())) return; throw new Error("请输入有效的发件人邮箱"); } }]}>
                             <Input maxLength={320} placeholder="name@example.com" />
+                        </Form.Item>
+                        <Form.Item name="fromName" label="发件人名称" extra="收件人看到的发件人显示名称，留空则只显示发件人邮箱。"
+                            rules={[{ validator: async (_, value: string) => { if (!value || !/[\r\n]/.test(value)) return; throw new Error("发件人名称不能包含换行"); } }]}>
+                            <Input maxLength={120} placeholder="例如 Novanova Studio" />
                         </Form.Item>
                         <Form.Item name="allowedSuffixes" label="允许注册的邮箱后缀" extra="多个后缀用英文逗号、中文逗号或换行分隔，支持 qq.com 或 @qq.com。留空或包含 * 表示不限制。已有账号登录和绑定不受影响。">
                             <Input.TextArea rows={4} maxLength={4000} showCount />

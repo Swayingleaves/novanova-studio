@@ -24,10 +24,11 @@ public final class EmailSettingsDtos {
      * @param smtpUsername SMTP 登录用户名
      * @param passwordConfigured 是否已保存登录密码或授权码
      * @param fromEmail 发件人邮箱
+     * @param fromName 发件人名称
      * @param allowedSuffixes 允许注册的邮箱后缀
      */
     public record EmailServiceSettings(String smtpHost, int smtpPort, String smtpUsername, boolean passwordConfigured,
-                                        String fromEmail, String allowedSuffixes) {
+                                        String fromEmail, String fromName, String allowedSuffixes) {
     }
 
     /**
@@ -38,6 +39,7 @@ public final class EmailSettingsDtos {
      * @param smtpUsername SMTP 登录用户名
      * @param smtpPassword SMTP 登录密码或授权码，留空表示不修改
      * @param fromEmail 发件人邮箱
+     * @param fromName 发件人名称，留空则只显示发件人邮箱
      * @param allowedSuffixes 允许注册的邮箱后缀
      */
     public record UpdateEmailServiceSettings(
@@ -53,6 +55,8 @@ public final class EmailSettingsDtos {
             String smtpPassword,
             @Size(max = 320, message = "business.emailFromInvalid")
             String fromEmail,
+            @Size(max = 120, message = "business.emailFromNameInvalid")
+            String fromName,
             @Size(max = 4000, message = "business.emailAllowedSuffixesTooLong")
             String allowedSuffixes) {
     }

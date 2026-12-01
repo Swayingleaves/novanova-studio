@@ -4,6 +4,7 @@ import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.config.NovanovaProperties;
+import com.novanovastudio.config.PlatformJavaMailSender;
 import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
 import java.net.URI;
@@ -65,7 +66,8 @@ public class TeamInvitationMailService {
             try {
                 MimeMessage message = mailSender.createMimeMessage();
                 MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
-                helper.setFrom(properties.emailSettings().fromEmail());
+                NovanovaProperties.RuntimeEmailSettings emailSettings = properties.emailSettings();
+                PlatformJavaMailSender.applyFrom(helper, emailSettings.fromEmail(), emailSettings.fromName());
                 helper.setTo(email);
                 helper.setSubject(MAIL_BRAND_NAME + " 团队邀请");
                 helper.setText(buildInvitationEmailHtml(teamName, inviterName, invitationUrl), true);

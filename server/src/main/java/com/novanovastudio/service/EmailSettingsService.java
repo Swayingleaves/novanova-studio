@@ -86,7 +86,8 @@ public class EmailSettingsService {
         return requirePlatformAdministrator().then(Mono.defer(repository::find))
                 .switchIfEmpty(Mono.error(missing()))
                 .map(row -> toView(row.settings().smtpHost(), row.settings().smtpPort(), row.settings().smtpUsername(),
-                        StringUtils.hasText(row.settings().smtpPassword()), row.settings().fromEmail(), row.settings().allowedSuffixes()));
+                        StringUtils.hasText(row.settings().smtpPassword()), row.settings().fromEmail(), row.settings().fromName(),
+                        row.settings().allowedSuffixes()));
     }
 
     /**
@@ -103,9 +104,9 @@ public class EmailSettingsService {
                 .flatMap(this::decryptRow)
                 .doOnNext(row -> {
                     apply(row.settings(), row.updatedAt());
-                    log.info("保存邮件服务配置: host={}, port={}, username={}, from={}, passwordConfigured={}",
+                    log.info("保存邮件服务配置: host={}, port={}, username={}, from={}, fromName={}, passwordConfigured={}",
                             row.settings().smtpHost(), row.settings().smtpPort(), row.settings().smtpUsername(),
-                            row.settings().fromEmail(), StringUtils.hasText(row.settings().smtpPassword()));
+                            row.settings().fromEmail(), row.settings().fromName(), StringUtils.hasText(row.settings().smtpPassword()));
                 })
                 .map(row -> toView(row.settings()));
     }
@@ -140,9 +141,9 @@ public class EmailSettingsService {
                 appliedAt = updatedAt;
             }
             if (!settings.equals(previous)) {
-                log.info("已应用邮件服务配置: host={}, port={}, username={}, from={}, passwordConfigured={}",
+                log.info("已应用邮件服务配置: host={}, port={}, username={}, from={}, fromName={}, passwordConfigured={}",
                         settings.smtpHost(), settings.smtpPort(), settings.smtpUsername(), settings.fromEmail(),
-                        StringUtils.hasText(settings.smtpPassword()));
+                        settings.fromName(), StringUtils.hasText(settings.smtpPassword()));
             }
         }
     }
@@ -157,6 +158,7 @@ public class EmailSettingsService {
         String host = text(request.smtpHost());
         String username = text(request.smtpUsername());
         String from = text(request.fromEmail());
+        String fromName = text(request.fromName());
         String suffixes = normalizeSuffixes(request.allowedSuffixes());
         String password = text(request.smtpPassword());
         if (request.smtpPort() == null || request.smtpPort() < 1 || request.smtpPort() > 65535) {
@@ -174,10 +176,13 @@ public class EmailSettingsService {
         if (!from.isEmpty() && (from.length() > 320 || !from.matches(EMAIL_PATTERN))) {
             throw invalid("business.emailFromInvalid");
         }
+        if (fromName.length() > 120 || hasLineBreak(fromName)) {
+            throw invalid("business.emailFromNameInvalid");
+        }
         if (suffixes.length() > 4000) {
             throw invalid("business.emailAllowedSuffixesTooLong");
         }
-        return new NovanovaProperties.RuntimeEmailSettings(host, request.smtpPort(), username, password, from, suffixes);
+        return new NovanovaProperties.RuntimeEmailSettings(host, request.smtpPort(), username, password, from, fromName, suffixes);
     }
 
     /**
@@ -220,7 +225,7 @@ public class EmailSettingsService {
      */
     private static EmailSettingsDtos.EmailServiceSettings toView(NovanovaProperties.RuntimeEmailSettings settings) {
         return toView(settings.smtpHost(), settings.smtpPort(), settings.smtpUsername(),
-                StringUtils.hasText(settings.smtpPassword()), settings.fromEmail(), settings.allowedSuffixes());
+                StringUtils.hasText(settings.smtpPassword()), settings.fromEmail(), settings.fromName(), settings.allowedSuffixes());
     }
 
     /**
@@ -231,12 +236,14 @@ public class EmailSettingsService {
      * @param smtpUsername String SMTP 登录用户名
      * @param passwordConfigured boolean 是否已保存授权码
      * @param fromEmail String 发件人邮箱
+     * @param fromName String 发件人名称
      * @param allowedSuffixes String 注册邮箱后缀
      * @return EmailServiceSettings 管理后台响应
      */
     private static EmailSettingsDtos.EmailServiceSettings toView(String smtpHost, int smtpPort, String smtpUsername,
-            boolean passwordConfigured, String fromEmail, String allowedSuffixes) {
-        return new EmailSettingsDtos.EmailServiceSettings(smtpHost, smtpPort, smtpUsername, passwordConfigured, fromEmail, allowedSuffixes);
+            boolean passwordConfigured, String fromEmail, String fromName, String allowedSuffixes) {
+        return new EmailSettingsDtos.EmailServiceSettings(smtpHost, smtpPort, smtpUsername, passwordConfigured,
+                fromEmail, text(fromName), allowedSuffixes);
     }
 
     /**
@@ -247,7 +254,8 @@ public class EmailSettingsService {
      * @return StoredEmailSettings 落库配置
      */
     private static StoredEmailSettings stored(NovanovaProperties.RuntimeEmailSettings plain, String ciphertext) {
-        return new StoredEmailSettings(plain.smtpHost(), plain.smtpPort(), plain.smtpUsername(), ciphertext, plain.fromEmail(), plain.allowedSuffixes());
+        return new StoredEmailSettings(plain.smtpHost(), plain.smtpPort(), plain.smtpUsername(), ciphertext,
+                plain.fromEmail(), plain.fromName(), plain.allowedSuffixes());
     }
 
     /**
@@ -259,7 +267,7 @@ public class EmailSettingsService {
      */
     private static NovanovaProperties.RuntimeEmailSettings runtime(StoredEmailSettings stored, String plainPassword) {
         return new NovanovaProperties.RuntimeEmailSettings(stored.smtpHost(), stored.smtpPort(), stored.smtpUsername(),
-                plainPassword, stored.fromEmail(), stored.allowedSuffixes());
+                plainPassword, stored.fromEmail(), stored.fromName(), stored.allowedSuffixes());
     }
 
     /**
@@ -290,6 +298,16 @@ public class EmailSettingsService {
      */
     private static boolean hasWhitespace(String value) {
         return value.chars().anyMatch(Character::isWhitespace);
+    }
+
+    /**
+     * 判断文本是否包含换行符，避免邮件头注入。
+     *
+     * @param value String 待检查文本
+     * @return boolean 是否包含换行符
+     */
+    private static boolean hasLineBreak(String value) {
+        return value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0;
     }
 
     /**

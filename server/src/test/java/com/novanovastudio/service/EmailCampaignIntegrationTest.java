@@ -70,6 +70,8 @@ class EmailCampaignIntegrationTest {
     private EmailCampaignDispatcher dispatcher;
     /** 测试独立全局限制。 */
     private EmailCampaignProperties limits;
+    /** 运行时邮件配置。 */
+    private NovanovaProperties runtimeProperties;
     /** 外部媒体下载由模拟对象隔离。 */
     private PersistenceService media;
     /** 外部邮件发送由模拟对象隔离。 */
@@ -97,15 +99,15 @@ class EmailCampaignIntegrationTest {
         var factory = new TeamDatabaseConfiguration.ScopedConnectionFactory(original);
         repository = new EmailCampaignRepository(DatabaseClient.create(factory));
         transactions = TransactionalOperator.create(new R2dbcTransactionManager(factory));
-        var properties = new NovanovaProperties();
-        properties.replaceEmailSettings(NovanovaProperties.RuntimeEmailSettings.defaults()
-                .withSmtpHost("mock-smtp").withFromEmail("sender@example.com"));
+        runtimeProperties = new NovanovaProperties();
+        runtimeProperties.replaceEmailSettings(NovanovaProperties.RuntimeEmailSettings.defaults()
+                .withSmtpHost("mock-smtp").withFromEmail("sender@example.com").withFromName("Novanova Studio"));
         limits = new EmailCampaignProperties();
         media = mock(PersistenceService.class);
         sender = mock(JavaMailSender.class);
         when(sender.createMimeMessage()).thenAnswer(ignored -> new MimeMessage(Session.getInstance(new Properties())));
-        service = new EmailCampaignService(repository, new CurrentUserProvider(), media, limits, properties, transactions);
-        dispatcher = new EmailCampaignDispatcher(repository, limits, sender, transactions);
+        service = new EmailCampaignService(repository, new CurrentUserProvider(), media, limits, runtimeProperties, transactions);
+        dispatcher = new EmailCampaignDispatcher(repository, limits, runtimeProperties, sender, transactions);
     }
 
     /** 验证全部有邮箱用户包含禁用用户且排除无邮箱用户，提交后名单保持不变。 */
@@ -286,7 +288,7 @@ class EmailCampaignIntegrationTest {
     @Test
     void concurrentDispatchAndMinimumIntervalShareOneGlobalSlot() {
         var campaign = run(service.createCampaign(request("all", List.of(), "<p>跨实例发送</p>")));
-        var secondDispatcher = new EmailCampaignDispatcher(repository, limits, sender, transactions);
+        var secondDispatcher = new EmailCampaignDispatcher(repository, limits, runtimeProperties, sender, transactions);
         run(Mono.when(dispatcher.dispatch(), secondDispatcher.dispatch()));
         run(dispatcher.dispatch());
         verify(sender, times(1)).send(any(MimeMessage.class));
@@ -340,7 +342,7 @@ class EmailCampaignIntegrationTest {
         assertTrue(run(service.listDeliveries(campaign.id(), 1, 20, "failed")).deliveries().getFirst().errorMessage().contains("认证失败"));
         allowNextInterval();
         run(dispatcher.dispatch());
-        var restartedDispatcher = new EmailCampaignDispatcher(repository, limits, sender, transactions);
+        var restartedDispatcher = new EmailCampaignDispatcher(repository, limits, runtimeProperties, sender, transactions);
         run(restartedDispatcher.dispatch());
         verify(sender, times(2)).send(any(MimeMessage.class));
     }
@@ -420,7 +422,7 @@ class EmailCampaignIntegrationTest {
         var campaign = run(service.createCampaign(request("selected", List.of(80002L), "<p>结果保存失败</p>")));
         var failingRepository = spy(repository);
         doReturn(Mono.error(new IllegalStateException("模拟数据库写入中断"))).when(failingRepository).finishDelivery(anyLong(), anyString(), nullable(String.class));
-        var failingDispatcher = new EmailCampaignDispatcher(failingRepository, limits, sender, transactions);
+        var failingDispatcher = new EmailCampaignDispatcher(failingRepository, limits, runtimeProperties, sender, transactions);
         run(failingDispatcher.dispatch());
         assertEquals(1, run(repository.countDeliveries(campaign.id(), "sending")));
         run(dispatcher.dispatch());

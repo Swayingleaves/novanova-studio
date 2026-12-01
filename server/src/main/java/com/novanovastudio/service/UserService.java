@@ -7,6 +7,7 @@ import com.novanovastudio.security.TeamScope;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
+import com.novanovastudio.config.PlatformJavaMailSender;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.CreditDtos;
 import com.novanovastudio.dto.UserDtos;
@@ -1070,7 +1071,8 @@ public class UserService {
             try {
                 MimeMessage message = mailSender.createMimeMessage();
                 MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
-                helper.setFrom(properties.emailSettings().fromEmail());
+                NovanovaProperties.RuntimeEmailSettings emailSettings = properties.emailSettings();
+                PlatformJavaMailSender.applyFrom(helper, emailSettings.fromEmail(), emailSettings.fromName());
                 helper.setTo(email);
                 helper.setSubject(MAIL_BRAND_NAME + " 重置密码");
                 helper.setText(buildPasswordResetEmailHtml(resetUrl), true);
@@ -1166,7 +1168,8 @@ public class UserService {
                 // 组装邮件主题和正文，并通过JavaMail发送验证码。
                 MimeMessage message = mailSender.createMimeMessage();
                 MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
-                helper.setFrom(properties.emailSettings().fromEmail());
+                NovanovaProperties.RuntimeEmailSettings emailSettings = properties.emailSettings();
+                PlatformJavaMailSender.applyFrom(helper, emailSettings.fromEmail(), emailSettings.fromName());
                 helper.setTo(email);
                 helper.setSubject(MAIL_BRAND_NAME + " 登录验证码");
                 helper.setText(buildVerificationEmailHtml(code), true);

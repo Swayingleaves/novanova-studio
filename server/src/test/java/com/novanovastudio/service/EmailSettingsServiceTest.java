@@ -11,16 +11,22 @@ import static org.mockito.Mockito.when;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.SensitiveDataCrypto;
 import com.novanovastudio.config.NovanovaProperties;
+import com.novanovastudio.config.PlatformJavaMailSender;
 import com.novanovastudio.dto.EmailSettingsDtos;
 import com.novanovastudio.repository.EmailSettingsRepository;
 import com.novanovastudio.repository.EmailSettingsRepository.EmailSettingsRow;
 import com.novanovastudio.repository.EmailSettingsRepository.StoredEmailSettings;
 import com.novanovastudio.security.CurrentUser;
 import com.novanovastudio.security.CurrentUserProvider;
+import jakarta.mail.Session;
+import jakarta.mail.internet.InternetAddress;
+import jakarta.mail.internet.MimeMessage;
 import java.time.OffsetDateTime;
+import java.util.Properties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.mail.javamail.MimeMessageHelper;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
@@ -56,7 +62,7 @@ class EmailSettingsServiceTest {
         properties = new NovanovaProperties();
         properties.getApp().setSecretKey(SECRET);
         existingCiphertext = SensitiveDataCrypto.encrypt("secret-auth", SECRET);
-        StoredEmailSettings stored = new StoredEmailSettings("smtp.qq.com", 465, "user@qq.com", existingCiphertext, "user@qq.com", "qq.com");
+        StoredEmailSettings stored = new StoredEmailSettings("smtp.qq.com", 465, "user@qq.com", existingCiphertext, "user@qq.com", "Novanova Studio", "qq.com");
         when(repository.find()).thenReturn(Mono.just(new EmailSettingsRow(stored, OffsetDateTime.parse("2026-11-10T10:00:00Z"))));
         when(repository.update(org.mockito.ArgumentMatchers.any())).thenAnswer(invocation -> Mono.just(
                 new EmailSettingsRow(invocation.getArgument(0), OffsetDateTime.parse("2026-11-10T10:00:01Z"))));
@@ -99,12 +105,48 @@ class EmailSettingsServiceTest {
     @Test
     void shouldRejectInvalidSender() {
         EmailSettingsDtos.UpdateEmailServiceSettings request = new EmailSettingsDtos.UpdateEmailServiceSettings(
-                "smtp.qq.com", 465, "user@qq.com", "", "not-an-email", "qq.com");
+                "smtp.qq.com", 465, "user@qq.com", "", "not-an-email", "Novanova Studio", "qq.com");
         StepVerifier.create(asAdmin(service.updateSettings(request)))
                 .expectErrorMatches(error -> error instanceof BusinessException business
                         && "business.emailFromInvalid".equals(business.getSystemMessage().key()))
                 .verify();
         verify(repository, never()).update(org.mockito.ArgumentMatchers.any());
+    }
+
+    /** 发件人名称包含换行或超长时拒绝保存，正常名称去首尾空白后落库并写入运行时。 */
+    @Test
+    void shouldValidateAndSaveFromName() {
+        EmailSettingsDtos.UpdateEmailServiceSettings invalidRequest = new EmailSettingsDtos.UpdateEmailServiceSettings(
+                "smtp.qq.com", 465, "user@qq.com", "", "user@qq.com", "Novanova\nStudio", "qq.com");
+        StepVerifier.create(asAdmin(service.updateSettings(invalidRequest)))
+                .expectErrorMatches(error -> error instanceof BusinessException business
+                        && "business.emailFromNameInvalid".equals(business.getSystemMessage().key()))
+                .verify();
+        verify(repository, never()).update(org.mockito.ArgumentMatchers.any());
+
+        EmailSettingsDtos.UpdateEmailServiceSettings validRequest = new EmailSettingsDtos.UpdateEmailServiceSettings(
+                "smtp.qq.com", 465, "user@qq.com", "", "user@qq.com", "  星火创作平台  ", "qq.com");
+        StepVerifier.create(asAdmin(service.updateSettings(validRequest)))
+                .assertNext(settings -> assertEquals("星火创作平台", settings.fromName()))
+                .verifyComplete();
+        assertEquals("星火创作平台", savedSettings().fromName());
+        assertEquals("星火创作平台", properties.emailSettings().fromName());
+    }
+
+    /** 设置发件人名称时写入 MIME 个人名称，留空时只保留邮箱地址。 */
+    @Test
+    void shouldApplyOptionalFromNameToMimeMessage() throws Exception {
+        MimeMessage namedMessage = new MimeMessage(Session.getInstance(new Properties()));
+        PlatformJavaMailSender.applyFrom(new MimeMessageHelper(namedMessage, false, "UTF-8"), "noreply@example.com", "星火创作平台");
+        InternetAddress namedFrom = (InternetAddress) namedMessage.getFrom()[0];
+        assertEquals("noreply@example.com", namedFrom.getAddress());
+        assertEquals("星火创作平台", namedFrom.getPersonal());
+
+        MimeMessage plainMessage = new MimeMessage(Session.getInstance(new Properties()));
+        PlatformJavaMailSender.applyFrom(new MimeMessageHelper(plainMessage, false, "UTF-8"), "noreply@example.com", "   ");
+        InternetAddress plainFrom = (InternetAddress) plainMessage.getFrom()[0];
+        assertEquals("noreply@example.com", plainFrom.getAddress());
+        assertEquals(null, plainFrom.getPersonal());
     }
 
     /** 普通用户和团队空间不能修改全站邮件配置。 */
@@ -138,7 +180,7 @@ class EmailSettingsServiceTest {
      * @return UpdateEmailServiceSettings 保存请求
      */
     private static EmailSettingsDtos.UpdateEmailServiceSettings request(String password, String suffixes) {
-        return new EmailSettingsDtos.UpdateEmailServiceSettings("smtp.qq.com", 465, "user@qq.com", password, "user@qq.com", suffixes);
+        return new EmailSettingsDtos.UpdateEmailServiceSettings("smtp.qq.com", 465, "user@qq.com", password, "user@qq.com", "Novanova Studio", suffixes);
     }
 
     /**

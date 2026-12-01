@@ -1,6 +1,8 @@
 package com.novanovastudio.task;
 
 import com.novanovastudio.config.EmailCampaignProperties;
+import com.novanovastudio.config.NovanovaProperties;
+import com.novanovastudio.config.PlatformJavaMailSender;
 import com.novanovastudio.entity.EmailCampaignRecords;
 import com.novanovastudio.repository.EmailCampaignRepository;
 import com.novanovastudio.service.EmailCampaignContentRenderer;
@@ -35,6 +37,8 @@ public class EmailCampaignDispatcher {
     private final EmailCampaignRepository repository;
     /** 全局群发限额。 */
     private final EmailCampaignProperties properties;
+    /** 运行时邮件配置，用于读取全局发件人名称。 */
+    private final NovanovaProperties runtimeProperties;
     /** 沿用已有邮件发送器及连接超时配置。 */
     private final JavaMailSender mailSender;
     /** 只在领取与记录结果时使用短事务。 */
@@ -95,7 +99,7 @@ public class EmailCampaignDispatcher {
         try {
             var message = mailSender.createMimeMessage();
             var helper = new MimeMessageHelper(message, !images.isEmpty(), "UTF-8");
-            helper.setFrom(dispatch.fromEmail());
+            PlatformJavaMailSender.applyFrom(helper, dispatch.fromEmail(), runtimeProperties.emailSettings().fromName());
             helper.setTo(dispatch.email());
             helper.setSubject(dispatch.subject());
             helper.setText(EmailCampaignContentRenderer.render(dispatch.bodyHtml()), true);

@@ -64,7 +64,8 @@ public class EmailCampaignService {
      * @return 管理员可见配置
      */
     public Mono<EmailCampaignDtos.Settings> getSettings() {
-        return requirePlatformAdministrator().map(user -> new EmailCampaignDtos.Settings(properties.emailSettings().configured(), properties.emailSettings().fromEmail(),
+        return requirePlatformAdministrator().map(user -> new EmailCampaignDtos.Settings(properties.emailSettings().configured(),
+                properties.emailSettings().fromEmail(), properties.emailSettings().fromName(),
                 campaignProperties.getMinimumIntervalSeconds(), campaignProperties.getMaximumPerMinute(),
                 campaignProperties.getMaximumPerHour(), campaignProperties.getMaximumActiveCampaigns()));
     }

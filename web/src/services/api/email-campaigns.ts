@@ -3,6 +3,7 @@ import { serverGet, serverPost } from "./server";
 export type EmailCampaignSettings = {
     configured: boolean;
     fromEmail: string;
+    fromName: string;
     minimumIntervalSeconds: number;
     maximumPerMinute: number;
     maximumPerHour: number;
@@ -56,6 +57,7 @@ export type EmailServiceSettings = {
     smtpUsername: string;
     passwordConfigured: boolean;
     fromEmail: string;
+    fromName: string;
     allowedSuffixes: string;
 };
 
@@ -65,6 +67,7 @@ export type UpdateEmailServiceSettings = {
     smtpUsername: string;
     smtpPassword: string;
     fromEmail: string;
+    fromName: string;
     allowedSuffixes: string;
 };
 

@@ -58,13 +58,14 @@ public final class EmailCampaignDtos {
 
     /**
      * @param configured 邮件连接与发件人配置是否齐全
-     * @param fromEmail 发件人
+     * @param fromEmail 发件人邮箱
+     * @param fromName 发件人名称
      * @param minimumIntervalSeconds 最小发送间隔秒数
      * @param maximumPerMinute 连续一分钟发送上限
      * @param maximumPerHour 连续一小时发送上限
      * @param maximumActiveCampaigns 同时排队任务上限
      */
-    public record Settings(boolean configured, String fromEmail, int minimumIntervalSeconds,
+    public record Settings(boolean configured, String fromEmail, String fromName, int minimumIntervalSeconds,
             int maximumPerMinute, int maximumPerHour, int maximumActiveCampaigns) { }
 
     /**
