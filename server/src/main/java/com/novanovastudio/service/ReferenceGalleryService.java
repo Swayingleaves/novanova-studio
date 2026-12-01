@@ -5,7 +5,9 @@ import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.ReferenceGalleryDtos;
 import com.novanovastudio.entity.ReferenceGalleryItem;
 import com.novanovastudio.repository.ReferenceGalleryRepository;
+import com.novanovastudio.security.AdminGuard;
 import com.novanovastudio.security.CurrentUserProvider;
+import com.novanovastudio.security.TeamScope;
 import java.time.OffsetDateTime;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -43,6 +45,9 @@ public class ReferenceGalleryService {
     /** 当前登录用户提供器。 */
     private final CurrentUserProvider currentUserProvider;
 
+    /** 管理员权限校验器。 */
+    private final AdminGuard adminGuard;
+
     /**
      * 分页查询参考图库条目及当前库的筛选项。
      *
@@ -64,20 +69,17 @@ public class ReferenceGalleryService {
                 page,
                 pageSize);
 
-        return currentUserProvider.optionalCurrentUser()
-                .map(user -> String.valueOf(user.id()))
-                .defaultIfEmpty("")
-                .flatMap(userId -> {
-                    String effectiveUserId = userId.isBlank() ? null : userId;
-                    Mono<List<ReferenceGalleryItem>> itemsMono = repository.listItems(query, effectiveUserId).collectList();
-                    Mono<Long> totalMono = repository.countItems(query, effectiveUserId);
-                    Mono<List<String>> categoriesMono = repository.listCategories(libraryType, query.styleGroup(), effectiveUserId).collectList();
-                    Mono<List<String>> subCategoriesMono = repository.listSubCategories(libraryType, query.category(), query.styleGroup(), effectiveUserId).collectList();
-                    Mono<List<String>> anglesMono = repository.listAngles(libraryType, effectiveUserId).collectList();
+        return resolveIsAdmin()
+                .flatMap(isAdmin -> {
+                    Mono<List<ReferenceGalleryItem>> itemsMono = repository.listItems(query).collectList();
+                    Mono<Long> totalMono = repository.countItems(query);
+                    Mono<List<String>> categoriesMono = repository.listCategories(libraryType, query.styleGroup()).collectList();
+                    Mono<List<String>> subCategoriesMono = repository.listSubCategories(libraryType, query.category(), query.styleGroup()).collectList();
+                    Mono<List<String>> anglesMono = repository.listAngles(libraryType).collectList();
 
                     return Mono.zip(itemsMono, totalMono, categoriesMono, subCategoriesMono, anglesMono)
                             .map(tuple -> new ReferenceGalleryDtos.ListItemsResponse(
-                                    tuple.getT1().stream().map(item -> toResponse(item, effectiveUserId)).toList(),
+                                    tuple.getT1().stream().map(item -> toResponse(item, isAdmin)).toList(),
                                     tuple.getT2(),
                                     page,
                                     pageSize,
@@ -88,7 +90,7 @@ public class ReferenceGalleryService {
     }
 
     /**
-     * 新增用户自定义参考图条目。
+     * 管理员新增参考图条目（对所有用户可见）。
      *
      * @param request 新增请求
      * @return 新增后的参考图响应
@@ -109,9 +111,9 @@ public class ReferenceGalleryService {
         }
         String finalThumbnailUrl = thumbnailUrl;
 
-        return currentUserProvider.currentUserId()
-                .map(String::valueOf)
-                .flatMap(userId -> {
+        return adminGuard.requireAdmin()
+                .flatMap(admin -> {
+                    String adminUserId = String.valueOf(admin.id());
                     OffsetDateTime now = OffsetDateTime.now();
                     ReferenceGalleryItem item = new ReferenceGalleryItem();
                     item.setId("ref_" + UUID.randomUUID().toString().replace("-", "").substring(0, 20));
@@ -125,20 +127,20 @@ public class ReferenceGalleryService {
                     item.setImageUrl(imageUrl);
                     item.setMetadata(request.metadata() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(request.metadata()));
                     item.setBuiltin(false);
-                    item.setUserId(userId);
+                    item.setUserId(adminUserId);
                     item.setStatus(1);
                     item.setSortOrder(0);
                     item.setCreatedAt(now);
                     item.setUpdatedAt(now);
 
                     return repository.insertItem(item)
-                            .doOnSuccess(saved -> log.info("用户新增参考图成功: userId={}, libraryType={}, id={}", userId, libraryType, saved.getId()))
-                            .map(saved -> toResponse(saved, userId));
+                            .doOnSuccess(saved -> log.info("管理员新增参考图成功: adminUserId={}, libraryType={}, id={}", adminUserId, libraryType, saved.getId()))
+                            .map(saved -> toResponse(saved, true));
                 });
     }
 
     /**
-     * 删除当前用户自建的参考图条目。
+     * 管理员删除非内置参考图条目。
      *
      * @param id 条目 ID
      * @return 完成信号
@@ -148,21 +150,24 @@ public class ReferenceGalleryService {
         if (normalizedId == null) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "参考图ID不能为空"));
         }
-        return currentUserProvider.currentUserId()
-                .map(String::valueOf)
-                .flatMap(userId -> repository.findById(normalizedId)
+        return adminGuard.requireAdmin()
+                .flatMap(admin -> repository.findById(normalizedId)
                         .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "参考图不存在")))
                         .flatMap(existing -> {
                             if (existing.isBuiltin()) {
                                 return Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED, "系统内置参考图不允许删除"));
                             }
-                            if (!userId.equals(existing.getUserId())) {
-                                return Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED, "无权删除他人的参考图"));
-                            }
-                            return repository.deleteUserItem(normalizedId, userId)
-                                    .doOnSuccess(rows -> log.info("用户删除参考图成功: userId={}, id={}, rows={}", userId, normalizedId, rows))
+                            return repository.deleteCustomItem(normalizedId)
+                                    .doOnSuccess(rows -> log.info("管理员删除参考图成功: adminUserId={}, id={}, rows={}", admin.id(), normalizedId, rows))
                                     .then();
                         }));
+    }
+
+    private Mono<Boolean> resolveIsAdmin() {
+        return currentUserProvider.optionalCurrentUser()
+                .flatMap(user -> TeamScope.current()
+                        .map(scope -> scope.teamId() > 0 ? "administrator".equals(scope.memberRole()) : "admin".equals(user.role())))
+                .defaultIfEmpty(false);
     }
 
     private String normalizeLibraryType(String rawType) {
@@ -193,8 +198,8 @@ public class ReferenceGalleryService {
         return trimmed.isEmpty() ? null : trimmed;
     }
 
-    private ReferenceGalleryDtos.ItemResponse toResponse(ReferenceGalleryItem item, String currentUserId) {
-        boolean owner = !item.isBuiltin() && currentUserId != null && currentUserId.equals(item.getUserId());
+    private ReferenceGalleryDtos.ItemResponse toResponse(ReferenceGalleryItem item, boolean isAdmin) {
+        boolean canManage = !item.isBuiltin() && isAdmin;
         return new ReferenceGalleryDtos.ItemResponse(
                 item.getId(),
                 item.getLibraryType(),
@@ -208,7 +213,7 @@ public class ReferenceGalleryService {
                 item.getImageUrl(),
                 item.getMetadata() == null ? Collections.emptyMap() : item.getMetadata(),
                 item.isBuiltin(),
-                owner,
+                canManage,
                 item.getCreatedAt() == null ? null : item.getCreatedAt().toString());
     }
 }

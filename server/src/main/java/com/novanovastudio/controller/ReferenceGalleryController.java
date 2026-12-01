@@ -2,6 +2,7 @@ package com.novanovastudio.controller;
 
 import com.novanovastudio.common.ApiResponse;
 import com.novanovastudio.dto.ReferenceGalleryDtos;
+import com.novanovastudio.security.RequireRole;
 import com.novanovastudio.service.ReferenceGalleryService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -55,11 +56,12 @@ public class ReferenceGalleryController {
     }
 
     /**
-     * 当前用户新增自定义参考图条目。
+     * 管理员新增参考图条目。
      *
      * @param request 新增参考图请求
      * @return 新增后的参考图信息
      */
+    @RequireRole("admin")
     @PostMapping("/referenceGallery/createItem")
     public Mono<ApiResponse<ReferenceGalleryDtos.ItemResponse>> createItem(
             @Valid @RequestBody ReferenceGalleryDtos.CreateItemRequest request) {
@@ -67,11 +69,12 @@ public class ReferenceGalleryController {
     }
 
     /**
-     * 当前用户删除自建参考图条目。
+     * 管理员删除自定义参考图条目。
      *
      * @param request 删除请求
      * @return 删除结果
      */
+    @RequireRole("admin")
     @PostMapping("/referenceGallery/deleteItem")
     public Mono<ApiResponse<String>> deleteItem(
             @Valid @RequestBody ReferenceGalleryDtos.DeleteItemRequest request) {

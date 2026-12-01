@@ -12,6 +12,8 @@ import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.ReferenceGalleryDtos;
 import com.novanovastudio.entity.ReferenceGalleryItem;
 import com.novanovastudio.repository.ReferenceGalleryRepository;
+import com.novanovastudio.security.AdminGuard;
+import com.novanovastudio.security.CurrentUser;
 import com.novanovastudio.security.CurrentUserProvider;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -30,7 +32,8 @@ class ReferenceGalleryServiceTest {
     void listItemsShouldRejectInvalidLibraryType() {
         ReferenceGalleryRepository repository = mock(ReferenceGalleryRepository.class);
         CurrentUserProvider userProvider = mock(CurrentUserProvider.class);
-        ReferenceGalleryService service = new ReferenceGalleryService(repository, userProvider);
+        AdminGuard adminGuard = mock(AdminGuard.class);
+        ReferenceGalleryService service = new ReferenceGalleryService(repository, userProvider, adminGuard);
 
         assertThatThrownBy(() -> service.listItems(new ReferenceGalleryDtos.ListItemsQuery("unknown", null, null, null, null, false, null, 1, 24)))
                 .isInstanceOf(BusinessException.class)
@@ -42,7 +45,8 @@ class ReferenceGalleryServiceTest {
     void listItemsShouldClampPageSizeAndReturnCategories() {
         ReferenceGalleryRepository repository = mock(ReferenceGalleryRepository.class);
         CurrentUserProvider userProvider = mock(CurrentUserProvider.class);
-        ReferenceGalleryService service = new ReferenceGalleryService(repository, userProvider);
+        AdminGuard adminGuard = mock(AdminGuard.class);
+        ReferenceGalleryService service = new ReferenceGalleryService(repository, userProvider, adminGuard);
 
         ReferenceGalleryItem item = new ReferenceGalleryItem();
         item.setId("builtin_pose_1");
@@ -56,11 +60,11 @@ class ReferenceGalleryServiceTest {
         item.setBuiltin(true);
 
         when(userProvider.optionalCurrentUser()).thenReturn(Mono.empty());
-        when(repository.listItems(any(), eq(null))).thenReturn(Flux.just(item));
-        when(repository.countItems(any(), eq(null))).thenReturn(Mono.just(1L));
-        when(repository.listCategories("pose", null, null)).thenReturn(Flux.just("全身单人・标准系"));
-        when(repository.listSubCategories("pose", null, null, null)).thenReturn(Flux.just("站姿"));
-        when(repository.listAngles("pose", null)).thenReturn(Flux.just("正面"));
+        when(repository.listItems(any())).thenReturn(Flux.just(item));
+        when(repository.countItems(any())).thenReturn(Mono.just(1L));
+        when(repository.listCategories("pose", null)).thenReturn(Flux.just("全身单人・标准系"));
+        when(repository.listSubCategories("pose", null, null)).thenReturn(Flux.just("站姿"));
+        when(repository.listAngles("pose")).thenReturn(Flux.just("正面"));
 
         ReferenceGalleryDtos.ListItemsResponse response = service
                 .listItems(new ReferenceGalleryDtos.ListItemsQuery("POSE", null, null, null, null, false, null, 0, 500))
@@ -78,16 +82,35 @@ class ReferenceGalleryServiceTest {
     }
 
     @Test
+    void createItemShouldRequireAdminPermission() {
+        ReferenceGalleryRepository repository = mock(ReferenceGalleryRepository.class);
+        CurrentUserProvider userProvider = mock(CurrentUserProvider.class);
+        AdminGuard adminGuard = mock(AdminGuard.class);
+        ReferenceGalleryService service = new ReferenceGalleryService(repository, userProvider, adminGuard);
+
+        when(adminGuard.requireAdmin()).thenReturn(Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED, "无权限")));
+
+        ReferenceGalleryDtos.CreateItemRequest request = new ReferenceGalleryDtos.CreateItemRequest(
+                "pose", "测试姿势", "全身", "站姿", List.of("站姿"), null, null, "/img/test.png", null);
+
+        assertThatThrownBy(() -> service.createItem(request).block())
+                .isInstanceOf(BusinessException.class)
+                .extracting(error -> ((BusinessException) error).getCode())
+                .isEqualTo(ErrorCode.PERMISSION_DENIED);
+    }
+
+    @Test
     void deleteItemShouldForbidDeletingBuiltinItem() {
         ReferenceGalleryRepository repository = mock(ReferenceGalleryRepository.class);
         CurrentUserProvider userProvider = mock(CurrentUserProvider.class);
-        ReferenceGalleryService service = new ReferenceGalleryService(repository, userProvider);
+        AdminGuard adminGuard = mock(AdminGuard.class);
+        ReferenceGalleryService service = new ReferenceGalleryService(repository, userProvider, adminGuard);
 
         ReferenceGalleryItem builtin = new ReferenceGalleryItem();
         builtin.setId("builtin_pose_1");
         builtin.setBuiltin(true);
 
-        when(userProvider.currentUserId()).thenReturn(Mono.just(100L));
+        when(adminGuard.requireAdmin()).thenReturn(Mono.just(new CurrentUser(1L, "admin@admin.com", "admin", 1)));
         when(repository.findById("builtin_pose_1")).thenReturn(Mono.just(builtin));
 
         assertThatThrownBy(() -> service.deleteItem("builtin_pose_1").block())

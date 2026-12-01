@@ -32,14 +32,13 @@ public class ReferenceGalleryRepository {
     private final DatabaseClient databaseClient;
 
     /**
-     * 分页查询当前用户可见的参考图库条目。
+     * 分页查询参考图库条目（系统内置与管理员新增均对全部用户可见）。
      *
-     * @param query  查询条件
-     * @param userId 当前登录用户 ID（可空，仅查看系统内置）
+     * @param query 查询条件
      * @return 条目记录流
      */
-    public Flux<ReferenceGalleryItem> listItems(ReferenceGalleryDtos.ListItemsQuery query, String userId) {
-        QueryParts parts = buildWhere(query, userId);
+    public Flux<ReferenceGalleryItem> listItems(ReferenceGalleryDtos.ListItemsQuery query) {
+        QueryParts parts = buildWhere(query);
         int limit = Math.max(1, query.pageSize());
         int offset = (Math.max(1, query.page()) - 1) * limit;
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
@@ -61,12 +60,11 @@ public class ReferenceGalleryRepository {
     /**
      * 统计符合条件的参考图库条目总数。
      *
-     * @param query  查询条件
-     * @param userId 当前登录用户 ID
+     * @param query 查询条件
      * @return 条目总数
      */
-    public Mono<Long> countItems(ReferenceGalleryDtos.ListItemsQuery query, String userId) {
-        QueryParts parts = buildWhere(query, userId);
+    public Mono<Long> countItems(ReferenceGalleryDtos.ListItemsQuery query) {
+        QueryParts parts = buildWhere(query);
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql(
                 "SELECT COUNT(1) AS total FROM reference_gallery_items " + parts.where());
         spec = bindQuery(spec, parts);
@@ -78,30 +76,21 @@ public class ReferenceGalleryRepository {
      *
      * @param libraryType 参考图库类型
      * @param styleGroup  风格分组（可选，如 realistic/anime）
-     * @param userId      当前登录用户 ID
      * @return 一级分类列表
      */
-    public Flux<String> listCategories(String libraryType, String styleGroup, String userId) {
+    public Flux<String> listCategories(String libraryType, String styleGroup) {
         StringBuilder sql = new StringBuilder("""
                 SELECT DISTINCT category
                 FROM reference_gallery_items
                 WHERE status = 1 AND library_type = :libraryType
                   AND category IS NOT NULL AND category <> ''
                 """);
-        if (userId != null && !userId.isBlank()) {
-            sql.append(" AND (is_builtin = TRUE OR user_id = :userId)");
-        } else {
-            sql.append(" AND is_builtin = TRUE");
-        }
         if (styleGroup != null && !styleGroup.isBlank()) {
             sql.append(" AND metadata_data->>'styleGroup' = :styleGroup");
         }
         sql.append(" ORDER BY category ASC");
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql(sql.toString())
                 .bind("libraryType", libraryType);
-        if (userId != null && !userId.isBlank()) {
-            spec = spec.bind("userId", userId);
-        }
         if (styleGroup != null && !styleGroup.isBlank()) {
             spec = spec.bind("styleGroup", styleGroup.trim());
         }
@@ -114,21 +103,15 @@ public class ReferenceGalleryRepository {
      * @param libraryType 参考图库类型
      * @param category    一级分类（可选，用于联动过滤二级分类）
      * @param styleGroup  风格分组（可选）
-     * @param userId      当前登录用户 ID
      * @return 二级分类列表
      */
-    public Flux<String> listSubCategories(String libraryType, String category, String styleGroup, String userId) {
+    public Flux<String> listSubCategories(String libraryType, String category, String styleGroup) {
         StringBuilder sql = new StringBuilder("""
                 SELECT DISTINCT sub_category
                 FROM reference_gallery_items
                 WHERE status = 1 AND library_type = :libraryType
                   AND sub_category IS NOT NULL AND sub_category <> ''
                 """);
-        if (userId != null && !userId.isBlank()) {
-            sql.append(" AND (is_builtin = TRUE OR user_id = :userId)");
-        } else {
-            sql.append(" AND is_builtin = TRUE");
-        }
         if (category != null && !category.isBlank()) {
             sql.append(" AND category = :category");
         }
@@ -139,9 +122,6 @@ public class ReferenceGalleryRepository {
 
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql(sql.toString())
                 .bind("libraryType", libraryType);
-        if (userId != null && !userId.isBlank()) {
-            spec = spec.bind("userId", userId);
-        }
         if (category != null && !category.isBlank()) {
             spec = spec.bind("category", category.trim());
         }
@@ -155,25 +135,19 @@ public class ReferenceGalleryRepository {
      * 查询指定参考图库下所有去重后的视角列表（主要用于动作姿势库）。
      *
      * @param libraryType 参考图库类型
-     * @param userId      当前登录用户 ID
      * @return 视角列表
      */
-    public Flux<String> listAngles(String libraryType, String userId) {
-        String visibility = userId != null && !userId.isBlank()
-                ? "(is_builtin = TRUE OR user_id = :userId)"
-                : "is_builtin = TRUE";
-        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+    public Flux<String> listAngles(String libraryType) {
+        return databaseClient.sql("""
                 SELECT DISTINCT metadata_data->>'angle' AS angle
                 FROM reference_gallery_items
-                WHERE status = 1 AND library_type = :libraryType AND %s
+                WHERE status = 1 AND library_type = :libraryType
                   AND metadata_data->>'angle' IS NOT NULL AND metadata_data->>'angle' <> ''
                 ORDER BY angle ASC
-                """.formatted(visibility))
-                .bind("libraryType", libraryType);
-        if (userId != null && !userId.isBlank()) {
-            spec = spec.bind("userId", userId);
-        }
-        return spec.map((row, metadata) -> row.get("angle", String.class)).all();
+                """)
+                .bind("libraryType", libraryType)
+                .map((row, metadata) -> row.get("angle", String.class))
+                .all();
     }
 
     /**
@@ -235,36 +209,28 @@ public class ReferenceGalleryRepository {
     }
 
     /**
-     * 按主键与归属用户删除用户自建参考图。
+     * 按主键删除管理员上传的非内置参考图。
      *
-     * @param id     条目 ID
-     * @param userId 当前登录用户 ID
+     * @param id 条目 ID
      * @return 受影响行数
      */
-    public Mono<Long> deleteUserItem(String id, String userId) {
+    public Mono<Long> deleteCustomItem(String id) {
         return databaseClient.sql("""
                 DELETE FROM reference_gallery_items
-                WHERE id = :id AND is_builtin = FALSE AND user_id = :userId
+                WHERE id = :id AND is_builtin = FALSE
                 """)
                 .bind("id", id)
-                .bind("userId", userId)
                 .fetch()
                 .rowsUpdated();
     }
 
-    private QueryParts buildWhere(ReferenceGalleryDtos.ListItemsQuery query, String userId) {
+    private QueryParts buildWhere(ReferenceGalleryDtos.ListItemsQuery query) {
         List<String> clauses = new ArrayList<>();
         Map<String, Object> params = new LinkedHashMap<>();
         clauses.add("status = 1");
         clauses.add("library_type = :libraryType");
         params.put("libraryType", query.libraryType());
 
-        if (userId != null && !userId.isBlank()) {
-            clauses.add("(is_builtin = TRUE OR user_id = :userId)");
-            params.put("userId", userId);
-        } else {
-            clauses.add("is_builtin = TRUE");
-        }
         if (query.category() != null && !query.category().isBlank()) {
             clauses.add("category = :category");
             params.put("category", query.category().trim());

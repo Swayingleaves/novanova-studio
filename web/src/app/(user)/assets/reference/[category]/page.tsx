@@ -6,8 +6,10 @@ import { App, Button, Empty, Input, Modal, Pagination, Segmented, Select, Spin, 
 import { Copy, Download, Flame, FolderPlus, Plus, RotateCcw, Search, Trash2, Upload } from "lucide-react";
 
 import { useAssetStore } from "@/features/assets/stores/use-asset-store";
+import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { useTranslation } from "@/features/locale/use-translation";
 import { uploadImage, type UploadedImage } from "@/features/storage/services/image-storage";
+import { useTeamStore } from "@/features/team/stores/use-team-store";
 import {
     createReferenceGalleryItem,
     deleteReferenceGalleryItem,
@@ -34,6 +36,9 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
     const { message } = App.useApp();
     const copyText = useCopyText();
     const addAsset = useAssetStore((state) => state.addAsset);
+    const user = useUserStore((state) => state.user);
+    const team = useTeamStore((state) => state.team);
+    const isAdmin = team ? team.memberRole === "administrator" : user?.role === "admin";
 
     const libraryMeta = findReferenceLibraryMeta(rawCategory);
     const libraryType = libraryMeta?.type;
@@ -247,9 +252,11 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
                                 {translate("assets.hotTop10")}
                             </Button>
                         ) : null}
-                        <Button type="primary" icon={<Plus className="size-4" />} onClick={() => setCreateOpen(true)}>
-                            {translate("assets.addReference")}
-                        </Button>
+                        {isAdmin ? (
+                            <Button type="primary" icon={<Plus className="size-4" />} onClick={() => setCreateOpen(true)}>
+                                {translate("assets.addReference")}
+                            </Button>
+                        ) : null}
                     </div>
                 </header>
 
@@ -426,7 +433,7 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
                                                     title={translate("assets.copyKeywords")}
                                                 />
                                             ) : null}
-                                            {item.owner ? (
+                                            {isAdmin && item.owner ? (
                                                 <Button
                                                     size="small"
                                                     danger
@@ -444,9 +451,11 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
                     </section>
                 ) : (
                     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={translate("assets.noReferencesFound")} className="py-20">
-                        <Button type="primary" icon={<Plus className="size-4" />} onClick={() => setCreateOpen(true)}>
-                            {translate("assets.addReference")}
-                        </Button>
+                        {isAdmin ? (
+                            <Button type="primary" icon={<Plus className="size-4" />} onClick={() => setCreateOpen(true)}>
+                                {translate("assets.addReference")}
+                            </Button>
+                        ) : null}
                     </Empty>
                 )}
 
@@ -546,7 +555,7 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
                                 <Button icon={<Download className="size-4" />} onClick={() => handleDownload(previewItem)}>
                                     {translate("assets.download")}
                                 </Button>
-                                {previewItem.owner ? (
+                                {isAdmin && previewItem.owner ? (
                                     <Button danger icon={<Trash2 className="size-4" />} onClick={() => setDeletingItem(previewItem)}>
                                         {translate("assets.delete")}
                                     </Button>
@@ -574,17 +583,19 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
                 </p>
             </Modal>
 
-            {/* 新增自定义参考图弹窗 */}
-            <CreateReferenceDialog
-                open={createOpen}
-                libraryType={libraryType}
-                libraryLabel={translate(libraryMeta.labelKey)}
-                onClose={() => setCreateOpen(false)}
-                onCreated={async () => {
-                    setCreateOpen(false);
-                    await queryClient.invalidateQueries({ queryKey: ["reference-gallery", libraryType] });
-                }}
-            />
+            {/* 新增自定义参考图弹窗（仅管理员可见） */}
+            {isAdmin ? (
+                <CreateReferenceDialog
+                    open={createOpen}
+                    libraryType={libraryType}
+                    libraryLabel={translate(libraryMeta.labelKey)}
+                    onClose={() => setCreateOpen(false)}
+                    onCreated={async () => {
+                        setCreateOpen(false);
+                        await queryClient.invalidateQueries({ queryKey: ["reference-gallery", libraryType] });
+                    }}
+                />
+            ) : null}
         </main>
     );
 }
