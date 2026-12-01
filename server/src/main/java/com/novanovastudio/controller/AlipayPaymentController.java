@@ -56,7 +56,13 @@ public class AlipayPaymentController {
                         log.error("支付宝异步通知内容为空: contentType={}", exchange.getRequest().getHeaders().getContentType());
                         return Mono.just("fail");
                     }
-                    return purchaseService.handleAlipayNotification(parameters).thenReturn("success");
+                    log.info("收到支付宝异步通知: orderNo={}, tradeNo={}, tradeStatus={}, totalAmount={}",
+                            parameters.get("out_trade_no"), parameters.get("trade_no"),
+                            parameters.get("trade_status"), parameters.get("total_amount"));
+                    return purchaseService.handleAlipayNotification(parameters)
+                            .doOnSuccess(ignored -> log.info("支付宝异步通知处理成功: orderNo={}, tradeStatus={}",
+                                    parameters.get("out_trade_no"), parameters.get("trade_status")))
+                            .thenReturn("success");
                 })
                 .onErrorResume(error -> {
                     log.error("支付宝异步通知处理失败: contentType={}", exchange.getRequest().getHeaders().getContentType(), error);

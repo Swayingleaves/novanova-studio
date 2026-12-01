@@ -420,6 +420,9 @@ public class CreditPurchaseService {
                     if (!paymentMethod.equals(notification.paymentMethod())) {
                         return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, "支付通知来源不匹配"));
                     }
+                    log.info("支付回调验签通过: paymentMethod={}, orderNo={}, providerTradeNo={}, tradeStatus={}, amount={}",
+                            paymentMethod, notification.orderNo(), notification.providerTradeNo(),
+                            notification.tradeStatus(), notification.amount());
                     if (SUCCESS_STATUSES.contains(notification.tradeStatus())) return settleNotification(notification).then();
                     if (CLOSED_STATUSES.contains(notification.tradeStatus())) return closeNotification(notification);
                     log.info("忽略未完成的支付通知: paymentMethod={}, orderNo={}, tradeStatus={}", paymentMethod, notification.orderNo(), notification.tradeStatus());
@@ -559,11 +562,14 @@ public class CreditPurchaseService {
         return provider.queryOrder(order.orderNo())
                 .flatMap(notification -> {
                     validateNotification(order, notification);
-                    return SUCCESS_STATUSES.contains(notification.tradeStatus())
-                        ? settleNotification(notification).map(result -> orderStatus(result.order()))
-                        : CLOSED_STATUSES.contains(notification.tradeStatus())
-                                ? closeNotification(notification).then(purchaseRepository.findOrder(order.orderNo(), order.userId()).map(this::orderStatus))
-                                : Mono.just(orderStatus(order));
+                    if (SUCCESS_STATUSES.contains(notification.tradeStatus())) {
+                        log.info("主动查单确认支付成功，进入结算: paymentMethod={}, orderNo={}, providerTradeNo={}, tradeStatus={}",
+                                order.paymentMethod(), order.orderNo(), notification.providerTradeNo(), notification.tradeStatus());
+                        return settleNotification(notification).map(result -> orderStatus(result.order()));
+                    }
+                    return CLOSED_STATUSES.contains(notification.tradeStatus())
+                            ? closeNotification(notification).then(purchaseRepository.findOrder(order.orderNo(), order.userId()).map(this::orderStatus))
+                            : Mono.just(orderStatus(order));
                 })
                 .defaultIfEmpty(orderStatus(order));
     }
@@ -598,7 +604,11 @@ public class CreditPurchaseService {
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "支付订单不存在")))
                 .flatMap(order -> {
                     validateNotification(order, notification);
-                    if ("paid".equals(order.status())) return Mono.just(new SettlementResult(order, false, null));
+                    if ("paid".equals(order.status())) {
+                        log.info("订单已完成入账，幂等跳过重复通知: paymentMethod={}, orderNo={}, userId={}",
+                                order.paymentMethod(), order.orderNo(), order.userId());
+                        return Mono.just(new SettlementResult(order, false, null));
+                    }
                     return transactionalOperator.transactional(
                                     purchaseRepository.claimOrderForSettlement(order.orderNo(), notification.providerTradeNo())
                                             .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "支付订单正在处理中或已关闭")))
@@ -616,7 +626,13 @@ public class CreditPurchaseService {
                                                                     .thenReturn(new SettlementResult(claimedOrder, true, balance))))))
                             .flatMap(result -> result.newlyPaid()
                                     ? eventPublisher.publish(result.order().userId(), new AiTaskDtos.AiTaskEvent("credit-balance", null, null, result.balanceAfter()))
-                                            .doOnSuccess(ignored -> creditPurchaseMailService.sendPurchaseSuccessEmailAsync(result.order().orderNo(), result.balanceAfter()))
+                                            .doOnSuccess(ignored -> {
+                                                log.info("积分订单支付入账成功: paymentMethod={}, orderNo={}, userId={}, credits={}, priceAmount={}, balanceAfter={}, providerTradeNo={}",
+                                                        result.order().paymentMethod(), result.order().orderNo(), result.order().userId(),
+                                                        result.order().credits(), result.order().priceAmount(), result.balanceAfter(),
+                                                        notification.providerTradeNo());
+                                                creditPurchaseMailService.sendPurchaseSuccessEmailAsync(result.order().orderNo(), result.balanceAfter());
+                                            })
                                             .thenReturn(result)
                                     : Mono.just(result));
                 });
