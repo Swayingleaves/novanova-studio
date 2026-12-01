@@ -115,6 +115,10 @@ export type AiConfig = {
     model: string;
     imageModel: string;
     videoModel: string;
+    /** 系统配置的默认图片模型（新建对话时恢复用，不随用户临时切换改变）。 */
+    defaultImageModel?: string;
+    /** 系统配置的默认视频模型（新建对话时恢复用，不随用户临时切换改变）。 */
+    defaultVideoModel?: string;
     textModel: string;
     agentModel: string;
     videoSeconds: string;
@@ -185,6 +189,8 @@ export const defaultConfig: AiConfig = {
     model: "",
     imageModel: "",
     videoModel: "",
+    defaultImageModel: "",
+    defaultVideoModel: "",
     textModel: "",
     agentModel: "",
     videoSeconds: "5",
@@ -580,6 +586,8 @@ function normalizeConfig(config: Partial<AiConfig> = {}): AiConfig {
     next.textModels = sortModelOptions(normalizeCapabilityList(next.textModels, next.models, channels), next);
     next.imageModel = normalizeSelectedModel(next.imageModel, next.imageModels, channels);
     next.videoModel = normalizeSelectedModel(next.videoModel, next.videoModels, channels);
+    next.defaultImageModel = normalizeSelectedModel(next.defaultImageModel, next.imageModels, channels) || next.imageModel;
+    next.defaultVideoModel = normalizeSelectedModel(next.defaultVideoModel, next.videoModels, channels) || next.videoModel;
     next.textModel = normalizeSelectedModel(next.textModel, next.textModels, channels);
     next.model = normalizeSelectedModel(next.model, next.models, channels) || next.imageModel || next.textModel || next.videoModel;
     next.agentModel = normalizeSelectedModel(next.agentModel, next.textModels, channels) || next.textModel;
@@ -608,6 +616,8 @@ export function configFromModelConfigs(channels: ModelChannel[], modelConfigs: S
         textModels: valuesByType("text"),
         imageModel: defaultByType("image"),
         videoModel: defaultByType("video"),
+        defaultImageModel: defaultByType("image"),
+        defaultVideoModel: defaultByType("video"),
         textModel: defaultByType("text"),
         modelCapabilities: modelConfigs.map((item) => ({
             model: `${item.channelId}${CHANNEL_MODEL_SEPARATOR}${item.modelName}`,
@@ -682,6 +692,8 @@ function configFromServerModels(modelList: ServerAiModelList | null) {
         textModels: modelList?.textModels || [],
         imageModel: defaultByType("image"),
         videoModel: defaultByType("video"),
+        defaultImageModel: defaultByType("image"),
+        defaultVideoModel: defaultByType("video"),
         textModel: defaultByType("text"),
         modelCosts: models.map((model) => ({
             model: model.value,

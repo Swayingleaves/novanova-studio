@@ -52,6 +52,7 @@ import type { RecentReferenceAsset } from "@/features/generation/lib/recent-refe
 import { imageReferenceLabel } from "@/features/generation/lib/image-reference-prompt";
 import { formatImageGenerationSettingsSummary } from "@/features/generation/lib/generation-settings-summary";
 import { loadImageLastUsedSettings, saveImageLastUsedSettings, type ImageLastUsedSettings } from "@/features/generation/lib/last-used-generation-settings";
+import { resolveDefaultImageConversationSettings, resolveImageConversationSettings, type RestoredImageConversationSettings } from "@/features/generation/lib/conversation-settings-restore";
 import { clearNewConversationDraft, loadNewConversationDraft, peekNewConversationDraft, sanitizeDraftReferences, saveNewConversationDraft } from "@/features/generation/lib/new-conversation-draft";
 import { formatGenerationStyleMessage } from "@/features/generation/lib/style-command";
 import { formatBytes } from "@/features/generation/lib/image-utils";
@@ -864,6 +865,14 @@ export default function ImagePage() {
         await refreshConversations();
     };
 
+    const applyImageConversationSettings = (settings: RestoredImageConversationSettings) => {
+        updateConfig("imageModel", settings.imageModel);
+        updateConfig("quality", settings.quality);
+        updateConfig("imageResolution", settings.imageResolution);
+        updateConfig("size", settings.size);
+        updateConfig("count", settings.count);
+    };
+
     const newConversation = () => {
         const savedDraft = peekNewConversationDraft("image", userId);
         setActiveId(null);
@@ -871,6 +880,7 @@ export default function ImagePage() {
         historyRequestVersion.current += 1;
         setConversationHistory(null);
         setImageDraftSettingsModified(false);
+        applyImageConversationSettings(resolveDefaultImageConversationSettings(effectiveConfig));
         setPrompt(savedDraft?.prompt || "");
         setReferences(savedDraft?.references || []);
         setSelectedStyles([]);
@@ -916,6 +926,7 @@ export default function ImagePage() {
         setActiveId(conversation.id);
         activeIdRef.current = conversation.id;
         setImageDraftSettingsModified(false);
+        applyImageConversationSettings(resolveImageConversationSettings(conversation.rounds, effectiveConfig));
         clearModelConfigContinue();
         // 清空 chat 状态，切换为历史记录视图
         setChatMessages([]);
@@ -955,6 +966,7 @@ export default function ImagePage() {
             setActiveId(null);
             activeIdRef.current = null;
             setImageDraftSettingsModified(false);
+            applyImageConversationSettings(resolveDefaultImageConversationSettings(effectiveConfig));
             setPrompt("");
             setReferences([]);
             setSelectedStyles([]);
