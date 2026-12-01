@@ -1196,9 +1196,9 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | --- | --- | --- | --- |
 | `comic_drama_shots` | `include_subtitles` | `BOOLEAN NOT NULL DEFAULT FALSE` | 是否生成画面字幕：勾选后合成最终视频提示词时要求画面呈现对应字幕 |
 
-## 资产库参考图库（V122 / 社区版 V123）
+## 资产库参考图库（V122~V123 / 社区版 V123~V124）
 
-表 `reference_gallery_items` 统一存储资产库下的参考图库条目（动作姿势库 `pose`、服装穿搭库 `costume`、人像颜值库 `portrait`、人物库 `character`、物品库 `prop`、场景库 `scene`），支持系统内置公开数据与用户自建数据并存。迁移脚本内置来自 `anhao/ai-pose-gallery-zh` 的 180 条 SFW 精选数据（姿势/服装/人像各 60 条），对应静态图片内置于 `web/public/reference-gallery/`。
+表 `reference_gallery_items` 统一存储资产库下的参考图库条目（动作姿势库 `pose`、服装穿搭库 `costume`、人像颜值库 `portrait`、人物库 `character`、物品库 `prop`、场景库 `scene`），支持系统内置公开数据与用户自建数据并存。V123 / 社区版 V124 增量迁移扩充至全量 SFW 数据（共 4,769 条：动作姿势库 765 条含素体白模与深度图、服装穿搭库 2,505 条含写实/中国历代/二次元、人像颜值库 1,499 位含 Top10 热门标记），本地图片经 WebP 压缩后内置于 `web/public/reference-gallery/`，并新增 `metadata_data->>'styleGroup'` 与 `metadata_data->>'angle'` 表达式索引。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |

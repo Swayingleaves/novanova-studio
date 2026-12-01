@@ -98,5 +98,14 @@
     "subCategoryPlaceholder": "可选，例如：站姿、室内",
     "preparingReferenceImage": "正在准备参考图…",
     "failedToPrepareReferenceImage": "参考图加载失败，请重试",
-    "totalReferenceCount": "共 {value0} 张参考图"
+    "totalReferenceCount": "共 {value0} 张参考图",
+    "poseWhiteModel": "素体白模",
+    "poseDepthMap": "深度图 (Depth)",
+    "allAngles": "全部视角",
+    "styleAll": "全部",
+    "styleRealistic": "现实",
+    "styleAnime": "二次元",
+    "hotTop10": "热门精选",
+    "allHairLengths": "全部发长",
+    "resetFilters": "重置"
 }

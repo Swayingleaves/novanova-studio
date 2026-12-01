@@ -29,6 +29,9 @@ public final class ReferenceGalleryDtos {
             String libraryType,
             String category,
             String subCategory,
+            String angle,
+            String styleGroup,
+            boolean hotOnly,
             String keyword,
             int page,
             int pageSize) {
@@ -85,7 +88,8 @@ public final class ReferenceGalleryDtos {
             int page,
             int pageSize,
             List<String> categories,
-            List<String> subCategories) {
+            List<String> subCategories,
+            List<String> angles) {
     }
 
     /**

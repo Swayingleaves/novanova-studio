@@ -2,8 +2,8 @@
 
 import { use, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { App, Button, Empty, Input, Modal, Pagination, Select, Spin, Tag } from "antd";
-import { Copy, Download, FolderPlus, Plus, Search, Trash2, Upload } from "lucide-react";
+import { App, Button, Empty, Input, Modal, Pagination, Segmented, Select, Spin, Tag } from "antd";
+import { Copy, Download, Flame, FolderPlus, Plus, RotateCcw, Search, Trash2, Upload } from "lucide-react";
 
 import { useAssetStore } from "@/features/assets/stores/use-asset-store";
 import { useTranslation } from "@/features/locale/use-translation";
@@ -13,11 +13,18 @@ import {
     deleteReferenceGalleryItem,
     findReferenceLibraryMeta,
     listReferenceGalleryItems,
+    resolveReferenceDisplayUrls,
     resolveReferenceImageForInsert,
+    type CostumeStyleGroup,
+    type PoseRenderMode,
     type ReferenceGalleryItem,
 } from "@/services/api/reference-gallery";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { useRouter } from "@/shared/lib/team-navigation";
+import { cn } from "@/shared/lib/utils";
+
+const POSE_ANGLE_ORDER = ["正面", "斜侧", "侧面", "俯视", "仰视", "背面"];
+const PORTRAIT_HAIR_LENGTHS = ["短发", "中发", "中长发", "长发"];
 
 export default function ReferenceGalleryPage({ params }: { params: Promise<{ category: string }> }) {
     const { category: rawCategory } = use(params);
@@ -35,6 +42,10 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
     const [debouncedKeyword, setDebouncedKeyword] = useState("");
     const [selectedCategory, setSelectedCategory] = useState<string | undefined>(undefined);
     const [selectedSubCategory, setSelectedSubCategory] = useState<string | undefined>(undefined);
+    const [selectedAngle, setSelectedAngle] = useState<string | undefined>(undefined);
+    const [poseMode, setPoseMode] = useState<PoseRenderMode>("model");
+    const [costumeStyle, setCostumeStyle] = useState<CostumeStyleGroup>("all");
+    const [hotOnly, setHotOnly] = useState(false);
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(24);
     const [previewItem, setPreviewItem] = useState<ReferenceGalleryItem | null>(null);
@@ -49,12 +60,16 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
         }
     }, [libraryMeta, router]);
 
-    /* 切换子库时重置筛选与分页 */
+    /* 切换子库时重置全部筛选与分页 */
     useEffect(() => {
         setKeyword("");
         setDebouncedKeyword("");
         setSelectedCategory(undefined);
         setSelectedSubCategory(undefined);
+        setSelectedAngle(undefined);
+        setPoseMode("model");
+        setCostumeStyle("all");
+        setHotOnly(false);
         setPage(1);
     }, [libraryType]);
 
@@ -68,12 +83,26 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
     }, [keyword]);
 
     const query = useQuery({
-        queryKey: ["reference-gallery", libraryType, selectedCategory ?? "", selectedSubCategory ?? "", debouncedKeyword, page, pageSize],
+        queryKey: [
+            "reference-gallery",
+            libraryType,
+            selectedCategory ?? "",
+            selectedSubCategory ?? "",
+            selectedAngle ?? "",
+            costumeStyle,
+            hotOnly ? "1" : "0",
+            debouncedKeyword,
+            page,
+            pageSize,
+        ],
         queryFn: () =>
             listReferenceGalleryItems({
                 libraryType: libraryType!,
                 category: selectedCategory,
                 subCategory: selectedSubCategory,
+                angle: libraryType === "pose" ? selectedAngle : undefined,
+                styleGroup: libraryType === "costume" ? costumeStyle : undefined,
+                hotOnly: libraryType === "portrait" ? hotOnly : false,
                 keyword: debouncedKeyword,
                 page,
                 pageSize,
@@ -88,14 +117,32 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
     const total = data?.total ?? 0;
     const categories = data?.categories ?? [];
     const subCategories = data?.subCategories ?? [];
+    const angles = [...(data?.angles ?? [])].sort((a, b) => {
+        const ia = POSE_ANGLE_ORDER.indexOf(a);
+        const ib = POSE_ANGLE_ORDER.indexOf(b);
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+    const useDepth = libraryType === "pose" && poseMode === "depth";
+    const hasActiveFilter = Boolean(keyword.trim() || selectedCategory || selectedSubCategory || selectedAngle || costumeStyle !== "all" || hotOnly);
+
+    const resetFilters = () => {
+        setKeyword("");
+        setDebouncedKeyword("");
+        setSelectedCategory(undefined);
+        setSelectedSubCategory(undefined);
+        setSelectedAngle(undefined);
+        setCostumeStyle("all");
+        setHotOnly(false);
+        setPage(1);
+    };
 
     const handleSaveToMyAssets = async (item: ReferenceGalleryItem) => {
         setSavingAssetId(item.id);
         try {
-            const uploaded = await resolveReferenceImageForInsert(item);
+            const uploaded = await resolveReferenceImageForInsert(item, { useDepth });
             addAsset({
                 kind: "image",
-                title: item.title,
+                title: useDepth ? `${item.title} (${translate("assets.poseDepthMap")})` : item.title,
                 coverUrl: uploaded.url,
                 tags: item.tags,
                 source: translate(libraryMeta.labelKey),
@@ -113,6 +160,7 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
                     source: "reference-gallery",
                     referenceId: item.id,
                     libraryType: item.libraryType,
+                    useDepth,
                 },
             });
             message.success(translate("assets.savedToMyAssets"));
@@ -124,9 +172,10 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
     };
 
     const handleDownload = (item: ReferenceGalleryItem) => {
+        const { image } = resolveReferenceDisplayUrls(item, useDepth);
         const anchor = document.createElement("a");
-        anchor.href = item.imageUrl;
-        anchor.download = `${item.title || item.id}`;
+        anchor.href = image;
+        anchor.download = `${item.title || item.id}${useDepth ? "_depth" : ""}`;
         anchor.target = "_blank";
         anchor.rel = "noopener noreferrer";
         anchor.click();
@@ -145,6 +194,8 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
         }
     };
 
+    const previewDisplay = previewItem ? resolveReferenceDisplayUrls(previewItem, useDepth) : null;
+
     return (
         <main className="px-4 py-6 sm:px-6">
             <div className="mx-auto flex max-w-7xl flex-col gap-5">
@@ -157,13 +208,95 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
                         </div>
                         <p className="studio-subtitle mt-2 text-sm">{translate(libraryMeta.descriptionKey)}</p>
                     </div>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                        {libraryType === "pose" ? (
+                            <Segmented
+                                value={poseMode}
+                                options={[
+                                    { label: translate("assets.poseWhiteModel"), value: "model" },
+                                    { label: translate("assets.poseDepthMap"), value: "depth" },
+                                ]}
+                                onChange={(value) => setPoseMode(value as PoseRenderMode)}
+                            />
+                        ) : null}
+                        {libraryType === "costume" ? (
+                            <Segmented
+                                value={costumeStyle}
+                                options={[
+                                    { label: translate("assets.styleAll"), value: "all" },
+                                    { label: translate("assets.styleRealistic"), value: "realistic" },
+                                    { label: translate("assets.styleAnime"), value: "anime" },
+                                ]}
+                                onChange={(value) => {
+                                    setCostumeStyle(value as CostumeStyleGroup);
+                                    setSelectedCategory(undefined);
+                                    setSelectedSubCategory(undefined);
+                                    setPage(1);
+                                }}
+                            />
+                        ) : null}
+                        {libraryType === "portrait" ? (
+                            <Button
+                                type={hotOnly ? "primary" : "default"}
+                                icon={<Flame className="size-4" />}
+                                onClick={() => {
+                                    setHotOnly((prev) => !prev);
+                                    setPage(1);
+                                }}
+                            >
+                                {translate("assets.hotTop10")}
+                            </Button>
+                        ) : null}
                         <Button type="primary" icon={<Plus className="size-4" />} onClick={() => setCreateOpen(true)}>
                             {translate("assets.addReference")}
                         </Button>
                     </div>
                 </header>
 
+                {/* 快捷分类胶囊条（姿势体系 / 服装分类 / 人像分区+发长） */}
+                {(categories.length > 0 || (libraryType === "portrait" && subCategories.length > 0)) ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <FilterPill
+                            active={!selectedCategory && (libraryType !== "portrait" || !selectedSubCategory)}
+                            onClick={() => {
+                                setSelectedCategory(undefined);
+                                if (libraryType === "portrait") setSelectedSubCategory(undefined);
+                                setPage(1);
+                            }}
+                        >
+                            {translate("assets.allCategories")}
+                        </FilterPill>
+                        {categories.map((cat) => (
+                            <FilterPill
+                                key={cat}
+                                active={selectedCategory === cat}
+                                onClick={() => {
+                                    setSelectedCategory((prev) => (prev === cat ? undefined : cat));
+                                    if (libraryType !== "portrait") setSelectedSubCategory(undefined);
+                                    setPage(1);
+                                }}
+                            >
+                                {cat}
+                            </FilterPill>
+                        ))}
+                        {libraryType === "portrait"
+                            ? PORTRAIT_HAIR_LENGTHS.filter((hair) => subCategories.includes(hair)).map((hair) => (
+                                  <FilterPill
+                                      key={hair}
+                                      active={selectedSubCategory === hair}
+                                      onClick={() => {
+                                          setSelectedSubCategory((prev) => (prev === hair ? undefined : hair));
+                                          setPage(1);
+                                      }}
+                                  >
+                                      {hair}
+                                  </FilterPill>
+                              ))
+                            : null}
+                    </div>
+                ) : null}
+
+                {/* 检索与精细筛选栏 */}
                 <section
                     className="studio-glass flex flex-col gap-3 rounded-lg p-3 lg:flex-row lg:items-center"
                     aria-label={translate("assets.filterAssets")}
@@ -176,24 +309,11 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
                         className="lg:max-w-md"
                         onChange={(event) => setKeyword(event.target.value)}
                     />
-                    <div className="flex flex-wrap gap-2">
-                        {categories.length ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                        {libraryType !== "portrait" && subCategories.length ? (
                             <Select
                                 allowClear
-                                value={selectedCategory}
-                                placeholder={translate("assets.allCategories")}
-                                className="min-w-[160px]"
-                                options={categories.map((cat) => ({ label: cat, value: cat }))}
-                                onChange={(value) => {
-                                    setSelectedCategory(value);
-                                    setSelectedSubCategory(undefined);
-                                    setPage(1);
-                                }}
-                            />
-                        ) : null}
-                        {subCategories.length ? (
-                            <Select
-                                allowClear
+                                showSearch
                                 value={selectedSubCategory}
                                 placeholder={translate("assets.allSubCategories")}
                                 className="min-w-[160px]"
@@ -204,6 +324,38 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
                                 }}
                             />
                         ) : null}
+                        {libraryType === "pose" && angles.length ? (
+                            <div className="flex flex-wrap items-center gap-1">
+                                <FilterPill
+                                    compact
+                                    active={!selectedAngle}
+                                    onClick={() => {
+                                        setSelectedAngle(undefined);
+                                        setPage(1);
+                                    }}
+                                >
+                                    {translate("assets.allAngles")}
+                                </FilterPill>
+                                {angles.map((angle) => (
+                                    <FilterPill
+                                        key={angle}
+                                        compact
+                                        active={selectedAngle === angle}
+                                        onClick={() => {
+                                            setSelectedAngle((prev) => (prev === angle ? undefined : angle));
+                                            setPage(1);
+                                        }}
+                                    >
+                                        {angle}
+                                    </FilterPill>
+                                ))}
+                            </div>
+                        ) : null}
+                        {hasActiveFilter ? (
+                            <Button icon={<RotateCcw className="size-3.5" />} onClick={resetFilters}>
+                                {translate("assets.resetFilters")}
+                            </Button>
+                        ) : null}
                     </div>
                 </section>
 
@@ -213,65 +365,82 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
                     </div>
                 ) : items.length ? (
                     <section className="grid gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-                        {items.map((item) => (
-                            <article key={item.id} className="studio-panel-solid flex flex-col overflow-hidden">
-                                <button
-                                    type="button"
-                                    className="group relative block w-full overflow-hidden bg-[var(--studio-surface-raised)] text-left"
-                                    onClick={() => setPreviewItem(item)}
-                                >
-                                    <img
-                                        src={item.thumbnailUrl || item.imageUrl}
-                                        alt={item.title}
-                                        loading="lazy"
-                                        className="aspect-[3/4] w-full object-cover transition duration-300 group-hover:scale-[1.03]"
-                                    />
-                                    <span className="absolute right-2 top-2 rounded bg-[var(--studio-rail)]/85 px-1.5 py-0.5 text-[11px] text-[var(--studio-ink)] backdrop-blur-xs">
-                                        {item.builtin ? translate("assets.builtinBadge") : translate("assets.customBadge")}
-                                    </span>
-                                </button>
-                                <div className="flex flex-1 flex-col p-3">
-                                    <h2 className="studio-title line-clamp-2 text-sm font-medium leading-snug" title={item.title}>
-                                        {item.title}
-                                    </h2>
-                                    <div className="mt-2 flex flex-wrap gap-1">
-                                        {item.category ? <Tag className="m-0 text-[11px]">{item.category}</Tag> : null}
-                                        {item.subCategory && item.subCategory !== item.category ? (
-                                            <Tag className="m-0 text-[11px]">{item.subCategory}</Tag>
-                                        ) : null}
-                                    </div>
-                                    <div className="mt-auto flex flex-wrap gap-1 pt-3">
-                                        <Button
-                                            size="small"
-                                            icon={<FolderPlus className="size-3.5" />}
-                                            loading={savingAssetId === item.id}
-                                            onClick={() => void handleSaveToMyAssets(item)}
-                                        >
-                                            {translate("assets.saveToMyAssets")}
-                                        </Button>
-                                        {item.promptKeywords ? (
+                        {items.map((item) => {
+                            const display = resolveReferenceDisplayUrls(item, useDepth);
+                            const isHot = Boolean(item.metadata?.hot);
+                            const angle = typeof item.metadata?.angle === "string" ? item.metadata.angle : "";
+                            return (
+                                <article key={item.id} className="studio-panel-solid flex flex-col overflow-hidden">
+                                    <button
+                                        type="button"
+                                        className="group relative block w-full overflow-hidden bg-[var(--studio-surface-raised)] text-left"
+                                        onClick={() => setPreviewItem(item)}
+                                    >
+                                        <img
+                                            src={display.thumb}
+                                            alt={item.title}
+                                            loading="lazy"
+                                            className="aspect-[3/4] w-full object-cover transition duration-300 group-hover:scale-[1.03]"
+                                        />
+                                        <div className="absolute left-2 top-2 flex flex-wrap gap-1">
+                                            {display.isDepth ? (
+                                                <span className="rounded bg-[var(--studio-primary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--studio-action-foreground)]">
+                                                    Depth
+                                                </span>
+                                            ) : null}
+                                            {isHot ? (
+                                                <span className="rounded bg-[var(--studio-primary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--studio-action-foreground)]">
+                                                    Top10
+                                                </span>
+                                            ) : null}
+                                        </div>
+                                        <span className="absolute right-2 top-2 rounded bg-[var(--studio-rail)]/85 px-1.5 py-0.5 text-[11px] text-[var(--studio-ink)] backdrop-blur-xs">
+                                            {angle || (item.builtin ? translate("assets.builtinBadge") : translate("assets.customBadge"))}
+                                        </span>
+                                    </button>
+                                    <div className="flex flex-1 flex-col p-3">
+                                        <h2 className="studio-title line-clamp-2 text-sm font-medium leading-snug" title={item.title}>
+                                            {item.title}
+                                        </h2>
+                                        <div className="mt-2 flex flex-wrap gap-1">
+                                            {item.category ? <Tag className="m-0 text-[11px]">{item.category}</Tag> : null}
+                                            {item.subCategory && item.subCategory !== item.category ? (
+                                                <Tag className="m-0 text-[11px]">{item.subCategory}</Tag>
+                                            ) : null}
+                                        </div>
+                                        <div className="mt-auto flex flex-wrap gap-1 pt-3">
                                             <Button
                                                 size="small"
-                                                icon={<Copy className="size-3.5" />}
-                                                onClick={() => copyText(item.promptKeywords!, translate("assets.keywordsCopied"))}
-                                                aria-label={translate("assets.copyKeywords")}
-                                                title={translate("assets.copyKeywords")}
-                                            />
-                                        ) : null}
-                                        {item.owner ? (
-                                            <Button
-                                                size="small"
-                                                danger
-                                                icon={<Trash2 className="size-3.5" />}
-                                                onClick={() => setDeletingItem(item)}
-                                                aria-label={translate("assets.delete")}
-                                                title={translate("assets.delete")}
-                                            />
-                                        ) : null}
+                                                icon={<FolderPlus className="size-3.5" />}
+                                                loading={savingAssetId === item.id}
+                                                onClick={() => void handleSaveToMyAssets(item)}
+                                            >
+                                                {translate("assets.saveToMyAssets")}
+                                            </Button>
+                                            {item.promptKeywords ? (
+                                                <Button
+                                                    size="small"
+                                                    icon={<Copy className="size-3.5" />}
+                                                    onClick={() => copyText(item.promptKeywords!, translate("assets.keywordsCopied"))}
+                                                    aria-label={translate("assets.copyKeywords")}
+                                                    title={translate("assets.copyKeywords")}
+                                                />
+                                            ) : null}
+                                            {item.owner ? (
+                                                <Button
+                                                    size="small"
+                                                    danger
+                                                    icon={<Trash2 className="size-3.5" />}
+                                                    onClick={() => setDeletingItem(item)}
+                                                    aria-label={translate("assets.delete")}
+                                                    title={translate("assets.delete")}
+                                                />
+                                            ) : null}
+                                        </div>
                                     </div>
-                                </div>
-                            </article>
-                        ))}
+                                </article>
+                            );
+                        })}
                     </section>
                 ) : (
                     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={translate("assets.noReferencesFound")} className="py-20">
@@ -303,15 +472,30 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
                 open={Boolean(previewItem)}
                 onCancel={() => setPreviewItem(null)}
                 footer={null}
-                width={820}
+                width={840}
                 centered
                 mask={{ closable: true }}
                 destroyOnHidden
             >
-                {previewItem ? (
+                {previewItem && previewDisplay ? (
                     <div className="grid gap-5 md:grid-cols-[minmax(0,1fr)_280px]">
-                        <div className="flex items-center justify-center overflow-hidden rounded-lg bg-[var(--studio-surface-raised)]">
-                            <img src={previewItem.imageUrl} alt={previewItem.title} className="max-h-[70vh] w-full object-contain" />
+                        <div className="flex flex-col gap-3">
+                            {libraryType === "pose" && previewItem.metadata?.depthImageUrl ? (
+                                <div className="flex justify-end">
+                                    <Segmented
+                                        size="small"
+                                        value={poseMode}
+                                        options={[
+                                            { label: translate("assets.poseWhiteModel"), value: "model" },
+                                            { label: translate("assets.poseDepthMap"), value: "depth" },
+                                        ]}
+                                        onChange={(value) => setPoseMode(value as PoseRenderMode)}
+                                    />
+                                </div>
+                            ) : null}
+                            <div className="flex items-center justify-center overflow-hidden rounded-lg bg-[var(--studio-surface-raised)]">
+                                <img src={previewDisplay.image} alt={previewItem.title} className="max-h-[70vh] w-full object-contain" />
+                            </div>
                         </div>
                         <div className="flex flex-col gap-4">
                             <div>
@@ -319,6 +503,7 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
                                 <div className="mt-1.5 flex flex-wrap gap-1.5">
                                     {previewItem.category ? <Tag className="m-0">{previewItem.category}</Tag> : null}
                                     {previewItem.subCategory ? <Tag className="m-0">{previewItem.subCategory}</Tag> : null}
+                                    {typeof previewItem.metadata?.angle === "string" ? <Tag className="m-0">{previewItem.metadata.angle}</Tag> : null}
                                 </div>
                             </div>
                             {previewItem.tags.length ? (
@@ -401,6 +586,34 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
                 }}
             />
         </main>
+    );
+}
+
+function FilterPill({
+    active,
+    compact = false,
+    onClick,
+    children,
+}: {
+    active: boolean;
+    compact?: boolean;
+    onClick: () => void;
+    children: React.ReactNode;
+}) {
+    return (
+        <button
+            type="button"
+            onClick={onClick}
+            className={cn(
+                "rounded-lg border transition",
+                compact ? "px-2.5 py-1 text-xs!" : "px-3 py-1.5 text-xs!",
+                active
+                    ? "border-[var(--studio-primary)] bg-[var(--studio-primary)] font-medium text-[var(--studio-action-foreground)]!"
+                    : "border-[var(--studio-line)] bg-[var(--studio-surface)] text-[var(--studio-text)]! hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]!",
+            )}
+        >
+            {children}
+        </button>
     );
 }
 

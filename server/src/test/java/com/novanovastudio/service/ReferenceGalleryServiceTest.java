@@ -32,7 +32,7 @@ class ReferenceGalleryServiceTest {
         CurrentUserProvider userProvider = mock(CurrentUserProvider.class);
         ReferenceGalleryService service = new ReferenceGalleryService(repository, userProvider);
 
-        assertThatThrownBy(() -> service.listItems(new ReferenceGalleryDtos.ListItemsQuery("unknown", null, null, null, 1, 24)))
+        assertThatThrownBy(() -> service.listItems(new ReferenceGalleryDtos.ListItemsQuery("unknown", null, null, null, null, false, null, 1, 24)))
                 .isInstanceOf(BusinessException.class)
                 .extracting(error -> ((BusinessException) error).getCode())
                 .isEqualTo(ErrorCode.PARAM_INVALID);
@@ -58,11 +58,12 @@ class ReferenceGalleryServiceTest {
         when(userProvider.optionalCurrentUser()).thenReturn(Mono.empty());
         when(repository.listItems(any(), eq(null))).thenReturn(Flux.just(item));
         when(repository.countItems(any(), eq(null))).thenReturn(Mono.just(1L));
-        when(repository.listCategories("pose", null)).thenReturn(Flux.just("全身单人・标准系"));
-        when(repository.listSubCategories("pose", null, null)).thenReturn(Flux.just("站姿"));
+        when(repository.listCategories("pose", null, null)).thenReturn(Flux.just("全身单人・标准系"));
+        when(repository.listSubCategories("pose", null, null, null)).thenReturn(Flux.just("站姿"));
+        when(repository.listAngles("pose", null)).thenReturn(Flux.just("正面"));
 
         ReferenceGalleryDtos.ListItemsResponse response = service
-                .listItems(new ReferenceGalleryDtos.ListItemsQuery("POSE", null, null, null, 0, 500))
+                .listItems(new ReferenceGalleryDtos.ListItemsQuery("POSE", null, null, null, null, false, null, 0, 500))
                 .block();
 
         assertThat(response).isNotNull();
@@ -73,6 +74,7 @@ class ReferenceGalleryServiceTest {
         assertThat(response.items().get(0).builtin()).isTrue();
         assertThat(response.categories()).containsExactly("全身单人・标准系");
         assertThat(response.subCategories()).containsExactly("站姿");
+        assertThat(response.angles()).containsExactly("正面");
     }
 
     @Test

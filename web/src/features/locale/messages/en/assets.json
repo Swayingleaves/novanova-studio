@@ -98,5 +98,14 @@
     "subCategoryPlaceholder": "Optional, e.g. Standing, Indoor",
     "preparingReferenceImage": "Preparing reference image…",
     "failedToPrepareReferenceImage": "Failed to prepare reference image, please try again",
-    "totalReferenceCount": "{value0} references"
+    "totalReferenceCount": "{value0} references",
+    "poseWhiteModel": "Clay model",
+    "poseDepthMap": "Depth map",
+    "allAngles": "All angles",
+    "styleAll": "All",
+    "styleRealistic": "Realistic",
+    "styleAnime": "Anime",
+    "hotTop10": "Top hot",
+    "allHairLengths": "All hair lengths",
+    "resetFilters": "Reset"
 }

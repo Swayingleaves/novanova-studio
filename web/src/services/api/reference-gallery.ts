@@ -3,6 +3,8 @@ import type { ObjectStorageFile } from "@/shared/types/object-storage";
 import { serverGet, serverPost } from "./server";
 
 export type ReferenceLibraryType = "pose" | "costume" | "portrait" | "character" | "prop" | "scene";
+export type PoseRenderMode = "model" | "depth";
+export type CostumeStyleGroup = "all" | "realistic" | "anime";
 
 export type ReferenceLibraryMeta = {
     type: ReferenceLibraryType;
@@ -47,6 +49,9 @@ export type ListReferenceGalleryParams = {
     libraryType: ReferenceLibraryType;
     category?: string;
     subCategory?: string;
+    angle?: string;
+    styleGroup?: string;
+    hotOnly?: boolean;
     keyword?: string;
     page?: number;
     pageSize?: number;
@@ -59,6 +64,7 @@ export type ListReferenceGalleryResponse = {
     pageSize: number;
     categories: string[];
     subCategories: string[];
+    angles: string[];
 };
 
 export type CreateReferenceGalleryInput = {
@@ -78,6 +84,9 @@ export function listReferenceGalleryItems(params: ListReferenceGalleryParams) {
     search.set("libraryType", params.libraryType);
     if (params.category) search.set("category", params.category);
     if (params.subCategory) search.set("subCategory", params.subCategory);
+    if (params.angle) search.set("angle", params.angle);
+    if (params.styleGroup && params.styleGroup !== "all") search.set("styleGroup", params.styleGroup);
+    if (params.hotOnly) search.set("hotOnly", "true");
     if (params.keyword?.trim()) search.set("keyword", params.keyword.trim());
     search.set("page", String(params.page ?? 1));
     search.set("pageSize", String(params.pageSize ?? 24));
@@ -92,32 +101,47 @@ export function deleteReferenceGalleryItem(id: string) {
     return serverPost<string>("/referenceGallery/deleteItem", { id });
 }
 
+/** 读取参考图在指定模式下的缩略图与原图地址（姿势库支持切换深度图）。 */
+export function resolveReferenceDisplayUrls(item: ReferenceGalleryItem, useDepth = false): { thumb: string; image: string; isDepth: boolean } {
+    if (useDepth && item.metadata) {
+        const depthThumb = typeof item.metadata.depthThumbnailUrl === "string" ? item.metadata.depthThumbnailUrl : "";
+        const depthImg = typeof item.metadata.depthImageUrl === "string" ? item.metadata.depthImageUrl : "";
+        if (depthImg || depthThumb) {
+            return { thumb: depthThumb || depthImg, image: depthImg || depthThumb, isDepth: true };
+        }
+    }
+    return { thumb: item.thumbnailUrl || item.imageUrl, image: item.imageUrl, isDepth: false };
+}
+
 const uploadedReferenceCache = new Map<string, UploadedImage>();
 
 /**
  * 将参考图条目准备为可供生图/视频/画布/我的资产直接使用的媒体对象（确保带有 storageKey）。
- * 若条目元数据中已包含 storageKey 则直接复用；否则按需上传并缓存于当前会话。
+ * 若条目元数据中已包含 storageKey 且非深度图模式则直接复用；否则按需上传并缓存于当前会话。
  */
-export async function resolveReferenceImageForInsert(item: ReferenceGalleryItem): Promise<UploadedImage> {
+export async function resolveReferenceImageForInsert(item: ReferenceGalleryItem, options?: { useDepth?: boolean }): Promise<UploadedImage> {
+    const useDepth = Boolean(options?.useDepth);
+    const { image, isDepth } = resolveReferenceDisplayUrls(item, useDepth);
     const metadata = item.metadata ?? {};
-    const existingStorageKey = typeof metadata.storageKey === "string" ? metadata.storageKey.trim() : "";
+    const existingStorageKey = !isDepth && typeof metadata.storageKey === "string" ? metadata.storageKey.trim() : "";
     if (existingStorageKey) {
         return {
-            url: item.imageUrl,
+            url: image,
             storageKey: existingStorageKey,
             width: typeof metadata.width === "number" ? metadata.width : 0,
             height: typeof metadata.height === "number" ? metadata.height : 0,
             bytes: typeof metadata.bytes === "number" ? metadata.bytes : 0,
-            mimeType: typeof metadata.mimeType === "string" && metadata.mimeType ? metadata.mimeType : inferImageMimeType(item.imageUrl),
+            mimeType: typeof metadata.mimeType === "string" && metadata.mimeType ? metadata.mimeType : inferImageMimeType(image),
             objectStorage: metadata.objectStorage as ObjectStorageFile | undefined,
         };
     }
 
-    const cached = uploadedReferenceCache.get(item.id);
+    const cacheKey = `${item.id}:${isDepth ? "depth" : "model"}`;
+    const cached = uploadedReferenceCache.get(cacheKey);
     if (cached) return cached;
 
-    const uploaded = await uploadImage(item.imageUrl);
-    uploadedReferenceCache.set(item.id, uploaded);
+    const uploaded = await uploadImage(image);
+    uploadedReferenceCache.set(cacheKey, uploaded);
     return uploaded;
 }
 

@@ -77,23 +77,33 @@ public class ReferenceGalleryRepository {
      * 查询指定参考图库下所有去重后的一级分类。
      *
      * @param libraryType 参考图库类型
+     * @param styleGroup  风格分组（可选，如 realistic/anime）
      * @param userId      当前登录用户 ID
      * @return 一级分类列表
      */
-    public Flux<String> listCategories(String libraryType, String userId) {
-        String visibility = userId != null && !userId.isBlank()
-                ? "(is_builtin = TRUE OR user_id = :userId)"
-                : "is_builtin = TRUE";
-        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+    public Flux<String> listCategories(String libraryType, String styleGroup, String userId) {
+        StringBuilder sql = new StringBuilder("""
                 SELECT DISTINCT category
                 FROM reference_gallery_items
-                WHERE status = 1 AND library_type = :libraryType AND %s
+                WHERE status = 1 AND library_type = :libraryType
                   AND category IS NOT NULL AND category <> ''
-                ORDER BY category ASC
-                """.formatted(visibility))
+                """);
+        if (userId != null && !userId.isBlank()) {
+            sql.append(" AND (is_builtin = TRUE OR user_id = :userId)");
+        } else {
+            sql.append(" AND is_builtin = TRUE");
+        }
+        if (styleGroup != null && !styleGroup.isBlank()) {
+            sql.append(" AND metadata_data->>'styleGroup' = :styleGroup");
+        }
+        sql.append(" ORDER BY category ASC");
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql(sql.toString())
                 .bind("libraryType", libraryType);
         if (userId != null && !userId.isBlank()) {
             spec = spec.bind("userId", userId);
+        }
+        if (styleGroup != null && !styleGroup.isBlank()) {
+            spec = spec.bind("styleGroup", styleGroup.trim());
         }
         return spec.map((row, metadata) -> row.get("category", String.class)).all();
     }
@@ -103,10 +113,11 @@ public class ReferenceGalleryRepository {
      *
      * @param libraryType 参考图库类型
      * @param category    一级分类（可选，用于联动过滤二级分类）
+     * @param styleGroup  风格分组（可选）
      * @param userId      当前登录用户 ID
      * @return 二级分类列表
      */
-    public Flux<String> listSubCategories(String libraryType, String category, String userId) {
+    public Flux<String> listSubCategories(String libraryType, String category, String styleGroup, String userId) {
         StringBuilder sql = new StringBuilder("""
                 SELECT DISTINCT sub_category
                 FROM reference_gallery_items
@@ -121,6 +132,9 @@ public class ReferenceGalleryRepository {
         if (category != null && !category.isBlank()) {
             sql.append(" AND category = :category");
         }
+        if (styleGroup != null && !styleGroup.isBlank()) {
+            sql.append(" AND metadata_data->>'styleGroup' = :styleGroup");
+        }
         sql.append(" ORDER BY sub_category ASC");
 
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql(sql.toString())
@@ -131,7 +145,35 @@ public class ReferenceGalleryRepository {
         if (category != null && !category.isBlank()) {
             spec = spec.bind("category", category.trim());
         }
+        if (styleGroup != null && !styleGroup.isBlank()) {
+            spec = spec.bind("styleGroup", styleGroup.trim());
+        }
         return spec.map((row, metadata) -> row.get("sub_category", String.class)).all();
+    }
+
+    /**
+     * 查询指定参考图库下所有去重后的视角列表（主要用于动作姿势库）。
+     *
+     * @param libraryType 参考图库类型
+     * @param userId      当前登录用户 ID
+     * @return 视角列表
+     */
+    public Flux<String> listAngles(String libraryType, String userId) {
+        String visibility = userId != null && !userId.isBlank()
+                ? "(is_builtin = TRUE OR user_id = :userId)"
+                : "is_builtin = TRUE";
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                SELECT DISTINCT metadata_data->>'angle' AS angle
+                FROM reference_gallery_items
+                WHERE status = 1 AND library_type = :libraryType AND %s
+                  AND metadata_data->>'angle' IS NOT NULL AND metadata_data->>'angle' <> ''
+                ORDER BY angle ASC
+                """.formatted(visibility))
+                .bind("libraryType", libraryType);
+        if (userId != null && !userId.isBlank()) {
+            spec = spec.bind("userId", userId);
+        }
+        return spec.map((row, metadata) -> row.get("angle", String.class)).all();
     }
 
     /**
@@ -230,6 +272,17 @@ public class ReferenceGalleryRepository {
         if (query.subCategory() != null && !query.subCategory().isBlank()) {
             clauses.add("sub_category = :subCategory");
             params.put("subCategory", query.subCategory().trim());
+        }
+        if (query.angle() != null && !query.angle().isBlank()) {
+            clauses.add("metadata_data->>'angle' = :angle");
+            params.put("angle", query.angle().trim());
+        }
+        if (query.styleGroup() != null && !query.styleGroup().isBlank()) {
+            clauses.add("metadata_data->>'styleGroup' = :styleGroup");
+            params.put("styleGroup", query.styleGroup().trim());
+        }
+        if (query.hotOnly()) {
+            clauses.add("COALESCE((metadata_data->>'hot')::boolean, FALSE) = TRUE");
         }
         if (query.keyword() != null && !query.keyword().isBlank()) {
             clauses.add("(title ILIKE :keyword OR COALESCE(category, '') ILIKE :keyword OR COALESCE(sub_category, '') ILIKE :keyword OR COALESCE(prompt_keywords, '') ILIKE :keyword OR tags_data::text ILIKE :keyword)");

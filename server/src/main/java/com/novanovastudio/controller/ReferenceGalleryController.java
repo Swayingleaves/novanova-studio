@@ -43,11 +43,14 @@ public class ReferenceGalleryController {
             @RequestParam String libraryType,
             @RequestParam(required = false) String category,
             @RequestParam(required = false) String subCategory,
+            @RequestParam(required = false) String angle,
+            @RequestParam(required = false) String styleGroup,
+            @RequestParam(defaultValue = "false") boolean hotOnly,
             @RequestParam(required = false) String keyword,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "24") int pageSize) {
         ReferenceGalleryDtos.ListItemsQuery query = new ReferenceGalleryDtos.ListItemsQuery(
-                libraryType, category, subCategory, keyword, page, pageSize);
+                libraryType, category, subCategory, angle, styleGroup, hotOnly, keyword, page, pageSize);
         return referenceGalleryService.listItems(query).map(ApiResponse::ok);
     }
 

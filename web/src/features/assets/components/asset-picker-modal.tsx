@@ -4,8 +4,8 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { App, Empty, Input, Modal, Pagination, Segmented, Select, Spin, Tag } from "antd";
-import { BookImage, Box, FolderHeart, LoaderCircle, Mountain, PersonStanding, Search, Shirt, Sparkles, Users, type LucideIcon } from "lucide-react";
+import { App, Button, Empty, Input, Modal, Pagination, Segmented, Select, Spin, Tag } from "antd";
+import { BookImage, Box, Flame, FolderHeart, LoaderCircle, Mountain, PersonStanding, Search, Shirt, Sparkles, Users, type LucideIcon } from "lucide-react";
 
 import { AssetCover } from "./asset-cover";
 import { paginateAssets, queryAssets } from "@/features/assets/lib/asset-query";
@@ -13,7 +13,10 @@ import { useAssetStore, type Asset, type AssetKind } from "@/features/assets/sto
 import {
     listReferenceGalleryItems,
     REFERENCE_GALLERY_LIBRARIES,
+    resolveReferenceDisplayUrls,
     resolveReferenceImageForInsert,
+    type CostumeStyleGroup,
+    type PoseRenderMode,
     type ReferenceGalleryItem,
     type ReferenceLibraryType,
 } from "@/services/api/reference-gallery";
@@ -66,6 +69,11 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
     const [refKeyword, setRefKeyword] = useState("");
     const [debouncedRefKeyword, setDebouncedRefKeyword] = useState("");
     const [refCategory, setRefCategory] = useState<string | undefined>(undefined);
+    const [refSubCategory, setRefSubCategory] = useState<string | undefined>(undefined);
+    const [refAngle, setRefAngle] = useState<string | undefined>(undefined);
+    const [poseMode, setPoseMode] = useState<PoseRenderMode>("model");
+    const [costumeStyle, setCostumeStyle] = useState<CostumeStyleGroup>("all");
+    const [hotOnly, setHotOnly] = useState(false);
     const [refPage, setRefPage] = useState(1);
     const [preparingId, setPreparingId] = useState<string | null>(null);
 
@@ -82,12 +90,28 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
     const result = useMemo(() => paginateAssets(filteredAssets, page, MY_ASSET_PAGE_SIZE), [filteredAssets, page, translate.locale]);
 
     const activeReferenceType = source === "my-assets" ? null : source;
+    const useDepth = activeReferenceType === "pose" && poseMode === "depth";
+
     const referenceQuery = useQuery({
-        queryKey: ["asset-picker-reference", activeReferenceType, refCategory ?? "", debouncedRefKeyword, refPage],
+        queryKey: [
+            "asset-picker-reference",
+            activeReferenceType,
+            refCategory ?? "",
+            refSubCategory ?? "",
+            refAngle ?? "",
+            costumeStyle,
+            hotOnly ? "1" : "0",
+            debouncedRefKeyword,
+            refPage,
+        ],
         queryFn: () =>
             listReferenceGalleryItems({
                 libraryType: activeReferenceType!,
                 category: refCategory,
+                subCategory: refSubCategory,
+                angle: activeReferenceType === "pose" ? refAngle : undefined,
+                styleGroup: activeReferenceType === "costume" ? costumeStyle : undefined,
+                hotOnly: activeReferenceType === "portrait" ? hotOnly : false,
                 keyword: debouncedRefKeyword,
                 page: refPage,
                 pageSize: REFERENCE_PAGE_SIZE,
@@ -106,6 +130,11 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
         setRefKeyword("");
         setDebouncedRefKeyword("");
         setRefCategory(undefined);
+        setRefSubCategory(undefined);
+        setRefAngle(undefined);
+        setPoseMode("model");
+        setCostumeStyle("all");
+        setHotOnly(false);
         setRefPage(1);
     };
 
@@ -113,13 +142,13 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
         if (preparingId) return;
         setPreparingId(item.id);
         try {
-            const uploaded = await resolveReferenceImageForInsert(item);
+            const uploaded = await resolveReferenceImageForInsert(item, { useDepth });
             onInsert({
                 kind: "image",
                 dataUrl: uploaded.url,
                 storageKey: uploaded.storageKey,
                 mimeType: uploaded.mimeType,
-                title: item.title,
+                title: useDepth ? `${item.title} (${translate("assets.poseDepthMap")})` : item.title,
                 objectStorage: uploaded.objectStorage,
             });
         } catch {
@@ -231,28 +260,96 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
                             ) : null}
                         </div>
                     ) : (
-                        <div className="grid gap-4">
-                            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                        <div className="grid gap-3.5">
+                            {/* 模式与分组快捷栏 */}
+                            <div className="flex flex-wrap items-center gap-2">
                                 <Input
                                     allowClear
                                     prefix={<Search className="size-4 text-[var(--studio-faint)]" />}
                                     value={refKeyword}
                                     placeholder={translate("assets.searchReferencePlaceholder")}
-                                    className="sm:max-w-sm"
+                                    className="sm:max-w-[240px]"
                                     onChange={(event) => setRefKeyword(event.target.value)}
                                 />
+                                {activeReferenceType === "pose" ? (
+                                    <Segmented
+                                        size="small"
+                                        value={poseMode}
+                                        options={[
+                                            { label: translate("assets.poseWhiteModel"), value: "model" },
+                                            { label: translate("assets.poseDepthMap"), value: "depth" },
+                                        ]}
+                                        onChange={(value) => setPoseMode(value as PoseRenderMode)}
+                                    />
+                                ) : null}
+                                {activeReferenceType === "costume" ? (
+                                    <Segmented
+                                        size="small"
+                                        value={costumeStyle}
+                                        options={[
+                                            { label: translate("assets.styleAll"), value: "all" },
+                                            { label: translate("assets.styleRealistic"), value: "realistic" },
+                                            { label: translate("assets.styleAnime"), value: "anime" },
+                                        ]}
+                                        onChange={(value) => {
+                                            setCostumeStyle(value as CostumeStyleGroup);
+                                            setRefCategory(undefined);
+                                            setRefPage(1);
+                                        }}
+                                    />
+                                ) : null}
                                 {referenceQuery.data?.categories?.length ? (
                                     <Select
                                         allowClear
+                                        size="middle"
                                         value={refCategory}
                                         placeholder={translate("assets.allCategories")}
-                                        className="min-w-[150px]"
+                                        className="min-w-[140px]"
                                         options={referenceQuery.data.categories.map((cat) => ({ label: cat, value: cat }))}
                                         onChange={(value) => {
                                             setRefCategory(value);
                                             setRefPage(1);
                                         }}
                                     />
+                                ) : null}
+                                {activeReferenceType === "pose" && referenceQuery.data?.angles?.length ? (
+                                    <Select
+                                        allowClear
+                                        value={refAngle}
+                                        placeholder={translate("assets.allAngles")}
+                                        className="min-w-[110px]"
+                                        options={referenceQuery.data.angles.map((angle) => ({ label: angle, value: angle }))}
+                                        onChange={(value) => {
+                                            setRefAngle(value);
+                                            setRefPage(1);
+                                        }}
+                                    />
+                                ) : null}
+                                {activeReferenceType === "portrait" && referenceQuery.data?.subCategories?.length ? (
+                                    <Select
+                                        allowClear
+                                        value={refSubCategory}
+                                        placeholder={translate("assets.allHairLengths")}
+                                        className="min-w-[110px]"
+                                        options={referenceQuery.data.subCategories.map((sub) => ({ label: sub, value: sub }))}
+                                        onChange={(value) => {
+                                            setRefSubCategory(value);
+                                            setRefPage(1);
+                                        }}
+                                    />
+                                ) : null}
+                                {activeReferenceType === "portrait" ? (
+                                    <Button
+                                        size="middle"
+                                        type={hotOnly ? "primary" : "default"}
+                                        icon={<Flame className="size-3.5" />}
+                                        onClick={() => {
+                                            setHotOnly((prev) => !prev);
+                                            setRefPage(1);
+                                        }}
+                                    >
+                                        {translate("assets.hotTop10")}
+                                    </Button>
                                 ) : null}
                             </div>
 
@@ -266,6 +363,7 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
                                         <ReferenceChoiceCard
                                             key={item.id}
                                             item={item}
+                                            useDepth={useDepth}
                                             loading={preparingId === item.id}
                                             disabled={Boolean(preparingId)}
                                             onChoose={() => void chooseReferenceItem(item)}
@@ -315,16 +413,19 @@ function AssetChoiceCard({ asset, onChoose }: { asset: Asset; onChoose: () => vo
 
 function ReferenceChoiceCard({
     item,
+    useDepth,
     loading,
     disabled,
     onChoose,
 }: {
     item: ReferenceGalleryItem;
+    useDepth: boolean;
     loading: boolean;
     disabled: boolean;
     onChoose: () => void;
 }) {
     const translate = useTranslation();
+    const display = resolveReferenceDisplayUrls(item, useDepth);
     return (
         <button
             type="button"
@@ -333,7 +434,12 @@ function ReferenceChoiceCard({
             onClick={onChoose}
         >
             <div className="relative aspect-[3/4] w-full overflow-hidden bg-[var(--studio-surface-raised)]">
-                <img src={item.thumbnailUrl || item.imageUrl} alt={item.title} loading="lazy" className="size-full object-cover" />
+                <img src={display.thumb} alt={item.title} loading="lazy" className="size-full object-cover" />
+                {display.isDepth ? (
+                    <span className="absolute left-1.5 top-1.5 rounded bg-[var(--studio-primary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--studio-action-foreground)]">
+                        Depth
+                    </span>
+                ) : null}
                 {loading ? (
                     <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[var(--studio-rail)]/80 text-xs text-[var(--studio-ink)]">
                         <LoaderCircle className="size-5 animate-spin text-[var(--studio-primary)]" />

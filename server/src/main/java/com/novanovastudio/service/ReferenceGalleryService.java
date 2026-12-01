@@ -57,6 +57,9 @@ public class ReferenceGalleryService {
                 libraryType,
                 trimToNull(rawQuery.category()),
                 trimToNull(rawQuery.subCategory()),
+                trimToNull(rawQuery.angle()),
+                trimToNull(rawQuery.styleGroup()),
+                rawQuery.hotOnly(),
                 trimToNull(rawQuery.keyword()),
                 page,
                 pageSize);
@@ -68,17 +71,19 @@ public class ReferenceGalleryService {
                     String effectiveUserId = userId.isBlank() ? null : userId;
                     Mono<List<ReferenceGalleryItem>> itemsMono = repository.listItems(query, effectiveUserId).collectList();
                     Mono<Long> totalMono = repository.countItems(query, effectiveUserId);
-                    Mono<List<String>> categoriesMono = repository.listCategories(libraryType, effectiveUserId).collectList();
-                    Mono<List<String>> subCategoriesMono = repository.listSubCategories(libraryType, query.category(), effectiveUserId).collectList();
+                    Mono<List<String>> categoriesMono = repository.listCategories(libraryType, query.styleGroup(), effectiveUserId).collectList();
+                    Mono<List<String>> subCategoriesMono = repository.listSubCategories(libraryType, query.category(), query.styleGroup(), effectiveUserId).collectList();
+                    Mono<List<String>> anglesMono = repository.listAngles(libraryType, effectiveUserId).collectList();
 
-                    return Mono.zip(itemsMono, totalMono, categoriesMono, subCategoriesMono)
+                    return Mono.zip(itemsMono, totalMono, categoriesMono, subCategoriesMono, anglesMono)
                             .map(tuple -> new ReferenceGalleryDtos.ListItemsResponse(
                                     tuple.getT1().stream().map(item -> toResponse(item, effectiveUserId)).toList(),
                                     tuple.getT2(),
                                     page,
                                     pageSize,
                                     tuple.getT3(),
-                                    tuple.getT4()));
+                                    tuple.getT4(),
+                                    tuple.getT5()));
                 });
     }
 
