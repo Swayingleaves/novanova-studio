@@ -261,8 +261,10 @@ function FilterText({ active, onClick, children }: { active: boolean; onClick: (
  */
 function CachedWorkMedia({ src, alt, className, onReady }: { src?: string; alt?: string; className?: string; onReady?: (width: number, height: number) => void }) {
     const [resolved, setResolved] = useState<string>();
+    const [failed, setFailed] = useState(false);
     useEffect(() => {
         const url = src?.trim();
+        setFailed(false);
         if (!url) {
             setResolved(undefined);
             return;
@@ -283,7 +285,17 @@ function CachedWorkMedia({ src, alt, className, onReady }: { src?: string; alt?:
             if (objectUrl) URL.revokeObjectURL(objectUrl);
         };
     }, [src]);
-    return <img src={resolved} alt={alt || ""} loading="lazy" className={className} onLoad={(event) => onReady?.(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} />;
+    if (!resolved || failed) return null;
+    return (
+        <img
+            src={resolved}
+            alt={alt || ""}
+            loading="lazy"
+            className={className}
+            onLoad={(event) => onReady?.(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)}
+            onError={() => setFailed(true)}
+        />
+    );
 }
 
 function FantasticCard({ item, pending, onToggleLike }: { item: FantasticWork; pending: boolean; onToggleLike: () => void }) {
