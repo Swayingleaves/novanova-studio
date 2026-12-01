@@ -91,8 +91,9 @@ class CreditPurchaseServiceTest {
         when(creditRepository.lockWallet(anyLong())).thenReturn(Mono.just(true));
         when(creditRepository.getFirstPurchaseBonusPercent()).thenReturn(Mono.just(BigDecimal.ZERO));
         when(purchaseRepository.claimFirstPurchaseBonus(anyLong(), anyString(), any(BigDecimal.class))).thenReturn(Mono.empty());
+        CreditPurchaseMailService creditPurchaseMailService = mock(CreditPurchaseMailService.class);
         purchaseService = new CreditPurchaseService(purchaseRepository, creditRepository, userRepository, currentUserProvider,
-                providerRegistry, transactionalOperator, eventPublisher, properties, redisTemplate);
+                providerRegistry, transactionalOperator, eventPublisher, properties, redisTemplate, creditPurchaseMailService);
     }
 
     /** 商品积分数量和金额必须为正数且金额最多保留两位小数。 */

@@ -85,6 +85,8 @@ public class CreditPurchaseService {
     private final NovanovaProperties properties;
     /** Redis模板。 */
     private final ReactiveStringRedisTemplate redisTemplate;
+    /** 积分购买成功通知邮件服务。 */
+    private final CreditPurchaseMailService creditPurchaseMailService;
 
     /**
      * 查询当前用户的首充赠送状态。
@@ -613,7 +615,9 @@ public class CreditPurchaseService {
                                                             .flatMap(balance -> purchaseRepository.markOrderPaid(claimedOrder.orderNo(), notification.paidAt())
                                                                     .thenReturn(new SettlementResult(claimedOrder, true, balance))))))
                             .flatMap(result -> result.newlyPaid()
-                                    ? eventPublisher.publish(result.order().userId(), new AiTaskDtos.AiTaskEvent("credit-balance", null, null, result.balanceAfter())).thenReturn(result)
+                                    ? eventPublisher.publish(result.order().userId(), new AiTaskDtos.AiTaskEvent("credit-balance", null, null, result.balanceAfter()))
+                                            .doOnSuccess(ignored -> creditPurchaseMailService.sendPurchaseSuccessEmailAsync(result.order().orderNo(), result.balanceAfter()))
+                                            .thenReturn(result)
                                     : Mono.just(result));
                 });
     }
