@@ -1195,3 +1195,29 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | 表 | 新增字段 | 类型 | 说明 |
 | --- | --- | --- | --- |
 | `comic_drama_shots` | `include_subtitles` | `BOOLEAN NOT NULL DEFAULT FALSE` | 是否生成画面字幕：勾选后合成最终视频提示词时要求画面呈现对应字幕 |
+
+## 资产库参考图库（V122 / 社区版 V123）
+
+表 `reference_gallery_items` 统一存储资产库下的参考图库条目（动作姿势库 `pose`、服装穿搭库 `costume`、人像颜值库 `portrait`、人物库 `character`、物品库 `prop`、场景库 `scene`），支持系统内置公开数据与用户自建数据并存。迁移脚本内置来自 `anhao/ai-pose-gallery-zh` 的 180 条 SFW 精选数据（姿势/服装/人像各 60 条），对应静态图片内置于 `web/public/reference-gallery/`。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | `VARCHAR(64)` | 主键，参考图条目 ID |
+| `library_type` | `VARCHAR(32)` | 参考图库类型：`pose` / `costume` / `portrait` / `character` / `prop` / `scene` |
+| `source_item_id` | `VARCHAR(128)` | 外部来源条目标识 |
+| `title` | `VARCHAR(255)` | 参考图标题 |
+| `category` | `VARCHAR(128)` | 一级分类 |
+| `sub_category` | `VARCHAR(128)` | 二级分类 |
+| `tags_data` | `JSONB` | 标签 JSON 数组 |
+| `prompt_keywords` | `TEXT` | 提示词与检索关键词 |
+| `thumbnail_url` | `TEXT` | 缩略图 URL |
+| `image_url` | `TEXT` | 原图或高清预览图 URL |
+| `metadata_data` | `JSONB` | 扩展元数据 JSON（如媒体存储键 `storageKey`、对象存储信息、角度、尺寸等） |
+| `is_builtin` | `BOOLEAN` | 是否系统内置数据 |
+| `user_id` | `VARCHAR(64)` | 创建人用户 ID，系统内置数据为空 |
+| `status` | `SMALLINT` | 状态：1 启用，0 停用 |
+| `sort_order` | `INT` | 排序值，越小越靠前 |
+| `created_at` | `TIMESTAMPTZ` | 创建时间 |
+| `updated_at` | `TIMESTAMPTZ` | 更新时间 |
+
+接口为 `GET /api/v1/referenceGallery/listItems`、`POST /api/v1/referenceGallery/createItem`、`POST /api/v1/referenceGallery/deleteItem`。

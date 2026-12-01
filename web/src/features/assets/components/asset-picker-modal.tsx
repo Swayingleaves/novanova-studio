@@ -2,14 +2,22 @@
 import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
-
-import { useMemo, useState } from "react";
-import { Empty, Input, Modal, Pagination, Segmented, Tag } from "antd";
-import { Search } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { App, Empty, Input, Modal, Pagination, Segmented, Select, Spin, Tag } from "antd";
+import { BookImage, Box, FolderHeart, LoaderCircle, Mountain, PersonStanding, Search, Shirt, Sparkles, Users, type LucideIcon } from "lucide-react";
 
 import { AssetCover } from "./asset-cover";
 import { paginateAssets, queryAssets } from "@/features/assets/lib/asset-query";
 import { useAssetStore, type Asset, type AssetKind } from "@/features/assets/stores/use-asset-store";
+import {
+    listReferenceGalleryItems,
+    REFERENCE_GALLERY_LIBRARIES,
+    resolveReferenceImageForInsert,
+    type ReferenceGalleryItem,
+    type ReferenceLibraryType,
+} from "@/services/api/reference-gallery";
+import { cn } from "@/shared/lib/utils";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
 
 export type InsertAssetPayload =
@@ -24,43 +32,264 @@ type AssetPickerModalProps = {
     defaultTab?: string;
 };
 
-const PAGE_SIZE = 8;
-const createKindOptions = (translator: typeof translate = translate): Array<{ label: string; value: AssetKind | "all" }> => ([
+type PickerSource = "my-assets" | ReferenceLibraryType;
+
+const MY_ASSET_PAGE_SIZE = 8;
+const REFERENCE_PAGE_SIZE = 12;
+
+const LIBRARY_ICONS: Record<ReferenceLibraryType, LucideIcon> = {
+    pose: PersonStanding,
+    costume: Shirt,
+    portrait: Sparkles,
+    character: Users,
+    prop: Box,
+    scene: Mountain,
+};
+
+const createKindOptions = (translator: typeof translate = translate): Array<{ label: string; value: AssetKind | "all" }> => [
     { get label() { return translator("assets.all"); }, value: "all" },
     { get label() { return translator("assets.text"); }, value: "text" },
     { get label() { return translator("assets.image"); }, value: "image" },
     { get label() { return translator("assets.video"); }, value: "video" },
-]);
+];
 
 export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetPickerModalProps) {
     const translate = useTranslation();
+    const { message } = App.useApp();
     const assets = useAssetStore((state) => state.assets);
+
+    const [source, setSource] = useState<PickerSource>(() => readInitialSource(defaultTab));
     const [keyword, setKeyword] = useState("");
     const [kind, setKind] = useState<AssetKind | "all">(readInitialKind(defaultTab));
     const [page, setPage] = useState(1);
+
+    const [refKeyword, setRefKeyword] = useState("");
+    const [debouncedRefKeyword, setDebouncedRefKeyword] = useState("");
+    const [refCategory, setRefCategory] = useState<string | undefined>(undefined);
+    const [refPage, setRefPage] = useState(1);
+    const [preparingId, setPreparingId] = useState<string | null>(null);
+
+    /* 参考图库关键词防抖 */
+    useEffect(() => {
+        const timer = window.setTimeout(() => {
+            setDebouncedRefKeyword(refKeyword.trim());
+            setRefPage(1);
+        }, 250);
+        return () => window.clearTimeout(timer);
+    }, [refKeyword]);
+
     const filteredAssets = useMemo(() => queryAssets(assets, { keyword, kind }), [assets, keyword, kind, translate.locale]);
-    const result = useMemo(() => paginateAssets(filteredAssets, page, PAGE_SIZE), [filteredAssets, page, translate.locale]);
-    const changeQuery = (next: { keyword?: string; kind?: AssetKind | "all" }) => {
+    const result = useMemo(() => paginateAssets(filteredAssets, page, MY_ASSET_PAGE_SIZE), [filteredAssets, page, translate.locale]);
+
+    const activeReferenceType = source === "my-assets" ? null : source;
+    const referenceQuery = useQuery({
+        queryKey: ["asset-picker-reference", activeReferenceType, refCategory ?? "", debouncedRefKeyword, refPage],
+        queryFn: () =>
+            listReferenceGalleryItems({
+                libraryType: activeReferenceType!,
+                category: refCategory,
+                keyword: debouncedRefKeyword,
+                page: refPage,
+                pageSize: REFERENCE_PAGE_SIZE,
+            }),
+        enabled: open && Boolean(activeReferenceType),
+    });
+
+    const changeMyAssetsQuery = (next: { keyword?: string; kind?: AssetKind | "all" }) => {
         if (next.keyword !== undefined) setKeyword(next.keyword);
         if (next.kind !== undefined) setKind(next.kind);
         setPage(1);
     };
 
+    const switchSource = (nextSource: PickerSource) => {
+        setSource(nextSource);
+        setRefKeyword("");
+        setDebouncedRefKeyword("");
+        setRefCategory(undefined);
+        setRefPage(1);
+    };
+
+    const chooseReferenceItem = async (item: ReferenceGalleryItem) => {
+        if (preparingId) return;
+        setPreparingId(item.id);
+        try {
+            const uploaded = await resolveReferenceImageForInsert(item);
+            onInsert({
+                kind: "image",
+                dataUrl: uploaded.url,
+                storageKey: uploaded.storageKey,
+                mimeType: uploaded.mimeType,
+                title: item.title,
+                objectStorage: uploaded.objectStorage,
+            });
+        } catch {
+            message.error(translate("assets.failedToPrepareReferenceImage"));
+        } finally {
+            setPreparingId(null);
+        }
+    };
+
     return (
-        <Modal title={translate("assets.insertMyAssets")} open={open} onCancel={onClose} footer={null} width={900} centered destroyOnHidden>
-            <div className="grid gap-4" data-canvas-no-zoom onWheelCapture={(event) => event.stopPropagation()}>
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <Input allowClear prefix={<Search className="size-4 text-[var(--studio-faint)]" />} value={keyword} placeholder={translate("assets.searchTitleTagsOrContent")} className="sm:max-w-sm" onChange={(event) => changeQuery({ keyword: event.target.value })} />
-                    <Segmented options={createKindOptions(translate)} value={kind} onChange={(value) => changeQuery({ kind: value as AssetKind | "all" })} />
-                </div>
+        <Modal
+            title={translate("assets.selectFromAssetLibrary")}
+            open={open}
+            onCancel={onClose}
+            footer={null}
+            width={980}
+            centered
+            mask={{ closable: true }}
+            destroyOnHidden
+        >
+            <div
+                className="flex flex-col gap-4 md:flex-row"
+                data-canvas-no-zoom
+                onWheelCapture={(event) => event.stopPropagation()}
+            >
+                {/* 左侧资产来源导航 */}
+                <aside className="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--studio-line)] pb-2 md:w-44 md:flex-col md:border-b-0 md:border-r md:pb-0 md:pr-3">
+                    <button
+                        type="button"
+                        onClick={() => switchSource("my-assets")}
+                        className={cn(
+                            "flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs! font-medium transition md:w-full",
+                            source === "my-assets"
+                                ? "bg-[var(--studio-primary-soft)] text-[var(--studio-primary)]!"
+                                : "text-[var(--studio-text)]! hover:bg-[var(--studio-surface-hover)]",
+                        )}
+                    >
+                        <FolderHeart className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{translate("assets.myAssets")}</span>
+                    </button>
 
-                {result.items.length ? (
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                        {result.items.map((asset) => <AssetChoiceCard key={asset.id} asset={asset} onChoose={() => onInsert(createInsertPayload(asset))} />)}
+                    <div className="hidden items-center gap-1.5 px-2.5 pb-1 pt-2.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--studio-muted)] md:flex">
+                        <BookImage className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>{translate("assets.referenceGallery")}</span>
                     </div>
-                ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={translate("assets.noMatchingAssets")} className="py-14" />}
 
-                {result.totalPages > 1 ? <Pagination className="justify-self-center" size="small" current={result.page} pageSize={result.pageSize} total={result.total} showSizeChanger={false} onChange={setPage} /> : null}
+                    {REFERENCE_GALLERY_LIBRARIES.map((library) => {
+                        const Icon = LIBRARY_ICONS[library.type];
+                        const active = source === library.type;
+                        return (
+                            <button
+                                key={library.type}
+                                type="button"
+                                onClick={() => switchSource(library.type)}
+                                className={cn(
+                                    "flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs! transition md:w-full",
+                                    active
+                                        ? "bg-[var(--studio-primary-soft)] font-medium text-[var(--studio-primary)]!"
+                                        : "text-[var(--studio-text)]! hover:bg-[var(--studio-surface-hover)]",
+                                )}
+                            >
+                                <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                                <span className="truncate">{translate(library.labelKey)}</span>
+                            </button>
+                        );
+                    })}
+                </aside>
+
+                {/* 右侧内容区 */}
+                <div className="min-w-0 flex-1">
+                    {source === "my-assets" ? (
+                        <div className="grid gap-4">
+                            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                                <Input
+                                    allowClear
+                                    prefix={<Search className="size-4 text-[var(--studio-faint)]" />}
+                                    value={keyword}
+                                    placeholder={translate("assets.searchTitleTagsOrContent")}
+                                    className="sm:max-w-sm"
+                                    onChange={(event) => changeMyAssetsQuery({ keyword: event.target.value })}
+                                />
+                                <Segmented
+                                    options={createKindOptions(translate)}
+                                    value={kind}
+                                    onChange={(value) => changeMyAssetsQuery({ kind: value as AssetKind | "all" })}
+                                />
+                            </div>
+
+                            {result.items.length ? (
+                                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                                    {result.items.map((asset) => (
+                                        <AssetChoiceCard key={asset.id} asset={asset} onChoose={() => onInsert(createInsertPayload(asset))} />
+                                    ))}
+                                </div>
+                            ) : (
+                                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={translate("assets.noMatchingAssets")} className="py-14" />
+                            )}
+
+                            {result.totalPages > 1 ? (
+                                <Pagination
+                                    className="justify-self-center"
+                                    size="small"
+                                    current={result.page}
+                                    pageSize={result.pageSize}
+                                    total={result.total}
+                                    showSizeChanger={false}
+                                    onChange={setPage}
+                                />
+                            ) : null}
+                        </div>
+                    ) : (
+                        <div className="grid gap-4">
+                            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                                <Input
+                                    allowClear
+                                    prefix={<Search className="size-4 text-[var(--studio-faint)]" />}
+                                    value={refKeyword}
+                                    placeholder={translate("assets.searchReferencePlaceholder")}
+                                    className="sm:max-w-sm"
+                                    onChange={(event) => setRefKeyword(event.target.value)}
+                                />
+                                {referenceQuery.data?.categories?.length ? (
+                                    <Select
+                                        allowClear
+                                        value={refCategory}
+                                        placeholder={translate("assets.allCategories")}
+                                        className="min-w-[150px]"
+                                        options={referenceQuery.data.categories.map((cat) => ({ label: cat, value: cat }))}
+                                        onChange={(value) => {
+                                            setRefCategory(value);
+                                            setRefPage(1);
+                                        }}
+                                    />
+                                ) : null}
+                            </div>
+
+                            {referenceQuery.isPending ? (
+                                <div className="flex h-64 items-center justify-center">
+                                    <Spin />
+                                </div>
+                            ) : referenceQuery.data?.items?.length ? (
+                                <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                                    {referenceQuery.data.items.map((item) => (
+                                        <ReferenceChoiceCard
+                                            key={item.id}
+                                            item={item}
+                                            loading={preparingId === item.id}
+                                            disabled={Boolean(preparingId)}
+                                            onChoose={() => void chooseReferenceItem(item)}
+                                        />
+                                    ))}
+                                </div>
+                            ) : (
+                                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={translate("assets.noReferencesFound")} className="py-14" />
+                            )}
+
+                            {(referenceQuery.data?.total ?? 0) > REFERENCE_PAGE_SIZE ? (
+                                <Pagination
+                                    className="justify-self-center"
+                                    size="small"
+                                    current={refPage}
+                                    pageSize={REFERENCE_PAGE_SIZE}
+                                    total={referenceQuery.data?.total ?? 0}
+                                    showSizeChanger={false}
+                                    onChange={setRefPage}
+                                />
+                            ) : null}
+                        </div>
+                    )}
+                </div>
             </div>
         </Modal>
     );
@@ -76,19 +305,84 @@ function AssetChoiceCard({ asset, onChoose }: { asset: Asset; onChoose: () => vo
                     </div>
                 </div>
             </AssetCover>
-            <div className="flex items-center justify-between gap-2 p-3"><span className="truncate text-sm font-medium">{asset.title}</span><Tag className="m-0 shrink-0">{assetKindLabel(asset.kind)}</Tag></div>
+            <div className="flex items-center justify-between gap-2 p-3">
+                <span className="truncate text-sm font-medium">{asset.title}</span>
+                <Tag className="m-0 shrink-0">{assetKindLabel(asset.kind)}</Tag>
+            </div>
+        </button>
+    );
+}
+
+function ReferenceChoiceCard({
+    item,
+    loading,
+    disabled,
+    onChoose,
+}: {
+    item: ReferenceGalleryItem;
+    loading: boolean;
+    disabled: boolean;
+    onChoose: () => void;
+}) {
+    const translate = useTranslation();
+    return (
+        <button
+            type="button"
+            disabled={disabled}
+            className="studio-panel-solid relative overflow-hidden text-left transition hover:-translate-y-0.5 hover:border-[var(--studio-primary-line)] disabled:cursor-wait disabled:opacity-75"
+            onClick={onChoose}
+        >
+            <div className="relative aspect-[3/4] w-full overflow-hidden bg-[var(--studio-surface-raised)]">
+                <img src={item.thumbnailUrl || item.imageUrl} alt={item.title} loading="lazy" className="size-full object-cover" />
+                {loading ? (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[var(--studio-rail)]/80 text-xs text-[var(--studio-ink)]">
+                        <LoaderCircle className="size-5 animate-spin text-[var(--studio-primary)]" />
+                        <span>{translate("assets.preparingReferenceImage")}</span>
+                    </div>
+                ) : null}
+            </div>
+            <div className="flex items-center justify-between gap-2 p-2.5">
+                <span className="truncate text-xs! font-medium text-[var(--studio-ink)]!" title={item.title}>
+                    {item.title}
+                </span>
+                {item.category ? <Tag className="m-0 shrink-0 text-[10px]">{item.category}</Tag> : null}
+            </div>
         </button>
     );
 }
 
 function createInsertPayload(asset: Asset): InsertAssetPayload {
     if (asset.kind === "text") return { kind: "text", content: asset.data.content, title: asset.title };
-    if (asset.kind === "image") return { kind: "image", dataUrl: asset.data.dataUrl, storageKey: asset.data.storageKey, mimeType: asset.data.mimeType, title: asset.title, objectStorage: asset.data.objectStorage };
-    return { kind: "video", url: asset.data.url, storageKey: asset.data.storageKey, title: asset.title, width: asset.data.width, height: asset.data.height, objectStorage: asset.data.objectStorage };
+    if (asset.kind === "image") {
+        return {
+            kind: "image",
+            dataUrl: asset.data.dataUrl,
+            storageKey: asset.data.storageKey,
+            mimeType: asset.data.mimeType,
+            title: asset.title,
+            objectStorage: asset.data.objectStorage,
+        };
+    }
+    return {
+        kind: "video",
+        url: asset.data.url,
+        storageKey: asset.data.storageKey,
+        title: asset.title,
+        width: asset.data.width,
+        height: asset.data.height,
+        objectStorage: asset.data.objectStorage,
+    };
 }
 
 function readInitialKind(value?: string): AssetKind | "all" {
     return value === "text" || value === "image" || value === "video" ? value : "all";
+}
+
+function readInitialSource(value?: string): PickerSource {
+    if (value && REFERENCE_GALLERY_LIBRARIES.some((item) => item.type === value)) {
+        return value as ReferenceLibraryType;
+    }
+    return "my-assets";
 }
 
 function assetKindLabel(kind: AssetKind): string {

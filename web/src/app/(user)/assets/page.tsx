@@ -107,7 +107,7 @@ export default function AssetsPage() {
     };
 
     return (
-        <main className="studio-page h-full overflow-y-auto px-4 pb-6 pt-16 sm:px-6 md:py-6">
+        <main className="px-4 py-6 sm:px-6">
             <div className="mx-auto flex max-w-7xl flex-col gap-5">
                 <header className="flex flex-col gap-4 border-b border-[var(--studio-line)] pb-5 lg:flex-row lg:items-end lg:justify-between">
                     <div>
