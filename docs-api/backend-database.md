@@ -1221,3 +1221,10 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | `updated_at` | `TIMESTAMPTZ` | 更新时间 |
 
 接口为 `GET /api/v1/referenceGallery/listItems`、`POST /api/v1/referenceGallery/createItem`、`POST /api/v1/referenceGallery/deleteItem`。
+
+## 用户头像与第三方登录头像字段扩容（V124 / 社区版 V125）
+
+| 表 | 变更字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `users` | `avatar` | `VARCHAR(1024)` | 放宽用户头像 URL 最大长度至 1024 字符 |
+| `user_identity_bindings` | `provider_avatar` | `VARCHAR(1024)` | 放宽第三方 OAuth2 返回头像 URL 最大长度至 1024 字符，避免 Google 等渠道长头像地址导致登录失败 |

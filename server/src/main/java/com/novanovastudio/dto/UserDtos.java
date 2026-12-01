@@ -119,7 +119,7 @@ public final class UserDtos {
      */
     public record UpdateCurrentUserProfileRequest(@NotBlank(message = "business.usernameIsRequired") @Size(max = 50, message = "business.usernameMustNotExceed50Characters") String username,
                                                   @Size(max = 50, message = "business.displayNameMustNotExceed50Characters") String nickname,
-                                                  @Size(max = 255, message = "business.avatarURLMustNotExceed255Characters") String avatar) {
+                                                  @Size(max = 1024, message = "business.avatarURLMustNotExceed255Characters") String avatar) {
     }
 
     /**

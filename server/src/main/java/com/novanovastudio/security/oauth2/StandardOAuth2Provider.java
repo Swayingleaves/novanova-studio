@@ -33,7 +33,7 @@ public class StandardOAuth2Provider implements ThirdPartyOAuth2Provider {
     private static final int MAX_NICKNAME_LENGTH = 100;
 
     /** 头像地址最大长度 */
-    private static final int MAX_AVATAR_LENGTH = 255;
+    private static final int MAX_AVATAR_LENGTH = 1024;
 
     /** 渠道运行时配置 */
     private final StandardOAuth2Configuration configuration;

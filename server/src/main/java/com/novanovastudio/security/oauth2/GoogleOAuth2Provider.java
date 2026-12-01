@@ -56,7 +56,7 @@ public class GoogleOAuth2Provider implements ThirdPartyOAuth2Provider {
     private static final int MAX_NICKNAME_LENGTH = 50;
 
     /** 头像地址最大长度 */
-    private static final int MAX_AVATAR_LENGTH = 255;
+    private static final int MAX_AVATAR_LENGTH = 1024;
 
     /** OAuth2登录渠道配置服务 */
     private final OAuthProviderConfigService providerConfigService;
