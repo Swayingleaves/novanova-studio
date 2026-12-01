@@ -625,5 +625,10 @@
   "modelSuccessRateWindowDaysHint": "范围 1 至 365 天，默认 3 天；修改保存后全站模型选择器将按新天数统计。",
   "modelStatsDaysUnit": "天",
   "modelStatsSettingsSaved": "模型成功率配置已保存",
-  "modelStatsSettingsSaveFailed": "保存模型成功率配置失败"
+  "modelStatsSettingsSaveFailed": "保存模型成功率配置失败",
+  "userRemark": "备注",
+  "setUserRemark": "设置用户备注",
+  "userRemarkPlaceholder": "请输入备注（最多20个字符，留空可清除）",
+  "userRemarkUpdated": "用户备注已更新",
+  "failedToUpdateUserRemark": "更新用户备注失败"
 }

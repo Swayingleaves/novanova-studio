@@ -122,6 +122,17 @@ public class AdminUserController {
     }
 
     /**
+     * 更新用户管理员备注（最多 20 字符）。
+     *
+     * @param request UpdateUserRemarkRequest 请求
+     * @return Mono<ApiResponse<String>> 响应
+     */
+    @PostMapping("/updateUserRemark")
+    public Mono<ApiResponse<String>> updateUserRemark(@Valid @RequestBody UserDtos.UpdateUserRemarkRequest request) {
+        return adminGuard.requireAdmin().then(userService.updateUserRemark(request)).thenReturn(ApiResponse.ok("ok"));
+    }
+
+    /**
      * 管理员调整用户积分。
      *
      * @param request AdjustUserCreditsRequest 积分调整请求

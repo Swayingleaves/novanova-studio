@@ -24,7 +24,11 @@ public class EmailCampaignRepository {
     /** 任务分页仅查询汇总字段，避免重复读取正文与图片。 */
     private static final String CAMPAIGN_SELECT = """
             SELECT c.id, c.subject, c.recipient_mode, c.interval_seconds, c.status, c.recipient_count,
-                   c.created_at, c.finished_at, COALESCE(u.nickname, '') AS created_by_name, totals.*
+                   c.created_at, c.finished_at,
+                   CASE WHEN NULLIF(BTRIM(u.remark), '') IS NOT NULL
+                        THEN COALESCE(NULLIF(BTRIM(u.nickname), ''), NULLIF(BTRIM(u.username), ''), '') || '(' || BTRIM(u.remark) || ')'
+                        ELSE COALESCE(u.nickname, '') END AS created_by_name,
+                   totals.*
             FROM email_campaigns c LEFT JOIN users u ON u.id = c.created_by
             CROSS JOIN LATERAL (
                 SELECT COUNT(*) FILTER (WHERE status = 'queued') AS queued_count,
@@ -39,7 +43,7 @@ public class EmailCampaignRepository {
     /** 有邮箱用户的固定筛选条件，搜索值始终使用绑定参数。 */
     private static final String USER_FILTER = """
             FROM users WHERE email IS NOT NULL AND btrim(email) <> ''
-            AND (email ILIKE :keyword OR nickname ILIKE :keyword OR username ILIKE :keyword)
+            AND (email ILIKE :keyword OR nickname ILIKE :keyword OR username ILIKE :keyword OR COALESCE(remark, '') ILIKE :keyword)
             """;
     /** 与用户域名表达式索引保持一致，搜索时只匹配@后的完整域名。 */
     private static final String EMAIL_DOMAIN_FILTER = " AND lower(split_part(btrim(email), '@', 2)) IN (:emailDomains)";
@@ -160,7 +164,9 @@ public class EmailCampaignRepository {
      * @return 用户列表
      */
     public Flux<EmailCampaignDtos.RecipientUser> listUsers(String keyword, int offset, int pageSize, List<String> emailDomains) {
-        var query = databaseClient.sql("SELECT id, COALESCE(nickname, '') AS nickname, email " + USER_FILTER
+        var query = databaseClient.sql(
+                "SELECT id, CASE WHEN NULLIF(BTRIM(remark), '') IS NOT NULL THEN COALESCE(NULLIF(BTRIM(nickname), ''), username, '') || '(' || BTRIM(remark) || ')' ELSE COALESCE(nickname, '') END AS nickname, email "
+                + USER_FILTER
                 + (emailDomains.isEmpty() ? "" : EMAIL_DOMAIN_FILTER) + " ORDER BY id LIMIT :limit OFFSET :offset")
                 .bind("keyword", "%" + keyword + "%").bind("limit", pageSize).bind("offset", offset);
         if (!emailDomains.isEmpty()) query = query.bind("emailDomains", emailDomains);

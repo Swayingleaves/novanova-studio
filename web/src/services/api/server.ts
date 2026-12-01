@@ -924,6 +924,10 @@ export function updateServerUserRole(userId: number, role: "user" | "admin") {
     return serverPost("/admin/user/updateUserRole", { userId, role });
 }
 
+export function updateServerUserRemark(userId: number, remark: string) {
+    return serverPost("/admin/user/updateUserRemark", { userId, remark });
+}
+
 export function adminCreateUser(input: { account: string; password: string; nickname?: string; role?: string }) {
     return serverPost("/admin/user/createUser", input);
 }

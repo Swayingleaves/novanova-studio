@@ -625,5 +625,10 @@
   "modelSuccessRateWindowDaysHint": "Range 1 to 365 days, default 3 days. Applies site-wide after saving.",
   "modelStatsDaysUnit": "days",
   "modelStatsSettingsSaved": "Model success rate settings saved",
-  "modelStatsSettingsSaveFailed": "Failed to save model success rate settings"
+  "modelStatsSettingsSaveFailed": "Failed to save model success rate settings",
+  "userRemark": "Remark",
+  "setUserRemark": "Set user remark",
+  "userRemarkPlaceholder": "Enter remark (max 20 characters, leave blank to clear)",
+  "userRemarkUpdated": "User remark updated",
+  "failedToUpdateUserRemark": "Failed to update user remark"
 }

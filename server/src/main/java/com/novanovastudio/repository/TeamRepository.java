@@ -25,7 +25,10 @@ public class TeamRepository {
     private final DatabaseClient databaseClient;
     /** 团队管理列表不暴露密码与全局余额。 */
     private static final String TEAM_SELECT = """
-            SELECT teams.*, users.email administrator_email, users.username administrator_username, users.nickname administrator_nickname,
+            SELECT teams.*, users.email administrator_email, users.username administrator_username,
+                CASE WHEN NULLIF(BTRIM(users.remark), '') IS NOT NULL
+                     THEN COALESCE(NULLIF(BTRIM(users.nickname), ''), users.username) || '(' || BTRIM(users.remark) || ')'
+                     ELSE users.nickname END administrator_nickname,
                 (SELECT COUNT(*) FROM team_members WHERE team_id = teams.id AND user_id IS DISTINCT FROM teams.administrator_user_id AND member_status <> 'removed') member_count,
                 COALESCE((SELECT -SUM(change_amount) FROM user_credit_transactions transactions WHERE transactions.team_id = teams.id
                     AND transaction_type IN ('task_charge', 'task_refund', 'storage_charge', 'storage_purchase')), 0)::TEXT consumed_credits
@@ -136,7 +139,11 @@ public class TeamRepository {
      */
     public Flux<JSONObject> listMembers(long teamId) {
         return query("""
-                SELECT members.user_id, users.email, users.username, users.nickname, members.member_role, members.member_status, members.joined_at,
+                SELECT members.user_id, users.email, users.username,
+                    CASE WHEN NULLIF(BTRIM(users.remark), '') IS NOT NULL
+                         THEN COALESCE(NULLIF(BTRIM(users.nickname), ''), users.username) || '(' || BTRIM(users.remark) || ')'
+                         ELSE users.nickname END nickname,
+                    users.remark, members.member_role, members.member_status, members.joined_at,
                     (members.user_id = teams.administrator_user_id) IS TRUE is_primary_administrator,
                     (teams.enabled AND users.email IS NULL AND users.role = 'user' AND users.created_by_team_id = members.team_id
                         AND members.member_role = 'member' AND members.member_status <> 'removed') IS TRUE can_reset_password,
@@ -404,7 +411,11 @@ public class TeamRepository {
      */
     public Flux<JSONObject> listTeamTransactions(long teamId) {
         return query("""
-                SELECT transactions.id, transactions.user_id, users.email, users.username, transactions.transaction_type,
+                SELECT transactions.id, transactions.user_id, users.email,
+                    CASE WHEN NULLIF(BTRIM(users.remark), '') IS NOT NULL
+                         THEN COALESCE(NULLIF(BTRIM(users.username), ''), users.email) || '(' || BTRIM(users.remark) || ')'
+                         ELSE users.username END username,
+                    transactions.transaction_type,
                     transactions.change_amount::TEXT change_amount, transactions.wallet_team_id, transactions.beneficiary_team_id,
                     CASE WHEN wallet_team_id = :teamId THEN balance_after::TEXT ELSE NULL END balance_after,
                     transactions.reason, transactions.created_at

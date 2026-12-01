@@ -424,7 +424,7 @@ public class UserRepository {
      */
     public Flux<User> listUsers(int page, int pageSize, String keyword, Long userId, String role, Integer status, String createdAfter, String createdBefore) {
         StringBuilder sql = new StringBuilder("SELECT users.*, accounts.credit_balance FROM users JOIN user_credit_accounts accounts ON accounts.user_id = users.id AND accounts.team_id = 0 WHERE (current_admin_team_filter() < 1 OR EXISTS(SELECT 1 FROM team_members members WHERE members.user_id=users.id AND members.team_id=current_admin_team_filter() AND members.member_status <> 'removed'))");
-        if (StringUtils.hasText(keyword)) sql.append(" AND (users.username ILIKE :keyword OR users.nickname ILIKE :keyword OR users.email ILIKE :keyword)");
+        if (StringUtils.hasText(keyword)) sql.append(" AND (users.username ILIKE :keyword OR users.nickname ILIKE :keyword OR users.email ILIKE :keyword OR COALESCE(users.remark, '') ILIKE :keyword)");
         if (userId != null) sql.append(" AND users.id = :userId");
         if (StringUtils.hasText(role)) sql.append(" AND users.role = :role");
         if (status != null) sql.append(" AND users.status = :status");
@@ -456,7 +456,7 @@ public class UserRepository {
      */
     public Mono<Long> countUsers(String keyword, Long userId, String role, Integer status, String createdAfter, String createdBefore) {
         StringBuilder sql = new StringBuilder("SELECT COUNT(*) AS total FROM users WHERE (current_admin_team_filter() < 1 OR EXISTS(SELECT 1 FROM team_members members WHERE members.user_id=users.id AND members.team_id=current_admin_team_filter() AND members.member_status <> 'removed'))");
-        if (StringUtils.hasText(keyword)) sql.append(" AND (username ILIKE :keyword OR nickname ILIKE :keyword OR email ILIKE :keyword)");
+        if (StringUtils.hasText(keyword)) sql.append(" AND (username ILIKE :keyword OR nickname ILIKE :keyword OR email ILIKE :keyword OR COALESCE(remark, '') ILIKE :keyword)");
         if (userId != null) sql.append(" AND id = :userId");
         if (StringUtils.hasText(role)) sql.append(" AND role = :role");
         if (status != null) sql.append(" AND status = :status");
@@ -582,6 +582,21 @@ public class UserRepository {
                 .fetch()
                 .rowsUpdated()
                 .then();
+    }
+
+    /**
+     * 更新用户管理员备注。
+     *
+     * @param userId Long 用户ID
+     * @param remark String 管理员备注（为空表示清空）
+     * @return Mono<Void> 操作结果
+     */
+    public Mono<Void> updateUserRemark(Long userId, String remark) {
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql(
+                        "UPDATE users SET remark = :remark, updated_at = CURRENT_TIMESTAMP WHERE id = :id")
+                .bind("id", userId);
+        spec = remark == null ? spec.bindNull("remark", String.class) : spec.bind("remark", remark);
+        return spec.fetch().rowsUpdated().then();
     }
 
     /**

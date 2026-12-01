@@ -597,7 +597,7 @@ public class UserService {
                 .collectList()
                 .flatMap(users -> passwordLoginLockService.lockedUntilByUserIds(users.stream().map(User::getId).toList())
                         .flatMap(passwordLockedUntilByUserId -> Flux.fromIterable(users)
-                                .concatMap(user -> userProfile(user, passwordLockedUntilByUserId.get(user.getId()), user.getEmail() == null))
+                                .concatMap(user -> userProfile(user, passwordLockedUntilByUserId.get(user.getId()), user.getEmail() == null, true))
                                 .collectList()))
                 .zipWith(userRepository.countUsers(keyword, userId, role, status, createdAfter, createdBefore))
                 .map(tuple -> new UserDtos.UserListResponse(tuple.getT1(), tuple.getT2()));
@@ -848,24 +848,43 @@ public class UserService {
     }
 
     /**
+     * 更新用户管理员备注（最多 20 字符，空白则清空）。
+     *
+     * @param request UpdateUserRemarkRequest 备注更新请求
+     * @return Mono<Void> 操作结果
+     */
+    public Mono<Void> updateUserRemark(UserDtos.UpdateUserRemarkRequest request) {
+        String normalizedRemark = request.remark() == null ? "" : request.remark().trim();
+        if (normalizedRemark.length() > 20) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "备注不能超过20个字符"));
+        }
+        String finalRemark = normalizedRemark.isEmpty() ? null : normalizedRemark;
+        return userRepository.findById(request.userId())
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.userNotFound"))))
+                .flatMap(user -> userRepository.updateUserRemark(user.getId(), finalRemark)
+                        .doOnSuccess(ignored -> log.info("管理员更新用户备注成功: userId={}, remark={}", user.getId(), finalRemark)));
+    }
+
+    /**
      * 转换用户公开资料
      *
      * @param user User 用户信息
      * @return Mono<UserProfile> 用户公开资料
      */
     private Mono<UserDtos.UserProfile> userProfile(User user) {
-        return userProfile(user, null, false);
+        return userProfile(user, null, false, false);
     }
 
     /**
-     * 转换包含密码锁定状态的管理员用户资料。
+     * 转换包含密码锁定状态与管理员备注的用户资料。
      *
      * @param user User 用户信息
      * @param passwordLockedUntil OffsetDateTime 密码锁定截止时间
      * @param canResetPassword 是否可由当前管理入口重置密码
+     * @param includeRemark 是否包含管理员备注（仅管理端列表为 true）
      * @return Mono<UserProfile> 用户公开资料
      */
-    private Mono<UserDtos.UserProfile> userProfile(User user, OffsetDateTime passwordLockedUntil, boolean canResetPassword) {
+    private Mono<UserDtos.UserProfile> userProfile(User user, OffsetDateTime passwordLockedUntil, boolean canResetPassword, boolean includeRemark) {
         // 只返回前端需要的公开字段，密码哈希等敏感字段不进入响应；头像在响应前按预览用途现签，数据库保留原始地址。
         return mediaAccessService.signUrl(nullToEmpty(user.getAvatar()), MediaAccessService.Purpose.PREVIEW)
                 .map(avatar -> new UserDtos.UserProfile(
@@ -884,7 +903,8 @@ public class UserService {
                         user.getCreationTourVersion() == null ? 0 : user.getCreationTourVersion(),
                         passwordLockedUntil == null ? null : formatTime(passwordLockedUntil),
                         canResetPassword,
-                        requiresEmailBinding(user.getEmail())
+                        requiresEmailBinding(user.getEmail()),
+                        includeRemark ? user.getRemark() : null
                 ));
     }
 

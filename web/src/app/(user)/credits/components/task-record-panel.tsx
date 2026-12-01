@@ -13,6 +13,7 @@ import { ImageListThumbnail } from "@/features/generation/components/image-list-
 import { VideoListCover } from "@/features/generation/components/video-list-cover";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
+import { AdminUserLabel } from "@/app/(user)/admin/system/components/admin-user-label";
 import { formatCreditTime, generationTypeLabel } from "../credit-page-utils";
 import { formatConsumedCredits, formatTaskElapsedTime, TASK_RECORD_PAGE_SIZE, taskRecordStatusLabel, taskRecordStatusTone, taskRecordUserLabel } from "../task-record-utils";
 
@@ -101,7 +102,9 @@ export function TaskRecordPanel({ admin = false }: { admin?: boolean } = {}) {
             width: 200,
             render: (_: string | null | undefined, record: TaskRecordView) => (
                 <div className="min-w-0">
-                    <span className="block truncate text-[var(--studio-text)]" title={taskRecordUserLabel(record)}>{taskRecordUserLabel(record)}</span>
+                    <span className="block truncate text-[var(--studio-text)]" title={taskRecordUserLabel(record)}>
+                        <AdminUserLabel name={taskRecordUserLabel(record)} />
+                    </span>
                     {record.email ? <span className="mt-0.5 block truncate text-xs text-[var(--studio-muted)]" title={record.email}>{record.email}</span> : null}
                 </div>
             ),

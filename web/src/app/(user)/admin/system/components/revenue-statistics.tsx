@@ -9,6 +9,7 @@ import dynamic from "next/dynamic";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Empty, Pagination, Skeleton, Table, Tag, type TableProps } from "antd";
 
+import { AdminUserLabel } from "./admin-user-label";
 import { getAdminRevenueOverview, listAdminRevenueRecords, type ServerAdminRevenueRecord } from "@/services/api/server";
 import { CREDIT_TRANSACTION_PAGE_SIZE, formatCreditChange, formatCredits, formatCreditTime } from "@/app/(user)/credits/credit-page-utils";
 
@@ -90,8 +91,10 @@ export function RevenueStatistics({ userId, startDate, endDate }: RevenueStatist
             width: 150,
             render: (username: string, record) => (
                 <div className="w-0 min-w-full overflow-hidden">
-                    <div className="truncate font-medium text-[var(--studio-ink)]">{username || "-"}</div>
-                    {record.nickname ? <div className="truncate text-xs text-[var(--studio-muted)]">{record.nickname}</div> : null}
+                    <div className="truncate font-medium text-[var(--studio-ink)]">
+                        <AdminUserLabel name={record.nickname || username} />
+                    </div>
+                    {record.nickname && username && record.nickname !== username ? <div className="truncate text-xs text-[var(--studio-muted)]">{username}</div> : null}
                 </div>
             ),
         },
