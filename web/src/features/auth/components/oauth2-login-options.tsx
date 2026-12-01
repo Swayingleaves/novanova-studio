@@ -17,6 +17,8 @@ type OAuth2LoginOptionsProps = {
     redirectPath?: string;
     /** 首次第三方登录时使用的邀请码 */
     invitationCode?: string;
+    /** 发起第三方登录前的前置校验（如服务协议勾选） */
+    onBeforeLogin?: () => boolean;
 };
 
 const PROVIDER_DISPLAY_ORDER: Record<string, number> = {
@@ -24,7 +26,7 @@ const PROVIDER_DISPLAY_ORDER: Record<string, number> = {
     linuxDo: 1,
 };
 
-export function OAuth2LoginOptions({ redirectPath, invitationCode }: OAuth2LoginOptionsProps) {
+export function OAuth2LoginOptions({ redirectPath, invitationCode, onBeforeLogin }: OAuth2LoginOptionsProps) {
     const translate = useTranslation();
     const { message } = App.useApp();
     const [preparingProviderId, setPreparingProviderId] = useState("");
@@ -38,6 +40,7 @@ export function OAuth2LoginOptions({ redirectPath, invitationCode }: OAuth2Login
             - (PROVIDER_DISPLAY_ORDER[right.providerId] ?? Number.MAX_SAFE_INTEGER));
 
     const startLogin = async (provider: OAuth2ProviderInfo) => {
+        if (onBeforeLogin && !onBeforeLogin()) return;
         if (!storeOAuth2Redirect(redirectPath)) {
             message.error(translate("auth.sessionStorageUnavailableCannotStartSignIn"));
             return;
