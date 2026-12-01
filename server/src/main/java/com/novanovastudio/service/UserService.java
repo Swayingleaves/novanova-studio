@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.novanovastudio.common.SystemEmailTemplate;
 import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.common.AccountIdentifier;
 import com.novanovastudio.security.TeamScope;
@@ -1111,64 +1112,21 @@ public class UserService {
      * @return String HTML邮件正文
      */
     private String buildPasswordResetEmailHtml(String resetUrl) {
-        return """
-                <!DOCTYPE html>
-                <html lang="zh-CN">
-                <head>
-                    <meta charset="UTF-8">
-                    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                    <title>%s 重置密码</title>
-                </head>
-                <body style="margin:0;padding:0;background-color:#f5f7fb;font-family:'PingFang SC','Microsoft YaHei',Arial,sans-serif;color:#2f3a4a;">
-                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="background-color:#f5f7fb;margin:0;padding:0;width:100%%;">
-                        <tr>
-                            <td align="center" style="padding:40px 16px;">
-                                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="max-width:640px;background-color:#f3f5f8;border-radius:12px;overflow:hidden;">
-                                    <tr>
-                                        <td align="center" style="padding:32px 24px 0;">
-                                            <img src="%s" alt="%s" width="56" height="56" style="display:block;width:56px;height:56px;border:0;outline:none;">
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td align="center" style="padding:16px 24px 20px;font-size:18px;font-weight:700;color:#223046;">
-                                            %s 重置密码
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td style="padding:0 22px 28px;">
-                                            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="background-color:#ffffff;border-radius:12px;">
-                                                <tr>
-                                                    <td style="padding:34px 22px 18px;font-size:15px;line-height:1.9;color:#314056;">
-                                                        <div style="margin-bottom:8px;">您好！</div>
-                                                        <div>我们收到了您为 %s 账号重置密码的请求。</div>
-                                                    </td>
-                                                </tr>
-                                                <tr>
-                                                    <td align="center" style="padding:6px 22px 28px;">
-                                                        <a href="%s" style="display:inline-block;padding:12px 22px;border-radius:8px;background-color:#526F1E;color:#ffffff;font-size:15px;font-weight:700;text-decoration:none;">重置密码</a>
-                                                    </td>
-                                                </tr>
-                                                <tr>
-                                                    <td style="padding:0 22px 34px;font-size:14px;line-height:1.9;color:#314056;">
-                                                        <div>此链接将在 %d 分钟后失效，且仅可使用一次。</div>
-                                                        <div>如果您没有进行此操作，请忽略此邮件。</div>
-                                                    </td>
-                                                </tr>
-                                            </table>
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td align="center" style="padding:0 24px 40px;font-size:12px;line-height:1.8;color:#8a94a6;">
-                                            <div>此邮件由系统自动发送，请勿回复</div>
-                                        </td>
-                                    </tr>
-                                </table>
-                            </td>
-                        </tr>
-                    </table>
-                </body>
-                </html>
-                """.formatted(MAIL_BRAND_NAME, MAIL_BRAND_LOGO_URL, MAIL_BRAND_NAME, MAIL_BRAND_NAME, MAIL_BRAND_NAME, resetUrl, PASSWORD_RESET_TOKEN_EXPIRE_MINUTES);
+        String bodyHtml = """
+                <p style="margin:0 0 28px;font-size:15px;line-height:1.75;color:#262626;">
+                    您好，我们收到了您为 %s 账号重置密码的请求。请点击下方按钮完成密码重置，此链接将在 %d 分钟后失效且仅可使用一次。
+                </p>
+                %s
+                <p style="margin:0;font-size:13px;line-height:1.7;color:#525252;">
+                    无法点击按钮？请复制或点击<a href="%s" style="color:#111111;text-decoration:underline;">此重置链接</a>重试。如果您没有进行此操作，请忽略此邮件。
+                </p>
+                """.formatted(
+                MAIL_BRAND_NAME,
+                PASSWORD_RESET_TOKEN_EXPIRE_MINUTES,
+                SystemEmailTemplate.primaryButton(resetUrl, "重置密码"),
+                org.springframework.web.util.HtmlUtils.htmlEscape(resetUrl)
+        );
+        return SystemEmailTemplate.render(MAIL_BRAND_NAME + " 重置密码", "重置您的账号密码", bodyHtml);
     }
 
     /**
@@ -1208,70 +1166,22 @@ public class UserService {
      * @return String HTML邮件正文
      */
     private String buildVerificationEmailHtml(String code) {
-        // 生成接近设计稿的验证码邮件模板，使用表格和内联样式提升邮箱客户端兼容性。
-        return """
-                <!DOCTYPE html>
-                <html lang="zh-CN">
-                <head>
-                    <meta charset="UTF-8">
-                    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                    <title>%s 登录验证码</title>
-                </head>
-                <body style="margin:0;padding:0;background-color:#f5f7fb;font-family:'PingFang SC','Microsoft YaHei',Arial,sans-serif;color:#2f3a4a;">
-                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="background-color:#f5f7fb;margin:0;padding:0;width:100%%;">
-                        <tr>
-                            <td align="center" style="padding:40px 16px;">
-                                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="max-width:960px;background-color:#f3f5f8;border-radius:12px;overflow:hidden;">
-                                    <tr>
-                                        <td align="center" style="padding:32px 24px 0;">
-                                            <img src="%s" alt="%s" width="56" height="56" style="display:block;width:56px;height:56px;border:0;outline:none;">
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td align="center" style="padding:16px 24px 20px;font-size:18px;font-weight:700;color:#223046;">
-                                            %s 登录验证码
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td style="padding:0 22px 28px;">
-                                            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="background-color:#ffffff;border-radius:12px;">
-                                                <tr>
-                                                    <td style="padding:34px 22px 18px;font-size:15px;line-height:1.9;color:#314056;">
-                                                        <div style="margin-bottom:8px;">您好！</div>
-                                                        <div>您正在登录 %s 服务，您的验证码是：</div>
-                                                    </td>
-                                                </tr>
-                                                <tr>
-                                                    <td align="center" style="padding:0 22px 18px;">
-                                                        <div style="display:inline-block;padding:16px 30px;border:2px dashed #2f80ff;border-radius:12px;color:#1677ff;font-size:30px;font-weight:700;letter-spacing:10px;line-height:1;">
-                                                            %s
-                                                        </div>
-                                                    </td>
-                                                </tr>
-                                                <tr>
-                                                    <td style="padding:0 22px 34px;font-size:14px;line-height:1.9;color:#314056;">
-                                                        <div style="font-weight:700;margin-bottom:2px;">注意事项：</div>
-                                                        <div>• 验证码有效期为 %d 分钟</div>
-                                                        <div>• 请勿将验证码告诉他人</div>
-                                                        <div>• 如果您没有进行此操作，请忽略此邮件</div>
-                                                    </td>
-                                                </tr>
-                                            </table>
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td align="center" style="padding:0 24px 40px;font-size:12px;line-height:1.8;color:#8a94a6;">
-                                            <div>此邮件由系统自动发送，请勿回复</div>
-                                            <div>如有疑问，请联系平台支持</div>
-                                        </td>
-                                    </tr>
-                                </table>
-                            </td>
-                        </tr>
-                    </table>
-                </body>
-                </html>
-                """.formatted(MAIL_BRAND_NAME, MAIL_BRAND_LOGO_URL, MAIL_BRAND_NAME, MAIL_BRAND_NAME, MAIL_BRAND_NAME, code, EMAIL_CODE_EXPIRE_MINUTES);
+        String bodyHtml = """
+                <p style="margin:0 0 24px;font-size:15px;line-height:1.75;color:#262626;">
+                    您好，您正在登录 %s，请在页面中输入以下验证码完成验证（%d 分钟内有效）：
+                </p>
+                <div style="margin:0 0 28px;padding:18px 24px;background-color:#f5f5f5;border-radius:10px;font-family:monospace;font-size:32px;font-weight:700;letter-spacing:8px;color:#0a0a0a;text-align:center;">
+                    %s
+                </div>
+                <p style="margin:0;font-size:13px;line-height:1.7;color:#525252;">
+                    请勿将验证码泄露给他人。如果您没有进行此操作，请忽略此邮件。
+                </p>
+                """.formatted(
+                MAIL_BRAND_NAME,
+                EMAIL_CODE_EXPIRE_MINUTES,
+                org.springframework.web.util.HtmlUtils.htmlEscape(code)
+        );
+        return SystemEmailTemplate.render(MAIL_BRAND_NAME + " 登录验证码", "您的登录验证码", bodyHtml);
     }
 
     /**

@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.novanovastudio.common.SystemEmailTemplate;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.config.PlatformJavaMailSender;
 import com.novanovastudio.entity.User;
@@ -167,7 +168,8 @@ public class CreditPurchaseMailService {
         BigDecimal firstBonus = safeAmount(order.firstPurchaseBonusCredits()).max(BigDecimal.ZERO);
         BigDecimal totalCredits = orderCredits.add(firstBonus);
 
-        String breakdownHtml = buildCreditBreakdownHtml(baseCredits, productBonus, firstBonus);
+        String totalCreditsText = formatCredits(totalCredits);
+        String breakdownText = buildCreditBreakdownText(baseCredits, productBonus, firstBonus);
         String priceText = safeAmount(order.priceAmount()).setScale(2, RoundingMode.HALF_UP).toPlainString();
         String paymentMethodText = formatPaymentMethod(order.paymentMethod());
         OffsetDateTime paidTime = order.paidAt() != null ? order.paidAt() : OffsetDateTime.now();
@@ -176,126 +178,51 @@ public class CreditPurchaseMailService {
         String siteUrl = resolveSiteUrl();
         String creditsUrl = siteUrl + "/credits";
 
-        return """
-                <!DOCTYPE html>
-                <html lang="zh-CN">
-                <head>
-                    <meta charset="UTF-8">
-                    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                    <title>%s 积分购买成功通知</title>
-                </head>
-                <body style="margin:0;padding:0;background-color:#f5f7fb;font-family:'PingFang SC','Microsoft YaHei',Arial,sans-serif;color:#2f3a4a;">
-                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="background-color:#f5f7fb;margin:0;padding:0;width:100%%;">
-                        <tr>
-                            <td align="center" style="padding:40px 16px;">
-                                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="max-width:640px;background-color:#f3f5f8;border-radius:12px;overflow:hidden;">
-                                    <tr>
-                                        <td align="center" style="padding:32px 24px 0;">
-                                            <img src="%s" alt="%s" width="56" height="56" style="display:block;width:56px;height:56px;border:0;outline:none;">
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td align="center" style="padding:16px 24px 20px;font-size:18px;font-weight:700;color:#223046;">
-                                            %s 积分购买成功
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td style="padding:0 22px 28px;">
-                                            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="background-color:#ffffff;border-radius:12px;">
-                                                <tr>
-                                                    <td style="padding:28px 28px 24px;font-size:14px;line-height:1.75;color:#374151;">
-                                                        <p style="margin:0 0 12px;">您好，<strong>%s</strong>：</p>
-                                                        <p style="margin:0 0 20px;color:#4b5563;">
-                                                            您的积分充值订单已支付成功，积分已自动发放到您的账户，可立即用于图片、视频、画布与剧本创作。
-                                                        </p>
-                                                        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="background-color:#f6f9f0;border:1px solid #d9e8bd;border-radius:10px;margin:0 0 22px;">
-                                                            <tr>
-                                                                <td align="center" style="padding:18px 16px;">
-                                                                    <div style="font-size:12px;color:#526f1e;margin-bottom:4px;">本次到账积分</div>
-                                                                    <div style="font-size:28px;font-weight:700;color:#223046;letter-spacing:0.5px;">+%s 积分</div>
-                                                                    %s
-                                                                </td>
-                                                            </tr>
-                                                        </table>
-                                                        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="border-collapse:collapse;font-size:13px;margin:0 0 24px;">
-                                                            <tr>
-                                                                <td style="padding:9px 0;border-bottom:1px solid #eef1f5;color:#6b7280;">订单编号</td>
-                                                                <td align="right" style="padding:9px 0;border-bottom:1px solid #eef1f5;color:#111827;font-family:monospace;">%s</td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td style="padding:9px 0;border-bottom:1px solid #eef1f5;color:#6b7280;">充值账号</td>
-                                                                <td align="right" style="padding:9px 0;border-bottom:1px solid #eef1f5;color:#111827;">%s</td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td style="padding:9px 0;border-bottom:1px solid #eef1f5;color:#6b7280;">支付金额</td>
-                                                                <td align="right" style="padding:9px 0;border-bottom:1px solid #eef1f5;color:#111827;font-weight:600;">¥ %s</td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td style="padding:9px 0;border-bottom:1px solid #eef1f5;color:#6b7280;">支付方式</td>
-                                                                <td align="right" style="padding:9px 0;border-bottom:1px solid #eef1f5;color:#111827;">%s</td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td style="padding:9px 0;border-bottom:1px solid #eef1f5;color:#6b7280;">支付时间</td>
-                                                                <td align="right" style="padding:9px 0;border-bottom:1px solid #eef1f5;color:#111827;">%s</td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td style="padding:9px 0;color:#6b7280;">当前可用积分</td>
-                                                                <td align="right" style="padding:9px 0;color:#526f1e;font-weight:700;">%s 积分</td>
-                                                            </tr>
-                                                        </table>
-                                                        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%">
-                                                            <tr>
-                                                                <td align="center" style="padding:4px 0 12px;">
-                                                                    <a href="%s" style="display:inline-block;padding:11px 28px;background-color:#223046;color:#ffffff;text-decoration:none;border-radius:8px;font-size:14px;font-weight:600;">
-                                                                        前往工作台开始创作
-                                                                    </a>
-                                                                </td>
-                                                            </tr>
-                                                            <tr>
-                                                                <td align="center" style="font-size:12px;color:#6b7280;">
-                                                                    也可前往 <a href="%s" style="color:#526f1e;text-decoration:underline;">积分明细</a> 查看充值与消费记录
-                                                                </td>
-                                                            </tr>
-                                                        </table>
-                                                    </td>
-                                                </tr>
-                                            </table>
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td align="center" style="padding:0 24px 24px;font-size:12px;line-height:1.6;color:#8c96a5;">
-                                            此邮件由系统自动发送，请勿直接回复。感谢您使用 %s！
-                                        </td>
-                                    </tr>
-                                </table>
-                            </td>
-                        </tr>
-                    </table>
-                </body>
-                </html>
+        String bodyHtml = """
+                <p style="margin:0 0 24px;font-size:15px;line-height:1.75;color:#262626;">
+                    您好，%s，您的充值订单 <span style="font-family:monospace;color:#0a0a0a;">%s</span>（¥ %s · %s）已支付成功。%s已自动发放至您的账户，当前可用余额 <strong>%s 积分</strong>。
+                </p>
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="border-collapse:collapse;margin:0 0 28px;border-top:1px solid #ececec;font-size:13px;">
+                    <tr>
+                        <td style="padding:10px 0;border-bottom:1px solid #ececec;color:#737373;">充值账号</td>
+                        <td align="right" style="padding:10px 0;border-bottom:1px solid #ececec;color:#111111;">%s</td>
+                    </tr>
+                    <tr>
+                        <td style="padding:10px 0;border-bottom:1px solid #ececec;color:#737373;">支付时间</td>
+                        <td align="right" style="padding:10px 0;border-bottom:1px solid #ececec;color:#111111;">%s</td>
+                    </tr>
+                    <tr>
+                        <td style="padding:10px 0;border-bottom:1px solid #ececec;color:#737373;">当前可用积分</td>
+                        <td align="right" style="padding:10px 0;border-bottom:1px solid #ececec;color:#0a0a0a;font-weight:600;">%s 积分</td>
+                    </tr>
+                </table>
+                %s
+                <p style="margin:0;font-size:13px;line-height:1.7;color:#525252;">
+                    需要核对充值记录？请点击<a href="%s" style="color:#111111;text-decoration:underline;">查看积分明细</a>，或直接登录 %s 查看账户余额。
+                </p>
                 """.formatted(
-                MAIL_BRAND_NAME,
-                MAIL_BRAND_LOGO_URL,
-                MAIL_BRAND_NAME,
-                MAIL_BRAND_NAME,
                 HtmlUtils.htmlEscape(nickname),
-                formatCredits(totalCredits),
-                breakdownHtml,
                 HtmlUtils.htmlEscape(order.orderNo()),
-                HtmlUtils.htmlEscape(account),
                 HtmlUtils.htmlEscape(priceText),
                 HtmlUtils.htmlEscape(paymentMethodText),
+                breakdownText,
+                balanceText,
+                HtmlUtils.htmlEscape(account),
                 HtmlUtils.htmlEscape(paidAtText),
                 balanceText,
-                HtmlUtils.htmlEscape(siteUrl),
+                SystemEmailTemplate.primaryButton(siteUrl, "前往工作台"),
                 HtmlUtils.htmlEscape(creditsUrl),
                 MAIL_BRAND_NAME
         );
+        return SystemEmailTemplate.render(
+                MAIL_BRAND_NAME + " 积分购买成功通知",
+                "您的积分已到账（+" + totalCreditsText + " 积分）",
+                bodyHtml);
     }
 
-    private String buildCreditBreakdownHtml(BigDecimal baseCredits, BigDecimal productBonus, BigDecimal firstBonus) {
+    private String buildCreditBreakdownText(BigDecimal baseCredits, BigDecimal productBonus, BigDecimal firstBonus) {
         if (productBonus.signum() <= 0 && firstBonus.signum() <= 0) {
-            return "";
+            return "本次充值积分";
         }
         List<String> parts = new ArrayList<>();
         parts.add("基础积分 " + formatCredits(baseCredits));
@@ -305,7 +232,7 @@ public class CreditPurchaseMailService {
         if (firstBonus.signum() > 0) {
             parts.add("首充赠送 " + formatCredits(firstBonus));
         }
-        return "<div style=\"font-size:12px;color:#6b7280;margin-top:6px;\">含" + String.join(" + ", parts) + "</div>";
+        return "含" + String.join(" + ", parts) + "，";
     }
 
     private boolean isDeliverableEmail(String email) {
