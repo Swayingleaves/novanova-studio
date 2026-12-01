@@ -14,6 +14,7 @@ import { App, Button, Input, InputNumber, Modal, Pagination, Select, Space, Tabl
 import { Copy, Eye, EyeOff, KeyRound, Plus, RefreshCw } from "lucide-react";
 
 import { useCopyText } from "@/shared/hooks/use-copy-text";
+import { AdminUserLabel } from "./admin-user-label";
 import {
     generateCreditCards,
     listCreditCardBatches,
@@ -80,7 +81,7 @@ export function CreditCardManagement() {
         { title: translate("administration.batch"), dataIndex: "id", width: 90, render: (value: number) => <span className="font-mono tabular-nums">#{value}</span> },
         { title: translate("administration.creditsPerCard"), dataIndex: "creditsPerCard", width: 110, render: (value: CreditAmount) => <span className="font-semibold tabular-nums">{creditText(value)}</span> },
         { title: translate("administration.stock"), dataIndex: "quantity", width: 180, render: (_: number, record) => <span className="tabular-nums">{record.availableCount} {translate("administration.available")}{record.redeemedCount} {translate("administration.redeemed")}</span> },
-        { title: translate("administration.createAdministrator"), dataIndex: "createdByName", render: (_: string, record) => <div><div className="text-[var(--studio-ink)]">{record.createdByName}</div><div className="text-xs text-[var(--studio-muted)]">{record.createdByEmail}</div></div> },
+        { title: translate("administration.createAdministrator"), dataIndex: "createdByName", render: (_: string, record) => <div><div className="text-[var(--studio-ink)]"><AdminUserLabel name={record.createdByName} /></div><div className="text-xs text-[var(--studio-muted)]">{record.createdByEmail}</div></div> },
         { title: translate("administration.createdAt"), dataIndex: "createdAt", width: 180, render: (value: string) => value ? new Date(value).toLocaleString(currentLanguageTag()) : "-" },
     ];
 
@@ -89,7 +90,7 @@ export function CreditCardManagement() {
         { title: translate("administration.batch"), dataIndex: "batchId", width: 80, render: (value: number) => <span className="font-mono">#{value}</span> },
         { title: translate("administration.credits"), dataIndex: "credits", width: 100, render: (value: CreditAmount) => <span className="font-semibold tabular-nums">{creditText(value)}</span> },
         { title: translate("administration.status"), dataIndex: "status", width: 100, render: (value: ServerCreditCard["status"]) => value === "redeemed" ? <Tag color="green">{translate("administration.redeemed_b71c76")}</Tag> : <Tag color="blue">{translate("administration.notRedeemed")}</Tag> },
-        { title: translate("administration.redeemedBy"), dataIndex: "redeemedByEmail", width: 220, render: (_: string | null, record) => record.redeemedByEmail ? <div><div className="truncate text-[var(--studio-ink)]">{record.redeemedByNickname || record.redeemedByUsername || record.redeemedByEmail}</div><div className="truncate text-xs text-[var(--studio-muted)]">{record.redeemedByEmail}</div></div> : <span className="text-[var(--studio-faint)]">-</span> },
+        { title: translate("administration.redeemedBy"), dataIndex: "redeemedByEmail", width: 220, render: (_: string | null, record) => record.redeemedByEmail ? <div><div className="truncate text-[var(--studio-ink)]"><AdminUserLabel name={record.redeemedByNickname || record.redeemedByUsername || record.redeemedByEmail} /></div><div className="truncate text-xs text-[var(--studio-muted)]">{record.redeemedByEmail}</div></div> : <span className="text-[var(--studio-faint)]">-</span> },
         { title: translate("administration.redeemedAt"), dataIndex: "redeemedAt", width: 180, render: (value: string) => value ? new Date(value).toLocaleString(currentLanguageTag()) : "-" },
         { title: translate("administration.transactions"), dataIndex: "transactionId", width: 150, render: (_: number | null, record) => record.transactionId ? <span className="font-mono text-xs">#{record.transactionId} {translate("administration.balance")}{record.balanceAfter}</span> : "-" },
     ];
