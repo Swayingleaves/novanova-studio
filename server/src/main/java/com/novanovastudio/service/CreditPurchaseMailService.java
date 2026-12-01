@@ -10,12 +10,14 @@ import jakarta.mail.internet.MimeMessage;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.text.DecimalFormat;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.mail.javamail.JavaMailSender;
@@ -51,6 +53,12 @@ public class CreditPurchaseMailService {
     /** 不可收信的隐私中转邮箱域名后缀。 */
     private static final String PRIVATE_RELAY_SUFFIX = ".privaterelay.appleid.com";
 
+    /** 已知本地/测试占位邮箱域名，跳过发信避免无效退信。 */
+    private static final Set<String> NON_DELIVERABLE_DOMAINS = Set.of("admin.com", "localhost", "example.com", "example.org", "test.local");
+
+    /** 单封发信最大超时时间。 */
+    private static final Duration MAIL_SEND_TIMEOUT = Duration.ofSeconds(15);
+
     /** 展示时间使用的业务时区。 */
     private static final ZoneId DISPLAY_TIME_ZONE = ZoneId.of("Asia/Shanghai");
 
@@ -76,10 +84,15 @@ public class CreditPurchaseMailService {
      * @param balanceAfter BigDecimal 入账后的当前可用积分余额
      */
     public void sendPurchaseSuccessEmailAsync(String orderNo, BigDecimal balanceAfter) {
-        sendPurchaseSuccessEmail(orderNo, balanceAfter)
-                .subscribe(
-                        ignored -> { },
-                        error -> log.error("异步发送积分购买成功邮件异常: orderNo={}", orderNo, error));
+        try {
+            sendPurchaseSuccessEmail(orderNo, balanceAfter)
+                    .timeout(MAIL_SEND_TIMEOUT)
+                    .subscribe(
+                            ignored -> { },
+                            error -> log.error("异步发送积分购买成功邮件异常: orderNo={}", orderNo, error));
+        } catch (Throwable error) {
+            log.error("触发积分购买成功邮件异常（已隔离不影响订单入账）: orderNo={}", orderNo, error);
+        }
     }
 
     /**
@@ -296,10 +309,18 @@ public class CreditPurchaseMailService {
     }
 
     private boolean isDeliverableEmail(String email) {
-        if (!StringUtils.hasText(email) || !email.contains("@")) {
+        if (!StringUtils.hasText(email)) {
             return false;
         }
-        return !email.toLowerCase(Locale.ROOT).endsWith(PRIVATE_RELAY_SUFFIX);
+        int atIndex = email.lastIndexOf('@');
+        if (atIndex <= 0 || atIndex >= email.length() - 1) {
+            return false;
+        }
+        String domain = email.substring(atIndex + 1).toLowerCase(Locale.ROOT);
+        if (domain.endsWith(PRIVATE_RELAY_SUFFIX) || domain.endsWith(".local") || domain.endsWith(".invalid")) {
+            return false;
+        }
+        return !NON_DELIVERABLE_DOMAINS.contains(domain);
     }
 
     private String resolveSiteUrl() {

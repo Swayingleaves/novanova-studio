@@ -89,7 +89,7 @@ class CreditPurchaseMailServiceTest {
         user.setId(10L);
         user.setUsername("creator");
         user.setNickname("创作者");
-        user.setEmail("creator@example.com");
+        user.setEmail("creator@qq.com");
 
         when(purchaseRepository.findOrder("ORD20261201002")).thenReturn(Mono.just(order));
         when(userRepository.findById(10L)).thenReturn(Mono.just(user));
@@ -98,6 +98,37 @@ class CreditPurchaseMailServiceTest {
         service.sendPurchaseSuccessEmail("ORD20261201002", new BigDecimal("1200")).block();
 
         verify(mailSender).send(any(MimeMessage.class));
+    }
+
+    @Test
+    void sendShouldSkipPlaceholderAdminEmail() {
+        JavaMailSender mailSender = mock(JavaMailSender.class);
+        NovanovaProperties properties = mock(NovanovaProperties.class);
+        UserRepository userRepository = mock(UserRepository.class);
+        CreditPurchaseRepository purchaseRepository = mock(CreditPurchaseRepository.class);
+
+        when(properties.emailSettings()).thenReturn(new NovanovaProperties.RuntimeEmailSettings(
+                "smtp.example.com", 465, "no-reply@example.com", "secret", "no-reply@example.com", "Novanova Studio", ""));
+        CreditPurchaseRepository.Order order = new CreditPurchaseRepository.Order(
+                1L, "ORD20261201004", 1L, 2L,
+                new BigDecimal("100"), new BigDecimal("10.00"), 0L,
+                "wechat", "paid", "wx_tx_2",
+                OffsetDateTime.now(ZoneOffset.UTC),
+                OffsetDateTime.now(ZoneOffset.UTC),
+                OffsetDateTime.now(ZoneOffset.UTC),
+                BigDecimal.ZERO, new BigDecimal("100"));
+        User admin = new User();
+        admin.setId(1L);
+        admin.setUsername("admin");
+        admin.setEmail("admin@admin.com");
+
+        when(purchaseRepository.findOrder("ORD20261201004")).thenReturn(Mono.just(order));
+        when(userRepository.findById(1L)).thenReturn(Mono.just(admin));
+
+        CreditPurchaseMailService service = new CreditPurchaseMailService(mailSender, properties, userRepository, purchaseRepository);
+        service.sendPurchaseSuccessEmail("ORD20261201004", new BigDecimal("500")).block();
+
+        verify(mailSender, never()).send(any(MimeMessage.class));
     }
 
     @Test

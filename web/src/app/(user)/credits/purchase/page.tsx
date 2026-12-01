@@ -91,14 +91,16 @@ export default function CreditPurchasePage() {
 
     // 支付宝交易是在二维码页面被加载的那一刻才创建的，二维码没展示过就查单只会反复拿到“交易不存在”。
     const paymentShownRef = useRef(false);
+    const notifiedPaidOrderRef = useRef<string>("");
     const orderStatusQuery = useQuery({
         queryKey: ["credit-purchase-order", orderNo],
         queryFn: () => getCreditPurchaseOrderStatus(orderNo),
         enabled: Boolean(orderNo),
         refetchInterval: (query) => {
+            if (!paymentShownRef.current || !isModalOpen) return false;
             const status = query.state.data?.status;
-            if (status !== "pending") return false;
-            return paymentShownRef.current ? 2500 : false;
+            if (status === "paid" || status === "closed" || status === "cancelled") return false;
+            return 2500;
         },
     });
     const orderStatus = orderStatusQuery.data;
@@ -118,11 +120,24 @@ export default function CreditPurchasePage() {
     }, [orderNo, searchParams]);
 
     useEffect(() => {
-        if (orderStatus?.status !== "paid") return;
+        if (orderStatus?.status !== "paid" || !orderStatus.orderNo) return;
         void getCurrentUserInfo({ scope: "platform" })
             .then(setUser)
             .catch(() => undefined);
-    }, [orderStatus?.status, setUser]);
+        void bonusQuery.refetch();
+        if (notifiedPaidOrderRef.current !== orderStatus.orderNo) {
+            notifiedPaidOrderRef.current = orderStatus.orderNo;
+            const total = creditAmount(orderStatus.credits || 0).add(creditAmount(orderStatus.bonusCredits || 0));
+            message.success(translate("credits.paymentSuccessDescription", { value0: creditText(total) }));
+        }
+        if (!isModalOpen) return;
+        const timer = window.setTimeout(() => {
+            setIsModalOpen(false);
+            paymentShownRef.current = false;
+            setPaymentUrl("");
+        }, 1200);
+        return () => window.clearTimeout(timer);
+    }, [orderStatus?.status, orderStatus?.orderNo, orderStatus?.credits, orderStatus?.bonusCredits, isModalOpen, setUser, message, translate]);
 
     // 计算订单过期倒计时
     useEffect(() => {
