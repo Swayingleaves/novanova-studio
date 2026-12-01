@@ -508,6 +508,7 @@ export type TimeoutSettings = {
     videoTaskWaitTimeoutSeconds: number;
     videoCompositionExecutionTimeoutSeconds: number;
     tencentCosSocketTimeoutMilliseconds: number;
+    aiTaskPollingIntervalSeconds: number;
 };
 
 export type FirstPurchaseBonusSettings = {
@@ -1818,8 +1819,10 @@ export function getTimeoutSettings() {
     return serverGet<TimeoutSettings>("/config/timeout/getTimeoutSettings");
 }
 
-export function updateTimeoutSettings(settings: TimeoutSettings) {
-    return serverPost<TimeoutSettings>("/config/timeout/updateTimeoutSettings", settings);
+export async function updateTimeoutSettings(settings: TimeoutSettings) {
+    const saved = await serverPost<TimeoutSettings>("/config/timeout/updateTimeoutSettings", settings);
+    runtimeConfigPromise = null;
+    return saved;
 }
 
 export function getModelStatsSettings() {

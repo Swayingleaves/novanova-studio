@@ -87,10 +87,12 @@ class NovanovaPropertiesTest {
         Assertions.assertEquals(900, defaults.videoTaskWaitTimeoutSeconds());
         Assertions.assertEquals(1800, defaults.videoCompositionExecutionTimeoutSeconds());
         Assertions.assertEquals(120_000, defaults.tencentCosSocketTimeoutMilliseconds());
+        Assertions.assertEquals(5, defaults.aiTaskPollingIntervalSeconds());
 
-        properties.replaceTimeoutSettings(new NovanovaProperties.RuntimeTimeouts(30, 180, 180, 180, 120, 600, 900, 60_000));
+        properties.replaceTimeoutSettings(new NovanovaProperties.RuntimeTimeouts(30, 180, 180, 180, 120, 600, 900, 60_000, 8));
 
         Assertions.assertEquals(30, properties.timeoutSettings().aiRequestBodyTimeoutSeconds());
         Assertions.assertEquals(60_000, properties.timeoutSettings().tencentCosSocketTimeoutMilliseconds());
+        Assertions.assertEquals(8, properties.timeoutSettings().aiTaskPollingIntervalSeconds());
     }
 }

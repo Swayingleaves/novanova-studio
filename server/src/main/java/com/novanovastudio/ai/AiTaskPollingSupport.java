@@ -35,10 +35,10 @@ public final class AiTaskPollingSupport {
      * @return int 轮询间隔秒数
      */
     public static int pollingIntervalSeconds(NovanovaProperties properties) {
-        if (properties == null || properties.getAi() == null || properties.getAi().getTask() == null) {
+        if (properties == null || properties.timeoutSettings() == null) {
             throw new IllegalStateException("异步AI任务状态轮询配置不能为空");
         }
-        int intervalSeconds = properties.getAi().getTask().getPollingIntervalSeconds();
+        int intervalSeconds = properties.timeoutSettings().aiTaskPollingIntervalSeconds();
         if (intervalSeconds < 1) {
             throw new IllegalStateException("异步AI任务状态轮询间隔必须大于0秒");
         }

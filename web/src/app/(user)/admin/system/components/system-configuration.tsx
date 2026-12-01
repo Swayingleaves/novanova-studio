@@ -109,6 +109,7 @@ const defaultTimeoutSettings = (): TimeoutSettings => ({
     videoTaskWaitTimeoutSeconds: 900,
     videoCompositionExecutionTimeoutSeconds: 1800,
     tencentCosSocketTimeoutMilliseconds: 120000,
+    aiTaskPollingIntervalSeconds: 5,
 });
 
 const timeoutSettingsSignature = (settings: TimeoutSettings) =>
@@ -121,6 +122,7 @@ const timeoutSettingsSignature = (settings: TimeoutSettings) =>
         settings.videoTaskWaitTimeoutSeconds,
         settings.videoCompositionExecutionTimeoutSeconds,
         settings.tencentCosSocketTimeoutMilliseconds,
+        settings.aiTaskPollingIntervalSeconds,
     ].join(",");
 
 type ModelGroup = {
@@ -2084,6 +2086,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                         <div className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">{translate("administration.timeoutSettingsHint")}</div>
                                         <div className="mt-5 grid gap-x-6 gap-y-4 md:grid-cols-2">
                                             {([
+                                                ["aiTaskPollingIntervalSeconds", "administration.pollingAiTaskInterval", "administration.pollingAiTaskIntervalHint", 300, "administration.timeoutSecondsUnit"],
                                                 ["aiRequestBodyTimeoutSeconds", "administration.timeoutAiRequestBody", "administration.timeoutAiRequestBodyHint", 86400, "administration.timeoutSecondsUnit"],
                                                 ["storyboardAgentTimeoutSeconds", "administration.timeoutStoryboardAgent", "administration.timeoutStoryboardAgentHint", 86400, "administration.timeoutSecondsUnit"],
                                                 ["scriptAgentTimeoutSeconds", "administration.timeoutScriptAgent", "administration.timeoutScriptAgentHint", 86400, "administration.timeoutSecondsUnit"],

@@ -20,7 +20,7 @@ class RuntimeConfigServiceTest {
     @Test
     void shouldReturnConfiguredAiTaskPollingInterval() {
         NovanovaProperties properties = new NovanovaProperties();
-        properties.getAi().getTask().setPollingIntervalSeconds(7);
+        properties.replaceTimeoutSettings(properties.timeoutSettings().withAiTaskPollingIntervalSeconds(7));
 
         Assertions.assertEquals(7, new RuntimeConfigService(properties).getRuntimeConfig().aiTaskPollingIntervalSeconds());
     }
@@ -33,7 +33,7 @@ class RuntimeConfigServiceTest {
     @Test
     void shouldRejectInvalidAiTaskPollingInterval() {
         NovanovaProperties properties = new NovanovaProperties();
-        properties.getAi().getTask().setPollingIntervalSeconds(0);
+        properties.replaceTimeoutSettings(properties.timeoutSettings().withAiTaskPollingIntervalSeconds(0));
 
         Assertions.assertThrows(IllegalStateException.class, () -> new RuntimeConfigService(properties).getRuntimeConfig());
     }

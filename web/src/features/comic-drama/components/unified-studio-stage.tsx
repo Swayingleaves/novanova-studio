@@ -27,11 +27,14 @@ import {
     SkipForward,
     SlidersHorizontal,
     Sparkles,
+    Square,
     Trash2,
     Video,
 } from "lucide-react";
 
 import { useTranslation } from "@/features/locale/use-translation";
+import { cancelAiTasksWithRefundPolicy } from "@/features/generation/lib/cancel-provider-generation";
+import { getAiTaskInfo } from "@/services/api/server";
 import { useResizableRightPanel } from "@/shared/hooks/use-resizable-right-panel";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import {
@@ -76,6 +79,10 @@ type ShotFilter = "all" | "missingVideo" | "failed";
 type RightTab = "agent" | "inspector";
 
 function latestShotMedia(media: ComicDramaMediaResult[], shotId: string): ComicDramaMediaResult | undefined {
+    const runningVideo = media.find(
+        (item) => item.targetType === "shot" && item.targetId === shotId && item.mediaType === "video" && (item.status === "queued" || item.status === "processing"),
+    );
+    if (runningVideo) return runningVideo;
     const video = media.find((item) => item.targetType === "shot" && item.targetId === shotId && item.mediaType === "video" && item.adopted)
         || media.find((item) => item.targetType === "shot" && item.targetId === shotId && item.mediaType === "video");
     if (video) return video;
@@ -106,12 +113,13 @@ export function UnifiedStudioStage({
 }: UnifiedStudioStageProps) {
     const translate = useTranslation();
     const assistantName = translate("comicDrama.nanaAgent");
-    const { message } = App.useApp();
+    const { message, modal } = App.useApp();
     const config = useEffectiveConfig();
     const pendingImpactTargets = usePendingImpactTargets();
     const videoExportEnabled = useVideoExportSettingsStore((state) => state.enabled);
 
     const workspace = useComicDramaStore((state) => state.workspace);
+    const syncMedia = useComicDramaStore((state) => state.syncMedia);
     const selectedShotId = useComicDramaStore((state) => state.selectedShotId);
     const setSelectedShotId = useComicDramaStore((state) => state.setSelectedShotId);
     const saveShot = useComicDramaStore((state) => state.saveShot);
@@ -178,6 +186,29 @@ export function UnifiedStudioStage({
     const [composingShotId, setComposingShotId] = useState<string | null>(null);
     const [batchComposing, setBatchComposing] = useState(false);
     const [exporting, setExporting] = useState(false);
+    const [stoppingMediaId, setStoppingMediaId] = useState<string | null>(null);
+
+    /** 停止进行中的镜头视频任务，沿用统一的退款确认策略（已发送 API 请求时弹窗确认且不退积分）。 */
+    const handleStopMedia = async (media: ComicDramaMediaResult) => {
+        if (!media.taskId || stoppingMediaId) return;
+        setStoppingMediaId(media.id);
+        try {
+            const info = await getAiTaskInfo(media.taskId).catch(() => null);
+            if (info && info.status !== "pending" && info.status !== "running") {
+                await syncMedia();
+                message.info(translate("drama.mediaAlreadyFinished"));
+                return;
+            }
+            const outcome = await cancelAiTasksWithRefundPolicy([media.taskId], modal);
+            if (outcome === "declined" || outcome === "empty") return;
+            await syncMedia();
+            message.success(translate(outcome === "forfeited" ? "generation.generationStoppedWithoutRefund" : "generation.generationStoppedCreditsRefunded"));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : translate("chat.failedToStopGeneration"));
+        } finally {
+            setStoppingMediaId(null);
+        }
+    };
 
     // 连续预览播放状态
     const [previewPlaying, setPreviewPlaying] = useState(false);
@@ -751,10 +782,26 @@ export function UnifiedStudioStage({
             );
         }
         if (media?.status === "queued" || media?.status === "processing") {
+            const stopping = stoppingMediaId === media.id;
             return (
                 <div className={`flex ${boxCls} flex-col items-center justify-center gap-1.5 rounded-lg border border-[var(--studio-info)] bg-[var(--studio-surface-raised)] p-2 text-center`}>
                     <Loader2 className="size-4 animate-spin text-[var(--studio-info)]" />
                     <span className="text-xs text-[var(--studio-info)]">视频渲染中</span>
+                    {media.taskId ? (
+                        <Button
+                            size="small"
+                            danger
+                            icon={<Square className="size-3" />}
+                            loading={stopping}
+                            disabled={Boolean(stoppingMediaId && !stopping)}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                void handleStopMedia(media);
+                            }}
+                        >
+                            停止生成
+                        </Button>
+                    ) : null}
                 </div>
             );
         }
@@ -1057,6 +1104,25 @@ export function UnifiedStudioStage({
                                                 />
                                             ) : activePreviewUrl ? (
                                                 <img src={activePreviewUrl} alt="" className="h-full max-h-[60dvh] w-full object-contain" />
+                                            ) : activePreviewMedia?.status === "queued" || activePreviewMedia?.status === "processing" ? (
+                                                <div className="flex flex-col items-center gap-2 p-6 text-center">
+                                                    <Loader2 className="size-8 animate-spin text-[var(--studio-info)]" />
+                                                    <div className="text-sm font-medium text-white">
+                                                        镜头 #{activeShot?.shotNumber} 视频渲染中
+                                                    </div>
+                                                    {activePreviewMedia.taskId ? (
+                                                        <Button
+                                                            size="small"
+                                                            danger
+                                                            icon={<Square className="size-3" />}
+                                                            loading={stoppingMediaId === activePreviewMedia.id}
+                                                            disabled={Boolean(stoppingMediaId && stoppingMediaId !== activePreviewMedia.id)}
+                                                            onClick={() => void handleStopMedia(activePreviewMedia)}
+                                                        >
+                                                            停止生成
+                                                        </Button>
+                                                    ) : null}
+                                                </div>
                                             ) : (
                                                 <div className="flex flex-col items-center gap-2 p-6 text-center">
                                                     <Video className="size-8 text-[var(--studio-muted)]" />
@@ -1413,10 +1479,12 @@ export function UnifiedStudioStage({
                                 assetImageByVersionId={assetImageByVersionId}
                                 assetVersionMetaMap={assetVersionMetaMap}
                                 composingPrompt={Boolean(activeShot && composingShotId === activeShot.id)}
+                                stoppingMediaId={stoppingMediaId}
                                 onOpenBigPreview={() => setViewMode("preview")}
                                 onMentionInAgent={handleMentionShot}
                                 onComposePrompt={handleComposeSinglePrompt}
                                 onGenerateVideo={(shotId) => setGenerationShotIds([shotId])}
+                                onStopVideo={(item) => void handleStopMedia(item)}
                                 onGenerateShotAssets={(shot, assetType, onlyMissing = true) => void openAssetBatchForShots([shot], onlyMissing, assetType)}
                                 onAddShotAsset={(shot, assetType) => setCreateAssetTarget({ shot, assetType })}
                                 onDeleteShot={setDeleteTargetShot}
@@ -1515,10 +1583,12 @@ export function UnifiedStudioStage({
                                     assetImageByVersionId={assetImageByVersionId}
                                     assetVersionMetaMap={assetVersionMetaMap}
                                     composingPrompt={Boolean(activeShot && composingShotId === activeShot.id)}
+                                    stoppingMediaId={stoppingMediaId}
                                     onOpenBigPreview={() => setViewMode("preview")}
                                     onMentionInAgent={handleMentionShot}
                                     onComposePrompt={handleComposeSinglePrompt}
                                     onGenerateVideo={(shotId) => setGenerationShotIds([shotId])}
+                                    onStopVideo={(item) => void handleStopMedia(item)}
                                     onGenerateShotAssets={(shot, assetType, onlyMissing = true) => void openAssetBatchForShots([shot], onlyMissing, assetType)}
                                     onAddShotAsset={(shot, assetType) => setCreateAssetTarget({ shot, assetType })}
                                     onDeleteShot={setDeleteTargetShot}

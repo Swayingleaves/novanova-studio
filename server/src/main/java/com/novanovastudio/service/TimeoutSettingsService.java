@@ -89,11 +89,12 @@ public class TimeoutSettingsService {
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.timeoutSettingsMissing"))))
                 .doOnNext(row -> {
                     apply(row.settings(), row.updatedAt());
-                    log.info("保存超时设置成功: aiRequestBody={}s, storyboard={}s, script={}s, storyBible={}s, taskWait={}s, videoWait={}s, composition={}s, cos={}ms",
+                    log.info("保存超时和轮询设置成功: aiRequestBody={}s, storyboard={}s, script={}s, storyBible={}s, taskWait={}s, videoWait={}s, composition={}s, cos={}ms, polling={}s",
                             row.settings().aiRequestBodyTimeoutSeconds(), row.settings().storyboardAgentTimeoutSeconds(),
                             row.settings().scriptAgentTimeoutSeconds(), row.settings().storyBibleAgentTimeoutSeconds(),
                             row.settings().taskWaitTimeoutSeconds(), row.settings().videoTaskWaitTimeoutSeconds(),
-                            row.settings().videoCompositionExecutionTimeoutSeconds(), row.settings().tencentCosSocketTimeoutMilliseconds());
+                            row.settings().videoCompositionExecutionTimeoutSeconds(), row.settings().tencentCosSocketTimeoutMilliseconds(),
+                            row.settings().aiTaskPollingIntervalSeconds());
                 })
                 .map(TimeoutSettingsRepository.TimeoutSettingsRow::settings);
     }
@@ -126,17 +127,19 @@ public class TimeoutSettingsService {
                     settings.aiRequestBodyTimeoutSeconds(), settings.storyboardAgentTimeoutSeconds(),
                     settings.scriptAgentTimeoutSeconds(), settings.storyBibleAgentTimeoutSeconds(),
                     settings.taskWaitTimeoutSeconds(), settings.videoTaskWaitTimeoutSeconds(),
-                    settings.videoCompositionExecutionTimeoutSeconds(), settings.tencentCosSocketTimeoutMilliseconds());
+                    settings.videoCompositionExecutionTimeoutSeconds(), settings.tencentCosSocketTimeoutMilliseconds(),
+                    settings.aiTaskPollingIntervalSeconds());
             NovanovaProperties.RuntimeTimeouts previous = properties.timeoutSettings();
             properties.replaceTimeoutSettings(next);
             if (updatedAt != null) {
                 appliedAt = updatedAt;
             }
             if (!next.equals(previous)) {
-                log.info("已应用超时设置: aiRequestBody={}s, storyboard={}s, script={}s, storyBible={}s, taskWait={}s, videoWait={}s, composition={}s, cos={}ms",
+                log.info("已应用超时和轮询设置: aiRequestBody={}s, storyboard={}s, script={}s, storyBible={}s, taskWait={}s, videoWait={}s, composition={}s, cos={}ms, polling={}s",
                         next.aiRequestBodyTimeoutSeconds(), next.storyboardAgentTimeoutSeconds(), next.scriptAgentTimeoutSeconds(),
                         next.storyBibleAgentTimeoutSeconds(), next.taskWaitTimeoutSeconds(), next.videoTaskWaitTimeoutSeconds(),
-                        next.videoCompositionExecutionTimeoutSeconds(), next.tencentCosSocketTimeoutMilliseconds());
+                        next.videoCompositionExecutionTimeoutSeconds(), next.tencentCosSocketTimeoutMilliseconds(),
+                        next.aiTaskPollingIntervalSeconds());
             }
         }
     }

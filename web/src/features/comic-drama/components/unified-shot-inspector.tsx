@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { App, Button, Checkbox, Input, InputNumber, Select, Tag, Tooltip } from "antd";
-import { AtSign, Maximize2, Play, Plus, Save, Sparkles, Trash2, Video } from "lucide-react";
+import { AtSign, Loader2, Maximize2, Play, Plus, Save, Sparkles, Square, Trash2, Video } from "lucide-react";
 
 import { readComicDramaMediaUrl } from "@/services/api/comic-drama";
 import { readPromptBody, syncSubtitleInPromptBody } from "../lib/prompt-references";
@@ -39,10 +39,12 @@ type UnifiedShotInspectorProps = {
     assetImageByVersionId: Map<string, string>;
     assetVersionMetaMap: Map<string, ShotAssetVersionMeta>;
     composingPrompt: boolean;
+    stoppingMediaId?: string | null;
     onOpenBigPreview: () => void;
     onMentionInAgent: (shotId: string) => void;
     onComposePrompt: (shot: ComicDramaShot) => void;
     onGenerateVideo: (shotId: string) => void;
+    onStopVideo?: (media: ComicDramaMediaResult) => void;
     onGenerateShotAssets: (shot: ComicDramaShot, assetType?: ComicDramaAssetType, onlyMissing?: boolean) => void;
     onAddShotAsset: (shot: ComicDramaShot, assetType: ComicDramaAssetType) => void;
     onDeleteShot: (shot: ComicDramaShot) => void;
@@ -56,10 +58,12 @@ export function UnifiedShotInspector({
     assetImageByVersionId,
     assetVersionMetaMap,
     composingPrompt,
+    stoppingMediaId,
     onOpenBigPreview,
     onMentionInAgent,
     onComposePrompt,
     onGenerateVideo,
+    onStopVideo,
     onGenerateShotAssets,
     onAddShotAsset,
     onDeleteShot,
@@ -219,15 +223,30 @@ export function UnifiedShotInspector({
                         <video src={mediaUrl} controls playsInline className="h-full w-full object-contain" />
                     ) : mediaUrl ? (
                         <img src={mediaUrl} alt={`镜头 #${shot.shotNumber}`} className="h-full w-full object-contain" />
+                    ) : media?.status === "processing" || media?.status === "queued" ? (
+                        <div className="flex flex-col items-center gap-2 p-4 text-center">
+                            <Loader2 className="size-6 animate-spin text-[var(--studio-info)]" />
+                            <span className="text-xs text-[var(--studio-info)]">视频正在渲染中…</span>
+                            {media.taskId && onStopVideo ? (
+                                <Button
+                                    size="small"
+                                    danger
+                                    icon={<Square className="size-3" />}
+                                    loading={stoppingMediaId === media.id}
+                                    disabled={Boolean(stoppingMediaId && stoppingMediaId !== media.id)}
+                                    onClick={() => onStopVideo(media)}
+                                >
+                                    停止生成
+                                </Button>
+                            ) : null}
+                        </div>
                     ) : (
                         <div className="flex flex-col items-center gap-2 p-4 text-center">
                             <Video className="size-6 text-[var(--studio-muted)]" />
                             <span className="text-xs text-[var(--studio-muted)]">
-                                {media?.status === "processing" || media?.status === "queued"
-                                    ? "视频正在渲染中…"
-                                    : media?.status === "failed"
-                                        ? `生成失败：${media.failureReason || "请重试"}`
-                                        : "当前镜头尚未生成视频"}
+                                {media?.status === "failed"
+                                    ? `生成失败：${media.failureReason || "请重试"}`
+                                    : "当前镜头尚未生成视频"}
                             </span>
                             <Button size="small" type="primary" icon={<Play className="size-3" />} onClick={() => onGenerateVideo(shot.id)}>
                                 生成本镜视频

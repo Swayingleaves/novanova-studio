@@ -858,15 +858,29 @@ public class NovanovaProperties {
      */
     public record RuntimeTimeouts(int aiRequestBodyTimeoutSeconds, int storyboardAgentTimeoutSeconds, int scriptAgentTimeoutSeconds,
                                   int storyBibleAgentTimeoutSeconds, int taskWaitTimeoutSeconds, int videoTaskWaitTimeoutSeconds,
-                                  int videoCompositionExecutionTimeoutSeconds, int tencentCosSocketTimeoutMilliseconds) {
+                                  int videoCompositionExecutionTimeoutSeconds, int tencentCosSocketTimeoutMilliseconds,
+                                  int aiTaskPollingIntervalSeconds) {
 
         /**
          * 与数据库迁移默认值一致的初始快照。
          *
-         * @return RuntimeTimeouts 默认超时
+         * @return RuntimeTimeouts 默认超时与轮询配置
          */
         public static RuntimeTimeouts defaults() {
-            return new RuntimeTimeouts(60, 600, 600, 600, 300, 900, 1800, 120_000);
+            return new RuntimeTimeouts(60, 600, 600, 600, 300, 900, 1800, 120_000, 5);
+        }
+
+        /**
+         * 返回仅替换异步任务轮询间隔的新快照。
+         *
+         * @param pollingIntervalSeconds int 新的轮询间隔秒数
+         * @return RuntimeTimeouts 更新后的快照
+         */
+        public RuntimeTimeouts withAiTaskPollingIntervalSeconds(int pollingIntervalSeconds) {
+            return new RuntimeTimeouts(aiRequestBodyTimeoutSeconds, storyboardAgentTimeoutSeconds,
+                    scriptAgentTimeoutSeconds, storyBibleAgentTimeoutSeconds, taskWaitTimeoutSeconds,
+                    videoTaskWaitTimeoutSeconds, videoCompositionExecutionTimeoutSeconds,
+                    tencentCosSocketTimeoutMilliseconds, pollingIntervalSeconds);
         }
     }
 

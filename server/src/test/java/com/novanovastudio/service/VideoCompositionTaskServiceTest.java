@@ -83,7 +83,7 @@ class VideoCompositionTaskServiceTest {
      */
     @Test
     void shouldContinueRecoveryAfterSlowScan() {
-        properties.getAi().getTask().setPollingIntervalSeconds(1);
+        properties.replaceTimeoutSettings(properties.timeoutSettings().withAiTaskPollingIntervalSeconds(1));
         Sinks.Empty<Void> pendingScan = Sinks.empty();
         when(repository.listPendingTasks()).thenReturn(pendingScan.asMono().thenMany(Flux.empty()));
         when(repository.listRunningTasks()).thenReturn(Flux.empty());
