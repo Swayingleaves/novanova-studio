@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.novanovastudio.common.SystemEmailTemplate;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.safety.Cleaner;
@@ -57,14 +58,23 @@ public final class EmailCampaignContentRenderer {
     }
 
     /**
-     * 给安全正文添加邮件布局；预览和发送必须使用同一份结果。
+     * 给安全正文添加与系统通知一致的极简卡片邮件布局；预览和发送必须使用同一份结果。
      * @param bodyHtml 已完成安全清理与图片处理的正文
      * @return 含完整文档和内联样式的邮件 HTML
      */
     public static String render(String bodyHtml) {
-        return "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head>"
-                + "<body style=\"margin:0;padding:20px;background-color:#ffffff;color:#111827;font:14px/1.75 Arial,sans-serif\">"
-                + "<div style=\"width:100%;max-width:720px;margin:0 auto;font-family:Arial,sans-serif;font-size:14px;line-height:1.75;overflow-wrap:anywhere\">"
-                + bodyHtml + "</div></body></html>";
+        return "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head>"
+                + "<body style=\"margin:0;padding:40px 16px 48px;background-color:#f5f5f5;color:#111111;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',Arial,sans-serif\">"
+                + "<div style=\"width:100%;max-width:600px;margin:0 auto;background-color:#ffffff;padding:48px 44px 40px;box-sizing:border-box\">"
+                + "<img src=\"" + SystemEmailTemplate.BRAND_LOGO_URL + "\" alt=\"" + SystemEmailTemplate.BRAND_NAME + "\" width=\"40\" height=\"40\" style=\"display:block;width:40px;height:40px;border:0;outline:none;margin:0 0 28px\">"
+                + "<div style=\"font-size:14px;line-height:1.75;color:#333333;overflow-wrap:anywhere\">"
+                + bodyHtml
+                + "</div>"
+                + "</div>"
+                + "<div style=\"width:100%;max-width:600px;margin:0 auto;background-color:#f5f5f5;border-top:1px solid #e5e5e5;padding:28px 44px 0;box-sizing:border-box;font-size:12px;line-height:1.8;color:#737373\">"
+                + "<p style=\"margin:0 0 10px\">感谢您选择 " + SystemEmailTemplate.BRAND_NAME + "。如有任何疑问，欢迎随时在工作台内联系平台支持。</p>"
+                + "<p style=\"margin:0;color:#999999\">此邮件由系统自动发送，请勿直接回复。© " + SystemEmailTemplate.BRAND_NAME + "</p>"
+                + "</div>"
+                + "</body></html>";
     }
 }
