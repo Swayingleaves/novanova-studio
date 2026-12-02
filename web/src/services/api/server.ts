@@ -310,6 +310,7 @@ export type UserStatisticsResponse = {
     totalUsers: number;
     monthlyNewUsers: number;
     dailyNewUsers: number;
+    onlineUsers: number;
 };
 
 /** 用户增长趋势的单日数据，totalUsers 为截至当日结束的累计用户数。 */
@@ -507,6 +508,7 @@ export type TimeoutSettings = {
     videoTaskWaitTimeoutSeconds: number;
     videoCompositionExecutionTimeoutSeconds: number;
     tencentCosSocketTimeoutMilliseconds: number;
+    aiTaskPollingIntervalSeconds: number;
 };
 
 export type FirstPurchaseBonusSettings = {
@@ -851,6 +853,10 @@ export function logoutCurrentUser() {
     return serverPost("/auth/logout", {});
 }
 
+export function sendAuthHeartbeat() {
+    return serverPost("/auth/heartbeat", {});
+}
+
 export function acknowledgeWelcome() {
     return serverPost("/auth/acknowledgeWelcome", {});
 }
@@ -916,6 +922,10 @@ export function updateServerUserStatus(userId: number, status: number) {
 
 export function updateServerUserRole(userId: number, role: "user" | "admin") {
     return serverPost("/admin/user/updateUserRole", { userId, role });
+}
+
+export function updateServerUserRemark(userId: number, remark: string) {
+    return serverPost("/admin/user/updateUserRemark", { userId, remark });
 }
 
 export function adminCreateUser(input: { account: string; password: string; nickname?: string; role?: string }) {
@@ -1813,8 +1823,10 @@ export function getTimeoutSettings() {
     return serverGet<TimeoutSettings>("/config/timeout/getTimeoutSettings");
 }
 
-export function updateTimeoutSettings(settings: TimeoutSettings) {
-    return serverPost<TimeoutSettings>("/config/timeout/updateTimeoutSettings", settings);
+export async function updateTimeoutSettings(settings: TimeoutSettings) {
+    const saved = await serverPost<TimeoutSettings>("/config/timeout/updateTimeoutSettings", settings);
+    runtimeConfigPromise = null;
+    return saved;
 }
 
 export function getModelStatsSettings() {

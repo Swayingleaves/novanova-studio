@@ -764,6 +764,7 @@ public class CreditRepository {
                        users.username,
                        users.nickname,
                        users.email,
+                       users.remark,
                        credit_transactions.transaction_type,
                        credit_transactions.generation_source,
                        credit_transactions.change_amount,
@@ -782,11 +783,16 @@ public class CreditRepository {
                 .bind("offset", (page - 1) * pageSize)
                 .map((row, metadata) -> {
                     BigDecimal changeAmount = row.get("change_amount", BigDecimal.class);
+                    String username = row.get("username", String.class);
+                    String nickname = row.get("nickname", String.class);
+                    String remark = row.get("remark", String.class);
+                    String displayNickname = com.novanovastudio.common.AdminUserDisplay.withRemark(
+                            nickname != null && !nickname.isBlank() ? nickname : username, remark);
                     return new CreditDtos.AdminCreditTransactionItem(
                             row.get("id", Long.class),
                             row.get("user_id", Long.class),
-                            row.get("username", String.class),
-                            row.get("nickname", String.class),
+                            username,
+                            displayNickname,
                             row.get("email", String.class),
                             row.get("transaction_type", String.class),
                             CreditAmounts.of(changeAmount).compareTo(CreditAmounts.of(0)) > 0 ? "add" : "spend",
@@ -918,7 +924,7 @@ public class CreditRepository {
             sql.append(" AND credit_transactions.user_id = :userId\n");
         }
         if (query.keyword() != null) {
-            sql.append(" AND (users.username ILIKE :keyword OR users.nickname ILIKE :keyword OR users.email ILIKE :keyword)\n");
+            sql.append(" AND (users.username ILIKE :keyword OR users.nickname ILIKE :keyword OR users.email ILIKE :keyword OR COALESCE(users.remark, '') ILIKE :keyword)\n");
         }
         return transactionQuery(sql, query);
     }
@@ -1085,7 +1091,7 @@ public class CreditRepository {
             sql.append(" AND tasks.task_type = :taskType\n");
         }
         if (query.keyword() != null) {
-            sql.append(" AND (tasks.request_data ->> 'prompt' ILIKE :keyword OR tasks.model ILIKE :keyword)\n");
+            sql.append(" AND (tasks.id ILIKE :keyword OR tasks.request_data ->> 'prompt' ILIKE :keyword OR tasks.model ILIKE :keyword)\n");
         }
         return sql.toString();
     }
@@ -1193,6 +1199,7 @@ public class CreditRepository {
                        users.username,
                        users.nickname,
                        users.email,
+                       users.remark,
                        channels.name AS channel_name,
                        COALESCE(jsonb_path_query_array(tasks.request_data, '$.references[*].url'), '[]'::jsonb)::text AS reference_image_urls,
                        COALESCE(jsonb_path_query_array(tasks.request_data, '$.videoReferences[*].url'), '[]'::jsonb)::text AS reference_video_urls,
@@ -1206,6 +1213,11 @@ public class CreditRepository {
                 .bind("offset", (page - 1) * pageSize)
                 .map((row, metadata) -> {
                     OffsetDateTime completedAt = row.get("completed_at", OffsetDateTime.class);
+                    String username = row.get("username", String.class);
+                    String nickname = row.get("nickname", String.class);
+                    String remark = row.get("remark", String.class);
+                    String displayNickname = com.novanovastudio.common.AdminUserDisplay.withRemark(
+                            nickname != null && !nickname.isBlank() ? nickname : username, remark);
                     return new CreditDtos.AdminTaskRecordItem(
                             row.get("task_id", String.class),
                             row.get("task_type", String.class),
@@ -1223,8 +1235,8 @@ public class CreditRepository {
                             row.get("created_at", OffsetDateTime.class).toString(),
                             completedAt == null ? null : completedAt.toString(),
                             row.get("user_id", Long.class),
-                            row.get("username", String.class),
-                            row.get("nickname", String.class),
+                            username,
+                            displayNickname,
                             row.get("email", String.class),
                             row.get("channel_name", String.class),
                             parseStringArray(RowMappers.jsonText(row, "reference_image_urls")),

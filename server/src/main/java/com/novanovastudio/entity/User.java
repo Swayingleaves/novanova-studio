@@ -31,6 +31,9 @@ public class User {
     /** 昵称 */
     private String nickname;
 
+    /** 管理员备注（最多20字符） */
+    private String remark;
+
     /** 头像URL */
     private String avatar;
 

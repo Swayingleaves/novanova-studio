@@ -96,8 +96,9 @@ public final class UserDtos {
      * @param passwordLockedUntil String 密码锁定截止时间，仅管理端列表使用
      * @param canResetPassword 当前管理入口是否可重置无邮箱账号密码
      * @param emailBindingRequired boolean 当前账号是否使用不可收信的隐私中转邮箱并需要强制绑定真实邮箱
+     * @param remark String 管理员备注（仅管理端列表返回，普通用户接口为空）
      */
-    public record UserProfile(Long id, String email, String username, String nickname, String avatar, String role, Integer status, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal creditBalance, String createdAt, String lastLoginAt, boolean welcomeRead, int onboardingVersion, int creationTourVersion, String passwordLockedUntil, boolean canResetPassword, boolean emailBindingRequired) {
+    public record UserProfile(Long id, String email, String username, String nickname, String avatar, String role, Integer status, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal creditBalance, String createdAt, String lastLoginAt, boolean welcomeRead, int onboardingVersion, int creationTourVersion, String passwordLockedUntil, boolean canResetPassword, boolean emailBindingRequired, String remark) {
     }
 
     /**
@@ -119,7 +120,7 @@ public final class UserDtos {
      */
     public record UpdateCurrentUserProfileRequest(@NotBlank(message = "business.usernameIsRequired") @Size(max = 50, message = "business.usernameMustNotExceed50Characters") String username,
                                                   @Size(max = 50, message = "business.displayNameMustNotExceed50Characters") String nickname,
-                                                  @Size(max = 255, message = "business.avatarURLMustNotExceed255Characters") String avatar) {
+                                                  @Size(max = 1024, message = "business.avatarURLMustNotExceed255Characters") String avatar) {
     }
 
     /**
@@ -158,8 +159,9 @@ public final class UserDtos {
      * @param totalUsers long 总用户数
      * @param monthlyNewUsers long 本月新增用户数
      * @param dailyNewUsers long 今日新增用户数
+     * @param onlineUsers long 实时在线人数
      */
-    public record UserStatisticsResponse(long totalUsers, long monthlyNewUsers, long dailyNewUsers) {
+    public record UserStatisticsResponse(long totalUsers, long monthlyNewUsers, long dailyNewUsers, long onlineUsers) {
     }
 
     /**
@@ -202,6 +204,16 @@ public final class UserDtos {
      */
     public record UpdateUserRoleRequest(@NotNull(message = "business.userIDIsRequired") Long userId,
                                         @NotBlank(message = "business.userRoleIsRequired") String role) {
+    }
+
+    /**
+     * 更新用户管理员备注请求。
+     *
+     * @param userId Long 用户ID
+     * @param remark String 管理员备注（最多20字符，留空表示清空备注）
+     */
+    public record UpdateUserRemarkRequest(@NotNull(message = "business.userIDIsRequired") Long userId,
+                                          @Size(max = 20, message = "备注不能超过20个字符") String remark) {
     }
 
     /**

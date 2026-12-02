@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { configFromModelConfigs, normalizeServerModelConfig, defaultConfig, type AiConfig } from "@/features/settings/stores/use-config-store";
-import { availableVideoResolutions, quoteVideoGeneration, videoGenerationReferenceIssue, videoModelSupportsMode } from "./video-billing";
+import { availableVideoResolutions, quoteVideoGeneration, resolveVideoModeForInput, videoGenerationReferenceIssue, videoModelSupportsMode } from "./video-billing";
 
 function configFor(billingUnit: "generation" | "second" = "generation"): AiConfig {
     return {
@@ -202,4 +202,70 @@ test("全能参考按是否有视频输入自动选择对应分辨率价格，�
     onlyVideoInputConfig.videoModelBillingConfigurations[0].videoBillingConfiguration!.modePrices["reference-to-video"] = {};
     onlyVideoInputConfig.videoModelBillingConfigurations[0].videoBillingConfiguration!.referenceVideoInputPrices = { "720p": 45 };
     assert.equal(videoModelSupportsMode(onlyVideoInputConfig, "video-model", "reference-to-video"), true);
+});
+
+test("根据输入内容自动切换视频生成模式", () => {
+    // 1. 只有文字且无参考素材：无论之前停留在全能参考/图生视频/首尾帧，均自动回落到文生视频
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "reference-to-video", imageCount: 0, videoCount: 0, audioCount: 0, hasText: true }),
+        "text-to-video",
+    );
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "image-to-video", imageCount: 0, videoCount: 0, audioCount: 0, hasText: true }),
+        "text-to-video",
+    );
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "first-last-frame-to-video", imageCount: 0, videoCount: 0, audioCount: 0, hasText: true }),
+        "text-to-video",
+    );
+
+    // 2. 仅有图片：文生视频或非手动锁定的全能参考切换到图生视频；首尾帧或手动锁定全能参考保持不变
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "text-to-video", imageCount: 1, videoCount: 0, audioCount: 0, hasText: true }),
+        "image-to-video",
+    );
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "reference-to-video", imageCount: 1, videoCount: 0, audioCount: 0, hasText: true }),
+        "image-to-video",
+    );
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "first-last-frame-to-video", imageCount: 2, videoCount: 0, audioCount: 0, hasText: true }),
+        "first-last-frame-to-video",
+    );
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "reference-to-video", imageCount: 2, videoCount: 0, audioCount: 0, hasText: true, manualModeLocked: true }),
+        "reference-to-video",
+    );
+
+    // 3. 含视频或音频（含与图片混用）：强制切换到全能参考
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "text-to-video", imageCount: 0, videoCount: 1, audioCount: 0, hasText: true }),
+        "reference-to-video",
+    );
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "image-to-video", imageCount: 1, videoCount: 1, audioCount: 0, hasText: true }),
+        "reference-to-video",
+    );
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "image-to-video", imageCount: 1, videoCount: 0, audioCount: 1, hasText: true }),
+        "reference-to-video",
+    );
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "first-last-frame-to-video", imageCount: 2, videoCount: 1, audioCount: 0, hasText: true, manualModeLocked: true }),
+        "reference-to-video",
+    );
+
+    // 4. 会话有可复用的历史参考素材时保留原模式；无历史素材时即便曾手动选过全能参考/图生视频，只输入文字也会自动切回文生视频
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "image-to-video", imageCount: 0, videoCount: 0, audioCount: 0, hasText: true, hasInheritedReferences: true }),
+        "image-to-video",
+    );
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "reference-to-video", imageCount: 0, videoCount: 0, audioCount: 0, hasText: true, manualModeLocked: true }),
+        "text-to-video",
+    );
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "image-to-video", imageCount: 0, videoCount: 0, audioCount: 0, hasText: true, manualModeLocked: true }),
+        "text-to-video",
+    );
 });

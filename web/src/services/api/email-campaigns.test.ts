@@ -14,7 +14,7 @@ test("搜索支持多后缀，手动勾选不提交筛选条件，全选提交�
         await listEmailRecipientUsers(2, "用户+名称", ["qq.com", "gmail.com"]);
         await listEmailRecipientUsers(1, "");
         const payload = { requestId: "test-request", subject: "通知", bodyHtml: "<p>正文</p>", recipientMode: "selected" as const,
-            userIds: [1, 2], intervalSeconds: 3 };
+            userIds: [1, 2] };
         await createEmailCampaign(payload);
         assert.equal(requests[0].url.pathname, "/api/v1/admin/email/listEmailDomains");
         assert.equal(requests[1].url.searchParams.get("page"), "2");

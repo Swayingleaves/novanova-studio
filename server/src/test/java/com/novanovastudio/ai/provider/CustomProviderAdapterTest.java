@@ -531,7 +531,7 @@ class CustomProviderAdapterTest {
     /** 把轮询间隔压到1秒，避免测试等待默认的3秒。 */
     private void shortenPollingInterval() {
         NovanovaProperties properties = (NovanovaProperties) ReflectionTestUtils.getField(adapter, "properties");
-        properties.getAi().getTask().setPollingIntervalSeconds(1);
+        properties.replaceTimeoutSettings(properties.timeoutSettings().withAiTaskPollingIntervalSeconds(1));
     }
 
     /**

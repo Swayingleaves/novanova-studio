@@ -3,9 +3,8 @@ import { serverGet, serverPost } from "./server";
 export type EmailCampaignSettings = {
     configured: boolean;
     fromEmail: string;
-    minimumIntervalSeconds: number;
-    maximumPerMinute: number;
-    maximumPerHour: number;
+    fromName: string;
+    concurrency: number;
     maximumActiveCampaigns: number;
 };
 
@@ -17,7 +16,6 @@ export type EmailCampaign = {
     id: number;
     subject: string;
     recipientMode: "all" | "selected";
-    intervalSeconds: number;
     status: "queued" | "running" | "completed" | "cancelled";
     recipientCount: number;
     queuedCount: number;
@@ -46,7 +44,6 @@ export type CreateEmailCampaign = {
     bodyHtml: string;
     recipientMode: "all" | "selected";
     userIds: number[];
-    intervalSeconds: number;
     recipientFilter?: EmailRecipientFilter;
 };
 
@@ -56,6 +53,7 @@ export type EmailServiceSettings = {
     smtpUsername: string;
     passwordConfigured: boolean;
     fromEmail: string;
+    fromName: string;
     allowedSuffixes: string;
 };
 
@@ -65,6 +63,7 @@ export type UpdateEmailServiceSettings = {
     smtpUsername: string;
     smtpPassword: string;
     fromEmail: string;
+    fromName: string;
     allowedSuffixes: string;
 };
 

@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { Upload } from "lucide-react";
 import { useTranslation } from "@/features/locale/use-translation";
 import { ResetAccountPasswordModal } from "./reset-account-password-modal";
+import { AdminUserLabel } from "./admin-user-label";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, App, Button, Checkbox, Form, Image, Input, InputNumber, Modal, Select, Space, Switch, Table, Tabs, Tag } from "antd";
 import { serverGet, serverPost } from "@/services/api/server";
@@ -39,7 +40,7 @@ export function TeamManagement() {
         {teams.error ? <Alert type="error" title={teams.error.message} /> : null}
         <Table rowKey="id" loading={teams.isLoading} dataSource={teams.data || []} scroll={{ x: 800 }} columns={[
             { title: "团队", render: (_, team: ManagedTeam) => <div><strong>{team.name}</strong><div className="studio-subtitle">/team/{team.teamSlug}</div></div> },
-            { title: "管理员", render: (_, team: ManagedTeam) => team.administratorUserId == null ? <Tag>{translate("administration.pendingAdministratorInvitation")}</Tag> : <div>{team.administratorNickname || team.administratorUsername}<div className="studio-subtitle">{team.administratorUsername}</div></div> },
+            { title: "管理员", render: (_, team: ManagedTeam) => team.administratorUserId == null ? <Tag>{translate("administration.pendingAdministratorInvitation")}</Tag> : <div><AdminUserLabel name={team.administratorNickname || team.administratorUsername} /><div className="studio-subtitle">{team.administratorUsername}</div></div> },
             { title: "子账号", render: (_, team: ManagedTeam) => `${team.memberCount} / ${team.memberLimit}` },
             { title: "状态", render: (_, team: ManagedTeam) => <Tag color={team.enabled ? "success" : "default"}>{team.enabled ? "启用" : "禁用"}</Tag> },
             { title: "操作", render: (_, team: ManagedTeam) => <Button onClick={() => void edit(team)}>设置与授权</Button> },
@@ -115,7 +116,7 @@ export function CurrentTeamManagement() {
     };
     return <><Tabs items={[
         { key: "members", label: "成员与统计", children: <div className="flex flex-col gap-4"><div className="flex flex-wrap items-center justify-between gap-3"><p>子账号 {(members.data || []).filter((member) => !member.isPrimaryAdministrator).length} 人 · 本团队累计消耗 {creditText(total.toFixed())} 积分</p><Space><Button onClick={() => setInviting(true)}>{translate("administration.inviteAccount")}</Button><Button type="primary" onClick={() => setCreating(true)}>创建子账号</Button></Space></div><Table rowKey="userId" loading={members.isLoading} dataSource={members.data || []} scroll={{ x: 960 }} columns={[
-            { title: "成员", render: (_, member: TeamMember) => <div>{member.nickname || member.username}<div className="studio-subtitle">{member.username}</div></div> },
+            { title: "成员", render: (_, member: TeamMember) => <div><AdminUserLabel name={member.nickname || member.username} /><div className="studio-subtitle">{member.username}</div></div> },
             { title: translate("administration.teamIdentity"), render: (_, member: TeamMember) => member.isPrimaryAdministrator ? <Tag>{translate("administration.primaryTeamAdministrator")}</Tag> : <Select aria-label={translate("administration.teamMemberRoleLabel", { name: member.username })} className="w-32" value={member.memberRole} options={roleOptions} disabled={busy || String(member.userId) === currentUserId} onChange={(value) => changeMemberRole(member, value)} /> },
             { title: "状态", render: (_, member: TeamMember) => member.memberStatus === "active" ? "正常" : "禁用" },
             { title: "团队积分", render: (_, member: TeamMember) => creditText(member.teamCreditBalance) },

@@ -44,6 +44,7 @@ public final class RowMappers {
         user.setCreatedByTeamId(row.get("created_by_team_id", Long.class));
         user.setCreatedByUserId(row.get("created_by_user_id", Long.class));
         user.setNickname(row.get("nickname", String.class));
+        user.setRemark(row.get("remark", String.class));
         user.setAvatar(row.get("avatar", String.class));
         user.setRole(row.get("role", String.class));
         user.setStatus(row.get("status", Integer.class));

@@ -125,26 +125,35 @@ public class CreditCardRepository {
                                creator.nickname AS created_by_nickname,
                                creator.username AS created_by_username,
                                creator.email AS created_by_email,
+                               creator.remark AS created_by_remark,
                                batches.created_at
                         FROM credit_card_batches batches
                         JOIN users creator ON creator.id = batches.created_by
                         LEFT JOIN credit_cards cards ON cards.batch_id = batches.id
-                        GROUP BY batches.id, creator.nickname, creator.username, creator.email
+                        GROUP BY batches.id, creator.nickname, creator.username, creator.email, creator.remark
                         ORDER BY batches.created_at DESC, batches.id DESC
                         LIMIT :limit OFFSET :offset
                         """)
                 .bind("limit", pageSize)
                 .bind("offset", (page - 1) * pageSize)
-                .map((row, metadata) -> new BatchRecord(
-                        row.get("id", Long.class),
-                        row.get("quantity", Integer.class),
-                        row.get("credits_per_card", BigDecimal.class),
-                        row.get("redeemed_count", Long.class),
-                        row.get("created_by", Long.class),
-                        row.get("created_by_nickname", String.class),
-                        row.get("created_by_username", String.class),
-                        row.get("created_by_email", String.class),
-                        row.get("created_at", OffsetDateTime.class)))
+                .map((row, metadata) -> {
+                    String createdByUsername = row.get("created_by_username", String.class);
+                    String createdByNickname = row.get("created_by_nickname", String.class);
+                    String createdByRemark = row.get("created_by_remark", String.class);
+                    String displayCreatedByNickname = com.novanovastudio.common.AdminUserDisplay.withRemark(
+                            createdByNickname != null && !createdByNickname.isBlank() ? createdByNickname : createdByUsername,
+                            createdByRemark);
+                    return new BatchRecord(
+                            row.get("id", Long.class),
+                            row.get("quantity", Integer.class),
+                            row.get("credits_per_card", BigDecimal.class),
+                            row.get("redeemed_count", Long.class),
+                            row.get("created_by", Long.class),
+                            displayCreatedByNickname,
+                            createdByUsername,
+                            row.get("created_by_email", String.class),
+                            row.get("created_at", OffsetDateTime.class));
+                })
                 .all();
     }
 
@@ -179,6 +188,7 @@ public class CreditCardRepository {
                        redeemed_user.username AS redeemed_by_username,
                        redeemed_user.nickname AS redeemed_by_nickname,
                        redeemed_user.email AS redeemed_by_email,
+                       redeemed_user.remark AS redeemed_by_remark,
                        cards.redeemed_at,
                        cards.created_at,
                        transactions.id AS transaction_id,
@@ -196,21 +206,29 @@ public class CreditCardRepository {
         return bindCardQuery(databaseClient.sql(sql), query)
                 .bind("limit", pageSize)
                 .bind("offset", (page - 1) * pageSize)
-                .map((row, metadata) -> new CardRecord(
-                        row.get("id", Long.class),
-                        row.get("batch_id", Long.class),
-                        row.get("code_encrypted", String.class),
-                        row.get("code_masked", String.class),
-                        row.get("code_suffix", String.class),
-                        row.get("credits", BigDecimal.class),
-                        row.get("redeemed_by_user_id", Long.class),
-                        row.get("redeemed_by_username", String.class),
-                        row.get("redeemed_by_nickname", String.class),
-                        row.get("redeemed_by_email", String.class),
-                        row.get("redeemed_at", OffsetDateTime.class),
-                        row.get("created_at", OffsetDateTime.class),
-                        row.get("transaction_id", Long.class),
-                        row.get("balance_after", BigDecimal.class)))
+                .map((row, metadata) -> {
+                    String redeemedByUsername = row.get("redeemed_by_username", String.class);
+                    String redeemedByNickname = row.get("redeemed_by_nickname", String.class);
+                    String redeemedByRemark = row.get("redeemed_by_remark", String.class);
+                    String displayRedeemedByNickname = com.novanovastudio.common.AdminUserDisplay.withRemark(
+                            redeemedByNickname != null && !redeemedByNickname.isBlank() ? redeemedByNickname : redeemedByUsername,
+                            redeemedByRemark);
+                    return new CardRecord(
+                            row.get("id", Long.class),
+                            row.get("batch_id", Long.class),
+                            row.get("code_encrypted", String.class),
+                            row.get("code_masked", String.class),
+                            row.get("code_suffix", String.class),
+                            row.get("credits", BigDecimal.class),
+                            row.get("redeemed_by_user_id", Long.class),
+                            redeemedByUsername,
+                            displayRedeemedByNickname,
+                            row.get("redeemed_by_email", String.class),
+                            row.get("redeemed_at", OffsetDateTime.class),
+                            row.get("created_at", OffsetDateTime.class),
+                            row.get("transaction_id", Long.class),
+                            row.get("balance_after", BigDecimal.class));
+                })
                 .all();
     }
 

@@ -91,20 +91,29 @@ class GoogleOAuth2ProviderTest {
     }
 
     /**
-     * 验证超过字段长度限制的第三方资料不能登录。
+     * 验证超过 255 字符但不超过 1024 字符的 Google 长头像地址可以正常登录，超过 1024 字符时拒绝登录。
      */
     @Test
     @DisplayName("Google头像地址过长时不能登录")
     void shouldRejectOversizedProfile() {
         GoogleOAuth2Provider provider = provider("https://studio.example.com/api/v1/auth/oauth/callback/google");
-        OAuth2User user = oauth2User(Map.of(
+        String longAvatar = "https://lh3.googleusercontent.com/a/" + "a".repeat(300);
+        ThirdPartyUserIdentity accepted = provider.resolveIdentity(oauth2User(Map.of(
                 "sub", "google-user-123",
                 "email", "user@example.com",
                 "email_verified", true,
-                "picture", "a".repeat(256)
+                "picture", longAvatar
+        )));
+        assertEquals(longAvatar, accepted.avatar());
+
+        OAuth2User oversizedUser = oauth2User(Map.of(
+                "sub", "google-user-123",
+                "email", "user@example.com",
+                "email_verified", true,
+                "picture", "a".repeat(1025)
         ));
 
-        OAuth2LoginException exception = assertThrows(OAuth2LoginException.class, () -> provider.resolveIdentity(user));
+        OAuth2LoginException exception = assertThrows(OAuth2LoginException.class, () -> provider.resolveIdentity(oversizedUser));
 
         assertEquals("providerProfileInvalid", exception.getErrorCode());
     }

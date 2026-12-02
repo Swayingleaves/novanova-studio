@@ -11,6 +11,9 @@ import { AppShell } from "@/features/app-shell/components/app-shell";
 import { safeAuthRedirect } from "@/features/auth/lib/oauth2-login";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
+import { sendAuthHeartbeat } from "@/services/api/server";
+
+const ONLINE_HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
 
 export default function UserLayout({ children }: { children: ReactNode }) {
     const router = useRouter();
@@ -25,6 +28,25 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     useEffect(() => {
         hydrateSession();
     }, [hydrateSession]);
+
+    /* 已登录且页面可见时定时上报在线心跳，保证静默停留画布等页面时在线人数准确 */
+    useEffect(() => {
+        if (!user) return;
+        let lastSentAt = 0;
+        const beat = () => {
+            if (document.visibilityState !== "visible") return;
+            const now = Date.now();
+            if (now - lastSentAt < ONLINE_HEARTBEAT_INTERVAL_MS - 5_000) return;
+            lastSentAt = now;
+            void sendAuthHeartbeat().catch(() => {});
+        };
+        const timer = window.setInterval(beat, ONLINE_HEARTBEAT_INTERVAL_MS);
+        document.addEventListener("visibilitychange", beat);
+        return () => {
+            window.clearInterval(timer);
+            document.removeEventListener("visibilitychange", beat);
+        };
+    }, [user?.id]);
 
     /* 未登录时访问非公开路由 → 回首页并附加 redirect 参数 */
     useEffect(() => {

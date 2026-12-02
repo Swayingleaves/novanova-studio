@@ -21,7 +21,7 @@ class AiTaskPollingSupportTest {
     @Test
     void shouldUseConfiguredPollingInterval() {
         NovanovaProperties properties = new NovanovaProperties();
-        properties.getAi().getTask().setPollingIntervalSeconds(8);
+        properties.replaceTimeoutSettings(properties.timeoutSettings().withAiTaskPollingIntervalSeconds(8));
 
         Assertions.assertEquals(Duration.ofSeconds(8), AiTaskPollingSupport.pollingInterval(properties));
     }
@@ -34,7 +34,7 @@ class AiTaskPollingSupportTest {
     @Test
     void shouldRejectNonPositivePollingInterval() {
         NovanovaProperties properties = new NovanovaProperties();
-        properties.getAi().getTask().setPollingIntervalSeconds(0);
+        properties.replaceTimeoutSettings(properties.timeoutSettings().withAiTaskPollingIntervalSeconds(0));
 
         Assertions.assertThrows(IllegalStateException.class, () -> AiTaskPollingSupport.pollingInterval(properties));
     }
@@ -57,7 +57,7 @@ class AiTaskPollingSupportTest {
     @Test
     void shouldExposeConfiguredPollingIntervalSeconds() {
         NovanovaProperties properties = new NovanovaProperties();
-        properties.getAi().getTask().setPollingIntervalSeconds(6);
+        properties.replaceTimeoutSettings(properties.timeoutSettings().withAiTaskPollingIntervalSeconds(6));
 
         Assertions.assertEquals(6, AiTaskPollingSupport.pollingIntervalSeconds(properties));
     }
@@ -68,9 +68,8 @@ class AiTaskPollingSupportTest {
     @Test
     void shouldCalculateMaxPollingAttemptsFromTimeoutSettings() {
         NovanovaProperties properties = new NovanovaProperties();
-        properties.getAi().getTask().setPollingIntervalSeconds(10);
         properties.replaceTimeoutSettings(new NovanovaProperties.RuntimeTimeouts(
-                60, 600, 600, 600, 305, 900, 1800, 120_000));
+                60, 600, 600, 600, 305, 900, 1800, 120_000, 10));
 
         Assertions.assertEquals(Duration.ofSeconds(900),
                 AiTaskPollingSupport.taskWaitTimeout(properties, AiTaskTypes.VIDEO));

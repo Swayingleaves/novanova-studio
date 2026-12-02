@@ -257,7 +257,7 @@ export function AuthForm({ onSuccess, redirectPath, invitationCode }: AuthFormPr
                     ) : registrationEnabled ? (
                         <p className="mt-3 text-center text-xs leading-relaxed text-[var(--studio-muted)]">{translate("auth.unregisteredAccountsAreCreatedAfterEmailVerification")}</p>
                     ) : null}
-                    <OAuth2LoginOptions redirectPath={redirectPath} invitationCode={platformInvitationCode} />
+                    <OAuth2LoginOptions redirectPath={redirectPath} invitationCode={platformInvitationCode} onBeforeLogin={ensureTermsAgreed} />
                 </div>
                 <div className="auth-flip-face" data-face="email" aria-hidden={step !== "email"}>
                     <p className="mb-3 text-[13px] leading-relaxed text-[var(--studio-muted)]">

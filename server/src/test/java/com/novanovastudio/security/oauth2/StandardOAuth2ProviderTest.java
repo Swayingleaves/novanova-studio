@@ -126,7 +126,7 @@ class StandardOAuth2ProviderTest {
                 () -> provider.resolveIdentity(user(Map.of("uid", "user-1", "mail", "invalid-email"))));
         OAuth2LoginException oversizedAvatar = assertThrows(OAuth2LoginException.class,
                 () -> provider.resolveIdentity(user(Map.of("uid", "user-1", "mail", "user@example.com",
-                        "avatar", "a".repeat(256)))));
+                        "avatar", "a".repeat(1025)))));
 
         assertEquals("emailUnavailable", invalidEmail.getErrorCode());
         assertEquals("providerProfileInvalid", oversizedAvatar.getErrorCode());

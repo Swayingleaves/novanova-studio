@@ -64,9 +64,9 @@ public class EmailCampaignService {
      * @return 管理员可见配置
      */
     public Mono<EmailCampaignDtos.Settings> getSettings() {
-        return requirePlatformAdministrator().map(user -> new EmailCampaignDtos.Settings(properties.emailSettings().configured(), properties.emailSettings().fromEmail(),
-                campaignProperties.getMinimumIntervalSeconds(), campaignProperties.getMaximumPerMinute(),
-                campaignProperties.getMaximumPerHour(), campaignProperties.getMaximumActiveCampaigns()));
+        return requirePlatformAdministrator().map(user -> new EmailCampaignDtos.Settings(properties.emailSettings().configured(),
+                properties.emailSettings().fromEmail(), properties.emailSettings().fromName(),
+                campaignProperties.getConcurrency(), campaignProperties.getMaximumActiveCampaigns()));
     }
 
     /**
@@ -223,11 +223,10 @@ public class EmailCampaignService {
 
     /**
      * @param request 创建请求
-     * @throws BusinessException 配置、间隔或收件范围不合法时抛出
+     * @throws BusinessException 配置或收件范围不合法时抛出
      */
     private void validateRequest(EmailCampaignDtos.CreateRequest request) {
         if (!properties.emailSettings().configured()) throw invalid("请先配置邮件服务器与发件人地址");
-        if (request.intervalSeconds() < campaignProperties.getMinimumIntervalSeconds()) throw invalid("发送间隔不能小于全局最小间隔");
         boolean allUsers = "all".equals(request.recipientMode());
         if (!allUsers && !"selected".equals(request.recipientMode())) throw invalid("收件范围不合法");
         if (request.recipientFilter() != null) {

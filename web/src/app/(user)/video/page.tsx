@@ -91,8 +91,9 @@ import { useRecentReferenceAssets } from "@/features/generation/hooks/use-recent
 import type { RecentReferenceAsset } from "@/features/generation/lib/recent-reference-assets";
 import { reconcileImageMentions, type PromptImageReference } from "@/features/generation/lib/image-reference-mentions";
 import { loadVideoLastUsedSettings, saveVideoLastUsedSettings, type VideoLastUsedSettings } from "@/features/generation/lib/last-used-generation-settings";
+import { resolveDefaultVideoConversationSettings, resolveVideoConversationSettings, type RestoredVideoConversationSettings } from "@/features/generation/lib/conversation-settings-restore";
 import { formatGenerationStyleMessage } from "@/features/generation/lib/style-command";
-import { availableVideoModelsForMode, quoteVideoGeneration, reconcileVideoSettingsForModel, videoGenerationReferenceIssue } from "@/features/generation/lib/video-billing";
+import { availableVideoModelsForMode, quoteVideoGeneration, reconcileVideoSettingsForModel, resolveVideoModeForInput, videoGenerationReferenceIssue } from "@/features/generation/lib/video-billing";
 import { requestCreditCost } from "@/features/generation/constants/credits";
 import { cancelAiTasksWithRefundPolicy, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
 import {
@@ -473,13 +474,23 @@ export default function VideoPage() {
         };
     }, [message]);
 
+    const manualModeLockedRef = useRef(false);
+    const prevReferenceTotalRef = useRef(0);
+    const inputSnapshotRef = useRef({ imageCount: 0, videoCount: 0, audioCount: 0, hasText: false, hasInheritedReferences: false });
+
     useEffect(() => {
         if (!configHydrated || peekHomepageCreationHandoff("video")) return;
         const fromSkillMarket = skillMarketEntryRef.current;
         void loadVideoLastUsedSettings()
             .then((settings) => {
+                const resolvedMode = fromSkillMarket
+                    ? "text-to-video"
+                    : resolveVideoModeForInput({
+                          currentMode: settings.videoGenerationMode,
+                          ...inputSnapshotRef.current,
+                      });
                 updateConfig("vquality", settings.vquality);
-                updateConfig("videoGenerationMode", fromSkillMarket ? "text-to-video" : settings.videoGenerationMode);
+                updateConfig("videoGenerationMode", resolvedMode);
                 updateConfig("size", settings.size);
                 updateConfig("videoSeconds", settings.videoSeconds);
                 updateConfig("videoWatermark", settings.videoWatermark);
@@ -488,14 +499,17 @@ export default function VideoPage() {
             .catch((error) => console.error("读取上次视频生成设置失败", error));
     }, [configHydrated, updateConfig]);
 
-    const updateVideoSettings = (key: keyof VideoLastUsedSettings, value: string) => {
+    const updateVideoSettings = useCallback((key: keyof VideoLastUsedSettings, value: string) => {
         updateConfig(key, value);
         void saveVideoLastUsedSettings({ [key]: value }).catch((error) => console.error("保存上次视频生成设置失败", error));
-    };
+    }, [updateConfig]);
 
     const handleVideoSettingsChange = (key: keyof VideoLastUsedSettings, value: string) => {
         if (String(config[key]) !== value) {
             setVideoDraftSettingsModified(true);
+            if (key === "videoGenerationMode") {
+                manualModeLockedRef.current = true;
+            }
         }
         updateVideoSettings(key, value);
     };
@@ -506,22 +520,6 @@ export default function VideoPage() {
         if (key === "quality") updateWorkflowImageSelection({ quality: value });
         else if (key === "imageResolution") updateWorkflowImageSelection({ imageResolution: value });
         else updateWorkflowImageSelection({ size: value });
-    };
-
-    // 文生视频模式下上传参考素材时，按素材类型自动切换生成模式：仅图片 → 图生视频；含视频或音频 → 全能参考。
-    // 返回本次应使用的模式交给调用方继续做上限校验、报价和提交，避免沿用切换前的旧模式把刚选的素材判为"模式不对"。
-    const resolveModeForReferences = (addedImages: number, addedVideos: number, addedAudios = 0): VideoGenerationMode => {
-        if (audioReferences.length + addedAudios > 0) return "reference-to-video";
-        if (config.videoGenerationMode !== "text-to-video") return config.videoGenerationMode;
-        if (videoReferences.length + addedVideos > 0) return "reference-to-video";
-        if (references.length + addedImages > 0) return "image-to-video";
-        return config.videoGenerationMode;
-    };
-
-    /** 素材通过校验后落地模式切换，页面配置、「更多设置」面板与上次使用设置同步更新。 */
-    const applyModeForReferences = (mode: VideoGenerationMode) => {
-        if (mode === config.videoGenerationMode) return;
-        handleVideoSettingsChange("videoGenerationMode", mode);
     };
 
     // Agent chat state
@@ -908,6 +906,77 @@ export default function VideoPage() {
         return [] as AgentAttachment[];
     })();
     const effectiveAttachments = selectVideoGenerationAttachments(config.videoGenerationMode, currentAttachments, previousConversationAttachments);
+    // 按当前输入内容推导视频生成模式：只有文字 → 文生视频；有图片 → 图生视频；含视频或音频 → 全能参考。
+    // 返回本次应使用的模式交给调用方继续做上限校验、报价和提交，避免沿用切换前的旧模式把刚选的素材判为"模式不对"。
+    const resolveModeForReferences = (addedImages: number, addedVideos: number, addedAudios = 0): VideoGenerationMode =>
+        resolveVideoModeForInput({
+            currentMode: config.videoGenerationMode,
+            imageCount: references.length + addedImages,
+            videoCount: videoReferences.length + addedVideos,
+            audioCount: audioReferences.length + addedAudios,
+            hasText: Boolean(prompt.trim()),
+            hasInheritedReferences: previousConversationAttachments.length > 0,
+            manualModeLocked: manualModeLockedRef.current,
+        });
+
+    /** 自动落地视频模式切换，同步更新模型（若当前模型不支持目标模式）、分辨率、比例、时长与上次使用设置。 */
+    const applyModeForReferences = useCallback((mode: VideoGenerationMode) => {
+        if (mode === config.videoGenerationMode) return;
+        manualModeLockedRef.current = false;
+        setVideoDraftSettingsModified(true);
+        updateVideoSettings("videoGenerationMode", mode);
+        const supportedModels = availableVideoModelsForMode(effectiveConfig, mode);
+        const targetModel = supportedModels.includes(model) ? model : supportedModels[0] || model;
+        if (targetModel && targetModel !== model) {
+            updateConfig("videoModel", targetModel);
+        }
+        const reconciled = reconcileVideoSettingsForModel(effectiveConfig, targetModel, mode);
+        if (reconciled.vquality && reconciled.vquality !== config.vquality) updateVideoSettings("vquality", reconciled.vquality);
+        if (reconciled.size && reconciled.size !== config.size) updateVideoSettings("size", reconciled.size);
+        if (reconciled.videoSeconds && reconciled.videoSeconds !== config.videoSeconds) updateVideoSettings("videoSeconds", reconciled.videoSeconds);
+    }, [config.size, config.videoGenerationMode, config.videoSeconds, config.vquality, effectiveConfig, model, updateConfig, updateVideoSettings]);
+
+    const videoGenerationModeRef = useRef<VideoGenerationMode>(config.videoGenerationMode);
+    videoGenerationModeRef.current = config.videoGenerationMode;
+    const applyModeForReferencesRef = useRef(applyModeForReferences);
+    applyModeForReferencesRef.current = applyModeForReferences;
+    inputSnapshotRef.current = {
+        imageCount: references.length,
+        videoCount: videoReferences.length,
+        audioCount: audioReferences.length,
+        hasText: Boolean(prompt.trim()),
+        hasInheritedReferences: previousConversationAttachments.length > 0,
+    };
+
+    // 仅监听输入内容变化（提示词与参考素材），避免在设置弹窗中手动切换模式时立刻被回弹；
+    // 一旦用户输入纯文本或移除参考素材，即刻按当前输入自动切换到对应模式。
+    useEffect(() => {
+        const totalReferences = references.length + videoReferences.length + audioReferences.length;
+        const referencesCleared = prevReferenceTotalRef.current > 0 && totalReferences === 0;
+        prevReferenceTotalRef.current = totalReferences;
+        if (!configHydrated || selectedSkill?.workflowType) return;
+        const currentMode = videoGenerationModeRef.current;
+        const targetMode = resolveVideoModeForInput({
+            currentMode,
+            imageCount: references.length,
+            videoCount: videoReferences.length,
+            audioCount: audioReferences.length,
+            hasText: Boolean(prompt.trim()) || referencesCleared,
+            hasInheritedReferences: previousConversationAttachments.length > 0,
+            manualModeLocked: manualModeLockedRef.current,
+        });
+        if (targetMode !== currentMode) {
+            applyModeForReferencesRef.current(targetMode);
+        }
+    }, [
+        configHydrated,
+        selectedSkill?.workflowType,
+        prompt,
+        references.length,
+        videoReferences.length,
+        audioReferences.length,
+        previousConversationAttachments.length,
+    ]);
     const effectiveImageCount = effectiveAttachments.filter((reference) => reference.type.startsWith("image/")).length;
     const effectiveVideoCount = effectiveAttachments.filter((reference) => reference.type.startsWith("video/")).length;
     const effectiveAudioCount = effectiveAttachments.filter((reference) => reference.type.startsWith("audio/")).length;
@@ -1323,6 +1392,7 @@ export default function VideoPage() {
         });
 
         if (isNewConversation) void clearNewConversationDraft("video", userId);
+        manualModeLockedRef.current = false;
         setPrompt("");
         setReferences([]);
         setVideoReferences([]);
@@ -1677,11 +1747,24 @@ export default function VideoPage() {
         await refreshConversations();
     };
 
+    const applyVideoConversationSettings = (settings: RestoredVideoConversationSettings) => {
+        updateConfig("videoModel", settings.videoModel);
+        updateConfig("videoGenerationMode", settings.videoGenerationMode);
+        updateConfig("vquality", settings.vquality);
+        updateConfig("size", settings.size);
+        updateConfig("videoSeconds", settings.videoSeconds);
+        updateConfig("videoWatermark", settings.videoWatermark);
+        updateConfig("videoAudio", settings.videoAudio);
+    };
+
     const newConversation = () => {
+        manualModeLockedRef.current = false;
         setActiveId(null);
         activeIdRef.current = null;
         setVideoDraftSettingsModified(false);
         const savedDraft = peekNewConversationDraft("video", userId);
+        prevReferenceTotalRef.current = (savedDraft?.references?.length || 0) + (savedDraft?.videoReferences?.length || 0) + (savedDraft?.audioReferences?.length || 0);
+        applyVideoConversationSettings(resolveDefaultVideoConversationSettings(effectiveConfig));
         setPrompt(savedDraft?.prompt || "");
         setReferences(savedDraft?.references || []);
         setVideoReferences(savedDraft?.videoReferences || []);
@@ -1711,9 +1794,12 @@ export default function VideoPage() {
             setConversations((current) => current.map((item) => (item.id === conversation.id ? { ...item, generationViewedAt: item.generationCompletedAt } : item)));
             void markGenerationLogViewed(conversation.id).catch(() => void refreshConversations());
         }
+        manualModeLockedRef.current = false;
+        prevReferenceTotalRef.current = 0;
         setActiveId(conversation.id);
         activeIdRef.current = conversation.id;
         setVideoDraftSettingsModified(false);
+        applyVideoConversationSettings(resolveVideoConversationSettings(conversation.rounds, effectiveConfig));
         clearDurationContinue();
         clearModelConfigContinue();
         setChatMessages([]);
@@ -1750,9 +1836,12 @@ export default function VideoPage() {
         const mediaKeys = conversations.filter((conversation) => selectedIds.includes(conversation.id)).flatMap((conversation) => collectRoundMediaKeys(conversation.rounds));
         void deleteGenerationLogs(selectedIds, mediaKeys).then(refreshConversations);
         if (activeId && selectedIds.includes(activeId)) {
+            manualModeLockedRef.current = false;
+            prevReferenceTotalRef.current = 0;
             setActiveId(null);
             activeIdRef.current = null;
             setVideoDraftSettingsModified(false);
+            applyVideoConversationSettings(resolveDefaultVideoConversationSettings(effectiveConfig));
             setPrompt("");
             setLastConversationAttachments([]);
             setReferences([]);

@@ -85,7 +85,7 @@ class WechatCreditSettlementIntegrationTest {
         when(events.publish(anyLong(), any())).thenReturn(Mono.empty());
         service = new CreditPurchaseService(new CreditPurchaseRepository(client), new CreditRepository(client), mock(UserRepository.class),
                 mock(CurrentUserProvider.class), registry, TransactionalOperator.create(new R2dbcTransactionManager(connections)),
-                events, new NovanovaProperties(), mock(ReactiveStringRedisTemplate.class));
+                events, new NovanovaProperties(), mock(ReactiveStringRedisTemplate.class), mock(CreditPurchaseMailService.class));
     }
 
     /**

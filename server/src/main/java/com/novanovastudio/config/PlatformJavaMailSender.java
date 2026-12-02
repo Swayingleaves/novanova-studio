@@ -1,14 +1,18 @@
 package com.novanovastudio.config;
 
 import com.novanovastudio.config.NovanovaProperties.RuntimeEmailSettings;
+import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
 import java.io.InputStream;
+import java.io.UnsupportedEncodingException;
 import java.util.Properties;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
+import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.mail.javamail.MimeMessagePreparator;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
 /**
  * 按当前邮件服务配置创建 SMTP 连接。管理后台保存后，下一次发送即使用新配置。
@@ -38,6 +42,26 @@ public class PlatformJavaMailSender implements JavaMailSender {
      */
     public PlatformJavaMailSender(NovanovaProperties properties) {
         this.properties = properties;
+    }
+
+    /**
+     * 统一设置邮件发件人地址与可选显示名称。
+     *
+     * @param helper MimeMessageHelper 邮件组装辅助器
+     * @param fromEmail String 发件人邮箱
+     * @param fromName String 发件人名称，留空则只设置邮箱地址
+     * @throws MessagingException 邮件地址或编码不合法时抛出
+     */
+    public static void applyFrom(MimeMessageHelper helper, String fromEmail, String fromName) throws MessagingException {
+        if (StringUtils.hasText(fromName)) {
+            try {
+                helper.setFrom(fromEmail, fromName.trim());
+            } catch (UnsupportedEncodingException exception) {
+                throw new MessagingException("不支持的发件人名称编码", exception);
+            }
+            return;
+        }
+        helper.setFrom(fromEmail);
     }
 
     /**

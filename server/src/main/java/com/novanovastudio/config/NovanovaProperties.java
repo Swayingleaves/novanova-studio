@@ -744,9 +744,10 @@ public class NovanovaProperties {
      * @param smtpUsername SMTP 登录用户名
      * @param smtpPassword SMTP 登录密码或授权码
      * @param fromEmail 发件人邮箱
+     * @param fromName 发件人名称
      * @param allowedSuffixes 允许注册的邮箱后缀
      */
-    public record RuntimeEmailSettings(String smtpHost, int smtpPort, String smtpUsername, String smtpPassword, String fromEmail, String allowedSuffixes) {
+    public record RuntimeEmailSettings(String smtpHost, int smtpPort, String smtpUsername, String smtpPassword, String fromEmail, String fromName, String allowedSuffixes) {
 
         /** 与数据库迁移默认值一致的注册邮箱后缀。 */
         public static final String DEFAULT_ALLOWED_SUFFIXES = "qq.com,163.com,126.com,gmail.com,outlook.com,hotmail.com,foxmail.com,icloud.com,sina.com,aliyun.com,"
@@ -760,6 +761,7 @@ public class NovanovaProperties {
          * @param smtpUsername SMTP 登录用户名
          * @param smtpPassword SMTP 登录密码或授权码
          * @param fromEmail 发件人邮箱
+         * @param fromName 发件人名称
          * @param allowedSuffixes 允许注册的邮箱后缀
          */
         public RuntimeEmailSettings {
@@ -767,6 +769,7 @@ public class NovanovaProperties {
             smtpUsername = smtpUsername == null ? "" : smtpUsername;
             smtpPassword = smtpPassword == null ? "" : smtpPassword;
             fromEmail = fromEmail == null ? "" : fromEmail;
+            fromName = fromName == null ? "" : fromName;
             allowedSuffixes = allowedSuffixes == null ? "" : allowedSuffixes;
         }
 
@@ -776,7 +779,7 @@ public class NovanovaProperties {
          * @return RuntimeEmailSettings 默认邮件配置
          */
         public static RuntimeEmailSettings defaults() {
-            return new RuntimeEmailSettings("", 465, "", "", "", DEFAULT_ALLOWED_SUFFIXES);
+            return new RuntimeEmailSettings("", 465, "", "", "", "", DEFAULT_ALLOWED_SUFFIXES);
         }
 
         /**
@@ -795,7 +798,7 @@ public class NovanovaProperties {
          * @return RuntimeEmailSettings 新快照
          */
         public RuntimeEmailSettings withSmtpHost(String smtpHost) {
-            return new RuntimeEmailSettings(smtpHost, smtpPort, smtpUsername, smtpPassword, fromEmail, allowedSuffixes);
+            return new RuntimeEmailSettings(smtpHost, smtpPort, smtpUsername, smtpPassword, fromEmail, fromName, allowedSuffixes);
         }
 
         /**
@@ -805,7 +808,17 @@ public class NovanovaProperties {
          * @return RuntimeEmailSettings 新快照
          */
         public RuntimeEmailSettings withFromEmail(String fromEmail) {
-            return new RuntimeEmailSettings(smtpHost, smtpPort, smtpUsername, smtpPassword, fromEmail, allowedSuffixes);
+            return new RuntimeEmailSettings(smtpHost, smtpPort, smtpUsername, smtpPassword, fromEmail, fromName, allowedSuffixes);
+        }
+
+        /**
+         * 替换发件人名称。
+         *
+         * @param fromName String 发件人名称
+         * @return RuntimeEmailSettings 新快照
+         */
+        public RuntimeEmailSettings withFromName(String fromName) {
+            return new RuntimeEmailSettings(smtpHost, smtpPort, smtpUsername, smtpPassword, fromEmail, fromName, allowedSuffixes);
         }
 
         /**
@@ -815,7 +828,7 @@ public class NovanovaProperties {
          * @return RuntimeEmailSettings 新快照
          */
         public RuntimeEmailSettings withAllowedSuffixes(String allowedSuffixes) {
-            return new RuntimeEmailSettings(smtpHost, smtpPort, smtpUsername, smtpPassword, fromEmail, allowedSuffixes);
+            return new RuntimeEmailSettings(smtpHost, smtpPort, smtpUsername, smtpPassword, fromEmail, fromName, allowedSuffixes);
         }
 
         /**
@@ -827,7 +840,7 @@ public class NovanovaProperties {
         public String toString() {
             return "RuntimeEmailSettings[smtpHost=" + smtpHost + ", smtpPort=" + smtpPort + ", smtpUsername=" + smtpUsername
                     + ", smtpPassword=" + (smtpPassword.isBlank() ? "" : "[已设置]") + ", fromEmail=" + fromEmail
-                    + ", allowedSuffixes=" + allowedSuffixes + "]";
+                    + ", fromName=" + fromName + ", allowedSuffixes=" + allowedSuffixes + "]";
         }
     }
 
@@ -845,15 +858,29 @@ public class NovanovaProperties {
      */
     public record RuntimeTimeouts(int aiRequestBodyTimeoutSeconds, int storyboardAgentTimeoutSeconds, int scriptAgentTimeoutSeconds,
                                   int storyBibleAgentTimeoutSeconds, int taskWaitTimeoutSeconds, int videoTaskWaitTimeoutSeconds,
-                                  int videoCompositionExecutionTimeoutSeconds, int tencentCosSocketTimeoutMilliseconds) {
+                                  int videoCompositionExecutionTimeoutSeconds, int tencentCosSocketTimeoutMilliseconds,
+                                  int aiTaskPollingIntervalSeconds) {
 
         /**
          * 与数据库迁移默认值一致的初始快照。
          *
-         * @return RuntimeTimeouts 默认超时
+         * @return RuntimeTimeouts 默认超时与轮询配置
          */
         public static RuntimeTimeouts defaults() {
-            return new RuntimeTimeouts(60, 600, 600, 600, 300, 900, 1800, 120_000);
+            return new RuntimeTimeouts(60, 600, 600, 600, 300, 900, 1800, 120_000, 5);
+        }
+
+        /**
+         * 返回仅替换异步任务轮询间隔的新快照。
+         *
+         * @param pollingIntervalSeconds int 新的轮询间隔秒数
+         * @return RuntimeTimeouts 更新后的快照
+         */
+        public RuntimeTimeouts withAiTaskPollingIntervalSeconds(int pollingIntervalSeconds) {
+            return new RuntimeTimeouts(aiRequestBodyTimeoutSeconds, storyboardAgentTimeoutSeconds,
+                    scriptAgentTimeoutSeconds, storyBibleAgentTimeoutSeconds, taskWaitTimeoutSeconds,
+                    videoTaskWaitTimeoutSeconds, videoCompositionExecutionTimeoutSeconds,
+                    tencentCosSocketTimeoutMilliseconds, pollingIntervalSeconds);
         }
     }
 

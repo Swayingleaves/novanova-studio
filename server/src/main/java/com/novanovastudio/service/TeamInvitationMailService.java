@@ -2,8 +2,10 @@ package com.novanovastudio.service;
 
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.common.SystemEmailTemplate;
 import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.config.NovanovaProperties;
+import com.novanovastudio.config.PlatformJavaMailSender;
 import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
 import java.net.URI;
@@ -65,7 +67,8 @@ public class TeamInvitationMailService {
             try {
                 MimeMessage message = mailSender.createMimeMessage();
                 MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
-                helper.setFrom(properties.emailSettings().fromEmail());
+                NovanovaProperties.RuntimeEmailSettings emailSettings = properties.emailSettings();
+                PlatformJavaMailSender.applyFrom(helper, emailSettings.fromEmail(), emailSettings.fromName());
                 helper.setTo(email);
                 helper.setSubject(MAIL_BRAND_NAME + " 团队邀请");
                 helper.setText(buildInvitationEmailHtml(teamName, inviterName, invitationUrl), true);
@@ -134,63 +137,26 @@ public class TeamInvitationMailService {
      * @return String HTML邮件正文
      */
     private String buildInvitationEmailHtml(String teamName, String inviterName, String invitationUrl) {
-        return """
-                <!DOCTYPE html>
-                <html lang="zh-CN">
-                <head>
-                    <meta charset="UTF-8">
-                    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                    <title>%s 团队邀请</title>
-                </head>
-                <body style="margin:0;padding:0;background-color:#f5f7fb;font-family:'PingFang SC','Microsoft YaHei',Arial,sans-serif;color:#2f3a4a;">
-                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="background-color:#f5f7fb;margin:0;padding:0;width:100%%;">
-                        <tr>
-                            <td align="center" style="padding:40px 16px;">
-                                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="max-width:640px;background-color:#f3f5f8;border-radius:12px;overflow:hidden;">
-                                    <tr>
-                                        <td align="center" style="padding:32px 24px 0;">
-                                            <img src="%s" alt="%s" width="56" height="56" style="display:block;width:56px;height:56px;border:0;outline:none;">
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td align="center" style="padding:16px 24px 20px;font-size:18px;font-weight:700;color:#223046;">
-                                            %s 团队邀请
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td style="padding:0 22px 28px;">
-                                            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="background-color:#ffffff;border-radius:12px;">
-                                                <tr>
-                                                    <td style="padding:34px 22px 18px;font-size:15px;line-height:1.9;color:#314056;">
-                                                        <div style="margin-bottom:8px;">您好！</div>
-                                                        <div>%s 邀请你加入团队「%s」。</div>
-                                                    </td>
-                                                </tr>
-                                                <tr>
-                                                    <td align="center" style="padding:6px 22px 28px;">
-                                                        <a href="%s" style="display:inline-block;padding:12px 22px;border-radius:8px;background-color:#526F1E;color:#ffffff;font-size:15px;font-weight:700;text-decoration:none;">查看并接受邀请</a>
-                                                    </td>
-                                                </tr>
-                                                <tr>
-                                                    <td style="padding:0 22px 34px;font-size:14px;line-height:1.9;color:#314056;">
-                                                        <div>此邀请在 %d 天内有效，接受后即可进入该团队空间。</div>
-                                                        <div>如果这不是你预期的邀请，请忽略此邮件。</div>
-                                                    </td>
-                                                </tr>
-                                            </table>
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td align="center" style="padding:0 24px 40px;font-size:12px;line-height:1.8;color:#8a94a6;">
-                                            <div>此邮件由系统自动发送，请勿回复</div>
-                                        </td>
-                                    </tr>
-                                </table>
-                            </td>
-                        </tr>
-                    </table>
-                </body>
-                </html>
-                """.formatted(MAIL_BRAND_NAME, MAIL_BRAND_LOGO_URL, MAIL_BRAND_NAME, MAIL_BRAND_NAME, inviterName, teamName, invitationUrl, INVITATION_VALID_DAYS);
+        String safeTeamName = org.springframework.web.util.HtmlUtils.htmlEscape(teamName);
+        String safeInviterName = org.springframework.web.util.HtmlUtils.htmlEscape(inviterName);
+        String bodyHtml = """
+                <p style="margin:0 0 28px;font-size:15px;line-height:1.75;color:#262626;">
+                    您好，%s 邀请您加入团队「%s」。此邀请在 %d 天内有效，接受后即可进入该团队空间协作。
+                </p>
+                %s
+                <p style="margin:0;font-size:13px;line-height:1.7;color:#525252;">
+                    无法打开按钮？请点击<a href="%s" style="color:#111111;text-decoration:underline;">此邀请链接</a>继续。如果这不是您预期的邀请，请忽略此邮件。
+                </p>
+                """.formatted(
+                safeInviterName,
+                safeTeamName,
+                INVITATION_VALID_DAYS,
+                SystemEmailTemplate.primaryButton(invitationUrl, "查看并接受邀请"),
+                org.springframework.web.util.HtmlUtils.htmlEscape(invitationUrl)
+        );
+        return SystemEmailTemplate.render(
+                MAIL_BRAND_NAME + " 团队邀请",
+                "邀请您加入团队「" + teamName + "」",
+                bodyHtml);
     }
 }

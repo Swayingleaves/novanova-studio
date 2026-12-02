@@ -333,6 +333,7 @@ public class CreditPurchaseRepository {
                        users.username,
                        users.nickname,
                        users.email,
+                       users.remark,
                        CASE WHEN purchase_orders.base_credits > 0 THEN purchase_orders.base_credits ELSE purchase_orders.credits END AS base_credits,
                        purchase_orders.credits,
                        (purchase_orders.credits - CASE WHEN purchase_orders.base_credits > 0 THEN purchase_orders.base_credits ELSE purchase_orders.credits END) AS bonus_credits,
@@ -349,21 +350,28 @@ public class CreditPurchaseRepository {
         return bindRevenueQuery(databaseClient.sql(sql), query)
                 .bind("limit", pageSize)
                 .bind("offset", (page - 1) * pageSize)
-                .map((row, metadata) -> new CreditDtos.AdminRevenueRecordItem(
-                        row.get("id", Long.class),
-                        row.get("order_no", String.class),
-                        row.get("user_id", Long.class),
-                        row.get("username", String.class),
-                        row.get("nickname", String.class),
-                        row.get("email", String.class),
-                        row.get("base_credits", BigDecimal.class),
-                        row.get("credits", BigDecimal.class),
-                        row.get("bonus_credits", BigDecimal.class),
-                        row.get("change_amount", BigDecimal.class),
-                        amountText(row.get("price_amount", BigDecimal.class)),
-                        row.get("payment_method", String.class),
-                        row.get("balance_after", BigDecimal.class),
-                        row.get("paid_at", OffsetDateTime.class).toString()))
+                .map((row, metadata) -> {
+                    String username = row.get("username", String.class);
+                    String nickname = row.get("nickname", String.class);
+                    String remark = row.get("remark", String.class);
+                    String displayNickname = com.novanovastudio.common.AdminUserDisplay.withRemark(
+                            nickname != null && !nickname.isBlank() ? nickname : username, remark);
+                    return new CreditDtos.AdminRevenueRecordItem(
+                            row.get("id", Long.class),
+                            row.get("order_no", String.class),
+                            row.get("user_id", Long.class),
+                            username,
+                            displayNickname,
+                            row.get("email", String.class),
+                            row.get("base_credits", BigDecimal.class),
+                            row.get("credits", BigDecimal.class),
+                            row.get("bonus_credits", BigDecimal.class),
+                            row.get("change_amount", BigDecimal.class),
+                            amountText(row.get("price_amount", BigDecimal.class)),
+                            row.get("payment_method", String.class),
+                            row.get("balance_after", BigDecimal.class),
+                            row.get("paid_at", OffsetDateTime.class).toString());
+                })
                 .all();
     }
 

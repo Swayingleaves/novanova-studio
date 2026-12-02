@@ -167,14 +167,14 @@ OAuth2 第三方登录（Google、linux.do）的启用状态与凭据从 `.env` 
 
 结算在原有事务内按固定顺序执行：先用 `SELECT ... FOR UPDATE` 锁定用户平台钱包，使同一用户的多笔订单串行化；再 `NOT EXISTS` 判定是否存在其他已支付订单；命中则按「首充额度 − 商品自带赠送」补差额，落 `first_purchase_bonus_credits`，并在主入账后追加 `first_purchase_bonus` 流水。赠送与主入账同事务，任一步失败整体回滚，由支付宝重试与订单查单补偿。配置读写接口为 `GET/POST /api/v1/config/credit/getFirstPurchaseBonusSettings`、`updateFirstPurchaseBonusSettings`（管理员），用户侧查询与确认接口为 `GET /api/v1/payment/credit/getFirstPurchaseBonusStatus`、`POST /api/v1/payment/credit/acknowledgeFirstPurchaseBonus`。
 
-## 邮件群发（V65、V66、V67）
+## 邮件群发（V65、V66、V67、V126 / 社区版 V127）
 
 | 表 | 作用 | 关键约束与索引 |
 | --- | --- | --- |
-| `email_campaigns` | 管理员创建的邮件任务；固定主题、清理后的正文、发件人、收件范围和发送间隔 | `request_id` 唯一，重复提交只创建一个任务；创建时间倒序索引；活动任务部分索引 |
+| `email_campaigns` | 管理员创建的邮件任务；固定主题、清理后的正文、发件人和收件范围 | `request_id` 唯一，重复提交只创建一个任务；创建时间倒序索引；活动任务部分索引 |
 | `email_campaign_images` | 已上传图片的二进制快照，发送时通过 MIME 内容标识内嵌 | `(campaign_id, content_id)` 主键；单图最多5MB、合计最多10MB、最多10张，支持PNG、JPEG、GIF |
-| `email_deliveries` | 提交时收件用户的邮箱和昵称快照，以及逐封结果 | 任务+用户、任务+邮箱唯一；任务+状态+主键索引；开始时间滚动额度索引；在途邮件部分索引 |
-| `email_dispatch_control` | 固定主键为1的全局派发控制行，保存下一封允许发送的时间 | 短事务行锁串行领取，所有实例共用间隔与发送额度 |
+| `email_deliveries` | 提交时收件用户的邮箱和昵称快照，以及逐封结果 | 任务+用户、任务+邮箱唯一；任务+状态+主键索引；在途邮件部分索引 |
+| `email_dispatch_control` | 固定主键为1的全局派发控制行 | 短事务行锁串行分配跨实例并发领取名额 |
 
 全部有邮箱用户模式包含禁用用户，排除无邮箱账号；提交后新增用户或邮箱变化不会改变已有任务。指定用户中任何一人失去邮箱或被删除时，整次提交失败，不会静默缩小范围。每位收件人单独一封邮件，不暴露其他用户的邮箱。
 
@@ -182,7 +182,7 @@ OAuth2 第三方登录（Google、linux.do）的启用状态与凭据从 `.env` 
 
 任务状态为 `queued`（排队）、`running`（发送中）、`completed`（所有收件人均已处理）和 `cancelled`（剩余任务已取消）。逐封状态为 `queued`、`sending`、`sent`（邮件服务器已接受）、`failed`（明确未发送成功）、`unknown`（结果不确定）和 `cancelled`。`completed` 不代表全部投递成功，须结合逐封数量判断。
 
-派发使用全局串行队列，间隔从上一封处理完成时计算。连续一分钟、一小时窗口按 `started_at` 统计尝试次数，失败也占用额度；达到额度后保留排队。默认最小间隔3秒、每分钟20封、每小时200封，最多20个活动任务，可用 `EMAIL_CAMPAIGN_*` 环境变量调整。事务不跨越图片下载或 SMTP 网络请求。SMTP 服务器、发件人和注册邮箱白名单不在环境变量中配置，见「邮件服务配置」。
+派发使用跨实例并发队列，不再限制逐封发送间隔及分钟/小时额度（V126 / 社区版 V127 移除 `email_campaigns.interval_seconds` 与 `email_dispatch_control.next_send_at`）。每轮按当前剩余并发名额批量领取并并发逐封发送，发完立即领取下一批直至队列清空。默认全局并发 10 封、最多 20 个活动任务，可用 `EMAIL_CAMPAIGN_CONCURRENCY` 与 `EMAIL_CAMPAIGN_MAXIMUM_ACTIVE_CAMPAIGNS` 环境变量调整。事务不跨越图片下载或 SMTP 网络请求。SMTP 服务器、发件人和注册邮箱白名单不在环境变量中配置，见「邮件服务配置」。
 
 发送结果不确定或服务中断后在途超过5分钟的记录标为 `unknown`，不自动重发；尚未领取的记录重启后继续排队。发件服务器认证失败（包括 SMTP 535）时，当前邮件记为 `failed`，同一事务内将该任务及剩余待发送邮件记为 `cancelled`，保留已发送结果，重启后也不自动恢复；管理员检查发件账号与授权码后可重新创建任务。普通收件地址或内容错误只影响当前一封。取消只终止 `queued` 记录，已经发送中的邮件保留实际结果。正文经 jsoup 白名单清理，图片按现有媒体归属校验读取后保存独立快照，避免临时签名链接过期。四张表均限制平台空间访问，接口还要求平台管理员身份，团队管理员不可使用。
 
@@ -1085,7 +1085,7 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 
 ## 平台超时设置（V89）
 
-新增单行表 `platform_timeout_settings`（`id` 固定为 1）。后台入口为「配置与用户偏好 · 超时设置」，接口为 `GET/POST /api/v1/config/timeout/getTimeoutSettings`、`updateTimeoutSettings`，仅平台空间的全局管理员可读写。服务端启动后读取该行，并每 5 秒刷新；保存后当前实例立即生效。这些时间不再通过环境变量配置。
+新增单行表 `platform_timeout_settings`（`id` 固定为 1）。后台入口为「配置与用户偏好 · 超时和轮询」，接口为 `GET/POST /api/v1/config/timeout/getTimeoutSettings`、`updateTimeoutSettings`，仅平台空间的全局管理员可读写。服务端启动后读取该行，并每 5 秒刷新；保存后当前实例立即生效。这些时间不再通过环境变量配置。
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -1097,8 +1097,9 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | `video_task_wait_timeout_seconds` | 900 | 视频生成任务等待完成 |
 | `video_composition_execution_timeout_seconds` | 1800 | 视频合成和音频裁剪进程 |
 | `tencent_cos_socket_timeout_milliseconds` | 120000 | 腾讯云 COS 单次读取 |
+| `ai_task_polling_interval_seconds` | 5 | 异步 AI 任务查询结果的轮询间隔秒数（供应商轮询、任务等待、视频合成恢复和前端状态查询共享，V121 / 社区版 V122 新增） |
 
-以秒为单位的字段取值 `1`–`86400`，毫秒字段取值 `1`–`3600000`。进行中的任务仍使用开始时读到的超时。
+以秒为单位的超时字段取值 `1`–`86400`，毫秒字段取值 `1`–`3600000`，轮询间隔字段取值 `1`–`300`。进行中的任务仍使用开始时读到的超时。
 
 ## 邮件服务配置（企业版 V90、社区版 V91）
 
@@ -1111,6 +1112,7 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | `smtp_username` | 空 | SMTP 登录用户名 |
 | `smtp_password` | 空 | SMTP 登录密码或授权码。使用应用密钥加密后保存，接口只返回是否已设置；保存时留空表示不修改 |
 | `from_email` | 空 | 发件人邮箱。与 `smtp_host` 同时非空时，验证码、密码重置、团队邀请和群发才视为已配置 |
+| `from_name` | 空 | 发件人名称（最多 120 字符，禁止换行），留空则只显示发件人邮箱（企业版 V120、社区版 V121 新增） |
 | `allowed_suffixes` | 常见邮箱域名 | 注册邮箱白名单，逗号分隔，支持 `qq.com` 或 `@qq.com`。空值或包含独立 `*` 表示不限制。邮箱验证码和第三方首次注册共用；已有账号登录和绑定不受影响 |
 
 授权码依赖 `APP_SECRET_KEY` 加解密。更换应用密钥后，已保存的授权码无法解密，需要在后台重新填写。未配置邮件服务器时，Actuator 不检查 SMTP 连通性。
@@ -1193,3 +1195,42 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | 表 | 新增字段 | 类型 | 说明 |
 | --- | --- | --- | --- |
 | `comic_drama_shots` | `include_subtitles` | `BOOLEAN NOT NULL DEFAULT FALSE` | 是否生成画面字幕：勾选后合成最终视频提示词时要求画面呈现对应字幕 |
+
+## 资产库参考图库（V122~V123 / 社区版 V123~V124）
+
+表 `reference_gallery_items` 统一存储资产库下的参考图库条目（动作姿势库 `pose`、服装穿搭库 `costume`、人像颜值库 `portrait`、人物库 `character`、物品库 `prop`、场景库 `scene`），支持系统内置公开数据与用户自建数据并存。V123 / 社区版 V124 增量迁移扩充至全量 SFW 数据（共 4,769 条：动作姿势库 765 条含素体白模与深度图、服装穿搭库 2,505 条含写实/中国历代/二次元、人像颜值库 1,499 位含 Top10 热门标记），本地图片经 WebP 压缩后内置于 `web/public/reference-gallery/`，并新增 `metadata_data->>'styleGroup'` 与 `metadata_data->>'angle'` 表达式索引。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | `VARCHAR(64)` | 主键，参考图条目 ID |
+| `library_type` | `VARCHAR(32)` | 参考图库类型：`pose` / `costume` / `portrait` / `character` / `prop` / `scene` |
+| `source_item_id` | `VARCHAR(128)` | 外部来源条目标识 |
+| `title` | `VARCHAR(255)` | 参考图标题 |
+| `category` | `VARCHAR(128)` | 一级分类 |
+| `sub_category` | `VARCHAR(128)` | 二级分类 |
+| `tags_data` | `JSONB` | 标签 JSON 数组 |
+| `prompt_keywords` | `TEXT` | 提示词与检索关键词 |
+| `thumbnail_url` | `TEXT` | 缩略图 URL |
+| `image_url` | `TEXT` | 原图或高清预览图 URL |
+| `metadata_data` | `JSONB` | 扩展元数据 JSON（如媒体存储键 `storageKey`、对象存储信息、角度、尺寸等） |
+| `is_builtin` | `BOOLEAN` | 是否系统内置数据 |
+| `user_id` | `VARCHAR(64)` | 创建人用户 ID，系统内置数据为空 |
+| `status` | `SMALLINT` | 状态：1 启用，0 停用 |
+| `sort_order` | `INT` | 排序值，越小越靠前 |
+| `created_at` | `TIMESTAMPTZ` | 创建时间 |
+| `updated_at` | `TIMESTAMPTZ` | 更新时间 |
+
+接口为 `GET /api/v1/referenceGallery/listItems`、`POST /api/v1/referenceGallery/createItem`、`POST /api/v1/referenceGallery/deleteItem`。
+
+## 用户头像与第三方登录头像字段扩容（V124 / 社区版 V125）
+
+| 表 | 变更字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `users` | `avatar` | `VARCHAR(1024)` | 放宽用户头像 URL 最大长度至 1024 字符 |
+| `user_identity_bindings` | `provider_avatar` | `VARCHAR(1024)` | 放宽第三方 OAuth2 返回头像 URL 最大长度至 1024 字符，避免 Google 等渠道长头像地址导致登录失败 |
+
+## 用户管理员备注字段（V125 / 社区版 V126）
+
+| 表 | 新增字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `users` | `remark` | `VARCHAR(20)` | 管理员为用户设置的内部备注（最多 20 字符），仅在管理后台展示为 `用户名(备注)`，不向普通用户侧暴露 |

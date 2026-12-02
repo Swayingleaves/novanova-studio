@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.novanovastudio.common.SystemEmailTemplate;
 import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.common.AccountIdentifier;
 import com.novanovastudio.security.TeamScope;
@@ -7,6 +8,7 @@ import com.novanovastudio.security.TeamScope;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
+import com.novanovastudio.config.PlatformJavaMailSender;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.CreditDtos;
 import com.novanovastudio.dto.UserDtos;
@@ -159,6 +161,9 @@ public class UserService {
 
     /** 响应式事务操作器 */
     private final TransactionalOperator transactionalOperator;
+
+    /** 在线用户统计服务 */
+    private final OnlineUserService onlineUserService;
 
     /**
      * 初始化管理员账号
@@ -593,7 +598,7 @@ public class UserService {
                 .collectList()
                 .flatMap(users -> passwordLoginLockService.lockedUntilByUserIds(users.stream().map(User::getId).toList())
                         .flatMap(passwordLockedUntilByUserId -> Flux.fromIterable(users)
-                                .concatMap(user -> userProfile(user, passwordLockedUntilByUserId.get(user.getId()), user.getEmail() == null))
+                                .concatMap(user -> userProfile(user, passwordLockedUntilByUserId.get(user.getId()), user.getEmail() == null, true))
                                 .collectList()))
                 .zipWith(userRepository.countUsers(keyword, userId, role, status, createdAfter, createdBefore))
                 .map(tuple -> new UserDtos.UserListResponse(tuple.getT1(), tuple.getT2()));
@@ -608,12 +613,17 @@ public class UserService {
         LocalDate today = LocalDate.now(USER_STATISTICS_TIME_ZONE);
         OffsetDateTime dayStart = today.atStartOfDay(USER_STATISTICS_TIME_ZONE).toOffsetDateTime();
         OffsetDateTime monthStart = today.withDayOfMonth(1).atStartOfDay(USER_STATISTICS_TIME_ZONE).toOffsetDateTime();
-        return userRepository.getUserStatistics(monthStart, dayStart)
-                .map(statistics -> new UserDtos.UserStatisticsResponse(
-                        statistics.totalUsers(), statistics.monthlyNewUsers(), statistics.dailyNewUsers()))
+        return Mono.zip(
+                        userRepository.getUserStatistics(monthStart, dayStart),
+                        onlineUserService.countOnlineUsers())
+                .map(tuple -> {
+                    UserRepository.UserStatistics statistics = tuple.getT1();
+                    return new UserDtos.UserStatisticsResponse(
+                            statistics.totalUsers(), statistics.monthlyNewUsers(), statistics.dailyNewUsers(), tuple.getT2());
+                })
                 .doOnSuccess(statistics -> log.info(
-                        "查询用户统计成功: totalUsers={}, monthlyNewUsers={}, dailyNewUsers={}",
-                        statistics.totalUsers(), statistics.monthlyNewUsers(), statistics.dailyNewUsers()));
+                        "查询用户统计成功: totalUsers={}, monthlyNewUsers={}, dailyNewUsers={}, onlineUsers={}",
+                        statistics.totalUsers(), statistics.monthlyNewUsers(), statistics.dailyNewUsers(), statistics.onlineUsers()));
     }
 
     /**
@@ -839,24 +849,43 @@ public class UserService {
     }
 
     /**
+     * 更新用户管理员备注（最多 20 字符，空白则清空）。
+     *
+     * @param request UpdateUserRemarkRequest 备注更新请求
+     * @return Mono<Void> 操作结果
+     */
+    public Mono<Void> updateUserRemark(UserDtos.UpdateUserRemarkRequest request) {
+        String normalizedRemark = request.remark() == null ? "" : request.remark().trim();
+        if (normalizedRemark.length() > 20) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "备注不能超过20个字符"));
+        }
+        String finalRemark = normalizedRemark.isEmpty() ? null : normalizedRemark;
+        return userRepository.findById(request.userId())
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.userNotFound"))))
+                .flatMap(user -> userRepository.updateUserRemark(user.getId(), finalRemark)
+                        .doOnSuccess(ignored -> log.info("管理员更新用户备注成功: userId={}, remark={}", user.getId(), finalRemark)));
+    }
+
+    /**
      * 转换用户公开资料
      *
      * @param user User 用户信息
      * @return Mono<UserProfile> 用户公开资料
      */
     private Mono<UserDtos.UserProfile> userProfile(User user) {
-        return userProfile(user, null, false);
+        return userProfile(user, null, false, false);
     }
 
     /**
-     * 转换包含密码锁定状态的管理员用户资料。
+     * 转换包含密码锁定状态与管理员备注的用户资料。
      *
      * @param user User 用户信息
      * @param passwordLockedUntil OffsetDateTime 密码锁定截止时间
      * @param canResetPassword 是否可由当前管理入口重置密码
+     * @param includeRemark 是否包含管理员备注（仅管理端列表为 true）
      * @return Mono<UserProfile> 用户公开资料
      */
-    private Mono<UserDtos.UserProfile> userProfile(User user, OffsetDateTime passwordLockedUntil, boolean canResetPassword) {
+    private Mono<UserDtos.UserProfile> userProfile(User user, OffsetDateTime passwordLockedUntil, boolean canResetPassword, boolean includeRemark) {
         // 只返回前端需要的公开字段，密码哈希等敏感字段不进入响应；头像在响应前按预览用途现签，数据库保留原始地址。
         return mediaAccessService.signUrl(nullToEmpty(user.getAvatar()), MediaAccessService.Purpose.PREVIEW)
                 .map(avatar -> new UserDtos.UserProfile(
@@ -875,7 +904,8 @@ public class UserService {
                         user.getCreationTourVersion() == null ? 0 : user.getCreationTourVersion(),
                         passwordLockedUntil == null ? null : formatTime(passwordLockedUntil),
                         canResetPassword,
-                        requiresEmailBinding(user.getEmail())
+                        requiresEmailBinding(user.getEmail()),
+                        includeRemark ? user.getRemark() : null
                 ));
     }
 
@@ -1062,7 +1092,8 @@ public class UserService {
             try {
                 MimeMessage message = mailSender.createMimeMessage();
                 MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
-                helper.setFrom(properties.emailSettings().fromEmail());
+                NovanovaProperties.RuntimeEmailSettings emailSettings = properties.emailSettings();
+                PlatformJavaMailSender.applyFrom(helper, emailSettings.fromEmail(), emailSettings.fromName());
                 helper.setTo(email);
                 helper.setSubject(MAIL_BRAND_NAME + " 重置密码");
                 helper.setText(buildPasswordResetEmailHtml(resetUrl), true);
@@ -1081,64 +1112,21 @@ public class UserService {
      * @return String HTML邮件正文
      */
     private String buildPasswordResetEmailHtml(String resetUrl) {
-        return """
-                <!DOCTYPE html>
-                <html lang="zh-CN">
-                <head>
-                    <meta charset="UTF-8">
-                    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                    <title>%s 重置密码</title>
-                </head>
-                <body style="margin:0;padding:0;background-color:#f5f7fb;font-family:'PingFang SC','Microsoft YaHei',Arial,sans-serif;color:#2f3a4a;">
-                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="background-color:#f5f7fb;margin:0;padding:0;width:100%%;">
-                        <tr>
-                            <td align="center" style="padding:40px 16px;">
-                                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="max-width:640px;background-color:#f3f5f8;border-radius:12px;overflow:hidden;">
-                                    <tr>
-                                        <td align="center" style="padding:32px 24px 0;">
-                                            <img src="%s" alt="%s" width="56" height="56" style="display:block;width:56px;height:56px;border:0;outline:none;">
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td align="center" style="padding:16px 24px 20px;font-size:18px;font-weight:700;color:#223046;">
-                                            %s 重置密码
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td style="padding:0 22px 28px;">
-                                            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="background-color:#ffffff;border-radius:12px;">
-                                                <tr>
-                                                    <td style="padding:34px 22px 18px;font-size:15px;line-height:1.9;color:#314056;">
-                                                        <div style="margin-bottom:8px;">您好！</div>
-                                                        <div>我们收到了您为 %s 账号重置密码的请求。</div>
-                                                    </td>
-                                                </tr>
-                                                <tr>
-                                                    <td align="center" style="padding:6px 22px 28px;">
-                                                        <a href="%s" style="display:inline-block;padding:12px 22px;border-radius:8px;background-color:#526F1E;color:#ffffff;font-size:15px;font-weight:700;text-decoration:none;">重置密码</a>
-                                                    </td>
-                                                </tr>
-                                                <tr>
-                                                    <td style="padding:0 22px 34px;font-size:14px;line-height:1.9;color:#314056;">
-                                                        <div>此链接将在 %d 分钟后失效，且仅可使用一次。</div>
-                                                        <div>如果您没有进行此操作，请忽略此邮件。</div>
-                                                    </td>
-                                                </tr>
-                                            </table>
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td align="center" style="padding:0 24px 40px;font-size:12px;line-height:1.8;color:#8a94a6;">
-                                            <div>此邮件由系统自动发送，请勿回复</div>
-                                        </td>
-                                    </tr>
-                                </table>
-                            </td>
-                        </tr>
-                    </table>
-                </body>
-                </html>
-                """.formatted(MAIL_BRAND_NAME, MAIL_BRAND_LOGO_URL, MAIL_BRAND_NAME, MAIL_BRAND_NAME, MAIL_BRAND_NAME, resetUrl, PASSWORD_RESET_TOKEN_EXPIRE_MINUTES);
+        String bodyHtml = """
+                <p style="margin:0 0 28px;font-size:15px;line-height:1.75;color:#262626;">
+                    您好，我们收到了您为 %s 账号重置密码的请求。请点击下方按钮完成密码重置，此链接将在 %d 分钟后失效且仅可使用一次。
+                </p>
+                %s
+                <p style="margin:0;font-size:13px;line-height:1.7;color:#525252;">
+                    无法点击按钮？请复制或点击<a href="%s" style="color:#111111;text-decoration:underline;">此重置链接</a>重试。如果您没有进行此操作，请忽略此邮件。
+                </p>
+                """.formatted(
+                MAIL_BRAND_NAME,
+                PASSWORD_RESET_TOKEN_EXPIRE_MINUTES,
+                SystemEmailTemplate.primaryButton(resetUrl, "重置密码"),
+                org.springframework.web.util.HtmlUtils.htmlEscape(resetUrl)
+        );
+        return SystemEmailTemplate.render(MAIL_BRAND_NAME + " 重置密码", "重置您的账号密码", bodyHtml);
     }
 
     /**
@@ -1158,7 +1146,8 @@ public class UserService {
                 // 组装邮件主题和正文，并通过JavaMail发送验证码。
                 MimeMessage message = mailSender.createMimeMessage();
                 MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
-                helper.setFrom(properties.emailSettings().fromEmail());
+                NovanovaProperties.RuntimeEmailSettings emailSettings = properties.emailSettings();
+                PlatformJavaMailSender.applyFrom(helper, emailSettings.fromEmail(), emailSettings.fromName());
                 helper.setTo(email);
                 helper.setSubject(MAIL_BRAND_NAME + " 登录验证码");
                 helper.setText(buildVerificationEmailHtml(code), true);
@@ -1177,70 +1166,22 @@ public class UserService {
      * @return String HTML邮件正文
      */
     private String buildVerificationEmailHtml(String code) {
-        // 生成接近设计稿的验证码邮件模板，使用表格和内联样式提升邮箱客户端兼容性。
-        return """
-                <!DOCTYPE html>
-                <html lang="zh-CN">
-                <head>
-                    <meta charset="UTF-8">
-                    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                    <title>%s 登录验证码</title>
-                </head>
-                <body style="margin:0;padding:0;background-color:#f5f7fb;font-family:'PingFang SC','Microsoft YaHei',Arial,sans-serif;color:#2f3a4a;">
-                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="background-color:#f5f7fb;margin:0;padding:0;width:100%%;">
-                        <tr>
-                            <td align="center" style="padding:40px 16px;">
-                                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="max-width:960px;background-color:#f3f5f8;border-radius:12px;overflow:hidden;">
-                                    <tr>
-                                        <td align="center" style="padding:32px 24px 0;">
-                                            <img src="%s" alt="%s" width="56" height="56" style="display:block;width:56px;height:56px;border:0;outline:none;">
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td align="center" style="padding:16px 24px 20px;font-size:18px;font-weight:700;color:#223046;">
-                                            %s 登录验证码
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td style="padding:0 22px 28px;">
-                                            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="background-color:#ffffff;border-radius:12px;">
-                                                <tr>
-                                                    <td style="padding:34px 22px 18px;font-size:15px;line-height:1.9;color:#314056;">
-                                                        <div style="margin-bottom:8px;">您好！</div>
-                                                        <div>您正在登录 %s 服务，您的验证码是：</div>
-                                                    </td>
-                                                </tr>
-                                                <tr>
-                                                    <td align="center" style="padding:0 22px 18px;">
-                                                        <div style="display:inline-block;padding:16px 30px;border:2px dashed #2f80ff;border-radius:12px;color:#1677ff;font-size:30px;font-weight:700;letter-spacing:10px;line-height:1;">
-                                                            %s
-                                                        </div>
-                                                    </td>
-                                                </tr>
-                                                <tr>
-                                                    <td style="padding:0 22px 34px;font-size:14px;line-height:1.9;color:#314056;">
-                                                        <div style="font-weight:700;margin-bottom:2px;">注意事项：</div>
-                                                        <div>• 验证码有效期为 %d 分钟</div>
-                                                        <div>• 请勿将验证码告诉他人</div>
-                                                        <div>• 如果您没有进行此操作，请忽略此邮件</div>
-                                                    </td>
-                                                </tr>
-                                            </table>
-                                        </td>
-                                    </tr>
-                                    <tr>
-                                        <td align="center" style="padding:0 24px 40px;font-size:12px;line-height:1.8;color:#8a94a6;">
-                                            <div>此邮件由系统自动发送，请勿回复</div>
-                                            <div>如有疑问，请联系平台支持</div>
-                                        </td>
-                                    </tr>
-                                </table>
-                            </td>
-                        </tr>
-                    </table>
-                </body>
-                </html>
-                """.formatted(MAIL_BRAND_NAME, MAIL_BRAND_LOGO_URL, MAIL_BRAND_NAME, MAIL_BRAND_NAME, MAIL_BRAND_NAME, code, EMAIL_CODE_EXPIRE_MINUTES);
+        String bodyHtml = """
+                <p style="margin:0 0 24px;font-size:15px;line-height:1.75;color:#262626;">
+                    您好，您正在登录 %s，请在页面中输入以下验证码完成验证（%d 分钟内有效）：
+                </p>
+                <div style="margin:0 0 28px;padding:18px 24px;background-color:#f5f5f5;border-radius:10px;font-family:monospace;font-size:32px;font-weight:700;letter-spacing:8px;color:#0a0a0a;text-align:center;">
+                    %s
+                </div>
+                <p style="margin:0;font-size:13px;line-height:1.7;color:#525252;">
+                    请勿将验证码泄露给他人。如果您没有进行此操作，请忽略此邮件。
+                </p>
+                """.formatted(
+                MAIL_BRAND_NAME,
+                EMAIL_CODE_EXPIRE_MINUTES,
+                org.springframework.web.util.HtmlUtils.htmlEscape(code)
+        );
+        return SystemEmailTemplate.render(MAIL_BRAND_NAME + " 登录验证码", "您的登录验证码", bodyHtml);
     }
 
     /**

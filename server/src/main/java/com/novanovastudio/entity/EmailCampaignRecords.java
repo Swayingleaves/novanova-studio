@@ -24,10 +24,9 @@ public final class EmailCampaignRecords {
      * @param subject 邮件主题
      * @param bodyHtml 安全正文快照
      * @param fromEmail 发件人快照
-     * @param intervalSeconds 完成后的最小间隔
      */
     public record Dispatch(long deliveryId, long campaignId, String email, String subject, String bodyHtml,
-            String fromEmail, int intervalSeconds) { }
+            String fromEmail) { }
 
     /**
      * @param bodyHtml 正文快照

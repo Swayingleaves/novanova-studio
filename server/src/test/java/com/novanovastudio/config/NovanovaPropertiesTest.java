@@ -21,10 +21,11 @@ class NovanovaPropertiesTest {
 
         properties.replaceEmailSettings(properties.emailSettings().withSmtpHost("smtp.example.com").withFromEmail("noreply@example.com")
                 .withAllowedSuffixes(""));
-        NovanovaProperties.RuntimeEmailSettings settings = new NovanovaProperties.RuntimeEmailSettings("smtp.example.com", 465, "user", "secret-auth", "noreply@example.com", "");
+        NovanovaProperties.RuntimeEmailSettings settings = new NovanovaProperties.RuntimeEmailSettings("smtp.example.com", 465, "user", "secret-auth", "noreply@example.com", "Novanova Studio", "");
         properties.replaceEmailSettings(settings);
 
         Assertions.assertEquals("", properties.emailSettings().allowedSuffixes());
+        Assertions.assertEquals("Novanova Studio", properties.emailSettings().fromName());
         Assertions.assertTrue(properties.emailSettings().configured());
         Assertions.assertEquals("secret-auth", properties.emailSettings().smtpPassword());
         Assertions.assertFalse(properties.emailSettings().toString().contains("secret-auth"));
@@ -86,10 +87,12 @@ class NovanovaPropertiesTest {
         Assertions.assertEquals(900, defaults.videoTaskWaitTimeoutSeconds());
         Assertions.assertEquals(1800, defaults.videoCompositionExecutionTimeoutSeconds());
         Assertions.assertEquals(120_000, defaults.tencentCosSocketTimeoutMilliseconds());
+        Assertions.assertEquals(5, defaults.aiTaskPollingIntervalSeconds());
 
-        properties.replaceTimeoutSettings(new NovanovaProperties.RuntimeTimeouts(30, 180, 180, 180, 120, 600, 900, 60_000));
+        properties.replaceTimeoutSettings(new NovanovaProperties.RuntimeTimeouts(30, 180, 180, 180, 120, 600, 900, 60_000, 8));
 
         Assertions.assertEquals(30, properties.timeoutSettings().aiRequestBodyTimeoutSeconds());
         Assertions.assertEquals(60_000, properties.timeoutSettings().tencentCosSocketTimeoutMilliseconds());
+        Assertions.assertEquals(8, properties.timeoutSettings().aiTaskPollingIntervalSeconds());
     }
 }

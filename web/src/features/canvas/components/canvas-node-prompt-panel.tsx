@@ -1,7 +1,7 @@
 "use client";
-import { useInsufficientCreditsPrompt } from "@/features/credits/use-insufficient-credits-prompt";
-import { showInsufficientCredits } from "@/features/credits/insufficient-credits";
+import { hasInsufficientCredits, showInsufficientCredits } from "@/features/credits/insufficient-credits";
 import { currentLanguageTag } from "@/features/locale/translate";
+import { creditText } from "@/shared/lib/credit-amounts";
 
 import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
@@ -201,10 +201,7 @@ export function CanvasNodePromptPanel({
                   resolution: mode === "image" ? config.imageResolution : undefined,
               });
 
-    const balanceInsufficient = useInsufficientCreditsPrompt({
-        enabled: !isRunning && config.modelCosts.some((item) => item.model === config.model && item.taskType === mode),
-        requiredCredits: creditCost, availableCredits: modelCreditBalance(config.model), contextKey: node.id,
-    });
+    const balanceCheckEnabled = !isRunning && config.modelCosts.some((item) => item.model === config.model && item.taskType === mode);
 
     useEffect(() => {
         setSelectedStyles((persistedSnapshots || []).map((style) => ({ id: style.id, name: style.name, generationType: style.generationType, coverUrl: "", category: "" })));
@@ -321,7 +318,15 @@ export function CanvasNodePromptPanel({
             message.error(videoQuote?.reason || translate("canvas.videoQuoteUnavailable"));
             return;
         }
-        if (balanceInsufficient) { showInsufficientCredits(); return; }
+        const availableCredits = modelCreditBalance(config.model);
+        if (balanceCheckEnabled && hasInsufficientCredits(creditCost, availableCredits) === true) {
+            showInsufficientCredits(
+                creditCost != null && availableCredits != null
+                    ? translate("credits.insufficientForOperation", { required: creditText(creditCost), available: creditText(availableCredits) })
+                    : undefined,
+            );
+            return;
+        }
         const styleIds = selectedStyles.map((style) => style.id);
         const styleSnapshots = persistedSnapshots?.filter((snapshot) => styleIds.includes(snapshot.id)) || [];
         const usesHistoricalSnapshots = styleSnapshots.length === styleIds.length;
@@ -727,7 +732,7 @@ export function CanvasNodePromptPanel({
                                 type="primary"
                                 className="!h-10 !min-w-[88px] shrink-0 !justify-center !rounded-full !px-3"
                                 danger={isRunning}
-                                disabled={isPromptGenerating || uploadingReference || (!isRunning && (!canSubmit || balanceInsufficient || (mode === "video" && !videoQuote?.available)))}
+                                disabled={isPromptGenerating || uploadingReference || (!isRunning && (!canSubmit || (mode === "video" && !videoQuote?.available)))}
                                 onClick={() => (isRunning ? onStop(node.id) : submit())}
                                 aria-label={isRunning ? translate("canvas.stopGeneration") : creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : translate("canvas.generateCostsCredits", { value0: creditCost.toLocaleString(currentLanguageTag()) })}
                             >

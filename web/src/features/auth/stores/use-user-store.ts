@@ -28,6 +28,7 @@ export type ServerUserProfile = {
     passwordLockedUntil: string | null;
     canResetPassword: boolean;
     emailBindingRequired?: boolean;
+    remark?: string | null;
 };
 
 export type LocalUser = {

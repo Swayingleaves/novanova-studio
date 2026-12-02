@@ -259,6 +259,52 @@ export function createVideoBillingConfiguration(): VideoBillingConfiguration {
     };
 }
 
+/** 自动切换视频生成模式所需的当前输入状态。 */
+export type VideoModeAutoSwitchInput = {
+    /** 当前视频生成模式 */
+    currentMode: VideoGenerationMode;
+    /** 当前（含待添加）参考图片数量 */
+    imageCount: number;
+    /** 当前（含待添加）参考视频数量 */
+    videoCount: number;
+    /** 当前（含待添加）参考音频数量 */
+    audioCount?: number;
+    /** 是否有非空文本提示词（或刚清空参考素材需要回落文生视频） */
+    hasText?: boolean;
+    /** 本对话是否有可复用的历史参考素材（有则保留当前模式以支持重试/改词） */
+    hasInheritedReferences?: boolean;
+    /** 当前模式是否由用户在本次编辑中手动选择 */
+    manualModeLocked?: boolean;
+};
+
+/**
+ * 根据当前输入内容自动推导视频生成模式：
+ * 1. 含视频或音频（含图文音混合）：自动切换到「全能参考」；
+ * 2. 仅有图片：未显式锁定首尾帧/全能参考时自动切换到「图生视频」；
+ * 3. 仅有文字且无会话历史参考素材：自动回落到「文生视频」。
+ */
+export function resolveVideoModeForInput(input: VideoModeAutoSwitchInput): VideoGenerationMode {
+    const imageCount = Math.max(0, input.imageCount);
+    const videoCount = Math.max(0, input.videoCount);
+    const audioCount = Math.max(0, input.audioCount ?? 0);
+
+    if (videoCount > 0 || audioCount > 0) {
+        return "reference-to-video";
+    }
+    if (imageCount > 0) {
+        if (input.currentMode === "first-last-frame-to-video") return input.currentMode;
+        if (input.manualModeLocked && input.currentMode === "reference-to-video") return input.currentMode;
+        return "image-to-video";
+    }
+    if (input.hasInheritedReferences) {
+        return input.currentMode;
+    }
+    if (input.hasText) {
+        return "text-to-video";
+    }
+    return input.currentMode;
+}
+
 /** 返回视频生成模式与参考素材不匹配的原因；空字符串表示可提交。 */
 export function videoGenerationReferenceIssue(mode: VideoGenerationMode, imageReferenceCount: number, videoReferenceCount: number, audioReferenceCount = 0) {
     if (audioReferenceCount && mode !== "reference-to-video") return translate("generation.audioInputRequiresUniversalReferenceMode");

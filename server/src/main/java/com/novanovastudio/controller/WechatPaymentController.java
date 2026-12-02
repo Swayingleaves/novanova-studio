@@ -40,7 +40,12 @@ public class WechatPaymentController {
         Map<String, String> parameters = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         parameters.putAll(headers.toSingleValueMap());
         parameters.put("body", body);
+        log.info("收到微信支付异步通知: serial={}, timestamp={}, bodyLength={}",
+                parameters.get("Wechatpay-Serial"), parameters.get("Wechatpay-Timestamp"),
+                body == null ? 0 : body.length());
         return purchaseService.handleWechatNotification(parameters).timeout(Duration.ofSeconds(4))
+                .doOnSuccess(ignored -> log.info("微信支付异步通知处理成功: serial={}, timestamp={}",
+                        parameters.get("Wechatpay-Serial"), parameters.get("Wechatpay-Timestamp")))
                 .thenReturn(ResponseEntity.noContent().<Map<String, String>>build())
                 .onErrorResume(error -> {
                     log.error("微信支付回调验签或结算失败", error);

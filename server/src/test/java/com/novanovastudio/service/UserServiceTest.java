@@ -736,9 +736,11 @@ class UserServiceTest {
         TransactionalOperator transactionalOperator = mock(TransactionalOperator.class);
         when(transactionalOperator.transactional(org.mockito.ArgumentMatchers.<Mono<Object>>any()))
                 .thenAnswer(invocation -> invocation.getArgument(0));
+        OnlineUserService onlineUserService = mock(OnlineUserService.class);
+        when(onlineUserService.countOnlineUsers()).thenReturn(Mono.just(0L));
         UserService service = new UserService(userRepository, passwordEncoder, tokenService, currentUserProvider,
                 com.novanovastudio.MediaAccessTestSupport.echo(), passwordLoginLockService, properties, new EmailRegistrationPolicy(properties),
-                mailSender, creditService, invitationService, eventPublisher, transactionalOperator);
+                mailSender, creditService, invitationService, eventPublisher, transactionalOperator, onlineUserService);
         return new TestContext(service, userRepository, passwordEncoder, tokenService, currentUserProvider, passwordLoginLockService, properties, mailSender, creditService, invitationService, eventPublisher);
     }
 

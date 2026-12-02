@@ -23,8 +23,12 @@ import reactor.core.publisher.Mono;
 public class EmailCampaignRepository {
     /** 任务分页仅查询汇总字段，避免重复读取正文与图片。 */
     private static final String CAMPAIGN_SELECT = """
-            SELECT c.id, c.subject, c.recipient_mode, c.interval_seconds, c.status, c.recipient_count,
-                   c.created_at, c.finished_at, COALESCE(u.nickname, '') AS created_by_name, totals.*
+            SELECT c.id, c.subject, c.recipient_mode, c.status, c.recipient_count,
+                   c.created_at, c.finished_at,
+                   CASE WHEN NULLIF(BTRIM(u.remark), '') IS NOT NULL
+                        THEN COALESCE(NULLIF(BTRIM(u.nickname), ''), NULLIF(BTRIM(u.username), ''), '') || '(' || BTRIM(u.remark) || ')'
+                        ELSE COALESCE(u.nickname, '') END AS created_by_name,
+                   totals.*
             FROM email_campaigns c LEFT JOIN users u ON u.id = c.created_by
             CROSS JOIN LATERAL (
                 SELECT COUNT(*) FILTER (WHERE status = 'queued') AS queued_count,
@@ -39,7 +43,7 @@ public class EmailCampaignRepository {
     /** 有邮箱用户的固定筛选条件，搜索值始终使用绑定参数。 */
     private static final String USER_FILTER = """
             FROM users WHERE email IS NOT NULL AND btrim(email) <> ''
-            AND (email ILIKE :keyword OR nickname ILIKE :keyword OR username ILIKE :keyword)
+            AND (email ILIKE :keyword OR nickname ILIKE :keyword OR username ILIKE :keyword OR COALESCE(remark, '') ILIKE :keyword)
             """;
     /** 与用户域名表达式索引保持一致，搜索时只匹配@后的完整域名。 */
     private static final String EMAIL_DOMAIN_FILTER = " AND lower(split_part(btrim(email), '@', 2)) IN (:emailDomains)";
@@ -83,12 +87,12 @@ public class EmailCampaignRepository {
      */
     public Mono<Long> insertCampaign(EmailCampaignDtos.CreateRequest request, String bodyHtml, String fromEmail, long userId) {
         return databaseClient.sql("""
-                INSERT INTO email_campaigns(request_id, subject, body_html, from_email, recipient_mode, interval_seconds, created_by)
-                VALUES (:requestId, :subject, :bodyHtml, :fromEmail, :mode, :intervalSeconds, :userId)
+                INSERT INTO email_campaigns(request_id, subject, body_html, from_email, recipient_mode, created_by)
+                VALUES (:requestId, :subject, :bodyHtml, :fromEmail, :mode, :userId)
                 ON CONFLICT (request_id) DO NOTHING RETURNING id
                 """).bind("requestId", request.requestId()).bind("subject", request.subject().trim())
                 .bind("bodyHtml", bodyHtml).bind("fromEmail", fromEmail).bind("mode", request.recipientMode())
-                .bind("intervalSeconds", request.intervalSeconds()).bind("userId", userId)
+                .bind("userId", userId)
                 .map((row, metadata) -> row.get("id", Long.class)).one();
     }
 
@@ -160,7 +164,9 @@ public class EmailCampaignRepository {
      * @return 用户列表
      */
     public Flux<EmailCampaignDtos.RecipientUser> listUsers(String keyword, int offset, int pageSize, List<String> emailDomains) {
-        var query = databaseClient.sql("SELECT id, COALESCE(nickname, '') AS nickname, email " + USER_FILTER
+        var query = databaseClient.sql(
+                "SELECT id, CASE WHEN NULLIF(BTRIM(remark), '') IS NOT NULL THEN COALESCE(NULLIF(BTRIM(nickname), ''), username, '') || '(' || BTRIM(remark) || ')' ELSE COALESCE(nickname, '') END AS nickname, email "
+                + USER_FILTER
                 + (emailDomains.isEmpty() ? "" : EMAIL_DOMAIN_FILTER) + " ORDER BY id LIMIT :limit OFFSET :offset")
                 .bind("keyword", "%" + keyword + "%").bind("limit", pageSize).bind("offset", offset);
         if (!emailDomains.isEmpty()) query = query.bind("emailDomains", emailDomains);
@@ -252,36 +258,35 @@ public class EmailCampaignRepository {
     }
 
     /**
-     * 原子领取一位收件人，全局行锁保护额度检查与领取过程。
-     * @param maximumPerMinute 连续一分钟额度
-     * @param maximumPerHour 连续一小时额度
-     * @param minimumIntervalSeconds 全局最小间隔
-     * @return 本次领取的邮件，无可用额度或任务时为空
+     * 按当前可用并发名额原子领取一批待发送收件人，全局行锁防止多实例重复领取或超并发。
+     * @param maxConcurrent 全局同时并发发送上限
+     * @return 本次领取的邮件列表，无可用名额或任务时为空列表
      */
-    public Mono<EmailCampaignRecords.Dispatch> claimNext(int maximumPerMinute, int maximumPerHour, int minimumIntervalSeconds) {
+    public Mono<List<EmailCampaignRecords.Dispatch>> claimNextBatch(int maxConcurrent) {
         return databaseClient.sql("""
-                WITH candidate AS (
-                    SELECT d.id, c.id AS campaign_id, d.email, c.subject, c.body_html, c.from_email,
-                           GREATEST(c.interval_seconds, :minimumInterval) AS interval_seconds
+                WITH available AS (
+                    SELECT GREATEST(0, :maxConcurrent - (SELECT COUNT(*) FROM email_deliveries WHERE status = 'sending')) AS slots
+                ),
+                candidate AS (
+                    SELECT d.id, c.id AS campaign_id, d.email, c.subject, c.body_html, c.from_email
                     FROM email_campaigns c JOIN email_deliveries d ON d.campaign_id = c.id AND d.status = 'queued'
                     WHERE c.status IN ('queued', 'running')
-                      AND (SELECT next_send_at FROM email_dispatch_control WHERE id = 1) <= CURRENT_TIMESTAMP
-                      AND NOT EXISTS (SELECT 1 FROM email_deliveries WHERE status = 'sending')
-                      AND (SELECT COUNT(*) FROM email_deliveries WHERE started_at > CURRENT_TIMESTAMP - INTERVAL '1 minute') < :minuteLimit
-                      AND (SELECT COUNT(*) FROM email_deliveries WHERE started_at > CURRENT_TIMESTAMP - INTERVAL '1 hour') < :hourLimit
-                    ORDER BY c.id, d.id LIMIT 1 FOR UPDATE OF c, d
+                    ORDER BY c.id, d.id LIMIT (SELECT slots FROM available) FOR UPDATE OF c, d
                 )
                 UPDATE email_deliveries d SET status = 'sending', started_at = CURRENT_TIMESTAMP
                 FROM candidate WHERE d.id = candidate.id
                 RETURNING d.id, candidate.campaign_id, candidate.email, candidate.subject, candidate.body_html,
-                          candidate.from_email, candidate.interval_seconds
-                """).bind("minimumInterval", minimumIntervalSeconds).bind("minuteLimit", maximumPerMinute).bind("hourLimit", maximumPerHour)
+                          candidate.from_email
+                """).bind("maxConcurrent", maxConcurrent)
                 .map((row, metadata) -> new EmailCampaignRecords.Dispatch(row.get("id", Long.class), row.get("campaign_id", Long.class),
                         row.get("email", String.class), row.get("subject", String.class), row.get("body_html", String.class),
-                        row.get("from_email", String.class), row.get("interval_seconds", Integer.class))).one()
-                .flatMap(dispatch -> databaseClient.sql("UPDATE email_campaigns SET status = 'running' WHERE id = :id AND status = 'queued'")
-                        .bind("id", dispatch.campaignId()).fetch().rowsUpdated()
-                        .then(delayNextSend(dispatch.intervalSeconds())).thenReturn(dispatch));
+                        row.get("from_email", String.class))).all().collectList()
+                .flatMap(dispatches -> {
+                    if (dispatches.isEmpty()) return Mono.just(dispatches);
+                    List<Long> campaignIds = dispatches.stream().map(EmailCampaignRecords.Dispatch::campaignId).distinct().toList();
+                    return databaseClient.sql("UPDATE email_campaigns SET status = 'running' WHERE id IN (:ids) AND status = 'queued'")
+                            .bind("ids", campaignIds).fetch().rowsUpdated().thenReturn(dispatches);
+                });
     }
 
     /**
@@ -295,16 +300,6 @@ public class EmailCampaignRepository {
         var query = databaseClient.sql("UPDATE email_deliveries SET status = :status, error_message = :error, finished_at = CURRENT_TIMESTAMP WHERE id = :id AND status = 'sending'")
                 .bind("id", deliveryId).bind("status", status);
         return R2dbcBindings.bindNullable(query, "error", errorMessage, String.class).fetch().rowsUpdated().then();
-    }
-
-    /**
-     * 从发送完成时间重新计算间隔，避免慢邮件结束后立即发送下一封。
-     * @param seconds 至少等待的秒数
-     * @return 完成信号
-     */
-    public Mono<Void> delayNextSend(int seconds) {
-        return databaseClient.sql("UPDATE email_dispatch_control SET next_send_at = GREATEST(next_send_at, CURRENT_TIMESTAMP + make_interval(secs => :seconds)) WHERE id = 1")
-                .bind("seconds", seconds).fetch().rowsUpdated().then();
     }
 
     /**
@@ -348,7 +343,7 @@ public class EmailCampaignRepository {
      */
     private EmailCampaignDtos.Campaign campaign(Row row) {
         return new EmailCampaignDtos.Campaign(row.get("id", Long.class), row.get("subject", String.class), row.get("recipient_mode", String.class),
-                row.get("interval_seconds", Integer.class), row.get("status", String.class), row.get("recipient_count", Integer.class),
+                row.get("status", String.class), row.get("recipient_count", Integer.class),
                 row.get("queued_count", Long.class), row.get("sending_count", Long.class), row.get("sent_count", Long.class),
                 row.get("failed_count", Long.class), row.get("unknown_count", Long.class), row.get("cancelled_count", Long.class),
                 row.get("created_by_name", String.class), row.get("created_at", OffsetDateTime.class), row.get("finished_at", OffsetDateTime.class));

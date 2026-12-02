@@ -27,6 +27,7 @@ import {
     listServerUsers,
     updateServerUserRole,
     updateServerUserStatus,
+    updateServerUserRemark,
     adminCreateUser,
     listAdminNotifications,
     createAdminNotification,
@@ -78,6 +79,7 @@ import { AnnouncementPopupPreviewModal } from "@/features/notification/component
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { modelOptionLabel, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { adminCreditFilterKey, adminCreditUserLabel } from "./admin-credit-utils";
+import { AdminUserLabel } from "./components/admin-user-label";
 import { TeamContentScope } from "./components/team-content-scope";
 import { TeamManagement, CurrentTeamManagement } from "./components/team-management";
 import { ModelConfigTextArea } from "./components/model-config-textarea";
@@ -135,11 +137,11 @@ type AdminMenuItem = { key: string; label: string; icon?: ReactNode; tab?: strin
 export default function AdminSystemPage() {
     const translate = useTranslation();
     const { message, modal } = App.useApp();
-    const [activeTabKey, setActiveTabKey] = useState("configuration");
+    const [activeTabKey, setActiveTabKey] = useState("users");
     const [configurationTabKey, setConfigurationTabKey] = useState<ConfigurationTabKey>("channels");
     const [pricingTabKey, setPricingTabKey] = useState("storyBible");
     const [identityAuthTabKey, setIdentityAuthTabKey] = useState<IdentityAuthTabKey>("oauth");
-    const [expandedMenuKeys, setExpandedMenuKeys] = useState<string[]>(["configuration"]);
+    const [expandedMenuKeys, setExpandedMenuKeys] = useState<string[]>([]);
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
     const [pendingChannelLeaveTarget, setPendingChannelLeaveTarget] = useState<{ tab: string; sub?: string } | null>(null);
     const [savingChannelsBeforeLeave, setSavingChannelsBeforeLeave] = useState(false);
@@ -449,7 +451,9 @@ const createAdminCreditColumns = (translator: typeof translate = translate): Col
         onCell: () => ({ style: { maxWidth: 220, overflow: "hidden" } }),
         render: (_, transaction) => (
             <div className="w-0 min-w-full overflow-hidden">
-                <div className="truncate font-medium text-[var(--studio-ink)]">{adminCreditUserLabel(transaction)}</div>
+                <div className="truncate font-medium text-[var(--studio-ink)]">
+                    <AdminUserLabel name={transaction.nickname || transaction.username || transaction.email} />
+                </div>
                 <AdminCreditEmail email={transaction.email} />
             </div>
         ),
@@ -833,9 +837,13 @@ function UserManagement() {
     const [creditChangeAmount, setCreditChangeAmount] = useState<CreditAmount | null>(null);
     const [creditReason, setCreditReason] = useState("");
     const [creditSaving, setCreditSaving] = useState(false);
+    const [remarkUser, setRemarkUser] = useState<ServerUserProfile | null>(null);
+    const [remarkValue, setRemarkValue] = useState("");
+    const [remarkSaving, setRemarkSaving] = useState(false);
     const statisticsQuery = useQuery({
         queryKey: ["admin-user-statistics", filterTeamId],
         queryFn: () => getServerUserStatistics(filterTeamId),
+        refetchInterval: 30_000,
     });
     // 趋势图跟随搜索区的时间范围；没选范围时默认最近 30 天（含今天）
     const trendRange = useMemo(() => {
@@ -918,6 +926,31 @@ function UserManagement() {
         }
     };
 
+    const openRemarkEditor = (user: ServerUserProfile) => {
+        setRemarkUser(user);
+        setRemarkValue(user.remark ?? "");
+    };
+
+    const saveRemark = async () => {
+        if (!remarkUser) return;
+        const normalized = remarkValue.trim();
+        if (normalized.length > 20) {
+            message.warning(translate("administration.userRemarkPlaceholder"));
+            return;
+        }
+        setRemarkSaving(true);
+        try {
+            await updateServerUserRemark(remarkUser.id, normalized);
+            message.success(translate("administration.userRemarkUpdated"));
+            setRemarkUser(null);
+            await loadUsers(page);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : translate("administration.failedToUpdateUserRemark"));
+        } finally {
+            setRemarkSaving(false);
+        }
+    };
+
     const updateRole = async (user: ServerUserProfile, role: ServerUserRole) => {
         try {
             await updateServerUserRole(user.id, role);
@@ -982,7 +1015,9 @@ function UserManagement() {
             dataIndex: "email",
             render: (_, user) => (
                 <div>
-                    <div className="studio-title font-medium">{user.nickname || user.username || user.email}</div>
+                    <div className="studio-title font-medium">
+                        <AdminUserLabel name={user.nickname || user.username || user.email} remark={user.remark} />
+                    </div>
                     <div className="studio-caption mt-1 text-xs">{user.email}</div>
                 </div>
             ),
@@ -1035,9 +1070,10 @@ function UserManagement() {
         },
         {
             title: translate("administration.actions"),
-            width: 310,
+            width: 370,
             render: (_, user) => (
                 <Space size="small">
+                    <Button onClick={() => openRemarkEditor(user)}>{translate("administration.userRemark")}</Button>
                     <Button onClick={() => openCreditAdjustment(user)}>{translate("administration.adjustCredits")}</Button>
                     {user.canResetPassword ? <Button onClick={() => setPasswordTarget(user)}>{translate("administration.resetPassword")}</Button> : null}
                     {user.passwordLockedUntil && new Date(user.passwordLockedUntil).getTime() > Date.now() ? <Button onClick={() => unlockPassword(user)}>{translate("administration.unlock")}</Button> : null}
@@ -1054,13 +1090,14 @@ function UserManagement() {
 
     return (
         <div>
-            <section className="mb-5 grid grid-cols-1 border border-[var(--studio-line)] bg-[var(--studio-surface)] sm:grid-cols-3" aria-label={translate("administration.userStatistics")}>
+            <section className="mb-5 grid grid-cols-1 gap-px border border-[var(--studio-line)] bg-[var(--studio-line)] sm:grid-cols-2 lg:grid-cols-4" aria-label={translate("administration.userStatistics")}>
                 {[
                     { label: translate("administration.totalUsers"), value: statisticsQuery.data?.totalUsers },
                     { label: translate("administration.newUsersThisMonth"), value: statisticsQuery.data?.monthlyNewUsers },
                     { label: translate("administration.newUsersToday"), value: statisticsQuery.data?.dailyNewUsers },
-                ].map((item, index) => (
-                    <div key={item.label} className={`min-w-0 px-5 py-4 ${index > 0 ? "border-t border-[var(--studio-line)] sm:border-l sm:border-t-0" : ""}`}>
+                    { label: translate("administration.onlineUsers"), value: statisticsQuery.data?.onlineUsers },
+                ].map((item) => (
+                    <div key={item.label} className="min-w-0 bg-[var(--studio-surface)] px-5 py-4">
                         <div className="text-sm text-[var(--studio-muted)]">{item.label}</div>
                         {statisticsQuery.isLoading ? <Skeleton.Input active size="small" className="mt-2 !h-8 !w-24" /> : <div className="mt-2 text-2xl font-semibold tabular-nums text-[var(--studio-ink)]">{item.value?.toLocaleString(currentLanguageTag()) ?? "--"}</div>}
                     </div>
@@ -1199,7 +1236,7 @@ function UserManagement() {
             </Modal>
 
             <Modal
-                title={translate("administration.adjustCredits_8df211", { value0: creditUser ? `：${creditUser.nickname || creditUser.email}` : "" })}
+                title={translate("administration.adjustCredits_8df211", { value0: creditUser ? `：${adminCreditUserLabel(creditUser)}` : "" })}
                 open={Boolean(creditUser)}
                 confirmLoading={creditSaving}
                 onOk={() => void saveCreditAdjustment()}
@@ -1215,6 +1252,29 @@ function UserManagement() {
                     <div className="pb-5">
                         <Input.TextArea value={creditReason} maxLength={200} showCount placeholder={translate("administration.reasonForAdjustment")} autoSize={{ minRows: 3, maxRows: 5 }} onChange={(event) => setCreditReason(event.target.value)} />
                     </div>
+                </div>
+            </Modal>
+
+            <Modal
+                title={remarkUser ? `${translate("administration.setUserRemark")}：${remarkUser.nickname || remarkUser.username || remarkUser.email}` : translate("administration.setUserRemark")}
+                open={Boolean(remarkUser)}
+                confirmLoading={remarkSaving}
+                mask={{ closable: true }}
+                onOk={() => void saveRemark()}
+                onCancel={() => setRemarkUser(null)}
+                okText={translate("administration.save")}
+                cancelText={translate("administration.cancel")}
+            >
+                <div className="py-2">
+                    <Input
+                        value={remarkValue}
+                        maxLength={20}
+                        showCount
+                        allowClear
+                        placeholder={translate("administration.userRemarkPlaceholder")}
+                        onChange={(event) => setRemarkValue(event.target.value)}
+                        onPressEnter={() => void saveRemark()}
+                    />
                 </div>
             </Modal>
         </div>

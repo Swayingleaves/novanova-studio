@@ -10,11 +10,12 @@ import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.entity.User;
 import com.novanovastudio.logging.MappedDiagnosticContext;
 import com.novanovastudio.repository.UserRepository;
+import com.novanovastudio.service.OnlineUserService;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Objects;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.core.io.buffer.DataBuffer;
@@ -39,7 +40,6 @@ import reactor.core.publisher.Mono;
  * @createTime   2026-06-24 18:20:00
  */
 @Component
-@RequiredArgsConstructor
 @Slf4j
 @Order(Ordered.HIGHEST_PRECEDENCE + 10)
 public class TokenAuthenticationWebFilter implements WebFilter {
@@ -76,11 +76,41 @@ public class TokenAuthenticationWebFilter implements WebFilter {
     /** 对外用户信息接口使用独立访问令牌，不能按本站登录令牌解析 */
     private static final PathPattern OAUTH_USER_INFO_PATTERN = PathPatternParser.defaultInstance.parse("/api/v1/oauth/userinfo");
 
+    /** 退出登录路径（登出请求不再刷新在线活跃时间） */
+    private static final String LOGOUT_PATH = "/api/v1/auth/logout";
+
     /** Token服务 */
     private final TokenService tokenService;
 
     /** 用户仓储 */
     private final UserRepository userRepository;
+
+    /** 在线用户统计服务 */
+    private final OnlineUserService onlineUserService;
+
+    /**
+     * 构造响应式Token认证过滤器。
+     *
+     * @param tokenService TokenService Token服务
+     * @param userRepository UserRepository 用户仓储
+     * @param onlineUserService OnlineUserService 在线用户统计服务
+     */
+    @Autowired
+    public TokenAuthenticationWebFilter(TokenService tokenService, UserRepository userRepository, OnlineUserService onlineUserService) {
+        this.tokenService = tokenService;
+        this.userRepository = userRepository;
+        this.onlineUserService = onlineUserService;
+    }
+
+    /**
+     * 构造不含在线统计的认证过滤器（用于单元测试）。
+     *
+     * @param tokenService TokenService Token服务
+     * @param userRepository UserRepository 用户仓储
+     */
+    public TokenAuthenticationWebFilter(TokenService tokenService, UserRepository userRepository) {
+        this(tokenService, userRepository, null);
+    }
 
     /**
      * 执行Token认证
@@ -117,8 +147,9 @@ public class TokenAuthenticationWebFilter implements WebFilter {
                     .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.TOKEN_INVALID, SystemMessage.of("business.userNotFound"))))
                     .flatMap(user -> authenticateUser(user, claims))
                     .onErrorResume(BusinessException.class, exception -> writeAuthError(exchange, exception).then(Mono.empty()))
-                    .flatMap(currentUser -> chain.filter(exchange).contextWrite(context -> MappedDiagnosticContext.put(
-                            context.put(CurrentUserProvider.CURRENT_USER_CONTEXT_KEY, currentUser), MappedDiagnosticContext.USER_ID, currentUser.id())));
+                    .flatMap(currentUser -> recordUserActivity(path, currentUser)
+                            .then(chain.filter(exchange).contextWrite(context -> MappedDiagnosticContext.put(
+                                    context.put(CurrentUserProvider.CURRENT_USER_CONTEXT_KEY, currentUser), MappedDiagnosticContext.USER_ID, currentUser.id()))));
         } catch (BusinessException exception) {
             return writeAuthError(exchange, exception);
         }
@@ -141,6 +172,20 @@ public class TokenAuthenticationWebFilter implements WebFilter {
         }
         CurrentUser currentUser = new CurrentUser(user.getId(), user.getEmail(), user.getRole(), user.getStatus());
         return Mono.just(currentUser);
+    }
+
+    /**
+     * 记录已认证用户的在线活跃状态，登出请求不计入活跃。
+     *
+     * @param path String 当前请求路径
+     * @param currentUser CurrentUser 当前登录用户
+     * @return Mono<Void> 完成信号
+     */
+    private Mono<Void> recordUserActivity(String path, CurrentUser currentUser) {
+        if (onlineUserService == null || LOGOUT_PATH.equals(path)) {
+            return Mono.empty();
+        }
+        return onlineUserService.recordActivity(currentUser.id());
     }
 
     /**

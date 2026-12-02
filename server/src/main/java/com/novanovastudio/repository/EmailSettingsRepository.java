@@ -16,7 +16,7 @@ public class EmailSettingsRepository {
 
     /** 查询和回写共用的列。 */
     private static final String COLUMNS = """
-            smtp_host, smtp_port, smtp_username, smtp_password, from_email, allowed_suffixes, updated_at
+            smtp_host, smtp_port, smtp_username, smtp_password, from_email, from_name, allowed_suffixes, updated_at
             """;
 
     /** 数据库客户端。 */
@@ -56,6 +56,7 @@ public class EmailSettingsRepository {
                             smtp_username = :smtpUsername,
                             smtp_password = :smtpPassword,
                             from_email = :fromEmail,
+                            from_name = :fromName,
                             allowed_suffixes = :allowedSuffixes,
                             updated_at = CURRENT_TIMESTAMP
                         WHERE id = 1
@@ -66,6 +67,7 @@ public class EmailSettingsRepository {
                 .bind("smtpUsername", settings.smtpUsername())
                 .bind("smtpPassword", settings.smtpPassword())
                 .bind("fromEmail", settings.fromEmail())
+                .bind("fromName", settings.fromName())
                 .bind("allowedSuffixes", settings.allowedSuffixes())
                 .map((row, metadata) -> mapRow(row))
                 .one();
@@ -84,6 +86,7 @@ public class EmailSettingsRepository {
                 row.get("smtp_username", String.class),
                 row.get("smtp_password", String.class),
                 row.get("from_email", String.class),
+                row.get("from_name", String.class),
                 row.get("allowed_suffixes", String.class)),
                 row.get("updated_at", OffsetDateTime.class));
     }
@@ -96,10 +99,11 @@ public class EmailSettingsRepository {
      * @param smtpUsername SMTP 登录用户名
      * @param smtpPassword 加密后的登录密码或授权码
      * @param fromEmail 发件人邮箱
+     * @param fromName 发件人名称
      * @param allowedSuffixes 允许注册的邮箱后缀
      */
     public record StoredEmailSettings(String smtpHost, int smtpPort, String smtpUsername, String smtpPassword,
-                                       String fromEmail, String allowedSuffixes) {
+                                       String fromEmail, String fromName, String allowedSuffixes) {
     }
 
     /**

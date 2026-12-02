@@ -18,7 +18,7 @@ export const navigationTools = [
     { slug: "canvas",  labelKey: "common.infiniteCanvas",   icon: SendToBack,    group: "create",    adminOnly: undefined, isNew: undefined },
     { slug: "script",  labelKey: "common.scriptCreation",   icon: BookOpenText,  group: "create",    adminOnly: undefined, isNew: true },
     { slug: "comic-drama", labelKey: "common.comicDramaCreation", icon: Frame,       group: "create",    adminOnly: undefined, isNew: true },
-    { slug: "assets",  labelKey: "common.myAssets",   icon: Images,       group: "resources", adminOnly: undefined, isNew: undefined },
+    { slug: "assets",  labelKey: "common.assetLibrary",   icon: Images,       group: "resources", adminOnly: undefined, isNew: undefined },
     { slug: "prompts", labelKey: "common.promptLibrary",   icon: FileText,     group: "resources", adminOnly: undefined, isNew: undefined },
     { slug: "skill-market", labelKey: "common.skillMarket", icon: Store,      group: "resources", adminOnly: undefined, isNew: undefined },
     { slug: "admin/system", labelKey: "common.administration", icon: Users,    group: "settings",  adminOnly: true,      isNew: undefined },

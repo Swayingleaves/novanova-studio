@@ -3,6 +3,8 @@ package com.novanovastudio.controller;
 import com.novanovastudio.common.ApiResponse;
 import com.novanovastudio.dto.UserDtos;
 import com.novanovastudio.security.AuthenticationRateLimitService;
+import com.novanovastudio.security.CurrentUserProvider;
+import com.novanovastudio.service.OnlineUserService;
 import com.novanovastudio.service.UserService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +32,12 @@ public class AuthController {
 
     /** 认证接口限流服务 */
     private final AuthenticationRateLimitService authenticationRateLimitService;
+
+    /** 当前用户提供器 */
+    private final CurrentUserProvider currentUserProvider;
+
+    /** 在线用户统计服务 */
+    private final OnlineUserService onlineUserService;
 
     /**
      * 发送邮箱验证码
@@ -102,6 +110,18 @@ public class AuthController {
      */
     @PostMapping("/logout")
     public Mono<ApiResponse<String>> logout() {
+        return currentUserProvider.currentUser()
+                .flatMap(user -> onlineUserService.markOffline(user.id()))
+                .thenReturn(ApiResponse.ok("ok"));
+    }
+
+    /**
+     * 在线心跳上报（通过 TokenAuthenticationWebFilter 自动刷新最近活跃时间）
+     *
+     * @return Mono<ApiResponse<String>> 响应
+     */
+    @PostMapping("/heartbeat")
+    public Mono<ApiResponse<String>> heartbeat() {
         return Mono.just(ApiResponse.ok("ok"));
     }
 
