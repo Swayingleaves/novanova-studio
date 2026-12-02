@@ -87,14 +87,6 @@
         seedance渠道超低折扣
       </td>
     </tr>
-    <tr>
-      <td align="center" width="33%">
-        <img src="github_images/sponsor/LL2.png" alt="notoken" width="220" />
-      </td>
-      <td align="left" width="33%">
-        ll2.cn｜自营算力底座 · 官方直签批价。MiniMax-H3 0.05 元/秒（自部署 768P 满血）；deepseek-v4.1-flash 官方 4 折；Seedance 系列 7 折起；超分 0.018 元/秒；Vega系列 6折起 注册链接：https://hub.ll2.cn?p=ua5r
-      </td>
-    </tr>
      <tr>
           <td align="center" width="33%">
             <img src="github_images/sponsor/yyzs.png" alt="notoken" width="220" />
@@ -105,6 +97,23 @@
             优云智算提供高性价比 H3 视频生成服务，涵盖文生视频、首尾帧及全能参考。支持最长 30s 视频、4K 画质，768P 仅 0.08 元/秒。支持 API 调用、企业高并发、自助开票。通过专属链接注册，即可领取免费赠送额度。
           </td>
         </tr>
+
+[//]: # (    <tr>)
+
+[//]: # (      <td align="center" width="33%">)
+
+[//]: # (        <img src="github_images/sponsor/LL2.png" alt="notoken" width="220" />)
+
+[//]: # (      </td>)
+
+[//]: # (      <td align="left" width="33%">)
+
+[//]: # (        ll2.cn｜自营算力底座 · 官方直签批价。MiniMax-H3 0.05 元/秒（自部署 768P 满血）；deepseek-v4.1-flash 官方 4 折；Seedance 系列 7 折起；超分 0.018 元/秒；Vega系列 6折起 注册链接：https://hub.ll2.cn?p=ua5r)
+
+[//]: # (      </td>)
+
+[//]: # (    </tr>)
+
   </tbody>
 </table>
 
