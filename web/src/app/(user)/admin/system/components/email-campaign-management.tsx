@@ -149,7 +149,7 @@ export function EmailCampaignManagement() {
     /** 打开图文编辑表单，明确以指定用户为初始收件范围。 */
     const openCompose = () => {
         form.resetFields();
-        form.setFieldsValue({ subject: "", bodyHtml: "", recipientMode: "selected", intervalSeconds: settings!.minimumIntervalSeconds });
+        form.setFieldsValue({ subject: "", bodyHtml: "", recipientMode: "selected" });
         setSelectedUsers([]);
         setAllMatchingCount(null);
         setRecipientPage(1);
@@ -251,12 +251,11 @@ export function EmailCampaignManagement() {
     return (
         <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="text-sm text-[var(--studio-muted)]">编辑图文邮件，向全体有邮箱用户或指定用户逐封发送。</p>
+                <p className="text-sm text-[var(--studio-muted)]">编辑图文邮件，向全体有邮箱用户或指定用户并发发送。</p>
                 <div className="flex gap-2"><Button icon={<Settings size={16} aria-hidden="true" />} onClick={() => setServiceOpen(true)}>邮件配置</Button><Button icon={<RefreshCw size={16} aria-hidden="true" />} onClick={refresh} loading={campaignsQuery.isFetching}>刷新</Button><Button type="primary" icon={<MailPlus size={16} aria-hidden="true" />} disabled={!settings?.configured} onClick={openCompose}>新建邮件</Button></div>
             </div>
             {settingsQuery.isError && <Alert type="error" showIcon title="群发配置加载失败" action={<Button onClick={() => void settingsQuery.refetch()}>重试</Button>} />}
-            {settings && <Alert showIcon type={settings.configured ? "info" : "warning"} title={settings.configured ? `发件人：${settings.fromName ? `${settings.fromName} <${settings.fromEmail}>` : settings.fromEmail}` : "尚未配置邮件服务器与发件人地址，请先点击「邮件配置」"}
-                description={`发送间隔至少${settings.minimumIntervalSeconds}秒，连续一分钟最多${settings.maximumPerMinute}封，连续一小时最多${settings.maximumPerHour}封。额度由所有群发任务共享，达到上限后继续排队。`} />}
+            {settings && <Alert showIcon type={settings.configured ? "info" : "warning"} title={settings.configured ? `发件人：${settings.fromName ? `${settings.fromName} <${settings.fromEmail}>` : settings.fromEmail}` : "尚未配置邮件服务器与发件人地址，请先点击「邮件配置」"} />}
             {campaignsQuery.isError && <Alert type="error" showIcon title="发送记录加载失败" action={<Button onClick={() => void campaignsQuery.refetch()}>重试</Button>} />}
             <Table<EmailCampaign> rowKey="id" columns={columns} dataSource={campaignsQuery.data?.campaigns || []} loading={campaignsQuery.isPending} scroll={{ x: 1100 }}
                 locale={{ emptyText: "暂无邮件发送记录" }} pagination={{ current: page, pageSize: 20, total: campaignsQuery.data?.total || 0, showSizeChanger: false, onChange: setPage }} />
@@ -331,9 +330,6 @@ export function EmailCampaignManagement() {
                             pagination={{ current: recipientPage, pageSize: 20, total: recipientsQuery.data?.total || 0, showSizeChanger: false, onChange: setRecipientPage }} />
                     </div>}
                     {recipientMode === "all" && allRecipientsQuery.isError && <Alert type="error" title="收件人数加载失败" action={<Button onClick={() => void allRecipientsQuery.refetch()}>重试</Button>} />}
-                    <Form.Item name="intervalSeconds" label="发送间隔" rules={[{ required: true, message: "请输入发送间隔" }]} extra="后台按此间隔逐封发送，同时遵守全局每分钟和每小时限额。">
-                        <InputNumber min={settings?.minimumIntervalSeconds} max={3600} precision={0} suffix="秒 / 封" className="w-56!" />
-                    </Form.Item>
                     <Tabs activeKey={contentTab} onChange={setContentTab} items={[
                         { key: "edit", label: "编辑正文", forceRender: true, children: <Form.Item name="bodyHtml" rules={[{ required: true, message: "请输入邮件正文" }]}><EmailBodyEditor onUploadingChange={setUploading} disabled={sending || uploading} /></Form.Item> },
                         { key: "preview", label: "预览邮件", children: previewBodyHtml !== bodyHtml || previewQuery.isPending || previewQuery.isFetching ? <Skeleton active paragraph={{ rows: 8 }} />
@@ -352,7 +348,6 @@ export function EmailCampaignManagement() {
                         { key: "sender", label: "发件人", children: detailQuery.data?.fromEmail },
                         { key: "status", label: "任务状态", children: campaignLabels[detailCampaign.status] },
                         { key: "recipients", label: "收件人数", children: detailCampaign.recipientCount },
-                        { key: "interval", label: "发送间隔", children: `${detailCampaign.intervalSeconds}秒 / 封` },
                         { key: "creator", label: "创建人", children: detailCampaign.createdByName },
                         { key: "created", label: "提交时间", children: formatTime(detailCampaign.createdAt) },
                     ]} />
