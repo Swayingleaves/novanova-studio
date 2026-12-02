@@ -1,8 +1,6 @@
 package com.novanovastudio.dto;
 
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.Max;
-import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -34,7 +32,6 @@ public final class EmailCampaignDtos {
      * @param bodyHtml 图文正文，图片须带已上传的媒体存储键
      * @param recipientMode all全部有邮箱用户，selected指定用户
      * @param userIds 指定收件用户主键，全部用户或全选筛选结果时必须为空
-     * @param intervalSeconds 逐封发送间隔秒数
      * @param recipientFilter 全选搜索结果时的筛选条件，手动指定用户和全部用户时不传
      */
     public record CreateRequest(@NotNull(message = "请求标识不能为空") UUID requestId,
@@ -42,7 +39,6 @@ public final class EmailCampaignDtos {
             @NotBlank(message = "邮件正文不能为空") @Size(max = 200000, message = "邮件正文过长，请缩短后重试") String bodyHtml,
             @NotNull(message = "请选择收件范围") @Pattern(regexp = "all|selected", message = "收件范围不合法") String recipientMode,
             @NotNull(message = "收件用户列表不能为空") @Size(max = 10000, message = "单次指定用户最多10000人") List<@NotNull(message = "用户标识不能为空") @Positive(message = "用户标识必须大于零") Long> userIds,
-            @Min(value = 1, message = "发送间隔不能小于1秒") @Max(value = 3600, message = "发送间隔不能超过3600秒") int intervalSeconds,
             @Valid RecipientFilter recipientFilter) { }
 
     /**
@@ -60,13 +56,11 @@ public final class EmailCampaignDtos {
      * @param configured 邮件连接与发件人配置是否齐全
      * @param fromEmail 发件人邮箱
      * @param fromName 发件人名称
-     * @param minimumIntervalSeconds 最小发送间隔秒数
-     * @param maximumPerMinute 连续一分钟发送上限
-     * @param maximumPerHour 连续一小时发送上限
+     * @param concurrency 全局同时并发发送的邮件数量上限
      * @param maximumActiveCampaigns 同时排队任务上限
      */
-    public record Settings(boolean configured, String fromEmail, String fromName, int minimumIntervalSeconds,
-            int maximumPerMinute, int maximumPerHour, int maximumActiveCampaigns) { }
+    public record Settings(boolean configured, String fromEmail, String fromName, int concurrency,
+            int maximumActiveCampaigns) { }
 
     /**
      * @param users 有邮箱的用户列表
@@ -97,7 +91,6 @@ public final class EmailCampaignDtos {
      * @param id 任务主键
      * @param subject 邮件主题
      * @param recipientMode 收件范围
-     * @param intervalSeconds 发送间隔秒数
      * @param status 任务状态
      * @param recipientCount 收件人数
      * @param queuedCount 待发送数
@@ -110,7 +103,7 @@ public final class EmailCampaignDtos {
      * @param createdAt 创建时间
      * @param finishedAt 完成或取消时间
      */
-    public record Campaign(long id, String subject, String recipientMode, int intervalSeconds, String status,
+    public record Campaign(long id, String subject, String recipientMode, String status,
             int recipientCount, long queuedCount, long sendingCount, long sentCount, long failedCount,
             long unknownCount, long cancelledCount, String createdByName, OffsetDateTime createdAt, OffsetDateTime finishedAt) { }
 

@@ -167,14 +167,14 @@ OAuth2 第三方登录（Google、linux.do）的启用状态与凭据从 `.env` 
 
 结算在原有事务内按固定顺序执行：先用 `SELECT ... FOR UPDATE` 锁定用户平台钱包，使同一用户的多笔订单串行化；再 `NOT EXISTS` 判定是否存在其他已支付订单；命中则按「首充额度 − 商品自带赠送」补差额，落 `first_purchase_bonus_credits`，并在主入账后追加 `first_purchase_bonus` 流水。赠送与主入账同事务，任一步失败整体回滚，由支付宝重试与订单查单补偿。配置读写接口为 `GET/POST /api/v1/config/credit/getFirstPurchaseBonusSettings`、`updateFirstPurchaseBonusSettings`（管理员），用户侧查询与确认接口为 `GET /api/v1/payment/credit/getFirstPurchaseBonusStatus`、`POST /api/v1/payment/credit/acknowledgeFirstPurchaseBonus`。
 
-## 邮件群发（V65、V66、V67）
+## 邮件群发（V65、V66、V67、V126 / 社区版 V127）
 
 | 表 | 作用 | 关键约束与索引 |
 | --- | --- | --- |
-| `email_campaigns` | 管理员创建的邮件任务；固定主题、清理后的正文、发件人、收件范围和发送间隔 | `request_id` 唯一，重复提交只创建一个任务；创建时间倒序索引；活动任务部分索引 |
+| `email_campaigns` | 管理员创建的邮件任务；固定主题、清理后的正文、发件人和收件范围 | `request_id` 唯一，重复提交只创建一个任务；创建时间倒序索引；活动任务部分索引 |
 | `email_campaign_images` | 已上传图片的二进制快照，发送时通过 MIME 内容标识内嵌 | `(campaign_id, content_id)` 主键；单图最多5MB、合计最多10MB、最多10张，支持PNG、JPEG、GIF |
-| `email_deliveries` | 提交时收件用户的邮箱和昵称快照，以及逐封结果 | 任务+用户、任务+邮箱唯一；任务+状态+主键索引；开始时间滚动额度索引；在途邮件部分索引 |
-| `email_dispatch_control` | 固定主键为1的全局派发控制行，保存下一封允许发送的时间 | 短事务行锁串行领取，所有实例共用间隔与发送额度 |
+| `email_deliveries` | 提交时收件用户的邮箱和昵称快照，以及逐封结果 | 任务+用户、任务+邮箱唯一；任务+状态+主键索引；在途邮件部分索引 |
+| `email_dispatch_control` | 固定主键为1的全局派发控制行 | 短事务行锁串行分配跨实例并发领取名额 |
 
 全部有邮箱用户模式包含禁用用户，排除无邮箱账号；提交后新增用户或邮箱变化不会改变已有任务。指定用户中任何一人失去邮箱或被删除时，整次提交失败，不会静默缩小范围。每位收件人单独一封邮件，不暴露其他用户的邮箱。
 
@@ -182,7 +182,7 @@ OAuth2 第三方登录（Google、linux.do）的启用状态与凭据从 `.env` 
 
 任务状态为 `queued`（排队）、`running`（发送中）、`completed`（所有收件人均已处理）和 `cancelled`（剩余任务已取消）。逐封状态为 `queued`、`sending`、`sent`（邮件服务器已接受）、`failed`（明确未发送成功）、`unknown`（结果不确定）和 `cancelled`。`completed` 不代表全部投递成功，须结合逐封数量判断。
 
-派发使用全局串行队列，间隔从上一封处理完成时计算。连续一分钟、一小时窗口按 `started_at` 统计尝试次数，失败也占用额度；达到额度后保留排队。默认最小间隔3秒、每分钟20封、每小时200封，最多20个活动任务，可用 `EMAIL_CAMPAIGN_*` 环境变量调整。事务不跨越图片下载或 SMTP 网络请求。SMTP 服务器、发件人和注册邮箱白名单不在环境变量中配置，见「邮件服务配置」。
+派发使用跨实例并发队列，不再限制逐封发送间隔及分钟/小时额度（V126 / 社区版 V127 移除 `email_campaigns.interval_seconds` 与 `email_dispatch_control.next_send_at`）。每轮按当前剩余并发名额批量领取并并发逐封发送，发完立即领取下一批直至队列清空。默认全局并发 10 封、最多 20 个活动任务，可用 `EMAIL_CAMPAIGN_CONCURRENCY` 与 `EMAIL_CAMPAIGN_MAXIMUM_ACTIVE_CAMPAIGNS` 环境变量调整。事务不跨越图片下载或 SMTP 网络请求。SMTP 服务器、发件人和注册邮箱白名单不在环境变量中配置，见「邮件服务配置」。
 
 发送结果不确定或服务中断后在途超过5分钟的记录标为 `unknown`，不自动重发；尚未领取的记录重启后继续排队。发件服务器认证失败（包括 SMTP 535）时，当前邮件记为 `failed`，同一事务内将该任务及剩余待发送邮件记为 `cancelled`，保留已发送结果，重启后也不自动恢复；管理员检查发件账号与授权码后可重新创建任务。普通收件地址或内容错误只影响当前一封。取消只终止 `queued` 记录，已经发送中的邮件保留实际结果。正文经 jsoup 白名单清理，图片按现有媒体归属校验读取后保存独立快照，避免临时签名链接过期。四张表均限制平台空间访问，接口还要求平台管理员身份，团队管理员不可使用。
 

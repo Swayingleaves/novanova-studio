@@ -29,6 +29,9 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.imageio.ImageIO;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
@@ -89,7 +92,7 @@ class EmailCampaignIntegrationTest {
      */
     @BeforeEach
     void initialize() throws Exception {
-        execute("TRUNCATE email_campaigns CASCADE; DELETE FROM users WHERE id IN (80005,80006) OR id BETWEEN 81000 AND 91024; UPDATE email_dispatch_control SET next_send_at = CURRENT_TIMESTAMP - INTERVAL '1 hour' WHERE id = 1;"
+        execute("TRUNCATE email_campaigns CASCADE; DELETE FROM users WHERE id IN (80005,80006) OR id BETWEEN 81000 AND 91024;"
                 + "INSERT INTO users(id, username, email, nickname, role, status, invitation_code) VALUES "
                 + "(80001,'mail-admin','admin@example.com','管理员','admin',1,'MAILADMIN'),"
                 + "(80002,'mail-user','user@example.com','普通用户','user',1,'MAILUSER'),"
@@ -185,7 +188,7 @@ class EmailCampaignIntegrationTest {
         var search = run(service.listUsers(1, 20, "bulk", List.of("gmail.com")));
         assertEquals(20, search.users().size());
         assertEquals(10025, search.total());
-        var request = new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "筛选全选", "<p>正文</p>", "selected", List.of(), 3,
+        var request = new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "筛选全选", "<p>正文</p>", "selected", List.of(),
                 new EmailCampaignDtos.RecipientFilter(" bulk ", List.of(" @GMAIL.COM ", "gmail.com")));
         var campaign = run(service.createCampaign(request));
         assertEquals(search.total(), campaign.recipientCount());
@@ -208,12 +211,12 @@ class EmailCampaignIntegrationTest {
         execute("UPDATE users SET email = CASE id WHEN 80001 THEN 'admin@gmail.com' WHEN 80002 THEN 'user@gmail.com' WHEN 80003 THEN 'user@qq.com' END WHERE id IN (80001,80002,80003)");
         var filter = new EmailCampaignDtos.RecipientFilter("user@", List.of("gmail.com", "qq.com"));
         var search = run(service.listUsers(1, 20, filter.keyword(), filter.emailDomains()));
-        var request = new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "多后缀全选", "<p>正文</p>", "selected", List.of(), 3, filter);
+        var request = new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "多后缀全选", "<p>正文</p>", "selected", List.of(), filter);
         var campaign = run(service.createCampaign(request));
         assertEquals(2, campaign.recipientCount());
         assertEquals(search.users().stream().map(EmailCampaignDtos.RecipientUser::id).toList(),
                 run(service.listDeliveries(campaign.id(), 1, 20, null)).deliveries().stream().map(EmailCampaignDtos.Delivery::userId).toList());
-        var keywordOnly = new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "关键字全选", "<p>正文</p>", "selected", List.of(), 3,
+        var keywordOnly = new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "关键字全选", "<p>正文</p>", "selected", List.of(),
                 new EmailCampaignDtos.RecipientFilter("admin@", List.of()));
         assertEquals(1, run(service.createCampaign(keywordOnly)).recipientCount());
     }
@@ -226,13 +229,13 @@ class EmailCampaignIntegrationTest {
                 new EmailCampaignDtos.RecipientFilter("x".repeat(201), List.of()),
                 new EmailCampaignDtos.RecipientFilter(null, List.of()),
                 new EmailCampaignDtos.RecipientFilter("", null))) {
-            var request = new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "非法筛选", "<p>正文</p>", "selected", List.of(), 3, filter);
+            var request = new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "非法筛选", "<p>正文</p>", "selected", List.of(), filter);
             StepVerifier.create(scoped(service.createCampaign(request), 0, "admin")).expectError(BusinessException.class).verify();
         }
         var filter = new EmailCampaignDtos.RecipientFilter("", List.of("example.com"));
         for (var request : List.of(
-                new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "混合范围", "<p>正文</p>", "all", List.of(), 3, filter),
-                new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "混合范围", "<p>正文</p>", "selected", List.of(80002L), 3, filter))) {
+                new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "混合范围", "<p>正文</p>", "all", List.of(), filter),
+                new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "混合范围", "<p>正文</p>", "selected", List.of(80002L), filter))) {
             StepVerifier.create(scoped(service.createCampaign(request), 0, "admin")).expectError(BusinessException.class).verify();
         }
         assertEquals(0, run(repository.countCampaigns()));
@@ -284,54 +287,55 @@ class EmailCampaignIntegrationTest {
         assertEquals(1, run(repository.countCampaigns()));
     }
 
-    /** 多实例同时派发也只能发送一封，完成后间隔未满不能继续派发。 */
+    /** 同一批次的多封邮件在并发上限内并行发送，无需等待发送间隔即可一次性发完。 */
     @Test
-    void concurrentDispatchAndMinimumIntervalShareOneGlobalSlot() {
-        var campaign = run(service.createCampaign(request("all", List.of(), "<p>跨实例发送</p>")));
+    void dispatchesMultipleRecipientsConcurrentlyWithoutWaitingForIntervals() throws Exception {
+        var campaign = run(service.createCampaign(request("all", List.of(), "<p>并发发送</p>")));
+        var allStarted = new CountDownLatch(3);
+        doAnswer(invocation -> {
+            allStarted.countDown();
+            assertTrue(allStarted.await(5, TimeUnit.SECONDS), "三封邮件应当在同一批次内并发进入发送");
+            return null;
+        }).when(sender).send(any(MimeMessage.class));
+        run(dispatcher.dispatch());
+        verify(sender, times(3)).send(any(MimeMessage.class));
+        assertEquals(3, run(repository.countDeliveries(campaign.id(), "sent")));
+        assertEquals(0, run(repository.countDeliveries(campaign.id(), "queued")));
+        assertEquals("completed", run(repository.getCampaign(campaign.id())).status());
+    }
+
+    /** 跨实例派发共享全局并发上限，且每封邮件只会被发送一次。 */
+    @Test
+    void concurrentDispatchAcrossInstancesRespectsGlobalConcurrencyLimit() {
+        limits.setConcurrency(2);
+        var campaign = run(service.createCampaign(request("all", List.of(), "<p>跨实例并发发送</p>")));
+        var firstBatch = run(repository.lockControl(false).then(repository.claimNextBatch(2)).as(transactions::transactional));
+        assertEquals(2, firstBatch.size());
+        assertTrue(run(repository.lockControl(false).then(repository.claimNextBatch(2)).as(transactions::transactional)).isEmpty());
+        for (var item : firstBatch) {
+            run(repository.finishDelivery(item.deliveryId(), "sent", null));
+        }
         var secondDispatcher = new EmailCampaignDispatcher(repository, limits, runtimeProperties, sender, transactions);
         run(Mono.when(dispatcher.dispatch(), secondDispatcher.dispatch()));
-        run(dispatcher.dispatch());
         verify(sender, times(1)).send(any(MimeMessage.class));
-        assertEquals(1, run(repository.countDeliveries(campaign.id(), "sent")));
-        assertEquals(2, run(repository.countDeliveries(campaign.id(), "queued")));
-    }
-
-    /** 分钟额度耗尽后，即使间隔已满且切换任务，也不能绕过全局限流。 */
-    @Test
-    void rollingMinuteLimitIsSharedAcrossCampaigns() throws Exception {
-        limits.setMaximumPerMinute(1);
-        run(service.createCampaign(request("selected", List.of(80002L), "<p>任务一</p>")));
-        run(service.createCampaign(request("selected", List.of(80003L), "<p>任务二</p>")));
-        run(dispatcher.dispatch());
-        allowNextInterval();
-        run(dispatcher.dispatch());
-        verify(sender, times(1)).send(any(MimeMessage.class));
-    }
-
-    /** 一小时限额覆盖一分钟以外的发送尝试，失败同样消耗额度。 */
-    @Test
-    void rollingHourLimitCountsFailedAttempts() throws Exception {
-        limits.setMaximumPerHour(1);
-        run(service.createCampaign(request("all", List.of(), "<p>小时限制</p>")));
-        doThrow(new org.springframework.mail.MailParseException("模拟内容无效")).when(sender).send(any(MimeMessage.class));
-        run(dispatcher.dispatch());
-        execute("UPDATE email_deliveries SET started_at = CURRENT_TIMESTAMP - INTERVAL '2 minutes' WHERE id = (SELECT MIN(id) FROM email_deliveries);");
-        allowNextInterval();
-        run(dispatcher.dispatch());
-        verify(sender, times(1)).send(any(MimeMessage.class));
+        assertEquals(3, run(repository.countDeliveries(campaign.id(), "sent")));
+        assertEquals("completed", run(repository.getCampaign(campaign.id())).status());
     }
 
     /**
      * 发件认证失败时只尝试当前一封，终止任务并取消后续收件人，保留已发送记录。
-     * @throws Exception 调整模拟发送间隔失败时抛出
      */
     @Test
-    void authenticationFailureCancelsRemainingRecipientsAndPreservesSentMail() throws Exception {
+    void authenticationFailureCancelsRemainingRecipientsAndPreservesSentMail() {
+        limits.setConcurrency(1);
         var campaign = run(service.createCampaign(request("all", List.of(), "<p>认证失败停止整批</p>")));
-        run(dispatcher.dispatch());
-        doThrow(new MailAuthenticationException("认证被拒绝", new jakarta.mail.AuthenticationFailedException("535 Login fail")))
-                .when(sender).send(any(MimeMessage.class));
-        allowNextInterval();
+        var attempt = new AtomicInteger();
+        doAnswer(invocation -> {
+            if (attempt.incrementAndGet() == 2) {
+                throw new MailAuthenticationException("认证被拒绝", new jakarta.mail.AuthenticationFailedException("535 Login fail"));
+            }
+            return null;
+        }).when(sender).send(any(MimeMessage.class));
         run(dispatcher.dispatch());
         assertEquals("cancelled", run(repository.getCampaign(campaign.id())).status());
         assertEquals(1, run(repository.countDeliveries(campaign.id(), "sent")));
@@ -340,7 +344,6 @@ class EmailCampaignIntegrationTest {
         assertEquals(0, run(repository.countDeliveries(campaign.id(), "queued")));
         assertEquals(0, run(repository.countDeliveries(campaign.id(), "sending")));
         assertTrue(run(service.listDeliveries(campaign.id(), 1, 20, "failed")).deliveries().getFirst().errorMessage().contains("认证失败"));
-        allowNextInterval();
         run(dispatcher.dispatch());
         var restartedDispatcher = new EmailCampaignDispatcher(repository, limits, runtimeProperties, sender, transactions);
         run(restartedDispatcher.dispatch());
@@ -349,54 +352,56 @@ class EmailCampaignIntegrationTest {
 
     /**
      * 原始邮件认证异常被包装后仍应停止整批，其他任务及普通内容错误沿用独立处理逻辑。
-     * @throws Exception 调整模拟发送间隔失败时抛出
      */
     @Test
-    void wrappedAuthenticationFailureCancelsOnlyTheAffectedCampaign() throws Exception {
+    void wrappedAuthenticationFailureCancelsOnlyTheAffectedCampaign() {
+        limits.setConcurrency(1);
         var campaign = run(service.createCampaign(request("selected", List.of(80001L, 80002L), "<p>包装认证失败</p>")));
         var anotherCampaign = run(service.createCampaign(request("selected", List.of(80003L), "<p>其他任务</p>")));
-        doThrow(new MailSendException("发送连接失败", new jakarta.mail.AuthenticationFailedException("535 Login fail")))
-                .when(sender).send(any(MimeMessage.class));
+        var attempt = new AtomicInteger();
+        doAnswer(invocation -> {
+            if (attempt.incrementAndGet() == 1) {
+                throw new MailSendException("发送连接失败", new jakarta.mail.AuthenticationFailedException("535 Login fail"));
+            }
+            return null;
+        }).when(sender).send(any(MimeMessage.class));
         run(dispatcher.dispatch());
         assertEquals("cancelled", run(repository.getCampaign(campaign.id())).status());
         assertEquals(1, run(repository.countDeliveries(campaign.id(), "failed")));
         assertEquals(1, run(repository.countDeliveries(campaign.id(), "cancelled")));
-        assertEquals(1, run(repository.countDeliveries(anotherCampaign.id(), "queued")));
-        doNothing().when(sender).send(any(MimeMessage.class));
-        allowNextInterval();
-        run(dispatcher.dispatch());
         assertEquals(1, run(repository.countDeliveries(anotherCampaign.id(), "sent")));
         verify(sender, times(2)).send(any(MimeMessage.class));
     }
 
     /**
      * 普通内容错误只失败当前邮件，不能误终止整批收件任务。
-     * @throws Exception 调整模拟发送间隔失败时抛出
      */
     @Test
-    void messageContentFailureDoesNotCancelRemainingRecipients() throws Exception {
+    void messageContentFailureDoesNotCancelRemainingRecipients() {
+        limits.setConcurrency(1);
         var campaign = run(service.createCampaign(request("selected", List.of(80002L, 80003L), "<p>内容错误继续下一封</p>")));
-        doThrow(new org.springframework.mail.MailParseException("模拟内容错误")).when(sender).send(any(MimeMessage.class));
-        run(dispatcher.dispatch());
-        assertEquals("running", run(repository.getCampaign(campaign.id())).status());
-        assertEquals(1, run(repository.countDeliveries(campaign.id(), "failed")));
-        assertEquals(1, run(repository.countDeliveries(campaign.id(), "queued")));
-        doNothing().when(sender).send(any(MimeMessage.class));
-        allowNextInterval();
+        var attempt = new AtomicInteger();
+        doAnswer(invocation -> {
+            if (attempt.incrementAndGet() == 1) {
+                throw new org.springframework.mail.MailParseException("模拟内容错误");
+            }
+            return null;
+        }).when(sender).send(any(MimeMessage.class));
         run(dispatcher.dispatch());
         assertEquals("completed", run(repository.getCampaign(campaign.id())).status());
+        assertEquals(1, run(repository.countDeliveries(campaign.id(), "failed")));
         assertEquals(1, run(repository.countDeliveries(campaign.id(), "sent")));
     }
 
     /** 服务中断的在途邮件标记为不确定，剩余队列继续，原邮件不重发。 */
     @Test
     void interruptedSendBecomesUnknownWithoutResending() throws Exception {
+        limits.setConcurrency(1);
         var campaign = run(service.createCampaign(request("selected", List.of(80002L, 80003L), "<p>恢复队列</p>")));
-        var claimed = run(repository.lockControl(false).then(repository.claimNext(20, 200, 3)).as(transactions::transactional));
+        var claimed = run(repository.lockControl(false).then(repository.claimNextBatch(1)).as(transactions::transactional)).getFirst();
         run(dispatcher.dispatch());
         verify(sender, never()).send(any(MimeMessage.class));
         execute("UPDATE email_deliveries SET started_at = CURRENT_TIMESTAMP - INTERVAL '6 minutes' WHERE id = " + claimed.deliveryId());
-        allowNextInterval();
         run(dispatcher.dispatch());
         verify(sender, times(1)).send(any(MimeMessage.class));
         assertEquals(1, run(repository.countDeliveries(campaign.id(), "unknown")));
@@ -406,11 +411,10 @@ class EmailCampaignIntegrationTest {
 
     /** 连接中断不能假设邮件未发送成功，也不能自动重试。 */
     @Test
-    void ambiguousMailFailureIsRecordedAndNotRetried() throws Exception {
+    void ambiguousMailFailureIsRecordedAndNotRetried() {
         var campaign = run(service.createCampaign(request("selected", List.of(80002L), "<p>网络中断</p>")));
         doThrow(new MailSendException("模拟连接中断")).when(sender).send(any(MimeMessage.class));
         run(dispatcher.dispatch());
-        allowNextInterval();
         run(dispatcher.dispatch());
         verify(sender, times(1)).send(any(MimeMessage.class));
         assertEquals(1, run(repository.countDeliveries(campaign.id(), "unknown")));
@@ -437,7 +441,7 @@ class EmailCampaignIntegrationTest {
     @Test
     void cancellationPreservesTheInFlightDelivery() {
         var campaign = run(service.createCampaign(request("all", List.of(), "<p>取消剩余</p>")));
-        run(repository.lockControl(false).then(repository.claimNext(20, 200, 3)).as(transactions::transactional));
+        run(repository.lockControl(false).then(repository.claimNextBatch(1)).as(transactions::transactional));
         run(service.cancelCampaign(campaign.id()));
         assertEquals(1, run(repository.countDeliveries(campaign.id(), "sending")));
         assertEquals(2, run(repository.countDeliveries(campaign.id(), "cancelled")));
@@ -630,11 +634,11 @@ class EmailCampaignIntegrationTest {
     void rejectsSubjectHeaderInjectionAndInvalidRecipientMode() {
         try (var validators = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
             var validator = validators.getValidator();
-            assertFalse(validator.validate(new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "通知\r\nBcc: other@example.com", "<p>正文</p>", "selected", List.of(80002L), 3, null)).isEmpty());
-            assertFalse(validator.validate(new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "通知", "<p>正文</p>", "invalid", List.of(80002L), 3, null)).isEmpty());
-            assertFalse(validator.validate(new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "通知", "<p>正文</p>", "selected", List.of(), 3,
+            assertFalse(validator.validate(new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "通知\r\nBcc: other@example.com", "<p>正文</p>", "selected", List.of(80002L), null)).isEmpty());
+            assertFalse(validator.validate(new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "通知", "<p>正文</p>", "invalid", List.of(80002L), null)).isEmpty());
+            assertFalse(validator.validate(new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "通知", "<p>正文</p>", "selected", List.of(),
                     new EmailCampaignDtos.RecipientFilter(null, List.of()))).isEmpty());
-            assertTrue(validator.validate(new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "通知", "<p>正文</p>", "selected", List.of(), 3,
+            assertTrue(validator.validate(new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "通知", "<p>正文</p>", "selected", List.of(),
                     new EmailCampaignDtos.RecipientFilter("", List.of("gmail.com")))).isEmpty());
         }
     }
@@ -657,7 +661,7 @@ class EmailCampaignIntegrationTest {
      * @return 独立请求
      */
     private EmailCampaignDtos.CreateRequest request(String mode, List<Long> userIds, String html) {
-        return new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "测试中文邮件", html, mode, userIds, 3, null);
+        return new EmailCampaignDtos.CreateRequest(UUID.randomUUID(), "测试中文邮件", html, mode, userIds, null);
     }
 
     /**
@@ -678,14 +682,6 @@ class EmailCampaignIntegrationTest {
      * @return 操作结果，超时视为失败
      */
     private <T> T run(Mono<T> source) { return scoped(source, 0, "admin").block(Duration.ofSeconds(20)); }
-
-    /**
-     * 仅推进测试数据库中的发送间隔，不等待真实时间。
-     * @throws Exception 数据库操作失败时抛出
-     */
-    private void allowNextInterval() throws Exception {
-        execute("UPDATE email_dispatch_control SET next_send_at = CURRENT_TIMESTAMP - INTERVAL '1 minute' WHERE id = 1");
-    }
 
     /**
      * @param sql 只作用于测试容器的固定SQL

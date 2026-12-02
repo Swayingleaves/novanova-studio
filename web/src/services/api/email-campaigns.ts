@@ -4,9 +4,7 @@ export type EmailCampaignSettings = {
     configured: boolean;
     fromEmail: string;
     fromName: string;
-    minimumIntervalSeconds: number;
-    maximumPerMinute: number;
-    maximumPerHour: number;
+    concurrency: number;
     maximumActiveCampaigns: number;
 };
 
@@ -18,7 +16,6 @@ export type EmailCampaign = {
     id: number;
     subject: string;
     recipientMode: "all" | "selected";
-    intervalSeconds: number;
     status: "queued" | "running" | "completed" | "cancelled";
     recipientCount: number;
     queuedCount: number;
@@ -47,7 +44,6 @@ export type CreateEmailCampaign = {
     bodyHtml: string;
     recipientMode: "all" | "selected";
     userIds: number[];
-    intervalSeconds: number;
     recipientFilter?: EmailRecipientFilter;
 };
 

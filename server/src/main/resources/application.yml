@@ -173,10 +173,8 @@ novanova:
     # 初始管理员昵称
     initial-nickname: ${ADMIN_INITIAL_NICKNAME:admin}
   email-campaign:
-    # 群发使用独立队列，所有服务实例共同遵守发送间隔与滚动窗口额度
-    minimum-interval-seconds: ${EMAIL_CAMPAIGN_MINIMUM_INTERVAL_SECONDS:3}
-    maximum-per-minute: ${EMAIL_CAMPAIGN_MAXIMUM_PER_MINUTE:20}
-    maximum-per-hour: ${EMAIL_CAMPAIGN_MAXIMUM_PER_HOUR:200}
+    # 群发使用独立队列并发发送，所有服务实例共同遵守并发上限与活动任务数限制
+    concurrency: ${EMAIL_CAMPAIGN_CONCURRENCY:10}
     maximum-active-campaigns: ${EMAIL_CAMPAIGN_MAXIMUM_ACTIVE_CAMPAIGNS:20}
 
   # ----------------------------------------------------------
