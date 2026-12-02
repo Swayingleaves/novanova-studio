@@ -32,9 +32,22 @@ test("resolveModelIcon 为 Kling 和 Vidu 系列模型显示对应图标", () =>
     assert.equal(resolveModelIcon("qh-vidu-q4-nopeak"), "/icons/vidu.svg");
 });
 
+test("resolveModelIcon 为 Sand.ai 和 MAGI 系列模型显示 Sand.ai 图标", () => {
+    assert.equal(resolveModelIcon("MAGI-1"), "/icons/sandai-color.svg");
+    assert.equal(resolveModelIcon("magi-1-distill"), "/icons/sandai-color.svg");
+    assert.equal(resolveModelIcon("magi2"), "/icons/sandai-color.svg");
+    assert.equal(resolveModelIcon("nv-magi-1"), "/icons/sandai-color.svg");
+    assert.equal(resolveModelIcon("sandai/magi-1"), "/icons/sandai-color.svg");
+    assert.equal(resolveModelIcon("sand-ai-video"), "/icons/sandai-color.svg");
+    assert.equal(resolveModelIcon("magic-video"), "");
+    assert.equal(resolveModelIcon("imagine-v2"), "");
+});
+
 test("isMonochromeModelIcon 只标记需要暗色反色的黑白单色图标", () => {
     assert.equal(isMonochromeModelIcon("gpt-image-2"), true);
     assert.equal(isMonochromeModelIcon("grok-video"), true);
+    assert.equal(isMonochromeModelIcon("MAGI-1"), true);
+    assert.equal(isMonochromeModelIcon("sandai-video"), true);
     // 带品牌色或深浅双色的图标保持原色，不做暗色反色。
     assert.equal(isMonochromeModelIcon("custom-video-model", "agnes"), false);
     assert.equal(isMonochromeModelIcon("doubao-seedance-1.5-pro"), false);
@@ -51,6 +64,7 @@ test("resolveModelIconByKey 按配置标识解析品牌图标", () => {
     assert.equal(resolveModelIconByKey("qwen"), "/icons/qwen.svg");
     assert.equal(resolveModelIconByKey("kling"), "/icons/kling.svg");
     assert.equal(resolveModelIconByKey("vidu"), "/icons/vidu.svg");
+    assert.equal(resolveModelIconByKey("sandai"), "/icons/sandai-color.svg");
 });
 
 test("resolveModelIconByKey 自动匹配与默认图标返回空串", () => {
