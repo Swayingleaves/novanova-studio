@@ -597,6 +597,8 @@ function CanvasWorkspacePage() {
     const connectionsRef = useRef(connections);
     const selectedNodeIdsRef = useRef(selectedNodeIds);
     const viewportRef = useRef(viewport);
+    const focusAnimationRef = useRef<number | null>(null);
+    const focusFrameRef = useRef<{ x: number; y: number; k: number } | null>(null);
     const generateNodeRef = useRef<
         ((nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, recovery: boolean, signal?: AbortSignal, styleContext?: { ids?: number[]; snapshots?: GenerationStyleSnapshot[] }) => Promise<CanvasAgentToolResult>) | null
     >(null);
@@ -1007,7 +1009,7 @@ function CanvasWorkspacePage() {
     selectionBoxRef.current = selectionBox;
 
     const focusCanvasNodes = useCallback(
-        (nodeIds: string[]) => {
+        (nodeIds: string[], zoomToNode = false) => {
             if (!nodeIds.length) return false;
             const idSet = new Set(nodeIds);
             const targetNodes = nodesRef.current.filter((node) => idSet.has(node.id));
@@ -1021,7 +1023,6 @@ function CanvasWorkspacePage() {
                 }),
                 { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity },
             );
-            const scale = viewportRef.current.k;
             const centerX = (bounds.left + bounds.right) / 2;
             const centerY = (bounds.top + bounds.bottom) / 2;
             // 聚焦应以用户实际可见的画布区域为中心，避开顶部工具栏和左侧导航覆盖层。
@@ -1036,11 +1037,41 @@ function CanvasWorkspacePage() {
             const topToolbarHeight = topToolbar && containerBounds ? Math.max(0, Math.min(canvasHeight, topToolbar.getBoundingClientRect().bottom - containerBounds.top)) : 56;
             const visibleWidth = Math.max(1, canvasWidth - navigationRight);
             const visibleHeight = Math.max(1, canvasHeight - topToolbarHeight);
-            setViewport({
+            const nodeWidth = Math.max(1, bounds.right - bounds.left);
+            const nodeHeight = Math.max(1, bounds.bottom - bounds.top);
+            const fitZoom = Math.min((visibleWidth * 0.84) / nodeWidth, (visibleHeight * 0.84) / nodeHeight);
+            const scale = zoomToNode ? Math.min(1.75, Math.max(0.05, fitZoom)) : viewportRef.current.k;
+            const next = {
                 x: navigationRight + visibleWidth / 2 - centerX * scale,
                 y: topToolbarHeight + visibleHeight / 2 - centerY * scale,
                 k: scale,
-            });
+            };
+            if (focusAnimationRef.current != null) cancelAnimationFrame(focusAnimationRef.current);
+            focusAnimationRef.current = null;
+            focusFrameRef.current = null;
+            const from = viewportRef.current;
+            const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            if (!zoomToNode || reducedMotion) {
+                viewportRef.current = next;
+                setViewport(next);
+                return true;
+            }
+            const started = performance.now();
+            const step = (now: number) => {
+                const progress = Math.min(1, (now - started) / 420);
+                const eased = 1 - (1 - progress) ** 3;
+                const frame = {
+                    x: from.x + (next.x - from.x) * eased,
+                    y: from.y + (next.y - from.y) * eased,
+                    k: from.k + (next.k - from.k) * eased,
+                };
+                focusFrameRef.current = frame;
+                viewportRef.current = frame;
+                setViewport(frame);
+                focusAnimationRef.current = progress < 1 ? requestAnimationFrame(step) : null;
+                if (progress >= 1) focusFrameRef.current = null;
+            };
+            focusAnimationRef.current = requestAnimationFrame(step);
             return true;
         },
         [size.height, size.width],
@@ -1059,6 +1090,10 @@ function CanvasWorkspacePage() {
     useLayoutEffect(() => {
         focusPendingNodes();
     }, [focusPendingNodes, nodes]);
+
+    useEffect(() => () => {
+        if (focusAnimationRef.current != null) cancelAnimationFrame(focusAnimationRef.current);
+    }, []);
 
     const handleNavigationNodeLocate = useCallback(
         (nodeId: string) => {
@@ -5899,6 +5934,12 @@ function CanvasWorkspacePage() {
 
     const reactFlowViewport = useMemo(() => ({ x: viewport.x, y: viewport.y, zoom: viewport.k }), [viewport.k, viewport.x, viewport.y, translate.locale]);
     const handleViewportChange = useCallback((next: { x: number; y: number; zoom: number }) => {
+        const frame = focusFrameRef.current;
+        if (frame && (Math.abs(frame.x - next.x) > 1 || Math.abs(frame.y - next.y) > 1 || Math.abs(frame.k - next.zoom) > 0.002)) {
+            if (focusAnimationRef.current != null) cancelAnimationFrame(focusAnimationRef.current);
+            focusAnimationRef.current = null;
+            focusFrameRef.current = null;
+        }
         setViewport((current) => {
             if (current.x === next.x && current.y === next.y && current.k === next.zoom) return current;
             return { x: next.x, y: next.y, k: next.zoom };
@@ -6092,6 +6133,7 @@ function CanvasWorkspacePage() {
                         onNodeDrag={handleBackgroundNodeDrag}
                         onNodeDragStop={handleBackgroundNodeDragStop}
                         onNodeClick={handleNodeClick}
+                        onNodeDoubleClick={(_event, nodeId) => focusCanvasNodes([nodeId], true)}
                         onSelectionChange={handleSelectionChange}
                         onNodeContextMenu={handleNodeContextMenu}
                         onSelectionContextMenu={handleSelectionContextMenu}
