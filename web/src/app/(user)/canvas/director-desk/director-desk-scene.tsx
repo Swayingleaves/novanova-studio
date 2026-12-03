@@ -16,6 +16,7 @@ import { getImageBlob } from "@/features/storage/services/image-storage";
 import { useCanvasTheme } from "@/features/canvas/components/canvas-theme-provider";
 import type { CanvasDirectorDeskAsset, CanvasDirectorDeskCamera, CanvasDirectorDeskJoint, CanvasDirectorDeskMotionPath, CanvasDirectorDeskObject, CanvasDirectorDeskPose, CanvasDirectorDeskProject, CanvasDirectorDeskTransform, CanvasDirectorDeskVector3 } from "@/features/canvas/types";
 import { DirectorDeskPathEditor, type PathEditorSettings } from "./director-desk-path-editor";
+import { createDirectorDeskScene } from "./director-desk-scenes";
 import { DIRECTOR_DESK_JOINTS, evaluateCharacterAction } from "./director-desk-pose";
 import { evaluateDirectorDeskProject } from "./director-desk-evaluator";
 import { encodeDirectorDeskVideo } from "./director-desk-video-export";
@@ -59,6 +60,8 @@ type CharacterRig = {
     model: Three.Group;
     bones: Partial<Record<CanvasDirectorDeskJoint, Three.Bone>>;
     rest: Map<Three.Bone, Three.Quaternion>;
+    /** 在原始绑定上缩放骨骼。不改顶点，避免蒙皮在落臂后散开。 */
+    proportion?: "youth" | "child";
 };
 
 type SceneRuntime = {
@@ -90,6 +93,38 @@ type SceneRuntime = {
     exporting: boolean;
     listeners: AbortController;
 };
+
+/** 少年和儿童仍用男性网格。缩放必须三轴一致，否则转到脚和锁骨上会把蒙皮拉成尖刺。 */
+const CHARACTER_PROPORTIONS: Record<"youth" | "child", Record<string, [number, number, number]>> = {
+    youth: { Head: [1.1, 1.1, 1.1], spine_03: [0.94, 0.94, 0.94], clavicle_l: [0.94, 0.94, 0.94], clavicle_r: [0.94, 0.94, 0.94], upperarm_l: [0.95, 0.95, 0.95], upperarm_r: [0.95, 0.95, 0.95], lowerarm_l: [0.95, 0.95, 0.95], lowerarm_r: [0.95, 0.95, 0.95], thigh_l: [0.94, 0.94, 0.94], thigh_r: [0.94, 0.94, 0.94], calf_l: [0.94, 0.94, 0.94], calf_r: [0.94, 0.94, 0.94], foot_l: [0.96, 0.96, 0.96], foot_r: [0.96, 0.96, 0.96] },
+    child: { Head: [1.34, 1.34, 1.34], neck_01: [0.88, 0.88, 0.88], spine_02: [0.9, 0.9, 0.9], spine_03: [0.82, 0.82, 0.82], clavicle_l: [0.8, 0.8, 0.8], clavicle_r: [0.8, 0.8, 0.8], upperarm_l: [0.8, 0.8, 0.8], upperarm_r: [0.8, 0.8, 0.8], lowerarm_l: [0.8, 0.8, 0.8], lowerarm_r: [0.8, 0.8, 0.8], thigh_l: [0.76, 0.76, 0.76], thigh_r: [0.76, 0.76, 0.76], calf_l: [0.76, 0.76, 0.76], calf_r: [0.76, 0.76, 0.76], foot_l: [0.84, 0.84, 0.84], foot_r: [0.84, 0.84, 0.84], ball_l: [0.84, 0.84, 0.84], ball_r: [0.84, 0.84, 0.84] },
+};
+
+/** 男性、女性使用各自网格。少年、儿童在男性网格上调整骨骼比例。 */
+function characterTemplate(preset: CanvasDirectorDeskObject["characterPreset"]): { key: string; url: string; height: number; proportion?: "youth" | "child" } {
+    if (preset === "standardFemale" || preset === "slender") return { key: "female", url: "/models/director-desk/character-female.gltf", height: 1.68 };
+    if (preset === "youth") return { key: "youth-proportion", url: "/models/director-desk/character.gltf", height: 1.58, proportion: "youth" };
+    if (preset === "child" || preset === "chibi") return { key: preset === "chibi" ? "chibi-proportion" : "child-proportion", url: "/models/director-desk/character.gltf", height: 1.12, proportion: "child" };
+    return { key: "male", url: "/models/director-desk/character.gltf", height: 1.8 };
+}
+
+/** 父级先缩放，子骨骼按目标世界缩放抵消继承，避免头和手指被胸腔一起压扁。 */
+function applyCharacterProportions(model: Three.Object3D, proportion: "youth" | "child"): void {
+    const desired = CHARACTER_PROPORTIONS[proportion];
+    const world = new Map<Three.Object3D, Three.Vector3>();
+    model.traverse((child) => {
+        if (!(child instanceof Three.Bone)) return;
+        const parentScale = (child.parent && world.get(child.parent)) || new Three.Vector3(1, 1, 1);
+        const target = desired[child.name];
+        if (!target) {
+            child.scale.set(1, 1, 1);
+            world.set(child, parentScale.clone());
+            return;
+        }
+        child.scale.set(target[0] / parentScale.x, target[1] / parentScale.y, target[2] / parentScale.z);
+        world.set(child, new Three.Vector3(target[0], target[1], target[2]));
+    });
+}
 
 /** 本地人体的固定骨骼映射，不尝试猜测任意外部模型的骨架。 */
 const CHARACTER_BONES: Record<CanvasDirectorDeskJoint, string> = {
@@ -217,6 +252,14 @@ export const DirectorDeskScene = forwardRef<DirectorDeskSceneHandle, SceneProps>
             const key = new Three.DirectionalLight(0xffffff, 2.5);
             key.position.set(4, 8, 5);
             key.castShadow = true;
+            key.shadow.mapSize.set(1024, 1024);
+            key.shadow.bias = -0.0006;
+            key.shadow.camera.near = 0.5;
+            key.shadow.camera.far = 40;
+            key.shadow.camera.left = -20;
+            key.shadow.camera.right = 20;
+            key.shadow.camera.top = 20;
+            key.shadow.camera.bottom = -20;
             scene.add(key, new Three.HemisphereLight(0xd5e8ff, 0x263242, 2));
             const listeners = new AbortController();
             const pathEditor = new DirectorDeskPathEditor(canvas, camera, latest.current.pathSettings,
@@ -330,7 +373,7 @@ async function synchronize(runtime: SceneRuntime, props: SceneProps, colors: { b
     }
     for (const object of props.objects) {
         let root = runtime.roots.get(object.id);
-        const identity = object.kind + ":" + (object.assetId || "");
+        const identity = object.kind + ":" + (object.assetId || (object.kind === "character" ? characterTemplate(object.characterPreset).key : object.kind === "scene" ? object.scenePreset || "street" : ""));
         if (root && root.userData.identity !== identity) { runtime.gizmo.detach(); runtime.scene.remove(root); disposeInstance(root); runtime.roots.delete(object.id); root = undefined; }
         if (!root) {
             const created = await createSceneObject(runtime, object);
@@ -377,7 +420,7 @@ async function loadTemplate(runtime: SceneRuntime, key: string, asset?: CanvasDi
     const existing = runtime.templates.get(key);
     if (existing) return existing;
     const promise = (async () => {
-        let url = "/models/director-desk/character.gltf";
+        let url = key.startsWith("/") ? key : "/models/director-desk/character.gltf";
         let temporaryUrl: string | undefined;
         if (asset) {
             const blob = await getMediaBlob(asset.storageKey);
@@ -410,15 +453,18 @@ async function createSceneObject(runtime: SceneRuntime, object: CanvasDirectorDe
     if (object.kind === "character" || object.kind === "glb") {
         const asset = object.kind === "glb" ? runtime.assets.find((item) => item.id === object.assetId && item.kind === "glb") : undefined;
         if (object.kind === "glb" && !asset) throw new Error(translate("directorDesk.directorPropHasNoGLBResource"));
-        const template = await loadTemplate(runtime, asset?.storageKey || "builtin-character", asset);
+        const source = object.kind === "character" ? characterTemplate(object.characterPreset) : undefined;
+        const template = await loadTemplate(runtime, asset?.storageKey || source?.url || "builtin-character", asset);
         const model = cloneSkeleton(template) as Three.Group;
         root = new Three.Group(); root.add(model); root.userData.sharedModel = true;
         if (object.kind === "character") {
-            const bounds = new Three.Box3().setFromObject(model);
+            if (source?.proportion) applyCharacterProportions(model, source.proportion);
+            const bounds = source?.proportion ? skinnedBounds(model) : new Three.Box3().setFromObject(model);
             const height = bounds.max.y - bounds.min.y;
             if (height <= 0) { disposeInstance(root); throw new Error(translate("directorDesk.invalidMannequinDimensions")); }
-            model.scale.multiplyScalar(1.8 / height);
-            bounds.setFromObject(model); model.position.y -= bounds.min.y;
+            model.scale.multiplyScalar((source?.height || 1.8) / height);
+            const planted = source?.proportion ? skinnedBounds(model) : bounds.setFromObject(model);
+            model.position.y -= planted.min.y;
             const bones: CharacterRig["bones"] = {};
             const rest = new Map<Three.Bone, Three.Quaternion>();
             model.traverse((child) => { if (child instanceof Three.Bone) rest.set(child, child.quaternion.clone()); });
@@ -427,25 +473,48 @@ async function createSceneObject(runtime: SceneRuntime, object: CanvasDirectorDe
                 if (!(bone instanceof Three.Bone)) { disposeInstance(root); throw new Error(translate("directorDesk.missingMannequinJoint") + name); }
                 bones[joint as CanvasDirectorDeskJoint] = bone;
             }
-            root.userData.rig = { model, bones, rest, basePosition: model.position.clone() };
+            root.userData.rig = { model, bones, rest, basePosition: model.position.clone(), ...(source?.proportion ? { proportion: source.proportion } : {}) };
         }
     } else if (object.kind === "ground") {
         // 地面只保留场景基准，不绘制实体色块；编辑网格由辅助图层显示。
         root = new Three.Group();
+    } else if (object.kind === "scene") {
+        root = createDirectorDeskScene(object.scenePreset);
     } else {
         const material = new Three.MeshStandardMaterial({ color: object.kind === "sphere" ? 0xf0a43c : 0x4385ad, roughness: 0.75 });
         const geometry = object.kind === "sphere" ? new Three.SphereGeometry(0.55, 24, 16) : new Three.BoxGeometry(1, 1, 1);
         root = new Three.Mesh(geometry, material);
     }
     root.userData.objectId = object.id;
-    root.traverse((child) => { if (child instanceof Three.Mesh) { child.castShadow = object.kind !== "ground"; child.receiveShadow = true; } });
+    root.traverse((child) => { if (child instanceof Three.Mesh) { child.castShadow = object.kind !== "ground" && !child.userData.floor; child.receiveShadow = true; } });
     return root;
+}
+
+/** 蒙皮后的外包盒。普通几何包围盒看不到骨骼缩放。 */
+function skinnedBounds(model: Three.Object3D): Three.Box3 {
+    const box = new Three.Box3();
+    const point = new Three.Vector3();
+    model.updateMatrixWorld(true);
+    model.traverse((child) => {
+        if (!(child instanceof Three.SkinnedMesh)) return;
+        child.skeleton.update();
+        const position = child.geometry.attributes.position;
+        const step = Math.max(1, Math.floor(position.count / 600));
+        for (let index = 0; index < position.count; index += step) {
+            point.fromBufferAttribute(position, index);
+            child.applyBoneTransform(index, point);
+            point.applyMatrix4(child.matrixWorld);
+            box.expandByPoint(point);
+        }
+    });
+    return box;
 }
 
 /** 相对绑定姿势应用角度，身体重心只影响模型，不改变路径原点。 */
 function applyCharacterPose(root: Three.Object3D, pose: CanvasDirectorDeskPose): void {
     const rig = root.userData.rig as CharacterRig & { basePosition: Three.Vector3 };
     rig.model.position.copy(rig.basePosition).add(new Three.Vector3(pose.rootOffset.x, pose.rootOffset.y, pose.rootOffset.z));
+    if (rig.proportion) applyCharacterProportions(rig.model, rig.proportion);
     
     for (const joint of DIRECTOR_DESK_JOINTS) {
         const bone = rig.bones[joint];

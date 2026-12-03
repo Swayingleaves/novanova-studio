@@ -7,6 +7,7 @@ import { getWalletBalances } from "@/services/api/team";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
 
 import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
+import { requestCreditCost } from "@/features/generation/constants/credits";
 
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import { translateMessage as translate } from "@/features/locale/translate";
@@ -124,6 +125,8 @@ import { nodeTypes } from "../node-types";
 import { NodeActionProvider, type BatchImagePreview, type NodeActions } from "../node-types/node-action-context";
 import { toRFNodes, toRFEdges, createNodesChangeHandler, createEdgesChangeHandler, createConnectHandler } from "../node-types/rf-adapter";
 import { CanvasNodePromptPanel, type CanvasNodeGenerationMode } from "../components/canvas-node-prompt-panel";
+import { CanvasImageAngleEditor } from "../components/canvas-image-angle-editor";
+import { CanvasImageRepaintEditor, type CanvasImageRepaintHandle } from "../components/canvas-image-repaint-editor";
 import { CanvasToolbar } from "../components/canvas-toolbar";
 import { CanvasTopBar } from "../components/canvas-top-bar";
 import { CanvasWorkspaceOverlays } from "../components/canvas-workspace-overlays";
@@ -252,7 +255,9 @@ const PROMPT_PANEL_HEIGHT = 196;
 const PROMPT_PANEL_GAP = 16;
 const IMAGE_GENERATION_NODE_WIDTH = 480;
 const IMAGE_GENERATION_NODE_HEIGHT = 330;
-const PROMPT_PANEL_INTERACTION_IGNORE_SELECTOR = '[data-canvas-prompt-panel],[data-canvas-settings-popover],[data-model-picker-content],[data-radix-popper-content-wrapper],[data-slot="select-content"],.react-flow__node,.ant-modal,.ant-modal-root,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown';
+const PROMPT_PANEL_INTERACTION_IGNORE_SELECTOR = '[data-canvas-prompt-panel],[data-canvas-angle-editor],[data-canvas-repaint],[data-canvas-settings-popover],[data-model-picker-content],[data-radix-popper-content-wrapper],[data-slot="select-content"],.react-flow__node,.ant-modal,.ant-modal-root,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown';
+const ANGLE_PANEL_WIDTH = 640;
+const ANGLE_PANEL_HEIGHT = 468;
 const NODE_STATUS_IDLE = "idle" as const;
 const NODE_STATUS_LOADING = "loading" as const;
 const NODE_STATUS_SUCCESS = "success" as const;
@@ -507,6 +512,10 @@ function CanvasWorkspacePage() {
     const [editRequestNonce, setEditRequestNonce] = useState(0);
     const [infoNodeId, setInfoNodeId] = useState<string | null>(null);
     const [cropNodeId, setCropNodeId] = useState<string | null>(null);
+    const [angleEditorNodeId, setAngleEditorNodeId] = useState<string | null>(null);
+    const [repaintNodeId, setRepaintNodeId] = useState<string | null>(null);
+    const [repaintSubmitting, setRepaintSubmitting] = useState(false);
+    const repaintRef = useRef<CanvasImageRepaintHandle>(null);
     const [croppingNodeId, setCroppingNodeId] = useState<string | null>(null);
     const [audioTrimNodeId, setAudioTrimNodeId] = useState<string | null>(null);
     const [splitNodeId, setSplitNodeId] = useState<string | null>(null);
@@ -597,6 +606,8 @@ function CanvasWorkspacePage() {
     const connectionsRef = useRef(connections);
     const selectedNodeIdsRef = useRef(selectedNodeIds);
     const viewportRef = useRef(viewport);
+    const focusAnimationRef = useRef<number | null>(null);
+    const focusFrameRef = useRef<{ x: number; y: number; k: number } | null>(null);
     const generateNodeRef = useRef<
         ((nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, recovery: boolean, signal?: AbortSignal, styleContext?: { ids?: number[]; snapshots?: GenerationStyleSnapshot[] }) => Promise<CanvasAgentToolResult>) | null
     >(null);
@@ -1007,7 +1018,7 @@ function CanvasWorkspacePage() {
     selectionBoxRef.current = selectionBox;
 
     const focusCanvasNodes = useCallback(
-        (nodeIds: string[]) => {
+        (nodeIds: string[], zoomToNode = false) => {
             if (!nodeIds.length) return false;
             const idSet = new Set(nodeIds);
             const targetNodes = nodesRef.current.filter((node) => idSet.has(node.id));
@@ -1021,7 +1032,6 @@ function CanvasWorkspacePage() {
                 }),
                 { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity },
             );
-            const scale = viewportRef.current.k;
             const centerX = (bounds.left + bounds.right) / 2;
             const centerY = (bounds.top + bounds.bottom) / 2;
             // 聚焦应以用户实际可见的画布区域为中心，避开顶部工具栏和左侧导航覆盖层。
@@ -1036,11 +1046,41 @@ function CanvasWorkspacePage() {
             const topToolbarHeight = topToolbar && containerBounds ? Math.max(0, Math.min(canvasHeight, topToolbar.getBoundingClientRect().bottom - containerBounds.top)) : 56;
             const visibleWidth = Math.max(1, canvasWidth - navigationRight);
             const visibleHeight = Math.max(1, canvasHeight - topToolbarHeight);
-            setViewport({
+            const nodeWidth = Math.max(1, bounds.right - bounds.left);
+            const nodeHeight = Math.max(1, bounds.bottom - bounds.top);
+            const fitZoom = Math.min((visibleWidth * 0.84) / nodeWidth, (visibleHeight * 0.84) / nodeHeight);
+            const scale = zoomToNode ? Math.min(1.75, Math.max(0.05, fitZoom)) : viewportRef.current.k;
+            const next = {
                 x: navigationRight + visibleWidth / 2 - centerX * scale,
                 y: topToolbarHeight + visibleHeight / 2 - centerY * scale,
                 k: scale,
-            });
+            };
+            if (focusAnimationRef.current != null) cancelAnimationFrame(focusAnimationRef.current);
+            focusAnimationRef.current = null;
+            focusFrameRef.current = null;
+            const from = viewportRef.current;
+            const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            if (!zoomToNode || reducedMotion) {
+                viewportRef.current = next;
+                setViewport(next);
+                return true;
+            }
+            const started = performance.now();
+            const step = (now: number) => {
+                const progress = Math.min(1, (now - started) / 420);
+                const eased = 1 - (1 - progress) ** 3;
+                const frame = {
+                    x: from.x + (next.x - from.x) * eased,
+                    y: from.y + (next.y - from.y) * eased,
+                    k: from.k + (next.k - from.k) * eased,
+                };
+                focusFrameRef.current = frame;
+                viewportRef.current = frame;
+                setViewport(frame);
+                focusAnimationRef.current = progress < 1 ? requestAnimationFrame(step) : null;
+                if (progress >= 1) focusFrameRef.current = null;
+            };
+            focusAnimationRef.current = requestAnimationFrame(step);
             return true;
         },
         [size.height, size.width],
@@ -1059,6 +1099,10 @@ function CanvasWorkspacePage() {
     useLayoutEffect(() => {
         focusPendingNodes();
     }, [focusPendingNodes, nodes]);
+
+    useEffect(() => () => {
+        if (focusAnimationRef.current != null) cancelAnimationFrame(focusAnimationRef.current);
+    }, []);
 
     const handleNavigationNodeLocate = useCallback(
         (nodeId: string) => {
@@ -1364,7 +1408,27 @@ function CanvasWorkspacePage() {
     const splitNode = splitNodeId ? nodeById.get(splitNodeId) || null : null;
     const previewNode = previewNodeId ? nodeById.get(previewNodeId) || null : null;
     const dialogNode = dialogNodeId ? nodeById.get(dialogNodeId) || null : null;
-    const promptPanelNode = dialogNode && !selectionBox && !isAudioNode(dialogNode) && !isStoryboardNode(dialogNode) && !isVideoCompositionNode(dialogNode) && !isDirectorDeskNode(dialogNode) ? dialogNode : null;
+    const angleEditorNode = angleEditorNodeId ? nodeById.get(angleEditorNodeId) || null : null;
+    const angleImageNode = angleEditorNode && isImageNode(angleEditorNode) && angleEditorNode.content.source ? angleEditorNode : null;
+    const repaintNode = repaintNodeId ? nodeById.get(repaintNodeId) || null : null;
+    const repaintImageNode = repaintNode && isImageNode(repaintNode) && repaintNode.content.source ? repaintNode : null;
+    const repaintBounds = useMemo(() => {
+        if (!repaintImageNode) return null;
+        const naturalWidth = repaintImageNode.frame.naturalWidth || repaintImageNode.frame.width;
+        const naturalHeight = repaintImageNode.frame.naturalHeight || repaintImageNode.frame.height;
+        const scale = Math.min(repaintImageNode.frame.width / naturalWidth, repaintImageNode.frame.height / naturalHeight);
+        const width = naturalWidth * scale;
+        const height = naturalHeight * scale;
+        return {
+            left: viewport.x + (repaintImageNode.frame.position.x + (repaintImageNode.frame.width - width) / 2) * viewport.k,
+            top: viewport.y + (repaintImageNode.frame.position.y + (repaintImageNode.frame.height - height) / 2) * viewport.k,
+            width: width * viewport.k,
+            height: height * viewport.k,
+            naturalWidth,
+            naturalHeight,
+        };
+    }, [repaintImageNode, viewport.k, viewport.x, viewport.y]);
+    const promptPanelNode = dialogNode && dialogNode.id !== angleImageNode?.id && !selectionBox && !isAudioNode(dialogNode) && !isStoryboardNode(dialogNode) && !isVideoCompositionNode(dialogNode) && !isDirectorDeskNode(dialogNode) ? dialogNode : null;
     const promptPanelCanGenerateWithoutPrompt = useMemo(() => {
         if (!promptPanelNode || !isImageNode(promptPanelNode) || !promptPanelNode.generation.settingGraph) return false;
         return hasNodeGenerationInputs(promptPanelNode.id, nodes, connections);
@@ -1379,6 +1443,29 @@ function CanvasWorkspacePage() {
             top: Math.max(PROMPT_PANEL_GAP, Math.min((canvasRect?.height || size.height) - PROMPT_PANEL_HEIGHT - PROMPT_PANEL_GAP, top)),
         };
     }, [promptPanelNode, size.height, size.width, viewport.k, viewport.x, viewport.y, translate.locale]);
+    const anglePanelStyle = useMemo(() => {
+        if (!angleImageNode) return null;
+        const container = containerRef.current;
+        const canvasRect = container?.getBoundingClientRect();
+        const canvasWidth = canvasRect?.width || size.width;
+        const canvasHeight = canvasRect?.height || size.height;
+        const navigation = container?.querySelector<HTMLElement>('[data-canvas-navigation="true"]');
+        const navigationRight = navigation && canvasRect ? Math.max(0, navigation.getBoundingClientRect().right - canvasRect.left) : 0;
+        const leftInset = Math.max(PROMPT_PANEL_GAP, navigationRight + 12);
+        const width = Math.min(ANGLE_PANEL_WIDTH, Math.max(320, canvasWidth - leftInset - PROMPT_PANEL_GAP));
+        const left = viewport.x + (angleImageNode.frame.position.x + angleImageNode.frame.width / 2) * viewport.k - width / 2;
+        const top = viewport.y + (angleImageNode.frame.position.y + angleImageNode.frame.height) * viewport.k + PROMPT_PANEL_GAP;
+        return {
+            left: Math.max(leftInset, Math.min(canvasWidth - width - PROMPT_PANEL_GAP, left)),
+            top: Math.max(72, Math.min(canvasHeight - Math.min(ANGLE_PANEL_HEIGHT, canvasHeight - 88) - PROMPT_PANEL_GAP, top)),
+            width,
+        };
+    }, [angleImageNode, size.height, size.width, viewport.k, viewport.x, viewport.y]);
+    const angleCreditCost = useMemo(() => {
+        if (!angleImageNode) return null;
+        const config = buildGenerationConfig(canvasEffectiveConfig, angleImageNode, "image");
+        return requestCreditCost({ modelCosts: config.modelCosts, model: config.model, taskType: "image", count: 1, resolution: config.imageResolution });
+    }, [angleImageNode, canvasEffectiveConfig]);
     const hasMultipleSelectedNodes = selectedNodeIds.size > 1;
     const activeNodeId = hasMultipleSelectedNodes ? null : hoveredNodeId || (selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null);
     const batchChildCountById = useMemo(() => {
@@ -3485,7 +3572,7 @@ function CanvasWorkspacePage() {
             );
             const childNode = updateCanvasNodeFrame(
                 {
-                    ...createCanvasNode("text", { x: 0, y: 0 }, { content: "", status: NODE_STATUS_LOADING, fontSize: 14 }),
+                    ...createCanvasNode("text", { x: 0, y: 0 }, { content: "", status: NODE_STATUS_LOADING, fontSize: 20 }),
                     id: childId,
                     title: "反推提示词",
                 },
@@ -3704,7 +3791,7 @@ function CanvasWorkspacePage() {
         (event: ReactDragEvent<HTMLDivElement>) => {
             event.preventDefault();
             const target = event.target;
-            if (target instanceof Element && target.closest('[data-canvas-prompt-panel],input,textarea,select,[contenteditable="true"],.ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown')) return;
+            if (target instanceof Element && target.closest('[data-canvas-prompt-panel],[data-canvas-angle-editor],[data-canvas-repaint],input,textarea,select,[contenteditable="true"],.ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown')) return;
             void uploadCanvasMediaFiles(Array.from(event.dataTransfer.files), screenToCanvas(event.clientX, event.clientY));
         },
         [uploadCanvasMediaFiles, screenToCanvas],
@@ -4547,7 +4634,7 @@ function CanvasWorkspacePage() {
     }, []);
 
     const handleGenerateNode = useCallback(
-        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, recovery = false, externalSignal?: AbortSignal, styleContext?: { ids?: number[]; snapshots?: GenerationStyleSnapshot[] }): Promise<CanvasAgentToolResult> => {
+        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, recovery = false, externalSignal?: AbortSignal, styleContext?: { ids?: number[]; snapshots?: GenerationStyleSnapshot[] }, generationOptions?: { imageCount?: number; requestPrompt?: string; editSource?: Pick<UploadedImage, "url" | "storageKey" | "mimeType" | "objectStorage"> & { name?: string } }): Promise<CanvasAgentToolResult> => {
             if (recovery) {
                 const retryNode = nodesRef.current.find((node) => node.id === nodeId);
                 if (!retryNode) return failedCanvasGenerationResult(nodeId, canvasError("invalid_parameter", translate("canvas.generationNodeNotFound", { value0: nodeId }), "nodeId"));
@@ -4631,6 +4718,7 @@ function CanvasWorkspacePage() {
             const runController = startGenerationRequest(nodeId, nodeId, nodeId);
             const detachExternalAbort = bindAbortSignal(externalSignal, runController);
             const effectivePrompt = generationContext.prompt.trim();
+            const apiPrompt = generationOptions?.requestPrompt?.trim() || effectivePrompt;
             const actualToolArguments = canvasActualGenerationArguments(mode, effectivePrompt || prompt, generationConfig);
             const styleIds = styleContext?.ids || [];
             const styleSnapshots = styleContext?.snapshots || [];
@@ -4659,8 +4747,8 @@ function CanvasWorkspacePage() {
                     const isSettingGraphNode = Boolean(sourceNode && isImageNode(sourceNode) && sourceNode.generation.settingGraph);
                     const settingGraphAspectRatio = sourceNode && isImageNode(sourceNode) ? sourceNode.generation.settingGraph?.aspectRatio : undefined;
                     const generationSize = isSettingGraphNode ? settingGraphAspectRatio || "16:9" : generationConfig.size;
-                    const count = isSettingGraphNode ? 1 : normalizeImageGenerationCount(generationConfig.count);
-                    const sourceReference =
+                    const count = isSettingGraphNode ? 1 : normalizeImageGenerationCount(generationOptions?.imageCount ?? generationConfig.count);
+                    const originalReference =
                         sourceNode && isImageNode(sourceNode) && sourceNode.content.source
                             ? [
                                   {
@@ -4673,10 +4761,24 @@ function CanvasWorkspacePage() {
                                   },
                               ]
                             : [];
+                    const markedSource = generationOptions?.editSource;
+                    const sourceReference = markedSource
+                        ? [
+                              {
+                                  id: sourceNode?.id || "repaint",
+                                  name: markedSource.name || "repaint.png",
+                                  type: markedSource.mimeType || "image/png",
+                                  dataUrl: markedSource.url,
+                                  storageKey: markedSource.storageKey,
+                                  objectStorage: markedSource.objectStorage,
+                              },
+                          ]
+                        : originalReference;
                     // 设定图节点始终使用上游引用作为参考图，不能把节点自身上一次结果再次作为参考图。
                     const referenceImages = isSettingGraphNode ? generationContext.referenceImages : sourceReference.length ? sourceReference : generationContext.referenceImages;
+                    const storedReferences = markedSource && originalReference.length ? originalReference : referenceImages;
                     const generationType = referenceImages.length ? ("edit" as const) : ("generation" as const);
-                    const generationAttributes = buildImageGenerationAttributes(generationType, { ...generationConfig, size: generationSize }, count, referenceImages, styleIds, styleSnapshots);
+                    const generationAttributes = buildImageGenerationAttributes(generationType, { ...generationConfig, size: generationSize }, count, storedReferences, styleIds, styleSnapshots);
                     const parentConfig = getCanvasNodeTemplate(sourceIsImage ? "image" : "text");
                     const imageConfig = getCanvasNodeTemplate("image");
                     const parentPosition = sourceNode?.frame.position || { x: 0, y: 0 };
@@ -4781,14 +4883,14 @@ function CanvasWorkspacePage() {
                                     }
                                 };
                                 const generationRequest = referenceImages.length
-                                    ? requestEdit({ ...generationConfig, size: generationSize, count: "1" }, effectivePrompt, referenceImages, undefined, "canvas", {
+                                    ? requestEdit({ ...generationConfig, size: generationSize, count: "1" }, apiPrompt, referenceImages, undefined, "canvas", {
                                           signal: controller.signal,
                                           generationStyleIds: styleSnapshots.length ? undefined : styleIds,
                                           generationStyleSnapshots: styleSnapshots.length ? styleSnapshots : undefined,
                                           onTaskCreated: markTaskCreated,
                                           onProgress: updateTargetProgress,
                                       })
-                                    : requestGeneration({ ...generationConfig, size: generationSize, count: "1" }, effectivePrompt, "canvas", {
+                                    : requestGeneration({ ...generationConfig, size: generationSize, count: "1" }, apiPrompt, "canvas", {
                                           signal: controller.signal,
                                           generationStyleIds: styleSnapshots.length ? undefined : styleIds,
                                           generationStyleSnapshots: styleSnapshots.length ? styleSnapshots : undefined,
@@ -4986,7 +5088,7 @@ function CanvasWorkspacePage() {
                 if (editingTextNode) {
                     const childNodes: CanvasDomainNode[] = childIds.map((id, index) =>
                         updateCanvasNodeFrame(
-                            { ...createCanvasNode("text", { x: 0, y: 0 }, { content: "", status: NODE_STATUS_LOADING, fontSize: 14 }), id, title: effectivePrompt.slice(0, 32) || translate("canvas.generateText") },
+                            { ...createCanvasNode("text", { x: 0, y: 0 }, { content: "", status: NODE_STATUS_LOADING, fontSize: 20 }), id, title: effectivePrompt.slice(0, 32) || translate("canvas.generateText") },
                             {
                                 position: findNonOverlappingCanvasNodePosition(
                                     nodesRef.current,
@@ -5083,6 +5185,44 @@ function CanvasWorkspacePage() {
         },
         [effectiveConfig, ensureVideoReferenceAudiosObjectStorage, ensureVideoReferenceImagesObjectStorage, finishGenerationRequest, isAiConfigReady, isGenerationRunning, message, requestFocusNodes, showMissingAiConfig, startGenerationRequest],
     );
+
+    const submitImageRepaint = useCallback(
+        async (nodeId: string, prompt: string, styleIds?: number[], styleSnapshots?: GenerationStyleSnapshot[]) => {
+            const node = nodesRef.current.find((item) => item.id === nodeId);
+            if (!node || !isImageNode(node) || !node.content.source) return;
+            if (!repaintRef.current?.hasMask()) {
+                message.warning(translate("canvas.repaintNeedsMask"));
+                return;
+            }
+            setRepaintSubmitting(true);
+            try {
+                const source = node.content.storageKey ? await getImageBlob(node.content.storageKey) : await (await fetch(node.content.source)).blob();
+                if (!source) {
+                    message.error(translate("canvas.repaintSourceMissing"));
+                    return;
+                }
+                const marked = await repaintRef.current?.exportMarkedImage(source);
+                if (!marked) {
+                    message.warning(translate("canvas.repaintNeedsMask"));
+                    return;
+                }
+                const uploaded = await uploadImage(marked, { compress: false });
+                await handleGenerateNode(nodeId, "image", prompt, false, undefined, { ids: styleIds, snapshots: styleSnapshots }, {
+                    editSource: { url: uploaded.url, storageKey: uploaded.storageKey, mimeType: uploaded.mimeType, objectStorage: uploaded.objectStorage, name: "repaint.png" },
+                    requestPrompt: translate("canvas.repaintRequestPrompt", { value0: prompt.trim() }),
+                });
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : translate("canvas.repaintSourceMissing"));
+            } finally {
+                setRepaintSubmitting(false);
+            }
+        },
+        [handleGenerateNode, message, translate],
+    );
+
+    useEffect(() => {
+        if (repaintNodeId && dialogNodeId !== repaintNodeId) setRepaintNodeId(null);
+    }, [dialogNodeId, repaintNodeId]);
 
     const handleGenerateNodePrompt = useCallback(
         (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, onResult: (prompt: string) => void, styleIds: number[] = []) => {
@@ -5769,7 +5909,7 @@ function CanvasWorkspacePage() {
             onEditText: openTextEditor,
             onContentChange: handleNodeContentChange,
             onDecreaseFont: (node) => {
-                if (isTextNode(node)) handleConfigNodeChange(node.id, { fontSize: Math.max(10, node.content.fontSize - 2) });
+                if (isTextNode(node)) handleConfigNodeChange(node.id, { fontSize: Math.max(20, node.content.fontSize - 2) });
             },
             onIncreaseFont: (node) => {
                 if (isTextNode(node)) handleConfigNodeChange(node.id, { fontSize: Math.min(48, node.content.fontSize + 2) });
@@ -5899,6 +6039,12 @@ function CanvasWorkspacePage() {
 
     const reactFlowViewport = useMemo(() => ({ x: viewport.x, y: viewport.y, zoom: viewport.k }), [viewport.k, viewport.x, viewport.y, translate.locale]);
     const handleViewportChange = useCallback((next: { x: number; y: number; zoom: number }) => {
+        const frame = focusFrameRef.current;
+        if (frame && (Math.abs(frame.x - next.x) > 1 || Math.abs(frame.y - next.y) > 1 || Math.abs(frame.k - next.zoom) > 0.002)) {
+            if (focusAnimationRef.current != null) cancelAnimationFrame(focusAnimationRef.current);
+            focusAnimationRef.current = null;
+            focusFrameRef.current = null;
+        }
         setViewport((current) => {
             if (current.x === next.x && current.y === next.y && current.k === next.zoom) return current;
             return { x: next.x, y: next.y, k: next.zoom };
@@ -6092,6 +6238,7 @@ function CanvasWorkspacePage() {
                         onNodeDrag={handleBackgroundNodeDrag}
                         onNodeDragStop={handleBackgroundNodeDragStop}
                         onNodeClick={handleNodeClick}
+                        onNodeDoubleClick={(_event, nodeId) => focusCanvasNodes([nodeId], true)}
                         onSelectionChange={handleSelectionChange}
                         onNodeContextMenu={handleNodeContextMenu}
                         onSelectionContextMenu={handleSelectionContextMenu}
@@ -6212,9 +6359,10 @@ function CanvasWorkspacePage() {
                         }}
                     >
                         <CanvasNodePromptPanel
-                            key={promptPanelNode.id}
+                            key={repaintImageNode?.id === promptPanelNode.id ? `repaint:${promptPanelNode.id}` : promptPanelNode.id}
                             node={promptPanelNode}
-                            isRunning={runningNodeId === promptPanelNode.id}
+                            isolatedPrompt={repaintImageNode?.id === promptPanelNode.id}
+                            isRunning={runningNodeId === promptPanelNode.id || (repaintSubmitting && promptPanelNode.id === repaintImageNode?.id)}
                             isPromptGenerating={promptGeneratingNodeId === promptPanelNode.id}
                             mentionReferences={mentionReferencesByNodeId.get(promptPanelNode.id) || []}
                             onPromptChange={handleNodePromptChange}
@@ -6223,6 +6371,10 @@ function CanvasWorkspacePage() {
                                 const target = nodesRef.current.find((item) => item.id === nodeId);
                                 if (target && isImageNode(target) && target.generation.settingGraph) {
                                     void handleSettingGraphGenerate(nodeId, prompt, target.generation.settingGraph);
+                                    return;
+                                }
+                                if (mode === "image" && repaintImageNode?.id === nodeId) {
+                                    void submitImageRepaint(nodeId, prompt, styleIds, styleSnapshots);
                                     return;
                                 }
                                 void handleGenerateNode(nodeId, mode, prompt, false, undefined, { ids: styleIds, snapshots: styleSnapshots });
@@ -6242,15 +6394,45 @@ function CanvasWorkspacePage() {
                     </div>
                 ) : null}
 
+                {repaintImageNode && repaintBounds && repaintBounds.width > 8 && repaintBounds.height > 8 ? (
+                    <CanvasImageRepaintEditor
+                        key={repaintImageNode.id}
+                        ref={repaintRef}
+                        bounds={repaintBounds}
+                        naturalWidth={repaintBounds.naturalWidth}
+                        naturalHeight={repaintBounds.naturalHeight}
+                        onClose={() => setRepaintNodeId(null)}
+                    />
+                ) : null}
+
+                {angleImageNode && anglePanelStyle && angleCreditCost != null ? (
+                    <div
+                        data-canvas-angle-editor
+                        data-canvas-no-zoom
+                        className="absolute z-[90]"
+                        style={{ left: anglePanelStyle.left, top: anglePanelStyle.top, width: anglePanelStyle.width }}
+                    >
+                        <CanvasImageAngleEditor
+                            node={angleImageNode}
+                            creditCost={angleCreditCost}
+                            generating={runningNodeId === angleImageNode.id || isGenerationRunning(angleImageNode.id)}
+                            onClose={() => setAngleEditorNodeId(null)}
+                            onSubmit={(prompt) => {
+                                void handleGenerateNode(angleImageNode.id, "image", prompt, false, undefined, undefined, { imageCount: 1 });
+                            }}
+                        />
+                    </div>
+                ) : null}
+
                 <CanvasNodeHoverToolbar
                     onCaptureFrame={captureVideoFrame}
-                    node={isNodeDragging || nodeImageSettingsOpen || selectedSourceNodes.length >= 2 ? null : toolbarNode}
+                    node={isNodeDragging || nodeImageSettingsOpen || selectedSourceNodes.length >= 2 || repaintImageNode ? null : toolbarNode}
                     viewport={viewport}
                     onKeep={keepNodeToolbar}
                     onLeave={hideNodeToolbar}
                     onInfo={(node) => setInfoNodeId(node.id)}
                     onDecreaseFont={(node) => {
-                        if (isTextNode(node)) handleFontSizeChange(node.id, Math.max(10, node.content.fontSize - 2));
+                        if (isTextNode(node)) handleFontSizeChange(node.id, Math.max(20, node.content.fontSize - 2));
                     }}
                     onIncreaseFont={(node) => {
                         if (isTextNode(node)) handleFontSizeChange(node.id, Math.min(32, node.content.fontSize + 2));
@@ -6262,6 +6444,7 @@ function CanvasWorkspacePage() {
                     onCrop={(node) => setCropNodeId(node.id)}
                     onTrim={(node) => setAudioTrimNodeId(node.id)}
                     onSplit={(node) => setSplitNodeId(node.id)}
+                    onSplitPreset={(node, rows, columns) => void splitImageNode(node, { rows, columns })}
                     onViewImage={(node) => setPreviewNodeId(node.id)}
                     onReversePrompt={(node) => void reversePromptFromImageNode(node)}
                     onRetry={(node) => (isStoryboardNode(node) ? void handleGenerateStoryboard(node) : void handleRetryNode(node))}
@@ -6269,6 +6452,20 @@ function CanvasWorkspacePage() {
                         if (isStoryboardNode(node)) setStoryboardVideoGenerationNodeId(node.id);
                     }}
                     onToggleFreeResize={(node) => toggleNodeFreeResize(node.id)}
+                    onOpenAngle={(node) => {
+                        setSelectedNodeIds(new Set([node.id]));
+                        setDialogNodeId(node.id);
+                        setAngleEditorNodeId(node.id);
+                        setRepaintNodeId(null);
+                        setToolbarNodeId(null);
+                    }}
+                    onOpenRepaint={(node) => {
+                        setSelectedNodeIds(new Set([node.id]));
+                        setDialogNodeId(node.id);
+                        setAngleEditorNodeId(null);
+                        setRepaintNodeId(node.id);
+                        setToolbarNodeId(null);
+                    }}
                     onDelete={(node) => confirmDeleteNodes(new Set([node.id]))}
                 />
 

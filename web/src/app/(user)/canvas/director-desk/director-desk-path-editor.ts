@@ -20,6 +20,7 @@ export class DirectorDeskPathEditor {
     private settings: PathEditorSettings;
     private draft: CanvasDirectorDeskMotionPath | undefined;
     private gesture: { pointerId: number; start: CanvasDirectorDeskVector3; points: CanvasDirectorDeskVector3[]; anchor?: { index: number; part: "position" | "incoming" | "outgoing" }; previous?: CanvasDirectorDeskMotionPath } | null = null;
+    private capturing = false;
     private listeners = new AbortController();
 
     /** 绑定绘制监听，使用捕获阶段阻止绘制与视角控制竞争。 */
@@ -110,7 +111,9 @@ export class DirectorDeskPathEditor {
         } else {
             this.draft = this.createPath(this.settings.tool!, point, point);
         }
-        this.canvas.setPointerCapture(event.pointerId);
+        this.capturing = true;
+        try { this.canvas.setPointerCapture(event.pointerId); } catch { /* 指针已经结束时仍保留这次手势 */ }
+        finally { this.capturing = false; }
         this.redraw();
     };
 
@@ -150,9 +153,13 @@ export class DirectorDeskPathEditor {
         this.redraw();
     };
 
-    /** 丢失指针或系统中断时恢复之前的钢笔草稿。 */
-    private pointerCancel = (): void => {
-        if (!this.gesture) return;
+    /** 系统中断才放弃草稿。松手时浏览器可能先派发丢失捕获，这时要提交而不是撤销。 */
+    private pointerCancel = (event: Event): void => {
+        if (!this.gesture || this.capturing) return;
+        if (event.type === "lostpointercapture") {
+            if (((event as PointerEvent).buttons ?? 0) === 0) this.pointerUp(event as PointerEvent);
+            return;
+        }
         this.draft = this.gesture.previous;
         this.gesture = null;
         this.setNavigation(true);

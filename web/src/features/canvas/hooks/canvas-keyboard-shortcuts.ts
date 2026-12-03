@@ -21,7 +21,7 @@ const MODIFIER_COMMANDS: Record<string, CanvasKeyboardCommand> = {
 
 /** 画布浮层容器：焦点落在这些面板里时不接管画布快捷键，交给面板自身处理。 */
 const CANVAS_KEYBOARD_PANEL_SELECTOR =
-    "[data-canvas-prompt-panel],[data-canvas-settings-popover],[data-agent-panel],.ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown";
+    "[data-canvas-prompt-panel],[data-canvas-angle-editor],[data-canvas-repaint],[data-canvas-settings-popover],[data-agent-panel],.ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown";
 
 export function resolveCanvasKeyboardCommand(input: CanvasKeyboardInput): CanvasKeyboardCommand | null {
     const key = input.key.toLowerCase();

@@ -51,6 +51,7 @@ type CanvasFlowProps = {
   onSelectionChange?: (nodeIds: string[], edgeIds: string[]) => void;
   onNodeMouseDown?: (event: React.MouseEvent, nodeId: string) => void;
   onNodeClick?: (event: React.MouseEvent, nodeId: string) => void;
+  onNodeDoubleClick?: (event: React.MouseEvent, nodeId: string) => void;
   onNodeDragStop?: (event: MouseEvent | TouchEvent, node: Node, nodes: Node[]) => void;
   onNodeDrag?: OnNodeDrag;
   onNodeContextMenu?: (event: React.MouseEvent, nodeId: string) => void;
@@ -210,6 +211,7 @@ export function CanvasFlow({
   onSelectionChange,
   onNodeMouseDown,
   onNodeClick,
+  onNodeDoubleClick,
   onNodeDragStop,
   onNodeDrag,
   onNodeContextMenu,
@@ -312,6 +314,11 @@ export function CanvasFlow({
     },
     [onNodeClick],
   );
+  const handleNodeDoubleClick = useCallback((event: React.MouseEvent, node: Node) => {
+    const target = event.target;
+    if (target instanceof Element && target.closest("input, textarea, select, button, a, [contenteditable='true'], [data-background-label], .react-flow__resize-control")) return;
+    onNodeDoubleClick?.(event, node.id);
+  }, [onNodeDoubleClick]);
 
   const handleNodeMouseDownCapture = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
@@ -399,6 +406,7 @@ export function CanvasFlow({
         onSelectionStart={handleSelectionStart}
         onSelectionEnd={handleSelectionEnd}
         onNodeClick={handleNodeClick}
+        onNodeDoubleClick={handleNodeDoubleClick}
         onNodeContextMenu={handleNodeContextMenu}
         onSelectionContextMenu={handleSelectionContextMenu}
         onEdgeClick={handleEdgeClick}

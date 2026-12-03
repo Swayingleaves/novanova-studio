@@ -247,11 +247,11 @@ export const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<N
                         ) : hasContent ? (
                             <div className="relative h-full w-full">
                                 <img src={displaySource} alt={data.title || ""} className="h-full w-full object-contain" draggable={false} onLoad={({ currentTarget }) => actions.onMediaDimensions?.(data.id, data.content.source, currentTarget.naturalWidth, currentTarget.naturalHeight)} onError={() => { if (data.content.storageKey) media.onError(); else setFailedSource(data.content.source); }} />
-                                <WatermarkBadge />
+                                <WatermarkBadge size="md" />
                             </div>
                         ) : (
-                            <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-sm" style={{ color: theme.node.placeholder }}>
-                                <ImageIcon className="size-7 opacity-35" />
+                            <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-xl" style={{ color: theme.node.placeholder }}>
+                                <ImageIcon className="size-9 opacity-35" />
                                 <span>{translate("canvas.emptyImageNode")}</span>
                             </div>
                         )}

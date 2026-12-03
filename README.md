@@ -10,6 +10,8 @@
   NovaNova Studio 一个 Agent 驱动的集 AI图片生成、AI视频生成、无限画布、自定义模型 API 、AI漫剧、AI短剧、小说解析剧本、小说转短剧、3D导演台、用户管理、积分管理于一体的企业级全流程开源平台
 </p>
 
+> 最近在重新备案，暂时无法访问
+
 <p align="center">
   <a href="https://www.novanovastudio.cn/">>>>>如果觉得部署麻烦、找便宜渠道麻烦->点我在线体验 <<<<<</a> <br>
   <a href="https://www.novanovastudio.cn/">🚀seedance系列最低4折官转API、30s 2.5按条计费🚀</a><br>

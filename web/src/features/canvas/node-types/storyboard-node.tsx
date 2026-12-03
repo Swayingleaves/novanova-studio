@@ -115,21 +115,21 @@ export const StoryboardNode = memo(function StoryboardNode({ data: rawData, sele
             >
                 <CanvasNodeTitle nodeId={data.id} title={data.title} defaultTitle={translate("canvas.storyboardScript")} onTitleChange={actions.onTitleChange} />
                 <div className="flex items-center gap-2 border-b px-3 py-2.5" style={{ borderColor: theme.node.stroke }}>
-                    <Clapperboard className="size-4" style={{ color: theme.node.activeStroke }} />
-                    <span className="text-sm font-medium" style={{ color: theme.node.text }}>
+                    <Clapperboard className="size-5" style={{ color: theme.node.activeStroke }} />
+                    <span className="text-lg font-medium" style={{ color: theme.node.text }}>
                         {translate("canvas.storyboardScript")}</span>
-                    <span className="ml-auto flex items-center gap-1 text-[11px]" style={{ color: statusColor }}>
+                    <span className="ml-auto flex items-center gap-1 text-[15px]" style={{ color: statusColor }}>
                         {running ? <LoaderCircle className="size-3.5 animate-spin" /> : null}
                         {statusText}
                     </span>
                 </div>
                 <div className="min-h-0 flex flex-1 flex-col gap-3 overflow-auto px-3 py-3">
                     <label className="block space-y-1.5">
-                        <span className="block text-[11px] font-medium" style={{ color: theme.node.muted }}>
+                        <span className="block text-[15px] font-medium" style={{ color: theme.node.muted }}>
                             {translate("canvas.shotDescription")}</span>
                         <textarea
                             rows={generated ? 2 : 4}
-                            className={`nodrag nopan nowheel block w-full resize-none select-text rounded-md border p-2 text-xs leading-5 outline-none transition focus:ring-2 ${generated ? "min-h-[52px] max-h-24" : "min-h-24"}`}
+                            className={`nodrag nopan nowheel block w-full resize-none select-text rounded-md border p-2 text-base! leading-6 outline-none transition focus:ring-2 ${generated ? "min-h-16 max-h-28" : "min-h-28"}`}
                             style={{ color: theme.node.text, background: theme.node.fill, borderColor: theme.node.stroke, caretColor: theme.node.text }}
                             placeholder={translate("canvas.describeScriptSectionShotCountPacingAndEmphasisEnter")}
                             value={instructionDraft}
@@ -145,11 +145,11 @@ export const StoryboardNode = memo(function StoryboardNode({ data: rawData, sele
                         />
                     </label>
                     <label className="block space-y-1.5">
-                        <span className="block text-[11px] font-medium" style={{ color: theme.node.muted }}>
+                        <span className="block text-[15px] font-medium" style={{ color: theme.node.muted }}>
                             {translate("canvas.visualStyle")}</span>
                         <textarea
                             rows={generated ? 2 : 3}
-                            className={`nodrag nopan nowheel block w-full resize-none select-text rounded-md border p-2 text-xs leading-5 outline-none transition focus:ring-2 ${generated ? "min-h-[52px] max-h-24" : "min-h-[72px]"}`}
+                            className={`nodrag nopan nowheel block w-full resize-none select-text rounded-md border p-2 text-base! leading-6 outline-none transition focus:ring-2 ${generated ? "min-h-16 max-h-28" : "min-h-20"}`}
                             style={{ color: theme.node.text, background: theme.node.fill, borderColor: theme.node.stroke, caretColor: theme.node.text }}
                             placeholder={translate("canvas.eGChineseAnimeKoreanComicPainterlyCinematic")}
                             value={visualStyleDraft}
@@ -165,24 +165,24 @@ export const StoryboardNode = memo(function StoryboardNode({ data: rawData, sele
                         />
                     </label>
                     <div className="flex min-w-0 items-center gap-2 border-b pb-2" style={{ borderColor: theme.node.stroke }}>
-                        <span className="shrink-0 text-[11px]" style={{ color: theme.node.muted }}>
+                        <span className="shrink-0 text-[15px]" style={{ color: theme.node.muted }}>
                             {translate("canvas.model")}</span>
                         <ModelPicker
                             config={config}
                             value={model}
                             capability="text"
-                            className="!h-7 !min-w-0 !flex-1 !rounded-md"
+                            className="h-9! min-w-0! flex-1! rounded-md!"
                             placeholder={translate("canvas.selectTextModel")}
                             onChange={(value) => actions.onStoryboardModelChange?.(data.id, value)}
                             onMissingConfig={actions.onMissingTextModelConfig}
                         />
-                        <span className="shrink-0 text-[11px] tabular-nums" style={{ color: theme.node.muted }}>
+                        <span className="shrink-0 text-[15px] tabular-nums" style={{ color: theme.node.muted }}>
                             {creditLabel}
                         </span>
                     </div>
                     {failed && data.execution.errorMessage ? (
                         <div className="space-y-2">
-                            <p className="text-xs leading-5" style={{ color: "var(--studio-danger)" }}>
+                            <p className="text-[15px] leading-6" style={{ color: "var(--studio-danger)" }}>
                                 {data.execution.errorMessage}
                             </p>
                             <RequeryFailedTaskButton taskId={data.execution.taskId} onRestarted={() => actions.onResumeFailedTask?.(data)} />
@@ -191,14 +191,14 @@ export const StoryboardNode = memo(function StoryboardNode({ data: rawData, sele
                     {generated ? (
                         <dl className="mt-auto grid grid-cols-2 overflow-hidden rounded-md border" style={{ background: theme.node.fill, borderColor: theme.node.stroke }}>
                             <div className="flex items-center justify-between gap-2 px-3 py-2">
-                                <dt className="text-[11px]" style={{ color: theme.node.muted }}>
+                                <dt className="text-[15px]" style={{ color: theme.node.muted }}>
                                     {translate("canvas.shot")}</dt>
                                 <dd className="text-lg font-semibold tabular-nums" style={{ color: theme.node.text }}>
                                     {data.storyboard.shots.length}
                                 </dd>
                             </div>
                             <div className="flex items-center justify-between gap-2 border-l px-3 py-2" style={{ borderColor: theme.node.stroke }}>
-                                <dt className="text-[11px]" style={{ color: theme.node.muted }}>
+                                <dt className="text-[15px]" style={{ color: theme.node.muted }}>
                                     {translate("canvas.assets")}</dt>
                                 <dd className="text-lg font-semibold tabular-nums" style={{ color: theme.node.text }}>
                                     {data.storyboard.assets.length}
@@ -211,7 +211,7 @@ export const StoryboardNode = memo(function StoryboardNode({ data: rawData, sele
                     {generated ? (
                         <button
                             type="button"
-                            className="nodrag nopan flex w-full items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-[filter,transform] duration-150 hover:brightness-95 active:translate-y-px motion-reduce:transition-none"
+                            className="nodrag nopan flex w-full items-center justify-center gap-2 rounded-md px-3 py-2.5 text-base! font-medium transition-[filter,transform] duration-150 hover:brightness-95 active:translate-y-px motion-reduce:transition-none"
                             style={{ background: theme.node.activeStroke, color: theme.node.panel }}
                             onClick={(event) => {
                                 event.stopPropagation();
@@ -223,7 +223,7 @@ export const StoryboardNode = memo(function StoryboardNode({ data: rawData, sele
                     ) : null}
                     <button
                         type="button"
-                        className="nodrag nopan flex w-full items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-medium transition-[filter,transform,opacity] duration-150 hover:opacity-80 active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
+                        className="nodrag nopan flex w-full items-center justify-center gap-2 rounded-md border px-3 py-2.5 text-base! font-medium transition-[filter,transform,opacity] duration-150 hover:opacity-80 active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
                         style={{ background: generated ? "transparent" : theme.node.activeStroke, color: generated ? theme.node.text : theme.node.panel, borderColor: generated ? theme.node.stroke : theme.node.activeStroke }}
                         disabled={running}
                         onClick={requestStoryboardGeneration}

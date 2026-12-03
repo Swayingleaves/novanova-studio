@@ -151,11 +151,13 @@ test("拒绝零长度路径、位置轨道冲突、越界片段和失效跟随�
 
 test("随包人体骨骼与本地缓冲引用完整，不依赖外部贴图", () => {
     const directory = new URL("../../../../../public/models/director-desk/", import.meta.url);
-    const model = JSON.parse(readFileSync(new URL("character.gltf", directory), "utf8"));
-    const names = new Set(model.nodes.map((node: { name: string }) => node.name));
-    for (const bone of ["pelvis", "spine_01", "neck_01", "Head", "upperarm_l", "upperarm_r", "lowerarm_l", "lowerarm_r", "hand_l", "hand_r", "thigh_l", "thigh_r", "calf_l", "calf_r", "foot_l", "foot_r"]) assert.ok(names.has(bone), bone);
-    for (const buffer of model.buffers) assert.equal(readFileSync(new URL(buffer.uri, directory)).byteLength, buffer.byteLength);
-    assert.equal(model.images, undefined);
+    for (const fileName of ["character.gltf", "character-female.gltf"]) {
+        const model = JSON.parse(readFileSync(new URL(fileName, directory), "utf8"));
+        const names = new Set(model.nodes.map((node: { name: string }) => node.name));
+        for (const bone of ["pelvis", "spine_01", "neck_01", "Head", "upperarm_l", "upperarm_r", "lowerarm_l", "lowerarm_r", "hand_l", "hand_r", "thigh_l", "thigh_r", "calf_l", "calf_r", "foot_l", "foot_r"]) assert.ok(names.has(bone), `${fileName} ${bone}`);
+        for (const buffer of model.buffers) assert.equal(readFileSync(new URL(buffer.uri, directory)).byteLength, buffer.byteLength);
+        assert.equal(model.images, undefined);
+    }
     assert.ok(readFileSync(new URL("License_Standard.txt", directory), "utf8").includes("CC0 1.0"));
 });
 

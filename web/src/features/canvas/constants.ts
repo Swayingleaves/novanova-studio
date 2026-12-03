@@ -142,7 +142,7 @@ export function createTextNode(input: CreateCanvasNodeInput & { text?: string })
         execution: createIdleExecution(),
         content: {
             text: input.text || "",
-            fontSize: 14,
+            fontSize: 20,
         },
     };
 }

@@ -3,9 +3,9 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { App, Modal, Segmented, Tooltip } from "antd";
-import { SkipBack, SkipForward, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Plus, RefreshCw, Scissors, Trash2, Upload, Video } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { App, Dropdown, Modal, Segmented, Tooltip } from "antd";
+import { ChevronDown, ChevronRight, Ellipsis, SkipBack, SkipForward, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Orbit, Paintbrush, Plus, RefreshCw, Scissors, Trash2, Upload, Video } from "lucide-react";
 
 import { formatAudioTime } from "@/features/storage/utils/audio-waveform";
 import { formatBytes, getDataUrlByteSize } from "@/features/generation/lib/image-utils";
@@ -64,6 +64,7 @@ type CanvasNodeHoverToolbarProps = {
     onSaveAsset: (node: CanvasNode) => void;
     onCrop: (node: CanvasNode) => void;
     onSplit: (node: CanvasNode) => void;
+    onSplitPreset: (node: CanvasNode, rows: number, columns: number) => void;
     onViewImage: (node: CanvasNode) => void;
     onReversePrompt: (node: CanvasNode) => void;
     onRetry: (node: CanvasNode) => void;
@@ -71,6 +72,8 @@ type CanvasNodeHoverToolbarProps = {
     onDelete: (node: CanvasNode) => void;
     onGenerateStoryboardVideos: (node: CanvasNode) => void;
     onTrim: (node: CanvasNode) => void;
+    onOpenAngle: (node: CanvasNode) => void;
+    onOpenRepaint: (node: CanvasNode) => void;
 };
 
 export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
@@ -81,6 +84,9 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
     const uploading = useCanvasUiStore((state) => Boolean(props.node && state.uploadingNodeIds.has(props.node.id)));
 
     const [pendingCaptures, setPendingCaptures] = useState<ReadonlySet<string>>(() => new Set());
+    const toolbarRef = useRef<HTMLDivElement>(null);
+    const [splitMenuOpen, setSplitMenuOpen] = useState(false);
+    const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
     const captureFrame = async (node: CanvasVideoNode, frame: "first" | "last", captureKey: string) => {
         setPendingCaptures((current) => new Set(current).add(captureKey));
@@ -149,7 +155,26 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
         active: tool.active,
         onClick: tool.onClick,
     }));
-    const allActions: ToolbarAction[] = hasImage ? [...baseActions, ...imageActions] : baseActions;
+    const moreActions = hasImage ? imageActions.filter((action) => action.id === "resize" || action.id === "crop") : [];
+    if (hasImage) {
+        moreActions.push({
+            id: "repaint",
+            title: translate("canvas.repaintImage"),
+            label: translate("canvas.repaint"),
+            icon: <Paintbrush className="size-4" />,
+            onClick: () => props.onOpenRepaint(node),
+        });
+    }
+    const allActions: ToolbarAction[] = hasImage ? [...baseActions, ...imageActions.filter((action) => action.id !== "resize" && action.id !== "crop")] : baseActions;
+    if (hasImage) {
+        allActions.push({
+            id: "angle",
+            title: translate("canvas.multiAngleTitle"),
+            label: translate("canvas.multiAngle"),
+            icon: <Orbit className="size-4" />,
+            onClick: () => props.onOpenAngle(node),
+        });
+    }
     if (isVideoNode(node) && hasVideo) {
         for (const frame of ["first", "last"] as const) {
             const label = translate(frame === "first" ? "canvas.captureFirstFrame" : "canvas.captureLastFrame");
@@ -169,15 +194,32 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
 
     return (
         <div
+            ref={toolbarRef}
             className="absolute z-[70] flex w-max flex-wrap gap-0.5 overflow-hidden rounded-[18px] border p-1 text-[15px] shadow-[0_8px_28px_rgba(15,23,42,.18)]"
             data-canvas-no-zoom
             style={{ left, top, maxWidth: "min(410px, calc(100vw - 32px))", transform: "translate(-50%, -100%)", background: theme.node.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
             onMouseEnter={() => props.onKeep(node.id)}
-            onMouseLeave={props.onLeave}
+            onMouseLeave={() => { if (!splitMenuOpen && !moreMenuOpen) props.onLeave(); }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
         >
-            {allActions.map((action) => (
+            {allActions.map((action) => action.id === "split" ? (
+                <SplitGridMenu
+                    key={action.id}
+                    label={action.label}
+                    title={action.title}
+                    icon={action.icon}
+                    disabled={uploading}
+                    open={splitMenuOpen}
+                    onOpenChange={(next) => {
+                        setSplitMenuOpen(next);
+                        if (next) props.onKeep(node.id);
+                        else if (!toolbarRef.current?.matches(":hover")) props.onLeave();
+                    }}
+                    onPreset={(rows, columns) => props.onSplitPreset(node, rows, columns)}
+                    onCustom={() => props.onSplit(node)}
+                />
+            ) : (
                 <ToolbarActionButton
                     key={action.id}
                     {...action}
@@ -186,6 +228,18 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
                     showLabel
                 />
             ))}
+            {moreActions.length ? (
+                <ImageMoreMenu
+                    disabled={uploading}
+                    open={moreMenuOpen}
+                    actions={moreActions}
+                    onOpenChange={(next) => {
+                        setMoreMenuOpen(next);
+                        if (next) props.onKeep(node.id);
+                        else if (!toolbarRef.current?.matches(":hover")) props.onLeave();
+                    }}
+                />
+            ) : null}
         </div>
     );
 }
@@ -426,6 +480,108 @@ function readNodeTypeLabel(type: CanvasNodeKind) {
     if (type === "directorDesk") return translate("canvas.3DDirectorDesk");
     if (type === "background") return translate("canvas.background");
     return translate("canvas.video");
+}
+
+const GRID_SPLIT_PRESETS = [
+    { rows: 2, columns: 2, label: "canvas.gridSplit4" },
+    { rows: 3, columns: 3, label: "canvas.gridSplit9" },
+    { rows: 4, columns: 4, label: "canvas.gridSplit16" },
+    { rows: 5, columns: 5, label: "canvas.gridSplit25" },
+] as const;
+
+function SplitGridMenu({ label, title, icon, disabled, open, onOpenChange, onPreset, onCustom }: {
+    label: string;
+    title: string;
+    icon: ReactNode;
+    disabled: boolean;
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    onPreset: (rows: number, columns: number) => void;
+    onCustom: () => void;
+}) {
+    const translate = useTranslation();
+    const theme = useCanvasTheme();
+    return (
+        <Dropdown open={open} disabled={disabled} trigger={["click"]} placement="bottomLeft" onOpenChange={onOpenChange} styles={{ root: { padding: 0 } }} popupRender={() => (
+            <div
+                data-canvas-no-zoom
+                className="w-40 rounded-xl border p-1 shadow-lg"
+                style={{ background: theme.node.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
+            >
+                {GRID_SPLIT_PRESETS.map((preset) => (
+                    <GridSplitMenuRow key={preset.label} label={translate(preset.label)} onClick={() => { onOpenChange(false); onPreset(preset.rows, preset.columns); }} />
+                ))}
+                <GridSplitMenuRow label={translate("canvas.gridSplitCustom")} trailing={<ChevronRight className="size-3.5" style={{ color: theme.node.muted }} />} onClick={() => { onOpenChange(false); onCustom(); }} />
+            </div>
+        )}>
+            <button
+                type="button"
+                disabled={disabled}
+                aria-label={title}
+                aria-haspopup="menu"
+                aria-expanded={open}
+                className="relative flex h-12 min-w-[78px] shrink-0 items-center justify-center whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-40"
+            >
+                <span className="flex h-9 items-center gap-1.5 rounded-lg px-1.5 transition" style={open ? { background: theme.toolbar.itemHover } : undefined} onMouseEnter={(event) => { if (!open && !disabled) event.currentTarget.style.background = theme.toolbar.itemHover; }} onMouseLeave={(event) => { if (!open) event.currentTarget.style.background = ""; }}>
+                    {icon}
+                    <span>{label}</span>
+                    <ChevronDown className={`size-3.5 transition-transform ${open ? "rotate-180" : ""}`} style={{ color: theme.node.muted }} />
+                </span>
+            </button>
+        </Dropdown>
+    );
+}
+
+function ImageMoreMenu({ actions, disabled, open, onOpenChange }: { actions: ToolbarAction[]; disabled: boolean; open: boolean; onOpenChange: (open: boolean) => void }) {
+    const translate = useTranslation();
+    const theme = useCanvasTheme();
+    return (
+        <Dropdown open={open} disabled={disabled} trigger={["click"]} placement="bottomRight" onOpenChange={onOpenChange} styles={{ root: { padding: 0 } }} popupRender={() => (
+            <div data-canvas-no-zoom className="min-w-36 rounded-xl border p-1 shadow-lg" style={{ background: theme.node.panel, borderColor: theme.toolbar.border, color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+                {actions.map((action) => (
+                    <button
+                        key={action.id}
+                        type="button"
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm!"
+                        style={{ color: action.active ? theme.toolbar.activeText : theme.node.text, background: action.active ? theme.toolbar.activeBg : "transparent" }}
+                        onMouseEnter={(event) => { if (!action.active) event.currentTarget.style.background = theme.toolbar.itemHover; }}
+                        onMouseLeave={(event) => { if (!action.active) event.currentTarget.style.background = "transparent"; }}
+                        onClick={() => { onOpenChange(false); action.onClick(); }}
+                    >
+                        {action.icon}
+                        <span>{action.label}</span>
+                    </button>
+                ))}
+            </div>
+        )}>
+            <button type="button" disabled={disabled} aria-label={translate("canvas.moreActions")} aria-haspopup="menu" aria-expanded={open} className="relative flex h-12 min-w-[78px] shrink-0 items-center justify-center whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-40">
+                <span className="flex h-9 items-center gap-1.5 rounded-lg px-1.5 transition" style={open ? { background: theme.toolbar.itemHover } : undefined} onMouseEnter={(event) => { if (!open && !disabled) event.currentTarget.style.background = theme.toolbar.itemHover; }} onMouseLeave={(event) => { if (!open) event.currentTarget.style.background = ""; }}>
+                    <Ellipsis className="size-4" />
+                    <span>{translate("canvas.moreActions")}</span>
+                    <ChevronDown className={`size-3.5 transition-transform ${open ? "rotate-180" : ""}`} style={{ color: theme.node.muted }} />
+                </span>
+            </button>
+        </Dropdown>
+    );
+}
+
+function GridSplitMenuRow({ label, trailing, onClick }: { label: string; trailing?: ReactNode; onClick: () => void }) {
+    const theme = useCanvasTheme();
+    return (
+        <button
+            type="button"
+            className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-sm!"
+            style={{ color: theme.node.text }}
+            onMouseEnter={(event) => { event.currentTarget.style.background = theme.toolbar.itemHover; }}
+            onMouseLeave={(event) => { event.currentTarget.style.background = "transparent"; }}
+            onClick={onClick}
+        >
+            <span>{label}</span>
+            {trailing}
+        </button>
+    );
 }
 
 function ToolbarActionButton({ title, label, icon, onClick, showLabel, active = false, danger = false, disabled = false, loadingLabel }: ToolbarAction & { showLabel: boolean }) {

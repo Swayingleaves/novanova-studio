@@ -582,6 +582,8 @@ CREATE INDEX idx_skills_owner
 
 企业版 `V92__Add_Skill_Market.sql`、社区版 `V93__Add_Skill_Market.sql` 增加市场分类、介绍、适合人群、使用步骤、作者和审核状态。已有技能视为官方已发布；名称为「电商商品图片制作」的图片技能补充分类 `ecommerce`。画布设定图 `category` 为空，不出现在市场。用户新建技能默认 `private`，提交后进入 `pending`，管理员通过后才为 `published`。作者修改已发布技能会退回 `pending`。
 
+企业版 `V131__Add_Builtin_Market_Skills.sql`、社区版 `V132__Add_Builtin_Market_Skills.sql` 写入 8 条官方市场技能，`owner_user_id` 为空、`review_status` 为 `published`。电商分类为白底商品主图（`ecommerce-white-bg`）、商品场景图（`ecommerce-scene`）、卖点详情切片（`ecommerce-selling-points`）；图片分类为海报与封面（`poster-cover`）；人像分类为形象照（`portrait-headshot`）、换装定妆（`portrait-outfit`）；视频分类为静图动起来（`still-to-video`）；爆款复刻分类为复刻封面构图（`viral-cover-replica`）。这些 `workflow_id` 都未注册为视频工作流，仍由主 Agent 按技能提示词多轮引导，每轮只创建 1 个生成任务。卖点详情切片按卖点逐张确认，用户回复「下一个」后再生成剩余卖点。
+
 ### `skill_favorites`
 
 | 字段 | 类型 | 说明 |

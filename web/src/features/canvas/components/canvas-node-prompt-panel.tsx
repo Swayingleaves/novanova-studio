@@ -65,6 +65,8 @@ type CanvasNodePromptPanelProps = {
     mentionReferences?: CanvasResourceReference[];
     onImageSettingsOpenChange?: (open: boolean) => void;
     canGenerateWithoutPrompt?: boolean;
+    /** 重绘等临时指令使用独立草稿，不读取、也不写回节点提示词。 */
+    isolatedPrompt?: boolean;
 };
 
 export function CanvasNodePromptPanel({
@@ -83,6 +85,7 @@ export function CanvasNodePromptPanel({
     mentionReferences = [],
     onImageSettingsOpenChange,
     canGenerateWithoutPrompt = false,
+    isolatedPrompt = false,
 }: CanvasNodePromptPanelProps) {
     const translate = useTranslation();
     const globalConfig = useEffectiveConfig();
@@ -141,7 +144,7 @@ export function CanvasNodePromptPanel({
         let audioIndex = 0;
         return references.map((item) => (item.reference.kind === "audio" ? { ...item, reference: { ...item.reference, label: translate("canvas.audio_770332", { value0: ++audioIndex }) } } : item));
     }, [mentionReferences, node, translate.locale]);
-    const [prompt, setPrompt] = useState(nodePrompt);
+    const [prompt, setPrompt] = useState(isolatedPrompt ? "" : nodePrompt);
     const filteredMentionCandidates = useMemo(() => {
         const query = mentionQuery.trim().toLowerCase();
         // 图片/视频节点的 @ 仅允许引用与当前节点关联的素材（连线素材及节点已保存的参考素材）。
@@ -221,6 +224,12 @@ export function CanvasNodePromptPanel({
     }, [node.id]);
 
     useEffect(() => {
+        if (!isolatedPrompt) return;
+        setPrompt("");
+    }, [isolatedPrompt, node.id]);
+
+    useEffect(() => {
+        if (isolatedPrompt) return;
         if (nodePrompt) {
             setPrompt(nodePrompt);
             return;
@@ -231,7 +240,7 @@ export function CanvasNodePromptPanel({
             return;
         }
         setPrompt("");
-    }, [isEditingExistingContent, node.id, nodePrompt]);
+    }, [isolatedPrompt, isEditingExistingContent, node.id, nodePrompt]);
 
     // 从连线及节点关联素材中提取标签，用于点击缩略图或 @ 选择后生成引用芯片
     const editorReferences = useMemo(() => {
@@ -255,7 +264,7 @@ export function CanvasNodePromptPanel({
     const updatePrompt = (value: string) => {
         setPrompt(value);
         // 文本节点正文不写回；已有图片内容时输入框是修改指令，同样不写回
-        if (!isTextNode(node) && !isEditingExistingContent) onPromptChange(node.id, value);
+        if (!isolatedPrompt && !isTextNode(node) && !isEditingExistingContent) onPromptChange(node.id, value);
     };
     const canSubmit = Boolean(prompt.trim()) || canGenerateWithoutPrompt;
     const filteredStyles = useMemo(() => filterGenerationStyles(styleCatalog.styles, styleQuery), [styleCatalog.styles, styleQuery, translate.locale]);
@@ -308,7 +317,7 @@ export function CanvasNodePromptPanel({
     const applyPromptFromLibrary = (value: string) => {
         libraryPromptRef.current = value;
         setPrompt(value);
-        if (!isTextNode(node) && !isEditingExistingContent) onPromptChange(node.id, value);
+        if (!isolatedPrompt && !isTextNode(node) && !isEditingExistingContent) onPromptChange(node.id, value);
     };
 
     const submit = () => {
@@ -503,7 +512,7 @@ export function CanvasNodePromptPanel({
                 prompt={prompt}
                 requiredLabels={requiredLabels}
                 references={editorReferences}
-                placeholder={promptPlaceholder(mode, hasImageContent, hasTextContent)}
+                placeholder={isolatedPrompt ? translate("canvas.repaintPromptPlaceholder") : promptPlaceholder(mode, hasImageContent, hasTextContent)}
                 theme={theme}
                 onChange={updatePrompt}
                 onBlur={handleBlur}

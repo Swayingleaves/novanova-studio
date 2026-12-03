@@ -39,9 +39,9 @@ export const DirectorDeskNode = memo(function DirectorDeskNode({ data: rawData, 
             >
                 <CanvasNodeTitle nodeId={data.id} title={data.title} defaultTitle={translate("canvas.3DDirectorDesk")} onTitleChange={actions.onTitleChange} />
                 <div className="flex items-center gap-2 border-b px-3 py-2.5" style={{ borderColor: theme.node.stroke }}>
-                    <Box className="size-4" style={{ color: theme.node.activeStroke }} aria-hidden="true" />
-                    <span className="text-sm font-medium">{translate("canvas.3DDirectorDesk")}</span>
-                    <span className="ml-auto text-[11px]" style={{ color: theme.node.muted }}>
+                    <Box className="size-5" style={{ color: theme.node.activeStroke }} aria-hidden="true" />
+                    <span className="text-lg font-medium">{translate("canvas.3DDirectorDesk")}</span>
+                    <span className="ml-auto text-[15px]" style={{ color: theme.node.muted }}>
                         {translate("canvas.revision")}{data.director.projectRevision}
                     </span>
                 </div>
@@ -52,28 +52,28 @@ export const DirectorDeskNode = memo(function DirectorDeskNode({ data: rawData, 
                             style={{ backgroundImage: `linear-gradient(${theme.directorDesk.grid} 1px, transparent 1px), linear-gradient(90deg, ${theme.directorDesk.grid} 1px, transparent 1px)`, backgroundSize: "24px 24px" }}
                         />
                         <Box aria-hidden="true" className="absolute left-1/2 top-1/2 size-10 -translate-x-1/2 -translate-y-1/2" style={{ color: theme.node.activeStroke }} />
-                        <div className="absolute left-1/2 top-2 flex -translate-x-1/2 items-center gap-1 rounded px-2 py-1 text-[10px]" style={{ background: theme.node.panel, color: theme.node.muted }}>
-                            <Camera className="size-3" aria-hidden="true" />
+                        <div className="absolute left-1/2 top-2 flex -translate-x-1/2 items-center gap-1.5 rounded px-2.5 py-1 text-[15px]" style={{ background: theme.node.panel, color: theme.node.muted }}>
+                            <Camera className="size-4" aria-hidden="true" />
                             {camera?.name || translate("canvas.noCameraSelected")}
                         </div>
-                        <div className="absolute bottom-2 left-2 flex items-center gap-1 text-[10px]" style={{ color: theme.node.muted }}>
-                            <KeyRound className="size-3" aria-hidden="true" />
+                        <div className="absolute bottom-2 left-2 flex items-center gap-1.5 text-[15px]" style={{ color: theme.node.muted }}>
+                            <KeyRound className="size-4" aria-hidden="true" />
                             {keyframeCount} {translate("canvas.keyframes_2e317f")}</div>
                     </div>
                 </div>
-                <div className="grid grid-cols-3 gap-2 border-t px-3 py-2.5 text-[11px]" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
+                <div className="grid grid-cols-3 gap-2 border-t px-3 py-2.5 text-[15px]" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
                     <span>
-                        <strong className="mr-1 text-sm" style={{ color: theme.node.text }}>
+                        <strong className="mr-1 text-lg" style={{ color: theme.node.text }}>
                             {project.objects.length}
                         </strong>
                         {translate("canvas.object")}</span>
                     <span>
-                        <strong className="mr-1 text-sm" style={{ color: theme.node.text }}>
+                        <strong className="mr-1 text-lg" style={{ color: theme.node.text }}>
                             {project.cameras.length}
                         </strong>
                         {translate("canvas.camera")}</span>
                     <span>
-                        <strong className="mr-1 text-sm" style={{ color: theme.node.text }}>
+                        <strong className="mr-1 text-lg" style={{ color: theme.node.text }}>
                             {(project.timeline.durationMilliseconds / 1000).toFixed(1)}s
                         </strong>
                         {translate("canvas.duration")}</span>
@@ -82,6 +82,8 @@ export const DirectorDeskNode = memo(function DirectorDeskNode({ data: rawData, 
                     <Button
                         type="primary"
                         block
+                        size="large"
+                        className="text-base!"
                         icon={<ExternalLink className="size-4" />}
                         onClick={(event) => {
                             event.stopPropagation();
