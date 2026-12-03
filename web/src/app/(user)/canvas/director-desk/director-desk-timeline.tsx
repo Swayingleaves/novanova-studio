@@ -3,7 +3,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { Button, InputNumber, Tooltip } from "antd";
-import type { ReactNode } from "react";
+import { useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Pause, Play, Repeat2, RotateCcw, StepBack, StepForward } from "lucide-react";
 import type { CanvasDirectorDeskProject } from "@/features/canvas/types";
 import { useCanvasTheme } from "@/features/canvas/components/canvas-theme-provider";
@@ -20,6 +20,23 @@ export function DirectorDeskTimeline({ project, timeMilliseconds, playing, loop,
 }) {
     const translate = useTranslation();
     const theme = useCanvasTheme();
+    const footerRef = useRef<HTMLElement>(null);
+    const dragRef = useRef<{ y: number; height: number } | null>(null);
+    const [tracksHeight, setTracksHeight] = useState(210);
+    const clampTracksHeight = (height: number) => {
+        const workspace = footerRef.current?.parentElement?.clientHeight || 720;
+        const max = Math.max(120, workspace - 260);
+        return Math.round(Math.min(max, Math.max(120, height)));
+    };
+    const startResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+        if (event.button !== 0) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        dragRef.current = { y: event.clientY, height: tracksHeight };
+    };
+    const moveResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+        if (!dragRef.current) return;
+        setTracksHeight(clampTracksHeight(dragRef.current.height + dragRef.current.y - event.clientY));
+    };
     const duration = project.timeline.durationMilliseconds;
     const frame = Math.round(timeMilliseconds * 30 / 1000);
     const rows = [
@@ -28,7 +45,10 @@ export function DirectorDeskTimeline({ project, timeMilliseconds, playing, loop,
     ];
     const button = (label: string, icon: ReactNode, action: () => void, active = false) => <Tooltip title={label}><Button size="small" type={active ? "primary" : "text"} disabled={disabled} icon={icon} aria-label={label} onClick={action} /></Tooltip>;
     const marker = (id: string, time: number, title: string, top: number, shape: "circle" | "diamond") => <Tooltip key={id} title={translate("directorDesk.s_31a6df", { value0: title, value1: (time / 1000).toFixed(2) })}><button type="button" disabled={disabled} aria-label={translate("directorDesk.jumpToS", { value0: title, value1: (time / 1000).toFixed(2) })} className={`absolute z-10 size-2 -translate-x-1/2 border ${shape === "circle" ? "rounded-full" : "rotate-45"}`} style={{ left: `${time / duration * 100}%`, top, background: theme.node.activeStroke, borderColor: theme.node.panel }} onClick={() => onSeek(time)} /></Tooltip>;
-    return <footer className="shrink-0 border-t px-4 py-2" style={{ borderColor: theme.node.stroke }}>
+    return <footer ref={footerRef} className="relative shrink-0 border-t px-4 py-2" style={{ borderColor: theme.node.stroke }}>
+        <div role="separator" aria-orientation="horizontal" aria-label={translate("directorDesk.resizeTimeline")} aria-valuemin={120} aria-valuenow={tracksHeight} tabIndex={0} className="absolute inset-x-0 -top-1 z-30 h-3 cursor-ns-resize touch-none" onPointerDown={startResize} onPointerMove={moveResize} onPointerUp={() => { dragRef.current = null; }} onPointerCancel={() => { dragRef.current = null; }} onKeyDown={(event) => { if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return; event.preventDefault(); setTracksHeight((height) => clampTracksHeight(height + (event.key === "ArrowUp" ? 32 : -32))); }}>
+            <span className="pointer-events-none absolute left-1/2 top-1/2 h-1 w-10 -translate-x-1/2 -translate-y-1/2 rounded-full" style={{ background: theme.node.muted }} />
+        </div>
         <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
             {button(playing ? translate("directorDesk.pausePreviewSpace") : translate("directorDesk.playPreviewSpace"), playing ? <Pause className="size-4" /> : <Play className="size-4" />, () => onPlayingChange(!playing))}
             {button(translate("directorDesk.previousFrame"), <StepBack className="size-4" />, () => { onPlayingChange(false); onSeek(Math.max(0, (frame - 1) * 1000 / 30)); })}
@@ -40,7 +60,7 @@ export function DirectorDeskTimeline({ project, timeMilliseconds, playing, loop,
             <span className="text-[var(--studio-muted)]">{translate("directorDesk.30Fps")}</span>
             <span className="text-[var(--studio-muted)]">{translate("directorDesk.dragClipEdgesToAdjustTimeRightClickTo")}</span>
         </div>
-        <div className="max-h-[210px] overflow-y-auto overflow-x-hidden">
+        <div className="overflow-y-auto overflow-x-hidden" style={{ height: tracksHeight }}>
             <div className="grid grid-cols-[112px_minmax(0,1fr)] items-center">
                 <span className="text-xs text-[var(--studio-muted)]">{translate("directorDesk.timelineTracks")}</span>
                 <div className="min-w-0 px-2"><input className="block w-full accent-[var(--studio-action)]" type="range" min={0} max={Math.round(duration * 30 / 1000)} step={1} value={frame} aria-label={translate("directorDesk.directorTimelinePlayhead")} disabled={disabled} onChange={(event) => { onPlayingChange(false); onSeek(Number(event.target.value) * 1000 / 30); }} />

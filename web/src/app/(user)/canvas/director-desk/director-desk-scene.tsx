@@ -16,6 +16,7 @@ import { getImageBlob } from "@/features/storage/services/image-storage";
 import { useCanvasTheme } from "@/features/canvas/components/canvas-theme-provider";
 import type { CanvasDirectorDeskAsset, CanvasDirectorDeskCamera, CanvasDirectorDeskJoint, CanvasDirectorDeskMotionPath, CanvasDirectorDeskObject, CanvasDirectorDeskPose, CanvasDirectorDeskProject, CanvasDirectorDeskTransform, CanvasDirectorDeskVector3 } from "@/features/canvas/types";
 import { DirectorDeskPathEditor, type PathEditorSettings } from "./director-desk-path-editor";
+import { createDirectorDeskScene } from "./director-desk-scenes";
 import { DIRECTOR_DESK_JOINTS, evaluateCharacterAction } from "./director-desk-pose";
 import { evaluateDirectorDeskProject } from "./director-desk-evaluator";
 import { encodeDirectorDeskVideo } from "./director-desk-video-export";
@@ -251,6 +252,14 @@ export const DirectorDeskScene = forwardRef<DirectorDeskSceneHandle, SceneProps>
             const key = new Three.DirectionalLight(0xffffff, 2.5);
             key.position.set(4, 8, 5);
             key.castShadow = true;
+            key.shadow.mapSize.set(1024, 1024);
+            key.shadow.bias = -0.0006;
+            key.shadow.camera.near = 0.5;
+            key.shadow.camera.far = 40;
+            key.shadow.camera.left = -20;
+            key.shadow.camera.right = 20;
+            key.shadow.camera.top = 20;
+            key.shadow.camera.bottom = -20;
             scene.add(key, new Three.HemisphereLight(0xd5e8ff, 0x263242, 2));
             const listeners = new AbortController();
             const pathEditor = new DirectorDeskPathEditor(canvas, camera, latest.current.pathSettings,
@@ -364,7 +373,7 @@ async function synchronize(runtime: SceneRuntime, props: SceneProps, colors: { b
     }
     for (const object of props.objects) {
         let root = runtime.roots.get(object.id);
-        const identity = object.kind + ":" + (object.assetId || (object.kind === "character" ? characterTemplate(object.characterPreset).key : ""));
+        const identity = object.kind + ":" + (object.assetId || (object.kind === "character" ? characterTemplate(object.characterPreset).key : object.kind === "scene" ? object.scenePreset || "street" : ""));
         if (root && root.userData.identity !== identity) { runtime.gizmo.detach(); runtime.scene.remove(root); disposeInstance(root); runtime.roots.delete(object.id); root = undefined; }
         if (!root) {
             const created = await createSceneObject(runtime, object);
@@ -469,13 +478,15 @@ async function createSceneObject(runtime: SceneRuntime, object: CanvasDirectorDe
     } else if (object.kind === "ground") {
         // 地面只保留场景基准，不绘制实体色块；编辑网格由辅助图层显示。
         root = new Three.Group();
+    } else if (object.kind === "scene") {
+        root = createDirectorDeskScene(object.scenePreset);
     } else {
         const material = new Three.MeshStandardMaterial({ color: object.kind === "sphere" ? 0xf0a43c : 0x4385ad, roughness: 0.75 });
         const geometry = object.kind === "sphere" ? new Three.SphereGeometry(0.55, 24, 16) : new Three.BoxGeometry(1, 1, 1);
         root = new Three.Mesh(geometry, material);
     }
     root.userData.objectId = object.id;
-    root.traverse((child) => { if (child instanceof Three.Mesh) { child.castShadow = object.kind !== "ground"; child.receiveShadow = true; } });
+    root.traverse((child) => { if (child instanceof Three.Mesh) { child.castShadow = object.kind !== "ground" && !child.userData.floor; child.receiveShadow = true; } });
     return root;
 }
 

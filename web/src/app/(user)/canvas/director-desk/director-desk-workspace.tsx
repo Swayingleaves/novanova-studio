@@ -5,7 +5,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Button, InputNumber, Modal, Segmented, Select, Tabs, Tooltip } from "antd";
-import { Box, Camera, Circle, Cuboid, Download, Image as ImageIcon, KeyRound, Move, PersonStanding, Plus, RotateCw, Scaling, Square, Trash2, Upload, X } from "lucide-react";
+import { Box, Building2, Camera, Circle, Cuboid, Download, Image as ImageIcon, KeyRound, Move, PersonStanding, Plus, RotateCw, Scaling, Square, Trash2, Upload, X } from "lucide-react";
 import { saveAs } from "file-saver";
 import { nanoid } from "nanoid";
 
@@ -13,13 +13,14 @@ import { useCanvasTheme } from "../../../../features/canvas/components/canvas-th
 import { uploadMediaFile, type UploadedFile } from "../../../../features/storage/services/file-storage";
 import { uploadImage, type UploadedImage } from "../../../../features/storage/services/image-storage";
 import { createMediaDownloadFileName } from "../../../../features/storage/services/media-download-name";
-import type { CanvasDirectorDeskJoint, CanvasDirectorDeskMotionPath, CanvasDirectorDeskPathKind, CanvasDirectorDeskPose, CanvasDirectorDeskActionPreset, CanvasDirectorDeskAsset, CanvasDirectorDeskCamera, CanvasDirectorDeskCharacterPreset, CanvasDirectorDeskExportSource, CanvasDirectorDeskKeyframe, CanvasDirectorDeskNode, CanvasDirectorDeskObject, CanvasDirectorDeskObjectKind, CanvasDirectorDeskProject, CanvasDirectorDeskTransform, CanvasDirectorDeskVector3 } from "../../../../features/canvas/types";
+import type { CanvasDirectorDeskJoint, CanvasDirectorDeskMotionPath, CanvasDirectorDeskPathKind, CanvasDirectorDeskPose, CanvasDirectorDeskActionPreset, CanvasDirectorDeskAsset, CanvasDirectorDeskCamera, CanvasDirectorDeskCharacterPreset, CanvasDirectorDeskExportSource, CanvasDirectorDeskKeyframe, CanvasDirectorDeskNode, CanvasDirectorDeskObject, CanvasDirectorDeskObjectKind, CanvasDirectorDeskProject, CanvasDirectorDeskScenePreset, CanvasDirectorDeskTransform, CanvasDirectorDeskVector3 } from "../../../../features/canvas/types";
 import { evaluateDirectorDeskProject, readDirectorDeskPoseAdjustment, validateDirectorDeskProject } from "./director-desk-evaluator";
 import { createNeutralPose } from "./director-desk-pose";
 import { removeDirectorDeskObjects } from "./director-desk-object-editing";
 import { evaluateMotionPath, findMotionPathAtTime, translateMotionPath, upsertMotionPath } from "./director-desk-motion-path";
 import { editDirectorDeskTimelineSegment, findActiveTimelineSegment, getEmptyTimelineInterval, setTimelineCharacterAction, type DirectorDeskTimelineSegmentReference, type TimelineInterval } from "./director-desk-timeline-segments";
-import { DIRECTOR_DESK_CHARACTER_PRESETS, DirectorDeskAddMenu } from "./director-desk-add-menu";
+import { DIRECTOR_DESK_CHARACTER_PRESETS, DirectorDeskAddMenu, DirectorDeskSceneMenu } from "./director-desk-add-menu";
+import { DIRECTOR_DESK_SCENE_PRESETS, placeDirectorDeskScene } from "./director-desk-scenes";
 import { DirectorDeskPathPanel, DirectorDeskPosePanel, DirectorDeskVectorInput, setMotionPathHeight } from "./director-desk-inspector";
 import { DirectorDeskTimeline } from "./director-desk-timeline";
 import { DirectorDeskScene, type DirectorDeskSceneHandle, type DirectorDeskTransformMode } from "./director-desk-scene";
@@ -41,6 +42,7 @@ const createObjectLabels = (translator: typeof translate = translate): Record<Ca
     get sphere() { return translator("directorDesk.sphere"); },
     get character() { return translator("directorDesk.mannequin"); },
     get glb() { return translator("directorDesk.gLBProp"); },
+    get scene() { return translator("directorDesk.scene"); },
 });
 
 /** 导演台原生编辑器的首版工作区，负责工程编辑、时间轴预览和可复现求值。 */
@@ -225,6 +227,25 @@ export function DirectorDeskWorkspace({ open, projectId, node, onClose, onChange
             visible: true,
             locked: false,
             track: { position: [], rotation: [], actionClips: [] },
+        };
+        updateProject((current) => ({ ...current, objects: [...current.objects, object] }));
+        setEditingCameraId(null);
+        setSelectedObjectId(id);
+    };
+    const addScene = (presetId: CanvasDirectorDeskScenePreset) => {
+        const preset = DIRECTOR_DESK_SCENE_PRESETS.find((item) => item.id === presetId);
+        if (!preset) return;
+        const scenes = project.objects.filter((item) => item.kind === "scene");
+        const id = `scene-${nanoid(8)}`;
+        const object: CanvasDirectorDeskObject = {
+            id,
+            name: `${translate(preset.label)} ${scenes.filter((item) => item.scenePreset === presetId).length + 1}`,
+            kind: "scene",
+            scenePreset: presetId,
+            transform: { position: placeDirectorDeskScene(project.objects, presetId, selectedObjectId), rotation: { x: 0, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 } },
+            visible: true,
+            locked: false,
+            track: { position: [], rotation: [] },
         };
         updateProject((current) => ({ ...current, objects: [...current.objects, object] }));
         setEditingCameraId(null);
@@ -634,6 +655,7 @@ export function DirectorDeskWorkspace({ open, projectId, node, onClose, onChange
                         </div>
                         <fieldset disabled={videoExporting || playing} className="shrink-0 space-y-1 border-t px-2 py-2" style={{ borderColor: theme.node.stroke }}>
                             <DirectorDeskAddMenu disabled={videoExporting || playing} onUpload={() => addObject("glb")} onCharacter={addCharacter} onCrowd={addCrowd} onGeometry={addObject} />
+                            <DirectorDeskSceneMenu disabled={videoExporting || playing} onScene={addScene} />
                             <Button type="text" size="small" block className="justify-start! px-2! text-xs!" icon={<Plus className="size-3.5" />} onClick={() => {
                                 const id = "camera-" + nanoid(8);
                                 updateProject((current) => ({ ...current, selectedCameraId: id, cameras: [...current.cameras, { id, name: translate("directorDesk.camera_5b6671", { value0: current.cameras.length + 1 }), position: { x: 4, y: 3, z: 6 }, target: { x: 0, y: 1, z: 0 }, fieldOfView: 42, keyframes: [] }] }));
@@ -701,6 +723,7 @@ function SceneRow({ selected, disabled, icon, label, onClick, action }: { select
 /** 物体种类对应的列表图标。 */
 function sceneObjectIcon(kind: CanvasDirectorDeskObjectKind) {
     if (kind === "character") return <PersonStanding className="size-3.5" />;
+    if (kind === "scene") return <Building2 className="size-3.5" />;
     if (kind === "sphere") return <Circle className="size-3.5" />;
     if (kind === "ground") return <Square className="size-3.5" />;
     return <Cuboid className="size-3.5" />;

@@ -487,7 +487,10 @@ export interface CanvasDirectorDeskMotionPath {
 }
 
 /** 导演台可恢复的基础场景对象与骨骼角色。 */
-export type CanvasDirectorDeskObjectKind = "ground" | "cube" | "sphere" | "character" | "glb";
+export type CanvasDirectorDeskObjectKind = "ground" | "cube" | "sphere" | "character" | "glb" | "scene";
+
+/** 内置布景。几何在运行时生成，不写入模型文件。 */
+export type CanvasDirectorDeskScenePreset = "street" | "home" | "courtyard" | "hospital" | "school" | "concert" | "office";
 
 /** 角色体型预设。场景仍使用同一套人体，比例写在对象缩放上。 */
 export type CanvasDirectorDeskCharacterPreset = "standardMale" | "standardFemale" | "muscular" | "slender" | "youth" | "child" | "broad" | "chibi";
@@ -538,6 +541,8 @@ export interface CanvasDirectorDeskObject {
     assetId?: string;
     /** 添加角色时选择的体型。未设置时保持模型原始比例。 */
     characterPreset?: CanvasDirectorDeskCharacterPreset;
+    /** 添加场景时选择的布景。仅 kind 为 scene 时使用。 */
+    scenePreset?: CanvasDirectorDeskScenePreset;
     pose?: CanvasDirectorDeskPose;
     track?: CanvasDirectorDeskObjectTrack;
 }

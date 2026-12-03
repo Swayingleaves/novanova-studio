@@ -3,9 +3,10 @@
 import type { TranslationKey } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 import { useCanvasTheme } from "@/features/canvas/components/canvas-theme-provider";
-import type { CanvasDirectorDeskCharacterPreset, CanvasDirectorDeskVector3 } from "@/features/canvas/types";
+import type { CanvasDirectorDeskCharacterPreset, CanvasDirectorDeskScenePreset, CanvasDirectorDeskVector3 } from "@/features/canvas/types";
 import { Button, Dropdown } from "antd";
-import { Box, ChevronRight, PersonStanding, Plus, Upload, Users } from "lucide-react";
+import { Box, Briefcase, ChevronRight, Cross, GraduationCap, House, Mic, PersonStanding, Plus, Signpost, Trees, Upload, Users } from "lucide-react";
+import { DIRECTOR_DESK_SCENE_PRESETS } from "./director-desk-scenes";
 import { useState, type ReactNode } from "react";
 
 /** 男性、女性、少年、儿童各用一套网格；健硕、纤细、宽厚和二头身只在对应网格上缩放。 */
@@ -65,5 +66,24 @@ export function DirectorDeskAddMenu({ disabled, onUpload, onCharacter, onCrowd, 
         </div>
     </div>}>
         <Button type="text" size="small" block disabled={disabled} className="justify-start! px-2! text-xs!" icon={<Plus className="size-3.5" />}>{translate("directorDesk.addCharacter")}</Button>
+    </Dropdown>;
+}
+
+const SCENE_ICONS = { street: Signpost, home: House, courtyard: Trees, hospital: Cross, school: GraduationCap, concert: Mic, office: Briefcase } as const;
+
+/** 添加场景菜单。布景在场地中部生成，方便直接把角色放进去。 */
+export function DirectorDeskSceneMenu({ disabled, onScene }: { disabled: boolean; onScene: (preset: CanvasDirectorDeskScenePreset) => void }) {
+    const translate = useTranslation();
+    const theme = useCanvasTheme();
+    const [open, setOpen] = useState(false);
+    const panelStyle = { background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text };
+    return <Dropdown open={open} disabled={disabled} trigger={["click"]} placement="rightTop" onOpenChange={setOpen} styles={{ root: { padding: 0 } }} popupRender={() => <div className="w-36 rounded-lg border py-1.5" style={panelStyle}>
+        <p className="px-3 py-1 text-xs" style={{ color: theme.node.muted }}>{translate("directorDesk.addScene")}</p>
+        {DIRECTOR_DESK_SCENE_PRESETS.map((preset) => {
+            const Icon = SCENE_ICONS[preset.id];
+            return <MenuRow key={preset.id} icon={<Icon className="size-3.5" />} label={translate(preset.label)} onClick={() => { setOpen(false); onScene(preset.id); }} />;
+        })}
+    </div>}>
+        <Button type="text" size="small" block disabled={disabled} className="justify-start! px-2! text-xs!" icon={<Plus className="size-3.5" />}>{translate("directorDesk.addScene")}</Button>
     </Dropdown>;
 }
