@@ -1196,9 +1196,9 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | --- | --- | --- | --- |
 | `comic_drama_shots` | `include_subtitles` | `BOOLEAN NOT NULL DEFAULT FALSE` | 是否生成画面字幕：勾选后合成最终视频提示词时要求画面呈现对应字幕 |
 
-## 资产库参考图库（V122~V123 / 社区版 V123~V124）
+## 资产库参考图库（V122~V123、V127~V130 / 社区版 V123~V124、V128~V131）
 
-表 `reference_gallery_items` 统一存储资产库下的参考图库条目（动作姿势库 `pose`、服装穿搭库 `costume`、人像颜值库 `portrait`、人物库 `character`、物品库 `prop`、场景库 `scene`），支持系统内置公开数据与用户自建数据并存。V123 / 社区版 V124 增量迁移扩充至全量 SFW 数据（共 4,769 条：动作姿势库 765 条含素体白模与深度图、服装穿搭库 2,505 条含写实/中国历代/二次元、人像颜值库 1,499 位含 Top10 热门标记），本地图片经 WebP 压缩后内置于 `web/public/reference-gallery/`，并新增 `metadata_data->>'styleGroup'` 与 `metadata_data->>'angle'` 表达式索引。
+表 `reference_gallery_items` 统一存储资产库下的参考图库条目（动作姿势库 `pose`、服装穿搭库 `costume`、人像颜值库 `portrait`、人物库 `character`、物品库 `prop`、场景库 `scene`），支持系统内置公开数据与用户自建数据并存。V123 / 社区版 V124 增量迁移扩充至全量 SFW 数据（共 4,769 条：动作姿势库 765 条含素体白模与深度图、服装穿搭库 2,505 条含写实/中国历代/二次元、人像颜值库 1,499 位含 Top10 热门标记），本地图片经 WebP 压缩后内置于 `web/public/reference-gallery/`，并新增 `metadata_data->>'styleGroup'` 与 `metadata_data->>'angle'` 表达式索引。V127 / 社区版 V128 为人物库补入 8 张写实全身定妆照（现代都市、现代职场、古装）。V128 / 社区版 V129 再补入 4 张美女与 4 张萌娃，图片位于 `web/public/reference-gallery/character/`。V129 / 社区版 V130 为物品库补入 25 张写实单品（现代日用、职场文书、情感信物、古风器物、美食饮品、儿童玩具），图片位于 `web/public/reference-gallery/prop/`。V130 / 社区版 V131 为场景库补入 18 张 16:9 空镜（现代家居、现代职场、城市街景、餐饮空间、古风建筑、自然户外），图片位于 `web/public/reference-gallery/scene/`。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |

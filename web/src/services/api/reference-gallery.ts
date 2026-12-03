@@ -18,9 +18,9 @@ export const REFERENCE_GALLERY_LIBRARIES: readonly ReferenceLibraryMeta[] = [
     { type: "pose", labelKey: "assets.poseLibrary", descriptionKey: "assets.poseLibraryDesc", hasBuiltin: true },
     { type: "costume", labelKey: "assets.costumeLibrary", descriptionKey: "assets.costumeLibraryDesc", hasBuiltin: true },
     { type: "portrait", labelKey: "assets.portraitLibrary", descriptionKey: "assets.portraitLibraryDesc", hasBuiltin: true },
-    { type: "character", labelKey: "assets.characterLibrary", descriptionKey: "assets.characterLibraryDesc", hasBuiltin: false },
-    { type: "prop", labelKey: "assets.propLibrary", descriptionKey: "assets.propLibraryDesc", hasBuiltin: false },
-    { type: "scene", labelKey: "assets.sceneLibrary", descriptionKey: "assets.sceneLibraryDesc", hasBuiltin: false },
+    { type: "character", labelKey: "assets.characterLibrary", descriptionKey: "assets.characterLibraryDesc", hasBuiltin: true },
+    { type: "prop", labelKey: "assets.propLibrary", descriptionKey: "assets.propLibraryDesc", hasBuiltin: true },
+    { type: "scene", labelKey: "assets.sceneLibrary", descriptionKey: "assets.sceneLibraryDesc", hasBuiltin: true },
 ] as const;
 
 export function findReferenceLibraryMeta(rawType: string | undefined): ReferenceLibraryMeta | undefined {

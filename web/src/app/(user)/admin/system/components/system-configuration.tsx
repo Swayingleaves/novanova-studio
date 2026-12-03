@@ -17,7 +17,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRe
 import { canManageCurrentSpace, useTeamStore } from "@/features/team/stores/use-team-store";
 import { ModelIcon } from "@/features/settings/components/model-picker";
 import { groupModelOptionsByChannel } from "@/features/settings/lib/model-picker-groups";
-import { MODEL_ICON_OPTIONS } from "@/features/settings/components/model-icon";
+import { MODEL_ICON_MONOCHROME_KEYS, MODEL_ICON_OPTIONS } from "@/features/settings/components/model-icon";
 import {
     createModelCapabilityOptions,
     configFromModelConfigs,
@@ -197,7 +197,13 @@ const modelIconSelectOptions = MODEL_ICON_OPTIONS.map((option) => ({
     value: option.value,
     label: (
         <span className="inline-flex items-center gap-2">
-            {option.path ? <img src={option.path} alt="" className={option.value === "qwen" ? "model-icon-qwen size-4" : "size-4"} /> : option.value === "clapperboard" ? <Clapperboard className="size-4 opacity-70" /> : null}
+            {option.path ? (
+                <span className={MODEL_ICON_MONOCHROME_KEYS.has(option.value) ? "model-picker-icon-monochrome inline-flex size-5 shrink-0 items-center justify-center rounded-md" : "inline-flex size-5 shrink-0 items-center justify-center rounded-md"}>
+                    <img src={option.path} alt="" className={option.value === "qwen" ? "model-icon-qwen size-4 rounded-[3px]" : "size-4 rounded-[3px]"} />
+                </span>
+            ) : option.value === "clapperboard" ? (
+                <Clapperboard className="size-4 opacity-70" />
+            ) : null}
             <span>{option.label}</span>
         </span>
     ),

@@ -7,18 +7,21 @@
 <h1 align="center">Novanova Studio</h1>
 
 <p align="center">
-  NovaNova Studio 一个 Agent 驱动的集 AI图片生成、AI视频生成、无限画布、自定义模型 API 、AI漫剧、AI短剧、小说解析剧本、小说转短剧、3D导演台、用户管理、积分管理于一体的全流程开源平台
+  NovaNova Studio 一个 Agent 驱动的集 AI图片生成、AI视频生成、无限画布、自定义模型 API 、AI漫剧、AI短剧、小说解析剧本、小说转短剧、3D导演台、用户管理、积分管理于一体的企业级全流程开源平台
 </p>
 
 <p align="center">
   <a href="https://www.novanovastudio.cn/">>>>>如果觉得部署麻烦、找便宜渠道麻烦->点我在线体验 <<<<<</a> <br>
-  <a href="https://www.novanovastudio.cn/">🚀seedance2.0系列最低4折官转API🚀</a><br>
-  <a href="https://www.novanovastudio.cn/">🚀minmax-h3 高清 最低6分钱一秒🚀</a><br>
-  <a href="https://www.novanovastudio.cn/">🚀gpt-image-2.5 最低一毛五一张🚀</a>
+  <a href="https://www.novanovastudio.cn/">🚀seedance系列最低4折官转API、30s 2.5按条计费🚀</a><br>
+  <a href="https://www.novanovastudio.cn/">🚀minmax-h3 高清 最低5分钱一秒🚀</a><br>
+  <a href="https://www.novanovastudio.cn/">🚀gpt-image-2.5、2.6 最低5分钱一张🚀</a>
 </p>
 
 <p align="center">
   <img src="github_images/homepage2-compressed.webp" alt="Novanova Studio 首页截图">
+</p>
+<p align="center">
+  <img src="github_images/wxhb.png" alt="Novanova Studio 画布截图">
 </p>
 <p align="center">
   <img src="github_images/nova-s2.png" alt="Novanova Studio 画布截图">
@@ -42,7 +45,7 @@
   <thead>
     <tr>
       <th align="center">联系作者</th>
-      <th align="center">加入交流群</th>
+      <th align="center">加入交流群(群满加作者拉)</th>
     </tr>
   </thead>
   <tbody>
@@ -87,14 +90,6 @@
         seedance渠道超低折扣
       </td>
     </tr>
-    <tr>
-      <td align="center" width="33%">
-        <img src="github_images/sponsor/LL2.png" alt="notoken" width="220" />
-      </td>
-      <td align="left" width="33%">
-        ll2.cn｜自营算力底座 · 官方直签批价。MiniMax-H3 0.05 元/秒（自部署 768P 满血）；deepseek-v4.1-flash 官方 4 折；Seedance 系列 7 折起；超分 0.018 元/秒；Vega系列 6折起 注册链接：https://hub.ll2.cn?p=ua5r
-      </td>
-    </tr>
      <tr>
           <td align="center" width="33%">
             <img src="github_images/sponsor/yyzs.png" alt="notoken" width="220" />
@@ -105,6 +100,7 @@
             优云智算提供高性价比 H3 视频生成服务，涵盖文生视频、首尾帧及全能参考。支持最长 30s 视频、4K 画质，768P 仅 0.08 元/秒。支持 API 调用、企业高并发、自助开票。通过专属链接注册，即可领取免费赠送额度。
           </td>
         </tr>
+
   </tbody>
 </table>
 

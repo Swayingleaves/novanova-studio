@@ -2,6 +2,12 @@
 import { translateMessage as translate } from "@/features/locale/translate";
 import type { ApiCallFormat } from "@/features/settings/stores/use-config-store";
 
+function isSandAiModel(name: string): boolean {
+    return name.includes("sandai")
+        || /(?:^|[^a-z0-9])sand[-.]ai(?=$|[^a-z0-9])/.test(name)
+        || /(?:^|[^a-z0-9])magi(?=$|[^a-z0-9]|\d)/.test(name);
+}
+
 export function resolveModelIcon(model: string, apiFormat?: ApiCallFormat): string {
     if (apiFormat === "agnes") return "/icons/agnes.svg";
     if (apiFormat === "seedance") return "/icons/bytedance.svg";
@@ -19,17 +25,18 @@ export function resolveModelIcon(model: string, apiFormat?: ApiCallFormat): stri
     if (name.includes("glm")) return "/icons/glm.svg";
     if (name.includes("kling")) return "/icons/kling.svg";
     if (name.includes("vidu")) return "/icons/vidu.svg";
+    if (isSandAiModel(name)) return "/icons/sandai-color.svg";
     return "";
 }
 
 /**
- * 需要在暗色主题下反色的图标：OpenAI、Grok 用 currentColor，在 img 里渲染成黑色，
- * 不反色在深色背景上会糊成一块。Seedance、MiniMax、Agnes、Qwen 等本身带品牌色
- * 或深浅双色，保持原色，避免反色后偏离品牌配色。
+ * 需要在暗色主题下反色的图标：OpenAI、Grok 用 currentColor，在 img 里渲染成黑色；
+ * Sand.ai（MAGI）为浅灰底深灰字黑白单色图标，暗色下反色为深底浅字以适配主题。
+ * Seedance、MiniMax、Agnes、Qwen 等本身带品牌色或深浅双色，保持原色，避免反色后偏离品牌配色。
  */
 export function isMonochromeModelIcon(model: string, apiFormat?: ApiCallFormat): boolean {
-    const name = model.toLowerCase();
-    return name.includes("gpt") || name.includes("openai") || name.includes("grok");
+    const icon = resolveModelIcon(model, apiFormat);
+    return icon === "/icons/openai.svg" || icon === "/icons/grok.svg" || icon === "/icons/sandai-color.svg";
 }
 
 /**
@@ -52,6 +59,7 @@ export const createModelIconOptions = (translator: typeof translate = translate)
     { value: "qwen", label: "Qwen", path: "/icons/qwen.svg" },
     { value: "kling", label: "Kling", path: "/icons/kling.svg" },
     { value: "vidu", label: "Vidu", path: "/icons/vidu.svg" },
+    { value: "sandai", label: "Sand.ai (MAGI)", path: "/icons/sandai-color.svg" },
 ]);
 
 export const MODEL_ICON_OPTIONS = createModelIconOptions();
@@ -63,5 +71,5 @@ export function resolveModelIconByKey(key: string | null | undefined): string {
     return found?.path || "";
 }
 
-/** 需要暗色反色处理的品牌图标标识集合：只包含 OpenAI、Grok 这类纯黑单色图标。 */
-export const MODEL_ICON_MONOCHROME_KEYS = new Set(["openai", "grok"]);
+/** 需要暗色反色处理的品牌图标标识集合：包含 OpenAI、Grok、Sand.ai 这类黑白单色图标。 */
+export const MODEL_ICON_MONOCHROME_KEYS = new Set(["openai", "grok", "sandai"]);

@@ -340,7 +340,7 @@ export function ModelIcon({ config, model }: { config: AiConfig; model: string }
 
     return (
         <span className={cn("model-picker-icon flex size-5 shrink-0 items-center justify-center rounded-md", monochrome && "model-picker-icon-monochrome", qwenIcon && "model-icon-qwen")}>
-            {icon ? <img src={icon} alt="" className={cn("size-4", qwenIcon && "model-icon-qwen")} /> : <Clapperboard className="size-4 opacity-70" />}
+            {icon ? <img src={icon} alt="" className={cn("size-4 rounded-[3px]", qwenIcon && "model-icon-qwen")} /> : <Clapperboard className="size-4 opacity-70" />}
         </span>
     );
 }

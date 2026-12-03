@@ -71,7 +71,11 @@ class PromptOptimizationServiceTest {
 
         AiTaskDtos.CreateAiTaskRequest request = capturedRequest();
         Assertions.assertEquals(prompt, request.prompt());
-        Assertions.assertEquals(templateService.get(PromptTemplateType.OPTIMIZATION_VIDEO), request.parameters().get("systemPrompt"));
+        String systemPrompt = String.valueOf(request.parameters().get("systemPrompt"));
+        Assertions.assertEquals(templateService.get(PromptTemplateType.OPTIMIZATION_VIDEO), systemPrompt);
+        for (String section : List.of("全局基调", "场景概述", "角色", "场地", "首帧与调度", "逐镜拆解", "光学与运镜", "物理", "灯光", "音频", "硬切", "@图片1")) {
+            Assertions.assertTrue(systemPrompt.contains(section), "视频优化模板缺少关键规则: " + section);
+        }
     }
 
     /** 手动提示词优化应注入当前选择的风格提示词块。 */
@@ -161,6 +165,8 @@ class PromptOptimizationServiceTest {
         properties.getAi().getSystemPrompt().setAgentStoryBibleFile(promptDirectory.resolve("agent-story-bible.md").toUri().toString());
         properties.getAi().getSystemPrompt().setAgentUserActionsFile(promptDirectory.resolve("agent-user-actions.md").toUri().toString());
         properties.getAi().getSystemPrompt().setImageStoryboardAssetFile(promptDirectory.resolve("image-storyboard-asset.md").toUri().toString());
+        properties.getAi().getSystemPrompt().setAgentDramaFile(promptDirectory.resolve("agent-drama.md").toUri().toString());
+        properties.getAi().getSystemPrompt().setAgentDramaMediaFile(promptDirectory.resolve("agent-drama-media.md").toUri().toString());
         SystemPromptTemplateService service = new SystemPromptTemplateService(properties, new org.springframework.core.io.DefaultResourceLoader());
         service.loadTemplates();
         return service;
