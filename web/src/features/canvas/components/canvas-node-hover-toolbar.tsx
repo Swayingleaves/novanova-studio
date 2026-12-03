@@ -5,7 +5,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
-import { SkipBack, SkipForward, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Plus, RefreshCw, Scissors, Trash2, Upload, Video } from "lucide-react";
+import { SkipBack, SkipForward, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Orbit, Plus, RefreshCw, Scissors, Trash2, Upload, Video } from "lucide-react";
 
 import { formatAudioTime } from "@/features/storage/utils/audio-waveform";
 import { formatBytes, getDataUrlByteSize } from "@/features/generation/lib/image-utils";
@@ -71,6 +71,7 @@ type CanvasNodeHoverToolbarProps = {
     onDelete: (node: CanvasNode) => void;
     onGenerateStoryboardVideos: (node: CanvasNode) => void;
     onTrim: (node: CanvasNode) => void;
+    onOpenAngle: (node: CanvasNode) => void;
 };
 
 export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
@@ -150,6 +151,15 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
         onClick: tool.onClick,
     }));
     const allActions: ToolbarAction[] = hasImage ? [...baseActions, ...imageActions] : baseActions;
+    if (hasImage) {
+        allActions.push({
+            id: "angle",
+            title: translate("canvas.multiAngleTitle"),
+            label: translate("canvas.multiAngle"),
+            icon: <Orbit className="size-4" />,
+            onClick: () => props.onOpenAngle(node),
+        });
+    }
     if (isVideoNode(node) && hasVideo) {
         for (const frame of ["first", "last"] as const) {
             const label = translate(frame === "first" ? "canvas.captureFirstFrame" : "canvas.captureLastFrame");
