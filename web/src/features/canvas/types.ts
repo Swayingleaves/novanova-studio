@@ -489,6 +489,9 @@ export interface CanvasDirectorDeskMotionPath {
 /** 导演台可恢复的基础场景对象与骨骼角色。 */
 export type CanvasDirectorDeskObjectKind = "ground" | "cube" | "sphere" | "character" | "glb";
 
+/** 角色体型预设。场景仍使用同一套人体，比例写在对象缩放上。 */
+export type CanvasDirectorDeskCharacterPreset = "standardMale" | "standardFemale" | "muscular" | "slender" | "youth" | "child" | "broad" | "chibi";
+
 /** 导演台可恢复的外部资产类型。资产只保存稳定存储引用，不保存 Blob 或 Three.js 实例。 */
 export type CanvasDirectorDeskAssetKind = "glb" | "image";
 
@@ -533,6 +536,8 @@ export interface CanvasDirectorDeskObject {
     visible: boolean;
     locked: boolean;
     assetId?: string;
+    /** 添加角色时选择的体型。未设置时保持模型原始比例。 */
+    characterPreset?: CanvasDirectorDeskCharacterPreset;
     pose?: CanvasDirectorDeskPose;
     track?: CanvasDirectorDeskObjectTrack;
 }

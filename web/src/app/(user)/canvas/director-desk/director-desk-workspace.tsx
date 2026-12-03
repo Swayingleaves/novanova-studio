@@ -3,9 +3,9 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Button, InputNumber, Modal, Segmented, Select, Tabs, Tooltip } from "antd";
-import { Box, Camera, Cuboid, Download, KeyRound, Move, PersonStanding, Plus, RotateCw, Scaling, Trash2, X } from "lucide-react";
+import { Box, Camera, Circle, Cuboid, Download, Image as ImageIcon, KeyRound, Move, PersonStanding, Plus, RotateCw, Scaling, Square, Trash2, Upload, X } from "lucide-react";
 import { saveAs } from "file-saver";
 import { nanoid } from "nanoid";
 
@@ -13,12 +13,13 @@ import { useCanvasTheme } from "../../../../features/canvas/components/canvas-th
 import { uploadMediaFile, type UploadedFile } from "../../../../features/storage/services/file-storage";
 import { uploadImage, type UploadedImage } from "../../../../features/storage/services/image-storage";
 import { createMediaDownloadFileName } from "../../../../features/storage/services/media-download-name";
-import type { CanvasDirectorDeskJoint, CanvasDirectorDeskMotionPath, CanvasDirectorDeskPathKind, CanvasDirectorDeskPose, CanvasDirectorDeskActionPreset, CanvasDirectorDeskAsset, CanvasDirectorDeskCamera, CanvasDirectorDeskExportSource, CanvasDirectorDeskKeyframe, CanvasDirectorDeskNode, CanvasDirectorDeskObject, CanvasDirectorDeskObjectKind, CanvasDirectorDeskProject, CanvasDirectorDeskTransform, CanvasDirectorDeskVector3 } from "../../../../features/canvas/types";
+import type { CanvasDirectorDeskJoint, CanvasDirectorDeskMotionPath, CanvasDirectorDeskPathKind, CanvasDirectorDeskPose, CanvasDirectorDeskActionPreset, CanvasDirectorDeskAsset, CanvasDirectorDeskCamera, CanvasDirectorDeskCharacterPreset, CanvasDirectorDeskExportSource, CanvasDirectorDeskKeyframe, CanvasDirectorDeskNode, CanvasDirectorDeskObject, CanvasDirectorDeskObjectKind, CanvasDirectorDeskProject, CanvasDirectorDeskTransform, CanvasDirectorDeskVector3 } from "../../../../features/canvas/types";
 import { evaluateDirectorDeskProject, readDirectorDeskPoseAdjustment, validateDirectorDeskProject } from "./director-desk-evaluator";
 import { createNeutralPose } from "./director-desk-pose";
 import { removeDirectorDeskObjects } from "./director-desk-object-editing";
 import { evaluateMotionPath, findMotionPathAtTime, translateMotionPath, upsertMotionPath } from "./director-desk-motion-path";
 import { editDirectorDeskTimelineSegment, findActiveTimelineSegment, getEmptyTimelineInterval, setTimelineCharacterAction, type DirectorDeskTimelineSegmentReference, type TimelineInterval } from "./director-desk-timeline-segments";
+import { DIRECTOR_DESK_CHARACTER_PRESETS, DirectorDeskAddMenu } from "./director-desk-add-menu";
 import { DirectorDeskPathPanel, DirectorDeskPosePanel, DirectorDeskVectorInput, setMotionPathHeight } from "./director-desk-inspector";
 import { DirectorDeskTimeline } from "./director-desk-timeline";
 import { DirectorDeskScene, type DirectorDeskSceneHandle, type DirectorDeskTransformMode } from "./director-desk-scene";
@@ -208,6 +209,56 @@ export function DirectorDeskWorkspace({ open, projectId, node, onClose, onChange
         updateProject((current) => ({ ...current, objects: [...current.objects, object] }));
         setEditingCameraId(null);
         setSelectedObjectId(id);
+    };
+    const addCharacter = (presetId: CanvasDirectorDeskCharacterPreset) => {
+        const preset = DIRECTOR_DESK_CHARACTER_PRESETS.find((item) => item.id === presetId);
+        if (!preset) return;
+        const characters = project.objects.filter((item) => item.kind === "character");
+        const id = `character-${nanoid(8)}`;
+        const object: CanvasDirectorDeskObject = {
+            id,
+            name: `${translate(preset.label)} ${characters.filter((item) => item.characterPreset === presetId).length + 1}`,
+            kind: "character",
+            characterPreset: presetId,
+            pose: createNeutralPose(),
+            transform: { position: { x: characters.length * 0.8, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, scale: { ...preset.scale } },
+            visible: true,
+            locked: false,
+            track: { position: [], rotation: [], actionClips: [] },
+        };
+        updateProject((current) => ({ ...current, objects: [...current.objects, object] }));
+        setEditingCameraId(null);
+        setSelectedObjectId(id);
+    };
+    const addCrowd = (size: number) => {
+        const preset = DIRECTOR_DESK_CHARACTER_PRESETS[0];
+        const spacing = 0.9;
+        const label = translate("directorDesk.crowdGrid", { value0: size, value1: size });
+        const existing = project.objects.filter((item) => item.kind === "character").length;
+        const named = project.objects.filter((item) => item.name.startsWith(label)).length;
+        const objects = Array.from({ length: size * size }, (_, index) => {
+            const column = index % size;
+            const row = Math.floor(index / size);
+            const object: CanvasDirectorDeskObject = {
+                id: `character-${nanoid(8)}`,
+                name: `${label} ${named + index + 1}`,
+                kind: "character",
+                characterPreset: preset.id,
+                pose: createNeutralPose(),
+                transform: {
+                    position: { x: existing * 0.8 + (column - (size - 1) / 2) * spacing, y: 0, z: (row - (size - 1) / 2) * spacing },
+                    rotation: { x: 0, y: 0, z: 0 },
+                    scale: { ...preset.scale },
+                },
+                visible: true,
+                locked: false,
+                track: { position: [], rotation: [], actionClips: [] },
+            };
+            return object;
+        });
+        updateProject((current) => ({ ...current, objects: [...current.objects, ...objects] }));
+        setEditingCameraId(null);
+        setSelectedObjectId(objects[0]?.id || null);
     };
     const addGlbAsset = async (file: File) => {
         setAssetUploading(true);
@@ -572,28 +623,30 @@ export function DirectorDeskWorkspace({ open, projectId, node, onClose, onChange
                         <Button size="small" type="text" icon={<X className="size-4" />} aria-label={translate("directorDesk.closeDirectorDesk")} onClick={handleClose} />
                     </div>
                 </header>
-                <div className="grid min-h-0 flex-1 grid-cols-[176px_minmax(0,1fr)_292px] max-[1100px]:grid-cols-[136px_minmax(0,1fr)_260px]">
-                    <aside className="min-h-0 overflow-y-auto border-r p-3" style={{ borderColor: theme.node.stroke }}>
-                        <h3 className="mb-2 text-xs font-medium">{translate("directorDesk.scene")}</h3>
-                        <div className="space-y-1">{project.cameras.map((camera) => <button key={camera.id} type="button" disabled={videoExporting || playing} className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs" style={{ background: editingCameraId === camera.id ? theme.toolbar.activeBg : undefined, color: editingCameraId === camera.id ? theme.toolbar.activeText : undefined }} onClick={() => selectCamera(camera.id)}><Camera className="size-3.5 shrink-0" /><span className="truncate">{camera.name}</span></button>)}
-                            {project.objects.map((object) => <div key={object.id} className="flex items-center rounded" style={{ background: selectedObjectId === object.id ? theme.toolbar.activeBg : undefined, color: selectedObjectId === object.id ? theme.toolbar.activeText : undefined }}>
-                                <button type="button" disabled={videoExporting || playing} className="flex min-w-0 flex-1 items-center gap-2 px-2 py-2 text-left text-xs" onClick={() => selectObject(object.id)}>{object.kind === "character" ? <PersonStanding className="size-3.5 shrink-0" /> : <Cuboid className="size-3.5 shrink-0" />}<span className="truncate">{object.name}</span></button>
-                                {object.kind !== "ground" ? <Tooltip title={translate("directorDesk.delete_cea126", { value0: object.name })}><Button size="small" type="text" danger className="size-6! shrink-0" disabled={videoExporting || playing || assetUploading || object.locked} aria-label={translate("directorDesk.delete_cea126", { value0: object.name })} icon={<X className="size-3.5" />} onClick={(event) => { event.stopPropagation(); confirmRemoveObject(object.id); }} /></Tooltip> : null}
-                            </div>)}
+                <div className="grid min-h-0 flex-1 grid-cols-[208px_minmax(0,1fr)_292px] max-[1100px]:grid-cols-[176px_minmax(0,1fr)_260px]">
+                    <aside className="flex min-h-0 flex-col border-r" style={{ borderColor: theme.node.stroke }}>
+                        <h3 className="shrink-0 px-4 pb-1 pt-3 text-xs font-medium">{translate("directorDesk.scene")}</h3>
+                        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+                            <p className="px-2 pt-1 text-[11px]" style={{ color: theme.node.faint }}>{translate("directorDesk.cameras")}</p>
+                            {project.cameras.map((camera) => <SceneRow key={camera.id} selected={editingCameraId === camera.id} disabled={videoExporting || playing} icon={<Camera className="size-3.5" />} label={camera.name} onClick={() => selectCamera(camera.id)} />)}
+                            <p className="mt-2 px-2 pt-1 text-[11px]" style={{ color: theme.node.faint }}>{translate("directorDesk.objects")}</p>
+                            {project.objects.map((object) => <SceneRow key={object.id} selected={selectedObjectId === object.id} disabled={videoExporting || playing} icon={sceneObjectIcon(object.kind)} label={object.name} onClick={() => selectObject(object.id)} action={object.kind === "ground" ? null : <Tooltip title={translate("directorDesk.delete_cea126", { value0: object.name })}><Button size="small" type="text" danger className={`size-6! shrink-0 focus:opacity-100! ${selectedObjectId === object.id ? "opacity-100!" : "opacity-0! group-hover:opacity-100!"}`} disabled={videoExporting || playing || assetUploading || object.locked} aria-label={translate("directorDesk.delete_cea126", { value0: object.name })} icon={<X className="size-3.5" />} onClick={(event) => { event.stopPropagation(); confirmRemoveObject(object.id); }} /></Tooltip>} />)}
                         </div>
-                        <fieldset disabled={videoExporting || playing} className="mt-4 space-y-2">
-                            <div className="grid grid-cols-2 gap-1">{(["character", "cube", "sphere", "glb"] as const).map((kind) => <Button key={kind} className="px-1!" size="small" onClick={() => addObject(kind)}>{createObjectLabels(translate)[kind]}</Button>)}</div>
-                            <Button size="small" block icon={<Plus className="size-3" />} onClick={() => {
+                        <fieldset disabled={videoExporting || playing} className="shrink-0 space-y-1 border-t px-2 py-2" style={{ borderColor: theme.node.stroke }}>
+                            <DirectorDeskAddMenu disabled={videoExporting || playing} onUpload={() => addObject("glb")} onCharacter={addCharacter} onCrowd={addCrowd} onGeometry={addObject} />
+                            <Button type="text" size="small" block className="justify-start! px-2! text-xs!" icon={<Plus className="size-3.5" />} onClick={() => {
                                 const id = "camera-" + nanoid(8);
                                 updateProject((current) => ({ ...current, selectedCameraId: id, cameras: [...current.cameras, { id, name: translate("directorDesk.camera_5b6671", { value0: current.cameras.length + 1 }), position: { x: 4, y: 3, z: 6 }, target: { x: 0, y: 1, z: 0 }, fieldOfView: 42, keyframes: [] }] }));
                                 setSelectedObjectId(null); setEditingCameraId(id);
                             }}>{translate("directorDesk.addCamera")}</Button>
-                            <div className="border-t pt-3" style={{ borderColor: theme.node.stroke }}><h3 className="mb-2 text-xs font-medium">{translate("directorDesk.sceneAssets")}</h3>
-                                <input ref={glbInputRef} hidden type="file" accept=".glb,model/gltf-binary" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void addGlbAsset(file); }} />
-                                <input ref={backgroundInputRef} hidden type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void setBackgroundImage(file); }} />
-                                <div className="space-y-2"><Button size="small" block loading={assetUploading} onClick={() => glbInputRef.current?.click()}>{translate("directorDesk.uploadGLB")}</Button><Button size="small" block loading={assetUploading} onClick={() => backgroundInputRef.current?.click()}>{translate("directorDesk.setBackground")}</Button>{project.background ? <Button size="small" block onClick={clearBackground}>{translate("directorDesk.removeBackground")}</Button> : null}</div>
-                            </div>
-                            <div className="border-t pt-3" style={{ borderColor: theme.node.stroke }}><h3 className="mb-2 text-xs font-medium">{translate("directorDesk.exportAspectRatio")}</h3><Select className="w-full!" size="small" disabled={videoExporting || playing} value={node.director.exportSettings.aspectRatio} options={[{ value: "16:9", label: translate("directorDesk.landscape169") }, { value: "9:16", label: translate("directorDesk.portrait916") }, { value: "1:1", label: translate("directorDesk.square11") }]} onChange={(aspectRatio) => onChangeSettings(node.id, (current) => ({ ...current, director: { ...current.director, exportSettings: { ...current.director.exportSettings, aspectRatio, width: aspectRatio === "16:9" ? 1280 : 720, height: aspectRatio === "9:16" ? 1280 : 720 } } }))} /></div>
+                            <input ref={glbInputRef} hidden type="file" accept=".glb,model/gltf-binary" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void addGlbAsset(file); }} />
+                            <input ref={backgroundInputRef} hidden type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void setBackgroundImage(file); }} />
+                            <p className="px-2 pt-2 text-[11px]" style={{ color: theme.node.faint }}>{translate("directorDesk.sceneAssets")}</p>
+                            <SceneRow selected={false} disabled={assetUploading} icon={<Upload className="size-3.5" />} label={translate("directorDesk.uploadGLB")} onClick={() => glbInputRef.current?.click()} />
+                            <SceneRow selected={false} disabled={assetUploading} icon={<ImageIcon className="size-3.5" />} label={translate("directorDesk.setBackground")} onClick={() => backgroundInputRef.current?.click()} />
+                            {project.background ? <SceneRow selected={false} disabled={false} icon={<X className="size-3.5" />} label={translate("directorDesk.removeBackground")} onClick={clearBackground} /> : null}
+                            <label className="block px-2 pt-2 text-[11px]" style={{ color: theme.node.faint }}>{translate("directorDesk.exportAspectRatio")}</label>
+                            <Select className="w-full!" size="small" disabled={videoExporting || playing} value={node.director.exportSettings.aspectRatio} options={[{ value: "16:9", label: translate("directorDesk.landscape169") }, { value: "9:16", label: translate("directorDesk.portrait916") }, { value: "1:1", label: translate("directorDesk.square11") }]} onChange={(aspectRatio) => onChangeSettings(node.id, (current) => ({ ...current, director: { ...current.director, exportSettings: { ...current.director.exportSettings, aspectRatio, width: aspectRatio === "16:9" ? 1280 : 720, height: aspectRatio === "9:16" ? 1280 : 720 } } }))} />
                         </fieldset>
                     </aside>
                     <main className="relative min-h-0 overflow-hidden" style={{ containerType: "size", background: theme.canvas.background }}>
@@ -634,6 +687,24 @@ export function DirectorDeskWorkspace({ open, projectId, node, onClose, onChange
     );
 }
 
+
+/** 场景列表一行。选中用主题强调色，删除只在悬停时出现。 */
+function SceneRow({ selected, disabled, icon, label, onClick, action }: { selected: boolean; disabled: boolean; icon: ReactNode; label: string; onClick: () => void; action?: ReactNode }) {
+    const theme = useCanvasTheme();
+    const [hover, setHover] = useState(false);
+    return <div className="group flex items-center rounded-md" style={{ background: selected ? theme.toolbar.activeBg : hover ? theme.toolbar.itemHover : "transparent", color: selected ? theme.toolbar.activeText : theme.node.text, boxShadow: selected ? `inset 2px 0 0 ${theme.node.activeStroke}` : undefined }} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
+        <button type="button" disabled={disabled} className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-xs!" onClick={onClick}><span className="grid size-3.5 shrink-0 place-items-center" style={{ color: selected ? theme.toolbar.activeText : theme.node.faint }}>{icon}</span><span className="truncate">{label}</span></button>
+        {action}
+    </div>;
+}
+
+/** 物体种类对应的列表图标。 */
+function sceneObjectIcon(kind: CanvasDirectorDeskObjectKind) {
+    if (kind === "character") return <PersonStanding className="size-3.5" />;
+    if (kind === "sphere") return <Circle className="size-3.5" />;
+    if (kind === "ground") return <Square className="size-3.5" />;
+    return <Cuboid className="size-3.5" />;
+}
 
 /** 更新同帧关键帧并维持时间顺序。 */
 function upsertVectorKeyframe(keyframes: CanvasDirectorDeskKeyframe<CanvasDirectorDeskVector3>[], keyframe: CanvasDirectorDeskKeyframe<CanvasDirectorDeskVector3>): CanvasDirectorDeskKeyframe<CanvasDirectorDeskVector3>[] {
