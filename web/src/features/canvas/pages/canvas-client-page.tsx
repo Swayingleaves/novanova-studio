@@ -57,6 +57,7 @@ import type { OnConnectEnd, OnConnectStartParams } from "@xyflow/react";
 import { CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKGROUND_PADDING, createAudioNode, createBackgroundNode, getCanvasNodeTemplate } from "../constants";
 import {
     applyCanvasNodeAttributes,
+    clampSpeechSpeed,
     isBackgroundNode,
     isDirectorDeskNode,
     isImageNode,
@@ -109,6 +110,7 @@ import type {
     CanvasAgentQueuedPrompt,
     CanvasAssistantReference,
     CanvasAssistantTraceStep,
+    CanvasAudioNode,
     CanvasDefaultModels,
 } from "../types";
 import type { CanvasImageCropRect } from "../components/canvas-node-crop-dialog";
@@ -1428,7 +1430,7 @@ function CanvasWorkspacePage() {
             naturalHeight,
         };
     }, [repaintImageNode, viewport.k, viewport.x, viewport.y]);
-    const promptPanelNode = dialogNode && dialogNode.id !== angleImageNode?.id && !selectionBox && !isAudioNode(dialogNode) && !isStoryboardNode(dialogNode) && !isVideoCompositionNode(dialogNode) && !isDirectorDeskNode(dialogNode) ? dialogNode : null;
+    const promptPanelNode = dialogNode && dialogNode.id !== angleImageNode?.id && !selectionBox && !isStoryboardNode(dialogNode) && !isVideoCompositionNode(dialogNode) && !isDirectorDeskNode(dialogNode) ? dialogNode : null;
     const promptPanelCanGenerateWithoutPrompt = useMemo(() => {
         if (!promptPanelNode || !isImageNode(promptPanelNode) || !promptPanelNode.generation.settingGraph) return false;
         return hasNodeGenerationInputs(promptPanelNode.id, nodes, connections);
@@ -5900,6 +5902,55 @@ function CanvasWorkspacePage() {
     const onEdgesChange = useMemo(() => createEdgesChangeHandler(setConnections), [translate.locale]);
     const onConnect = useMemo(() => createConnectHandler(setConnections, connectionsRef, nodesRef, (errorMessage) => message.warning(errorMessage)), [message, translate.locale]);
 
+    const handleGenerateAudio = useCallback((node: CanvasAudioNode, prompt: string) => {
+        const text = prompt.trim();
+        if (!text) {
+            message.warning(translate("canvas.speechPromptPlaceholder"));
+            return;
+        }
+        const model = node.content.model || effectiveConfig.audioModel;
+        if (!model || !isAiConfigReady(effectiveConfig, model)) {
+            message.warning(translate("canvas.selectAudioModel"));
+            return;
+        }
+        if (isGenerationRunning(node.id)) return;
+        const speed = clampSpeechSpeed(node.content.speed);
+        const controller = startGenerationRequest(node.id, node.id, node.id);
+        setRunningNodeId(node.id);
+        setNodes((prev) => prev.map((item) => (item.id === node.id ? applyCanvasNodeAttributes(item, { status: NODE_STATUS_LOADING, errorDetails: "", prompt: text, model, speed }) : item)));
+        void (async () => {
+            try {
+                const task = await createAiTask({ taskType: "audio", prompt: text, model, generationSource: "canvas", parameters: { speed } });
+                if (controller.signal.aborted) {
+                    void cancelAiTask(task.id).catch(() => {});
+                    return;
+                }
+                setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { taskId: task.id }) : item)));
+                const completed = await waitAiTask(task.id, { signal: controller.signal });
+                const media = (completed.resultData as { item?: { url?: string; storageKey?: string; mimeType?: string; bytes?: number; durationMs?: number; objectStorage?: CanvasAudioNode["content"]["objectStorage"] } } | null)?.item;
+                if (!media?.url && !media?.storageKey) throw new Error(translate("common.generationFailed"));
+                setNodes((prev) => prev.map((current) => {
+                    if (current.id !== node.id || !isAudioNode(current)) return current;
+                    const content = { ...current.content, source: media.url || "", storageKey: media.storageKey, mimeType: media.mimeType, bytes: media.bytes, objectStorage: media.objectStorage };
+                    if (media.durationMs) content.durationMilliseconds = media.durationMs;
+                    else delete content.durationMilliseconds;
+                    delete content.trimStartMilliseconds;
+                    delete content.trimEndMilliseconds;
+                    return { ...current, title: current.title || text.slice(0, 32), execution: { phase: "succeeded", progress: 100, taskId: task.id }, content };
+                }));
+            } catch (error) {
+                if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
+                if (isInsufficientCreditsError(error)) return;
+                const details = readAiTaskError(error);
+                setNodes((prev) => prev.map((item) => (item.id === node.id ? applyCanvasNodeAttributes(item, { status: "error", errorDetails: details.message }) : item)));
+                message.error(details.message);
+            } finally {
+                finishGenerationRequest(node.id, controller);
+                setRunningNodeId((current) => (current === node.id ? null : current));
+            }
+        })();
+    }, [effectiveConfig, finishGenerationRequest, isAiConfigReady, isGenerationRunning, message, startGenerationRequest, translate]);
+
     const nodeActions = useMemo(
         (): NodeActions => ({
             textEditingNodeId: editingNodeId,
@@ -5916,6 +5967,19 @@ function CanvasWorkspacePage() {
             },
             onGenerateImage: (node) => {
                 if (isTextNode(node) && node.content.text) void handleGenerateNode(node.id, "image", node.content.text);
+            },
+            onGenerateAudio: handleGenerateAudio,
+            onAudioMetadata: (nodeId, metadata) => {
+                setNodes((prev) => prev.map((item) => {
+                    if (item.id !== nodeId || !isAudioNode(item)) return item;
+                    const hasDuration = (item.content.durationMilliseconds || 0) > 0;
+                    const hasPeaks = item.content.waveformPeaks.length > 0;
+                    if ((hasDuration || !metadata.durationMs) && (hasPeaks || !metadata.waveformPeaks?.length)) return item;
+                    return applyCanvasNodeAttributes(item, {
+                        durationMs: hasDuration ? undefined : metadata.durationMs,
+                        waveformPeaks: hasPeaks ? undefined : metadata.waveformPeaks,
+                    });
+                }));
             },
             onUpload: (n) => handleUploadRequest(n.id),
             onUploadObjectStorage: (n) => void uploadNodeObjectStorage(n),
@@ -6002,6 +6066,7 @@ function CanvasWorkspacePage() {
             selectedBackgroundLabel,
             handleNodeResize,
             handleGenerateNode,
+            handleGenerateAudio,
             handleGenerateStoryboard,
             handleComposeVideo,
             handleNodeContentChange,
@@ -6369,6 +6434,10 @@ function CanvasWorkspacePage() {
                             onConfigChange={handleConfigNodeChange}
                             onGenerate={(nodeId, mode, prompt, styleIds, styleSnapshots) => {
                                 const target = nodesRef.current.find((item) => item.id === nodeId);
+                                if (mode === "audio" && target && isAudioNode(target)) {
+                                    handleGenerateAudio(target, prompt);
+                                    return;
+                                }
                                 if (target && isImageNode(target) && target.generation.settingGraph) {
                                     void handleSettingGraphGenerate(nodeId, prompt, target.generation.settingGraph);
                                     return;
@@ -7178,9 +7247,10 @@ function createRightToLeftConnection(sourceNodeId: string, targetNodeId: string)
 }
 
 function buildGenerationConfig(config: AiConfig, node: CanvasDomainNode | undefined, mode: CanvasNodeGenerationMode): AiConfig {
-    const defaultModel = mode === "image" ? config.imageModel : mode === "video" ? config.videoModel : config.textModel;
+    const defaultModel = mode === "image" ? config.imageModel : mode === "video" ? config.videoModel : mode === "audio" ? config.audioModel : config.textModel;
     const generation = node && (isImageNode(node) || isVideoNode(node)) ? node.generation : null;
-    const model = normalizeModelOptionValue(generation?.model || defaultModel || config.model || defaultConfig.model, config.channels);
+    const savedAudioModel = node && isAudioNode(node) ? node.content.model : "";
+    const model = normalizeModelOptionValue(generation?.model || savedAudioModel || defaultModel || config.model || defaultConfig.model, config.channels);
     const rawImageResolution = node && isImageNode(node) ? (node.generation.resolution || "").trim().toUpperCase() : "";
     const validNodeImageResolution =
         rawImageResolution === "1K" || rawImageResolution === "2K" || rawImageResolution === "4K" ? rawImageResolution : "";

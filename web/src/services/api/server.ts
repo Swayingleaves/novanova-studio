@@ -73,6 +73,8 @@ export type ServerMediaAccessItem = {
 };
 
 export type ServerAiTaskType = "image" | "video" | "text";
+/** 任务响应和创建请求使用的类型。音频不进入积分筛选里的图片/视频类型。 */
+export type ServerGenerationTaskType = ServerAiTaskType | "audio";
 export type ServerAiTaskStatus = "pending" | "running" | "success" | "failed" | "canceled";
 export type ServerGenerationSource = "imagePage" | "videoPage" | "canvas" | "storyboard";
 
@@ -99,7 +101,7 @@ export type ServerAiTaskMediaReference = {
 
 export type ServerAiTask = {
     id: string;
-    taskType: ServerAiTaskType;
+    taskType: ServerGenerationTaskType;
     model: string;
     provider: string;
     status: ServerAiTaskStatus;
@@ -141,7 +143,7 @@ export class AiTaskFailureError extends Error {
 }
 
 export type ServerAiTaskCreateInput = {
-    taskType: ServerAiTaskType;
+    taskType: ServerGenerationTaskType;
     prompt: string;
     model?: string;
     parameters?: Record<string, unknown>;
@@ -270,6 +272,7 @@ export type ServerAiModelList = {
     imageModels: string[];
     videoModels: string[];
     textModels: string[];
+    audioModels: string[];
 };
 
 export type AuthResponse = {
@@ -470,7 +473,7 @@ export type ServerModelConfig = {
     id: string;
     channelId: string;
     modelName: string;
-    modelType: "image" | "video" | "text";
+    modelType: "image" | "video" | "text" | "audio";
     capabilities: string[];
     defaultModel: boolean;
     /** 是否开启，关闭后不出现在用户的模型下拉选择中。 */

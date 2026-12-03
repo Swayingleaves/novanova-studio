@@ -99,6 +99,9 @@ public class AiTaskService {
     /** 文本任务类型 */
     private static final String TYPE_TEXT = AiTaskTypes.TEXT;
 
+    /** 音频任务类型 */
+    private static final String TYPE_AUDIO = AiTaskTypes.AUDIO;
+
     /** 按次计费单位。 */
     private static final String CREDIT_UNIT_GENERATION = "generation";
 
@@ -978,7 +981,7 @@ public class AiTaskService {
                             .sorted(MODEL_OPTION_COMPARATOR)
                             .toList();
                     return new AiTaskDtos.AiModelListResponse(availableModels,
-                            modelValues(availableModels, TYPE_IMAGE), modelValues(availableModels, TYPE_VIDEO), modelValues(availableModels, TYPE_TEXT));
+                            modelValues(availableModels, TYPE_IMAGE), modelValues(availableModels, TYPE_VIDEO), modelValues(availableModels, TYPE_TEXT), modelValues(availableModels, TYPE_AUDIO));
                 });
     }
 
@@ -1277,7 +1280,7 @@ public class AiTaskService {
      */
     private void validateTaskType(String taskType) {
         // 当前统一任务系统支持文本、图片和视频三类任务。
-        if (!List.of(TYPE_TEXT, TYPE_IMAGE, TYPE_VIDEO).contains(taskType)) {
+        if (!List.of(TYPE_TEXT, TYPE_IMAGE, TYPE_VIDEO, TYPE_AUDIO).contains(taskType)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.taskTypeMustBeTextImageOrVideo"));
         }
     }
@@ -1547,7 +1550,7 @@ public class AiTaskService {
      * @return boolean 是否为图片或视频任务
      */
     private boolean isModelQueueTask(String taskType) {
-        return TYPE_IMAGE.equals(taskType) || TYPE_VIDEO.equals(taskType);
+        return TYPE_IMAGE.equals(taskType) || TYPE_VIDEO.equals(taskType) || TYPE_AUDIO.equals(taskType);
     }
 
     /**
@@ -1560,6 +1563,7 @@ public class AiTaskService {
         return switch (capability) {
             case TYPE_IMAGE -> "生图";
             case TYPE_VIDEO -> "生视频";
+            case TYPE_AUDIO -> "音频";
             default -> "文本";
         };
     }
@@ -1601,13 +1605,13 @@ public class AiTaskService {
     }
 
     /**
-     * 判断是否为图片或视频生成任务。
+     * 判断生成请求发出后是否不再退款。图片、视频和音频都算。
      *
      * @param taskType String 任务类型
-     * @return boolean 是否为图片或视频
+     * @return boolean 是否跟踪供应商请求
      */
     private boolean isImageOrVideo(String taskType) {
-        return TYPE_IMAGE.equals(taskType) || TYPE_VIDEO.equals(taskType);
+        return TYPE_IMAGE.equals(taskType) || TYPE_VIDEO.equals(taskType) || TYPE_AUDIO.equals(taskType);
     }
 
     /**

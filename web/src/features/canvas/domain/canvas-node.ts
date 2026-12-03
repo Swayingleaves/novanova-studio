@@ -25,6 +25,18 @@ import type { ObjectStorageFile } from "@/shared/types/object-storage";
 import type { GenerationStyleSnapshot } from "@/services/api/server";
 import type { VideoGenerationMode } from "@/features/settings/stores/use-config-store";
 
+export const SPEECH_SPEED_MIN = 0.5;
+export const SPEECH_SPEED_MAX = 2;
+export const SPEECH_SPEED_DEFAULT = 1;
+
+/** 语音合成语速限制在 0.5 到 2，按 0.1 取整。 */
+export function clampSpeechSpeed(value: unknown): number {
+    const parsed = typeof value === "number" ? value : Number(value);
+    if (!Number.isFinite(parsed)) return SPEECH_SPEED_DEFAULT;
+    const stepped = Math.round(parsed * 10) / 10;
+    return Math.min(SPEECH_SPEED_MAX, Math.max(SPEECH_SPEED_MIN, stepped));
+}
+
 export type CanvasNodeAttributeStatus = "idle" | "loading" | "success" | "error";
 
 export type CanvasNodeAttributes = {
@@ -38,6 +50,8 @@ export type CanvasNodeAttributes = {
     completedAt?: string;
     fontSize?: number;
     model?: string;
+    /** 语音合成语速，范围 0.5 到 2。 */
+    speed?: number;
     generationType?: "generation" | "edit";
     size?: string;
     quality?: string;
@@ -257,7 +271,7 @@ export function applyCanvasNodeAttributes(node: CanvasNode, attributes?: CanvasN
     });
 
     if (isAudioNode(framed)) {
-        return { ...framed, content: mergeDefined(framed.content, { source: attributes.content, storageKey: attributes.storageKey, mimeType: attributes.mimeType, bytes: attributes.bytes, durationMilliseconds: attributes.durationMs, objectStorage: attributes.objectStorage, waveformPeaks: attributes.waveformPeaks, trimStartMilliseconds: attributes.trimStartMs, trimEndMilliseconds: attributes.trimEndMs }) };
+        return { ...framed, content: mergeDefined(framed.content, { source: attributes.content, storageKey: attributes.storageKey, mimeType: attributes.mimeType, bytes: attributes.bytes, durationMilliseconds: attributes.durationMs, objectStorage: attributes.objectStorage, waveformPeaks: attributes.waveformPeaks, trimStartMilliseconds: attributes.trimStartMs, trimEndMilliseconds: attributes.trimEndMs, prompt: attributes.prompt, model: attributes.model, speed: attributes.speed }) };
     }
     if (isTextNode(framed)) {
         return updateTextNodeContent(framed, {

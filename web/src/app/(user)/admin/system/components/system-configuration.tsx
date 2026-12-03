@@ -11,7 +11,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { Alert, App, Button, Checkbox, Form, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tabs } from "antd";
 import { nanoid } from "nanoid";
-import { Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, Image, Info, Monitor, Pencil, Plus, RefreshCw, Search, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi } from "lucide-react";
+import { AudioLines, Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, Image, Info, Monitor, Pencil, Plus, RefreshCw, Search, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { canManageCurrentSpace, useTeamStore } from "@/features/team/stores/use-team-store";
@@ -127,8 +127,8 @@ const timeoutSettingsSignature = (settings: TimeoutSettings) =>
 
 type ModelGroup = {
     capability: ModelCapability;
-    modelKey: "imageModel" | "videoModel" | "textModel";
-    modelsKey: "imageModels" | "videoModels" | "textModels";
+    modelKey: "imageModel" | "videoModel" | "textModel" | "audioModel";
+    modelsKey: "imageModels" | "videoModels" | "textModels" | "audioModels";
     defaultLabel: string;
     optionsLabel: string;
 };
@@ -167,9 +167,20 @@ const createModelGroups = (translator: typeof translate = translate): ModelGroup
             return translator("appShell.availableTextModels");
         },
     },
+    {
+        capability: "audio",
+        modelKey: "audioModel",
+        modelsKey: "audioModels",
+        get defaultLabel() {
+            return translator("appShell.defaultAudioModel");
+        },
+        get optionsLabel() {
+            return translator("appShell.availableAudioModels");
+        },
+    },
 ];
 
-const createCapabilityGroups = (translator: typeof translate = translate): Array<{ capability: ModelCapability; modelsKey: "textModels" | "imageModels" | "videoModels"; label: string }> => [
+const createCapabilityGroups = (translator: typeof translate = translate): Array<{ capability: ModelCapability; modelsKey: "textModels" | "imageModels" | "videoModels" | "audioModels"; label: string }> => [
     {
         capability: "text",
         modelsKey: "textModels",
@@ -189,6 +200,13 @@ const createCapabilityGroups = (translator: typeof translate = translate): Array
         modelsKey: "videoModels",
         get label() {
             return translator("appShell.videoModel");
+        },
+    },
+    {
+        capability: "audio",
+        modelsKey: "audioModels",
+        get label() {
+            return translator("appShell.audioModel");
         },
     },
 ];
@@ -211,6 +229,7 @@ const modelIconSelectOptions = MODEL_ICON_OPTIONS.map((option) => ({
 
 const createApiFormatOptions = (translator: typeof translate = translate): Array<{ label: ReactNode; value: ApiCallFormat }> => [
     { label: "OpenAI", value: "openai" },
+    { label: "OpenRouter", value: "openrouter" },
     {
         get label() {
             return apiFormatLabelNode("nana");
@@ -1628,9 +1647,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             {translate("appShell.save")}
                                         </Button>
                                     </div>
-                                    <div className="grid gap-4 lg:grid-cols-3">
+                                    <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-4">
                                         {createModelGroups(translate).map((group) => {
-                                            const GroupIcon = group.capability === "image" ? Image : group.capability === "video" ? Video : TextCursorInput;
+                                            const GroupIcon = group.capability === "image" ? Image : group.capability === "video" ? Video : group.capability === "audio" ? AudioLines : TextCursorInput;
                                             const selectedCount = draftConfig[group.modelsKey].length;
                                             return (
                                                 <section key={group.capability} className="flex flex-col gap-3 rounded-xl border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
@@ -2536,7 +2555,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                         </div>
                     );
 
-                    const customModelSwitchBar = editingModelConfig.modelType !== "text" ? (
+                    const customModelSwitchBar = editingModelConfig.modelType !== "text" && editingModelConfig.modelType !== "audio" ? (
                         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] px-4 py-3">
                             <div>
                                 <div className="flex items-center gap-1.5 text-sm font-semibold">
@@ -3015,7 +3034,7 @@ function normalizeModelConfigForSave(config: ServerModelConfig): ServerModelConf
         capabilities,
         videoBillingConfiguration,
         imageBillingConfiguration: config.modelType === "image" ? normalizeImageBillingConfiguration(config.imageBillingConfiguration) : null,
-        isCustomModel: config.isCustomModel && config.modelType !== "text",
+        isCustomModel: config.isCustomModel && config.modelType !== "text" && config.modelType !== "audio",
         convertImageSizeToPixels: config.modelType === "image" && Boolean(config.convertImageSizeToPixels),
         imageSizeMappings: config.modelType === "image" ? normalizeImageSizeMappings(config.imageSizeMappings) : null,
         customModelConfig,
@@ -3451,6 +3470,7 @@ function CustomModelGroupEditor({ label, group, isVideo, onAutoFill, onChange }:
 }
 
 function apiFormatLabel(apiFormat: ApiCallFormat) {
+    if (apiFormat === "openrouter") return "OpenRouter";
     if (apiFormat === "nana") return "NANA-API";
     if (apiFormat === "newapi") return "New API";
     if (apiFormat === "evolink") return "Evolink";

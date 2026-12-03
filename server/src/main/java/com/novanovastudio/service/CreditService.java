@@ -900,7 +900,8 @@ public class CreditService {
      * @return String 流水原因
      */
     private String taskReason(String taskType, String action) {
-        return ("video".equals(taskType) ? "视频" : "图片") + "生成任务" + action;
+        String name = "audio".equals(taskType) ? "音频" : ("video".equals(taskType) ? "视频" : "图片");
+        return name + "生成任务" + action;
     }
 
     /**

@@ -4,12 +4,14 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { NodeResizer, type Node, type NodeProps } from "@xyflow/react";
-import { AudioLines, Pause, Play, Upload } from "lucide-react";
+import { AudioLines, Pause, Play } from "lucide-react";
 import { App, theme as antDesignTheme } from "antd";
 import type { CanvasAudioNode } from "../types";
 import { useCanvasTheme } from "../components/canvas-theme-provider";
 import { useNodeActions } from "./node-action-context";
-import { CanvasConnectionHandles, CanvasNodeTitle, NodeHoverSurface } from "./shared";
+import { CanvasConnectionHandles, CanvasNodeTitle, NodeError, NodeHoverSurface, NodeMediaLoading } from "./shared";
+import { readAudioMetadata } from "@/features/storage/services/audio-storage";
+import { getMediaBlob } from "@/features/storage/services/file-storage";
 import { formatAudioTime } from "@/features/storage/utils/audio-waveform";
 import { audioNodeTrimRange } from "../utils/audio-trim";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
@@ -18,6 +20,13 @@ import { activateCanvasAudio, releaseCanvasAudio } from "../services/canvas-audi
 
 /** 进度滑块自己消费的按键；其余按键（如 Delete）要放行给画布快捷键。 */
 const AUDIO_SEEK_KEYS = ["ArrowLeft", "ArrowRight", "Home", "End"];
+
+/** 节点还没有时长时，用播放器读到的真实时长作为结束位置。 */
+function readablePlaybackEnd(audio: HTMLAudioElement | null, trimEndSeconds: number) {
+    if (trimEndSeconds > 0) return trimEndSeconds;
+    const seconds = audio?.duration;
+    return Number.isFinite(seconds) && (seconds || 0) > 0 ? seconds || 0 : 0;
+}
 
 /** 在画布内部播放音频，播放状态不写入文档，卸载时释放媒体资源。 */
 export const AudioNode = memo(function AudioNode({ data, selected }: NodeProps<Node<CanvasAudioNode>>) {
@@ -31,13 +40,18 @@ export const AudioNode = memo(function AudioNode({ data, selected }: NodeProps<N
     const playbackRequestRef = useRef(false);
     const playbackPointerRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
     const seekPointerIdRef = useRef<number | null>(null);
+    const [mediaDurationMs, setMediaDurationMs] = useState(0);
+    const waveformRequestRef = useRef("");
+    const onAudioMetadataRef = useRef(actions.onAudioMetadata);
+    onAudioMetadataRef.current = actions.onAudioMetadata;
     const [playing, setPlaying] = useState(false);
     const [currentTime, setCurrentTime] = useState(0);
     const [failed, setFailed] = useState(false);
     // 有存储键时通过接口换取当前临时地址，地址过期后由加载错误触发续签。
     const media = useMediaUrl({ storageKey: data.content.storageKey, url: data.content.source, objectStorage: data.content.objectStorage, kind: "media" });
     const audioSource = media.url || data.content.source;
-    const trim = audioNodeTrimRange(data.content);
+    const storedDurationMs = data.content.durationMilliseconds && data.content.durationMilliseconds > 0 ? data.content.durationMilliseconds : 0;
+    const trim = audioNodeTrimRange({ ...data.content, durationMilliseconds: storedDurationMs || mediaDurationMs || undefined });
     const trimStart = trim.startMs / 1000;
     const trimEnd = trim.endMs / 1000;
     const duration = trim.durationMs / 1000;
@@ -108,6 +122,35 @@ export const AudioNode = memo(function AudioNode({ data, selected }: NodeProps<N
         };
     }, [audioSource, trimStart, trimEnd]);
 
+    useEffect(() => {
+        const storageKey = data.content.storageKey || "";
+        const peaks = data.content.waveformPeaks;
+        if (!audioSource || peaks.length > 0) return;
+        const requestKey = storageKey || audioSource;
+        if (waveformRequestRef.current === requestKey) return;
+        waveformRequestRef.current = requestKey;
+        let cancelled = false;
+        void (async () => {
+            try {
+                // 对象存储地址通常不允许浏览器跨域读字节，上传路径是本地解码后写入波形。生成结果改走本站下载再解码。
+                const blob = storageKey
+                    ? await getMediaBlob(storageKey)
+                    : await fetch(audioSource).then((response) => (response.ok ? response.blob() : null));
+                if (!blob || cancelled) return;
+                const metadata = await readAudioMetadata(blob);
+                if (cancelled) return;
+                setMediaDurationMs(metadata.durationMs);
+                onAudioMetadataRef.current?.(data.id, metadata);
+            } catch {
+                if (!cancelled && waveformRequestRef.current === requestKey) waveformRequestRef.current = "";
+            }
+        })();
+        return () => {
+            cancelled = true;
+            if (waveformRequestRef.current === requestKey) waveformRequestRef.current = "";
+        };
+    }, [audioSource, data.content.storageKey, data.content.waveformPeaks.length, data.id]);
+
     /** 点击后才允许播放，播放失败保留替换和重试入口。 */
     const togglePlayback = async () => {
         const audio = audioRef.current;
@@ -118,7 +161,8 @@ export const AudioNode = memo(function AudioNode({ data, selected }: NodeProps<N
         }
         activateCanvasAudio(audio);
         if (failed) audio.load();
-        if (audio.ended || audio.currentTime < trimStart || audio.currentTime >= trimEnd - 0.01) audio.currentTime = trimStart;
+        const end = readablePlaybackEnd(audio, trimEnd);
+        if (end > 0 && (audio.ended || audio.currentTime < trimStart || audio.currentTime >= end - 0.01)) audio.currentTime = trimStart;
         playbackRequestRef.current = true;
         try {
             await audio.play();
@@ -135,8 +179,8 @@ export const AudioNode = memo(function AudioNode({ data, selected }: NodeProps<N
         <NodeResizer minWidth={280} minHeight={150} isVisible={selected} lineStyle={{ borderColor: theme.node.activeStroke }} handleStyle={{ borderColor: theme.node.activeStroke, backgroundColor: theme.node.panel }} onResizeEnd={(_, frame) => actions.onResize?.(data.id, frame.width, frame.height, { x: frame.x, y: frame.y })} />
         <NodeHoverSurface nodeId={data.id} className="relative flex h-full w-full select-none flex-col rounded-lg border p-3" style={{ background: theme.node.fill, borderColor: selected ? theme.node.activeStroke : theme.node.stroke, color: theme.node.text }}>
             <CanvasNodeTitle nodeId={data.id} title={data.title} defaultTitle={translate("canvas.audio")} onTitleChange={actions.onTitleChange} />
-            {data.content.source ? <div className="nopan nowheel flex min-h-0 flex-1 flex-col gap-2" data-canvas-no-zoom onDoubleClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (AUDIO_SEEK_KEYS.includes(event.key)) event.stopPropagation(); }}>
-                <audio ref={audioRef} src={audioSource} preload="metadata" onLoadedMetadata={(event) => { event.currentTarget.currentTime = trimStart; setCurrentTime(trimStart); }} onPlay={(event) => { if (!playbackRequestRef.current) { event.currentTarget.pause(); return; } playbackRequestRef.current = false; activateCanvasAudio(event.currentTarget); setPlaying(true); }} onPause={() => { playbackRequestRef.current = false; setPlaying(false); }} onEnded={() => { playbackRequestRef.current = false; setPlaying(false); setCurrentTime(trimEnd); }} onError={() => { setFailed(true); media.onError(); }} onTimeUpdate={(event) => { const time = event.currentTarget.currentTime; if (time >= trimEnd) { event.currentTarget.pause(); event.currentTarget.currentTime = trimEnd; } setCurrentTime(Math.min(trimEnd, Math.max(trimStart, time))); }} />
+            {data.execution.phase === "running" ? <NodeMediaLoading progress={data.execution.progress} /> : data.execution.phase === "failed" ? <NodeError node={data} /> : data.content.source ? <div className="nopan nowheel flex min-h-0 flex-1 flex-col gap-2" data-canvas-no-zoom onDoubleClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (AUDIO_SEEK_KEYS.includes(event.key)) event.stopPropagation(); }}>
+                <audio ref={audioRef} src={audioSource} preload="metadata" onLoadedMetadata={(event) => { const seconds = event.currentTarget.duration; if (Number.isFinite(seconds) && seconds > 0) { const durationMs = Math.round(seconds * 1000); setMediaDurationMs(durationMs); if (!storedDurationMs) onAudioMetadataRef.current?.(data.id, { durationMs }); } event.currentTarget.currentTime = trimStart; setCurrentTime(trimStart); }} onPlay={(event) => { if (!playbackRequestRef.current) { event.currentTarget.pause(); return; } playbackRequestRef.current = false; activateCanvasAudio(event.currentTarget); setPlaying(true); }} onPause={() => { playbackRequestRef.current = false; setPlaying(false); }} onEnded={() => { playbackRequestRef.current = false; const end = readablePlaybackEnd(audioRef.current, trimEnd); setPlaying(false); setCurrentTime(end || trimEnd); }} onError={() => { setFailed(true); media.onError(); }} onTimeUpdate={(event) => { const time = event.currentTarget.currentTime; const end = readablePlaybackEnd(event.currentTarget, trimEnd); if (end > 0 && time >= end) { event.currentTarget.pause(); event.currentTarget.currentTime = end; } setCurrentTime(end > 0 ? Math.min(end, Math.max(trimStart, time)) : time); }} />
                 <div className="relative min-h-0 flex-1 overflow-hidden rounded-lg focus-within:outline focus-within:outline-2 focus-within:outline-offset-2" style={{ background: theme.node.panel }}>
                     <svg className="absolute inset-0 h-full w-full p-4" viewBox="0 0 512 100" preserveAspectRatio="none" aria-hidden="true">
                         {data.content.waveformPeaks.map((peak, index) => <line key={index} x1={index * 4 + 2} x2={index * 4 + 2} y1={50 - Math.max(1, peak * 44)} y2={50 + Math.max(1, peak * 44)} stroke={index / 128 <= progress ? theme.node.text : theme.node.muted} strokeWidth={2} strokeLinecap="round" />)}
@@ -154,7 +198,10 @@ export const AudioNode = memo(function AudioNode({ data, selected }: NodeProps<N
                     <button type="button" aria-label={playing ? translate("canvas.pauseAudio") : failed ? translate("canvas.retryAudioPlayback") : translate("canvas.playAudio")} title={playing ? translate("canvas.pause") : translate("canvas.play_c33961")} className="absolute left-1/2 grid size-8 -translate-x-1/2 place-items-center rounded-full border focus-visible:outline-2" style={{ borderColor: theme.node.stroke }} onPointerDown={(event) => { event.stopPropagation(); playbackPointerRef.current = { x: event.clientX, y: event.clientY, moved: false }; }} onPointerMove={(event) => { const pointer = playbackPointerRef.current; if (pointer && Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) > 3) pointer.moved = true; }} onClick={(event) => { const pointer = playbackPointerRef.current; playbackPointerRef.current = null; if (pointer?.moved) return; void togglePlayback(); }}>{playing ? <Pause className="size-4" /> : <Play className="size-4" />}</button>
                     {failed ? <button type="button" className="text-xs" onClick={() => actions.onUpload(data)}>{translate("canvas.playbackFailedReplaceFile")}</button> : <AudioLines className="size-4" aria-hidden="true" />}
                 </div>
-            </div> : <button type="button" className="nodrag nopan flex flex-1 flex-col items-center justify-center gap-2 text-sm" style={{ color: theme.node.muted }} onClick={() => actions.onUpload(data)}><Upload className="size-6" />{data.execution.phase === "failed" ? translate("canvas.uploadFailedTryAgain") : translate("canvas.uploadAudio")}</button>}
+            </div> : <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2" style={{ color: theme.node.muted }}>
+                <AudioLines className="size-9 opacity-35" />
+                <span className="text-xl">{translate("canvas.emptyAudioNode")}</span>
+            </div>}
             <CanvasConnectionHandles />
         </NodeHoverSurface>
     </>;

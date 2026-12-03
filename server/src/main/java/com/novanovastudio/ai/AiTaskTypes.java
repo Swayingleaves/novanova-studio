@@ -17,6 +17,9 @@ public final class AiTaskTypes {
     /** 视频任务类型 */
     public static final String VIDEO = "video";
 
+    /** 音频任务类型 */
+    public static final String AUDIO = "audio";
+
     /**
      * 禁止实例化
      */

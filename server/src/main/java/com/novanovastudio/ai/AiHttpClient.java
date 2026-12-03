@@ -350,16 +350,21 @@ public class AiHttpClient {
      */
     public Mono<GeneratedBinary> postJsonForBinary(AiTaskDtos.AiChannelConfig channel, String path, Object payload, String defaultMimeType, String errorPrefix) {
         return ensureProviderRequestAccepted("POST").then(callBlocking(() -> {
+            String url = buildAiUrl(channel.baseUrl(), path);
+            String jsonBody = AiJsonUtils.toJson(payload);
+            log.info("AI请求: POST {} body={}", url, jsonBody.length() > 10000 ? jsonBody.substring(0, 10000) + "..." : jsonBody);
             HttpRequest request = baseBearerRequest(channel, path)
-                    .POST(HttpRequest.BodyPublishers.ofString(AiJsonUtils.toJson(payload)))
+                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
                     .header("Content-Type", "application/json")
                     .build();
             HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw AiErrorSupport.providerException(response.statusCode(),
-                        new String(response.body(), StandardCharsets.UTF_8), "submission");
+                String errorBody = new String(response.body(), StandardCharsets.UTF_8);
+                log.info("AI响应 状态码: {} body:{}", response.statusCode(), abbreviateResponseForLog(errorBody));
+                throw AiErrorSupport.providerException(response.statusCode(), errorBody, "submission");
             }
             String mimeType = response.headers().firstValue("Content-Type").orElse(defaultMimeType);
+            log.info("AI响应: status={}, contentType={}, bytes={}", response.statusCode(), mimeType, response.body().length);
             return new GeneratedBinary(response.body(), mimeType);
         }));
     }
@@ -848,7 +853,7 @@ public class AiHttpClient {
             throw new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.aPIFormatIsRequired"));
         }
         String normalizedFormat = apiFormat.trim().toLowerCase(Locale.ROOT);
-        Set<String> supportedFormats = Set.of("openai", "nana", "newapi", "evolink", "gemini", "anthropic", "agnes", "seedance", "minimax", "custom");
+        Set<String> supportedFormats = Set.of("openai", "openrouter", "nana", "newapi", "evolink", "gemini", "anthropic", "agnes", "seedance", "minimax", "custom");
         if (!supportedFormats.contains(normalizedFormat)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.unsupportedAPIFormat", normalizedFormat));
         }

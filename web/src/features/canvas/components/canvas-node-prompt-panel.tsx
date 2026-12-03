@@ -9,7 +9,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { cloneElement, forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { ArrowUp, BookOpenText, ChevronDown, Copy, FileText, Image as ImageIcon, Info, LoaderCircle, Maximize2, Plus, Search, Sparkles, Square, AudioLines, Video, X } from "lucide-react";
-import { App, Button, Modal, Tooltip } from "antd";
+import { App, Button, Modal, Slider, Tooltip } from "antd";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 import { ModelPicker } from "@/features/settings/components/model-picker";
@@ -32,7 +32,7 @@ import { CanvasPromptPicker } from "./canvas-prompt-picker";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import type { CanvasGenerationMode, CanvasNode, CanvasNodeKind } from "../types";
 import type { CanvasSettingGraphSkillSnapshot } from "../types";
-import { isImageNode, isTextNode, isVideoNode, type CanvasNodeAttributes } from "../domain/canvas-node";
+import { clampSpeechSpeed, isAudioNode, isImageNode, isTextNode, isVideoNode, type CanvasNodeAttributes } from "../domain/canvas-node";
 import { buildNodeGenerationReferences, labelForKind, type CanvasResourceReference } from "../utils/canvas-resource-references";
 import { audioReferenceIdentityKeys, mergeAudioReferences } from "../utils/audio-references";
 import { useCanvasTheme } from "./canvas-theme-provider";
@@ -566,7 +566,7 @@ export function CanvasNodePromptPanel({
                         value,
                         styleCatalog.styles.filter((style) => style.generationType === mode),
                     );
-                    if (!parsed || mode === "text") return false;
+                    if (!parsed || mode === "text" || mode === "audio") return false;
                     const nextStyles = parsed.styles as GenerationStyleOption[];
                     const additions = nextStyles.filter((style) => !selectedStyles.some((item) => item.id === style.id));
                     const remaining = Math.max(0, MAX_GENERATION_STYLE_SELECTION_COUNT - selectedStyles.length);
@@ -578,6 +578,10 @@ export function CanvasNodePromptPanel({
                     return true;
                 }}
                 onStyleInput={(value, cursor) => {
+                    if (mode !== "image" && mode !== "video") {
+                        if (styleMenuOpen) closeStyleMenu();
+                        return;
+                    }
                     const command = getStyleCommandRange(value, cursor);
                     setStyleCommand(command ? { start: command.start, end: command.end } : null);
                     setStyleQuery(command?.query || "");
@@ -617,7 +621,7 @@ export function CanvasNodePromptPanel({
 
             {mode === "image" && isImageNode(node) && node.generation.settingGraph ? <SettingGraphSelector selected={node.generation.settingGraph} onSelect={(skill) => onConfigChange(node.id, { settingGraph: toSettingGraphSnapshot(skill) })} /> : null}
 
-            {mode !== "text" ? <GenerationStyleChips styles={selectedStyles} onRemove={(id) => setSelectedStyles((current) => current.filter((style) => style.id !== id))} className="mt-2" /> : null}
+            {mode === "image" || mode === "video" ? <GenerationStyleChips styles={selectedStyles} onRemove={(id) => setSelectedStyles((current) => current.filter((style) => style.id !== id))} className="mt-2" /> : null}
 
             {mode === "video" && videoQuote && !videoQuote.available ? (
                 <div className="mt-2 flex items-start gap-1 text-xs" style={{ color: theme.node.muted }}>
@@ -629,10 +633,27 @@ export function CanvasNodePromptPanel({
                 </div>
             ) : null}
 
+            {mode === "audio" && isAudioNode(node) ? (
+                <div className="mt-3 flex items-center gap-3">
+                    <span className="shrink-0 text-sm" style={{ color: theme.node.muted }}>{translate("canvas.speechSpeed")}</span>
+                    <Slider
+                        className="min-w-0 flex-1"
+                        min={0.5}
+                        max={2}
+                        step={0.1}
+                        tooltip={{ open: false }}
+                        value={clampSpeechSpeed(node.content.speed)}
+                        aria-label={translate("canvas.speechSpeed")}
+                        onChange={(value) => onConfigChange(node.id, { speed: clampSpeechSpeed(Array.isArray(value) ? value[0] : value) })}
+                    />
+                    <span className="w-6 shrink-0 text-right text-sm tabular-nums" style={{ color: theme.node.text }}>{clampSpeechSpeed(node.content.speed)}</span>
+                </div>
+            ) : null}
+
             <div className="mt-2 flex min-w-0 items-center gap-2">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                     <CanvasPromptPicker onChoose={applyPromptFromLibrary} />
-                    {mode !== "text" ? (
+                    {mode === "image" || mode === "video" ? (
                         <GenerationStyleMenu
                             styles={styleCatalog.styles}
                             selected={selectedStyles}
@@ -709,12 +730,14 @@ export function CanvasNodePromptPanel({
                                 }}
                             />
                         </>
+                    ) : mode === "audio" ? (
+                        <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" showChannel={false} className="!h-10 !min-w-0 !max-w-[180px] flex-1" onMissingConfig={() => onMissingConfig("audio")} />
                     ) : (
                         <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="text" showChannel={false} className="!h-10 !min-w-0 !max-w-[180px] flex-1" onMissingConfig={() => onMissingConfig("text")} />
                     )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                    {mode !== "text" ? (
+                    {mode === "image" || mode === "video" ? (
                         <Tooltip title={translate("canvas.optimizePromptWithAI")}>
                             <Button
                                 type="text"
@@ -846,13 +869,17 @@ function toSettingGraphSnapshot(skill: SkillOption): CanvasSettingGraphSkillSnap
 }
 
 function defaultMode(type: CanvasNodeKind): CanvasNodeGenerationMode {
-    return type === "text" ? "text" : type === "video" ? "video" : "image";
+    if (type === "text") return "text";
+    if (type === "video") return "video";
+    if (type === "audio") return "audio";
+    return "image";
 }
 
 function buildNodeConfig(globalConfig: AiConfig, node: CanvasNode, mode: CanvasNodeGenerationMode): AiConfig {
-    const defaultModel = mode === "image" ? globalConfig.imageModel : mode === "video" ? globalConfig.videoModel : globalConfig.textModel;
+    const defaultModel = mode === "image" ? globalConfig.imageModel : mode === "video" ? globalConfig.videoModel : mode === "audio" ? globalConfig.audioModel : globalConfig.textModel;
     const generation = isImageNode(node) || isVideoNode(node) ? node.generation : null;
-    const model = normalizeModelOptionValue(generation?.model || defaultModel || globalConfig.model || defaultConfig.model, globalConfig.channels);
+    const savedAudioModel = isAudioNode(node) ? node.content.model : "";
+    const model = normalizeModelOptionValue(generation?.model || savedAudioModel || defaultModel || globalConfig.model || defaultConfig.model, globalConfig.channels);
     const rawImageResolution = isImageNode(node) ? (node.generation.resolution || "").trim().toUpperCase() : "";
     const validImageResolution = rawImageResolution === "1K" || rawImageResolution === "2K" || rawImageResolution === "4K" ? rawImageResolution : "";
     return {
@@ -881,10 +908,12 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNode, mode: CanvasN
  * 文本节点的正文由节点自身编辑，提示面板只作为指令输入，不回显正文。
  */
 function readNodePrompt(node: CanvasNode): string {
+    if (isAudioNode(node)) return node.content.prompt || "";
     return isImageNode(node) || isVideoNode(node) ? node.generation.prompt : "";
 }
 
 function promptPlaceholder(mode: CanvasNodeGenerationMode, hasImageContent: boolean, hasTextContent: boolean) {
+    if (mode === "audio") return translate("canvas.speechPromptPlaceholder");
     if (mode === "video") return translate("canvas.describeTheVideo");
     if (mode === "image") return hasImageContent ? translate("canvas.describeHowYouWantToEditThisImage") : translate("canvas.describeTheImage");
     return hasTextContent ? translate("canvas.describeChangesForAIToRewriteThisText") : translate("canvas.enterTheTextYouWantToGenerate");

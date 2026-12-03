@@ -9,7 +9,7 @@ export interface CanvasViewTransform {
     k: number;
 }
 
-export type CanvasGenerationMode = "text" | "image" | "video";
+export type CanvasGenerationMode = "text" | "image" | "video" | "audio";
 
 export type CanvasSettingGraphSkillSnapshot = {
     id: number;
@@ -264,6 +264,12 @@ export interface CanvasImageGrouping {
 export type CanvasAudioNode = CanvasNodeBase<"audio"> & {
     content: CanvasVideoContent & {
         waveformPeaks: number[];
+        /** 语音合成提示词，由节点下方的生成面板写入。 */
+        prompt?: string;
+        /** 语音合成模型，未设置时使用默认音频模型。 */
+        model?: string;
+        /** 语音合成语速，范围 0.5 到 2，未设置时按 1 倍速。 */
+        speed?: number;
         /** 裁剪片段在原音频中的起始位置，未设置时从0开始。 */
         trimStartMilliseconds?: number;
         /** 裁剪片段在原音频中的结束位置，未设置时使用原始时长。 */

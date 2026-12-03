@@ -403,8 +403,9 @@ public final class AiTaskDtos {
      * @param imageModels List<String> 生图模型
      * @param videoModels List<String> 视频模型
      * @param textModels List<String> 文本模型
+     * @param audioModels List<String> 音频模型
      */
-    public record AiModelListResponse(List<AiModelOption> models, List<String> imageModels, List<String> videoModels, List<String> textModels) {
+    public record AiModelListResponse(List<AiModelOption> models, List<String> imageModels, List<String> videoModels, List<String> textModels, List<String> audioModels) {
     }
 
     /**

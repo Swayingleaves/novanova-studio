@@ -797,9 +797,11 @@ public class PersistenceService {
                                                                                             Map<String, PersistenceDtos.CustomModelGroupConfig> config,
                                                                                             VideoBillingConfiguration billing) {
         Map<String, PersistenceDtos.CustomModelGroupConfig> input = config == null ? Map.of() : config;
-        if ("text".equals(modelType)) {
+        if ("text".equals(modelType) || "audio".equals(modelType)) {
             if (isCustomModel || !input.isEmpty()) {
-                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.textModelsDoNotSupportCustomModelConfiguration"));
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("text".equals(modelType)
+                        ? "business.textModelsDoNotSupportCustomModelConfiguration"
+                        : "business.audioModelsDoNotSupportCustomModelConfiguration"));
             }
             return Map.of();
         }
@@ -989,8 +991,8 @@ public class PersistenceService {
 
     /** 校验模型类型。 */
     private void validateModelType(String modelType) {
-        if (!Set.of("image", "video", "text").contains(modelType)) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.modelTypeMustBeImageVideoOrText"));
+        if (!Set.of("image", "video", "text", "audio").contains(modelType)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.modelTypeMustBeImageVideoTextOrAudio"));
         }
     }
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext } from "react";
-import type { CanvasBackgroundLabel, CanvasBackgroundLabelSelection, CanvasBackgroundNode, CanvasDirectorDeskNode, CanvasNode, CanvasPoint, CanvasStoryboardNode, CanvasVideoCompositionNode, CanvasVideoNode } from "../types";
+import type { CanvasAudioNode, CanvasBackgroundLabel, CanvasBackgroundLabelSelection, CanvasBackgroundNode, CanvasDirectorDeskNode, CanvasNode, CanvasPoint, CanvasStoryboardNode, CanvasVideoCompositionNode, CanvasVideoNode } from "../types";
 
 export type BatchImagePreview = {
     id: string;
@@ -19,6 +19,8 @@ export type NodeActions = {
     onDecreaseFont: (node: CanvasNode) => void;
     onIncreaseFont: (node: CanvasNode) => void;
     onGenerateImage: (node: CanvasNode) => void;
+    onGenerateAudio?: (node: CanvasAudioNode, prompt: string) => void;
+    onAudioMetadata?: (nodeId: string, metadata: { durationMs: number; waveformPeaks?: number[] }) => void;
     onUpload: (node: CanvasNode) => void;
     onUploadObjectStorage: (node: CanvasNode) => void;
     onDownload: (node: CanvasNode) => void;
