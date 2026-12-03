@@ -16,7 +16,7 @@ export const TextNode = memo(function TextNode({ data, selected }: NodeProps<Nod
     const [editing, setEditing] = useState(false);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
-    const fontSize = data.content.fontSize;
+    const fontSize = Math.max(data.content.fontSize, 20);
     const borderColor = selected ? theme.node.activeStroke : theme.node.stroke;
     const [localContent, setLocalContent] = useState(data.content.text);
     // 生成中且还没有内容时显示加载态（文本增量会陆续写入，有内容后直接展示进度文本）

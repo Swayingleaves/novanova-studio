@@ -21,8 +21,8 @@ test("文本节点工厂使用独立文本内容和默认字号", () => {
     const second = createTextNode({ id: "text-2", position: { x: 10, y: 20 } });
 
     assert.notEqual(first.content, second.content);
-    assert.deepEqual(first.content, { text: "内容", fontSize: 14 });
-    assert.deepEqual(second.content, { text: "", fontSize: 14 });
+    assert.deepEqual(first.content, { text: "内容", fontSize: 20 });
+    assert.deepEqual(second.content, { text: "", fontSize: 20 });
     assert.deepEqual(first.frame, { position: { x: 10, y: 20 }, width: 600, height: 600 });
 });
 

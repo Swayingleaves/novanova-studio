@@ -7,7 +7,7 @@ import {
 } from "../domain/canvas-project-selection";
 
 const NODE_TITLE_FONT_SIZE_KEY = "novanova:canvas_node_title_font_size";
-const NODE_TITLE_DEFAULT_FONT_SIZE = 12;
+const NODE_TITLE_DEFAULT_FONT_SIZE = 16;
 const NODE_TITLE_MIN_FONT_SIZE = 10;
 const NODE_TITLE_MAX_FONT_SIZE = 36;
 

@@ -76,8 +76,8 @@ export const VideoNode = memo(function VideoNode({ data, selected }: NodeProps<N
                         onCapture={onCaptureVideoFrame ? (video) => onCaptureVideoFrame(data, video) : undefined}
                     />
                 ) : (
-                    <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-sm" style={{ color: theme.node.placeholder }}>
-                        <Video className="size-7 opacity-35" />
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-xl" style={{ color: theme.node.placeholder }}>
+                        <Video className="size-9 opacity-35" />
                         <span>{translate("canvas.emptyVideoNode")}</span>
                     </div>
                 )}

@@ -221,7 +221,7 @@ export function CanvasNodeTitle({ nodeId, title, defaultTitle, onTitleChange }: 
                     aria-label="缩小节点标题字体"
                     title={`缩小标题字体 (${fontSize}px)`}
                     disabled={fontSize <= 10}
-                    className="inline-flex h-5 items-center justify-center rounded px-1 text-[11px]! font-medium opacity-75 transition hover:opacity-100 disabled:opacity-25"
+                    className="inline-flex h-6 items-center justify-center rounded px-1.5 text-sm! font-medium opacity-75 transition hover:opacity-100 disabled:opacity-25"
                     style={{ color: theme.node.text }}
                     onClick={() => adjustFontSize(-2)}
                 >
@@ -232,7 +232,7 @@ export function CanvasNodeTitle({ nodeId, title, defaultTitle, onTitleChange }: 
                     aria-label="放大节点标题字体"
                     title={`放大标题字体 (${fontSize}px)`}
                     disabled={fontSize >= 36}
-                    className="inline-flex h-5 items-center justify-center rounded px-1 text-[11px]! font-medium opacity-75 transition hover:opacity-100 disabled:opacity-25"
+                    className="inline-flex h-6 items-center justify-center rounded px-1.5 text-sm! font-medium opacity-75 transition hover:opacity-100 disabled:opacity-25"
                     style={{ color: theme.node.text }}
                     onClick={() => adjustFontSize(2)}
                 >
@@ -262,7 +262,7 @@ export function CanvasNodeGenerationMeta({ selected, model, resolution, size }: 
 
     return (
         <div
-            className="pointer-events-none absolute right-2.5 top-2.5 z-[30] flex max-w-[calc(100%-1.25rem)] items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium backdrop-blur-md"
+            className="pointer-events-none absolute right-2.5 top-2.5 z-[30] flex max-w-[calc(100%-1.25rem)] items-center gap-1.5 rounded-full border px-3 py-1 text-[15px] font-medium backdrop-blur-md"
             style={{
                 background: `${theme.node.panel}d9`,
                 borderColor: theme.node.stroke,
