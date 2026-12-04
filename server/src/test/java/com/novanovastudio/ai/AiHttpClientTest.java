@@ -130,16 +130,31 @@ class AiHttpClientTest {
     }
 
     /**
-     * MiniMax H3 文档未提供模型列表接口，自动拉取必须明确提示手动配置。
+     * MiniMax 应请求 OpenAI 兼容的模型列表，基础地址已带 /v1 时不重复拼接。
      *
-     * @return void 无返回值
+     * @throws IOException 本地测试服务创建失败时抛出
      */
     @Test
-    void shouldRejectMiniMaxAutomaticModelRefresh() {
-        BusinessException exception = Assertions.assertThrows(BusinessException.class,
-                () -> new AiHttpClient().fetchChannelModels("https://api.minimaxi.com", "minimax-key", "minimax").block());
+    void shouldFetchMiniMaxModelsFromVersionedList() throws IOException {
+        AtomicReference<String> authorization = new AtomicReference<>();
+        AtomicReference<String> path = new AtomicReference<>();
+        HttpServer server = startJsonServer(200,
+                "{\"object\":\"list\",\"data\":[{\"id\":\"MiniMax-M3\"},{\"id\":\"speech-2.8-hd\"},{\"id\":\"MiniMax-H3\"}]}",
+                exchange -> {
+                    authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                    path.set(exchange.getRequestURI().getPath());
+                });
+        try {
+            List<String> models = new AiHttpClient().fetchChannelModels(baseUrl(server), "minimax-key", "minimax").block();
+            List<String> versioned = new AiHttpClient().fetchChannelModels(baseUrl(server) + "/v1", "minimax-key", "minimax").block();
 
-        Assertions.assertTrue(exception.getMessage().contains("手动配置 MiniMax-H3"));
+            Assertions.assertEquals(List.of("MiniMax-H3", "MiniMax-M3", "speech-2.8-hd"), models);
+            Assertions.assertEquals(models, versioned);
+            Assertions.assertEquals("Bearer minimax-key", authorization.get());
+            Assertions.assertEquals("/v1/models", path.get());
+        } finally {
+            server.stop(0);
+        }
     }
 
     /**

@@ -620,9 +620,6 @@ public class AiHttpClient {
     public Mono<ChannelModelsResult> fetchChannelModelList(String baseUrl, String apiKey, String apiFormat) {
         return Mono.defer(() -> {
             String normalizedFormat = normalizeModelApiFormat(apiFormat);
-            if ("minimax".equals(normalizedFormat)) {
-                return Mono.<ChannelModelsResult>error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.miniMaxCannotFetchModelsConfigureMiniMaxH3Manually")));
-            }
             if ("custom".equals(normalizedFormat)) {
                 return Mono.<ChannelModelsResult>error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.customChannelsCannotFetchModelsConfigureThemManually")));
             }
@@ -961,6 +958,7 @@ public class AiHttpClient {
         String url = switch (apiFormat) {
             case "gemini" -> buildGeminiUrl(baseUrl, "/models");
             case "anthropic" -> buildAnthropicUrl(baseUrl, "/v1/models");
+            case "minimax" -> stripApiVersion(baseUrl) + "/v1/models";
             case "nana" -> buildAiUrl(buildNanaBaseUrl(baseUrl), "/models");
             default -> buildAiUrl(baseUrl, "/models");
         };
@@ -995,6 +993,10 @@ public class AiHttpClient {
             JSONObject error = response.getJSONObject("error");
             if (error != null && StringUtils.hasText(error.getString("message"))) {
                 throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, error.getString("message"));
+            }
+            String baseMessage = readBaseResponseMessage(response);
+            if (StringUtils.hasText(baseMessage)) {
+                throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, baseMessage);
             }
             JSONArray values = response.getJSONArray("gemini".equals(apiFormat) ? "models" : "data");
             if (values == null) {
@@ -1057,6 +1059,10 @@ public class AiHttpClient {
             JSONObject error = response == null ? null : response.getJSONObject("error");
             if (error != null && StringUtils.hasText(error.getString("message"))) {
                 return error.getString("message");
+            }
+            String baseMessage = readBaseResponseMessage(response);
+            if (StringUtils.hasText(baseMessage)) {
+                return baseMessage;
             }
             if (response != null && StringUtils.hasText(response.getString("msg"))) {
                 return response.getString("msg");
@@ -1251,21 +1257,40 @@ public class AiHttpClient {
     }
 
     /**
-     * 构建Anthropic接口完整地址
-     * <p>
-     * Anthropic路径由调用方提供完整路径（如/v1/messages），
-     * 此处只拼接不追加，并去除baseUrl尾部的/v1避免重复。
+     * 读取 MiniMax 风格错误。status_code 为 0 或字段缺失时返回空串。
+     *
+     * @param response JSONObject 第三方响应
+     * @return String 错误消息
+     */
+    private static String readBaseResponseMessage(JSONObject response) {
+        JSONObject baseResp = response == null ? null : response.getJSONObject("base_resp");
+        if (baseResp == null || !baseResp.containsKey("status_code") || baseResp.getIntValue("status_code") == 0) {
+            return "";
+        }
+        String message = baseResp.getString("status_msg");
+        return StringUtils.hasText(message) ? message : String.valueOf(baseResp.getIntValue("status_code"));
+    }
+
+    /**
+     * 去掉基础地址尾部的版本前缀，避免和接口路径里的 /v1 叠在一起。
+     *
+     * @param baseUrl String 渠道基础地址
+     * @return String 不含尾部 /v1 的地址
+     */
+    private static String stripApiVersion(String baseUrl) {
+        String normalized = baseUrl == null ? "" : baseUrl.trim().replaceAll("/+$", "");
+        return normalized.toLowerCase(Locale.ROOT).endsWith("/v1") ? normalized.substring(0, normalized.length() - 3) : normalized;
+    }
+
+    /**
+     * 构建 Anthropic 接口地址。路径自带版本，基础地址尾部的 /v1 会先去掉。
      *
      * @param baseUrl String 基础地址
      * @param path String 接口路径
      * @return String 完整地址
      */
     private String buildAnthropicUrl(String baseUrl, String path) {
-        String normalized = baseUrl == null ? "" : baseUrl.trim().replaceAll("/+$", "");
-        if (normalized.toLowerCase().endsWith("/v1")) {
-            normalized = normalized.substring(0, normalized.length() - 3);
-        }
-        return normalized + path;
+        return stripApiVersion(baseUrl) + path;
     }
 
     /**

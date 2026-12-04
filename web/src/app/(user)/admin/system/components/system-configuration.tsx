@@ -1439,7 +1439,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                                                 {filteredChannels.map((channel) => {
                                                     const hasKey = Boolean(channel.apiKey?.trim());
-                                                    const canFetch = channel.apiFormat !== "minimax" && channel.apiFormat !== "custom";
+                                                    const canFetch = channel.apiFormat !== "custom";
                                                     return (
                                                         <section
                                                             key={channel.id}
@@ -1484,13 +1484,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                         size="small"
                                                                         disabled={isSaving || !canFetch}
                                                                         loading={loadingChannelId === channel.id}
-                                                                        title={
-                                                                            channel.apiFormat === "minimax"
-                                                                                ? translate("appShell.configureMiniMaxH3ManuallyForMiniMax")
-                                                                                : channel.apiFormat === "custom"
-                                                                                  ? translate("appShell.configureModelListManuallyForCustomFormats")
-                                                                                  : undefined
-                                                                        }
+                                                                        title={channel.apiFormat === "custom" ? translate("appShell.configureModelListManuallyForCustomFormats") : undefined}
                                                                         onClick={() => void refreshChannelModels(channel)}
                                                                     >
                                                                         {translate("appShell.fetchModels")}
@@ -1518,7 +1512,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                 <div className="flex items-center justify-between gap-2">
                                                     {editingChannel ? (
                                                         <Button
-                                                            disabled={isSaving || editingChannel.apiFormat === "minimax" || editingChannel.apiFormat === "custom"}
+                                                            disabled={isSaving || editingChannel.apiFormat === "custom"}
                                                             loading={loadingChannelId === editingChannel.id}
                                                             icon={<RefreshCw className="size-3.5" />}
                                                             onClick={() => void refreshChannelModels(editingChannel)}
@@ -1571,11 +1565,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                 allowClear
                                                                 maxTagCount="responsive"
                                                                 placeholder={
-                                                                    editingChannel.apiFormat === "minimax"
-                                                                        ? translate("appShell.enterMiniMaxH3")
-                                                                        : editingChannel.apiFormat === "custom"
-                                                                          ? translate("appShell.enterModelNameCustomFormatsCannotFetchModels")
-                                                                          : translate("appShell.enterModelNameOrFetchModels")
+                                                                    editingChannel.apiFormat === "custom"
+                                                                        ? translate("appShell.enterModelNameCustomFormatsCannotFetchModels")
+                                                                        : translate("appShell.enterModelNameOrFetchModels")
                                                                 }
                                                                 value={editingChannel.models}
                                                                 disabled={isSaving}
