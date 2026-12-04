@@ -630,4 +630,33 @@ class CustomProviderAdapterTest {
     private PersistenceDtos.UploadedMediaResponse mediaResponse(String url, String sourceUrl, String mimeType) {
         return new PersistenceDtos.UploadedMediaResponse("media:test", url, 12L, mimeType, null, null, null, null, sourceUrl);
     }
+
+    /**
+     * MiniMax 同步语音的 data.audio 是 hex，时长和格式在 extra_info。结果路径留空时也能取到音频。
+     */
+    @Test
+    void shouldReadMiniMaxHexSpeechFromCustomJson() {
+        String hex = "6869".repeat(40);
+        JSONObject response = JSON.parseObject("""
+                {"data":{"audio":"%s","status":2},"extra_info":{"audio_length":9900,"audio_format":"mp3"},"base_resp":{"status_code":0,"status_msg":"success"}}
+                """.formatted(hex));
+
+        CustomProviderAdapter.SpeechContent content = CustomProviderAdapter.readSpeechContent("", response, "wav");
+
+        Assertions.assertEquals(80, content.data().length);
+        Assertions.assertEquals((byte) 'h', content.data()[0]);
+        Assertions.assertEquals("mp3", content.format());
+        Assertions.assertEquals(9900, content.durationMs());
+        Assertions.assertEquals("", ReflectionTestUtils.invokeMethod(CustomProviderAdapter.class, "providerErrorMessage", response));
+    }
+
+    /**
+     * MiniMax base_resp 非 0 时应把 status_msg 当成错误。
+     */
+    @Test
+    void shouldReadMiniMaxBaseResponseError() {
+        JSONObject response = JSON.parseObject("{\"base_resp\":{\"status_code\":1004,\"status_msg\":\"login fail\"}}");
+
+        Assertions.assertEquals("login fail", ReflectionTestUtils.invokeMethod(CustomProviderAdapter.class, "providerErrorMessage", response));
+    }
 }

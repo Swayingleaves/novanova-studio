@@ -40,7 +40,9 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
@@ -147,7 +149,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                 ? "text-to-image" : "image-to-image";
         PersistenceDtos.CustomModelGroupConfig group = requireGroup(context, mode);
         return resolveReferenceUrls(context, AiTaskParameterReader.safeReferences(context.request().references()))
-                .flatMap(referenceUrls -> submitAndResolveResult(context, group, mode, AiTaskTypes.IMAGE, referenceUrls, List.of(), List.of()))
+                .flatMap(referenceUrls -> submitAndResolveResult(context, group, mode, AiTaskTypes.IMAGE, referenceUrls, List.of(), List.of(), null))
                 .flatMap(result -> registerMedia(context, AiTaskTypes.IMAGE, result));
     }
 
@@ -164,7 +166,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                         resolveReferenceUrls(context, AiTaskParameterReader.safeReferences(context.request().references())),
                         resolveReferenceUrls(context, AiTaskParameterReader.safeReferences(context.request().videoReferences())),
                         resolveReferenceUrls(context, AiTaskParameterReader.safeReferences(context.request().audioReferences())))
-                .flatMap(tuple -> submitAndResolveResult(context, group, mode, AiTaskTypes.VIDEO, tuple.getT1(), tuple.getT2(), tuple.getT3()))
+                .flatMap(tuple -> submitAndResolveResult(context, group, mode, AiTaskTypes.VIDEO, tuple.getT1(), tuple.getT2(), tuple.getT3(), null))
                 .flatMap(url -> registerMedia(context, AiTaskTypes.VIDEO, url));
     }
 
@@ -181,8 +183,9 @@ public class CustomProviderAdapter implements AiProviderAdapter {
             return submitAndResolveBinaryAudio(context, group, format)
                     .flatMap(binary -> storeAudioBytes(context, binary, format));
         }
-        return submitAndResolveResult(context, group, "text-to-speech", AiTaskTypes.AUDIO, List.of(), List.of(), List.of())
-                .flatMap(result -> registerAudio(context, group, result, format));
+        AtomicReference<JSONObject> speechResponse = new AtomicReference<>();
+        return submitAndResolveResult(context, group, "text-to-speech", AiTaskTypes.AUDIO, List.of(), List.of(), List.of(), speechResponse)
+                .flatMap(result -> registerAudio(context, result, format, speechResponse.get()));
     }
 
     /**
@@ -273,26 +276,26 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                 : Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.taskCanceled"))));
     }
 
-    private Mono<JSONObject> registerAudio(AiTaskExecutionContext context, PersistenceDtos.CustomModelGroupConfig group,
-                                           String result, String format) {
-        String value = result == null ? "" : result.trim();
-        String mimeType = mimeForSpeechFormat(format);
-        if (isHttpUrl(value)) {
-            return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.AUDIO, value, mimeType, null, null, null)
-                    .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
-        }
+    private Mono<JSONObject> registerAudio(AiTaskExecutionContext context, String result, String format, JSONObject response) {
+        SpeechContent content;
         try {
-            GeneratedBinary binary = value.regionMatches(true, 0, "data:", 0, 5)
-                    ? mediaSupport.dataUrlBinary(value, mimeType)
-                    : new GeneratedBinary(Base64.getDecoder().decode(value), mimeType);
-            return storeAudioBytes(context, binary, format);
+            content = readSpeechContent(result, response, format);
         } catch (RuntimeException exception) {
             return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
                     SystemMessage.of("business.cannotParseMediaURLCheckAPIExamplesAndResultPath", "音频")));
         }
+        if (StringUtils.hasText(content.url())) {
+            return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.AUDIO, content.url(), mimeForSpeechFormat(content.format()), null, null, content.durationMs())
+                    .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
+        }
+        return storeAudioBytes(context, new GeneratedBinary(content.data(), mimeForSpeechFormat(content.format())), content.format(), content.durationMs());
     }
 
     private Mono<JSONObject> storeAudioBytes(AiTaskExecutionContext context, GeneratedBinary binary, String format) {
+        return storeAudioBytes(context, binary, format, null);
+    }
+
+    private Mono<JSONObject> storeAudioBytes(AiTaskExecutionContext context, GeneratedBinary binary, String format, Integer knownDurationMs) {
         if (binary.data() == null || binary.data().length == 0) {
             return Mono.error(AiErrorSupport.malformedResponse("execution"));
         }
@@ -300,6 +303,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         GeneratedBinary audio = new GeneratedBinary(binary.data(), mimeType);
         String fileName = "speech." + format;
         return Mono.fromCallable(() -> {
+                    if (knownDurationMs != null && knownDurationMs > 0) return knownDurationMs;
                     Integer durationMs = probeSpeechDuration(audio.data(), fileName);
                     return durationMs == null ? -1 : durationMs;
                 })
@@ -336,16 +340,82 @@ public class CustomProviderAdapter implements AiProviderAdapter {
     }
 
     private static String speechFormat(String value) {
-        String format = value == null ? "" : value.trim().toLowerCase();
-        return "pcm".equals(format) || "wav".equals(format) ? format : "mp3";
+        String format = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+        return Set.of("pcm", "wav", "flac").contains(format) ? format : "mp3";
     }
 
     private static String mimeForSpeechFormat(String format) {
         return switch (format) {
             case "wav" -> "audio/wav";
             case "pcm" -> "audio/pcm";
+            case "flac" -> "audio/flac";
             default -> "audio/mpeg";
         };
+    }
+
+    /**
+     * 从自定义音频 JSON 里取出音频。结果路径优先；没有时依次看 data.audio、audio。
+     * 内容按网址、data URL、hex、base64 识别。时长和格式读取 extra_info。
+     */
+    static SpeechContent readSpeechContent(String extracted, JSONObject response, String configuredFormat) {
+        String value = extracted == null ? "" : extracted.trim();
+        if (!StringUtils.hasText(value) && response != null) {
+            value = AiTaskParameterReader.firstNonEmpty(extractByPath(response, "data.audio"), extractByPath(response, "audio"));
+        }
+        String format = speechFormat(AiTaskParameterReader.firstNonEmpty(extractByPath(response, "extra_info.audio_format"), configuredFormat));
+        Integer durationMs = speechDurationMs(response);
+        if (!StringUtils.hasText(value)) {
+            throw new IllegalArgumentException("empty audio");
+        }
+        if (isHttpUrl(value)) {
+            return new SpeechContent(null, value, format, durationMs);
+        }
+        if (value.regionMatches(true, 0, "data:", 0, 5)) {
+            int comma = value.indexOf(',');
+            if (comma < 0) throw new IllegalArgumentException("invalid data url");
+            return new SpeechContent(Base64.getDecoder().decode(value.substring(comma + 1)), null, format, durationMs);
+        }
+        if (isHexAudio(value)) {
+            return new SpeechContent(decodeHex(value), null, format, durationMs);
+        }
+        return new SpeechContent(Base64.getDecoder().decode(value), null, format, durationMs);
+    }
+
+    private static Integer speechDurationMs(JSONObject response) {
+        String length = extractByPath(response, "extra_info.audio_length");
+        if (!StringUtils.hasText(length)) length = extractByPath(response, "audio_length");
+        if (!StringUtils.hasText(length)) return null;
+        try {
+            int durationMs = Integer.parseInt(length.trim());
+            return durationMs > 0 ? durationMs : null;
+        } catch (NumberFormatException exception) {
+            return null;
+        }
+    }
+
+    private static boolean isHexAudio(String value) {
+        if (value.length() < 64 || (value.length() & 1) != 0) return false;
+        for (int index = 0; index < value.length(); index++) {
+            char character = value.charAt(index);
+            boolean hex = (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f') || (character >= 'A' && character <= 'F');
+            if (!hex) return false;
+        }
+        return true;
+    }
+
+    private static byte[] decodeHex(String hex) {
+        byte[] data = new byte[hex.length() / 2];
+        for (int index = 0; index < data.length; index++) {
+            int high = Character.digit(hex.charAt(index * 2), 16);
+            int low = Character.digit(hex.charAt(index * 2 + 1), 16);
+            if (high < 0 || low < 0) throw new IllegalArgumentException("invalid hex");
+            data[index] = (byte) ((high << 4) + low);
+        }
+        return data;
+    }
+
+    /** 自定义音频解析结果。url 和 data 只会有一个有值。 */
+    record SpeechContent(byte[] data, String url, String format, Integer durationMs) {
     }
 
     private static boolean looksLikeJson(GeneratedBinary binary) {
@@ -377,7 +447,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
      */
     private Mono<String> submitAndResolveResult(AiTaskExecutionContext context, PersistenceDtos.CustomModelGroupConfig group,
                                              String mode, String taskKind, List<String> referenceUrls, List<String> videoReferenceUrls,
-                                             List<String> audioReferenceUrls) {
+                                             List<String> audioReferenceUrls, AtomicReference<JSONObject> speechResponse) {
         boolean inlineContent = AiTaskTypes.IMAGE.equals(taskKind) || AiTaskTypes.AUDIO.equals(taskKind);
         // 视频配置了查询即异步；图片和音频只看能力上的异步开关。
         boolean asyncEnabled = !inlineContent || Boolean.TRUE.equals(group.asyncQuery());
@@ -385,7 +455,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         if (asyncEnabled && StringUtils.hasText(group.queryPath()) && StringUtils.hasText(existingProviderTaskId)) {
             log.info("自定义模型恢复轮询上游任务: taskId={}, taskKind={}, mode={}, providerTaskId={}",
                     context.task().getId(), taskKind, mode, existingProviderTaskId);
-            return pollQuery(context, group, existingProviderTaskId, taskKind);
+            return pollQuery(context, group, existingProviderTaskId, taskKind, speechResponse);
         }
         if (!StringUtils.hasText(group.requestPath())) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.customModelRequestPathIsMissing")));
@@ -413,8 +483,12 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                         return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.customModelRequestFailed", errorMessage)));
                     }
                     String extracted = extractByPath(response, group.resultPath());
+                    if (!StringUtils.hasText(extracted) && AiTaskTypes.AUDIO.equals(taskKind)) {
+                        extracted = AiTaskParameterReader.firstNonEmpty(extractByPath(response, "data.audio"), extractByPath(response, "audio"));
+                    }
                     // 提交响应直接给出媒体地址时无需轮询
                     if (isHttpUrl(extracted)) {
+                        rememberSpeechResponse(speechResponse, response);
                         return Mono.just(extracted);
                     }
                     // 视频沿用"配置查询路径即异步"的隐式判定；图片只看能力级异步开关
@@ -422,10 +496,11 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                         log.info("自定义模型提交响应返回任务ID，开始轮询: taskId={}, taskKind={}, mode={}, providerTaskId={}",
                                 context.task().getId(), taskKind, mode, extracted);
                         return context.recordProviderTaskId(extracted)
-                                .then(pollQuery(context, group, extracted, taskKind));
+                                .then(pollQuery(context, group, extracted, taskKind, speechResponse));
                     }
-                    // 图片和音频的同步结果路径可指向纯Base64或data URL，无需交给文本模型提取HTTP地址。
+                    // 图片和音频的同步结果可以是地址、hex、Base64 或 data URL。
                     if (inlineContent && StringUtils.hasText(extracted)) {
+                        rememberSpeechResponse(speechResponse, response);
                         return Mono.just(extracted);
                     }
                     return extractWithAgent(context, taskKind, response);
@@ -467,7 +542,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
      * @return Mono<String> 媒体URL或Base64图片内容
      */
     private Mono<String> pollQuery(AiTaskExecutionContext context, PersistenceDtos.CustomModelGroupConfig group,
-                                   String taskId, String taskKind) {
+                                   String taskId, String taskKind, AtomicReference<JSONObject> speechResponse) {
         // 轮询间隔统一使用全局AI_TASK_POLLING_INTERVAL_SECONDS配置
         Duration interval = AiTaskPollingSupport.pollingInterval(properties);
         boolean inlineContent = AiTaskTypes.IMAGE.equals(taskKind) || AiTaskTypes.AUDIO.equals(taskKind);
@@ -509,8 +584,17 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                                                 });
                                     });
                         }))
-                .map(response -> extractByPath(response, group.queryResultPath()))
-                // 图片查询结果可能是data URL或纯Base64，接受范围与同步分支保持一致；视频仍只认http(s)
+                .map(response -> {
+                    String value = extractByPath(response, group.queryResultPath());
+                    if (!StringUtils.hasText(value) && AiTaskTypes.AUDIO.equals(taskKind)) {
+                        value = AiTaskParameterReader.firstNonEmpty(extractByPath(response, "data.audio"), extractByPath(response, "audio"));
+                    }
+                    if (isHttpUrl(value) || (inlineContent && StringUtils.hasText(value))) {
+                        rememberSpeechResponse(speechResponse, response);
+                    }
+                    return value;
+                })
+                // 图片和音频查询结果可以是地址、hex、Base64 或 data URL；视频仍只认 http(s)
                 .filter(value -> isHttpUrl(value) || (inlineContent && StringUtils.hasText(value)))
                 .next()
                 .switchIfEmpty(Mono.defer(() -> extractWithAgent(context, taskKind,
@@ -1067,6 +1151,11 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         if (error instanceof String text && StringUtils.hasText(text)) {
             return text;
         }
+        JSONObject baseResp = response.getJSONObject("base_resp");
+        if (baseResp != null && baseResp.containsKey("status_code") && baseResp.getIntValue("status_code") != 0) {
+            String statusMessage = baseResp.getString("status_msg");
+            return StringUtils.hasText(statusMessage) ? statusMessage : String.valueOf(baseResp.getIntValue("status_code"));
+        }
         String code = response.getString("code");
         String message = AiTaskParameterReader.firstNonEmpty(response.getString("msg"), response.getString("message"));
         if (StringUtils.hasText(code) && !isSuccessfulCode(code) && StringUtils.hasText(message)) {
@@ -1119,7 +1208,9 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                 return "";
             }
         }
-        return current instanceof String text ? text : "";
+        if (current instanceof String text) return text;
+        if (current instanceof Number || current instanceof Boolean) return String.valueOf(current);
+        return "";
     }
 
     /**
@@ -1157,6 +1248,10 @@ public class CustomProviderAdapter implements AiProviderAdapter {
      * @param value String 提取值
      * @return boolean 是否为http(s)地址
      */
+    private static void rememberSpeechResponse(AtomicReference<JSONObject> speechResponse, JSONObject response) {
+        if (speechResponse != null && response != null) speechResponse.set(response);
+    }
+
     private static boolean isHttpUrl(String value) {
         return StringUtils.hasText(value) && (value.startsWith("http://") || value.startsWith("https://"));
     }

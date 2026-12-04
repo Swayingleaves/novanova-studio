@@ -11,7 +11,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { Alert, App, Button, Checkbox, Form, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tabs } from "antd";
 import { nanoid } from "nanoid";
-import { AudioLines, Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, Image, Info, Monitor, Pencil, Plus, RefreshCw, Search, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi } from "lucide-react";
+import { AudioLines, Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, Image, Info, Monitor, Pencil, Plus, RefreshCw, Search, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi, X } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { canManageCurrentSpace, useTeamStore } from "@/features/team/stores/use-team-store";
@@ -404,6 +404,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
     const [loadAttempt, setLoadAttempt] = useState(0);
     const [savingTab, setSavingTab] = useState<ConfigurationTabKey | "">("");
     const [loadingChannelId, setLoadingChannelId] = useState("");
+    const [modelListDiffs, setModelListDiffs] = useState<Record<string, { added: string[]; missing: string[] }>>({});
     const [refreshingObjectStorages, setRefreshingObjectStorages] = useState(false);
     const [testingObjectStorageId, setTestingObjectStorageId] = useState("");
     const [testedObjectStorageId, setTestedObjectStorageId] = useState("");
@@ -629,8 +630,11 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         setLoadingChannelId(channel.id);
         try {
             const result = await refreshServerChannelModels(channel);
-            updateDraftChannel(channel.id, { models: result.models, modelGroups: result.modelGroups || {} });
-            message.success(translate("appShell.modelsUpdatedSaveYourChanges", { value0: channel.name }));
+            const diff = diffFetchedModels(channel.models, result.models);
+            updateDraftChannel(channel.id, { models: [...channel.models, ...diff.added], modelGroups: result.modelGroups || {} });
+            setModelListDiffs((current) => ({ ...current, [channel.id]: channel.models.length ? diff : { added: [], missing: [] } }));
+            const diffText = [diff.added.length ? translate("appShell.fetchedModelsAdded", { value0: diff.added.length }) : "", diff.missing.length ? translate("appShell.fetchedModelsMissing", { value0: diff.missing.length }) : ""].filter(Boolean).join("，");
+            message.success(diffText ? `${channel.name}：${diffText}` : translate("appShell.modelsUpdatedSaveYourChanges", { value0: channel.name }));
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("appShell.failedToLoadModels"));
         } finally {
@@ -1473,6 +1477,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                     <div className="text-xs text-[var(--studio-muted)]">
                                                                         {translate("appShell.configured")} {channel.models.length} {translate("appShell.models")}
                                                                     </div>
+                                                                    <ChannelModelDiffSummary channel={channel} diff={modelListDiffs[channel.id]} />
                                                                 </div>
                                                             </div>
                                                             <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--studio-line)] pt-3">
@@ -1559,18 +1564,16 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                             </Space.Compact>
                                                         </Form.Item>
                                                         <Form.Item label={translate("appShell.models_ea4bf0")} className="mb-0 md:col-span-2">
-                                                            <Select
-                                                                mode="tags"
-                                                                showSearch
-                                                                allowClear
-                                                                maxTagCount="responsive"
+                                                            <ChannelModelListEditor
+                                                                models={editingChannel.models}
+                                                                added={modelListDiffs[editingChannel.id]?.added || []}
+                                                                missing={modelListDiffs[editingChannel.id]?.missing || []}
+                                                                disabled={isSaving}
                                                                 placeholder={
                                                                     editingChannel.apiFormat === "custom"
                                                                         ? translate("appShell.enterModelNameCustomFormatsCannotFetchModels")
                                                                         : translate("appShell.enterModelNameOrFetchModels")
                                                                 }
-                                                                value={editingChannel.models}
-                                                                disabled={isSaving}
                                                                 onChange={(models) => updateDraftChannel(editingChannel.id, { models })}
                                                             />
                                                         </Form.Item>
@@ -3243,6 +3246,111 @@ function createChannelModelGroups(config: AiConfig, models: string[], translator
     return groups;
 }
 
+/** 对比拉取结果和当前列表。新增的是接口多出来的，不存在的是列表里有但接口没返回的。 */
+function diffFetchedModels(previous: string[], fetched: string[]) {
+    const previousSet = new Set(previous);
+    const fetchedSet = new Set(fetched);
+    return {
+        added: fetched.filter((model) => !previousSet.has(model)),
+        missing: previous.filter((model) => !fetchedSet.has(model)),
+    };
+}
+
+function ChannelModelDiffSummary({ channel, diff }: { channel: ModelChannel; diff?: { added: string[]; missing: string[] } }) {
+    if (!diff) return null;
+    const names = new Set(channel.models);
+    const added = diff.added.filter((model) => names.has(model)).length;
+    const missing = diff.missing.filter((model) => names.has(model)).length;
+    if (!added && !missing) return null;
+    return (
+        <div className="text-xs">
+            {added ? <span className="text-[var(--studio-primary)]">{translate("appShell.fetchedModelsAdded", { value0: added })}</span> : null}
+            {added && missing ? <span className="text-[var(--studio-muted)]"> · </span> : null}
+            {missing ? <span className="text-amber-600 dark:text-amber-400">{translate("appShell.fetchedModelsMissing", { value0: missing })}</span> : null}
+        </div>
+    );
+}
+
+/** 渠道模型列表：搜索、逐条移除，输入新名称后回车添加。 */
+function ChannelModelListEditor({ models, added = [], missing = [], disabled, placeholder, onChange }: { models: string[]; added?: string[]; missing?: string[]; disabled: boolean; placeholder: string; onChange: (models: string[]) => void }) {
+    const [query, setQuery] = useState("");
+    const keyword = query.trim();
+    const addedSet = new Set(added);
+    const missingSet = new Set(missing);
+    const ordered = [...models].sort((left, right) => modelFetchRank(left, addedSet, missingSet) - modelFetchRank(right, addedSet, missingSet));
+    const visible = keyword ? ordered.filter((model) => model.toLowerCase().includes(keyword.toLowerCase())) : ordered;
+    const addedCount = models.filter((model) => addedSet.has(model)).length;
+    const missingCount = models.filter((model) => missingSet.has(model)).length;
+    const canAdd = Boolean(keyword) && !models.includes(keyword);
+    const addModel = () => {
+        if (!canAdd) return;
+        onChange([...models, keyword]);
+        setQuery("");
+    };
+    return (
+        <div className="overflow-hidden rounded-lg border border-[var(--studio-line)] bg-[var(--studio-panel)]">
+            <Input
+                variant="borderless"
+                allowClear
+                prefix={<Search className="size-3.5 text-[var(--studio-muted)]" />}
+                value={query}
+                disabled={disabled}
+                placeholder={placeholder}
+                className="w-full!"
+                onChange={(event) => setQuery(event.target.value)}
+                onPressEnter={addModel}
+            />
+            <div className="flex items-center justify-between gap-2 border-t border-[var(--studio-line)] px-3 py-1.5">
+                <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs">
+                    <span className="text-[var(--studio-muted)]">{translate("appShell.configuredModelCount", { value0: models.length })}</span>
+                    {addedCount ? <span className="text-[var(--studio-primary)]">{translate("appShell.fetchedModelsAdded", { value0: addedCount })}</span> : null}
+                    {missingCount ? <span className="text-amber-600 dark:text-amber-400">{translate("appShell.fetchedModelsMissing", { value0: missingCount })}</span> : null}
+                </span>
+                {models.length ? (
+                    <button type="button" disabled={disabled} className="text-xs! text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]! disabled:opacity-40" onClick={() => onChange([])}>
+                        {translate("appShell.clearModelList")}
+                    </button>
+                ) : null}
+            </div>
+            <div className="max-h-56 overflow-y-auto border-t border-[var(--studio-line)]">
+                {canAdd ? (
+                    <button type="button" disabled={disabled} className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm! text-[var(--studio-ink)]! hover:bg-[var(--studio-surface-soft)] disabled:opacity-40" onClick={addModel}>
+                        <Plus className="size-3.5 shrink-0 text-[var(--studio-muted)]" />
+                        <span className="min-w-0 truncate">{translate("appShell.addTypedModel", { value0: keyword })}</span>
+                    </button>
+                ) : null}
+                {visible.map((model) => (
+                    <div key={model} className="flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--studio-surface-soft)]">
+                        <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-[var(--studio-ink)]" title={model}>{model}</span>
+                        {missingSet.has(model) ? <span className="shrink-0 rounded bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-600 dark:text-amber-400">{translate("appShell.missingFetchedModel")}</span> : null}
+                        {addedSet.has(model) ? <span className="shrink-0 rounded bg-[var(--studio-primary-soft)] px-1.5 py-0.5 text-[11px] text-[var(--studio-primary)]">{translate("appShell.newFetchedModel")}</span> : null}
+                        <button
+                            type="button"
+                            disabled={disabled}
+                            aria-label={`${translate("appShell.remove")} ${model}`}
+                            className="inline-flex size-6 shrink-0 items-center justify-center rounded text-[var(--studio-muted)]! hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]! disabled:opacity-40"
+                            onClick={() => onChange(models.filter((item) => item !== model))}
+                        >
+                            <X className="size-3.5" />
+                        </button>
+                    </div>
+                ))}
+                {!visible.length && !canAdd ? (
+                    <div className="px-3 py-8 text-center text-xs text-[var(--studio-muted)]">
+                        {models.length ? translate("appShell.noMatchingModels") : translate("appShell.noModelsInChannel")}
+                    </div>
+                ) : null}
+            </div>
+        </div>
+    );
+}
+
+function modelFetchRank(model: string, added: Set<string>, missing: Set<string>) {
+    if (missing.has(model)) return 0;
+    if (added.has(model)) return 1;
+    return 2;
+}
+
 /** 模型选择弹窗的触发器：展示已选模型，点击按钮打开弹窗。 */
 function ModelFieldTrigger({ config, models, multiple = false, placeholder, actionLabel, disabled, onOpen }: { config: AiConfig; models: string[]; multiple?: boolean; placeholder: string; actionLabel: string; disabled: boolean; onOpen: () => void }) {
     return (
@@ -3429,6 +3537,7 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                     <div>
                         <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate(imageAsync || audioAsync ? "appShell.resultPathTaskId" : "appShell.resultPath")}</div>
                         <Input value={current.resultPath} placeholder={translate(imageAsync || audioAsync ? "appShell.eGDataTaskId" : isAudio ? "appShell.eGDataAudioUrl" : "appShell.eGDataImageUrl")} onChange={(event) => update({ resultPath: event.target.value })} />
+                        {isAudio && !binaryAudio && !audioAsync ? <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.audioJsonAdaptiveHint")}</p> : null}
                     </div>
                 ) : null}
             </div>
