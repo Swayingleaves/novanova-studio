@@ -76,15 +76,30 @@ public final class PersistenceDtos {
      * @param queryResponseExample String 查询响应示例JSON，展示用
      * @param queryResultPath String 查询响应中媒体地址的点分路径
      * @param videoGenerationConstraints VideoGenerationConstraints 自定义视频模式的必填生成限制
-     * @param asyncQuery Boolean 图片能力是否执行异步查询：true时提交响应按结果路径取出任务ID后轮询查询接口，
+     * @param asyncQuery Boolean 图片或音频能力是否执行异步查询：true时提交响应按结果路径取出任务ID后轮询查询接口，
      *                   null或false为同步（残留的查询字段原样保留但不生效）；视频沿用查询字段非空即异步的判断，恒为null
+     * @param audioResponseFormat String 音频返回格式，mp3、pcm或wav；非音频模型为null
+     * @param audioResultDelivery String 音频结果交付方式：binary为响应体直接是音频，json为按结果路径从JSON取出地址或内容；非音频模型为null
      */
     public record CustomModelGroupConfig(String requestPath, String requestMethod, String requestModelName,
                                          String requestTemplate, String aiRequestPrompt, String responseExample,
                                          String resultPath, String queryPath, String queryMethod,
                                          String queryRequestTemplate, String aiQueryPrompt, String queryResponseExample,
                                          String queryResultPath, VideoGenerationConstraints videoGenerationConstraints,
-                                         Boolean asyncQuery) {
+                                         Boolean asyncQuery, String audioResponseFormat, String audioResultDelivery) {
+        /**
+         * 兼容尚未声明音频返回方式的调用配置。
+         */
+        public CustomModelGroupConfig(String requestPath, String requestMethod, String requestModelName,
+                String requestTemplate, String aiRequestPrompt, String responseExample, String resultPath,
+                String queryPath, String queryMethod, String queryRequestTemplate, String aiQueryPrompt,
+                String queryResponseExample, String queryResultPath, VideoGenerationConstraints videoGenerationConstraints,
+                Boolean asyncQuery) {
+            this(requestPath, requestMethod, requestModelName, requestTemplate, aiRequestPrompt, responseExample,
+                    resultPath, queryPath, queryMethod, queryRequestTemplate, aiQueryPrompt, queryResponseExample,
+                    queryResultPath, videoGenerationConstraints, asyncQuery, null, null);
+        }
+
         /**
          * 构造不包含视频限制的图片调用配置。
          * @param requestPath String 请求路径

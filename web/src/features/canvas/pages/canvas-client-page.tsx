@@ -5915,12 +5915,39 @@ function CanvasWorkspacePage() {
         }
         if (isGenerationRunning(node.id)) return;
         const speed = clampSpeechSpeed(node.content.speed);
-        const controller = startGenerationRequest(node.id, node.id, node.id);
-        setRunningNodeId(node.id);
-        setNodes((prev) => prev.map((item) => (item.id === node.id ? applyCanvasNodeAttributes(item, { status: NODE_STATUS_LOADING, errorDetails: "", prompt: text, model, speed }) : item)));
+        const speechContext = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, text);
         void (async () => {
+            const referenceImages = await ensureVideoReferenceImagesObjectStorage(speechContext.referenceImages);
+            if (!referenceImages) return;
+            const referenceAudios = await ensureVideoReferenceAudiosObjectStorage(speechContext.referenceAudios);
+            if (!referenceAudios) return;
+            const controller = startGenerationRequest(node.id, node.id, node.id);
+            setRunningNodeId(node.id);
+            setNodes((prev) => prev.map((item) => (item.id === node.id ? applyCanvasNodeAttributes(item, { status: NODE_STATUS_LOADING, errorDetails: "", prompt: text, model, speed }) : item)));
             try {
-                const task = await createAiTask({ taskType: "audio", prompt: text, model, generationSource: "canvas", parameters: { speed } });
+                const task = await createAiTask({
+                    taskType: "audio",
+                    prompt: speechContext.prompt.trim() || text,
+                    model,
+                    generationSource: "canvas",
+                    parameters: { speed },
+                    references: referenceImages.map((image) => ({
+                        id: image.id,
+                        name: image.name,
+                        mimeType: image.type,
+                        storageKey: image.storageKey,
+                        url: image.objectStorage?.url || image.url || (/^https?:\/\//i.test(image.dataUrl || "") ? image.dataUrl : undefined),
+                    })),
+                    audioReferences: referenceAudios.map((audio) => ({
+                        id: audio.id,
+                        name: audio.name,
+                        mimeType: audio.type,
+                        storageKey: audio.storageKey,
+                        url: audio.objectStorage?.url || audio.url,
+                        ...(audio.trimStartMs !== undefined ? { trimStartMs: audio.trimStartMs } : {}),
+                        ...(audio.trimEndMs !== undefined ? { trimEndMs: audio.trimEndMs } : {}),
+                    })),
+                });
                 if (controller.signal.aborted) {
                     void cancelAiTask(task.id).catch(() => {});
                     return;
@@ -5949,7 +5976,7 @@ function CanvasWorkspacePage() {
                 setRunningNodeId((current) => (current === node.id ? null : current));
             }
         })();
-    }, [effectiveConfig, finishGenerationRequest, isAiConfigReady, isGenerationRunning, message, startGenerationRequest, translate]);
+    }, [effectiveConfig, ensureVideoReferenceAudiosObjectStorage, ensureVideoReferenceImagesObjectStorage, finishGenerationRequest, isAiConfigReady, isGenerationRunning, message, startGenerationRequest, translate]);
 
     const nodeActions = useMemo(
         (): NodeActions => ({

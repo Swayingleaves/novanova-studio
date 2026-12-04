@@ -62,8 +62,12 @@ export type CustomModelGroupConfig = {
     aiQueryPrompt: string;
     queryResponseExample: string;
     queryResultPath: string;
-    /** 仅图片能力使用：true为异步（提交响应取出任务ID后轮询查询接口），缺省或false为同步；视频沿用查询字段非空即异步的判断。 */
+    /** 图片和音频能力使用：true为异步（提交响应取出任务ID后轮询查询接口），缺省或false为同步；视频沿用查询字段非空即异步的判断。 */
     asyncQuery?: boolean | null;
+    /** 音频返回格式。 */
+    audioResponseFormat?: "mp3" | "pcm" | "wav" | null;
+    /** 音频结果交付：binary 为响应体直接是音频，json 为按结果路径解析。 */
+    audioResultDelivery?: "binary" | "json" | null;
     videoGenerationConstraints?: VideoGenerationConstraints | null;
 };
 export type VideoModelBillingConfiguration = {

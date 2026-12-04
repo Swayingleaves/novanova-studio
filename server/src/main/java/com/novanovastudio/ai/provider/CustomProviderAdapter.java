@@ -5,7 +5,10 @@ import com.novanovastudio.common.SystemMessage;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.ai.AiErrorSupport;
 import com.novanovastudio.ai.AiHttpClient;
+import com.novanovastudio.ai.AudioMediaProbe;
+import com.novanovastudio.ai.GeneratedBinary;
 import com.novanovastudio.ai.AiImageSizeSupport;
 import com.novanovastudio.ai.AiJsonUtils;
 import com.novanovastudio.ai.AiMediaSupport;
@@ -34,6 +37,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -50,6 +54,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 import reactor.util.retry.Retry;
 
 /**
@@ -105,14 +110,14 @@ public class CustomProviderAdapter implements AiProviderAdapter {
     }
 
     /**
-     * 判断当前适配器是否支持任务类型，仅支持图片与视频。
+     * 判断当前适配器是否支持任务类型，支持图片、视频与音频。
      *
      * @param taskType String 任务类型
      * @return boolean 是否支持
      */
     @Override
     public boolean supports(String taskType) {
-        return List.of(AiTaskTypes.IMAGE, AiTaskTypes.VIDEO).contains(taskType);
+        return List.of(AiTaskTypes.IMAGE, AiTaskTypes.VIDEO, AiTaskTypes.AUDIO).contains(taskType);
     }
 
     /**
@@ -126,6 +131,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         return switch (context.task().getTaskType()) {
             case AiTaskTypes.IMAGE -> executeImageTask(context);
             case AiTaskTypes.VIDEO -> executeVideoTask(context);
+            case AiTaskTypes.AUDIO -> executeAudioTask(context);
             default -> Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.customFormatDoesNotSupportTasks", context.task().getTaskType())));
         };
     }
@@ -163,6 +169,198 @@ public class CustomProviderAdapter implements AiProviderAdapter {
     }
 
     /**
+     * 执行自定义模型语音任务。JSON 交付沿用结果路径解析，二进制交付把响应体直接存成音频。
+     *
+     * @param context AiTaskExecutionContext AI任务执行上下文
+     * @return Mono<JSONObject> 音频结果
+     */
+    private Mono<JSONObject> executeAudioTask(AiTaskExecutionContext context) {
+        PersistenceDtos.CustomModelGroupConfig group = requireGroup(context, "text-to-speech");
+        String format = speechFormat(group.audioResponseFormat());
+        if ("binary".equals(group.audioResultDelivery())) {
+            return submitAndResolveBinaryAudio(context, group, format)
+                    .flatMap(binary -> storeAudioBytes(context, binary, format));
+        }
+        return submitAndResolveResult(context, group, "text-to-speech", AiTaskTypes.AUDIO, List.of(), List.of(), List.of())
+                .flatMap(result -> registerAudio(context, group, result, format));
+    }
+
+    /**
+     * 按二进制交付拉取语音：同步响应体就是音频；异步时提交响应是带任务ID的JSON，查询响应才是音频字节。
+     */
+    private Mono<GeneratedBinary> submitAndResolveBinaryAudio(AiTaskExecutionContext context,
+                                                              PersistenceDtos.CustomModelGroupConfig group, String format) {
+        boolean asyncEnabled = Boolean.TRUE.equals(group.asyncQuery());
+        String existingProviderTaskId = context.existingProviderTaskId();
+        if (asyncEnabled && StringUtils.hasText(group.queryPath()) && StringUtils.hasText(existingProviderTaskId)) {
+            return pollBinaryAudio(context, group, existingProviderTaskId, format);
+        }
+        if (!StringUtils.hasText(group.requestPath())) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.customModelRequestPathIsMissing")));
+        }
+        String method = normalizeMethod(group.requestMethod());
+        String url = AiHttpClient.buildAiUrl(context.channel().baseUrl(), renderUrlPath(group.requestPath(), null));
+        String mimeType = mimeForSpeechFormat(format);
+        return resolveSubmitBody(context, group, List.of(), List.of(), List.of())
+                .flatMap(body -> sendBinaryAudio(context, method, url, body, mimeType, "text-to-speech"))
+                .flatMap(binary -> acceptBinaryAudioOrPoll(context, group, binary, format, asyncEnabled));
+    }
+
+    private Mono<GeneratedBinary> acceptBinaryAudioOrPoll(AiTaskExecutionContext context, PersistenceDtos.CustomModelGroupConfig group,
+                                                          GeneratedBinary binary, String format, boolean asyncEnabled) {
+        if (!looksLikeJson(binary)) {
+            return Mono.just(binary);
+        }
+        JSONObject response = AiJsonUtils.parseJson(new String(binary.data(), StandardCharsets.UTF_8));
+        String errorMessage = providerErrorMessage(response);
+        if (StringUtils.hasText(errorMessage)) {
+            return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.customModelRequestFailed", errorMessage)));
+        }
+        String extracted = extractByPath(response, group.resultPath());
+        if (asyncEnabled && StringUtils.hasText(group.queryPath()) && StringUtils.hasText(extracted)) {
+            log.info("自定义模型音频提交返回任务ID，开始轮询: taskId={}, providerTaskId={}", context.task().getId(), extracted);
+            return context.recordProviderTaskId(extracted).then(pollBinaryAudio(context, group, extracted, format));
+        }
+        return Mono.error(AiErrorSupport.providerException(200, new String(binary.data(), StandardCharsets.UTF_8), "execution"));
+    }
+
+    private Mono<GeneratedBinary> pollBinaryAudio(AiTaskExecutionContext context, PersistenceDtos.CustomModelGroupConfig group,
+                                                  String taskId, String format) {
+        Duration interval = AiTaskPollingSupport.pollingInterval(properties);
+        String method = normalizeMethod(group.queryMethod());
+        String queryUrl = AiHttpClient.buildAiUrl(context.channel().baseUrl(), renderUrlPath(group.queryPath(), taskId));
+        Mono<JSONObject> bodyMono = resolveQueryBody(context, group, taskId).cache();
+        String mimeType = mimeForSpeechFormat(format);
+        int maxAttempts = AiTaskPollingSupport.maxPollingAttempts(properties, AiTaskTypes.AUDIO);
+        return Flux.range(0, maxAttempts)
+                .concatMap(attempt -> Mono.delay(interval)
+                        .then(context.isCancelRequested())
+                        .flatMap(cancelRequested -> {
+                            if (Boolean.TRUE.equals(cancelRequested)) {
+                                return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.taskCanceled")));
+                            }
+                            return bodyMono.flatMap(body -> sendBinaryAudio(context, method, queryUrl, body, mimeType, "text-to-speech")
+                                    .retryWhen(Retry.max(2).filter(CustomProviderAdapter::isTransientNetworkError))
+                                    .flatMap(binary -> {
+                                        if (!looksLikeJson(binary)) {
+                                            return Mono.just(binary);
+                                        }
+                                        JSONObject response = AiJsonUtils.parseJson(new String(binary.data(), StandardCharsets.UTF_8));
+                                        String errorMessage = providerErrorMessage(response);
+                                        if (StringUtils.hasText(errorMessage)) {
+                                            return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.customModelQueryFailed", errorMessage)));
+                                        }
+                                        log.info("自定义模型音频查询尚未完成: taskId={}, providerTaskId={}, attempt={}",
+                                                context.task().getId(), taskId, attempt + 1);
+                                        return Mono.empty();
+                                    }));
+                        }))
+                .next()
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
+                        SystemMessage.of("business.cannotParseMediaURLCheckAPIExamplesAndResultPath", "音频"))));
+    }
+
+    private Mono<GeneratedBinary> sendBinaryAudio(AiTaskExecutionContext context, String method, String url, JSONObject body,
+                                                  String mimeType, String mode) {
+        log.info("自定义模型音频请求: taskId={}, mode={}, method={}, url={}, body={}", context.task().getId(), mode, method, url,
+                abbreviate(body == null ? "" : body.toJSONString()));
+        Mono<GeneratedBinary> request = aiHttpClient.sendBearerBinaryUrlRequest(context.channel(), method, url, body, mimeType);
+        if ("POST".equals(method)) {
+            return request;
+        }
+        return AiProviderRequestTracking.markIfPresent().flatMap(accepted -> Boolean.TRUE.equals(accepted)
+                ? request
+                : Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.taskCanceled"))));
+    }
+
+    private Mono<JSONObject> registerAudio(AiTaskExecutionContext context, PersistenceDtos.CustomModelGroupConfig group,
+                                           String result, String format) {
+        String value = result == null ? "" : result.trim();
+        String mimeType = mimeForSpeechFormat(format);
+        if (isHttpUrl(value)) {
+            return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.AUDIO, value, mimeType, null, null, null)
+                    .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
+        }
+        try {
+            GeneratedBinary binary = value.regionMatches(true, 0, "data:", 0, 5)
+                    ? mediaSupport.dataUrlBinary(value, mimeType)
+                    : new GeneratedBinary(Base64.getDecoder().decode(value), mimeType);
+            return storeAudioBytes(context, binary, format);
+        } catch (RuntimeException exception) {
+            return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
+                    SystemMessage.of("business.cannotParseMediaURLCheckAPIExamplesAndResultPath", "音频")));
+        }
+    }
+
+    private Mono<JSONObject> storeAudioBytes(AiTaskExecutionContext context, GeneratedBinary binary, String format) {
+        if (binary.data() == null || binary.data().length == 0) {
+            return Mono.error(AiErrorSupport.malformedResponse("execution"));
+        }
+        String mimeType = mimeForSpeechFormat(format);
+        GeneratedBinary audio = new GeneratedBinary(binary.data(), mimeType);
+        String fileName = "speech." + format;
+        return Mono.fromCallable(() -> {
+                    Integer durationMs = probeSpeechDuration(audio.data(), fileName);
+                    return durationMs == null ? -1 : durationMs;
+                })
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMap(durationMs -> mediaSupport.storeGeneratedMedia(context.task().getUserId(), AiTaskTypes.AUDIO, fileName, audio,
+                        null, null, durationMs < 0 ? null : durationMs))
+                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
+    }
+
+    private Integer probeSpeechDuration(byte[] data, String fileName) {
+        try {
+            return AudioMediaProbe.probe(data, fileName, properties).durationMs();
+        } catch (RuntimeException exception) {
+            log.info("自定义模型语音时长读取失败，节点改用播放器时长: fileName={}, message={}", fileName, exception.getMessage());
+            return null;
+        }
+    }
+
+    private static double speechSpeed(Map<String, Object> parameters) {
+        Object value = parameters == null ? null : parameters.get("speed");
+        double parsed = 1;
+        if (value instanceof Number number) {
+            parsed = number.doubleValue();
+        } else if (value instanceof String text) {
+            try {
+                parsed = Double.parseDouble(text.trim());
+            } catch (NumberFormatException ignored) {
+                parsed = 1;
+            }
+        }
+        if (!Double.isFinite(parsed)) return 1;
+        double clamped = Math.max(0.5, Math.min(2, parsed));
+        return Math.round(clamped * 10d) / 10d;
+    }
+
+    private static String speechFormat(String value) {
+        String format = value == null ? "" : value.trim().toLowerCase();
+        return "pcm".equals(format) || "wav".equals(format) ? format : "mp3";
+    }
+
+    private static String mimeForSpeechFormat(String format) {
+        return switch (format) {
+            case "wav" -> "audio/wav";
+            case "pcm" -> "audio/pcm";
+            default -> "audio/mpeg";
+        };
+    }
+
+    private static boolean looksLikeJson(GeneratedBinary binary) {
+        String mime = binary.mimeType() == null ? "" : binary.mimeType().toLowerCase();
+        if (mime.contains("json")) return true;
+        byte[] data = binary.data();
+        if (data == null) return false;
+        int index = 0;
+        while (index < data.length && (data[index] == ' ' || data[index] == '\n' || data[index] == '\r' || data[index] == '\t')) {
+            index++;
+        }
+        return index < data.length && (data[index] == '{' || data[index] == '[');
+    }
+
+    /**
      * 提交请求并解析最终媒体地址或图片内容。
      * <p>
      * 提交响应按结果路径提取：命中http(s)地址时直接成功；视频配置查询路径、或图片能力开启异步开关时，
@@ -180,8 +378,9 @@ public class CustomProviderAdapter implements AiProviderAdapter {
     private Mono<String> submitAndResolveResult(AiTaskExecutionContext context, PersistenceDtos.CustomModelGroupConfig group,
                                              String mode, String taskKind, List<String> referenceUrls, List<String> videoReferenceUrls,
                                              List<String> audioReferenceUrls) {
-        boolean imageTask = AiTaskTypes.IMAGE.equals(taskKind);
-        boolean asyncEnabled = !imageTask || Boolean.TRUE.equals(group.asyncQuery());
+        boolean inlineContent = AiTaskTypes.IMAGE.equals(taskKind) || AiTaskTypes.AUDIO.equals(taskKind);
+        // 视频配置了查询即异步；图片和音频只看能力上的异步开关。
+        boolean asyncEnabled = !inlineContent || Boolean.TRUE.equals(group.asyncQuery());
         String existingProviderTaskId = context.existingProviderTaskId();
         if (asyncEnabled && StringUtils.hasText(group.queryPath()) && StringUtils.hasText(existingProviderTaskId)) {
             log.info("自定义模型恢复轮询上游任务: taskId={}, taskKind={}, mode={}, providerTaskId={}",
@@ -225,8 +424,8 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                         return context.recordProviderTaskId(extracted)
                                 .then(pollQuery(context, group, extracted, taskKind));
                     }
-                    // 图片同步结果路径可指向纯Base64或data URL，无需交给文本模型提取HTTP地址。
-                    if (imageTask && StringUtils.hasText(extracted)) {
+                    // 图片和音频的同步结果路径可指向纯Base64或data URL，无需交给文本模型提取HTTP地址。
+                    if (inlineContent && StringUtils.hasText(extracted)) {
                         return Mono.just(extracted);
                     }
                     return extractWithAgent(context, taskKind, response);
@@ -271,7 +470,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                                    String taskId, String taskKind) {
         // 轮询间隔统一使用全局AI_TASK_POLLING_INTERVAL_SECONDS配置
         Duration interval = AiTaskPollingSupport.pollingInterval(properties);
-        boolean imageTask = AiTaskTypes.IMAGE.equals(taskKind);
+        boolean inlineContent = AiTaskTypes.IMAGE.equals(taskKind) || AiTaskTypes.AUDIO.equals(taskKind);
         String method = normalizeMethod(group.queryMethod());
         String queryUrl = AiHttpClient.buildAiUrl(context.channel().baseUrl(), renderUrlPath(group.queryPath(), taskId));
         // 查询请求体只构造一次：AI构造模式避免每轮重复调用LLM，模板模式渲染结果幂等。
@@ -312,7 +511,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                         }))
                 .map(response -> extractByPath(response, group.queryResultPath()))
                 // 图片查询结果可能是data URL或纯Base64，接受范围与同步分支保持一致；视频仍只认http(s)
-                .filter(value -> isHttpUrl(value) || (imageTask && StringUtils.hasText(value)))
+                .filter(value -> isHttpUrl(value) || (inlineContent && StringUtils.hasText(value)))
                 .next()
                 .switchIfEmpty(Mono.defer(() -> extractWithAgent(context, taskKind,
                         lastResponse.get() == null ? new JSONObject() : lastResponse.get())));
@@ -533,6 +732,10 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         if (AiTaskTypes.IMAGE.equals(context.task().getTaskType())) {
             builder.append("- 数量: ").append(AiTaskParameterReader.intParameter(parameters, "count", 1, 1, 10)).append('\n');
         }
+        if (AiTaskTypes.AUDIO.equals(context.task().getTaskType())) {
+            builder.append("- 语速: ").append(speechSpeed(parameters)).append('\n');
+            builder.append("- 返回格式: ").append(speechFormat(group.audioResponseFormat())).append('\n');
+        }
         if (StringUtils.hasText(taskId)) {
             builder.append("- 轮询任务ID: ").append(taskId).append('\n');
         }
@@ -549,7 +752,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
      */
     private Mono<String> extractWithAgent(AiTaskExecutionContext context, String taskKind, JSONObject response) {
         String rawResponse = AiJsonUtils.formatResponseForLog(response).toJSONString();
-        String target = AiTaskTypes.VIDEO.equals(taskKind) ? "视频" : "图片";
+        String target = AiTaskTypes.VIDEO.equals(taskKind) ? "视频" : AiTaskTypes.AUDIO.equals(taskKind) ? "音频" : "图片";
         return agentScopeModelFactory.defaultTextModel()
                 .flatMap(model -> {
                     String prompt = "你是媒体地址提取助手。以下是调用第三方AI接口返回的JSON响应，请从中提取"
@@ -694,6 +897,10 @@ public class CustomProviderAdapter implements AiProviderAdapter {
             placeholders.put(VideoAudioSupport.PARAMETER, generateAudio);
         }
         placeholders.put("count", AiTaskParameterReader.intParameter(parameters, "count", 1, 1, 10));
+        if (AiTaskTypes.AUDIO.equals(context.task().getTaskType())) {
+            placeholders.put("speed", speechSpeed(parameters));
+            placeholders.put("responseFormat", speechFormat(group.audioResponseFormat()));
+        }
         if (StringUtils.hasText(taskId)) {
             placeholders.put("taskId", taskId);
             // 兼容{{task_id}}占位符写法

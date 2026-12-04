@@ -19,18 +19,34 @@ import org.junit.jupiter.api.Test;
 class SeedanceProviderAdapterTest {
 
     /**
-     * Seedance适配器应只声明视频任务能力。
+     * Seedance适配器应声明视频和语音任务能力。
      *
      * @return void 无返回值
      */
     @Test
-    void shouldOnlySupportVideoTasks() {
+    void shouldSupportVideoAndSpeechTasks() {
         SeedanceProviderAdapter adapter = new SeedanceProviderAdapter(null, null, new NovanovaProperties());
 
         Assertions.assertEquals("seedance", adapter.apiFormat());
         Assertions.assertTrue(adapter.supports(AiTaskTypes.VIDEO));
+        Assertions.assertTrue(adapter.supports(AiTaskTypes.AUDIO));
         Assertions.assertFalse(adapter.supports(AiTaskTypes.IMAGE));
         Assertions.assertFalse(adapter.supports(AiTaskTypes.TEXT));
+    }
+
+    /**
+     * 语音参数应转换成 seed-audio 的 text_prompt、参考音频和 speech_rate。
+     */
+    @Test
+    void shouldBuildSeedanceSpeechPayload() {
+        JSONObject payload = toJsonObject(SeedanceProviderAdapter.buildSpeechPayload(
+                "seed-audio-1.0", "你好", Map.of("speed", 2), List.of(), List.of("https://example.com/a.mp3")));
+
+        Assertions.assertEquals("seed-audio-1.0", payload.getString("model"));
+        Assertions.assertEquals("你好", payload.getString("text_prompt"));
+        Assertions.assertEquals("mp3", payload.getJSONObject("audio_config").getString("format"));
+        Assertions.assertEquals(100, payload.getJSONObject("audio_config").getIntValue("speech_rate"));
+        Assertions.assertEquals("https://example.com/a.mp3", payload.getJSONArray("references").getJSONObject(0).getString("audio_url"));
     }
 
     /**

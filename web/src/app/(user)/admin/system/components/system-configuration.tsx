@@ -2350,10 +2350,12 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                 {editingModelConfig ? (() => {
                     const isVideo = editingModelConfig.modelType === "video" && editingModelIsMedia;
                     const isImage = editingModelConfig.modelType === "image";
+                    const isAudio = editingModelConfig.modelType === "audio";
                     const videoModes = createVideoGenerationCapabilityOptions(translate);
                     const selectedVideoMode = videoModes.find((item) => item.value === activeEditingVideoMode) || videoModes[0];
                     const selectedVideoModeIndex = videoModes.findIndex((item) => item.value === selectedVideoMode.value);
                     const imageModes = createModelCapabilityOptions(translate).image;
+                    const audioModes = createModelCapabilityOptions(translate).audio;
                     const selectedImageMode = imageModes.find((item) => item.value === activeEditingImageMode) || imageModes[0];
                     const hasVideoConstraintError = isVideo && Boolean(customVideoConfigurationIssue(editingModelConfig));
 
@@ -2555,7 +2557,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                         </div>
                     );
 
-                    const customModelSwitchBar = editingModelConfig.modelType !== "text" && editingModelConfig.modelType !== "audio" ? (
+                    const customModelSwitchBar = editingModelConfig.modelType !== "text" ? (
                         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] px-4 py-3">
                             <div>
                                 <div className="flex items-center gap-1.5 text-sm font-semibold">
@@ -2873,6 +2875,50 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                 ) : null}
                             </div>
                         </div>
+                    ) : isAudio && editingModelConfig.isCustomModel ? (
+                        <div className="space-y-3">
+                            {customModelSwitchBar}
+                            {audioModes.map((option) => (
+                                <div key={option.value} className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                    <div className="flex items-center justify-between gap-3 border-b border-[var(--studio-line)] pb-3">
+                                        <span className="text-sm font-semibold">{option.label}</span>
+                                        <Switch
+                                            checked={editingModelConfig.capabilities.includes(option.value)}
+                                            onChange={(checked) =>
+                                                updateEditingModelConfig({
+                                                    capabilities: checked
+                                                        ? uniqueModels([...editingModelConfig.capabilities, option.value])
+                                                        : editingModelConfig.capabilities.filter((value) => value !== option.value),
+                                                    customModelConfig: checked
+                                                        ? {
+                                                              ...(editingModelConfig.customModelConfig || {}),
+                                                              [option.value]: editingModelConfig.customModelConfig?.[option.value] || {
+                                                                  ...emptyCustomModelGroup(),
+                                                                  audioResponseFormat: "mp3",
+                                                                  audioResultDelivery: "json",
+                                                              },
+                                                          }
+                                                        : editingModelConfig.customModelConfig,
+                                                })
+                                            }
+                                        />
+                                    </div>
+                                    {editingModelConfig.capabilities.includes(option.value) ? (
+                                        <CustomModelGroupEditor
+                                            label={option.label}
+                                            group={editingModelConfig.customModelConfig?.[option.value]}
+                                            isVideo={false}
+                                            isAudio
+                                            onChange={(group) =>
+                                                updateEditingModelConfig({
+                                                    customModelConfig: { ...(editingModelConfig.customModelConfig || {}), [option.value]: group },
+                                                })
+                                            }
+                                        />
+                                    ) : null}
+                                </div>
+                            ))}
+                        </div>
                     ) : (
                         <div className="space-y-3">
                             {customModelSwitchBar}
@@ -3034,7 +3080,7 @@ function normalizeModelConfigForSave(config: ServerModelConfig): ServerModelConf
         capabilities,
         videoBillingConfiguration,
         imageBillingConfiguration: config.modelType === "image" ? normalizeImageBillingConfiguration(config.imageBillingConfiguration) : null,
-        isCustomModel: config.isCustomModel && config.modelType !== "text" && config.modelType !== "audio",
+        isCustomModel: config.isCustomModel && config.modelType !== "text",
         convertImageSizeToPixels: config.modelType === "image" && Boolean(config.convertImageSizeToPixels),
         imageSizeMappings: config.modelType === "image" ? normalizeImageSizeMappings(config.imageSizeMappings) : null,
         customModelConfig,
@@ -3284,6 +3330,8 @@ const customTemplatePlaceholderOptions = [
     { label: "{{seconds}}", value: "{{seconds}}" },
     { label: "{{count}}", value: "{{count}}" },
     { label: "{{taskId}}", value: "{{taskId}}" },
+    { label: "{{speed}}", value: "{{speed}}" },
+    { label: "{{responseFormat}}", value: "{{responseFormat}}" },
 ];
 
 /** 用同一模型的其他模式补全当前模式的空字段。 */
@@ -3297,14 +3345,18 @@ function AutoFillButton({ onClick }: { onClick: () => void }) {
 }
 
 /** 自定义模型单个能力/模式分组的调用配置编辑器。 */
-function CustomModelGroupEditor({ label, group, isVideo, onAutoFill, onChange }: { label: string; group: CustomModelGroupConfig | undefined; isVideo: boolean; onAutoFill?: () => void; onChange: (group: CustomModelGroupConfig) => void }) {
+function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAutoFill, onChange }: { label: string; group: CustomModelGroupConfig | undefined; isVideo: boolean; isAudio?: boolean; onAutoFill?: () => void; onChange: (group: CustomModelGroupConfig) => void }) {
     const translate = useTranslation();
     const current = { ...emptyCustomModelGroup(), ...(group || {}) };
     const update = (patch: Partial<CustomModelGroupConfig>) => onChange({ ...current, ...patch });
     const requestIsPost = current.requestMethod !== "GET";
     const queryIsPost = current.queryMethod !== "GET";
-    // 图片能力按开关决定是否走异步查询；视频一直是「配了查询字段即异步」
-    const imageAsync = !isVideo && current.asyncQuery === true;
+    // 图片和音频按开关决定是否走异步查询；视频一直是「配了查询字段即异步」
+    const imageAsync = !isVideo && !isAudio && current.asyncQuery === true;
+    const audioAsync = isAudio && current.asyncQuery === true;
+    const audioFormat = current.audioResponseFormat === "pcm" || current.audioResponseFormat === "wav" ? current.audioResponseFormat : "mp3";
+    const binaryAudio = isAudio && current.audioResultDelivery === "binary";
+    const showResultPath = !(binaryAudio && !audioAsync);
     /** 放大弹窗标题带上能力/模式名称，避免多个分组同时展开时分不清正在编辑哪一项。 */
     const fieldTitle = (name: string) => `${name} · ${label}`;
     return (
@@ -3332,6 +3384,11 @@ function CustomModelGroupEditor({ label, group, isVideo, onAutoFill, onChange }:
                 </div>
             </div>
             {imageAsync ? <p className="text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.asyncImageQueryHint")}</p> : null}
+            {audioAsync ? (
+                <p className="text-xs leading-5 text-[var(--studio-muted)]">
+                    {translate(binaryAudio ? "appShell.asyncAudioBinaryQueryHint" : "appShell.asyncAudioQueryHint")}
+                </p>
+            ) : null}
             <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_112px]">
                 <div>
                     <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.requestPath")}</div>
@@ -3342,15 +3399,46 @@ function CustomModelGroupEditor({ label, group, isVideo, onAutoFill, onChange }:
                     <Select value={current.requestMethod} options={customRequestMethodOptions} className="w-full" onChange={(value: "GET" | "POST") => update({ requestMethod: value })} />
                 </div>
             </div>
-            <div className="grid gap-3 md:grid-cols-2">
+            {isAudio ? (
+                <div className="grid gap-3 md:grid-cols-2">
+                    <div>
+                        <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.audioResponseFormat")}</div>
+                        <Select
+                            value={audioFormat}
+                            options={[
+                                { value: "mp3", label: "mp3" },
+                                { value: "pcm", label: "pcm" },
+                                { value: "wav", label: "wav" },
+                            ]}
+                            className="w-full!"
+                            onChange={(value: "mp3" | "pcm" | "wav") => update({ audioResponseFormat: value })}
+                        />
+                    </div>
+                    <div>
+                        <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.audioResultDelivery")}</div>
+                        <Select
+                            value={binaryAudio ? "binary" : "json"}
+                            options={[
+                                { value: "json", label: translate("appShell.audioResultJson") },
+                                { value: "binary", label: translate("appShell.audioResultBinary") },
+                            ]}
+                            className="w-full!"
+                            onChange={(value: "json" | "binary") => update({ audioResultDelivery: value })}
+                        />
+                    </div>
+                </div>
+            ) : null}
+            <div className={`grid gap-3 ${showResultPath ? "md:grid-cols-2" : ""}`}>
                 <div>
                     <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.modelRequestName")}</div>
                     <Input value={current.requestModelName} placeholder={translate("appShell.modelNameUsedByTheRequestBodyPlaceholder")} onChange={(event) => update({ requestModelName: event.target.value })} />
                 </div>
-                <div>
-                    <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate(imageAsync ? "appShell.resultPathTaskId" : "appShell.resultPath")}</div>
-                    <Input value={current.resultPath} placeholder={translate(imageAsync ? "appShell.eGDataTaskId" : "appShell.eGDataImageUrl")} onChange={(event) => update({ resultPath: event.target.value })} />
-                </div>
+                {showResultPath ? (
+                    <div>
+                        <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate(imageAsync || audioAsync ? "appShell.resultPathTaskId" : "appShell.resultPath")}</div>
+                        <Input value={current.resultPath} placeholder={translate(imageAsync || audioAsync ? "appShell.eGDataTaskId" : isAudio ? "appShell.eGDataAudioUrl" : "appShell.eGDataImageUrl")} onChange={(event) => update({ resultPath: event.target.value })} />
+                    </div>
+                ) : null}
             </div>
             {requestIsPost ? (
                 <div className="space-y-2">
@@ -3386,6 +3474,7 @@ function CustomModelGroupEditor({ label, group, isVideo, onAutoFill, onChange }:
                     </div>
                 </div>
             ) : null}
+            {binaryAudio && !audioAsync ? null : (
             <div>
                 <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.responseExampleJSONStructure")}</div>
                 <ModelConfigTextArea
@@ -3398,7 +3487,8 @@ function CustomModelGroupEditor({ label, group, isVideo, onAutoFill, onChange }:
                     onChange={(value) => update({ responseExample: value })}
                 />
             </div>
-            {isVideo || imageAsync ? (
+            )}
+            {isVideo || imageAsync || audioAsync ? (
                 <>
                     <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_112px]">
                         <div>
@@ -3448,21 +3538,25 @@ function CustomModelGroupEditor({ label, group, isVideo, onAutoFill, onChange }:
                             </div>
                         </div>
                     ) : null}
-                    <div>
-                        <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.queryResponseExampleJSON")}</div>
-                        <ModelConfigTextArea
-                            title={fieldTitle(translate("appShell.queryResponseExample"))}
-                            value={current.queryResponseExample}
-                            minRows={2}
-                            maxRows={6}
-                            mono
-                            onChange={(value) => update({ queryResponseExample: value })}
-                        />
-                    </div>
-                    <div>
-                        <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.queryResultPathRequiredWithQueryPath")}</div>
-                        <Input value={current.queryResultPath} placeholder={translate(isVideo ? "appShell.eGDataVideoUrl" : "appShell.eGDataImageUrl")} onChange={(event) => update({ queryResultPath: event.target.value })} />
-                    </div>
+                    {binaryAudio ? null : (
+                        <>
+                            <div>
+                                <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.queryResponseExampleJSON")}</div>
+                                <ModelConfigTextArea
+                                    title={fieldTitle(translate("appShell.queryResponseExample"))}
+                                    value={current.queryResponseExample}
+                                    minRows={2}
+                                    maxRows={6}
+                                    mono
+                                    onChange={(value) => update({ queryResponseExample: value })}
+                                />
+                            </div>
+                            <div>
+                                <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.queryResultPathRequiredWithQueryPath")}</div>
+                                <Input value={current.queryResultPath} placeholder={translate(isVideo ? "appShell.eGDataVideoUrl" : isAudio ? "appShell.eGDataAudioUrl" : "appShell.eGDataImageUrl")} onChange={(event) => update({ queryResultPath: event.target.value })} />
+                            </div>
+                        </>
+                    )}
                 </>
             ) : null}
         </div>

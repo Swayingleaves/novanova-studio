@@ -8,10 +8,13 @@ import com.novanovastudio.ai.AiErrorSupport;
 import com.novanovastudio.ai.AiJsonUtils;
 import com.novanovastudio.ai.AiMediaSupport;
 import com.novanovastudio.ai.AiProviderAdapter;
+import com.novanovastudio.ai.AiRequestBodySupport;
 import com.novanovastudio.ai.AiTaskExecutionContext;
 import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.ai.AudioMediaProbe;
+import com.novanovastudio.ai.GeneratedBinary;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -19,6 +22,7 @@ import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -30,9 +34,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 /**
- * Seedance视频生成渠道适配器。
+ * Seedance 视频与语音渠道适配器。
  *
  * @author   zhenglin.cn.cq@gmail.com
  * @date     2026-07-28 11:45
@@ -44,6 +49,12 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
 
     /** Seedance视频任务接口路径 */
     private static final String VIDEO_TASK_PATH = "/contents/generations/tasks";
+
+    /** 豆包语音音频生成地址。渠道 Base URL 仍是方舟视频地址时，语音固定走这个接口。 */
+    private static final String SPEECH_URL = "https://openspeech.bytedance.com/api/v3/tts/create";
+
+    /** 语音提示词上限，与接口文档一致。 */
+    private static final int MAXIMUM_SPEECH_PROMPT_LENGTH = 3000;
 
     /** 最大参考图片数量 */
     private static final int MAXIMUM_REFERENCE_IMAGE_COUNT = 9;
@@ -90,11 +101,11 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
      * 判断当前适配器是否支持任务类型。
      *
      * @param taskType String 任务类型
-     * @return boolean 是否为视频任务
+     * @return boolean 是否为视频或语音任务
      */
     @Override
     public boolean supports(String taskType) {
-        return AiTaskTypes.VIDEO.equals(taskType);
+        return AiTaskTypes.VIDEO.equals(taskType) || AiTaskTypes.AUDIO.equals(taskType);
     }
 
     /**
@@ -105,6 +116,9 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
      */
     @Override
     public Mono<JSONObject> execute(AiTaskExecutionContext context) {
+        if (AiTaskTypes.AUDIO.equals(context.task().getTaskType())) {
+            return executeAudioTask(context);
+        }
         if (!supports(context.task().getTaskType())) {
             return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.seedanceSupportsVideoTasksOnly")));
         }
@@ -127,6 +141,45 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
         Mono<List<String>> audioUrls = resolveReferenceUrls(context, audioReferences);
         return Mono.zip(imageUrls, videoUrls, audioUrls)
                 .flatMap(urls -> createSeedanceVideoTask(context, urls.getT1(), urls.getT2(), urls.getT3(), imageReferences));
+    }
+
+    /**
+     * 调用豆包语音 seed-audio，同步返回音频后转存。
+     *
+     * @param context AiTaskExecutionContext 语音任务上下文
+     * @return Mono<JSONObject> 含 item 的生成结果
+     */
+    private Mono<JSONObject> executeAudioTask(AiTaskExecutionContext context) {
+        String prompt = context.request().prompt() == null ? "" : context.request().prompt().trim();
+        if (prompt.length() > MAXIMUM_SPEECH_PROMPT_LENGTH) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.seedanceSpeechPromptTooLong")));
+        }
+        List<AiTaskDtos.AiTaskMediaReference> imageReferences = AiTaskParameterReader.safeReferences(context.request().references());
+        List<AiTaskDtos.AiTaskMediaReference> audioReferences = AiTaskParameterReader.safeReferences(context.request().audioReferences());
+        String speaker = speechSpeaker(context.request().parameters());
+        if (imageReferences.size() > 1) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostSeedanceReferenceImages", 1)));
+        }
+        if (audioReferences.size() > 3) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostSeedanceReferenceAudios", 3)));
+        }
+        if (!imageReferences.isEmpty() && !audioReferences.isEmpty()) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.seedanceSpeechImageAndAudioCannotMix")));
+        }
+        if (StringUtils.hasText(speaker) && (!imageReferences.isEmpty() || !audioReferences.isEmpty())) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.seedanceSpeechSpeakerCannotMix")));
+        }
+        Mono<List<String>> imageUrls = imageReferences.isEmpty() ? Mono.just(List.of()) : resolveReferenceUrls(context, imageReferences);
+        Mono<List<String>> audioUrls = audioReferences.isEmpty() ? Mono.just(List.of()) : resolveReferenceUrls(context, audioReferences);
+        return Mono.zip(imageUrls, audioUrls).flatMap(urls -> {
+            Map<String, Object> payload = buildSpeechPayload(context.model(), prompt, context.request().parameters(), urls.getT1(), urls.getT2());
+            Map<String, Object> body = AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters());
+            String url = speechUrl(context.channel().baseUrl());
+            log.info("Seedance语音请求: taskId={}, model={}, url={}, imageCount={}, audioCount={}",
+                    context.task().getId(), context.model(), url, urls.getT1().size(), urls.getT2().size());
+            return aiHttpClient.postApiKeyJson(url, context.channel().apiKey(), context.task().getId(), body)
+                    .flatMap(response -> storeSpeechResult(context, response, speechFormat(context.request().parameters())));
+        });
     }
 
     /**
@@ -556,5 +609,143 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
             case "expired" -> "Seedance 视频任务已超时";
             default -> "Seedance 视频生成失败";
         };
+    }
+
+    /**
+     * 组装豆包语音请求。语速沿用画布 0.5 到 2，换算成接口的 speech_rate：-50 为 0.5 倍，0 为原速，100 为 2 倍。
+     */
+    static Map<String, Object> buildSpeechPayload(String model, String prompt, Map<String, Object> parameters,
+                                                  List<String> imageUrls, List<String> audioUrls) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("model", StringUtils.hasText(model) ? model : "seed-audio-1.0");
+        payload.put("text_prompt", prompt);
+        String speaker = speechSpeaker(parameters);
+        List<Map<String, String>> references = new ArrayList<>();
+        if (StringUtils.hasText(speaker)) {
+            references.add(Map.of("speaker", speaker));
+        } else {
+            for (String url : audioUrls == null ? List.<String>of() : audioUrls) {
+                if (StringUtils.hasText(url)) references.add(Map.of("audio_url", url));
+            }
+            for (String url : imageUrls == null ? List.<String>of() : imageUrls) {
+                if (StringUtils.hasText(url)) references.add(Map.of("image_url", url));
+            }
+        }
+        if (!references.isEmpty()) payload.put("references", references);
+        Map<String, Object> audioConfig = new LinkedHashMap<>();
+        audioConfig.put("format", speechFormat(parameters));
+        audioConfig.put("speech_rate", speechRate(parameters));
+        payload.put("audio_config", audioConfig);
+        return payload;
+    }
+
+    private Mono<JSONObject> storeSpeechResult(AiTaskExecutionContext context, JSONObject response, String format) {
+        String errorMessage = speechErrorMessage(response);
+        if (StringUtils.hasText(errorMessage)) {
+            return Mono.error(AiErrorSupport.providerException(200, new JSONObject(Map.of("message", errorMessage)).toJSONString(), "execution"));
+        }
+        Integer durationMs = speechDurationMs(response);
+        String audio = response.getString("audio");
+        if (StringUtils.hasText(audio)) {
+            byte[] data;
+            try {
+                String encoded = audio.trim();
+                int comma = encoded.indexOf(',');
+                if (encoded.regionMatches(true, 0, "data:", 0, 5) && comma >= 0) encoded = encoded.substring(comma + 1);
+                data = Base64.getMimeDecoder().decode(encoded);
+            } catch (IllegalArgumentException exception) {
+                data = new byte[0];
+            }
+            if (data.length > 0) {
+                String mimeType = mimeForSpeechFormat(format);
+                GeneratedBinary binary = new GeneratedBinary(data, mimeType);
+                String fileName = "speech." + format;
+                return Mono.fromCallable(() -> durationMs != null ? durationMs : probeSpeechDuration(binary.data(), fileName))
+                        .subscribeOn(Schedulers.boundedElastic())
+                        .flatMap(resolvedDuration -> mediaSupport.storeGeneratedMedia(context.task().getUserId(), AiTaskTypes.AUDIO, fileName, binary,
+                                null, null, resolvedDuration != null && resolvedDuration < 0 ? null : resolvedDuration))
+                        .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
+            }
+        }
+        String url = response.getString("url");
+        if (url != null && url.trim().regionMatches(true, 0, "http", 0, 4)) {
+            return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.AUDIO, url.trim(), mimeForSpeechFormat(format), null, null, durationMs)
+                    .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
+        }
+        return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.seedanceSpeechReturnedNoAudio")));
+    }
+
+    private Integer probeSpeechDuration(byte[] data, String fileName) {
+        try {
+            Integer durationMs = AudioMediaProbe.probe(data, fileName, properties).durationMs();
+            return durationMs == null ? -1 : durationMs;
+        } catch (RuntimeException exception) {
+            log.info("Seedance语音时长读取失败，节点改用播放器时长: fileName={}, message={}", fileName, exception.getMessage());
+            return -1;
+        }
+    }
+
+    private static String speechUrl(String baseUrl) {
+        String base = baseUrl == null ? "" : baseUrl.trim().replaceAll("/+$", "");
+        if (base.contains("openspeech.bytedance.com")) {
+            if (base.endsWith("/tts/create")) return base;
+            if (base.endsWith("/api/v3")) return base + "/tts/create";
+            return base + "/api/v3/tts/create";
+        }
+        return SPEECH_URL;
+    }
+
+    private static String speechSpeaker(Map<String, Object> parameters) {
+        String speaker = AiTaskParameterReader.stringParameter(parameters, "speaker", "");
+        if (!StringUtils.hasText(speaker)) speaker = AiTaskParameterReader.stringParameter(parameters, "voice", "");
+        return speaker == null ? "" : speaker.trim();
+    }
+
+    private static String speechFormat(Map<String, Object> parameters) {
+        String format = AiTaskParameterReader.stringParameter(parameters, "responseFormat", "mp3");
+        format = format == null ? "" : format.trim().toLowerCase(Locale.ROOT);
+        return Set.of("mp3", "pcm", "wav", "ogg_opus").contains(format) ? format : "mp3";
+    }
+
+    private static String mimeForSpeechFormat(String format) {
+        return switch (format) {
+            case "wav" -> "audio/wav";
+            case "pcm" -> "audio/pcm";
+            case "ogg_opus" -> "audio/ogg";
+            default -> "audio/mpeg";
+        };
+    }
+
+    /** 0.5 倍速为 -50，原速为 0，2 倍速为 100。 */
+    private static int speechRate(Map<String, Object> parameters) {
+        Object value = parameters == null ? null : parameters.get("speed");
+        double speed = 1;
+        if (value instanceof Number number) speed = number.doubleValue();
+        else if (value instanceof String text) {
+            try {
+                speed = Double.parseDouble(text.trim());
+            } catch (NumberFormatException ignored) {
+                speed = 1;
+            }
+        }
+        if (!Double.isFinite(speed)) speed = 1;
+        speed = Math.max(0.5, Math.min(2, speed));
+        return (int) Math.round((speed - 1) * 100);
+    }
+
+    private static Integer speechDurationMs(JSONObject response) {
+        Double duration = response.getDouble("duration");
+        if (duration == null) duration = response.getDouble("original_duration");
+        if (duration == null || !Double.isFinite(duration) || duration <= 0) return null;
+        return (int) Math.round(duration * 1000);
+    }
+
+    private static String speechErrorMessage(JSONObject response) {
+        if (response == null) return "empty";
+        if (StringUtils.hasText(response.getString("audio")) || StringUtils.hasText(response.getString("url"))) return "";
+        Integer code = response.getInteger("code");
+        if (code == null || code == 0) return "";
+        String message = AiTaskParameterReader.firstNonEmpty(response.getString("message"), response.getString("msg"));
+        return StringUtils.hasText(message) ? message : String.valueOf(code);
     }
 }
