@@ -8,10 +8,13 @@ import com.novanovastudio.ai.AiHttpClient;
 import com.novanovastudio.ai.AiJsonUtils;
 import com.novanovastudio.ai.AiMediaSupport;
 import com.novanovastudio.ai.AiProviderAdapter;
+import com.novanovastudio.ai.AiRequestBodySupport;
 import com.novanovastudio.ai.AiTaskExecutionContext;
 import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.ai.AudioMediaProbe;
+import com.novanovastudio.ai.GeneratedBinary;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -30,9 +33,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 /**
- * MiniMax H3 视频生成渠道适配器。
+ * MiniMax H3 视频与语音合成渠道适配器。
  *
  * @author zhenglin.cn.cq@gmail.com
  * @date 2026-08-03 22:00
@@ -50,6 +54,15 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
 
     /** 查询视频任务接口路径。 */
     private static final String VIDEO_QUERY_PATH = "/v2/query/video_generation/";
+
+    /** 同步语音合成接口路径。 */
+    private static final String SPEECH_PATH = "/v1/t2a_v2";
+
+    /** 未指定音色时使用文档示例中的系统音色。 */
+    private static final String DEFAULT_SPEECH_VOICE = "male-qn-qingse";
+
+    /** 语音文本上限，接口要求小于 10000 字符。 */
+    private static final int MAXIMUM_SPEECH_TEXT_LENGTH = 9999;
 
     /** 最大参考图片数量。 */
     private static final int MAXIMUM_REFERENCE_IMAGE_COUNT = 9;
@@ -99,11 +112,11 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
      * 判断当前适配器是否支持任务类型。
      *
      * @param taskType String 任务类型
-     * @return boolean 是否为视频任务
+     * @return boolean 是否为视频或语音任务
      */
     @Override
     public boolean supports(String taskType) {
-        return AiTaskTypes.VIDEO.equals(taskType);
+        return AiTaskTypes.VIDEO.equals(taskType) || AiTaskTypes.AUDIO.equals(taskType);
     }
 
     /**
@@ -115,6 +128,9 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
      */
     @Override
     public Mono<JSONObject> execute(AiTaskExecutionContext context) {
+        if (AiTaskTypes.AUDIO.equals(context.task().getTaskType())) {
+            return executeAudioTask(context);
+        }
         if (!supports(context.task().getTaskType())) {
             return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.miniMaxSupportsVideoTasksOnly")));
         }
@@ -625,5 +641,165 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
      */
     private static String normalizeText(String value) {
         return value == null ? "" : value.trim().toLowerCase(Locale.ROOT).replace(" ", "");
+    }
+
+    /**
+     * 调用 MiniMax 同步语音合成，把 hex 音频转存为媒体。
+     *
+     * @param context AiTaskExecutionContext 语音任务上下文
+     * @return Mono<JSONObject> 含 item 的生成结果
+     */
+    private Mono<JSONObject> executeAudioTask(AiTaskExecutionContext context) {
+        String text = context.request().prompt() == null ? "" : context.request().prompt().trim();
+        if (text.length() > MAXIMUM_SPEECH_TEXT_LENGTH) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.miniMaxSpeechPromptTooLong")));
+        }
+        Map<String, Object> payload = buildSpeechPayload(context.model(), text, context.request().parameters());
+        Map<String, Object> body = AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters());
+        keepSpeechSpeed(body, context.request().parameters());
+        String format = speechFormat(speechAudioSetting(body));
+        log.info("MiniMax语音请求: taskId={}, model={}, path={}", context.task().getId(), body.get("model"), SPEECH_PATH);
+        return aiHttpClient.sendJsonRequest(context.channel(), "POST", SPEECH_PATH, body)
+                .flatMap(response -> storeSpeechResult(context, response, format));
+    }
+
+    /**
+     * 组装同步语音合成请求。语速直接使用画布的 0.5 到 2。
+     */
+    static Map<String, Object> buildSpeechPayload(String model, String text, Map<String, Object> parameters) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("model", StringUtils.hasText(model) ? model.trim() : "speech-2.8-hd");
+        payload.put("text", text);
+        payload.put("stream", false);
+        payload.put("output_format", "hex");
+        Map<String, Object> voiceSetting = new LinkedHashMap<>();
+        voiceSetting.put("voice_id", speechVoice(parameters));
+        voiceSetting.put("speed", speechSpeed(parameters));
+        payload.put("voice_setting", voiceSetting);
+        Map<String, Object> audioSetting = new LinkedHashMap<>();
+        audioSetting.put("format", speechFormat(parameters));
+        payload.put("audio_setting", audioSetting);
+        return payload;
+    }
+
+    /** 自定义 JSON 替换了 voice_setting 时，仍补上画布语速。 */
+    private static void keepSpeechSpeed(Map<String, Object> body, Map<String, Object> parameters) {
+        Object voiceSetting = body.get("voice_setting");
+        if (!(voiceSetting instanceof Map<?, ?> voice) || voice.containsKey("speed")) return;
+        Map<String, Object> copy = new LinkedHashMap<>();
+        voice.forEach((key, value) -> copy.put(String.valueOf(key), value));
+        copy.put("speed", speechSpeed(parameters));
+        body.put("voice_setting", copy);
+    }
+
+    private Mono<JSONObject> storeSpeechResult(AiTaskExecutionContext context, JSONObject response, String format) {
+        JSONObject baseResp = response == null ? null : response.getJSONObject("base_resp");
+        int statusCode = baseResp == null ? 0 : baseResp.getIntValue("status_code");
+        if (statusCode != 0) {
+            String message = baseResp == null ? "" : baseResp.getString("status_msg");
+            return Mono.error(AiErrorSupport.providerException(200, new JSONObject(Map.of("message", StringUtils.hasText(message) ? message : String.valueOf(statusCode))).toJSONString(), "execution"));
+        }
+        JSONObject data = response == null ? null : response.getJSONObject("data");
+        String audio = data == null ? "" : data.getString("audio");
+        if (!StringUtils.hasText(audio)) {
+            return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.miniMaxSpeechReturnedNoAudio")));
+        }
+        Integer durationMs = speechDurationMs(response);
+        String trimmed = audio.trim();
+        if (trimmed.regionMatches(true, 0, "http", 0, 4)) {
+            return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.AUDIO, trimmed, mimeForSpeechFormat(format), null, null, durationMs)
+                    .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
+        }
+        byte[] bytes;
+        try {
+            bytes = decodeHex(trimmed);
+        } catch (IllegalArgumentException exception) {
+            return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.miniMaxSpeechReturnedNoAudio")));
+        }
+        GeneratedBinary binary = new GeneratedBinary(bytes, mimeForSpeechFormat(format));
+        String fileName = "speech." + ("pcm".equals(format) ? "pcm" : format);
+        return Mono.fromCallable(() -> durationMs != null ? durationMs : probeSpeechDuration(binary.data(), fileName))
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMap(resolvedDuration -> mediaSupport.storeGeneratedMedia(context.task().getUserId(), AiTaskTypes.AUDIO, fileName, binary,
+                        null, null, resolvedDuration != null && resolvedDuration < 0 ? null : resolvedDuration))
+                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
+    }
+
+    private Integer probeSpeechDuration(byte[] data, String fileName) {
+        try {
+            Integer durationMs = AudioMediaProbe.probe(data, fileName, properties).durationMs();
+            return durationMs == null ? -1 : durationMs;
+        } catch (RuntimeException exception) {
+            log.info("MiniMax语音时长读取失败，节点改用播放器时长: fileName={}, message={}", fileName, exception.getMessage());
+            return -1;
+        }
+    }
+
+    private static String speechVoice(Map<String, Object> parameters) {
+        String voice = AiTaskParameterReader.firstNonEmpty(
+                AiTaskParameterReader.stringParameter(parameters, "voice_id", ""),
+                AiTaskParameterReader.stringParameter(parameters, "voiceId", ""),
+                AiTaskParameterReader.stringParameter(parameters, "voice", ""),
+                AiTaskParameterReader.stringParameter(parameters, "speaker", ""));
+        return StringUtils.hasText(voice) ? voice.trim() : DEFAULT_SPEECH_VOICE;
+    }
+
+    private static double speechSpeed(Map<String, Object> parameters) {
+        Object value = parameters == null ? null : parameters.get("speed");
+        double speed = 1;
+        if (value instanceof Number number) speed = number.doubleValue();
+        else if (value instanceof String text) {
+            try {
+                speed = Double.parseDouble(text.trim());
+            } catch (NumberFormatException ignored) {
+                speed = 1;
+            }
+        }
+        if (!Double.isFinite(speed)) speed = 1;
+        speed = Math.max(0.5, Math.min(2, speed));
+        return Math.round(speed * 10d) / 10d;
+    }
+
+    private static String speechFormat(Map<String, Object> parameters) {
+        String format = AiTaskParameterReader.stringParameter(parameters, "format", "");
+        if (!StringUtils.hasText(format)) format = AiTaskParameterReader.stringParameter(parameters, "responseFormat", "");
+        format = format == null ? "" : format.trim().toLowerCase(Locale.ROOT);
+        return Set.of("mp3", "pcm", "wav", "flac").contains(format) ? format : "mp3";
+    }
+
+    private static Map<String, Object> speechAudioSetting(Map<String, Object> body) {
+        Object setting = body.get("audio_setting");
+        if (!(setting instanceof Map<?, ?> audioSetting)) return Map.of();
+        Map<String, Object> copy = new LinkedHashMap<>();
+        audioSetting.forEach((key, value) -> copy.put(String.valueOf(key), value));
+        return copy;
+    }
+
+    private static String mimeForSpeechFormat(String format) {
+        return switch (format) {
+            case "wav" -> "audio/wav";
+            case "pcm" -> "audio/pcm";
+            case "flac" -> "audio/flac";
+            default -> "audio/mpeg";
+        };
+    }
+
+    private static Integer speechDurationMs(JSONObject response) {
+        JSONObject extra = response.getJSONObject("extra_info");
+        if (extra == null) return null;
+        Integer length = extra.getInteger("audio_length");
+        return length == null || length <= 0 ? null : length;
+    }
+
+    private static byte[] decodeHex(String hex) {
+        if ((hex.length() & 1) != 0) throw new IllegalArgumentException("odd hex length");
+        byte[] data = new byte[hex.length() / 2];
+        for (int index = 0; index < data.length; index++) {
+            int high = Character.digit(hex.charAt(index * 2), 16);
+            int low = Character.digit(hex.charAt(index * 2 + 1), 16);
+            if (high < 0 || low < 0) throw new IllegalArgumentException("invalid hex");
+            data[index] = (byte) ((high << 4) + low);
+        }
+        return data;
     }
 }

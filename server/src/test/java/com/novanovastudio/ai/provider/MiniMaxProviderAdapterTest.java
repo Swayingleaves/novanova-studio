@@ -37,18 +37,36 @@ import reactor.test.scheduler.VirtualTimeScheduler;
 class MiniMaxProviderAdapterTest {
 
     /**
-     * MiniMax 适配器应只声明视频任务能力。
+     * MiniMax 适配器应声明视频和语音任务能力。
      *
      * @return void 无返回值
      */
     @Test
-    void shouldOnlySupportVideoTasks() {
+    void shouldSupportVideoAndSpeechTasks() {
         MiniMaxProviderAdapter adapter = new MiniMaxProviderAdapter(null, null, new NovanovaProperties());
 
         Assertions.assertEquals("minimax", adapter.apiFormat());
         Assertions.assertTrue(adapter.supports(AiTaskTypes.VIDEO));
+        Assertions.assertTrue(adapter.supports(AiTaskTypes.AUDIO));
         Assertions.assertFalse(adapter.supports(AiTaskTypes.IMAGE));
         Assertions.assertFalse(adapter.supports(AiTaskTypes.TEXT));
+    }
+
+    /**
+     * 语音参数应转换成 t2a_v2 的文本、音色和语速。
+     */
+    @Test
+    void shouldBuildMiniMaxSpeechPayload() {
+        JSONObject payload = toJsonObject(MiniMaxProviderAdapter.buildSpeechPayload(
+                "speech-2.8-hd", "今天天气不错", Map.of("speed", 1.5, "voice", "English_Graceful_Lady")));
+
+        Assertions.assertEquals("speech-2.8-hd", payload.getString("model"));
+        Assertions.assertEquals("今天天气不错", payload.getString("text"));
+        Assertions.assertFalse(payload.getBooleanValue("stream"));
+        Assertions.assertEquals("hex", payload.getString("output_format"));
+        Assertions.assertEquals("English_Graceful_Lady", payload.getJSONObject("voice_setting").getString("voice_id"));
+        Assertions.assertEquals(1.5, payload.getJSONObject("voice_setting").getDoubleValue("speed"));
+        Assertions.assertEquals("mp3", payload.getJSONObject("audio_setting").getString("format"));
     }
 
     /**

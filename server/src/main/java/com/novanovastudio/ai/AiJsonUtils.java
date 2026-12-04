@@ -159,7 +159,7 @@ public final class AiJsonUtils {
     private static Object omitBase64Content(Object value) {
         if (value instanceof JSONObject jsonObject) {
             JSONObject result = new JSONObject();
-            jsonObject.forEach((key, item) -> result.put(key, "b64_json".equals(key) ? abbreviatedBase64Content(item) : omitBase64Content(item)));
+            jsonObject.forEach((key, item) -> result.put(key, "b64_json".equals(key) || isLongAudioPayload(key, item) ? abbreviatedBase64Content(item) : omitBase64Content(item)));
             return result;
         }
         if (value instanceof JSONArray jsonArray) {
@@ -171,6 +171,11 @@ public final class AiJsonUtils {
             return abbreviatedDataUrlContent(text);
         }
         return value;
+    }
+
+    /** 语音接口的 hex 音频字段过长时不写入日志。 */
+    private static boolean isLongAudioPayload(String key, Object value) {
+        return "audio".equals(key) && value instanceof String text && text.length() > 200;
     }
 
     /**
