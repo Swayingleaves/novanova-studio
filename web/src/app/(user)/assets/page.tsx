@@ -64,7 +64,7 @@ export default function AssetsPage() {
     const [editingAsset, setEditingAsset] = useState<Asset | null>(null);
     const [previewAsset, setPreviewAsset] = useState<Asset | null>(null);
     const [deletingAsset, setDeletingAsset] = useState<Asset | null>(null);
-    const filteredAssets = useMemo(() => queryAssets(assets, { keyword, kind }), [assets, keyword, kind, translate.locale]);
+    const filteredAssets = useMemo(() => queryAssets(assets, { keyword, kind, library: "general" }), [assets, keyword, kind, translate.locale]);
     const result = useMemo(() => paginateAssets(filteredAssets, page, pageSize), [filteredAssets, page, pageSize, translate.locale]);
 
     const changeQuery = (next: { keyword?: string; kind?: AssetKind | "all" }) => {

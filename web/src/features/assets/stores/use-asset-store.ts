@@ -10,6 +10,53 @@ import type { ObjectStorageFile } from "@/shared/types/object-storage";
 import { isOwnImageCover } from "../lib/asset-cover-request";
 
 export type AssetKind = "text" | "image" | "video";
+/** 我的资产下的自建库：人物、物品、场景。未设置时表示普通素材。 */
+export type AssetLibrary = "character" | "item" | "scene";
+/** 人物库形象：默认，以及开启年龄后的少年、中年、老年。 */
+export type CharacterStageKey = "default" | "youth" | "middle" | "elder";
+export const CHARACTER_STAGE_KEYS = ["default", "youth", "middle", "elder"] as const satisfies readonly CharacterStageKey[];
+
+/** 人物阶段里的一张图片。 */
+export type CharacterStageImage = {
+    dataUrl: string;
+    storageKey?: string;
+    width: number;
+    height: number;
+    bytes: number;
+    mimeType: string;
+    objectStorage?: ObjectStorageFile;
+};
+
+/** 人物阶段的一段语音。 */
+export type CharacterVoice = {
+    url: string;
+    storageKey?: string;
+    mimeType: string;
+    bytes: number;
+    durationMs?: number;
+    fileName?: string;
+    objectStorage?: ObjectStorageFile;
+};
+
+/** 某一个年龄段的完整人物设定。各阶段互不影响。 */
+export type CharacterStage = {
+    portrait?: CharacterStageImage;
+    fourViewSheet?: CharacterStageImage;
+    age?: string;
+    gender?: string;
+    height?: string;
+    weight?: string;
+    personality?: string;
+    note?: string;
+    voice?: CharacterVoice;
+};
+
+/** 人物库资料。只在人物库素材上使用。 */
+export type CharacterProfile = {
+    /** 为 true 时除默认形象外再编辑少年、中年、老年。 */
+    ageStagesEnabled?: boolean;
+    stages: Partial<Record<CharacterStageKey, CharacterStage>>;
+};
 export type TextAsset = AssetBase<"text"> & { data: { content: string } };
 export type ImageAsset = AssetBase<"image"> & { data: { dataUrl: string; storageKey?: string; width: number; height: number; bytes: number; mimeType: string; objectStorage?: ObjectStorageFile } };
 export type VideoAsset = AssetBase<"video"> & { data: { url: string; storageKey?: string; width: number; height: number; bytes: number; mimeType: string; objectStorage?: ObjectStorageFile } };
@@ -23,6 +70,8 @@ type AssetBase<T extends AssetKind> = {
     tags: string[];
     source?: string;
     note?: string;
+    library?: AssetLibrary;
+    characterProfile?: CharacterProfile;
     createdAt: string;
     updatedAt: string;
     metadata?: Record<string, unknown>;
@@ -87,18 +136,20 @@ export const useAssetStore = create<AssetStore>()((set, get) => ({
 }));
 
 async function hydrateAsset(asset: Asset): Promise<Asset> {
-    if (asset.kind === "video" && asset.data.storageKey) {
-        const url = await resolveMediaUrl(asset.data.storageKey, asset.data.url);
-        return { ...asset, data: { ...asset.data, url } };
+    let next = asset;
+    if (next.kind === "video" && next.data.storageKey) {
+        const url = await resolveMediaUrl(next.data.storageKey, next.data.url);
+        next = { ...next, data: { ...next.data, url } };
+    } else if (next.kind === "image" && next.data.storageKey) {
+        const dataUrl = await resolveImageUrl(next.data.storageKey, next.data.dataUrl);
+        next = {
+            ...next,
+            coverUrl: isOwnImageCover(next) ? dataUrl : next.coverUrl,
+            data: { ...next.data, dataUrl },
+        };
     }
-    if (asset.kind !== "image") return asset;
-    if (!asset.data.storageKey) return asset;
-    const dataUrl = await resolveImageUrl(asset.data.storageKey, asset.data.dataUrl);
-    return {
-        ...asset,
-        coverUrl: isOwnImageCover(asset) ? dataUrl : asset.coverUrl,
-        data: { ...asset.data, dataUrl },
-    };
+    if (!next.characterProfile) return next;
+    return { ...next, characterProfile: await hydrateCharacterProfile(next.characterProfile) };
 }
 
 async function persistAsset(asset: Asset, onSaved?: (asset: Asset) => void) {
@@ -112,8 +163,8 @@ async function persistAsset(asset: Asset, onSaved?: (asset: Asset) => void) {
 }
 
 async function normalizeAssetMedia(asset: Asset): Promise<Asset> {
-    if (asset.kind === "image") {
-        let nextAsset = asset;
+    let nextAsset = asset;
+    if (nextAsset.kind === "image") {
         if (nextAsset.data.dataUrl.startsWith("data:image/")) {
             const image = await uploadImage(nextAsset.data.dataUrl);
             nextAsset = { ...nextAsset, coverUrl: nextAsset.coverUrl === nextAsset.data.dataUrl ? image.url : nextAsset.coverUrl, data: { ...nextAsset.data, dataUrl: image.url, storageKey: image.storageKey, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType, objectStorage: image.objectStorage } };
@@ -122,11 +173,63 @@ async function normalizeAssetMedia(asset: Asset): Promise<Asset> {
             const cover = await uploadImage(nextAsset.coverUrl);
             nextAsset = { ...nextAsset, coverUrl: cover.url };
         }
-        return nextAsset;
+    } else if (nextAsset.kind === "video" && nextAsset.data.url.startsWith("data:")) {
+        const video = await uploadMediaFile(nextAsset.data.url, "video");
+        nextAsset = { ...nextAsset, data: { ...nextAsset.data, url: video.url, storageKey: video.storageKey, width: video.width || nextAsset.data.width, height: video.height || nextAsset.data.height, bytes: video.bytes, mimeType: video.mimeType, objectStorage: video.objectStorage } };
     }
-    if (asset.kind === "video" && asset.data.url.startsWith("data:")) {
-        const video = await uploadMediaFile(asset.data.url, "video");
-        return { ...asset, data: { ...asset.data, url: video.url, storageKey: video.storageKey, width: video.width || asset.data.width, height: video.height || asset.data.height, bytes: video.bytes, mimeType: video.mimeType, objectStorage: video.objectStorage } };
+    if (!nextAsset.characterProfile) return nextAsset;
+    return { ...nextAsset, characterProfile: await normalizeCharacterProfile(nextAsset.characterProfile) };
+}
+
+async function normalizeCharacterProfile(profile: CharacterProfile): Promise<CharacterProfile> {
+    const stages: CharacterProfile["stages"] = {};
+    for (const key of CHARACTER_STAGE_KEYS) {
+        const stage = profile.stages[key];
+        if (!stage) continue;
+        stages[key] = {
+            ...stage,
+            portrait: await normalizeStageImage(stage.portrait),
+            fourViewSheet: await normalizeStageImage(stage.fourViewSheet),
+            voice: await normalizeStageVoice(stage.voice),
+        };
     }
-    return asset;
+    return { ageStagesEnabled: profile.ageStagesEnabled, stages };
+}
+
+async function hydrateCharacterProfile(profile: CharacterProfile): Promise<CharacterProfile> {
+    const stages: CharacterProfile["stages"] = {};
+    for (const key of CHARACTER_STAGE_KEYS) {
+        const stage = profile.stages[key];
+        if (!stage) continue;
+        stages[key] = {
+            ...stage,
+            portrait: await hydrateStageImage(stage.portrait),
+            fourViewSheet: await hydrateStageImage(stage.fourViewSheet),
+            voice: await hydrateStageVoice(stage.voice),
+        };
+    }
+    return { ageStagesEnabled: profile.ageStagesEnabled, stages };
+}
+
+async function normalizeStageImage(image?: CharacterStageImage): Promise<CharacterStageImage | undefined> {
+    if (!image?.dataUrl) return image;
+    if (!image.dataUrl.startsWith("data:image/")) return image;
+    const uploaded = await uploadImage(image.dataUrl);
+    return { dataUrl: uploaded.url, storageKey: uploaded.storageKey, width: uploaded.width, height: uploaded.height, bytes: uploaded.bytes, mimeType: uploaded.mimeType, objectStorage: uploaded.objectStorage };
+}
+
+async function hydrateStageImage(image?: CharacterStageImage): Promise<CharacterStageImage | undefined> {
+    if (!image?.storageKey) return image;
+    return { ...image, dataUrl: await resolveImageUrl(image.storageKey, image.dataUrl) };
+}
+
+async function normalizeStageVoice(voice?: CharacterVoice): Promise<CharacterVoice | undefined> {
+    if (!voice?.url || !voice.url.startsWith("data:")) return voice;
+    const uploaded = await uploadMediaFile(voice.url, "audio", { mimeType: voice.mimeType, durationMs: voice.durationMs });
+    return { url: uploaded.url, storageKey: uploaded.storageKey, mimeType: uploaded.mimeType, bytes: uploaded.bytes, durationMs: uploaded.durationMs || voice.durationMs, fileName: voice.fileName, objectStorage: uploaded.objectStorage };
+}
+
+async function hydrateStageVoice(voice?: CharacterVoice): Promise<CharacterVoice | undefined> {
+    if (!voice?.storageKey) return voice;
+    return { ...voice, url: await resolveMediaUrl(voice.storageKey, voice.url) };
 }

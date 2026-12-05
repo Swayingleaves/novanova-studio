@@ -1965,6 +1965,16 @@ public class PersistenceService {
     }
 
     /**
+     * 批量换取资产卡片封面地址。支持的对象存储会在读取时把长边缩到 960 像素。
+     *
+     * @param storageKeys List&lt;String&gt; 媒体存储键
+     * @return Mono&lt;MediaAccessResponse&gt; 封面读地址明细
+     */
+    public Mono<PersistenceDtos.MediaAccessResponse> batchCardCoverAccess(List<String> storageKeys) {
+        return batchMediaAccess(storageKeys, MediaAccessService.Purpose.CARD_COVER);
+    }
+
+    /**
      * 批量换取视频封面的临时读地址。没有封面的历史视频返回空地址。
      *
      * @param storageKeys List&lt;String&gt; 视频媒体存储键

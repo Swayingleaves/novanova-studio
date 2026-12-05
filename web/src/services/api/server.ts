@@ -1554,6 +1554,11 @@ export function batchGetServerListThumbnailAccess(storageKeys: string[]) {
     return serverPost<{ items: ServerMediaAccessItem[] }>("/media/batchListThumbnailAccess", { storageKeys });
 }
 
+/** 批量换取资产卡片封面地址。支持的对象存储会在读取时把长边缩到 960 像素。 */
+export function batchGetServerCardCoverAccess(storageKeys: string[]) {
+    return serverPost<{ items: ServerMediaAccessItem[] }>("/media/batchCardCoverAccess", { storageKeys });
+}
+
 /** 批量换取视频生成结果的封面地址。历史视频没有封面时地址为空。 */
 export function batchGetServerVideoCoverAccess(storageKeys: string[]) {
     return serverPost<{ items: ServerMediaAccessItem[] }>("/media/batchVideoCoverAccess", { storageKeys });

@@ -441,6 +441,17 @@ public class PersistenceController {
     }
 
     /**
+     * 批量换取资产卡片封面的临时读地址。支持的对象存储会在读取时把长边缩到 960 像素。
+     *
+     * @param request MediaAccessRequest 媒体存储键列表
+     * @return Mono&lt;ApiResponse&lt;MediaAccessResponse&gt;&gt; 封面读地址明细
+     */
+    @PostMapping("/media/batchCardCoverAccess")
+    public Mono<ApiResponse<PersistenceDtos.MediaAccessResponse>> batchCardCoverAccess(@Valid @RequestBody PersistenceDtos.MediaAccessRequest request) {
+        return persistenceService.batchCardCoverAccess(request.storageKeys()).map(ApiResponse::ok);
+    }
+
+    /**
      * 批量换取视频封面的临时读地址。历史视频没有封面时地址为空。
      *
      * @param request MediaAccessRequest 视频媒体存储键列表

@@ -33,6 +33,27 @@ test("素材查询同时支持类型、标题、标签和文本内容", () => {
     assert.deepEqual(queryAssets(assets, { keyword: "电商", kind: "all" }).map((asset) => asset.id), ["image-1"]);
 });
 
+test("自建库素材只出现在对应库，未归库列表不包含它们", () => {
+    const character = { ...assets[1], id: "character-1", library: "character" as const, title: "林夏", note: "短发少女" };
+    const mixed = [...assets, character];
+    assert.deepEqual(queryAssets(mixed, { keyword: "", kind: "all", library: "general" }).map((asset) => asset.id), ["text-1", "image-1"]);
+    assert.deepEqual(queryAssets(mixed, { keyword: "短发", kind: "all", library: "character" }).map((asset) => asset.id), ["character-1"]);
+    assert.deepEqual(queryAssets(mixed, { keyword: "", kind: "all", library: "scene" }).map((asset) => asset.id), []);
+});
+
+test("人物库检索覆盖年龄段里的文字设定", () => {
+    const character = {
+        ...assets[0],
+        id: "character-1",
+        library: "character" as const,
+        title: "林夏",
+        characterProfile: { stages: { youth: { age: "16岁", personality: "冷静", gender: "female" }, middle: { height: "168cm" } } },
+    };
+    assert.deepEqual(queryAssets([character], { keyword: "冷静", kind: "all", library: "character" }).map((asset) => asset.id), ["character-1"]);
+    assert.deepEqual(queryAssets([character], { keyword: "女", kind: "all", library: "character" }).map((asset) => asset.id), ["character-1"]);
+    assert.deepEqual(queryAssets([character], { keyword: "168", kind: "all", library: "character" }).map((asset) => asset.id), ["character-1"]);
+});
+
 test("素材分页会把页码限制在有效范围", () => {
     const page = paginateAssets(assets, 9, 1);
     assert.equal(page.page, 2);
