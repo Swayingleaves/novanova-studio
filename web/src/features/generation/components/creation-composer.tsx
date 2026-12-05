@@ -246,7 +246,7 @@ export function CreationComposer({
 
     return (
         <div className="creation-composer-band">
-            <div className={`relative mx-auto w-full max-w-5xl${embedded ? "" : " lg:-left-4"}`}>
+            <div className={`group relative mx-auto w-full max-w-5xl${embedded ? "" : " lg:-left-4"}`}>
                 <ComposerSnow />
                 <div className={`creation-composer-tray px-3 py-3 sm:px-4${compact ? " creation-composer-tray-compact" : ""}`}>
                     <div className="creation-composer-head">

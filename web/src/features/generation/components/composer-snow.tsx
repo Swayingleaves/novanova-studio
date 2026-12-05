@@ -32,8 +32,14 @@ function readPalette(): Palette {
     };
 }
 
-function driftHeight(x: number) {
-    return 7 + Math.sin(x * 0.045) * 2.2 + Math.sin(x * 0.012 + 1.2) * 3.2 + Math.sin(x * 0.11 + 0.4) * 1.2;
+function cornerTaper(x: number, width: number) {
+    const corner = Math.min(x, width - 1 - x);
+    return Math.min(1, Math.max(0, corner / 14));
+}
+
+function driftHeight(x: number, width: number) {
+    const raw = 7 + Math.sin(x * 0.045) * 2.2 + Math.sin(x * 0.012 + 1.2) * 3.2 + Math.sin(x * 0.11 + 0.4) * 1.2;
+    return raw * cornerTaper(x, width);
 }
 
 function makeFlake(width: number, height: number, fromTop: boolean): Flake {
@@ -84,7 +90,7 @@ export function ComposerSnow() {
             canvas.height = Math.floor(height * dpr);
             context.setTransform(dpr, 0, 0, dpr, 0, 0);
             const next = new Float32Array(width);
-            for (let x = 0; x < width; x++) next[x] = driftHeight(x);
+            for (let x = 0; x < width; x++) next[x] = driftHeight(x, width);
             pile = next;
             const count = Math.max(12, Math.round(width / 46));
             while (flakes.length < count) flakes.push(makeFlake(width, height, false));
@@ -103,13 +109,14 @@ export function ComposerSnow() {
                     sum += pile[i];
                     count += 1;
                 }
-                smooth[x] = sum / count;
+                smooth[x] = (sum / count) * cornerTaper(x, width);
             }
             context.beginPath();
-            context.moveTo(0, height);
+            context.moveTo(0, height + 4);
             context.lineTo(0, height - smooth[0]);
             for (let x = 1; x < width; x += 2) context.lineTo(x, height - smooth[x]);
-            context.lineTo(width, height);
+            context.lineTo(width, height - smooth[width - 1]);
+            context.lineTo(width, height + 4);
             context.closePath();
             const gradient = context.createLinearGradient(0, height - PILE_CAP - 4, 0, height);
             gradient.addColorStop(0, palette.pileTop);
@@ -122,6 +129,7 @@ export function ComposerSnow() {
             context.beginPath();
             context.moveTo(0, height - smooth[0]);
             for (let x = 1; x < width; x += 2) context.lineTo(x, height - smooth[x]);
+            context.lineTo(width - 1, height - smooth[width - 1]);
             context.strokeStyle = palette.edge;
             context.lineWidth = 1.3;
             context.stroke();
@@ -190,7 +198,11 @@ export function ComposerSnow() {
     }
 
     return (
-        <div ref={hostRef} className="pointer-events-none relative z-10 -mb-2 h-[104px] w-full" aria-hidden={false}>
+        <div
+            ref={hostRef}
+            className="pointer-events-none relative z-10 h-[96px] w-full transition-transform duration-[220ms] ease-out group-focus-within:-translate-y-0.5 motion-reduce:transition-none"
+            aria-hidden={false}
+        >
             <canvas ref={canvasRef} className="absolute inset-0 size-full" aria-hidden="true" />
             <button
                 type="button"
