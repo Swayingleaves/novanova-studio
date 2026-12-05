@@ -28,6 +28,7 @@ type CanvasAgentCommonFields = {
     id?: string;
     ids?: string[];
     nodeId?: string;
+    createIfMissing?: boolean;
     /** 通用 Agent 只允许创建普通生成节点，分镜脚本由专属工作流创建。 */
     nodeType?: CanvasAgentNodeType;
     title?: string;
@@ -129,6 +130,25 @@ function reduceAddNode(snapshot: CanvasAgentSnapshot, op: CanvasAgentOp, index: 
 
 function reduceUpdateNode(snapshot: CanvasAgentSnapshot, op: CanvasAgentOp): CanvasAgentSnapshot {
     if (!op.id) return snapshot;
+    const exists = snapshot.nodes.some((node) => node.id === op.id);
+    if (!exists && op.createIfMissing) {
+        const text = typeof op.attributes?.content === "string" ? op.attributes.content : "";
+        return reduceAddNode(
+            snapshot,
+            {
+                type: "add_node",
+                id: op.id,
+                nodeType: "text",
+                title: op.title || op.patch?.title,
+                x: op.x ?? op.patch?.position?.x,
+                y: op.y ?? op.patch?.position?.y,
+                width: op.width ?? op.patch?.width,
+                height: op.height ?? op.patch?.height,
+                attributes: { ...(op.attributes || {}), content: text, status: "success" },
+            },
+            snapshot.nodes.length,
+        );
+    }
     return {
         ...snapshot,
         nodes: snapshot.nodes.map((node) => (node.id === op.id ? applyNodeUpdate(node, op) : node)),

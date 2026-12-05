@@ -135,6 +135,8 @@ export interface CanvasAssistantMessage {
     action?: CanvasAssistantAction;
     /** 本轮助手消息关联的思考与工具执行轨迹。 */
     trace?: CanvasAssistantMessageTrace;
+    /** 本轮长程执行产生的交错时间线事件（思考、工具批、文档卡片、提问卡片等）。 */
+    timeline?: import("./api/agent").AgentTimelineItem[];
     /** 本轮任务的执行计划，随消息一起持久化，刷新后仍能回看。 */
     plan?: CanvasAgentBatchState;
 }

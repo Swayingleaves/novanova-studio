@@ -11,6 +11,7 @@ import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.agent.dto.AgentMessage;
 import com.novanovastudio.agent.dto.AgentSession;
 import com.novanovastudio.agent.dto.AgentSessionHistoryMessage;
+import com.novanovastudio.agent.dto.AgentTimelineItem;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import java.time.OffsetDateTime;
@@ -86,6 +87,8 @@ public class AgentSessionService {
             profile != null ? profile : AgentSession.PROFILE_CANVAS,
             new ArrayList<>(),
             List.of(),
+            List.of(),
+            null,
             OffsetDateTime.now(),
             OffsetDateTime.now()
         );
@@ -215,6 +218,52 @@ public class AgentSessionService {
             return Mono.empty();
         }
         return repository.updateSkillIds(userId, sessionId, skillIds);
+    }
+
+    /**
+     * 查询会话交错时间线项列表。
+     *
+     * @param userId    Long 用户 ID
+     * @param sessionId String 会话 ID
+     * @return Mono<List<AgentTimelineItem>> 时间线列表
+     */
+    public Mono<List<AgentTimelineItem>> getSessionTimeline(Long userId, String sessionId) {
+        if (!StringUtils.hasText(sessionId)) {
+            return Mono.just(List.of());
+        }
+        return repository.findById(userId, sessionId)
+                .map(session -> session.timeline() == null ? List.<AgentTimelineItem>of() : session.timeline())
+                .defaultIfEmpty(List.of());
+    }
+
+    /**
+     * 更新会话交错时间线列表。
+     *
+     * @param userId    Long 用户 ID
+     * @param sessionId String 会话 ID
+     * @param timeline  List<AgentTimelineItem> 完整时间线列表
+     * @return Mono<Void>
+     */
+    public Mono<Void> updateSessionTimeline(Long userId, String sessionId, List<AgentTimelineItem> timeline) {
+        if (!StringUtils.hasText(sessionId)) {
+            return Mono.empty();
+        }
+        return repository.updateTimeline(userId, sessionId, timeline);
+    }
+
+    /**
+     * 更新或清空会话的 ask_user 断点状态。
+     *
+     * @param userId         Long 用户 ID
+     * @param sessionId      String 会话 ID
+     * @param suspendedState String 断点状态 JSON，清空传 null
+     * @return Mono<Void>
+     */
+    public Mono<Void> updateSuspendedState(Long userId, String sessionId, String suspendedState) {
+        if (!StringUtils.hasText(sessionId)) {
+            return Mono.empty();
+        }
+        return repository.updateSuspendedState(userId, sessionId, suspendedState);
     }
 
     /**

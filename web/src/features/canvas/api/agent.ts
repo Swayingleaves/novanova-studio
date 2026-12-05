@@ -126,7 +126,55 @@ export interface AgentEvent {
     action?: AgentAction;
 }
 
-export type AgentRequestStatus = "queued" | "running" | "success" | "failed" | "canceled" | "interrupted";
+export type AgentTimelineItemKind = "thinking" | "tool-batch" | "doc-artifact" | "ask-user" | "plan" | "text";
+
+export type AgentTimelineItem = {
+    id: string;
+    roundId?: string;
+    kind: AgentTimelineItemKind;
+    status: string;
+    title?: string;
+    text?: string;
+    durationMs?: number;
+    data?: Record<string, unknown>;
+    tools?: Array<{ callId: string; name: string; status: string }>;
+    createdAt?: number;
+};
+
+export type AgentWorkspaceDoc = {
+    id?: number;
+    sessionId: string;
+    docKey: string;
+    title: string;
+    docType: string;
+    content: string;
+    canvasNodeId?: string;
+    byteSize: number;
+    lineCount: number;
+    version: number;
+};
+
+export type AgentQuestionOption = {
+    label: string;
+    value: string;
+    description?: string;
+};
+
+export type AgentQuestionItem = {
+    id: string;
+    question: string;
+    multiple?: boolean;
+    allowCustom?: boolean;
+    options: AgentQuestionOption[];
+};
+
+export type SuspendedQuestionPayload = {
+    requestId?: string;
+    callId: string;
+    questions: AgentQuestionItem[];
+};
+
+export type AgentRequestStatus = "queued" | "running" | "waiting_user" | "success" | "failed" | "canceled" | "interrupted";
 
 /** 发起对话，复用统一请求入口绑定当前团队及认证。 */
 export function agentChat(params: AgentChatParams) {
@@ -176,4 +224,28 @@ export function agentSubscribeEvents(): EventSource {
 /** 回传工具结果，同样验证原会话属于当前空间。 */
 export async function agentSubmitToolResult(params: AgentToolResultParams): Promise<void> {
     await serverPost("/ai/agent/tool-result", params);
+}
+
+/** 获取画布长程会话状态（时间线、工作区文档与挂起多步提问卡片）。 */
+export function getCanvasAgentState(sessionId: string) {
+    return serverGet<{
+        timeline: AgentTimelineItem[];
+        workspaceDocs: AgentWorkspaceDoc[];
+        suspendedQuestion: SuspendedQuestionPayload | null;
+    }>(`/ai/agent/getCanvasAgentState?sessionId=${encodeURIComponent(sessionId)}`);
+}
+
+/** 提交 ask_user_questions 多步提问回答，从挂起断点恢复继续执行。 */
+export function submitAgentQuestionAnswers(params: {
+    sessionId: string;
+    callId: string;
+    skipped?: boolean;
+    answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>;
+    canvasSnapshot?: Record<string, unknown>;
+    creationSettings?: CreationSettings;
+    approvalMode?: "auto" | "manual";
+    skillId?: string;
+    skillIds?: string[];
+}) {
+    return serverPost<{ sessionId: string; requestId: string; status: AgentRequestStatus }>("/ai/agent/submitQuestionAnswers", params);
 }

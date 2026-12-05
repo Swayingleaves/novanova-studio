@@ -3,11 +3,14 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Dropdown, Tooltip } from "antd";
+import { App, Button, Dropdown, Modal, Tooltip } from "antd";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
-import { AudioLines, Box, Boxes, Check, CheckCircle2, ChevronDown, CircleAlert, Clapperboard, Copy, FileText, Image as ImageIcon, MessageSquarePlus, PanelRightClose, Video, X, XCircle } from "lucide-react";
+import { AudioLines, Box, Boxes, Check, CheckCircle2, ChevronDown, CircleAlert, Clapperboard, Copy, FileText, Image as ImageIcon, MapPin, MessageSquarePlus, PanelRightClose, Video, X, XCircle } from "lucide-react";
+import type { AgentTimelineItem, AgentWorkspaceDoc, SuspendedQuestionPayload } from "../api/agent";
+import { CanvasAgentQuestionCard } from "./canvas-agent-question-card";
+import { CanvasAgentTimeline } from "./canvas-agent-timeline";
 import type { ThinkingBlockState } from "@/features/chat/types";
 import { StreamingReplyBubble } from "@/features/generation/components/streaming-reply-bubble";
 import { ModelPicker } from "@/features/settings/components/model-picker";
@@ -62,6 +65,11 @@ type CanvasChatPanelProps = {
     onRemoveQueuedPrompt?: (id: string) => void;
     pendingApproval?: CanvasAgentPendingApproval | null;
     onResolveApproval?: (approved: boolean) => void;
+    liveTimeline?: AgentTimelineItem[];
+    workspaceDocsByKey?: Record<string, AgentWorkspaceDoc>;
+    pendingQuestion?: SuspendedQuestionPayload | null;
+    questionSubmitting?: boolean;
+    onSubmitQuestion?: (answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>, skipped: boolean) => void;
     approvalMode?: "auto" | "manual";
     onApprovalModeChange?: (mode: "auto" | "manual") => void;
     agentMode?: "agent" | "chat";
@@ -110,6 +118,11 @@ export function CanvasChatPanel({
     onRemoveQueuedPrompt,
     pendingApproval = null,
     onResolveApproval,
+    liveTimeline = [],
+    workspaceDocsByKey = {},
+    pendingQuestion = null,
+    questionSubmitting = false,
+    onSubmitQuestion,
     approvalMode = "auto",
     onApprovalModeChange,
     agentMode = "agent",
@@ -153,6 +166,7 @@ export function CanvasChatPanel({
     const [modelSettingsOpen, setModelSettingsOpen] = useState(false);
     const [modelSettingsMessageId, setModelSettingsMessageId] = useState<string | null>(null);
     const [modelConfigContinueMessageId, setModelConfigContinueMessageId] = useState<string | null>(null);
+    const [previewDoc, setPreviewDoc] = useState<{ title: string; content: string; canvasNodeId?: string } | null>(null);
     const actionableMessageId = latestUnansweredAssistantId(messages);
     const droppedNodes = nodes.filter((node) => droppedNodeIds.has(node.id));
     const selectedNodes = useMemo(
@@ -248,7 +262,7 @@ export function CanvasChatPanel({
     // 自动滚动到底部
     useEffect(() => {
         scrollToBottom();
-    }, [activeThinking, completedThinkings, messages, isQueued, isStreaming, scrollToBottom]);
+    }, [activeThinking, completedThinkings, liveTimeline, pendingQuestion, messages, isQueued, isStreaming, scrollToBottom]);
 
     const requestActive = isStreaming || isQueued;
     const lastMessage = messages.at(-1);
@@ -445,7 +459,23 @@ export function CanvasChatPanel({
                             const choices = msg.id === actionableMessageId ? messageActionChoices(msg, modelConfigContinueMessageId) : [];
                             return (
                                 <div key={msg.id} className="space-y-1.5">
-                                    {msg.role === "assistant" && msg.trace && (msg.trace.thinkings.length > 0 || msg.trace.steps.length > 0) ? (
+                                    {msg.role === "assistant" && msg.timeline?.length ? (
+                                        <CanvasAgentTimeline
+                                            items={msg.timeline}
+                                            docsByKey={workspaceDocsByKey}
+                                            onFocusNode={onFocusNode}
+                                            onPreviewDoc={(docKey, title, canvasNodeId) => {
+                                                const syncedNode = canvasNodeId ? nodes.find((n) => n.id === canvasNodeId) : undefined;
+                                                const nodeContent = syncedNode && isTextNode(syncedNode) ? syncedNode.content.text : "";
+                                                const docContent = workspaceDocsByKey[docKey]?.content || nodeContent || "";
+                                                setPreviewDoc({
+                                                    title,
+                                                    content: docContent || "（暂无正文内容，请尝试定位到画布节点查看）",
+                                                    canvasNodeId,
+                                                });
+                                            }}
+                                        />
+                                    ) : msg.role === "assistant" && msg.trace && (msg.trace.thinkings.length > 0 || msg.trace.steps.length > 0) ? (
                                         <CanvasAgentThinkingRow thinkings={msg.trace.thinkings} steps={msg.trace.steps} />
                                     ) : null}
                                     {visibleText ? (
@@ -485,7 +515,26 @@ export function CanvasChatPanel({
                     )}
                     {requestActive ? (
                         <div key={`live-${latestUserMessageId}`} className="space-y-1.5">
-                            <CanvasAgentThinkingRow active thinkings={liveThinkings} steps={activeSteps} />
+                            {liveTimeline.length > 0 ? (
+                                <CanvasAgentTimeline
+                                    active
+                                    items={liveTimeline}
+                                    docsByKey={workspaceDocsByKey}
+                                    onFocusNode={onFocusNode}
+                                    onPreviewDoc={(docKey, title, canvasNodeId) => {
+                                        const syncedNode = canvasNodeId ? nodes.find((n) => n.id === canvasNodeId) : undefined;
+                                        const nodeContent = syncedNode && isTextNode(syncedNode) ? syncedNode.content.text : "";
+                                        const docContent = workspaceDocsByKey[docKey]?.content || nodeContent || "";
+                                        setPreviewDoc({
+                                            title,
+                                            content: docContent || "（暂无正文内容，请尝试定位到画布节点查看）",
+                                            canvasNodeId,
+                                        });
+                                    }}
+                                />
+                            ) : (
+                                <CanvasAgentThinkingRow active thinkings={liveThinkings} steps={activeSteps} />
+                            )}
                             {liveReplyText ? (
                                 <StreamingReplyBubble
                                     animated
@@ -503,6 +552,13 @@ export function CanvasChatPanel({
                                 </div>
                             ) : null}
                         </div>
+                    ) : null}
+                    {pendingQuestion && onSubmitQuestion ? (
+                        <CanvasAgentQuestionCard
+                            payload={pendingQuestion}
+                            submitting={questionSubmitting}
+                            onSubmit={onSubmitQuestion}
+                        />
                     ) : null}
                     {pendingApproval && onResolveApproval ? (
                         <section
@@ -623,6 +679,30 @@ export function CanvasChatPanel({
                     </div>
                 </div>
             </CreationSettingsModal>
+            <Modal
+                open={Boolean(previewDoc)}
+                onCancel={() => setPreviewDoc(null)}
+                footer={previewDoc?.canvasNodeId && onFocusNode ? [
+                    <Button
+                        key="focus"
+                        icon={<MapPin className="size-3.5" />}
+                        onClick={() => {
+                            if (previewDoc.canvasNodeId) onFocusNode(previewDoc.canvasNodeId);
+                            setPreviewDoc(null);
+                        }}
+                    >
+                        在画布定位节点
+                    </Button>,
+                    <Button key="close" type="primary" onClick={() => setPreviewDoc(null)}>关闭</Button>,
+                ] : null}
+                title={previewDoc?.title || "创作文本"}
+                width={680}
+                mask={{ closable: true }}
+            >
+                <div className="max-h-[60vh] overflow-y-auto whitespace-pre-wrap break-words text-sm leading-6">
+                    {previewDoc?.content}
+                </div>
+            </Modal>
         </div>
     );
 }

@@ -9,6 +9,7 @@ package com.novanovastudio.agent;
 import com.alibaba.fastjson2.JSON;
 import com.novanovastudio.agent.dto.AgentMessage;
 import com.novanovastudio.agent.dto.AgentSession;
+import com.novanovastudio.agent.dto.AgentTimelineItem;
 import java.time.OffsetDateTime;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
@@ -44,6 +45,8 @@ public class AgentSessionRepository {
                 row.get("profile", String.class),
                 parseMessages(row.get("messages", String.class)),
                 parseSkillIds(row.get("skill_ids", String.class)),
+                parseTimeline(row.get("timeline", String.class)),
+                row.get("suspended_state", String.class),
                 row.get("created_at", OffsetDateTime.class),
                 row.get("updated_at", OffsetDateTime.class)
             ))
@@ -57,19 +60,23 @@ public class AgentSessionRepository {
      * @return Mono<Void>
      */
     public Mono<Void> insert(AgentSession session) {
-        return databaseClient.sql("""
-            INSERT INTO agent_session (id, user_id, title, profile, messages, skill_ids, created_at, updated_at)
-            VALUES (:id, :userId, :title, :profile, :messages::jsonb, :skillIds::jsonb, :createdAt, :updatedAt)
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+            INSERT INTO agent_session (id, user_id, title, profile, messages, skill_ids, timeline, suspended_state, created_at, updated_at)
+            VALUES (:id, :userId, :title, :profile, :messages::jsonb, :skillIds::jsonb, :timeline::jsonb, :suspendedState::jsonb, :createdAt, :updatedAt)
             """)
             .bind("id", session.id())
             .bind("userId", session.userId())
-            .bind("title", session.title())
-            .bind("profile", session.profile())
-            .bind("messages", JSON.toJSONString(session.messages()))
+            .bind("title", session.title() == null ? "新对话" : session.title())
+            .bind("profile", session.profile() == null ? "" : session.profile())
+            .bind("messages", JSON.toJSONString(session.messages() == null ? List.of() : session.messages()))
             .bind("skillIds", JSON.toJSONString(session.skillIds() == null ? List.of() : session.skillIds()))
-            .bind("createdAt", session.createdAt())
-            .bind("updatedAt", session.updatedAt())
-            .then();
+            .bind("timeline", JSON.toJSONString(session.timeline() == null ? List.of() : session.timeline()))
+            .bind("createdAt", session.createdAt() == null ? OffsetDateTime.now() : session.createdAt())
+            .bind("updatedAt", session.updatedAt() == null ? OffsetDateTime.now() : session.updatedAt());
+        spec = session.suspendedState() == null
+            ? spec.bindNull("suspendedState", String.class)
+            : spec.bind("suspendedState", session.suspendedState());
+        return spec.then();
     }
 
     /**
@@ -124,6 +131,8 @@ public class AgentSessionRepository {
                 row.get("profile", String.class),
                 parseMessages(row.get("messages", String.class)),
                 parseSkillIds(row.get("skill_ids", String.class)),
+                parseTimeline(row.get("timeline", String.class)),
+                row.get("suspended_state", String.class),
                 row.get("created_at", OffsetDateTime.class),
                 row.get("updated_at", OffsetDateTime.class)
             ))
@@ -165,6 +174,56 @@ public class AgentSessionRepository {
     }
 
     /**
+     * 更新会话交错时间线列表。
+     *
+     * @param userId    Long 用户ID
+     * @param sessionId String 会话ID
+     * @param timeline  List<AgentTimelineItem> 完整时间线列表
+     * @return Mono<Void>
+     */
+    public Mono<Void> updateTimeline(Long userId, String sessionId, List<AgentTimelineItem> timeline) {
+        List<AgentTimelineItem> normalized = timeline == null ? List.of() : timeline;
+        return databaseClient.sql("""
+            UPDATE agent_session SET timeline = :timeline::jsonb, updated_at = NOW()
+            WHERE id = :id AND user_id = :userId
+            """)
+            .bind("id", sessionId)
+            .bind("userId", userId)
+            .bind("timeline", JSON.toJSONString(normalized))
+            .then();
+    }
+
+    /**
+     * 更新或清空会话的 ask_user 挂起断点状态 JSON。
+     *
+     * @param userId         Long 用户ID
+     * @param sessionId      String 会话ID
+     * @param suspendedState String 断点 JSON，传 null 时清空
+     * @return Mono<Void>
+     */
+    public Mono<Void> updateSuspendedState(Long userId, String sessionId, String suspendedState) {
+        if (suspendedState == null) {
+            return databaseClient.sql("""
+                UPDATE agent_session
+                SET suspended_state = NULL, updated_at = NOW()
+                WHERE id = :id AND user_id = :userId
+                """)
+                .bind("id", sessionId)
+                .bind("userId", userId)
+                .then();
+        }
+        return databaseClient.sql("""
+            UPDATE agent_session
+            SET suspended_state = CAST(:suspendedState AS jsonb), updated_at = NOW()
+            WHERE id = :id AND user_id = :userId
+            """)
+            .bind("id", sessionId)
+            .bind("userId", userId)
+            .bind("suspendedState", suspendedState)
+            .then();
+    }
+
+    /**
      * 解析 messages JSONB 字段为消息列表
      *
      * @param json String JSON 字符串
@@ -181,6 +240,17 @@ public class AgentSessionRepository {
         try {
             List<Long> ids = JSON.parseArray(json, Long.class);
             return ids == null ? List.of() : ids.stream().filter(id -> id != null && id > 0).distinct().toList();
+        } catch (RuntimeException ignored) {
+            return List.of();
+        }
+    }
+
+    /** 解析 timeline JSONB 字段为时间线项列表。 */
+    private List<AgentTimelineItem> parseTimeline(String json) {
+        if (json == null || json.isBlank()) return List.of();
+        try {
+            List<AgentTimelineItem> items = JSON.parseArray(json, AgentTimelineItem.class);
+            return items == null ? List.of() : items;
         } catch (RuntimeException ignored) {
             return List.of();
         }

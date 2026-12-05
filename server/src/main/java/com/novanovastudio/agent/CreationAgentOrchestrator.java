@@ -103,6 +103,8 @@ public class CreationAgentOrchestrator {
     private final Map<String, Disposable> claimedRequestSubscriptions = new ConcurrentHashMap<>();
     /** 短剧处理器，执行时再取，避免和调度器形成构造循环。 */
     private ObjectProvider<com.novanovastudio.service.DramaAgentService> dramaAgentServices;
+    /** 画布长程 ReAct 执行引擎（替换画布旧 CreationPlan 主规划环）。 */
+    private ObjectProvider<CanvasAgenticRunner> canvasAgenticRunnerProvider;
 
     /**
      * 注入短剧处理器。
@@ -112,6 +114,16 @@ public class CreationAgentOrchestrator {
     @Autowired
     void setDramaAgentServices(ObjectProvider<com.novanovastudio.service.DramaAgentService> dramaAgentServices) {
         this.dramaAgentServices = dramaAgentServices;
+    }
+
+    /**
+     * 注入画布长程 ReAct 执行引擎。
+     *
+     * @param canvasAgenticRunnerProvider 画布长程执行器提供者
+     */
+    @Autowired
+    void setCanvasAgenticRunnerProvider(ObjectProvider<CanvasAgenticRunner> canvasAgenticRunnerProvider) {
+        this.canvasAgenticRunnerProvider = canvasAgenticRunnerProvider;
     }
     /** 画布图片命令的原始用户提示词格式 */
     private static final Pattern CANVAS_IMAGE_COMMAND_PATTERN = Pattern.compile(
@@ -170,13 +182,21 @@ public class CreationAgentOrchestrator {
     }
 
     /**
-     * 判断请求是否应进入统一主Agent。
+     * 提交画布 ask_user_questions 多步提问回答，从断点恢复并继续排队执行。
      *
-     * @param entrySource String 入口来源
-     * @return boolean 是否支持
+     * @param userId  Long 用户 ID
+     * @param request AgentChatRequest 携带 resumeQuestionPayload 的恢复请求
+     * @return Mono<CreationAgentChatResponse> 会话、请求与状态
      */
-    public boolean supports(String entrySource) {
-        return CreationEntrySource.supported(entrySource);
+    public Mono<CreationAgentChatResponse> submitQuestionAnswers(Long userId, AgentChatRequest request) {
+        if (request == null || !CreationEntrySource.CANVAS.equals(request.entrySource())
+                || !StringUtils.hasText(request.sessionId())
+                || request.resumeQuestionPayload() == null || request.resumeQuestionPayload().isEmpty()) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "提问恢复参数无效"));
+        }
+        return com.novanovastudio.security.TeamScope.current()
+                .flatMap(scope -> sessionService.getOrCreateSession(userId, request.sessionId(), request.entrySource())
+                        .flatMap(session -> enqueueChat(userId, scope, session, request)));
     }
 
     /**
@@ -598,6 +618,16 @@ public class CreationAgentOrchestrator {
     }
 
     /**
+     * 判断请求是否应进入统一主Agent。
+     *
+     * @param entrySource String 入口来源
+     * @return boolean 是否支持
+     */
+    public boolean supports(String entrySource) {
+        return CreationEntrySource.supported(entrySource);
+    }
+
+    /**
      * 执行主Agent规划、计划执行和结果汇总。
      *
      * @param userId Long 用户ID
@@ -608,6 +638,9 @@ public class CreationAgentOrchestrator {
      */
     private Mono<Void> executeConversation(Long userId, AgentSession session, AgentChatRequest request,
                                            ActiveRequestExecution active) {
+        if (isCanvasQuestionResume(request)) {
+            return executeCanvasAgenticResume(userId, session, request, active);
+        }
         String userMessageId = UUID.randomUUID().toString();
         return isRequestCancellationRequested(active)
                 .flatMap(canceled -> Boolean.TRUE.equals(canceled)
@@ -626,10 +659,64 @@ public class CreationAgentOrchestrator {
                                     if (canceledDelete != null) {
                                         return canceledDelete;
                                     }
+                                    if (shouldUseCanvasAgenticRunner(session, request)) {
+                                        return executeCanvasAgenticTurn(userId, session, request, active);
+                                    }
                                     return request.chatMode()
                                             ? executeChatGeneration(userId, session, request, active)
                                             : createAndExecutePlan(userId, session, request, active);
                                 }));
+    }
+
+    private boolean isCanvasQuestionResume(AgentChatRequest request) {
+        return request != null
+                && CreationEntrySource.CANVAS.equals(request.entrySource())
+                && request.resumeQuestionPayload() != null
+                && !request.resumeQuestionPayload().isEmpty();
+    }
+
+    private boolean shouldUseCanvasAgenticRunner(AgentSession session, AgentChatRequest request) {
+        if (request == null || !CreationEntrySource.CANVAS.equals(request.entrySource()) || request.chatMode()) {
+            return false;
+        }
+        CanvasAgenticRunner runner = canvasAgenticRunnerProvider == null ? null : canvasAgenticRunnerProvider.getIfAvailable();
+        if (runner == null) {
+            return false;
+        }
+        return !StringUtils.hasText(request.settingGraphNodeId()) && buildStyleFollowUpPlan(session, request) == null;
+    }
+
+    private Mono<Void> executeCanvasAgenticTurn(Long userId, AgentSession session, AgentChatRequest request,
+                                                ActiveRequestExecution active) {
+        CanvasAgenticRunner runner = canvasAgenticRunnerProvider.getObject();
+        return runner.runTurn(userId, session, request, active.requestId(), planId -> {
+                    active.planId().set(planId);
+                    requestRepository.updatePlanId(active.requestId(), planId)
+                            .onErrorResume(err -> Mono.empty())
+                            .subscribe();
+                })
+                .contextWrite(context -> MappedDiagnosticContext.put(
+                        context, MappedDiagnosticContext.SESSION_ID, session.id()))
+                .doOnNext(outcome -> active.setCompletion(outcome.status(), outcome.systemMessage()))
+                .then();
+    }
+
+    private Mono<Void> executeCanvasAgenticResume(Long userId, AgentSession session, AgentChatRequest request,
+                                                  ActiveRequestExecution active) {
+        CanvasAgenticRunner runner = canvasAgenticRunnerProvider == null ? null : canvasAgenticRunnerProvider.getIfAvailable();
+        if (runner == null) {
+            return Mono.error(new IllegalStateException("画布长程引擎不可用"));
+        }
+        return runner.resumeTurn(userId, session, request, active.requestId(), planId -> {
+                    active.planId().set(planId);
+                    requestRepository.updatePlanId(active.requestId(), planId)
+                            .onErrorResume(err -> Mono.empty())
+                            .subscribe();
+                })
+                .contextWrite(context -> MappedDiagnosticContext.put(
+                        context, MappedDiagnosticContext.SESSION_ID, session.id()))
+                .doOnNext(outcome -> active.setCompletion(outcome.status(), outcome.systemMessage()))
+                .then();
     }
 
     /**
@@ -2381,7 +2468,7 @@ public class CreationAgentOrchestrator {
         if (request == null || !supports(request.entrySource())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidAgentEntry"));
         }
-        if (!StringUtils.hasText(request.message())) {
+        if (!isCanvasQuestionResume(request) && !StringUtils.hasText(request.message())) {
             throw new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.userMessageIsRequired"));
         }
         boolean hasSkillPayload = StringUtils.hasText(request.skillId())
@@ -2758,7 +2845,7 @@ public class CreationAgentOrchestrator {
         return new AgentChatRequest(sessionId, request.entrySource(), request.message(), request.canvasSnapshot(),
                 request.references(), request.attachments(), request.history(), request.creationSettings(),
                 request.skillId(), request.skillIds(), request.settingGraphNodeId(), request.settingGraphSkillSnapshot(),
-                request.mode(), request.approvalMode(), request.videoModelCapabilities());
+                request.mode(), request.approvalMode(), request.videoModelCapabilities(), request.resumeQuestionPayload());
     }
 
     /**
@@ -2786,10 +2873,16 @@ public class CreationAgentOrchestrator {
          * @param message SystemMessage 计划执行说明
          */
         private void setCompletion(String planStatus, SystemMessage message) {
-            completionStatus.set("canceled".equals(planStatus) ? "canceled"
-                    : "success".equals(planStatus) ? "success" : "failed");
-            completionMessage.set("success".equals(planStatus) ? "" : message.diagnostic());
-            completionSystemMessage.set("success".equals(planStatus) ? null : message);
+            String mapped = switch (planStatus == null ? "" : planStatus) {
+                case "canceled" -> "canceled";
+                case "waiting_user" -> "waiting_user";
+                case "success" -> "success";
+                default -> "failed";
+            };
+            completionStatus.set(mapped);
+            boolean clean = "success".equals(mapped) || "waiting_user".equals(mapped);
+            completionMessage.set("success".equals(mapped) ? "" : (message == null ? "" : message.diagnostic()));
+            completionSystemMessage.set(clean ? null : message);
         }
 
         /**

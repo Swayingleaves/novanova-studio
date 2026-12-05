@@ -111,7 +111,7 @@ import { canvasNodeContainsPoint, planBatchNodesToVideoConnections, readCanvasNo
 import { createFirstLastFrameVideoTemplate } from "../domain/canvas-first-last-frame-template";
 import { ActiveConnectionPath, ConnectionPath } from "../components/canvas-connections";
 import { CanvasChatPanel } from "../components/canvas-chat-panel";
-import { getAgentSessionSkills, updateAgentSessionSkills } from "../api/agent";
+import { getAgentSessionSkills, getCanvasAgentState, updateAgentSessionSkills, type AgentTimelineItem, type AgentWorkspaceDoc, type SuspendedQuestionPayload } from "../api/agent";
 import { resolveSelectedSkillsByIds } from "@/features/skill-market/components/agent-skill-selector";
 import { CreationSettingsModal } from "@/features/generation/components/creation-settings-modal";
 import { ModelPicker } from "@/features/settings/components/model-picker";
@@ -570,6 +570,31 @@ function CanvasWorkspacePage() {
     const activePlanMessageIdRef = useRef<string | null>(null);
     const [queuedAgentPrompts, setQueuedAgentPrompts] = useState<CanvasAgentQueuedPrompt[]>([]);
     const [pendingAgentApproval, setPendingAgentApproval] = useState<CanvasAgentPendingApproval | null>(null);
+    const [liveTimeline, setLiveTimeline] = useState<AgentTimelineItem[]>([]);
+    const liveTimelineRef = useRef<AgentTimelineItem[]>([]);
+    const [workspaceDocsByKey, setWorkspaceDocsByKey] = useState<Record<string, AgentWorkspaceDoc>>({});
+    const [pendingQuestion, setPendingQuestion] = useState<SuspendedQuestionPayload | null>(null);
+    const [questionSubmitting, setQuestionSubmitting] = useState(false);
+
+    const resetLiveTimeline = useCallback(() => {
+        liveTimelineRef.current = [];
+        setLiveTimeline([]);
+    }, []);
+
+    const upsertLiveTimelineItem = useCallback(
+        (id: string, buildNext: (existing: AgentTimelineItem | undefined) => AgentTimelineItem) => {
+            const current = liveTimelineRef.current;
+            const index = current.findIndex((item) => item.id === id);
+            const nextItem = buildNext(index >= 0 ? current[index] : undefined);
+            const next =
+                index >= 0
+                    ? current.map((item, idx) => (idx === index ? nextItem : item))
+                    : [...current, nextItem];
+            liveTimelineRef.current = next;
+            setLiveTimeline(next);
+        },
+        [],
+    );
 
     latestThinkingsRef.current = [
         ...completedThinkings.map((item) => ({ id: item.id, text: item.text, durationMs: item.durationMs })),
@@ -4076,6 +4101,7 @@ function CanvasWorkspacePage() {
 
     const {
         sendMessage: sendAgentMessage,
+        submitQuestionAnswers: submitAgentQuestionAnswersAction,
         cancelMessage: cancelAgentMessage,
         resetSession: resetAgentSession,
         attachRequest: attachAgentRequest,
@@ -4086,11 +4112,23 @@ function CanvasWorkspacePage() {
     } = useAgentSSE({
         snapshot: agentSnapshot,
         approvalMode,
+        onSessionResolved: (backendSessionId) => {
+            const localId = activeAgentSessionIdRef.current;
+            if (!backendSessionId || !localId || localId === backendSessionId) return;
+            activeAgentSessionIdRef.current = backendSessionId;
+            hydratedSessionSkillsRef.current.delete(localId);
+            hydratedSessionSkillsRef.current.add(backendSessionId);
+            setChatSessions((prev) => prev.map((item) => (item.id === localId ? { ...item, id: backendSessionId } : item)));
+            setActiveChatId((prev) => (prev === localId ? backendSessionId : prev));
+        },
         onApplyOps: applyAgentOps,
         onApprovalRequired: (approval) => {
             setPendingAgentApproval(approval);
         },
         onToolExecute: (call) => {
+            if (call.arguments?.internalSync === true) {
+                return;
+            }
             // 工具开始执行时保留当前流式规划对话，并追加与图片/视频页一致的工具调用对话行。
             resetTextStream(true);
             const sessionId = activeAgentSessionIdRef.current;
@@ -4161,9 +4199,94 @@ function CanvasWorkspacePage() {
             activeAgentAssistantMessageIdRef.current = displayMessageId;
             appendTextDelta(sessionId, displayMessageId, delta);
         },
-        onThoughtDelta,
-        onThoughtComplete,
+        onThoughtDelta: (thoughtId, delta) => {
+            onThoughtDelta(thoughtId, delta);
+            upsertLiveTimelineItem(thoughtId, (existing) => ({
+                id: thoughtId,
+                kind: "thinking",
+                status: "running",
+                title: "思考过程",
+                text: `${existing?.text || ""}${delta}`,
+                durationMs: existing?.durationMs ?? 0,
+                createdAt: existing?.createdAt ?? Date.now(),
+            }));
+        },
+        onThoughtComplete: (thoughtId, durationMs) => {
+            onThoughtComplete(thoughtId, durationMs);
+            upsertLiveTimelineItem(thoughtId, (existing) => ({
+                id: thoughtId,
+                kind: "thinking",
+                status: "done",
+                title: "思考过程",
+                text: existing?.text || "",
+                durationMs,
+                createdAt: existing?.createdAt ?? Date.now(),
+            }));
+        },
+        onDocArtifact: (item) => {
+            upsertLiveTimelineItem(item.id, () => item);
+            const docKey = typeof item.data?.docKey === "string" ? item.data.docKey : "";
+            const sessionId = activeAgentSessionIdRef.current;
+            if (docKey && sessionId) {
+                const canvasNodeId = typeof item.data?.canvasNodeId === "string" ? item.data.canvasNodeId : undefined;
+                const syncedNode = canvasNodeId ? nodesRef.current.find((n) => n.id === canvasNodeId) : undefined;
+                const nodeContent = syncedNode && isTextNode(syncedNode) ? syncedNode.content.text : "";
+                setWorkspaceDocsByKey((prev) => ({
+                    ...prev,
+                    [docKey]: {
+                        sessionId,
+                        docKey,
+                        title: String(item.data?.title || item.title || docKey),
+                        docType: String(item.data?.docType || "note"),
+                        content: nodeContent || prev[docKey]?.content || "",
+                        canvasNodeId: canvasNodeId || prev[docKey]?.canvasNodeId,
+                        byteSize: Number(item.data?.byteSize || prev[docKey]?.byteSize || 0),
+                        lineCount: Number(item.data?.lineCount || prev[docKey]?.lineCount || 0),
+                        version: Number(item.data?.version || prev[docKey]?.version || 1),
+                    },
+                }));
+            }
+        },
+        onToolBatch: (item) => {
+            upsertLiveTimelineItem(item.id, (existing) => {
+                if (existing?.kind === "tool-batch" && (existing.status === "done" || existing.status === "error") && item.status === "running") {
+                    return existing;
+                }
+                return item;
+            });
+        },
+        onAskUserQuestion: (payload) => {
+            const capturedTimeline = liveTimelineRef.current.length > 0 ? [...liveTimelineRef.current] : [];
+            resetLiveTimeline();
+            resetThinkings();
+            activeAgentStepsRef.current = [];
+            setActiveAgentSteps([]);
+            setPendingQuestion(payload);
+            setQuestionSubmitting(false);
+            setAgentRunning(false);
+            setAgentQueued(false);
+            const sessionId = activeAgentSessionIdRef.current;
+            if (sessionId && capturedTimeline.length > 0) {
+                const targetId = activeAgentAssistantMessageIdRef.current || nanoid();
+                activeAgentAssistantMessageIdRef.current = targetId;
+                updateAssistantSession(sessionId, (session) => {
+                    const exists = session.messages.some((item) => item.id === targetId);
+                    const nextMessages = exists
+                        ? session.messages.map((item) =>
+                              item.id === targetId
+                                  ? { ...item, timeline: [...(item.timeline || []), ...capturedTimeline] }
+                                  : item,
+                          )
+                        : [...session.messages, { id: targetId, role: "assistant" as const, text: "", timeline: capturedTimeline }];
+                    return { ...session, messages: nextMessages, updatedAt: new Date().toISOString() };
+                });
+            }
+        },
         onTaskComplete: (_messageId, text, action) => {
+            const capturedTimeline = liveTimelineRef.current.length > 0 ? [...liveTimelineRef.current] : undefined;
+            resetLiveTimeline();
+            setPendingQuestion(null);
+            setQuestionSubmitting(false);
             const capturedTrace =
                 latestThinkingsRef.current.length > 0 || activeAgentStepsRef.current.length > 0
                     ? {
@@ -4212,6 +4335,9 @@ function CanvasWorkspacePage() {
                                 ...item,
                                 text: settledText,
                                 ...(capturedTrace ? { trace: capturedTrace } : {}),
+                                ...(capturedTimeline
+                                    ? { timeline: [...(item.timeline || []), ...capturedTimeline] }
+                                    : {}),
                                 ...(action?.type === "choice" && action.options?.length
                                     ? { action: { type: action.type, options: action.options } }
                                     : {}),
@@ -4226,7 +4352,7 @@ function CanvasWorkspacePage() {
                 return;
             }
             completeTextMessage(sessionId, displayMessageId, text);
-            if (capturedTrace) {
+            if (capturedTrace || capturedTimeline) {
                 updateAssistantSession(sessionId, (session) => {
                     const hasDisplayMsg = session.messages.some((item) => item.id === displayMessageId);
                     const targetId = hasDisplayMsg
@@ -4234,17 +4360,29 @@ function CanvasWorkspacePage() {
                         : [...session.messages].reverse().find((item) => item.role === "assistant")?.id;
                     return {
                         ...session,
-                        messages: session.messages.map((item) => (item.id === targetId ? { ...item, trace: capturedTrace } : item)),
+                        messages: session.messages.map((item) =>
+                            item.id === targetId
+                                ? {
+                                      ...item,
+                                      ...(capturedTrace ? { trace: capturedTrace } : {}),
+                                      ...(capturedTimeline
+                                          ? { timeline: [...(item.timeline || []), ...capturedTimeline] }
+                                          : {}),
+                                  }
+                                : item,
+                        ),
                         updatedAt: new Date().toISOString(),
                     };
                 });
             }
         },
         onCanceled: () => {
+            resetLiveTimeline();
             resetThinkings();
             activeAgentStepsRef.current = [];
             setActiveAgentSteps([]);
             setPendingAgentApproval(null);
+            setQuestionSubmitting(false);
             resetTextStream(false);
             agentTaskCreatedNodeIdsRef.current = [];
             const sessionId = activeAgentSessionIdRef.current;
@@ -4337,7 +4475,9 @@ function CanvasWorkspacePage() {
             appendCanvasDialogueLine(sessionId, line, `plan-${planId}`);
         },
         onError: (errorMessage) => {
+            resetLiveTimeline();
             resetThinkings();
+            setQuestionSubmitting(false);
             agentTaskCreatedNodeIdsRef.current = [];
             const sessionId = activeAgentSessionIdRef.current;
             const messageId = activeAgentAssistantMessageIdRef.current;
@@ -4403,7 +4543,11 @@ function CanvasWorkspacePage() {
 
     const handleCreateAgentSession = useCallback(() => {
         if (agentRunning || agentQueued) return;
+        resetLiveTimeline();
         resetThinkings();
+        setPendingQuestion(null);
+        setQuestionSubmitting(false);
+        setWorkspaceDocsByKey({});
         activeAgentStepsRef.current = [];
         setActiveAgentSteps([]);
         setPendingAgentApproval(null);
@@ -4434,7 +4578,11 @@ function CanvasWorkspacePage() {
     const handleSelectAgentSession = useCallback(
         (nextSessionId: string) => {
             if (agentRunning || agentQueued || nextSessionId === activeChatId) return;
+            resetLiveTimeline();
             resetThinkings();
+            setPendingQuestion(null);
+            setQuestionSubmitting(false);
+            setWorkspaceDocsByKey({});
             activeAgentStepsRef.current = [];
             setActiveAgentSteps([]);
             setPendingAgentApproval(null);
@@ -4449,6 +4597,115 @@ function CanvasWorkspacePage() {
     );
 
     const activeSessionMessages = useMemo(() => chatSessions.find((s) => s.id === activeChatId)?.messages || [], [chatSessions, activeChatId, translate.locale]);
+
+    const agentBusyRef = useRef(false);
+    agentBusyRef.current = agentRunning || agentQueued;
+
+    // 切换会话或页面加载后恢复后端持久化的工作区文档与 ask_user 挂起提问卡片
+    useEffect(() => {
+        if (!projectLoaded || !activeChatId) return;
+        const activeSession = chatSessions.find((item) => item.id === activeChatId);
+        if (!activeSession || activeSession.messages.length === 0) {
+            setWorkspaceDocsByKey({});
+            setPendingQuestion(null);
+            return;
+        }
+        if (agentBusyRef.current) {
+            return;
+        }
+        let cancelled = false;
+        void getCanvasAgentState(activeChatId)
+            .then((state) => {
+                if (cancelled) return;
+                const docMap: Record<string, AgentWorkspaceDoc> = {};
+                (state.workspaceDocs || []).forEach((doc) => {
+                    docMap[doc.docKey] = doc;
+                });
+                setWorkspaceDocsByKey(docMap);
+                setPendingQuestion(state.suspendedQuestion || null);
+                const serverTimeline = state.timeline || [];
+                const hasLocalTimeline = activeSession.messages.some((msg) => (msg.timeline?.length || 0) > 0);
+                if (serverTimeline.length > 0 && !hasLocalTimeline && liveTimelineRef.current.length === 0) {
+                    const lastAssistantIdx = activeSession.messages.map((m) => m.role).lastIndexOf("assistant");
+                    if (lastAssistantIdx >= 0) {
+                        const restored = serverTimeline.filter((item) => item.kind !== "text");
+                        if (restored.length > 0) {
+                            handleAssistantSessionsChange(
+                                chatSessions.map((session) =>
+                                    session.id === activeChatId
+                                        ? {
+                                              ...session,
+                                              messages: session.messages.map((msg, idx) =>
+                                                  idx === lastAssistantIdx ? { ...msg, timeline: restored } : msg,
+                                              ),
+                                          }
+                                        : session,
+                                ),
+                                activeChatId,
+                            );
+                        }
+                    } else {
+                        liveTimelineRef.current = serverTimeline;
+                        setLiveTimeline(serverTimeline);
+                    }
+                } else if (serverTimeline.length > 0 && hasLocalTimeline) {
+                    const serverById = new Map(serverTimeline.map((item) => [item.id, item]));
+                    const findServerCounterpart = (item: (typeof serverTimeline)[number]) =>
+                        serverById.get(item.id)
+                        || (item.kind === "ask-user" && item.id.startsWith("ask-")
+                            ? serverById.get(item.id.slice(4))
+                            : undefined);
+                    const needsSync = activeSession.messages.some((msg) =>
+                        (msg.timeline || []).some((t) => {
+                            const remote = findServerCounterpart(t);
+                            if (!remote) return false;
+                            if (t.kind === "tool-batch" && t.status === "running" && remote.status !== "running") return true;
+                            if (t.kind === "ask-user" && !Array.isArray(t.data?.questions) && Array.isArray(remote.data?.questions)) {
+                                return true;
+                            }
+                            return false;
+                        }),
+                    );
+                    if (needsSync) {
+                        setChatSessions((prev) =>
+                            prev.map((session) =>
+                                session.id === activeChatId
+                                    ? {
+                                          ...session,
+                                          messages: session.messages.map((msg) =>
+                                              msg.timeline?.length
+                                                  ? {
+                                                        ...msg,
+                                                        timeline: msg.timeline.map((t) => {
+                                                            const remote = findServerCounterpart(t);
+                                                            if (!remote) return t;
+                                                            if (t.kind === "ask-user" && !Array.isArray(t.data?.questions) && Array.isArray(remote.data?.questions)) {
+                                                                return {
+                                                                    ...t,
+                                                                    data: {
+                                                                        ...remote.data,
+                                                                        ...(t.data || {}),
+                                                                        questions: remote.data.questions,
+                                                                    },
+                                                                };
+                                                            }
+                                                            return t.kind === "tool-batch" && t.status === "running" ? remote : t;
+                                                        }),
+                                                    }
+                                                  : msg,
+                                          ),
+                                      }
+                                    : session,
+                            ),
+                        );
+                    }
+                }
+            })
+            .catch(() => undefined);
+        return () => {
+            cancelled = true;
+        };
+    }, [activeChatId, projectLoaded]);
 
     // 仅在切换会话或首次加载到候选技能列表时还原技能栈，避免刷新技能列表时误清空当前未发送的已选技能
     useEffect(() => {
@@ -4592,6 +4849,9 @@ function CanvasWorkspacePage() {
             activeAgentStepsRef.current = [];
             setActiveAgentSteps([]);
             setPendingAgentApproval(null);
+            setPendingQuestion(null);
+            setQuestionSubmitting(false);
+            resetLiveTimeline();
             resetTextStream(false);
             resetThinkings();
             setAgentRunning(false);
@@ -4710,6 +4970,84 @@ function CanvasWorkspacePage() {
 
     const dispatchCanvasAgentPromptRef = useRef(dispatchCanvasAgentPrompt);
     dispatchCanvasAgentPromptRef.current = dispatchCanvasAgentPrompt;
+
+    const handleSubmitAgentQuestion = useCallback(
+        async (
+            answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>,
+            skipped: boolean,
+        ) => {
+            if (!pendingQuestion || !activeChatId || questionSubmitting) return;
+            const currentQuestion = pendingQuestion;
+            const targetSessionId = activeAgentSessionIdRef.current || activeChatId;
+            const workflowSelected = selectedAgentSkills.find((item) => item.skillMode !== "rule");
+            setQuestionSubmitting(true);
+            activeAgentSessionIdRef.current = targetSessionId;
+            try {
+                const reconciledVideo = reconcileVideoSettingsForModel(canvasEffectiveConfig, resolvedCanvasVideoModel);
+                await submitAgentQuestionAnswersAction({
+                    sessionId: targetSessionId,
+                    callId: currentQuestion.callId,
+                    skipped,
+                    answers,
+                    creationSettings: {
+                        model: canvasEffectiveConfig.agentModel || undefined,
+                        size: reconciledVideo.size || config.size || "16:9",
+                        resolution: reconciledVideo.vquality || config.vquality || "720p",
+                        seconds: reconciledVideo.videoSeconds || config.videoSeconds || "5",
+                        watermark: String(config.videoWatermark).toLowerCase() === "true",
+                        videoGenerationMode: reconciledVideo.videoGenerationMode || config.videoGenerationMode,
+                        imageModel: resolvedCanvasImageModel || undefined,
+                        imageResolution: config.imageResolution || "2K",
+                        imageQuality: config.quality || "medium",
+                        videoModel: resolvedCanvasVideoModel || undefined,
+                    },
+                    skillId: workflowSelected ? String(workflowSelected.id) : undefined,
+                    skillIds: selectedAgentSkills.map((item) => String(item.id)),
+                });
+                upsertLiveTimelineItem(`ask-${currentQuestion.callId}`, (existing) => ({
+                    id: `ask-${currentQuestion.callId}`,
+                    kind: "ask-user",
+                    status: skipped ? "skipped" : "answered",
+                    title: "已确认决策",
+                    data: {
+                        ...(existing?.data || {}),
+                        callId: currentQuestion.callId,
+                        questions: currentQuestion.questions,
+                        skipped,
+                        answers,
+                    },
+                    createdAt: existing?.createdAt ?? Date.now(),
+                }));
+                setPendingQuestion(null);
+                setAgentQueued(true);
+            } catch (error) {
+                setAgentRunning(false);
+                setAgentQueued(false);
+                message.error(error instanceof Error ? error.message : "提交确认回答失败");
+            } finally {
+                setQuestionSubmitting(false);
+            }
+        },
+        [
+            activeChatId,
+            canvasEffectiveConfig,
+            config.imageResolution,
+            config.quality,
+            config.size,
+            config.videoGenerationMode,
+            config.videoSeconds,
+            config.videoWatermark,
+            config.vquality,
+            message,
+            pendingQuestion,
+            questionSubmitting,
+            resolvedCanvasImageModel,
+            resolvedCanvasVideoModel,
+            selectedAgentSkills,
+            submitAgentQuestionAnswersAction,
+            upsertLiveTimelineItem,
+        ],
+    );
 
     // 当前 Agent 任务结束后自动弹出并执行队列中的下一条用户指令。
     useEffect(() => {
@@ -7003,6 +7341,11 @@ function CanvasWorkspacePage() {
                         resolveAgentApproval(pendingAgentApproval.callId, approved);
                         setPendingAgentApproval(null);
                     }}
+                    liveTimeline={liveTimeline}
+                    workspaceDocsByKey={workspaceDocsByKey}
+                    pendingQuestion={pendingQuestion}
+                    questionSubmitting={questionSubmitting}
+                    onSubmitQuestion={handleSubmitAgentQuestion}
                     approvalMode={approvalMode}
                     onApprovalModeChange={setApprovalMode}
                     skillOptions={agentSkillOptions}

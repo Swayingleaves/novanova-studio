@@ -1258,3 +1258,12 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | `skills` | `skill_mode` | `VARCHAR(32) NOT NULL DEFAULT 'workflow'` | 技能模式：`workflow` 主流程技能（单选互斥），`rule` 补充规则或规范（可多选叠加） |
 | `skills` | `target_type` | `VARCHAR(20)` | 放宽范围至 `image`、`video`、`canvas`、`general`、`canvasSettingGraph`；私有自定义技能允许省略 `workflow_id` 与 `category` |
 | `agent_session` | `skill_ids` | `JSONB NOT NULL DEFAULT '[]'::jsonb` | 会话当前加载的技能 ID 列表（按选择顺序保存，如 `[12, 34]`） |
+
+## 画布 Agent 长程工作区与断点恢复（V136 / 社区版 V137）
+
+| 表 | 变更/新增字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `agent_workspace_doc` | 新建表 | — | 会话创作工作区文档表：`id`、`session_id`、`user_id`、`doc_key`、`title`、`doc_type`（`spec`/`checklist`/`storyboard`/`verification`/`note`）、`content`、`canvas_node_id`、`byte_size`、`line_count`、`version`、`created_at`、`updated_at` |
+| `agent_session` | `timeline` | `JSONB NOT NULL DEFAULT '[]'::jsonb` | 持久化画布交错时间线事件（思考过程、折叠工具批次、创作文档卡片、计划进度、提问卡片、回复文本） |
+| `agent_session` | `suspended_state` | `JSONB` | `ask_user_questions` 挂起时的 AgentScope 断点状态快照 |
+| `creation_agent_request` | `status` | `VARCHAR(20)` | 扩展约束支持 `'waiting_user'`（等待用户回答多步提问卡片） |
