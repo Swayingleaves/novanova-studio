@@ -57,7 +57,10 @@ import type { OnConnectEnd, OnConnectStartParams } from "@xyflow/react";
 import { CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKGROUND_PADDING, createAudioNode, createBackgroundNode, getCanvasNodeTemplate } from "../constants";
 import {
     applyCanvasNodeAttributes,
+    clampSpeechLanguage,
+    clampSpeechPitch,
     clampSpeechSpeed,
+    clampSpeechVolume,
     isBackgroundNode,
     isDirectorDeskNode,
     isImageNode,
@@ -509,6 +512,7 @@ function CanvasWorkspacePage() {
     const [hydratingMedia, setHydratingMedia] = useState(false);
     const [toolbarNodeId, setToolbarNodeId] = useState<string | null>(null);
     const [nodeImageSettingsOpen, setNodeImageSettingsOpen] = useState(false);
+    const [audioSettingsOpen, setAudioSettingsOpen] = useState(false);
     const [dialogNodeId, setDialogNodeId] = useState<string | null>(null);
     const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
     const [editRequestNonce, setEditRequestNonce] = useState(0);
@@ -1007,6 +1011,7 @@ function CanvasWorkspacePage() {
 
     useEffect(() => {
         if (!dialogNodeId) setNodeImageSettingsOpen(false);
+        setAudioSettingsOpen(false);
     }, [dialogNodeId]);
 
     nodesRef.current = nodes;
@@ -1440,11 +1445,12 @@ function CanvasWorkspacePage() {
         const canvasRect = containerRef.current?.getBoundingClientRect();
         const left = viewport.x + (promptPanelNode.frame.position.x + promptPanelNode.frame.width / 2) * viewport.k - PROMPT_PANEL_WIDTH / 2;
         const top = viewport.y + (promptPanelNode.frame.position.y + promptPanelNode.frame.height) * viewport.k + PROMPT_PANEL_GAP;
+        const panelHeight = isAudioNode(promptPanelNode) ? (audioSettingsOpen ? 520 : 360) : PROMPT_PANEL_HEIGHT;
         return {
             left: Math.max(PROMPT_PANEL_GAP, Math.min((canvasRect?.width || size.width) - PROMPT_PANEL_WIDTH - PROMPT_PANEL_GAP, left)),
-            top: Math.max(PROMPT_PANEL_GAP, Math.min((canvasRect?.height || size.height) - PROMPT_PANEL_HEIGHT - PROMPT_PANEL_GAP, top)),
+            top: Math.max(PROMPT_PANEL_GAP, Math.min((canvasRect?.height || size.height) - panelHeight - PROMPT_PANEL_GAP, top)),
         };
-    }, [promptPanelNode, size.height, size.width, viewport.k, viewport.x, viewport.y, translate.locale]);
+    }, [audioSettingsOpen, promptPanelNode, size.height, size.width, viewport.k, viewport.x, viewport.y, translate.locale]);
     const anglePanelStyle = useMemo(() => {
         if (!angleImageNode) return null;
         const container = containerRef.current;
@@ -5915,6 +5921,9 @@ function CanvasWorkspacePage() {
         }
         if (isGenerationRunning(node.id)) return;
         const speed = clampSpeechSpeed(node.content.speed);
+        const pitch = clampSpeechPitch(node.content.pitch);
+        const volume = clampSpeechVolume(node.content.volume);
+        const language = clampSpeechLanguage(node.content.language);
         const speechContext = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, text);
         void (async () => {
             const referenceImages = await ensureVideoReferenceImagesObjectStorage(speechContext.referenceImages);
@@ -5923,14 +5932,14 @@ function CanvasWorkspacePage() {
             if (!referenceAudios) return;
             const controller = startGenerationRequest(node.id, node.id, node.id);
             setRunningNodeId(node.id);
-            setNodes((prev) => prev.map((item) => (item.id === node.id ? applyCanvasNodeAttributes(item, { status: NODE_STATUS_LOADING, errorDetails: "", prompt: text, model, speed }) : item)));
+            setNodes((prev) => prev.map((item) => (item.id === node.id ? applyCanvasNodeAttributes(item, { status: NODE_STATUS_LOADING, errorDetails: "", prompt: text, model, speed, pitch, volume, language }) : item)));
             try {
                 const task = await createAiTask({
                     taskType: "audio",
                     prompt: speechContext.prompt.trim() || text,
                     model,
                     generationSource: "canvas",
-                    parameters: { speed },
+                    parameters: { speed, pitch, volume, language },
                     references: referenceImages.map((image) => ({
                         id: image.id,
                         name: image.name,
@@ -6482,6 +6491,7 @@ function CanvasWorkspacePage() {
                             onRemoveReference={(reference) => removeNodeReferenceConnection(promptPanelNode.id, reference.nodeId)}
                             mentionCandidates={canvasResourceReferences}
                             onMentionSelect={(reference) => connectMentionReference(reference.nodeId, promptPanelNode.id)}
+                            onAudioSettingsOpenChange={setAudioSettingsOpen}
                             onImageSettingsOpenChange={(open) => {
                                 setNodeImageSettingsOpen(open);
                                 if (open) setToolbarNodeId(null);

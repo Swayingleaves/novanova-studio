@@ -7,7 +7,10 @@ import com.novanovastudio.entity.NotificationRecords;
 import com.novanovastudio.repository.NotificationRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.storage.MediaAccessService;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -21,7 +24,7 @@ import reactor.core.publisher.Mono;
 /**
  * @title        NotificationService.java
  * @author       zhenglin.cn.cq@gmail.com
- * @description  系统公告服务
+ * @description  系统公告与横幅通知服务
  * @createTime   2026-06-26 10:00:00
  */
 @Slf4j
@@ -29,7 +32,7 @@ import reactor.core.publisher.Mono;
 @RequiredArgsConstructor
 public class NotificationService {
 
-    /** 公告标题最大长度。 */
+    /** 公告标题与横幅文案最大长度。 */
     private static final int MAX_TITLE_LENGTH = 200;
 
     /** 公告图片地址最大长度。 */
@@ -41,6 +44,9 @@ public class NotificationService {
     /** 跳转路径与预选模型标识最大长度。 */
     private static final int MAX_TARGET_FIELD_LENGTH = 255;
 
+    /** 横幅充值固定目标路径。 */
+    private static final String RECHARGE_TARGET_PATH = "/credits/purchase";
+
     private final NotificationRepository repository;
     private final CurrentUserProvider currentUserProvider;
 
@@ -49,18 +55,30 @@ public class NotificationService {
     private MediaAccessService mediaAccessService;
 
     /**
-     * 查询所有公告（管理员用）
+     * 查询所有公告与横幅通知（管理员用，支持按类型筛选）
      *
-     * @return Mono<List<NotificationItem>> 公告列表
+     * @param notificationType String 可选通知类型：announcement/banner
+     * @return Mono<List<NotificationItem>> 通知列表
      */
-    public Mono<List<NotificationDtos.NotificationItem>> listAllNotifications() {
-        return repository.listAllNotifications()
-                .concatMap(record -> toSignedItem(record, false))
-                .collectList();
+    public Mono<List<NotificationDtos.NotificationItem>> listAllNotifications(String notificationType) {
+        String normalizedType = normalizeOptionalFilterType(notificationType);
+        Flux<NotificationRecords.SystemNotificationRecord> source = normalizedType == null
+                ? repository.listAllNotifications()
+                : repository.listAllNotifications(normalizedType);
+        return source.concatMap(record -> toSignedItem(record, false)).collectList();
     }
 
     /**
-     * 查询用户公告（仅已发布，附带已读状态）
+     * 查询所有公告与横幅通知（管理员用）
+     *
+     * @return Mono<List<NotificationItem>> 通知列表
+     */
+    public Mono<List<NotificationDtos.NotificationItem>> listAllNotifications() {
+        return listAllNotifications(null);
+    }
+
+    /**
+     * 查询用户系统公告（仅已发布公告类型，附带已读状态）
      *
      * @return Mono<List<NotificationItem>> 公告列表
      */
@@ -79,35 +97,85 @@ public class NotificationService {
     }
 
     /**
-     * 创建公告（标题、内容、图片三者至少填写一项）。
+     * 查询已发布的顶部横幅通知（公开接口，未登录用户也可访问）
      *
-     * @param request CreateNotificationRequest 创建请求
-     * @return Mono<Void>
+     * @return Mono<List<NotificationItem>> 横幅通知列表
      */
-    public Mono<Void> createNotification(NotificationDtos.CreateNotificationRequest request) {
-        String title = normalizeText(request == null ? null : request.title());
-        String content = normalizeText(request == null ? null : request.content());
-        String imageUrl = normalizeOptionalUrl(request == null ? null : request.imageUrl());
-        String actionLabel = normalizeOptionalUrl(request == null ? null : request.actionLabel());
-        String targetPath = normalizeOptionalUrl(request == null ? null : request.targetPath());
-        String targetModel = normalizeOptionalUrl(request == null ? null : request.targetModel());
-        validateAnnouncementFields(title, content, imageUrl, actionLabel, targetPath, targetModel);
-        return currentUserProvider.currentUserId().flatMap(userId -> {
-            NotificationRecords.SystemNotificationRecord record = new NotificationRecords.SystemNotificationRecord();
-            record.setTitle(title);
-            record.setContent(content);
-            record.setImageUrl(imageUrl);
-            record.setActionLabel(targetPath == null ? null : actionLabel);
-            record.setTargetPath(targetPath);
-            record.setTargetModel(targetPath == null ? null : targetModel);
-            record.setPriority(request == null || !StringUtils.hasText(request.priority()) ? "normal" : request.priority().trim());
-            record.setCreatedBy(userId);
-            return repository.createNotification(record).then();
-        }).doOnSuccess(ignored -> log.info("创建公告成功"));
+    public Mono<List<NotificationDtos.NotificationItem>> listPublishedBanners() {
+        return repository.listPublishedBanners()
+                .concatMap(record -> toSignedItem(record, false))
+                .collectList();
     }
 
     /**
-     * 更新公告（标题、内容、图片三者至少填写一项）。
+     * 创建公告或横幅通知。
+     *
+     * @param request CreateNotificationRequest 创建请求
+     * @return Mono<Void> 操作完成信号
+     */
+    public Mono<Void> createNotification(NotificationDtos.CreateNotificationRequest request) {
+        NormalizedPayload payload = normalizeAndValidate(
+                request == null ? null : request.notificationType(),
+                request == null ? null : request.title(),
+                request == null ? null : request.content(),
+                request == null ? null : request.imageUrl(),
+                request == null ? null : request.actionLabel(),
+                request == null ? null : request.targetPath(),
+                request == null ? null : request.targetModel(),
+                request == null ? null : request.bannerActionType(),
+                request == null ? null : request.countdownEndAt());
+        return currentUserProvider.currentUserId().flatMap(userId -> {
+            NotificationRecords.SystemNotificationRecord record = new NotificationRecords.SystemNotificationRecord();
+            record.setNotificationType(payload.notificationType());
+            record.setBannerActionType(payload.bannerActionType());
+            record.setCountdownEndAt(payload.countdownEndAt());
+            record.setTitle(payload.title());
+            record.setContent(payload.content());
+            record.setImageUrl(payload.imageUrl());
+            record.setActionLabel(payload.actionLabel());
+            record.setTargetPath(payload.targetPath());
+            record.setTargetModel(payload.targetModel());
+            record.setPriority(request == null || !StringUtils.hasText(request.priority()) ? "normal" : request.priority().trim());
+            record.setCreatedBy(userId);
+            return repository.createNotification(record).then();
+        }).doOnSuccess(ignored -> log.info("创建{}成功", NotificationRecords.TYPE_BANNER.equals(payload.notificationType()) ? "横幅通知" : "公告"));
+    }
+
+    /**
+     * 更新公告或横幅通知。
+     *
+     * @param request UpdateNotificationRequest 更新请求
+     * @return Mono<Void> 操作完成信号
+     */
+    public Mono<Void> updateNotification(NotificationDtos.UpdateNotificationRequest request) {
+        if (request == null || request.id() == null || request.id() <= 0) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "公告标识无效"));
+        }
+        NormalizedPayload payload = normalizeAndValidate(
+                request.notificationType(),
+                request.title(),
+                request.content(),
+                request.imageUrl(),
+                request.actionLabel(),
+                request.targetPath(),
+                request.targetModel(),
+                request.bannerActionType(),
+                request.countdownEndAt());
+        return repository.updateNotification(
+                        request.id(),
+                        payload.title(),
+                        payload.content(),
+                        payload.imageUrl(),
+                        payload.actionLabel(),
+                        payload.targetPath(),
+                        payload.targetModel(),
+                        payload.bannerActionType(),
+                        payload.countdownEndAt())
+                .doOnSuccess(ignored -> log.info("更新{}成功: id={}", NotificationRecords.TYPE_BANNER.equals(payload.notificationType()) ? "横幅通知" : "公告", request.id()));
+    }
+
+    /**
+     * 更新公告（兼容不携带横幅字段的方法签名）。
      *
      * @param id Long 公告ID
      * @param title String 标题
@@ -116,31 +184,13 @@ public class NotificationService {
      * @param actionLabel String 引导按钮文案，可为null
      * @param targetPath String 站内跳转路径，可为null
      * @param targetModel String 预选模型标识，可为null
-     * @return Mono<Void>
+     * @return Mono<Void> 操作完成信号
      */
     public Mono<Void> updateNotification(
             Long id, String title, String content, String imageUrl,
             String actionLabel, String targetPath, String targetModel) {
-        if (id == null || id <= 0) {
-            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "公告标识无效"));
-        }
-        String normalizedTitle = normalizeText(title);
-        String normalizedContent = normalizeText(content);
-        String normalizedImageUrl = normalizeOptionalUrl(imageUrl);
-        String normalizedActionLabel = normalizeOptionalUrl(actionLabel);
-        String normalizedTargetPath = normalizeOptionalUrl(targetPath);
-        String normalizedTargetModel = normalizeOptionalUrl(targetModel);
-        validateAnnouncementFields(normalizedTitle, normalizedContent, normalizedImageUrl,
-                normalizedActionLabel, normalizedTargetPath, normalizedTargetModel);
-        return repository.updateNotification(
-                        id,
-                        normalizedTitle,
-                        normalizedContent,
-                        normalizedImageUrl,
-                        normalizedTargetPath == null ? null : normalizedActionLabel,
-                        normalizedTargetPath,
-                        normalizedTargetPath == null ? null : normalizedTargetModel)
-                .doOnSuccess(ignored -> log.info("更新公告成功: id={}", id));
+        return updateNotification(new NotificationDtos.UpdateNotificationRequest(
+                id, title, content, imageUrl, actionLabel, targetPath, targetModel));
     }
 
     /**
@@ -169,14 +219,14 @@ public class NotificationService {
     }
 
     /**
-     * 发布公告
+     * 发布公告或横幅通知
      *
      * @param id Long 公告ID
      * @return Mono<Void>
      */
     public Mono<Void> publishNotification(Long id) {
         return repository.publishNotification(id)
-                .doOnSuccess(ignored -> log.info("发布公告成功: id={}", id));
+                .doOnSuccess(ignored -> log.info("发布通知成功: id={}", id));
     }
 
     /**
@@ -202,48 +252,140 @@ public class NotificationService {
                 .doOnSuccess(ignored -> log.info("标记全部公告已读"));
     }
 
+    private String normalizeOptionalFilterType(String notificationType) {
+        String normalized = normalizeOptionalText(notificationType);
+        if (normalized == null) {
+            return null;
+        }
+        String lower = normalized.toLowerCase(Locale.ROOT);
+        if (!NotificationRecords.TYPE_ANNOUNCEMENT.equals(lower) && !NotificationRecords.TYPE_BANNER.equals(lower)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "消息类型筛选参数无效");
+        }
+        return lower;
+    }
+
     /**
-     * 校验公告内容组合规则：标题、正文、图片三者至少填写一项，并检查长度上限。
-     *
-     * @param title String 规范化后的标题
-     * @param content String 规范化后的正文
-     * @param imageUrl String 规范化后的图片地址
+     * 统一规范化并校验公告与横幅通知字段，避免创建与更新校验逻辑分叉。
      */
-    private void validateAnnouncementFields(
-            String title, String content, String imageUrl,
-            String actionLabel, String targetPath, String targetModel) {
-        if (!StringUtils.hasText(title) && !StringUtils.hasText(content) && !StringUtils.hasText(imageUrl)) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, "公告标题、文字内容和图片至少填写一项");
-        }
+    private NormalizedPayload normalizeAndValidate(
+            String rawType,
+            String rawTitle,
+            String rawContent,
+            String rawImageUrl,
+            String rawActionLabel,
+            String rawTargetPath,
+            String rawTargetModel,
+            String rawBannerActionType,
+            String rawCountdownEndAt) {
+        String notificationType = normalizeNotificationType(rawType);
+        String title = normalizeText(rawTitle);
+        String content = normalizeText(rawContent);
+        String imageUrl = normalizeOptionalText(rawImageUrl);
+        String actionLabel = normalizeOptionalText(rawActionLabel);
+        String targetPath = normalizeOptionalText(rawTargetPath);
+        String targetModel = normalizeOptionalText(rawTargetModel);
+
         if (title.length() > MAX_TITLE_LENGTH) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, "公告标题不能超过 " + MAX_TITLE_LENGTH + " 个字符");
-        }
-        if (imageUrl != null && imageUrl.length() > MAX_IMAGE_URL_LENGTH) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, "公告图片地址过长");
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "标题或文案不能超过 " + MAX_TITLE_LENGTH + " 个字符");
         }
         if (actionLabel != null && actionLabel.length() > MAX_ACTION_LABEL_LENGTH) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "引导按钮文案不能超过 " + MAX_ACTION_LABEL_LENGTH + " 个字符");
         }
-        if (targetPath != null) {
-            if (targetPath.length() > MAX_TARGET_FIELD_LENGTH || !targetPath.startsWith("/") || targetPath.startsWith("//")) {
-                throw new BusinessException(ErrorCode.PARAM_INVALID, "跳转路径必须为站内相对路径");
-            }
-        }
         if (targetModel != null && targetModel.length() > MAX_TARGET_FIELD_LENGTH) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "预选模型标识过长");
+        }
+
+        if (NotificationRecords.TYPE_BANNER.equals(notificationType)) {
+            if (!StringUtils.hasText(title)) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "横幅通知文案不能为空");
+            }
+            String bannerActionType = normalizeBannerActionType(rawBannerActionType);
+            OffsetDateTime countdownEndAt = parseOptionalTimestamp(rawCountdownEndAt);
+            if (NotificationRecords.BANNER_ACTION_RECHARGE.equals(bannerActionType)) {
+                return new NormalizedPayload(
+                        notificationType, bannerActionType, countdownEndAt,
+                        title, "", null, actionLabel, RECHARGE_TARGET_PATH, null);
+            }
+            validateRelativeTargetPath(targetPath, true);
+            return new NormalizedPayload(
+                    notificationType, bannerActionType, countdownEndAt,
+                    title, "", null, actionLabel, targetPath, targetModel);
+        }
+
+        if (!StringUtils.hasText(title) && !StringUtils.hasText(content) && !StringUtils.hasText(imageUrl)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "公告标题、文字内容和图片至少填写一项");
+        }
+        if (imageUrl != null && imageUrl.length() > MAX_IMAGE_URL_LENGTH) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "公告图片地址过长");
+        }
+        validateRelativeTargetPath(targetPath, false);
+        return new NormalizedPayload(
+                notificationType, null, null,
+                title, content, imageUrl,
+                targetPath == null ? null : actionLabel,
+                targetPath,
+                targetPath == null ? null : targetModel);
+    }
+
+    private String normalizeNotificationType(String rawType) {
+        String normalized = normalizeOptionalText(rawType);
+        if (normalized == null) {
+            return NotificationRecords.TYPE_ANNOUNCEMENT;
+        }
+        String lower = normalized.toLowerCase(Locale.ROOT);
+        if (!NotificationRecords.TYPE_ANNOUNCEMENT.equals(lower) && !NotificationRecords.TYPE_BANNER.equals(lower)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "不支持的通知类型");
+        }
+        return lower;
+    }
+
+    private String normalizeBannerActionType(String rawActionType) {
+        String normalized = normalizeOptionalText(rawActionType);
+        if (normalized == null) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "横幅通知必须选择跳转类型（试用或充值）");
+        }
+        String lower = normalized.toLowerCase(Locale.ROOT);
+        if (!NotificationRecords.BANNER_ACTION_TRIAL.equals(lower)
+                && !NotificationRecords.BANNER_ACTION_RECHARGE.equals(lower)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "横幅跳转类型必须为试用或充值");
+        }
+        return lower;
+    }
+
+    private void validateRelativeTargetPath(String targetPath, boolean required) {
+        if (targetPath == null) {
+            if (required) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "试用类横幅必须选择跳转页面");
+            }
+            return;
+        }
+        if (targetPath.length() > MAX_TARGET_FIELD_LENGTH || !targetPath.startsWith("/") || targetPath.startsWith("//")) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "跳转路径必须为站内相对路径");
+        }
+    }
+
+    private OffsetDateTime parseOptionalTimestamp(String rawValue) {
+        String normalized = normalizeOptionalText(rawValue);
+        if (normalized == null) {
+            return null;
+        }
+        try {
+            return OffsetDateTime.parse(normalized);
+        } catch (DateTimeParseException exception) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "倒计时结束时间格式无效");
         }
     }
 
     /**
-     * 将公告记录转换为 DTO，并对私有存储桶图片地址按需签发读地址。
+     * 将公告或横幅记录转换为 DTO，并对私有存储桶图片地址按需签发读地址。
      *
-     * @param record SystemNotificationRecord 公告持久化记录
+     * @param record SystemNotificationRecord 持久化记录
      * @param read boolean 当前用户是否已读
-     * @return Mono<NotificationItem> 公告展示 DTO
+     * @return Mono<NotificationItem> 展示 DTO
      */
     private Mono<NotificationDtos.NotificationItem> toSignedItem(
             NotificationRecords.SystemNotificationRecord record, boolean read) {
-        String rawImageUrl = normalizeOptionalUrl(record.getImageUrl());
+        String rawImageUrl = normalizeOptionalText(record.getImageUrl());
         Mono<String> signedUrlMono = (rawImageUrl == null || mediaAccessService == null)
                 ? Mono.justOrEmpty(rawImageUrl).defaultIfEmpty("")
                 : mediaAccessService.signUrl(rawImageUrl, MediaAccessService.Purpose.PREVIEW)
@@ -258,9 +400,12 @@ public class NotificationService {
                 read,
                 record.getCreatedAt() == null ? null : record.getCreatedAt().toString(),
                 StringUtils.hasText(signedUrl) ? signedUrl : null,
-                normalizeOptionalUrl(record.getActionLabel()),
-                normalizeOptionalUrl(record.getTargetPath()),
-                normalizeOptionalUrl(record.getTargetModel())
+                normalizeOptionalText(record.getActionLabel()),
+                normalizeOptionalText(record.getTargetPath()),
+                normalizeOptionalText(record.getTargetModel()),
+                StringUtils.hasText(record.getNotificationType()) ? record.getNotificationType() : NotificationRecords.TYPE_ANNOUNCEMENT,
+                normalizeOptionalText(record.getBannerActionType()),
+                record.getCountdownEndAt() == null ? null : record.getCountdownEndAt().toString()
         ));
     }
 
@@ -268,10 +413,22 @@ public class NotificationService {
         return value == null ? "" : value.trim();
     }
 
-    private String normalizeOptionalUrl(String value) {
+    private String normalizeOptionalText(String value) {
         if (!StringUtils.hasText(value)) {
             return null;
         }
         return value.trim();
+    }
+
+    private record NormalizedPayload(
+            String notificationType,
+            String bannerActionType,
+            OffsetDateTime countdownEndAt,
+            String title,
+            String content,
+            String imageUrl,
+            String actionLabel,
+            String targetPath,
+            String targetModel) {
     }
 }

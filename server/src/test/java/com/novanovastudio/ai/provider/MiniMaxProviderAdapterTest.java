@@ -58,7 +58,7 @@ class MiniMaxProviderAdapterTest {
     @Test
     void shouldBuildMiniMaxSpeechPayload() {
         JSONObject payload = toJsonObject(MiniMaxProviderAdapter.buildSpeechPayload(
-                "speech-2.8-hd", "今天天气不错", Map.of("speed", 1.5, "voice", "English_Graceful_Lady")));
+                "speech-2.8-hd", "今天天气不错", Map.of("speed", 1.5, "voice", "English_Graceful_Lady", "pitch", 3, "volume", 1.5, "language", "English")));
 
         Assertions.assertEquals("speech-2.8-hd", payload.getString("model"));
         Assertions.assertEquals("今天天气不错", payload.getString("text"));
@@ -66,7 +66,15 @@ class MiniMaxProviderAdapterTest {
         Assertions.assertEquals("hex", payload.getString("output_format"));
         Assertions.assertEquals("English_Graceful_Lady", payload.getJSONObject("voice_setting").getString("voice_id"));
         Assertions.assertEquals(1.5, payload.getJSONObject("voice_setting").getDoubleValue("speed"));
+        Assertions.assertEquals(3, payload.getJSONObject("voice_setting").getIntValue("pitch"));
+        Assertions.assertEquals(1.5, payload.getJSONObject("voice_setting").getDoubleValue("vol"));
         Assertions.assertEquals("mp3", payload.getJSONObject("audio_setting").getString("format"));
+        Assertions.assertEquals("English", payload.getString("language_boost"));
+
+        JSONObject japanese = toJsonObject(MiniMaxProviderAdapter.buildSpeechPayload(
+                "speech-2.8-hd", "今天天气不错", Map.of("language", "Japanese")));
+        Assertions.assertEquals("Japanese_KindLady", japanese.getJSONObject("voice_setting").getString("voice_id"));
+        Assertions.assertEquals("Japanese", japanese.getString("language_boost"));
     }
 
     /**

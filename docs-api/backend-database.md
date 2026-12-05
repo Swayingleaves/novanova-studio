@@ -1237,3 +1237,11 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | 表 | 新增字段 | 类型 | 说明 |
 | --- | --- | --- | --- |
 | `users` | `remark` | `VARCHAR(20)` | 管理员为用户设置的内部备注（最多 20 字符），仅在管理后台展示为 `用户名(备注)`，不向普通用户侧暴露 |
+
+## 顶部横幅通知字段（V134 / 社区版 V135）
+
+| 表 | 新增字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `system_notifications` | `notification_type` | `VARCHAR(32) NOT NULL DEFAULT 'announcement'` | 通知类型：`announcement` 系统公告、`banner` 顶部横幅通知 |
+| `system_notifications` | `banner_action_type` | `VARCHAR(32)` | 横幅跳转类型：`trial` 试用、`recharge` 充值 |
+| `system_notifications` | `countdown_end_at` | `TIMESTAMPTZ` | 横幅倒计时结束时间，为空时不显示倒计时 |

@@ -2,16 +2,26 @@
 
 import { create } from "zustand";
 
-import { listMyNotifications, markAllNotificationsRead, markNotificationRead, type SystemNotification } from "@/services/api/server";
+import {
+    listMyNotifications,
+    listPublishedBanners,
+    markAllNotificationsRead,
+    markNotificationRead,
+    type SystemNotification,
+} from "@/services/api/server";
 import { listMyInvitations, type TeamInvitation } from "@/services/api/team";
 
 type NotificationStore = {
     notifications: SystemNotification[];
+    /** 顶部横幅通知（公开接口拉取，独立于公告未读状态）。 */
+    banners: SystemNotification[];
     /** 待接受团队邀请，直接复用邀请接口，不单独落通知表。 */
     invitations: TeamInvitation[];
     unreadCount: number;
     loaded: boolean;
+    bannersLoaded: boolean;
     loadNotifications: () => Promise<void>;
+    loadBanners: () => Promise<void>;
     markRead: (notificationId: number) => Promise<boolean>;
     markAllRead: () => Promise<boolean>;
 };
@@ -22,9 +32,11 @@ const unreadTotal = (notifications: SystemNotification[], invitations: TeamInvit
 
 export const useNotificationStore = create<NotificationStore>()((set, get) => ({
     notifications: [],
+    banners: [],
     invitations: [],
     unreadCount: 0,
     loaded: false,
+    bannersLoaded: false,
     loadNotifications: async () => {
         // 两类数据各自兜底：某一项失败时保留上一次结果，避免轮询抖动把角标清零。
         const [notifications, invitations] = await Promise.all([
@@ -32,6 +44,12 @@ export const useNotificationStore = create<NotificationStore>()((set, get) => ({
             listMyInvitations().catch(() => get().invitations),
         ]);
         set({ notifications, invitations, unreadCount: unreadTotal(notifications, invitations), loaded: true });
+    },
+    loadBanners: async () => {
+        const banners = await listPublishedBanners()
+            .then((result) => result.notifications || [])
+            .catch(() => get().banners);
+        set({ banners, bannersLoaded: true });
     },
     markRead: async (notificationId: number) => {
         try {

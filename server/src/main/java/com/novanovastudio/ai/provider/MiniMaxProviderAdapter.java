@@ -18,6 +18,7 @@ import com.novanovastudio.ai.GeneratedBinary;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.agent.AgentScopeModelFactory;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
 import java.time.Duration;
@@ -29,6 +30,8 @@ import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
@@ -63,6 +66,11 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
 
     /** 语音文本上限，接口要求小于 10000 字符。 */
     private static final int MAXIMUM_SPEECH_TEXT_LENGTH = 9999;
+
+    /** 懒加载，避免和模型工厂的适配器注册形成循环依赖。 */
+    @Autowired
+    @Lazy
+    private AgentScopeModelFactory agentScopeModelFactory;
 
     /** 最大参考图片数量。 */
     private static final int MAXIMUM_REFERENCE_IMAGE_COUNT = 9;
@@ -654,13 +662,23 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
         if (text.length() > MAXIMUM_SPEECH_TEXT_LENGTH) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.miniMaxSpeechPromptTooLong")));
         }
-        Map<String, Object> payload = buildSpeechPayload(context.model(), text, context.request().parameters());
-        Map<String, Object> body = AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters());
-        keepSpeechSpeed(body, context.request().parameters());
-        String format = speechFormat(speechAudioSetting(body));
-        log.info("MiniMax语音请求: taskId={}, model={}, path={}", context.task().getId(), body.get("model"), SPEECH_PATH);
-        return aiHttpClient.sendJsonRequest(context.channel(), "POST", SPEECH_PATH, body)
-                .flatMap(response -> storeSpeechResult(context, response, format));
+        return localizeSpeechText(context, text).flatMap(spoken -> {
+            Map<String, Object> payload = buildSpeechPayload(context.model(), spoken, context.request().parameters());
+            Map<String, Object> body = AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters());
+            keepVoiceControls(body, context.request().parameters());
+            String format = speechFormat(speechAudioSetting(body));
+            log.info("MiniMax语音请求: taskId={}, model={}, path={}", context.task().getId(), body.get("model"), SPEECH_PATH);
+            return aiHttpClient.sendJsonRequest(context.channel(), "POST", SPEECH_PATH, body)
+                    .flatMap(response -> storeSpeechResult(context, response, format));
+        });
+    }
+
+    /** 中文和粤语朗读原文。其他语言先译成目标语言，再交给语音模型。 */
+    private Mono<String> localizeSpeechText(AiTaskExecutionContext context, String text) {
+        String language = speechLanguage(context.request().parameters());
+        if (!SpeechLanguageSupport.shouldTranslate(language, text)) return Mono.just(text);
+        return SpeechLanguageSupport.translate(agentScopeModelFactory, properties.timeoutSettings().aiRequestBodyTimeoutSeconds(), text, language)
+                .doOnNext(translated -> log.info("语音文本已按画布语言翻译: taskId={}, language={}", context.task().getId(), language));
     }
 
     /**
@@ -675,20 +693,26 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
         Map<String, Object> voiceSetting = new LinkedHashMap<>();
         voiceSetting.put("voice_id", speechVoice(parameters));
         voiceSetting.put("speed", speechSpeed(parameters));
+        voiceSetting.put("pitch", speechPitch(parameters));
+        voiceSetting.put("vol", speechVolume(parameters));
         payload.put("voice_setting", voiceSetting);
+        payload.put("language_boost", speechLanguage(parameters));
         Map<String, Object> audioSetting = new LinkedHashMap<>();
         audioSetting.put("format", speechFormat(parameters));
         payload.put("audio_setting", audioSetting);
         return payload;
     }
 
-    /** 自定义 JSON 替换了 voice_setting 时，仍补上画布语速。 */
-    private static void keepSpeechSpeed(Map<String, Object> body, Map<String, Object> parameters) {
+    /** 自定义 JSON 替换了 voice_setting 时，仍补上画布没写的语速、音高和音量。 */
+    private static void keepVoiceControls(Map<String, Object> body, Map<String, Object> parameters) {
         Object voiceSetting = body.get("voice_setting");
-        if (!(voiceSetting instanceof Map<?, ?> voice) || voice.containsKey("speed")) return;
+        if (!(voiceSetting instanceof Map<?, ?> voice)) return;
+        if (voice.containsKey("speed") && voice.containsKey("pitch") && voice.containsKey("vol")) return;
         Map<String, Object> copy = new LinkedHashMap<>();
         voice.forEach((key, value) -> copy.put(String.valueOf(key), value));
-        copy.put("speed", speechSpeed(parameters));
+        if (!copy.containsKey("speed")) copy.put("speed", speechSpeed(parameters));
+        if (!copy.containsKey("pitch")) copy.put("pitch", speechPitch(parameters));
+        if (!copy.containsKey("vol")) copy.put("vol", speechVolume(parameters));
         body.put("voice_setting", copy);
     }
 
@@ -741,7 +765,9 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
                 AiTaskParameterReader.stringParameter(parameters, "voiceId", ""),
                 AiTaskParameterReader.stringParameter(parameters, "voice", ""),
                 AiTaskParameterReader.stringParameter(parameters, "speaker", ""));
-        return StringUtils.hasText(voice) ? voice.trim() : DEFAULT_SPEECH_VOICE;
+        if (StringUtils.hasText(voice)) return voice.trim();
+        String mapped = SpeechLanguageSupport.defaultVoice(speechLanguage(parameters));
+        return StringUtils.hasText(mapped) ? mapped : DEFAULT_SPEECH_VOICE;
     }
 
     private static double speechSpeed(Map<String, Object> parameters) {
@@ -758,6 +784,46 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
         if (!Double.isFinite(speed)) speed = 1;
         speed = Math.max(0.5, Math.min(2, speed));
         return Math.round(speed * 10d) / 10d;
+    }
+
+    private static final Set<String> SPEECH_LANGUAGES = Set.of(
+            "auto", "Chinese", "Chinese,Yue", "English", "Arabic", "Russian", "Spanish", "French", "Portuguese", "German",
+            "Turkish", "Dutch", "Ukrainian", "Vietnamese", "Indonesian", "Japanese", "Italian", "Korean", "Thai", "Polish",
+            "Romanian", "Greek", "Czech", "Finnish", "Hindi", "Bulgarian", "Danish", "Hebrew", "Malay", "Persian",
+            "Slovak", "Swedish", "Croatian", "Filipino", "Hungarian", "Norwegian", "Slovenian", "Catalan", "Nynorsk", "Tamil", "Afrikaans");
+
+    private static String speechLanguage(Map<String, Object> parameters) {
+        String language = AiTaskParameterReader.stringParameter(parameters, "language", "auto");
+        language = language == null ? "" : language.trim();
+        return SPEECH_LANGUAGES.contains(language) ? language : "auto";
+    }
+
+    private static int speechPitch(Map<String, Object> parameters) {
+        return clampSpeechInteger(parameters == null ? null : parameters.get("pitch"), 0, -12, 12);
+    }
+
+    private static double speechVolume(Map<String, Object> parameters) {
+        double volume = readSpeechNumber(parameters == null ? null : parameters.get("volume"), 1);
+        volume = Math.max(0.1, Math.min(10, volume));
+        return Math.round(volume * 10d) / 10d;
+    }
+
+    private static int clampSpeechInteger(Object value, int fallback, int min, int max) {
+        double parsed = readSpeechNumber(value, fallback);
+        return (int) Math.round(Math.max(min, Math.min(max, parsed)));
+    }
+
+    private static double readSpeechNumber(Object value, double fallback) {
+        double parsed = fallback;
+        if (value instanceof Number number) parsed = number.doubleValue();
+        else if (value instanceof String text) {
+            try {
+                parsed = Double.parseDouble(text.trim());
+            } catch (NumberFormatException ignored) {
+                parsed = fallback;
+            }
+        }
+        return Double.isFinite(parsed) ? parsed : fallback;
     }
 
     private static String speechFormat(Map<String, Object> parameters) {

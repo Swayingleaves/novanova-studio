@@ -8,8 +8,8 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { cloneElement, forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { ArrowUp, BookOpenText, ChevronDown, Copy, FileText, Image as ImageIcon, Info, LoaderCircle, Maximize2, Plus, Search, Sparkles, Square, AudioLines, Video, X } from "lucide-react";
-import { App, Button, Modal, Slider, Tooltip } from "antd";
+import { ArrowUp, BookOpenText, ChevronDown, Copy, FileText, Globe, Image as ImageIcon, Info, LoaderCircle, Maximize2, Plus, Search, SlidersHorizontal, Sparkles, Square, AudioLines, Video, X } from "lucide-react";
+import { App, Button, Modal, Select, Slider, Tooltip } from "antd";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 import { ModelPicker } from "@/features/settings/components/model-picker";
@@ -32,7 +32,7 @@ import { CanvasPromptPicker } from "./canvas-prompt-picker";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import type { CanvasGenerationMode, CanvasNode, CanvasNodeKind } from "../types";
 import type { CanvasSettingGraphSkillSnapshot } from "../types";
-import { clampSpeechSpeed, isAudioNode, isImageNode, isTextNode, isVideoNode, type CanvasNodeAttributes } from "../domain/canvas-node";
+import { clampSpeechLanguage, clampSpeechPitch, clampSpeechSpeed, clampSpeechVolume, SPEECH_LANGUAGES, SPEECH_PITCH_MAX, SPEECH_PITCH_MIN, SPEECH_SPEED_MAX, SPEECH_SPEED_MIN, SPEECH_VOLUME_MAX, SPEECH_VOLUME_MIN, isAudioNode, isImageNode, isTextNode, isVideoNode, type CanvasNodeAttributes } from "../domain/canvas-node";
 import { buildNodeGenerationReferences, labelForKind, type CanvasResourceReference } from "../utils/canvas-resource-references";
 import { audioReferenceIdentityKeys, mergeAudioReferences } from "../utils/audio-references";
 import { useCanvasTheme } from "./canvas-theme-provider";
@@ -64,6 +64,7 @@ type CanvasNodePromptPanelProps = {
     isPromptGenerating?: boolean;
     mentionReferences?: CanvasResourceReference[];
     onImageSettingsOpenChange?: (open: boolean) => void;
+    onAudioSettingsOpenChange?: (open: boolean) => void;
     canGenerateWithoutPrompt?: boolean;
     /** 重绘等临时指令使用独立草稿，不读取、也不写回节点提示词。 */
     isolatedPrompt?: boolean;
@@ -84,6 +85,7 @@ export function CanvasNodePromptPanel({
     isPromptGenerating = false,
     mentionReferences = [],
     onImageSettingsOpenChange,
+    onAudioSettingsOpenChange,
     canGenerateWithoutPrompt = false,
     isolatedPrompt = false,
 }: CanvasNodePromptPanelProps) {
@@ -108,6 +110,7 @@ export function CanvasNodePromptPanel({
     const [mentionHighlightedIndex, setMentionHighlightedIndex] = useState(0);
     const [mentionPosition, setMentionPosition] = useState<{ left: number; top: number } | null>(null);
     const [editorModalOpen, setEditorModalOpen] = useState(false);
+    const [speechSettingsOpen, setSpeechSettingsOpen] = useState(false);
     const [pendingMentionReference, setPendingMentionReference] = useState<CanvasResourceReference | null>(null);
     const promptEditorRef = useRef<PromptEditorHandle>(null);
     const promptPanelRef = useRef<HTMLDivElement>(null);
@@ -633,23 +636,6 @@ export function CanvasNodePromptPanel({
                 </div>
             ) : null}
 
-            {mode === "audio" && isAudioNode(node) ? (
-                <div className="mt-3 flex items-center gap-3">
-                    <span className="shrink-0 text-sm" style={{ color: theme.node.muted }}>{translate("canvas.speechSpeed")}</span>
-                    <Slider
-                        className="min-w-0 flex-1"
-                        min={0.5}
-                        max={2}
-                        step={0.1}
-                        tooltip={{ open: false }}
-                        value={clampSpeechSpeed(node.content.speed)}
-                        aria-label={translate("canvas.speechSpeed")}
-                        onChange={(value) => onConfigChange(node.id, { speed: clampSpeechSpeed(Array.isArray(value) ? value[0] : value) })}
-                    />
-                    <span className="w-6 shrink-0 text-right text-sm tabular-nums" style={{ color: theme.node.text }}>{clampSpeechSpeed(node.content.speed)}</span>
-                </div>
-            ) : null}
-
             <div className="mt-2 flex min-w-0 items-center gap-2">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                     <CanvasPromptPicker onChoose={applyPromptFromLibrary} />
@@ -730,8 +716,26 @@ export function CanvasNodePromptPanel({
                                 }}
                             />
                         </>
-                    ) : mode === "audio" ? (
-                        <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" showChannel={false} className="!h-10 !min-w-0 !max-w-[180px] flex-1" onMissingConfig={() => onMissingConfig("audio")} />
+                    ) : mode === "audio" && isAudioNode(node) ? (
+                        <>
+                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" showChannel={false} className="!h-10 !min-w-0 !max-w-[180px] flex-1" onMissingConfig={() => onMissingConfig("audio")} />
+                            <SpeechLanguageSelect value={clampSpeechLanguage(node.content.language)} onChange={(value) => onConfigChange(node.id, { language: clampSpeechLanguage(value) })} />
+                            <Tooltip title={translate("canvas.speechAdvanced")}>
+                                <Button
+                                    type="text"
+                                    aria-label={translate("canvas.speechAdvanced")}
+                                    aria-pressed={speechSettingsOpen}
+                                    className="!size-10 shrink-0 !rounded-full !p-0"
+                                    style={{ background: speechSettingsOpen ? theme.toolbar.activeBg : theme.toolbar.itemHover, color: speechSettingsOpen ? theme.toolbar.activeText : theme.node.text }}
+                                    icon={<SlidersHorizontal className="size-4" />}
+                                    onClick={() => setSpeechSettingsOpen((open) => {
+                                        const next = !open;
+                                        onAudioSettingsOpenChange?.(next);
+                                        return next;
+                                    })}
+                                />
+                            </Tooltip>
+                        </>
                     ) : (
                         <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="text" showChannel={false} className="!h-10 !min-w-0 !max-w-[180px] flex-1" onMissingConfig={() => onMissingConfig("text")} />
                     )}
@@ -787,6 +791,14 @@ export function CanvasNodePromptPanel({
                     </Tooltip>
                 </div>
             </div>
+            {mode === "audio" && isAudioNode(node) && speechSettingsOpen ? (
+                <div className="mt-3 space-y-2 border-t pt-3" style={{ borderColor: theme.toolbar.border }}>
+                    <div className="text-xs" style={{ color: theme.node.muted }}>{translate("canvas.speechAdvanced")}</div>
+                    <SpeechSliderRow label={translate("canvas.speechSpeed")} min={SPEECH_SPEED_MIN} max={SPEECH_SPEED_MAX} step={0.1} value={clampSpeechSpeed(node.content.speed)} onChange={(value) => onConfigChange(node.id, { speed: clampSpeechSpeed(value) })} />
+                    <SpeechSliderRow label={translate("canvas.speechPitch")} min={SPEECH_PITCH_MIN} max={SPEECH_PITCH_MAX} step={1} value={clampSpeechPitch(node.content.pitch)} onChange={(value) => onConfigChange(node.id, { pitch: clampSpeechPitch(value) })} />
+                    <SpeechSliderRow label={translate("canvas.speechVolume")} min={SPEECH_VOLUME_MIN} max={SPEECH_VOLUME_MAX} step={0.1} value={clampSpeechVolume(node.content.volume)} onChange={(value) => onConfigChange(node.id, { volume: clampSpeechVolume(value) })} />
+                </div>
+            ) : null}
             <Modal title={referencePreview?.title || translate("canvas.referenceImage")} open={Boolean(referencePreview?.previewUrl)} centered footer={null} width="auto" destroyOnHidden onCancel={() => setReferencePreview(null)}>
                 {referencePreview?.kind === "audio" ? (
                     <audio ref={audioPreviewRef} controls src={referencePreview.previewUrl} onPlay={(event) => activateCanvasAudio(event.currentTarget)} onKeyDown={(event) => event.stopPropagation()} />
@@ -2086,4 +2098,50 @@ function setCaretAtTextOffset(editor: HTMLElement, fullText: string, offset: num
     if (!walk(editor)) {
         placeCaretAtEnd(editor);
     }
+}
+
+function SpeechLanguageSelect({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+    const theme = useCanvasTheme();
+    const label = translate("canvas.speechLanguage");
+    return (
+        <Select
+            size="middle"
+            variant="borderless"
+            showSearch
+            popupMatchSelectWidth={false}
+            value={value}
+            aria-label={label}
+            prefix={<span className="inline-flex items-center gap-1"><Globe className="size-3.5 shrink-0" style={{ color: theme.node.muted }} /><span className="text-xs!" style={{ color: theme.node.muted }}>{label}</span></span>}
+            options={SPEECH_LANGUAGES.map(([code, key]) => ({ value: code, label: translate(`canvas.${key}`) }))}
+            filterOption={(input, option) => String(option?.label ?? "").toLowerCase().includes(input.trim().toLowerCase())}
+            getPopupContainer={() => document.body}
+            className="h-10! w-[148px]! shrink-0"
+            classNames={{ popup: { root: "z-[1200]" } }}
+            styles={{
+                root: { height: 40, borderRadius: 999, background: theme.toolbar.itemHover, color: theme.node.text, border: `1px solid ${theme.toolbar.border}` },
+                popup: { root: { background: theme.node.panel, color: theme.node.text } },
+            }}
+            onChange={(next) => onChange(next)}
+        />
+    );
+}
+
+function SpeechSliderRow({ label, min, max, step, value, onChange }: { label: string; min: number; max: number; step: number; value: number; onChange: (value: number) => void }) {
+    const theme = useCanvasTheme();
+    return (
+        <div className="flex items-center gap-3">
+            <span className="w-8 shrink-0 text-sm" style={{ color: theme.node.muted }}>{label}</span>
+            <Slider
+                className="min-w-0 flex-1"
+                min={min}
+                max={max}
+                step={step}
+                tooltip={{ open: false }}
+                value={value}
+                aria-label={label}
+                onChange={(next) => onChange(Array.isArray(next) ? next[0] : next)}
+            />
+            <span className="w-8 shrink-0 text-right text-sm tabular-nums" style={{ color: theme.node.text }}>{value}</span>
+        </div>
+    );
 }

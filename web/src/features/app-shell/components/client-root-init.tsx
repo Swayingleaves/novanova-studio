@@ -13,6 +13,7 @@ import { useAiTaskStore } from "@/features/ai-task/stores/use-ai-task-store";
 import { useConfigStore } from "@/features/settings/stores/use-config-store";
 import { useAssetStore } from "@/features/assets/stores/use-asset-store";
 import { useNotificationStore } from "@/features/notification/stores/use-notification-store";
+import { applyPendingAnnouncementTargetModel } from "@/features/notification/lib/announcement-action";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { getWalletBalances } from "@/services/api/team";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
@@ -70,7 +71,12 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
     useEffect(() => {
         if (!businessEnabled) return;
         startTaskSubscribe();
-        void Promise.all([hydrateConfig(), hydrateDocuments(), hydrateAssets(), hydrateRunningTasks()]).catch((error) => {
+        void Promise.all([
+            hydrateConfig().then(() => applyPendingAnnouncementTargetModel()),
+            hydrateDocuments(),
+            hydrateAssets(),
+            hydrateRunningTasks(),
+        ]).catch((error) => {
             message.error(error instanceof Error ? error.message : translate("appShell.failedToLoadServerData"));
         });
         return stopTaskSubscribe;
@@ -92,6 +98,23 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
         const timer = window.setInterval(() => useNotificationStore.getState().loadNotifications(), 30_000);
         return () => window.clearInterval(timer);
     }, [businessEnabled, pathname, user]);
+
+    // 顶部横幅对未登录用户同样可见：独立加载并随页面可见性/定时刷新。
+    useEffect(() => {
+        const loadBanners = () => useNotificationStore.getState().loadBanners();
+        void loadBanners();
+        const reloadOnFocus = () => {
+            if (document.visibilityState !== "hidden") void loadBanners();
+        };
+        const timer = window.setInterval(() => void loadBanners(), 30_000);
+        window.addEventListener("focus", reloadOnFocus);
+        document.addEventListener("visibilitychange", reloadOnFocus);
+        return () => {
+            window.clearInterval(timer);
+            window.removeEventListener("focus", reloadOnFocus);
+            document.removeEventListener("visibilitychange", reloadOnFocus);
+        };
+    }, [pathname, user?.id, team?.id]);
 
     return <>{children}</>;
 }

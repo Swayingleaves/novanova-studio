@@ -30,15 +30,17 @@ public class NotificationController {
     private final AdminGuard adminGuard;
 
     /**
-     * 管理员：查询所有公告
+     * 管理员：查询所有公告与横幅通知（支持按类型筛选）
      *
-     * @return Mono<ApiResponse<NotificationListResponse>> 公告列表
+     * @param notificationType String 可选通知类型：announcement/banner
+     * @return Mono<ApiResponse<NotificationListResponse>> 通知列表
      */
     @GetMapping("/admin/notification/list")
     @RequireRole("admin")
-    public Mono<ApiResponse<NotificationDtos.NotificationListResponse>> listAllNotifications() {
+    public Mono<ApiResponse<NotificationDtos.NotificationListResponse>> listAllNotifications(
+            @RequestParam(required = false) String notificationType) {
         return adminGuard.requireAdmin()
-                .then(notificationService.listAllNotifications())
+                .then(notificationService.listAllNotifications(notificationType))
                 .map(list -> ApiResponse.ok(new NotificationDtos.NotificationListResponse(list)));
     }
 
@@ -66,9 +68,7 @@ public class NotificationController {
     @RequireRole("admin")
     public Mono<ApiResponse<String>> updateNotification(@Valid @RequestBody NotificationDtos.UpdateNotificationRequest request) {
         return adminGuard.requireAdmin()
-                .then(notificationService.updateNotification(
-                        request.id(), request.title(), request.content(), request.imageUrl(),
-                        request.actionLabel(), request.targetPath(), request.targetModel()))
+                .then(notificationService.updateNotification(request))
                 .thenReturn(ApiResponse.ok("ok"));
     }
 
@@ -94,6 +94,17 @@ public class NotificationController {
     @GetMapping("/notification/list")
     public Mono<ApiResponse<NotificationDtos.NotificationListResponse>> listMyNotifications() {
         return notificationService.listUserNotifications()
+                .map(list -> ApiResponse.ok(new NotificationDtos.NotificationListResponse(list)));
+    }
+
+    /**
+     * 公开：查询已发布的顶部横幅通知（未登录用户也可访问）
+     *
+     * @return Mono<ApiResponse<NotificationListResponse>> 横幅通知列表
+     */
+    @GetMapping("/notification/listBanners")
+    public Mono<ApiResponse<NotificationDtos.NotificationListResponse>> listPublishedBanners() {
+        return notificationService.listPublishedBanners()
                 .map(list -> ApiResponse.ok(new NotificationDtos.NotificationListResponse(list)));
     }
 

@@ -3568,7 +3568,7 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                             minRows={3}
                             maxRows={8}
                             mono
-                            placeholders={customTemplatePlaceholderOptions}
+                            placeholders={isAudio ? [...customTemplatePlaceholderOptions, { label: "{{pitch}}", value: "{{pitch}}" }, { label: "{{volume}}", value: "{{volume}}" }, { label: "{{language}}", value: "{{language}}" }] : customTemplatePlaceholderOptions}
                             placeholder='{"model":"{{model}}","prompt":"{{prompt}}","image":{{references}}}'
                             onChange={(value) => update({ requestTemplate: value })}
                         />

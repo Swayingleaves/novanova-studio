@@ -26,6 +26,18 @@ public final class NotificationRecords {
     /** 公告优先级：高 */
     public static final String PRIORITY_HIGH = "high";
 
+    /** 通知类型：系统公告 */
+    public static final String TYPE_ANNOUNCEMENT = "announcement";
+
+    /** 通知类型：顶部横幅通知 */
+    public static final String TYPE_BANNER = "banner";
+
+    /** 横幅跳转类型：试用 */
+    public static final String BANNER_ACTION_TRIAL = "trial";
+
+    /** 横幅跳转类型：充值 */
+    public static final String BANNER_ACTION_RECHARGE = "recharge";
+
     /**
      * 系统公告记录
      */
@@ -34,6 +46,15 @@ public final class NotificationRecords {
 
         /** 主键ID */
         private Long id;
+
+        /** 通知类型：announcement 系统公告，banner 顶部横幅通知 */
+        private String notificationType;
+
+        /** 横幅跳转类型：trial 试用，recharge 充值 */
+        private String bannerActionType;
+
+        /** 横幅倒计时结束时间 */
+        private OffsetDateTime countdownEndAt;
 
         /** 公告标题 */
         private String title;

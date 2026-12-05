@@ -339,6 +339,26 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         return Math.round(clamped * 10d) / 10d;
     }
 
+    private static int speechPitch(Map<String, Object> parameters) {
+        Object value = parameters == null ? null : parameters.get("pitch");
+        double pitch = value instanceof Number number ? number.doubleValue() : 0;
+        if (!Double.isFinite(pitch)) pitch = 0;
+        return (int) Math.round(Math.max(-12, Math.min(12, pitch)));
+    }
+
+    private static double speechVolume(Map<String, Object> parameters) {
+        Object value = parameters == null ? null : parameters.get("volume");
+        double volume = value instanceof Number number ? number.doubleValue() : 1;
+        if (!Double.isFinite(volume)) volume = 1;
+        volume = Math.max(0.1, Math.min(10, volume));
+        return Math.round(volume * 10d) / 10d;
+    }
+
+    private static String speechLanguage(Map<String, Object> parameters) {
+        String language = AiTaskParameterReader.stringParameter(parameters, "language", "auto");
+        return StringUtils.hasText(language) ? language.trim() : "auto";
+    }
+
     private static String speechFormat(String value) {
         String format = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
         return Set.of("pcm", "wav", "flac").contains(format) ? format : "mp3";
@@ -528,8 +548,12 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         if (StringUtils.hasText(group.aiRequestPrompt())) {
             return buildBodyWithAgent(context, group, group.aiRequestPrompt(), "请求体", referenceUrls, videoReferenceUrls, audioReferenceUrls, null);
         }
-        return Mono.fromCallable(() -> parseRenderedBody(
-                renderTemplate(group.requestTemplate(), buildPlaceholders(context, group, group.requestTemplate(), referenceUrls, videoReferenceUrls, audioReferenceUrls, null)), "请求示例"));
+        return Mono.fromCallable(() -> {
+            JSONObject body = parseRenderedBody(
+                    renderTemplate(group.requestTemplate(), buildPlaceholders(context, group, group.requestTemplate(), referenceUrls, videoReferenceUrls, audioReferenceUrls, null)), "请求示例");
+            keepCanvasSpeechLanguage(body, context.task().getTaskType(), context.request().parameters());
+            return body;
+        }).flatMap(body -> translateCanvasSpeech(context, body));
     }
 
     /**
@@ -683,7 +707,8 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                                 .doAfterRetry(retrySignal -> agentOutput.set(null))))
                 .onErrorResume(exception -> Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
                         SystemMessage.of("business.aIFailedToBuild", purpose, exception.getMessage(),
-                                StringUtils.hasText(agentOutput.get()) ? "，AI返回内容: " + abbreviate(agentOutput.get()) : ""))));
+                                StringUtils.hasText(agentOutput.get()) ? "，AI返回内容: " + abbreviate(agentOutput.get()) : ""))))
+                .flatMap(body -> translateCanvasSpeech(context, body));
     }
 
     /**
@@ -755,7 +780,40 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                 body.put("prompt", prompt);
             }
         }
+        keepCanvasSpeechLanguage(body, context.task().getTaskType(), context.request().parameters());
         return body;
+    }
+
+    /**
+     * 画布选定的语言写入 MiniMax language_boost。
+     * 构造提示词若要求省略该字段，这里仍按画布选择补上；已有值不覆盖。自动语言不新增字段。
+     */
+    static void keepCanvasSpeechLanguage(JSONObject body, String taskType, Map<String, Object> parameters) {
+        if (body == null || !AiTaskTypes.AUDIO.equals(taskType) || !body.containsKey("voice_setting")) return;
+        String language = speechLanguage(parameters);
+        if (!StringUtils.hasText(language) || "auto".equals(language)) return;
+        if (!StringUtils.hasText(body.getString("language_boost"))) body.put("language_boost", language);
+        JSONObject voice = body.getJSONObject("voice_setting");
+        if (voice == null) return;
+        String mapped = SpeechLanguageSupport.defaultVoice(language);
+        String current = voice.getString("voice_id");
+        if (StringUtils.hasText(mapped) && (!StringUtils.hasText(current) || SpeechLanguageSupport.DEFAULT_VOICE.equals(current.trim()))) {
+            voice.put("voice_id", mapped);
+        }
+    }
+
+    /** 画布语言不是中文或粤语时，把即将朗读的 text 译成该语言。 */
+    private Mono<JSONObject> translateCanvasSpeech(AiTaskExecutionContext context, JSONObject body) {
+        if (body == null || !AiTaskTypes.AUDIO.equals(context.task().getTaskType())) return Mono.just(body == null ? new JSONObject() : body);
+        String language = speechLanguage(context.request().parameters());
+        String text = body.getString("text");
+        if (!SpeechLanguageSupport.shouldTranslate(language, text)) return Mono.just(body);
+        return SpeechLanguageSupport.translate(agentScopeModelFactory, properties.timeoutSettings().aiRequestBodyTimeoutSeconds(), text, language)
+                .doOnNext(translated -> log.info("语音文本已按画布语言翻译: taskId={}, language={}", context.task().getId(), language))
+                .map(translated -> {
+                    body.put("text", translated);
+                    return body;
+                });
     }
 
     /**
@@ -818,6 +876,9 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         }
         if (AiTaskTypes.AUDIO.equals(context.task().getTaskType())) {
             builder.append("- 语速: ").append(speechSpeed(parameters)).append('\n');
+            builder.append("- 音高: ").append(speechPitch(parameters)).append('\n');
+            builder.append("- 音量: ").append(speechVolume(parameters)).append('\n');
+            builder.append("- 语言: ").append(speechLanguage(parameters)).append("（不是 auto 时写入 language_boost，已有该字段则保留）").append('\n');
             builder.append("- 返回格式: ").append(speechFormat(group.audioResponseFormat())).append('\n');
         }
         if (StringUtils.hasText(taskId)) {
@@ -983,6 +1044,9 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         placeholders.put("count", AiTaskParameterReader.intParameter(parameters, "count", 1, 1, 10));
         if (AiTaskTypes.AUDIO.equals(context.task().getTaskType())) {
             placeholders.put("speed", speechSpeed(parameters));
+            placeholders.put("pitch", speechPitch(parameters));
+            placeholders.put("volume", speechVolume(parameters));
+            placeholders.put("language", speechLanguage(parameters));
             placeholders.put("responseFormat", speechFormat(group.audioResponseFormat()));
         }
         if (StringUtils.hasText(taskId)) {

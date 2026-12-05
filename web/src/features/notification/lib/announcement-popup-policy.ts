@@ -22,6 +22,7 @@ export function selectPopupAnnouncements(
 ): SystemNotification[] {
     return notifications
         .filter((item) => {
+            if (item.notificationType === "banner") return false;
             if (item.read) return false;
             if (options.sessionDismissedIds.has(item.id)) return false;
             if (options.dailySuppressedMap[String(item.id)] === options.todayKey) return false;

@@ -28,6 +28,58 @@ import type { VideoGenerationMode } from "@/features/settings/stores/use-config-
 export const SPEECH_SPEED_MIN = 0.5;
 export const SPEECH_SPEED_MAX = 2;
 export const SPEECH_SPEED_DEFAULT = 1;
+export const SPEECH_PITCH_MIN = -12;
+export const SPEECH_PITCH_MAX = 12;
+export const SPEECH_PITCH_DEFAULT = 0;
+export const SPEECH_VOLUME_MIN = 0.1;
+export const SPEECH_VOLUME_MAX = 10;
+export const SPEECH_VOLUME_DEFAULT = 1;
+export const SPEECH_LANGUAGE_AUTO = "auto";
+
+/** MiniMax language_boost 取值。第一项是接口值，第二项是文案 key。 */
+export const SPEECH_LANGUAGES = [
+    [SPEECH_LANGUAGE_AUTO, "speechLanguageAuto"],
+    ["Chinese", "speechLanguageChinese"],
+    ["Chinese,Yue", "speechLanguageCantonese"],
+    ["English", "speechLanguageEnglish"],
+    ["Spanish", "speechLanguageSpanish"],
+    ["French", "speechLanguageFrench"],
+    ["Russian", "speechLanguageRussian"],
+    ["German", "speechLanguageGerman"],
+    ["Portuguese", "speechLanguagePortuguese"],
+    ["Arabic", "speechLanguageArabic"],
+    ["Italian", "speechLanguageItalian"],
+    ["Japanese", "speechLanguageJapanese"],
+    ["Korean", "speechLanguageKorean"],
+    ["Indonesian", "speechLanguageIndonesian"],
+    ["Vietnamese", "speechLanguageVietnamese"],
+    ["Turkish", "speechLanguageTurkish"],
+    ["Dutch", "speechLanguageDutch"],
+    ["Ukrainian", "speechLanguageUkrainian"],
+    ["Thai", "speechLanguageThai"],
+    ["Polish", "speechLanguagePolish"],
+    ["Romanian", "speechLanguageRomanian"],
+    ["Greek", "speechLanguageGreek"],
+    ["Czech", "speechLanguageCzech"],
+    ["Finnish", "speechLanguageFinnish"],
+    ["Hindi", "speechLanguageHindi"],
+    ["Bulgarian", "speechLanguageBulgarian"],
+    ["Danish", "speechLanguageDanish"],
+    ["Hebrew", "speechLanguageHebrew"],
+    ["Malay", "speechLanguageMalay"],
+    ["Persian", "speechLanguagePersian"],
+    ["Slovak", "speechLanguageSlovak"],
+    ["Swedish", "speechLanguageSwedish"],
+    ["Croatian", "speechLanguageCroatian"],
+    ["Filipino", "speechLanguageFilipino"],
+    ["Hungarian", "speechLanguageHungarian"],
+    ["Norwegian", "speechLanguageNorwegian"],
+    ["Slovenian", "speechLanguageSlovenian"],
+    ["Catalan", "speechLanguageCatalan"],
+    ["Nynorsk", "speechLanguageNynorsk"],
+    ["Tamil", "speechLanguageTamil"],
+    ["Afrikaans", "speechLanguageAfrikaans"],
+] as const;
 
 /** 语音合成语速限制在 0.5 到 2，按 0.1 取整。 */
 export function clampSpeechSpeed(value: unknown): number {
@@ -35,6 +87,27 @@ export function clampSpeechSpeed(value: unknown): number {
     if (!Number.isFinite(parsed)) return SPEECH_SPEED_DEFAULT;
     const stepped = Math.round(parsed * 10) / 10;
     return Math.min(SPEECH_SPEED_MAX, Math.max(SPEECH_SPEED_MIN, stepped));
+}
+
+/** 音高限制在 -12 到 12，按整数取整。 */
+export function clampSpeechPitch(value: unknown): number {
+    const parsed = typeof value === "number" ? value : Number(value);
+    if (!Number.isFinite(parsed)) return SPEECH_PITCH_DEFAULT;
+    return Math.min(SPEECH_PITCH_MAX, Math.max(SPEECH_PITCH_MIN, Math.round(parsed)));
+}
+
+/** 音量限制在 0.1 到 10，按 0.1 取整。 */
+export function clampSpeechVolume(value: unknown): number {
+    const parsed = typeof value === "number" ? value : Number(value);
+    if (!Number.isFinite(parsed)) return SPEECH_VOLUME_DEFAULT;
+    const stepped = Math.round(parsed * 10) / 10;
+    return Math.min(SPEECH_VOLUME_MAX, Math.max(SPEECH_VOLUME_MIN, stepped));
+}
+
+/** 语音语言只接受 MiniMax language_boost 的取值，无法识别时按自动。 */
+export function clampSpeechLanguage(value: unknown): string {
+    const text = typeof value === "string" ? value.trim() : "";
+    return SPEECH_LANGUAGES.some(([code]) => code === text) ? text : SPEECH_LANGUAGE_AUTO;
 }
 
 export type CanvasNodeAttributeStatus = "idle" | "loading" | "success" | "error";
@@ -52,6 +125,12 @@ export type CanvasNodeAttributes = {
     model?: string;
     /** 语音合成语速，范围 0.5 到 2。 */
     speed?: number;
+    /** 语音合成音高，范围 -12 到 12。 */
+    pitch?: number;
+    /** 语音合成音量，范围 0.1 到 10。 */
+    volume?: number;
+    /** 语音合成语言，取 MiniMax language_boost，未设置时自动判断。 */
+    language?: string;
     generationType?: "generation" | "edit";
     size?: string;
     quality?: string;
@@ -271,7 +350,7 @@ export function applyCanvasNodeAttributes(node: CanvasNode, attributes?: CanvasN
     });
 
     if (isAudioNode(framed)) {
-        return { ...framed, content: mergeDefined(framed.content, { source: attributes.content, storageKey: attributes.storageKey, mimeType: attributes.mimeType, bytes: attributes.bytes, durationMilliseconds: attributes.durationMs, objectStorage: attributes.objectStorage, waveformPeaks: attributes.waveformPeaks, trimStartMilliseconds: attributes.trimStartMs, trimEndMilliseconds: attributes.trimEndMs, prompt: attributes.prompt, model: attributes.model, speed: attributes.speed }) };
+        return { ...framed, content: mergeDefined(framed.content, { source: attributes.content, storageKey: attributes.storageKey, mimeType: attributes.mimeType, bytes: attributes.bytes, durationMilliseconds: attributes.durationMs, objectStorage: attributes.objectStorage, waveformPeaks: attributes.waveformPeaks, trimStartMilliseconds: attributes.trimStartMs, trimEndMilliseconds: attributes.trimEndMs, prompt: attributes.prompt, model: attributes.model, speed: attributes.speed, pitch: attributes.pitch, volume: attributes.volume, language: attributes.language }) };
     }
     if (isTextNode(framed)) {
         return updateTextNodeContent(framed, {

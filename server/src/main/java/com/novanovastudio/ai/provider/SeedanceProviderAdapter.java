@@ -635,6 +635,8 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
         Map<String, Object> audioConfig = new LinkedHashMap<>();
         audioConfig.put("format", speechFormat(parameters));
         audioConfig.put("speech_rate", speechRate(parameters));
+        audioConfig.put("loudness_rate", loudnessRate(parameters));
+        audioConfig.put("pitch_rate", speechPitch(parameters));
         payload.put("audio_config", audioConfig);
         return payload;
     }
@@ -731,6 +733,31 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
         if (!Double.isFinite(speed)) speed = 1;
         speed = Math.max(0.5, Math.min(2, speed));
         return (int) Math.round((speed - 1) * 100);
+    }
+
+    /** 音量 1 为 0，0.5 为 -50，2 及以上为 100。 */
+    private static int loudnessRate(Map<String, Object> parameters) {
+        double volume = readSpeechNumber(parameters == null ? null : parameters.get("volume"), 1);
+        volume = Math.max(0.1, Math.min(10, volume));
+        return (int) Math.max(-50, Math.min(100, Math.round((volume - 1) * 100)));
+    }
+
+    private static int speechPitch(Map<String, Object> parameters) {
+        double pitch = readSpeechNumber(parameters == null ? null : parameters.get("pitch"), 0);
+        return (int) Math.round(Math.max(-12, Math.min(12, pitch)));
+    }
+
+    private static double readSpeechNumber(Object value, double fallback) {
+        double parsed = fallback;
+        if (value instanceof Number number) parsed = number.doubleValue();
+        else if (value instanceof String text) {
+            try {
+                parsed = Double.parseDouble(text.trim());
+            } catch (NumberFormatException ignored) {
+                parsed = fallback;
+            }
+        }
+        return Double.isFinite(parsed) ? parsed : fallback;
     }
 
     private static Integer speechDurationMs(JSONObject response) {

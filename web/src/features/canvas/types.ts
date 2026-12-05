@@ -270,6 +270,12 @@ export type CanvasAudioNode = CanvasNodeBase<"audio"> & {
         model?: string;
         /** 语音合成语速，范围 0.5 到 2，未设置时按 1 倍速。 */
         speed?: number;
+        /** 语音合成音高，范围 -12 到 12，未设置时不改变音高。 */
+        pitch?: number;
+        /** 语音合成音量，范围 0.1 到 10，未设置时按 1。 */
+        volume?: number;
+        /** 语音合成语言，取 MiniMax language_boost，未设置时自动判断。 */
+        language?: string;
         /** 裁剪片段在原音频中的起始位置，未设置时从0开始。 */
         trimStartMilliseconds?: number;
         /** 裁剪片段在原音频中的结束位置，未设置时使用原始时长。 */

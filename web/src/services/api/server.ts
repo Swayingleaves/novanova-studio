@@ -975,6 +975,9 @@ export function unlockServerUserPassword(userId: number) {
 
 // ---- 系统公告 ----
 
+export type NotificationType = "announcement" | "banner";
+export type BannerActionType = "trial" | "recharge";
+
 export type SystemNotification = {
     id: number;
     title: string;
@@ -983,6 +986,9 @@ export type SystemNotification = {
     actionLabel?: string | null;
     targetPath?: string | null;
     targetModel?: string | null;
+    notificationType?: NotificationType;
+    bannerActionType?: BannerActionType | null;
+    countdownEndAt?: string | null;
     priority: "normal" | "high";
     status: number;
     publishedAt?: string;
@@ -1423,8 +1429,9 @@ export function deleteAdminGenerationStyles(ids: number[]) {
     return serverPost("/admin/style/deleteStyles", { ids });
 }
 
-export function listAdminNotifications() {
-    return serverGet<{ notifications: SystemNotification[] }>("/admin/notification/list");
+export function listAdminNotifications(notificationType?: NotificationType) {
+    const query = notificationType ? `?notificationType=${encodeURIComponent(notificationType)}` : "";
+    return serverGet<{ notifications: SystemNotification[] }>(`/admin/notification/list${query}`);
 }
 
 export function createAdminNotification(input: {
@@ -1434,6 +1441,9 @@ export function createAdminNotification(input: {
     actionLabel?: string | null;
     targetPath?: string | null;
     targetModel?: string | null;
+    notificationType?: NotificationType;
+    bannerActionType?: BannerActionType | null;
+    countdownEndAt?: string | null;
     priority?: string;
 }) {
     return serverPost("/admin/notification/create", input);
@@ -1451,12 +1461,21 @@ export function updateAdminNotification(input: {
     actionLabel?: string | null;
     targetPath?: string | null;
     targetModel?: string | null;
+    notificationType?: NotificationType;
+    bannerActionType?: BannerActionType | null;
+    countdownEndAt?: string | null;
 }) {
     return serverPost("/admin/notification/update", input);
 }
 
 export function listMyNotifications() {
     return serverGet<{ notifications: SystemNotification[] }>("/notification/list");
+}
+
+export function listPublishedBanners() {
+    return serverGet<{ notifications: SystemNotification[] }>("/notification/listBanners", {
+        auth: Boolean(useUserStore.getState().token),
+    });
 }
 
 export function markNotificationRead(notificationId: number) {

@@ -40,12 +40,14 @@ class SeedanceProviderAdapterTest {
     @Test
     void shouldBuildSeedanceSpeechPayload() {
         JSONObject payload = toJsonObject(SeedanceProviderAdapter.buildSpeechPayload(
-                "seed-audio-1.0", "你好", Map.of("speed", 2), List.of(), List.of("https://example.com/a.mp3")));
+                "seed-audio-1.0", "你好", Map.of("speed", 2, "pitch", -4, "volume", 1.5), List.of(), List.of("https://example.com/a.mp3")));
 
         Assertions.assertEquals("seed-audio-1.0", payload.getString("model"));
         Assertions.assertEquals("你好", payload.getString("text_prompt"));
         Assertions.assertEquals("mp3", payload.getJSONObject("audio_config").getString("format"));
         Assertions.assertEquals(100, payload.getJSONObject("audio_config").getIntValue("speech_rate"));
+        Assertions.assertEquals(50, payload.getJSONObject("audio_config").getIntValue("loudness_rate"));
+        Assertions.assertEquals(-4, payload.getJSONObject("audio_config").getIntValue("pitch_rate"));
         Assertions.assertEquals("https://example.com/a.mp3", payload.getJSONArray("references").getJSONObject(0).getString("audio_url"));
     }
 
