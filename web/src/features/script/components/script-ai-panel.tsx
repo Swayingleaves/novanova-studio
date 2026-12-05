@@ -24,6 +24,9 @@ import {
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useModelConfigurationGuard } from "@/features/settings/hooks/use-model-configuration-guard";
 import { modelOptionLabel, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { updateAgentSessionSkills } from "@/features/canvas/api/agent";
+import { AgentSkillChips, AgentSkillSelector, resolveSelectedSkillsByIds } from "@/features/skill-market/components/agent-skill-selector";
+import { listSkills, type SkillOption } from "@/services/api/server";
 import {
     applyScriptAiDraft,
     chatScriptAgent,
@@ -413,6 +416,33 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     const [preview, setPreview] = useState<ScriptAiDraft | null>(null);
     const [draftJson, setDraftJson] = useState("");
     const [pricing, setPricing] = useState<{ model: string; items: ScriptAiActionPricing[] } | null>(null);
+    const [sessionId, setSessionId] = useState("");
+    const [skillOptions, setSkillOptions] = useState<SkillOption[]>([]);
+    const [skillLoading, setSkillLoading] = useState(false);
+    const [persistedSkillIds, setPersistedSkillIds] = useState<number[]>([]);
+    const [selectedSkills, setSelectedSkills] = useState<SkillOption[]>([]);
+
+    const refreshSkills = useCallback(async () => {
+        setSkillLoading(true);
+        try {
+            const result = await listSkills("general");
+            setSkillOptions(result.skills || []);
+        } catch {
+            // 保留已有列表
+        } finally {
+            setSkillLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        void refreshSkills();
+    }, [refreshSkills]);
+
+    useEffect(() => {
+        if (!persistedSkillIds.length || !skillOptions.length) return;
+        setSelectedSkills(resolveSelectedSkillsByIds(persistedSkillIds, skillOptions));
+        setPersistedSkillIds([]);
+    }, [persistedSkillIds, skillOptions]);
 
     const scrollRef = useRef<HTMLDivElement>(null);
     const requestGeneration = useRef(0);
@@ -508,8 +538,20 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         setLoadingHistory(true);
         setAnimatingMsgId(null);
         getScriptAgentHistory(projectId)
-            .then((res) => { if (!cancelled) setMessages(res.messages || []); })
-            .catch(() => { if (!cancelled) setMessages([]); })
+            .then((res) => {
+                if (cancelled) return;
+                setSessionId(res.sessionId || "");
+                setMessages(res.messages || []);
+                setPersistedSkillIds(res.skillIds || []);
+                if (!(res.skillIds || []).length) setSelectedSkills([]);
+            })
+            .catch(() => {
+                if (!cancelled) {
+                    setSessionId("");
+                    setMessages([]);
+                    setSelectedSkills([]);
+                }
+            })
             .finally(() => { if (!cancelled) setLoadingHistory(false); });
         return () => { cancelled = true; };
     }, [projectId]);
@@ -679,7 +721,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 targetLabel: target?.label || contextLabel,
                 message: text,
                 model: model || config.textModel || undefined,
+                skillIds: selectedSkills.map((item) => item.id),
             });
+            setSessionId(response.sessionId || sessionId);
             const meta = JSON.stringify({
                 kind: "scriptAgent",
                 recommendations: response.recommendations,
@@ -853,8 +897,11 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     const handleResetSession = async () => {
         if (!project || sendingChat || runningDraft) return;
         try {
-            await resetScriptAgentSession(project.id);
+            const reset = await resetScriptAgentSession(project.id);
+            setSessionId(reset.sessionId || "");
             setMessages([]);
+            setSelectedSkills([]);
+            setPersistedSkillIds([]);
             setAnimatingMsgId(null);
             setPendingConfirmation(null);
             message.success(`已开启新的${assistantName}对话`);
@@ -1571,6 +1618,16 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                             <BookOpenText className="size-3 shrink-0 opacity-70" />
                             <span className="truncate">{contextLabel}</span>
                         </span>
+                        <AgentSkillChips
+                            selectedSkills={selectedSkills}
+                            onRemove={(id) => {
+                                const next = selectedSkills.filter((item) => item.id !== id);
+                                setSelectedSkills(next);
+                                if (sessionId) {
+                                    void updateAgentSessionSkills({ sessionId, skillIds: next.map((item) => item.id) }).catch(() => undefined);
+                                }
+                            }}
+                        />
                         {selectedAction ? (
                             <span
                                 className="inline-flex max-w-[230px] items-center gap-1 rounded-md px-2 py-0.5 text-[11px]"
@@ -1643,30 +1700,46 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     ) : undefined
                 }
                 leftControls={
-                    options.length > 0 ? (
-                        <Popover
-                            trigger="click"
-                            placement="topLeft"
-                            open={actionsPopoverOpen}
-                            onOpenChange={setActionsPopoverOpen}
-                            content={renderActionMenuContent()}
-                        >
-                            <Tooltip title={`全部动作 (${options.length})`}>
-                                <button
-                                    type="button"
-                                    className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full px-1.5 @[325px]:px-2 text-xs! transition-opacity hover:opacity-100 opacity-85"
-                                    style={{
-                                        color: selectedAction ? "var(--studio-ink)" : "var(--studio-muted)",
-                                        background: selectedAction ? "color-mix(in srgb, var(--studio-ink) 10%, transparent)" : "transparent",
-                                    }}
-                                    aria-label={`全部动作 (${options.length})`}
-                                >
-                                    <SlidersHorizontal className="size-3.5" />
-                                    <span className="hidden @[325px]:inline">动作 ({options.length})</span>
-                                </button>
-                            </Tooltip>
-                        </Popover>
-                    ) : undefined
+                    <div className="flex items-center gap-1">
+                        <AgentSkillSelector
+                            skillOptions={skillOptions}
+                            selectedSkills={selectedSkills}
+                            loading={skillLoading}
+                            disabled={isBusy}
+                            defaultImportTargetType="general"
+                            onChange={(next) => {
+                                setSelectedSkills(next);
+                                if (sessionId) {
+                                    void updateAgentSessionSkills({ sessionId, skillIds: next.map((item) => item.id) }).catch(() => undefined);
+                                }
+                            }}
+                            onRefreshSkills={refreshSkills}
+                        />
+                        {options.length > 0 ? (
+                            <Popover
+                                trigger="click"
+                                placement="topLeft"
+                                open={actionsPopoverOpen}
+                                onOpenChange={setActionsPopoverOpen}
+                                content={renderActionMenuContent()}
+                            >
+                                <Tooltip title={`全部动作 (${options.length})`}>
+                                    <button
+                                        type="button"
+                                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full px-1.5 @[325px]:px-2 text-xs! transition-opacity hover:opacity-100 opacity-85"
+                                        style={{
+                                            color: selectedAction ? "var(--studio-ink)" : "var(--studio-muted)",
+                                            background: selectedAction ? "color-mix(in srgb, var(--studio-ink) 10%, transparent)" : "transparent",
+                                        }}
+                                        aria-label={`全部动作 (${options.length})`}
+                                    >
+                                        <SlidersHorizontal className="size-3.5" />
+                                        <span className="hidden @[325px]:inline">动作 ({options.length})</span>
+                                    </button>
+                                </Tooltip>
+                            </Popover>
+                        ) : null}
+                    </div>
                 }
                 contextUsage={contextUsage}
                 rightControls={

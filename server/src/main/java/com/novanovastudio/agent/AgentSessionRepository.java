@@ -43,6 +43,7 @@ public class AgentSessionRepository {
                 row.get("title", String.class),
                 row.get("profile", String.class),
                 parseMessages(row.get("messages", String.class)),
+                parseSkillIds(row.get("skill_ids", String.class)),
                 row.get("created_at", OffsetDateTime.class),
                 row.get("updated_at", OffsetDateTime.class)
             ))
@@ -57,14 +58,15 @@ public class AgentSessionRepository {
      */
     public Mono<Void> insert(AgentSession session) {
         return databaseClient.sql("""
-            INSERT INTO agent_session (id, user_id, title, profile, messages, created_at, updated_at)
-            VALUES (:id, :userId, :title, :profile, :messages::jsonb, :createdAt, :updatedAt)
+            INSERT INTO agent_session (id, user_id, title, profile, messages, skill_ids, created_at, updated_at)
+            VALUES (:id, :userId, :title, :profile, :messages::jsonb, :skillIds::jsonb, :createdAt, :updatedAt)
             """)
             .bind("id", session.id())
             .bind("userId", session.userId())
             .bind("title", session.title())
             .bind("profile", session.profile())
             .bind("messages", JSON.toJSONString(session.messages()))
+            .bind("skillIds", JSON.toJSONString(session.skillIds() == null ? List.of() : session.skillIds()))
             .bind("createdAt", session.createdAt())
             .bind("updatedAt", session.updatedAt())
             .then();
@@ -121,6 +123,7 @@ public class AgentSessionRepository {
                 row.get("title", String.class),
                 row.get("profile", String.class),
                 parseMessages(row.get("messages", String.class)),
+                parseSkillIds(row.get("skill_ids", String.class)),
                 row.get("created_at", OffsetDateTime.class),
                 row.get("updated_at", OffsetDateTime.class)
             ))
@@ -142,6 +145,26 @@ public class AgentSessionRepository {
     }
 
     /**
+     * 更新会话绑定的技能列表
+     *
+     * @param userId    Long 用户ID
+     * @param sessionId String 会话ID
+     * @param skillIds  List<Long> 技能ID列表
+     * @return Mono<Void>
+     */
+    public Mono<Void> updateSkillIds(Long userId, String sessionId, List<Long> skillIds) {
+        List<Long> normalized = skillIds == null ? List.of() : skillIds;
+        return databaseClient.sql("""
+            UPDATE agent_session SET skill_ids = :skillIds::jsonb, updated_at = NOW()
+            WHERE id = :id AND user_id = :userId
+            """)
+            .bind("id", sessionId)
+            .bind("userId", userId)
+            .bind("skillIds", JSON.toJSONString(normalized))
+            .then();
+    }
+
+    /**
      * 解析 messages JSONB 字段为消息列表
      *
      * @param json String JSON 字符串
@@ -150,5 +173,16 @@ public class AgentSessionRepository {
     private List<AgentMessage> parseMessages(String json) {
         if (json == null || json.isBlank()) return List.of();
         return JSON.parseArray(json).toList(AgentMessage.class);
+    }
+
+    /** 解析 skill_ids JSONB 字段为技能ID列表。 */
+    private List<Long> parseSkillIds(String json) {
+        if (json == null || json.isBlank()) return List.of();
+        try {
+            List<Long> ids = JSON.parseArray(json, Long.class);
+            return ids == null ? List.of() : ids.stream().filter(id -> id != null && id > 0).distinct().toList();
+        } catch (RuntimeException ignored) {
+            return List.of();
+        }
     }
 }

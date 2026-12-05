@@ -93,6 +93,8 @@ import { TeamContentScope } from "./components/team-content-scope";
 import { TeamManagement, CurrentTeamManagement } from "./components/team-management";
 import { ModelConfigTextArea } from "./components/model-config-textarea";
 import { SkillPromptLabel } from "@/features/skill-market/components/skill-prompt-help";
+import { SkillMarkdownImportModal } from "@/features/skill-market/components/skill-markdown-import-modal";
+import type { SkillMode, SkillType } from "@/services/api/server";
 import { SKILL_PROMPT_ACTIONS } from "@/features/skill-market/lib/skill-prompt-actions";
 import { SystemConfiguration, type ConfigurationTabKey, type SystemConfigurationHandle } from "./components/system-configuration";
 import { NavigationMenuManagement } from "./components/navigation-menu-management";
@@ -2879,7 +2881,8 @@ function splitTags(value?: string) {
 
 type SkillFormValues = {
     name: string;
-    targetType: "image" | "video" | "canvasSettingGraph";
+    targetType: SkillType;
+    skillMode?: SkillMode;
     description?: string;
     systemPrompt: string;
     aspectRatio?: string;
@@ -2890,7 +2893,7 @@ type SkillFormValues = {
     subtitle?: string;
     audience?: string;
     usageSteps?: SkillUsageStep[];
-    workflowId: string;
+    workflowId?: string;
 };
 
 const skillReviewLabels: Record<SkillReviewStatus, string> = {
@@ -2912,7 +2915,7 @@ function SkillManagement() {
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
     const [keyword, setKeyword] = useState("");
-    const [targetType, setTargetType] = useState<"image" | "video" | "canvasSettingGraph">("image");
+    const [targetType, setTargetType] = useState<SkillType>("image");
     const [status, setStatus] = useState<number | undefined>();
     const [reviewStatus, setReviewStatus] = useState<"all" | SkillReviewStatus>("all");
     const [rejecting, setRejecting] = useState<ServerSkill | null>(null);
@@ -2920,6 +2923,7 @@ function SkillManagement() {
     const [loading, setLoading] = useState(false);
     const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([]);
     const [editOpen, setEditOpen] = useState(false);
+    const [importMdOpen, setImportMdOpen] = useState(false);
     const [editingSkill, setEditingSkill] = useState<ServerSkill | null>(null);
     const [coverUploading, setCoverUploading] = useState(false);
     const [coverFile, setCoverFile] = useState<File | null>(null);
@@ -2961,7 +2965,22 @@ function SkillManagement() {
     const openCreate = () => {
         setEditingSkill(null);
         clearCoverFile();
-        form.setFieldsValue({ name: "", targetType, description: "", systemPrompt: "", aspectRatio: "16:9", coverUrl: "", sortOrder: 1000, status: 1, category: targetType === "canvasSettingGraph" ? undefined : targetType, subtitle: "", audience: "", usageSteps: emptySkillSteps(), workflowId: "" });
+        form.setFieldsValue({
+            name: "",
+            targetType,
+            skillMode: "workflow",
+            description: "",
+            systemPrompt: "",
+            aspectRatio: "16:9",
+            coverUrl: "",
+            sortOrder: 1000,
+            status: 1,
+            category: targetType === "image" || targetType === "video" ? targetType : undefined,
+            subtitle: "",
+            audience: "",
+            usageSteps: emptySkillSteps(),
+            workflowId: "",
+        });
         setEditOpen(true);
     };
 
@@ -2971,6 +2990,7 @@ function SkillManagement() {
         form.setFieldsValue({
             name: skill.name,
             targetType: skill.targetType,
+            skillMode: skill.skillMode === "rule" ? "rule" : "workflow",
             description: skill.description || "",
             systemPrompt: skill.systemPrompt,
             aspectRatio: skill.aspectRatio || "16:9",
@@ -3000,6 +3020,7 @@ function SkillManagement() {
             const input = {
                 name: values.name.trim(),
                 targetType: values.targetType,
+                skillMode: values.skillMode || "workflow",
                 description: (values.description || "").trim(),
                 systemPrompt: values.systemPrompt.trim(),
                 aspectRatio: values.aspectRatio || "16:9",
@@ -3010,7 +3031,7 @@ function SkillManagement() {
                 subtitle: values.subtitle?.trim() || "",
                 audience: values.audience?.trim() || "",
                 usageSteps: (values.usageSteps || []).map((step) => ({ title: step?.title?.trim() || "", detail: step?.detail?.trim() || "" })),
-                workflowId: values.workflowId.trim(),
+                workflowId: values.workflowId?.trim() || null,
             };
             if (editingSkill) {
                 await updateAdminSkill({ id: editingSkill.id, ...input });
@@ -3117,10 +3138,12 @@ function SkillManagement() {
                 items={[
                     { key: "image", label: translate("administration.image") },
                     { key: "video", label: translate("administration.video") },
+                    { key: "canvas", label: translate("administration.canvasAgent") },
+                    { key: "general", label: translate("administration.generalAllEntries") },
                     { key: "canvasSettingGraph", label: translate("administration.canvasReferenceSheet") },
                 ]}
                 onChange={(value) => {
-                    setTargetType(value as "image" | "video" | "canvasSettingGraph");
+                    setTargetType(value as SkillType);
                     setSelectedRowKeys([]);
                     setPage(1);
                 }}
@@ -3241,10 +3264,26 @@ function SkillManagement() {
             ) : (
                 <Empty description={translate("administration.noSkills")} className="border border-dashed border-[var(--studio-line)] py-12" />
             )}
-            <Modal title={editingSkill ? translate("administration.editSkill_149fb4") : translate("administration.addSkill")} open={editOpen} onOk={saveSkill} onCancel={() => { clearCoverFile(); setEditOpen(false); }} okText={translate("administration.save")} cancelText={translate("administration.cancel")} width={640} confirmLoading={coverUploading}>
+            <Modal
+                title={
+                    <div className="flex items-center justify-between gap-3 pr-8">
+                        <span>{editingSkill ? translate("administration.editSkill_149fb4") : translate("administration.addSkill")}</span>
+                        <Button size="small" onClick={() => setImportMdOpen(true)}>
+                            {translate("skillMarket.importSkillMd")}
+                        </Button>
+                    </div>
+                }
+                open={editOpen}
+                onOk={saveSkill}
+                onCancel={() => { clearCoverFile(); setEditOpen(false); }}
+                okText={translate("administration.save")}
+                cancelText={translate("administration.cancel")}
+                width={660}
+                confirmLoading={coverUploading}
+            >
                 <Form form={form} layout="vertical">
                     <div className="grid grid-cols-3 gap-3">
-                        <Form.Item name="name" label={translate("administration.skillName")} rules={[{ required: true, message: translate("administration.enterSkillName") }]} className="col-span-2">
+                        <Form.Item name="name" label={translate("administration.skillName")} rules={[{ required: true, message: translate("administration.enterSkillName") }]}>
                             <Input placeholder={translate("administration.eGECommerceProductImages")} maxLength={100} />
                         </Form.Item>
                         <Form.Item name="targetType" label={translate("administration.targetType")} rules={[{ required: true, message: translate("administration.selectAType") }]}>
@@ -3252,6 +3291,8 @@ function SkillManagement() {
                                 options={[
                                     { label: translate("administration.image"), value: "image" },
                                     { label: translate("administration.video"), value: "video" },
+                                    { label: translate("administration.canvasAgent"), value: "canvas" },
+                                    { label: translate("administration.generalAllEntries"), value: "general" },
                                     { label: translate("administration.canvasReferenceSheet"), value: "canvasSettingGraph" },
                                 ]}
                                 onChange={(value) => {
@@ -3259,17 +3300,24 @@ function SkillManagement() {
                                 }}
                             />
                         </Form.Item>
+                        <Form.Item name="skillMode" label={translate("administration.skillMode")}>
+                            <Select
+                                options={[
+                                    { label: translate("administration.skillModeWorkflow"), value: "workflow" },
+                                    { label: translate("administration.skillModeRule"), value: "rule" },
+                                ]}
+                            />
+                        </Form.Item>
                     </div>
                     <Form.Item
                         name="workflowId"
                         label={translate("administration.workflowId")}
-                        extra={translate("administration.workflowIdHint")}
+                        extra={translate("skillMarket.optionalWorkflowIdHint")}
                         rules={[
-                            { required: true, message: translate("administration.workflowIdRequired") },
-                            { pattern: /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/, message: translate("administration.workflowIdInvalid") },
+                            { pattern: /^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63})?$/, message: translate("administration.workflowIdInvalid") },
                         ]}
                     >
-                        <Input maxLength={64} placeholder="fight-storyboard" />
+                        <Input maxLength={64} placeholder="fight-storyboard（可留空）" />
                     </Form.Item>
                         <Form.Item name="description" label={translate("administration.skillIntroduction")}>
                         <Input.TextArea rows={2} maxLength={4000} placeholder={translate("administration.introductionShownInTheSkillSelector")} />
@@ -3374,6 +3422,23 @@ function SkillManagement() {
             >
                 <Input.TextArea rows={3} maxLength={500} value={rejectReason} placeholder={translate("administration.enterRejectReason")} onChange={(event) => setRejectReason(event.target.value)} />
             </Modal>
+            <SkillMarkdownImportModal
+                open={importMdOpen}
+                mode="populate"
+                defaultTargetType={targetType}
+                onClose={() => setImportMdOpen(false)}
+                onParsed={(parsed) => {
+                    form.setFieldsValue({
+                        name: parsed.name,
+                        description: parsed.description,
+                        targetType: parsed.targetType,
+                        skillMode: parsed.skillMode,
+                        aspectRatio: parsed.aspectRatio,
+                        workflowId: parsed.workflowId || "",
+                        systemPrompt: parsed.systemPrompt,
+                    });
+                }}
+            />
         </div>
     );
 }

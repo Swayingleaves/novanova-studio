@@ -1,7 +1,7 @@
 "use client";
 
 import { BookOpen, Cog, FolderPlus, HelpCircle, LoaderCircle, Sparkles, Upload, VideoIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Image, Modal, Segmented } from "antd";
 import { nanoid } from "nanoid";
 
@@ -82,7 +82,13 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
     const [styleLoading, setStyleLoading] = useState(false);
     const [styleError, setStyleError] = useState<string | null>(null);
     const [skillOptions, setSkillOptions] = useState<SkillOption[]>([]);
-    const [selectedSkill, setSelectedSkill] = useState<SkillOption | null>(null);
+    const [selectedSkills, setSelectedSkills] = useState<SkillOption[]>([]);
+    const selectedSkill = useMemo(() => selectedSkills.find((item) => item.skillMode !== "rule") || null, [selectedSkills]);
+    const setSelectedSkill = useCallback((next: SkillOption | null) => {
+        setSelectedSkills((current) =>
+            next ? [next, ...current.filter((item) => item.skillMode === "rule" && item.id !== next.id)] : current.filter((item) => item.skillMode === "rule"),
+        );
+    }, []);
     const [skillLoading, setSkillLoading] = useState(false);
     const [skillError, setSkillError] = useState<string | null>(null);
     const [settingsOpen, setSettingsOpen] = useState(false);
@@ -127,24 +133,22 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
         };
     }, [target, translate]);
 
-    useEffect(() => {
-        let cancelled = false;
+    const refreshSkills = useCallback(async () => {
         setSkillLoading(true);
         setSkillError(null);
-        void listSkills(target)
-            .then((result) => {
-                if (!cancelled) setSkillOptions(result.skills);
-            })
-            .catch((error) => {
-                if (!cancelled) setSkillError(error instanceof Error ? error.message : translate(target === "image" ? "image.failedToLoadSkills" : "video.failedToLoadSkills"));
-            })
-            .finally(() => {
-                if (!cancelled) setSkillLoading(false);
-            });
-        return () => {
-            cancelled = true;
-        };
+        try {
+            const result = await listSkills(target);
+            setSkillOptions(result.skills);
+        } catch (error) {
+            setSkillError(error instanceof Error ? error.message : translate(target === "image" ? "image.failedToLoadSkills" : "video.failedToLoadSkills"));
+        } finally {
+            setSkillLoading(false);
+        }
     }, [target, translate]);
+
+    useEffect(() => {
+        void refreshSkills();
+    }, [refreshSkills]);
 
     useEffect(() => {
         let cancelled = false;
@@ -472,13 +476,13 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
     const switchTarget = (next: HomepageCreationTarget) => {
         if (next === target) return;
         setSelectedStyles([]);
-        setSelectedSkill(null);
+        setSelectedSkills([]);
         onTargetChange(next);
     };
     const handleCreationModeChange = (nextMode: CreationMode) => {
         if (nextMode === "chat") {
             setSelectedStyles([]);
-            setSelectedSkill(null);
+            setSelectedSkills([]);
         }
         changeCreationMode(nextMode);
     };
@@ -500,6 +504,7 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
             creationMode,
             styles: creationMode === "chat" ? [] : selectedStyles,
             skill: creationMode === "chat" ? null : selectedSkill,
+            skills: creationMode === "chat" ? [] : selectedSkills,
             images,
             videos: target === "video" ? videos : [],
             imageSettings: { quality: config.quality, imageResolution: config.imageResolution, size: config.size, count: config.count, imageModel: config.imageModel || "" },
@@ -530,8 +535,10 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
                 styleError={styleError}
                 skillOptions={skillOptions}
                 selectedSkill={selectedSkill}
+                selectedSkills={selectedSkills}
                 skillLoading={skillLoading}
                 skillError={skillError}
+                skillTargetType={target}
                 actions={composerActions}
                 creationMode={creationMode}
                 onCreationModeChange={handleCreationModeChange}
@@ -553,7 +560,9 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
                 onStyleSelect={(style) => setSelectedStyles([style])}
                 onStyleRemove={(styleId) => setSelectedStyles((current) => current.filter((style) => style.id !== styleId))}
                 onSkillSelect={setSelectedSkill}
-                onSkillRemove={() => setSelectedSkill(null)}
+                onSkillsChange={setSelectedSkills}
+                onRefreshSkills={refreshSkills}
+                onSkillRemove={() => setSelectedSkills([])}
                 onPasteImages={(files) => addFiles(files)}
                 onSubmit={submit}
             />

@@ -111,7 +111,8 @@ import { canvasNodeContainsPoint, planBatchNodesToVideoConnections, readCanvasNo
 import { createFirstLastFrameVideoTemplate } from "../domain/canvas-first-last-frame-template";
 import { ActiveConnectionPath, ConnectionPath } from "../components/canvas-connections";
 import { CanvasChatPanel } from "../components/canvas-chat-panel";
-import type { CanvasAgentSkillOption } from "../components/canvas-agent-composer";
+import { getAgentSessionSkills, updateAgentSessionSkills } from "../api/agent";
+import { resolveSelectedSkillsByIds } from "@/features/skill-market/components/agent-skill-selector";
 import { CreationSettingsModal } from "@/features/generation/components/creation-settings-modal";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import type {
@@ -557,8 +558,10 @@ function CanvasWorkspacePage() {
     const agentResumeAttemptedRef = useRef(false);
     const { completedThinkings, activeThinking, onThoughtDelta, onThoughtComplete, resetThinkings } = useAgentThinking();
     const [approvalMode, setApprovalMode] = useState<"auto" | "manual">("manual");
-    const [agentSkillOptions, setAgentSkillOptions] = useState<CanvasAgentSkillOption[]>([]);
-    const [selectedAgentSkill, setSelectedAgentSkill] = useState<CanvasAgentSkillOption | null>(null);
+    const [agentSkillOptions, setAgentSkillOptions] = useState<SkillOption[]>([]);
+    const [agentSkillLoading, setAgentSkillLoading] = useState(false);
+    const [selectedAgentSkills, setSelectedAgentSkills] = useState<SkillOption[]>([]);
+    const hydratedSessionSkillsRef = useRef<Set<string>>(new Set());
     const [activeAgentSteps, setActiveAgentSteps] = useState<CanvasAssistantTraceStep[]>([]);
     const activeAgentStepsRef = useRef<CanvasAssistantTraceStep[]>([]);
     const latestThinkingsRef = useRef<Array<{ id: string; text: string; durationMs: number }>>([]);
@@ -572,32 +575,22 @@ function CanvasWorkspacePage() {
         ...(activeThinking ? [{ id: activeThinking.id, text: activeThinking.text, durationMs: activeThinking.durationMs }] : []),
     ];
 
+    const refreshAgentSkills = useCallback(async () => {
+        setAgentSkillLoading(true);
+        try {
+            const response = await listSkills("canvas");
+            setAgentSkillOptions(response.skills || []);
+        } catch {
+            // 保持既有可用列表，避免瞬时网络抖动清空技能菜单
+        } finally {
+            setAgentSkillLoading(false);
+        }
+    }, []);
+
     useEffect(() => {
-        if (!assistantMounted || agentSkillOptions.length > 0) return;
-        let cancelled = false;
-        void Promise.all([
-            listSkills("video").catch(() => ({ skills: [] as SkillOption[] })),
-            listSkills("image").catch(() => ({ skills: [] as SkillOption[] })),
-        ]).then(([videoRes, imageRes]) => {
-            if (cancelled) return;
-            const merged = new Map<string, CanvasAgentSkillOption>();
-            for (const item of [...(videoRes.skills || []), ...(imageRes.skills || [])]) {
-                const key = String(item.id);
-                if (!merged.has(key)) {
-                    merged.set(key, {
-                        id: key,
-                        name: item.name,
-                        description: item.description,
-                        targetType: item.targetType,
-                    });
-                }
-            }
-            setAgentSkillOptions(Array.from(merged.values()));
-        });
-        return () => {
-            cancelled = true;
-        };
-    }, [agentSkillOptions.length, assistantMounted]);
+        if (!assistantMounted) return;
+        void refreshAgentSkills();
+    }, [assistantMounted, refreshAgentSkills]);
     const [titleEditing, setTitleEditing] = useState(false);
     const [titleDraft, setTitleDraft] = useState("");
     const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
@@ -4456,6 +4449,95 @@ function CanvasWorkspacePage() {
 
     const activeSessionMessages = useMemo(() => chatSessions.find((s) => s.id === activeChatId)?.messages || [], [chatSessions, activeChatId, translate.locale]);
 
+    // 切换/恢复画布助手会话时，还原该会话加载的技能栈
+    useEffect(() => {
+        if (!activeChatId) {
+            setSelectedAgentSkills([]);
+            return;
+        }
+        const session = chatSessions.find((item) => item.id === activeChatId);
+        if (!session) return;
+        const storedIds = session.skillIds?.length
+            ? session.skillIds.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0)
+            : session.skillId
+              ? [Number(session.skillId)].filter((id) => Number.isFinite(id) && id > 0)
+              : [];
+        if (storedIds.length > 0 && agentSkillOptions.length > 0) {
+            setSelectedAgentSkills(resolveSelectedSkillsByIds(storedIds, agentSkillOptions));
+            return;
+        }
+        if (session.skillIds !== undefined) {
+            setSelectedAgentSkills([]);
+            return;
+        }
+        if (session.messages.length === 0 || hydratedSessionSkillsRef.current.has(activeChatId)) {
+            setSelectedAgentSkills([]);
+            return;
+        }
+        hydratedSessionSkillsRef.current.add(activeChatId);
+        let cancelled = false;
+        void getAgentSessionSkills(activeChatId)
+            .then((skills) => {
+                if (cancelled) return;
+                setSelectedAgentSkills(skills || []);
+                if (skills?.length) {
+                    const primary = skills.find((item) => item.skillMode !== "rule") || skills[0];
+                    handleAssistantSessionsChange(
+                        chatSessions.map((item) =>
+                            item.id === activeChatId
+                                ? {
+                                      ...item,
+                                      skillIds: skills.map((s) => String(s.id)),
+                                      skillId: primary ? String(primary.id) : undefined,
+                                      skillName: primary?.name,
+                                  }
+                                : item,
+                        ),
+                        activeChatId,
+                    );
+                }
+            })
+            .catch(() => {
+                if (!cancelled) setSelectedAgentSkills([]);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [activeChatId, agentSkillOptions, chatSessions, handleAssistantSessionsChange]);
+
+    const handleAgentSkillsChange = useCallback(
+        (nextSkills: SkillOption[]) => {
+            setSelectedAgentSkills(nextSkills);
+            if (!activeChatId) return;
+            const primary = nextSkills.find((item) => item.skillMode !== "rule") || nextSkills[0];
+            const nextSkillIds = nextSkills.map((item) => String(item.id));
+            const targetSession = chatSessions.find((item) => item.id === activeChatId);
+            if (targetSession) {
+                handleAssistantSessionsChange(
+                    chatSessions.map((item) =>
+                        item.id === activeChatId
+                            ? {
+                                  ...item,
+                                  skillIds: nextSkillIds,
+                                  skillId: primary ? String(primary.id) : undefined,
+                                  skillName: primary?.name,
+                              }
+                            : item,
+                    ),
+                    activeChatId,
+                );
+            }
+            if (targetSession && targetSession.messages.length > 0) {
+                void updateAgentSessionSkills({
+                    sessionId: activeChatId,
+                    entrySource: "canvas",
+                    skillIds: nextSkills.map((item) => item.id),
+                }).catch(() => undefined);
+            }
+        },
+        [activeChatId, chatSessions, handleAssistantSessionsChange],
+    );
+
     const dispatchCanvasAgentPrompt = useCallback(
         async (
             text: string,
@@ -4464,7 +4546,11 @@ function CanvasWorkspacePage() {
             generationStyles: Array<{ id: number; name: string; generationType: "image" | "video" }> = [],
             agentText = text,
             skillIdOverride?: string,
+            skillIdsOverride?: string[],
         ) => {
+            const workflowSelected = selectedAgentSkills.find((item) => item.skillMode !== "rule");
+            const effectiveSkillIds = skillIdsOverride ?? selectedAgentSkills.map((item) => String(item.id));
+            const effectiveWorkflowId = skillIdOverride ?? (workflowSelected ? String(workflowSelected.id) : undefined);
             if (agentRunning || agentQueued) {
                 setQueuedAgentPrompts((current) => [
                     ...current,
@@ -4475,7 +4561,8 @@ function CanvasWorkspacePage() {
                         references,
                         generationStyleIds: _generationStyleIds,
                         generationStyles,
-                        skillId: skillIdOverride ?? selectedAgentSkill?.id,
+                        skillId: effectiveWorkflowId,
+                        skillIds: effectiveSkillIds,
                     },
                 ]);
                 return;
@@ -4502,8 +4589,9 @@ function CanvasWorkspacePage() {
                     messages: [userMessage],
                     createdAt: now,
                     updatedAt: now,
-                    skillId: skillIdOverride ?? selectedAgentSkill?.id,
-                    skillName: selectedAgentSkill?.name,
+                    skillId: effectiveWorkflowId,
+                    skillIds: effectiveSkillIds,
+                    skillName: workflowSelected?.name || selectedAgentSkills[0]?.name,
                 };
                 handleAssistantSessionsChange([...chatSessions, newSession], sessionId);
             } else {
@@ -4564,9 +4652,10 @@ function CanvasWorkspacePage() {
                         imageQuality: config.quality || "medium",
                         videoModel: resolvedCanvasVideoModel || undefined,
                     },
-                    skillIdOverride ?? selectedAgentSkill?.id,
+                    effectiveWorkflowId,
                     "agent",
                     videoModelCapabilities,
+                    effectiveSkillIds,
                 );
                 if (!submitted) {
                     setAgentRunning(false);
@@ -4599,8 +4688,7 @@ function CanvasWorkspacePage() {
             resetThinkings,
             resolvedCanvasImageModel,
             resolvedCanvasVideoModel,
-            selectedAgentSkill?.id,
-            selectedAgentSkill?.name,
+            selectedAgentSkills,
             sendAgentMessage,
         ],
     );
@@ -4620,6 +4708,7 @@ function CanvasWorkspacePage() {
             nextPrompt.generationStyles,
             nextPrompt.agentText,
             nextPrompt.skillId,
+            nextPrompt.skillIds,
         );
     }, [agentQueued, agentRunning, queuedAgentPrompts]);
 
@@ -6902,8 +6991,10 @@ function CanvasWorkspacePage() {
                     approvalMode={approvalMode}
                     onApprovalModeChange={setApprovalMode}
                     skillOptions={agentSkillOptions}
-                    selectedSkill={selectedAgentSkill}
-                    onSkillSelect={setSelectedAgentSkill}
+                    selectedSkills={selectedAgentSkills}
+                    skillLoading={agentSkillLoading}
+                    onSkillsChange={handleAgentSkillsChange}
+                    onRefreshSkills={refreshAgentSkills}
                     onNewSession={handleCreateAgentSession}
                     onStop={() => void runCancelWithProviderRequestPolicy(modal, (forfeit) => cancelAgentMessage(forfeit)).catch((error) => message.error(error instanceof Error ? error.message : translate("canvas.failedToStop")))}
                     initialPrompt={initialPrompt}

@@ -3,7 +3,7 @@ import { useTeamStore } from "@/features/team/stores/use-team-store";
 import { currentWebsiteLocale } from "@/features/locale/translate";
 import { getAuthToken } from "@/features/auth/stores/use-user-store";
 import { serverBaseUrl, serverGet, serverPost } from "@/services/api/server";
-import type { ServerSystemMessage } from "@/services/api/server";
+import type { ServerSystemMessage, SkillOption } from "@/services/api/server";
 import type { VideoGenerationMode } from "@/features/settings/stores/use-config-store";
 
 export type AgentAttachment = {
@@ -80,8 +80,10 @@ export interface AgentChatParams {
     attachments?: AgentAttachment[];
     history?: AgentChatHistoryMessage[];
     creationSettings?: CreationSettings;
-    /** 选中技能ID（图片/视频页 skills 功能，可为空） */
+    /** 选中技能ID（兼容单选，可为空） */
     skillId?: string;
+    /** 选中技能ID列表（支持 1 个主流程 + 多个规则技能叠加，显式传空数组会清空会话绑定） */
+    skillIds?: string[];
     /** 画布设定图生成目标节点ID。 */
     settingGraphNodeId?: string;
     /** 画布设定图技能快照。 */
@@ -134,6 +136,20 @@ export function agentChat(params: AgentChatParams) {
 /** 停止当前空间中的请求及其关联任务。 */
 export async function cancelAgentChat(sessionId: string, requestId: string, forfeitSubmittedGeneration = false): Promise<void> {
     await serverPost("/ai/agent/cancelChat", { sessionId, requestId, forfeitSubmittedGeneration });
+}
+
+/** 查询会话已绑定的可用技能列表。 */
+export function getAgentSessionSkills(sessionId: string) {
+    return serverGet<SkillOption[]>(`/ai/agent/getSessionSkills?sessionId=${encodeURIComponent(sessionId)}`);
+}
+
+/** 同步更新会话绑定的技能列表。 */
+export function updateAgentSessionSkills(params: {
+    sessionId: string;
+    entrySource?: "imagePage" | "videoPage" | "canvas";
+    skillIds: number[];
+}) {
+    return serverPost<number[]>("/ai/agent/updateSessionSkills", params);
 }
 
 /** 查询当前空间中的主Agent请求状态。 */

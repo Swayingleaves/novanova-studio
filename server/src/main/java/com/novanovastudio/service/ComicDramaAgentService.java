@@ -72,6 +72,9 @@ public class ComicDramaAgentService {
     /** 应用超时配置。 */
     private final NovanovaProperties properties;
 
+    /** 技能装配服务。 */
+    private final SkillPromptAssembler skillPromptAssembler;
+
     /**
      * 查询漫剧项目绑定的制片助手历史对话。
      *
@@ -82,10 +85,12 @@ public class ComicDramaAgentService {
         return currentUserProvider.currentUserId().flatMap(userId -> repository.getProject(userId, projectId)
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "漫剧项目不存在")))
                 .then(repository.getAgentSessionId(userId, projectId))
-                .flatMap(sessionId -> sessionService.getSessionHistory(userId, sessionId)
-                        .map(messages -> new ComicDramaDtos.AgentHistoryResponse(sessionId, messages))
-                        .onErrorResume(error -> Mono.just(new ComicDramaDtos.AgentHistoryResponse("", List.of()))))
-                .defaultIfEmpty(new ComicDramaDtos.AgentHistoryResponse("", List.of())));
+                .flatMap(sessionId -> Mono.zip(
+                        sessionService.getSessionHistory(userId, sessionId),
+                        sessionService.getSessionSkillIds(userId, sessionId))
+                        .map(tuple -> new ComicDramaDtos.AgentHistoryResponse(sessionId, tuple.getT1(), tuple.getT2()))
+                        .onErrorResume(error -> Mono.just(new ComicDramaDtos.AgentHistoryResponse("", List.of(), List.of()))))
+                .defaultIfEmpty(new ComicDramaDtos.AgentHistoryResponse("", List.of(), List.of())));
     }
 
     /**
@@ -113,19 +118,34 @@ public class ComicDramaAgentService {
                 .flatMap(sessionId -> Mono.zip(
                         comicDramaService.getWorkspace(request.projectId()),
                         sessionService.getSessionHistory(userId, sessionId).onErrorReturn(List.of()),
+                        sessionService.getSessionSkillIds(userId, sessionId).onErrorReturn(List.of()),
                         resolveModel(request.model()))
                         .flatMap(tuple -> {
                             ComicDramaDtos.Workspace workspace = tuple.getT1();
                             List<AgentSessionHistoryMessage> history = tuple.getT2();
-                            Model model = tuple.getT3();
-                            String userMsgId = UUID.randomUUID().toString();
-                            ShotRefMapping mapping = buildShotMapping(workspace, request.episodeId());
-                            JSONObject agentInput = buildAgentInput(workspace, request, mapping, history);
-                            log.info("漫剧制片助手对话开始: userId={}, projectId={}, episodeId={}, shotCount={}",
-                                    userId, request.projectId(), request.episodeId(), mapping.refToShot().size());
-                            return sessionService.appendUserMessage(sessionId, userMsgId, request.message().trim())
-                                    .then(invokeAgent(userId, sessionId, model, agentInput))
-                                    .flatMap(turn -> applyTurnResult(sessionId, request.projectId(), workspace, mapping, turn));
+                            List<Long> persistedSkillIds = tuple.getT3();
+                            Model model = tuple.getT4();
+                            List<Long> explicitSkillIds = skillPromptAssembler.normalizeNumericIds(request.skillIds());
+                            List<Long> effectiveSkillIds = skillPromptAssembler.resolveEffectiveSkillIds(explicitSkillIds, persistedSkillIds);
+                            return skillPromptAssembler.resolve(userId, "comicDrama", effectiveSkillIds, false)
+                                    .flatMap(resolvedSkills -> {
+                                        String userMsgId = UUID.randomUUID().toString();
+                                        ShotRefMapping mapping = buildShotMapping(workspace, request.episodeId());
+                                        JSONObject agentInput = buildAgentInput(workspace, request, mapping, history);
+                                        if (!resolvedSkills.isEmpty()) {
+                                            agentInput.put("loadedSkills", resolvedSkills.toSummaryList());
+                                        }
+                                        log.info("漫剧制片助手对话开始: userId={}, projectId={}, episodeId={}, shotCount={}, skillCount={}",
+                                                userId, request.projectId(), request.episodeId(),
+                                                mapping.refToShot().size(), resolvedSkills.orderedSkills().size());
+                                        Mono<Void> persistSkills = explicitSkillIds != null
+                                                ? sessionService.updateSessionSkillIds(userId, sessionId, effectiveSkillIds)
+                                                : Mono.empty();
+                                        return persistSkills
+                                                .then(sessionService.appendUserMessage(sessionId, userMsgId, request.message().trim()))
+                                                .then(invokeAgent(userId, sessionId, model, agentInput, resolvedSkills.combinedSystemPrompt()))
+                                                .flatMap(turn -> applyTurnResult(sessionId, request.projectId(), workspace, mapping, turn));
+                                    });
                         })));
     }
 
@@ -148,9 +168,10 @@ public class ComicDramaAgentService {
     }
 
     /** 调用 AgentScope 获取结构化制片助手结果。 */
-    private Mono<ComicDramaAgentContracts.AgentTurnResult> invokeAgent(Long userId, String sessionId, Model model, JSONObject input) {
+    private Mono<ComicDramaAgentContracts.AgentTurnResult> invokeAgent(
+            Long userId, String sessionId, Model model, JSONObject input, String extraSystemPrompt) {
         return Mono.defer(() -> {
-            ReActAgent agent = agentFactory.comicDramaAgent(model);
+            ReActAgent agent = agentFactory.comicDramaAgent(model, extraSystemPrompt);
             RuntimeContext context = RuntimeContext.builder()
                     .sessionId("comic-drama:" + sessionId)
                     .userId(String.valueOf(userId))

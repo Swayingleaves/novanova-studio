@@ -108,6 +108,9 @@ public class ScriptChatAgentService {
     /** 应用超时配置。 */
     private final NovanovaProperties properties;
 
+    /** 技能装配服务。 */
+    private final SkillPromptAssembler skillPromptAssembler;
+
     /**
      * 查询剧本项目绑定的编剧助手历史对话。
      *
@@ -118,10 +121,12 @@ public class ScriptChatAgentService {
         return currentUserProvider.currentUserId().flatMap(userId -> repository.getProject(userId, projectId)
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "剧本项目不存在")))
                 .then(repository.getAgentSessionId(userId, projectId))
-                .flatMap(sessionId -> sessionService.getSessionHistory(userId, sessionId)
-                        .map(messages -> new ScriptDtos.AgentHistoryResponse(sessionId, messages))
-                        .onErrorResume(error -> Mono.just(new ScriptDtos.AgentHistoryResponse("", List.of()))))
-                .defaultIfEmpty(new ScriptDtos.AgentHistoryResponse("", List.of())));
+                .flatMap(sessionId -> Mono.zip(
+                        sessionService.getSessionHistory(userId, sessionId),
+                        sessionService.getSessionSkillIds(userId, sessionId))
+                        .map(tuple -> new ScriptDtos.AgentHistoryResponse(sessionId, tuple.getT1(), tuple.getT2()))
+                        .onErrorResume(error -> Mono.just(new ScriptDtos.AgentHistoryResponse("", List.of(), List.of()))))
+                .defaultIfEmpty(new ScriptDtos.AgentHistoryResponse("", List.of(), List.of())));
     }
 
     /**
@@ -156,20 +161,35 @@ public class ScriptChatAgentService {
                             scriptService.getProject(request.projectId()),
                             episodeMono,
                             sessionService.getSessionHistory(userId, sessionId).onErrorReturn(List.of()),
+                            sessionService.getSessionSkillIds(userId, sessionId).onErrorReturn(List.of()),
                             resolveModel(request.model()))
                             .flatMap(tuple -> {
                                 ScriptDtos.ProjectDetail project = tuple.getT1();
                                 Optional<ScriptDtos.EpisodeDetail> selectedEpisode = tuple.getT2();
                                 List<AgentSessionHistoryMessage> history = tuple.getT3();
-                                Model model = tuple.getT4();
-                                RefMapping mapping = buildRefMapping(project, selectedEpisode.orElse(null));
-                                JSONObject agentInput = buildAgentInput(project, selectedEpisode.orElse(null), request, mapping, history);
-                                String userMsgId = UUID.randomUUID().toString();
-                                log.info("剧本编剧助手对话开始: userId={}, projectId={}, section={}, episodeId={}",
-                                        userId, request.projectId(), request.section(), request.selectedEpisodeId());
-                                return sessionService.appendUserMessage(sessionId, userMsgId, request.message().trim())
-                                        .then(invokeAgent(userId, sessionId, model, agentInput))
-                                        .flatMap(turn -> persistTurnResult(sessionId, project, request, mapping, turn));
+                                List<Long> persistedSkillIds = tuple.getT4();
+                                Model model = tuple.getT5();
+                                List<Long> explicitSkillIds = skillPromptAssembler.normalizeNumericIds(request.skillIds());
+                                List<Long> effectiveSkillIds = skillPromptAssembler.resolveEffectiveSkillIds(explicitSkillIds, persistedSkillIds);
+                                return skillPromptAssembler.resolve(userId, "script", effectiveSkillIds, false)
+                                        .flatMap(resolvedSkills -> {
+                                            RefMapping mapping = buildRefMapping(project, selectedEpisode.orElse(null));
+                                            JSONObject agentInput = buildAgentInput(project, selectedEpisode.orElse(null), request, mapping, history);
+                                            if (!resolvedSkills.isEmpty()) {
+                                                agentInput.put("loadedSkills", resolvedSkills.toSummaryList());
+                                            }
+                                            String userMsgId = UUID.randomUUID().toString();
+                                            log.info("剧本编剧助手对话开始: userId={}, projectId={}, section={}, episodeId={}, skillCount={}",
+                                                    userId, request.projectId(), request.section(),
+                                                    request.selectedEpisodeId(), resolvedSkills.orderedSkills().size());
+                                            Mono<Void> persistSkills = explicitSkillIds != null
+                                                    ? sessionService.updateSessionSkillIds(userId, sessionId, effectiveSkillIds)
+                                                    : Mono.empty();
+                                            return persistSkills
+                                                    .then(sessionService.appendUserMessage(sessionId, userMsgId, request.message().trim()))
+                                                    .then(invokeAgent(userId, sessionId, model, agentInput, resolvedSkills.combinedSystemPrompt()))
+                                                    .flatMap(turn -> persistTurnResult(sessionId, project, request, mapping, turn));
+                                        });
                             });
                 }));
     }
@@ -193,9 +213,10 @@ public class ScriptChatAgentService {
     }
 
     /** 调用 AgentScope 获取编剧助手结构化回复。 */
-    private Mono<ScriptChatContracts.AgentTurnResult> invokeAgent(Long userId, String sessionId, Model model, JSONObject input) {
+    private Mono<ScriptChatContracts.AgentTurnResult> invokeAgent(
+            Long userId, String sessionId, Model model, JSONObject input, String extraSystemPrompt) {
         return Mono.defer(() -> {
-            ReActAgent agent = agentFactory.scriptChatAgent(model);
+            ReActAgent agent = agentFactory.scriptChatAgent(model, extraSystemPrompt);
             RuntimeContext context = RuntimeContext.builder()
                     .sessionId("script:" + sessionId)
                     .userId(String.valueOf(userId))

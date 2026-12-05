@@ -85,6 +85,7 @@ public class AgentSessionService {
             "新对话",
             profile != null ? profile : AgentSession.PROFILE_CANVAS,
             new ArrayList<>(),
+            List.of(),
             OffsetDateTime.now(),
             OffsetDateTime.now()
         );
@@ -183,6 +184,37 @@ public class AgentSessionService {
                         .map(message -> new AgentSessionHistoryMessage(message.id(), message.role(), message.text(),
                                 message.meta(), message.createdAt()))
                         .toList());
+    }
+
+    /**
+     * 查询会话已绑定的技能ID列表。
+     *
+     * @param userId Long 用户ID
+     * @param sessionId String 会话ID
+     * @return Mono<List<Long>> 技能ID列表
+     */
+    public Mono<List<Long>> getSessionSkillIds(Long userId, String sessionId) {
+        if (!StringUtils.hasText(sessionId)) {
+            return Mono.just(List.of());
+        }
+        return repository.findById(userId, sessionId)
+                .map(session -> session.skillIds() == null ? List.<Long>of() : session.skillIds())
+                .defaultIfEmpty(List.of());
+    }
+
+    /**
+     * 更新会话已绑定的技能ID列表。
+     *
+     * @param userId Long 用户ID
+     * @param sessionId String 会话ID
+     * @param skillIds List<Long> 技能ID列表
+     * @return Mono<Void>
+     */
+    public Mono<Void> updateSessionSkillIds(Long userId, String sessionId, List<Long> skillIds) {
+        if (!StringUtils.hasText(sessionId)) {
+            return Mono.empty();
+        }
+        return repository.updateSkillIds(userId, sessionId, skillIds);
     }
 
     /**

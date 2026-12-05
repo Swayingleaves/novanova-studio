@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import type { AgentAction } from "@/features/canvas/api/agent";
 import type { AgentActivityState, ThinkingBlockState } from "@/features/chat/types";
-import type { GenerationStyleOption, SkillOption } from "@/services/api/server";
+import type { GenerationStyleOption, SkillOption, SkillType } from "@/services/api/server";
 import type { PromptImageReference } from "@/features/generation/lib/image-reference-mentions";
 import type { CreationMode } from "@/features/generation/lib/creation-mode-preference";
 
@@ -129,8 +129,10 @@ export type CreationComposerProps = {
     styleError?: string | null;
     skillOptions?: SkillOption[];
     selectedSkill?: SkillOption | null;
+    selectedSkills?: SkillOption[];
     skillLoading?: boolean;
     skillError?: string | null;
+    skillTargetType?: SkillType;
     actions: CreationComposerAction[];
     /** 当前对话模式：agent 由主 Agent 规划优化，chat 直接提交生成。 */
     creationMode?: CreationMode;
@@ -154,6 +156,8 @@ export type CreationComposerProps = {
     onStyleRemove?: (styleId: number) => void;
     onSkillSelect?: (skill: SkillOption) => void;
     onSkillRemove?: () => void;
+    onSkillsChange?: (skills: SkillOption[]) => void;
+    onRefreshSkills?: () => Promise<void> | void;
     onPasteImages?: (files: File[]) => void;
     onSubmit: () => void;
     onStop?: () => void;

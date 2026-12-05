@@ -28,13 +28,13 @@ import type {
     CanvasAssistantTraceStep,
     CanvasNode,
 } from "../types";
-import type { GenerationStyleOption } from "@/services/api/server";
+import type { GenerationStyleOption, SkillOption } from "@/services/api/server";
 import { formatGroupedGenerationStyleMessage } from "@/features/generation/lib/style-command";
 import { MAX_GENERATION_STYLE_SELECTION_COUNT } from "@/features/generation/lib/generation-style-library";
 import { GenerationStyleChips, useGenerationStyles } from "@/features/generation/components/generation-style-picker";
 import { isImageNode, isTextNode, isVideoNode } from "../domain/canvas-node";
 import { buildCanvasAgentMentionMessage, formatCanvasAgentMentionDisplayText, readCanvasAgentMentionNodeIds } from "../utils/canvas-agent-mentions";
-import { AgentChatComposer, type CanvasAgentSkillOption } from "./canvas-agent-composer";
+import { AgentChatComposer } from "./canvas-agent-composer";
 import { CanvasAgentPlanTimeline } from "./canvas-agent-plan-timeline";
 import { CanvasAgentThinkingRow } from "./canvas-agent-thinking-row";
 import { useCanvasTheme } from "./canvas-theme-provider";
@@ -66,9 +66,11 @@ type CanvasChatPanelProps = {
     onApprovalModeChange?: (mode: "auto" | "manual") => void;
     agentMode?: "agent" | "chat";
     onAgentModeChange?: (mode: "agent" | "chat") => void;
-    skillOptions?: CanvasAgentSkillOption[];
-    selectedSkill?: CanvasAgentSkillOption | null;
-    onSkillSelect?: (skill: CanvasAgentSkillOption | null) => void;
+    skillOptions?: SkillOption[];
+    selectedSkills?: SkillOption[];
+    skillLoading?: boolean;
+    onSkillsChange?: (skills: SkillOption[]) => void;
+    onRefreshSkills?: () => Promise<void> | void;
     contextUsagePercent?: number;
     onSend: (text: string, references?: CanvasAssistantReference[], generationStyleIds?: number[], generationStyles?: GenerationStyleOption[], agentText?: string) => void;
     onNewSession: () => void;
@@ -113,8 +115,10 @@ export function CanvasChatPanel({
     agentMode = "agent",
     onAgentModeChange,
     skillOptions = [],
-    selectedSkill = null,
-    onSkillSelect,
+    selectedSkills = [],
+    skillLoading = false,
+    onSkillsChange,
+    onRefreshSkills,
     contextUsagePercent,
     onSend,
     onNewSession,
@@ -167,7 +171,7 @@ export function CanvasChatPanel({
         const systemTokens = 820;
         const nodeTokens = Math.round(((selectedNodes.length + droppedNodes.length) * 180) / 2);
         const historyTokens = Math.round(messages.reduce((sum, item) => sum + item.text.length, 0) / 2);
-        const skillTokens = (selectedSkill ? 360 : 0) + selectedStyles.length * 120;
+        const skillTokens = selectedSkills.length * 360 + selectedStyles.length * 120;
         return {
             maxTokens: 32000,
             segments: [
@@ -177,7 +181,7 @@ export function CanvasChatPanel({
                 { key: "skills", label: "技能与风格", color: "#ec4899", tokens: skillTokens },
             ],
         };
-    }, [droppedNodes.length, messages, selectedNodes.length, selectedSkill, selectedStyles.length]);
+    }, [droppedNodes.length, messages, selectedNodes.length, selectedSkills.length, selectedStyles.length]);
 
     useEffect(() => {
         if (initialPromptAppliedRef.current || !initialPrompt) return;
@@ -365,17 +369,17 @@ export function CanvasChatPanel({
                                 <span
                                     className="grid size-6 shrink-0 place-items-center rounded-md"
                                     style={{
-                                        background: selectedSkill || activeSession?.skillName
+                                        background: selectedSkills.length > 0 || activeSession?.skillName
                                             ? "color-mix(in srgb, #f59e0b 18%, transparent)"
                                             : `color-mix(in srgb, ${theme.node.text} 8%, transparent)`,
-                                        color: selectedSkill || activeSession?.skillName ? "#f59e0b" : theme.node.muted,
+                                        color: selectedSkills.length > 0 || activeSession?.skillName ? "#f59e0b" : theme.node.muted,
                                     }}
                                 >
                                     <Clapperboard className="size-3.5" />
                                 </span>
-                                {selectedSkill?.name || activeSession?.skillName ? (
+                                {selectedSkills.length > 0 || activeSession?.skillName ? (
                                     <span className="shrink-0 text-xs font-semibold" style={{ color: "#f59e0b" }}>
-                                        技能包
+                                        技能包{selectedSkills.length > 1 ? ` · ${selectedSkills.length}` : ""}
                                     </span>
                                 ) : null}
                                 <span className="truncate text-[13px] font-medium">
@@ -591,11 +595,13 @@ export function CanvasChatPanel({
                     agentMode={agentMode}
                     onAgentModeChange={onAgentModeChange}
                     skillOptions={skillOptions}
-                    selectedSkill={selectedSkill}
-                    onSkillSelect={onSkillSelect}
+                    selectedSkills={selectedSkills}
+                    skillLoading={skillLoading}
+                    onSkillsChange={onSkillsChange}
+                    onRefreshSkills={onRefreshSkills}
                     contextUsagePercent={contextUsagePercent}
                     contextUsage={computedContextUsageDetail}
-                    left={<ModelPicker config={config} value={model} onChange={onModelChange} capability="text" showChannel={false} className="h-7 min-w-0 max-w-[140px] px-2.5" placeholder={translate("canvas.selectTextModel")} onMissingConfig={onMissingConfig} />}
+                    left={<ModelPicker config={config} value={model} onChange={onModelChange} capability="text" showChannel={false} className="h-7 min-w-0! max-w-[116px] @[420px]:max-w-[144px] px-2" placeholder={translate("canvas.selectTextModel")} onMissingConfig={onMissingConfig} />}
                 />
             </div>
             <CreationSettingsModal open={modelSettingsOpen} title={translate("canvas.modelSettings")} onClose={() => {

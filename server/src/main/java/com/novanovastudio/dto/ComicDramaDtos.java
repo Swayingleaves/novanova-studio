@@ -450,7 +450,13 @@ public final class ComicDramaDtos {
                                    @Size(max = 64) String selectedShotId,
                                    List<@NotBlank @Size(max = 64) String> mentionedShotIds,
                                    @NotBlank @Size(max = 8000) String message,
-                                   @Size(max = 256) String model) {
+                                   @Size(max = 256) String model,
+                                   List<Long> skillIds) {
+        /** 保留六参数构造方式。 */
+        public AgentChatRequest(String projectId, String episodeId, String selectedShotId,
+                                List<String> mentionedShotIds, String message, String model) {
+            this(projectId, episodeId, selectedShotId, mentionedShotIds, message, model, null);
+        }
     }
 
     /** 制片助手已立即生效的镜头修改摘要。 */
@@ -469,7 +475,14 @@ public final class ComicDramaDtos {
     }
 
     /** 漫剧制片助手历史会话响应。 */
-    public record AgentHistoryResponse(String sessionId, List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages) {
+    public record AgentHistoryResponse(String sessionId,
+                                       List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages,
+                                       List<Long> skillIds) {
+        /** 保留两参数构造方式。 */
+        public AgentHistoryResponse(String sessionId,
+                                    List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages) {
+            this(sessionId, messages, List.of());
+        }
     }
 
     /** 单集一键出集流水线记录。 */

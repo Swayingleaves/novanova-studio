@@ -3,7 +3,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Button, Popover, Tooltip } from "antd";
-import { ArrowUp, Boxes, Check, ListPlus, Plus, ShieldCheck, SlidersHorizontal, Square, X } from "lucide-react";
+import { ArrowUp, Boxes, ListPlus, Plus, ShieldCheck, SlidersHorizontal, Square, X } from "lucide-react";
 
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import type { CanvasAgentChatAttachment } from "../domain/canvas-agent-message";
@@ -11,7 +11,8 @@ import { isImageNode } from "../domain/canvas-node";
 import type { CanvasNode } from "../types";
 import { buildCanvasAgentMentionCandidates } from "../utils/canvas-agent-mentions";
 import { CanvasAgentMentionInput } from "./canvas-agent-mention-input";
-import type { GenerationStyleOption } from "@/services/api/server";
+import type { GenerationStyleOption, SkillOption } from "@/services/api/server";
+import { AgentSkillChips, AgentSkillSelector } from "@/features/skill-market/components/agent-skill-selector";
 import { GenerationStyleChips, GenerationStyleMenu } from "@/features/generation/components/generation-style-picker";
 import { NanaContextUsagePopover, type NanaContextUsage } from "@/shared/components/nana-agent-ui";
 import { filterGenerationStyles, MAX_GENERATION_STYLE_SELECTION_COUNT } from "@/features/generation/lib/generation-style-library";
@@ -55,9 +56,11 @@ type AgentChatComposerProps = {
     onApprovalModeChange?: (mode: "auto" | "manual") => void;
     agentMode?: "agent" | "chat";
     onAgentModeChange?: (mode: "agent" | "chat") => void;
-    skillOptions?: CanvasAgentSkillOption[];
-    selectedSkill?: CanvasAgentSkillOption | null;
-    onSkillSelect?: (skill: CanvasAgentSkillOption | null) => void;
+    skillOptions?: SkillOption[];
+    selectedSkills?: SkillOption[];
+    skillLoading?: boolean;
+    onSkillsChange?: (skills: SkillOption[]) => void;
+    onRefreshSkills?: () => Promise<void> | void;
     contextUsagePercent?: number;
     contextUsage?: NanaContextUsage;
 };
@@ -92,8 +95,10 @@ export function AgentChatComposer({
     agentMode = "agent",
     onAgentModeChange,
     skillOptions = [],
-    selectedSkill = null,
-    onSkillSelect,
+    selectedSkills = [],
+    skillLoading = false,
+    onSkillsChange,
+    onRefreshSkills,
     contextUsagePercent,
     contextUsage,
 }: AgentChatComposerProps) {
@@ -104,13 +109,7 @@ export function AgentChatComposer({
     const [styleQuery, setStyleQuery] = useState("");
     const [highlightedStyleIndex, setHighlightedStyleIndex] = useState(0);
     const [skillMenuOpen, setSkillMenuOpen] = useState(false);
-    const [skillQuery, setSkillQuery] = useState("");
     const filteredStyles = useMemo(() => filterGenerationStyles(styleOptions, styleQuery), [styleOptions, styleQuery, translate.locale]);
-    const filteredSkills = useMemo(() => {
-        const keyword = skillQuery.trim().toLowerCase();
-        if (!keyword) return skillOptions;
-        return skillOptions.filter((item) => item.name.toLowerCase().includes(keyword) || (item.description || "").toLowerCase().includes(keyword));
-    }, [skillOptions, skillQuery]);
     const mentionCandidates = useMemo(() => buildCanvasAgentMentionCandidates(nodes), [nodes]);
 
     useEffect(() => {
@@ -143,8 +142,7 @@ export function AgentChatComposer({
         // 支持中文顿号「、」唤起技能选择
         const beforeCursor = value.slice(0, cursor);
         const skillMatch = beforeCursor.match(/(?:^|\s)、([^\s、]*)$/);
-        if (skillMatch && skillOptions.length > 0) {
-            setSkillQuery(skillMatch[1] || "");
+        if (skillMatch) {
             setSkillMenuOpen(true);
             closeStyleMenu();
             return;
@@ -175,13 +173,10 @@ export function AgentChatComposer({
         closeStyleMenu();
     };
 
-    const chooseSkill = (skill: CanvasAgentSkillOption) => {
-        onSkillSelect?.(selectedSkill?.id === skill.id ? null : skill);
-        // 若通过顿号触发，移除触发词
+    const handleSkillsUpdate = (nextSkills: SkillOption[]) => {
+        onSkillsChange?.(nextSkills);
         const cleaned = prompt.replace(/(?:^|\s)、[^\s、]*$/, "").trimStart();
         if (cleaned !== prompt) onPromptChange(cleaned);
-        setSkillMenuOpen(false);
-        setSkillQuery("");
     };
 
     const handleInputKeyDown = (event: KeyboardEvent) => {
@@ -211,7 +206,6 @@ export function AgentChatComposer({
         if (skillMenuOpen && event.key === "Escape") {
             event.preventDefault();
             setSkillMenuOpen(false);
-            setSkillQuery("");
             return;
         }
         handleKeyDown(event);
@@ -236,50 +230,6 @@ export function AgentChatComposer({
         event.preventDefault();
         void onAddFiles(images);
     };
-
-    const skillPopoverContent = (
-        <div className="w-64 max-h-64 overflow-y-auto py-1">
-            {selectedSkill ? (
-                <button
-                    type="button"
-                    onClick={() => {
-                        onSkillSelect?.(null);
-                        setSkillMenuOpen(false);
-                    }}
-                    className="mb-1 flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs! opacity-75 hover:opacity-100"
-                    style={{ color: theme.node.muted }}
-                >
-                    <span>取消当前技能包</span>
-                    <X className="size-3.5" />
-                </button>
-            ) : null}
-            {filteredSkills.length === 0 ? (
-                <div className="px-2.5 py-4 text-center text-xs opacity-60">暂无可用技能包</div>
-            ) : (
-                filteredSkills.map((skill) => {
-                    const active = selectedSkill?.id === skill.id;
-                    return (
-                        <button
-                            key={skill.id}
-                            type="button"
-                            onClick={() => chooseSkill(skill)}
-                            className="flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs! transition-colors"
-                            style={{
-                                background: active ? `color-mix(in srgb, ${theme.node.text} 10%, transparent)` : "transparent",
-                                color: theme.node.text,
-                            }}
-                        >
-                            <div className="min-w-0 flex-1">
-                                <div className="truncate font-medium">{skill.name}</div>
-                                {skill.description ? <div className="mt-0.5 line-clamp-1 opacity-65">{skill.description}</div> : null}
-                            </div>
-                            {active ? <Check className="mt-0.5 size-3.5 shrink-0" /> : null}
-                        </button>
-                    );
-                })
-            )}
-        </div>
-    );
 
     const approvalActive = approvalMode === "manual";
     const clampedUsage = typeof contextUsagePercent === "number" ? Math.min(100, Math.max(0, Math.round(contextUsagePercent))) : null;
@@ -319,25 +269,10 @@ export function AgentChatComposer({
                             +{selectedNodes.length - 4}
                         </span>
                     ) : null}
-                    {selectedSkill ? (
-                        <span
-                            className="inline-flex max-w-[180px] items-center gap-1 rounded-md px-2 py-0.5 text-[11px]"
-                            style={{
-                                background: "color-mix(in srgb, #f59e0b 16%, transparent)",
-                                color: "#f59e0b",
-                            }}
-                        >
-                            <span className="truncate">技能: {selectedSkill.name}</span>
-                            <button
-                                type="button"
-                                onClick={() => onSkillSelect?.(null)}
-                                className="opacity-75 hover:opacity-100"
-                                aria-label="移除技能包"
-                            >
-                                <X className="size-3" />
-                            </button>
-                        </span>
-                    ) : null}
+                    <AgentSkillChips
+                        selectedSkills={selectedSkills}
+                        onRemove={(id) => handleSkillsUpdate(selectedSkills.filter((item) => item.id !== id))}
+                    />
                 </div>
 
                 {selectedStyles.length ? <GenerationStyleChips styles={selectedStyles} onRemove={(id) => onStyleRemove?.(id)} className="mb-2" /> : null}
@@ -357,7 +292,7 @@ export function AgentChatComposer({
 
                 {/* 底部控制栏 */}
                 <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5">
-                    <div className="flex shrink-0 items-center gap-0.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-0.5">
                         {onAddFiles ? (
                             <>
                                 <input
@@ -396,29 +331,26 @@ export function AgentChatComposer({
                             </Tooltip>
                         ) : null}
 
-                        {onSkillSelect ? (
-                            <Popover
+                        {onSkillsChange ? (
+                            <AgentSkillSelector
+                                skillOptions={skillOptions}
+                                selectedSkills={selectedSkills}
+                                loading={skillLoading}
                                 open={skillMenuOpen}
                                 onOpenChange={setSkillMenuOpen}
-                                trigger="click"
-                                placement="topLeft"
-                                content={skillPopoverContent}
-                            >
-                                <Tooltip title="选择技能包">
-                                    <button
-                                        type="button"
-                                        className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-1.5 @[360px]:px-2 text-xs! transition-opacity hover:opacity-100 opacity-80"
-                                        style={{
-                                            color: selectedSkill ? theme.node.text : theme.node.muted,
-                                            background: selectedSkill ? `color-mix(in srgb, ${theme.node.text} 10%, transparent)` : "transparent",
-                                        }}
-                                        aria-label="技能"
-                                    >
-                                        <Boxes className="size-3.5" />
-                                        <span className="hidden @[360px]:inline">技能</span>
-                                    </button>
-                                </Tooltip>
-                            </Popover>
+                                onChange={handleSkillsUpdate}
+                                onRefreshSkills={onRefreshSkills}
+                                defaultImportTargetType="canvas"
+                                label="技能"
+                                labelClassName="hidden @[360px]:inline"
+                                triggerClassName="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-1.5 @[360px]:px-2 text-xs! transition-opacity hover:opacity-100 opacity-85"
+                                triggerStyle={{
+                                    color: selectedSkills.length ? "#f59e0b" : theme.node.muted,
+                                    background: selectedSkills.length
+                                        ? "color-mix(in srgb, #f59e0b 14%, transparent)"
+                                        : "transparent",
+                                }}
+                            />
                         ) : null}
 
                         {onAgentModeChange ? (
@@ -462,8 +394,8 @@ export function AgentChatComposer({
                         />
                     </div>
 
-                    <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-1">
-                        {left}
+                    <div className="ml-auto flex max-w-full shrink-0 items-center justify-end gap-1">
+                        <div className="min-w-0 max-w-full overflow-hidden">{left}</div>
                         {contextUsage ? (
                             <NanaContextUsagePopover usage={contextUsage} triggerColor={theme.node.muted} />
                         ) : clampedUsage !== null ? (

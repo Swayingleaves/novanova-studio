@@ -410,6 +410,7 @@ export function chatScriptAgent(input: {
     targetLabel?: string;
     message: string;
     model?: string;
+    skillIds?: number[];
 }) {
     return serverPost<ScriptAgentChatResponse>(`${AGENT_PATH}/chat`, input);
 }

@@ -32,8 +32,10 @@ import com.novanovastudio.agent.dto.AgentToolResult;
 import com.novanovastudio.common.ApiResponse;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.dto.SkillDtos;
 import com.novanovastudio.repository.CreationAgentRequestRepository;
 import com.novanovastudio.security.CurrentUserProvider;
+import com.novanovastudio.service.SkillPromptAssembler;
 import jakarta.validation.Valid;
 import java.util.HashSet;
 import java.util.List;
@@ -69,6 +71,8 @@ public class AgentController {
     private final AgentToolResultRelay toolResultRelay;
     private final CreationAgentRequestRepository creationAgentRequestRepository;
     private final CurrentUserProvider currentUserProvider;
+    /** 技能装配服务，延迟注入或构造注入均可，查询/保存会话技能时使用。 */
+    private final SkillPromptAssembler skillPromptAssembler;
     /** AgentScope任务编排器，延迟获取避免与CreationAgentOrchestrator形成构造器循环 */
     private final ObjectProvider<AgentTaskOrchestrator> agentTaskOrchestratorProvider;
 
@@ -102,6 +106,45 @@ public class AgentController {
                 .flatMap(userId -> teamTaskScopeService.requireSessionAccess(userId, sessionId)
                         .then(agentSessionService.getSessionHistory(userId, sessionId)))
                 .map(ApiResponse::ok);
+    }
+
+    /**
+     * 查询会话已绑定的启用技能列表。
+     *
+     * @param sessionId String 会话标识
+     * @return Mono<ApiResponse<List<SkillDtos.SkillOption>>> 会话绑定的技能列表
+     */
+    @GetMapping("/getSessionSkills")
+    public Mono<ApiResponse<List<SkillDtos.SkillOption>>> getSessionSkills(@RequestParam String sessionId) {
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> teamTaskScopeService.requireSessionAccess(userId, sessionId)
+                        .then(agentSessionService.getSessionSkillIds(userId, sessionId))
+                        .flatMap(skillIds -> skillPromptAssembler.loadSessionSkillOptions(userId, skillIds)))
+                .map(ApiResponse::ok);
+    }
+
+    /**
+     * 更新会话绑定的技能列表。
+     *
+     * @param request UpdateSessionSkillsRequest 会话技能绑定请求
+     * @return Mono<ApiResponse<List<Long>>> 校验后的技能ID列表
+     */
+    @PostMapping("/updateSessionSkills")
+    public Mono<ApiResponse<List<Long>>> updateSessionSkills(@Valid @RequestBody UpdateSessionSkillsRequest request) {
+        if (request == null || request.sessionId() == null || request.sessionId().isBlank()) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, "会话标识不能为空"));
+        }
+        String entry = CreationEntrySource.supported(request.entrySource()) ? request.entrySource() : CreationEntrySource.CANVAS;
+        List<Long> normalized = skillPromptAssembler.normalizeNumericIds(request.skillIds() == null ? List.of() : request.skillIds());
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> teamTaskScopeService.requireSessionAccess(userId, request.sessionId())
+                        .then(skillPromptAssembler.resolve(userId, entry, normalized, false))
+                        .then(agentSessionService.updateSessionSkillIds(userId, request.sessionId(), normalized))
+                        .thenReturn(ApiResponse.ok(normalized)));
+    }
+
+    /** 会话技能绑定请求。 */
+    public record UpdateSessionSkillsRequest(String sessionId, String entrySource, List<Long> skillIds) {
     }
 
     /**

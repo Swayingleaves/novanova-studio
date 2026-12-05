@@ -20,7 +20,8 @@ import java.util.Map;
  * @param attachments    List<Attachment> 附件（图片参考等，generation profile 使用）
  * @param history        List<HistoryMessage> 前端对话历史
  * @param creationSettings CreationSettings 页面选择的生成设置
- * @param skillId String 选中技能ID（图片/视频页或画布设定图，可为空）
+ * @param skillId String 选中技能ID（图片/视频页或画布设定图，兼容单选）
+ * @param skillIds List<String> 选中技能ID列表（支持 1 个主流程 + 多个规则技能叠加，可为空）
  * @param settingGraphNodeId String 画布设定图目标节点ID
  * @param settingGraphSkillSnapshot Map 画布设定图技能快照
  * @param mode String 对话模式：agent（默认，主Agent规划）| chat（跳过规划直接生成）
@@ -37,6 +38,7 @@ public record AgentChatRequest(
     List<HistoryMessage> history,
     CreationSettings creationSettings,
     String skillId,
+    List<String> skillIds,
     String settingGraphNodeId,
     Map<String, Object> settingGraphSkillSnapshot,
     String mode,
@@ -44,13 +46,23 @@ public record AgentChatRequest(
     Map<String, Object> videoModelCapabilities
 ) {
 
+    /** 保留既有十四参数构造方式。 */
+    public AgentChatRequest(String sessionId, String entrySource, String message, Map<String, Object> canvasSnapshot,
+                            List<Reference> references, List<Attachment> attachments, List<HistoryMessage> history,
+                            CreationSettings creationSettings, String skillId, String settingGraphNodeId,
+                            Map<String, Object> settingGraphSkillSnapshot, String mode, String approvalMode,
+                            Map<String, Object> videoModelCapabilities) {
+        this(sessionId, entrySource, message, canvasSnapshot, references, attachments, history, creationSettings,
+                skillId, null, settingGraphNodeId, settingGraphSkillSnapshot, mode, approvalMode, videoModelCapabilities);
+    }
+
     /** 保留既有十三参数构造方式。 */
     public AgentChatRequest(String sessionId, String entrySource, String message, Map<String, Object> canvasSnapshot,
                             List<Reference> references, List<Attachment> attachments, List<HistoryMessage> history,
                             CreationSettings creationSettings, String skillId, String settingGraphNodeId,
                             Map<String, Object> settingGraphSkillSnapshot, String mode, String approvalMode) {
         this(sessionId, entrySource, message, canvasSnapshot, references, attachments, history, creationSettings,
-                skillId, settingGraphNodeId, settingGraphSkillSnapshot, mode, approvalMode, null);
+                skillId, null, settingGraphNodeId, settingGraphSkillSnapshot, mode, approvalMode, null);
     }
 
     /** 保留既有十二参数构造方式。 */
@@ -59,14 +71,14 @@ public record AgentChatRequest(
                             CreationSettings creationSettings, String skillId, String settingGraphNodeId,
                             Map<String, Object> settingGraphSkillSnapshot, String mode) {
         this(sessionId, entrySource, message, canvasSnapshot, references, attachments, history, creationSettings,
-                skillId, settingGraphNodeId, settingGraphSkillSnapshot, mode, null, null);
+                skillId, null, settingGraphNodeId, settingGraphSkillSnapshot, mode, null, null);
     }
 
     /** 保留既有九参数构造方式。 */
     public AgentChatRequest(String sessionId, String entrySource, String message, Map<String, Object> canvasSnapshot,
                             List<Reference> references, List<Attachment> attachments, List<HistoryMessage> history,
                             CreationSettings creationSettings, String skillId) {
-        this(sessionId, entrySource, message, canvasSnapshot, references, attachments, history, creationSettings, skillId, null, null, null, null, null);
+        this(sessionId, entrySource, message, canvasSnapshot, references, attachments, history, creationSettings, skillId, null, null, null, null, null, null);
     }
 
     /** 判断是否 Chat 模式：跳过主Agent规划与提示词优化，直接执行生成工具。 */

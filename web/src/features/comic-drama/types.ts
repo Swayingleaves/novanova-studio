@@ -60,6 +60,6 @@ export type ComicDramaAgentChatResponse = { sessionId: string; messageId: string
 /** 制片助手历史会话消息。 */
 export type ComicDramaAgentHistoryMessage = { id: string; role: "user" | "assistant"; text: string; meta?: string | null; createdAt?: string };
 /** 制片助手历史会话响应。 */
-export type ComicDramaAgentHistoryResponse = { sessionId: string; messages: ComicDramaAgentHistoryMessage[] };
+export type ComicDramaAgentHistoryResponse = { sessionId: string; messages: ComicDramaAgentHistoryMessage[]; skillIds?: number[] };
 /** 单集一键出集流水线记录。 */
 export type ComicDramaEpisodePipeline = { id: string; projectId: string; episodeId?: string | null; executionMode: "review" | "auto"; currentStep: string; status: "idle" | "running" | "paused" | "completed" | "failed" | "canceled"; config: Record<string, unknown>; progress: Record<string, unknown>; errorMessage: string; createdAt?: string; updatedAt?: string };

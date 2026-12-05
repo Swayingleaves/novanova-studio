@@ -180,7 +180,9 @@ export type PromptOptimizationType = "image" | "video";
 
 export type GenerationStyleType = "image" | "video";
 
-export type SkillType = "image" | "video" | "canvasSettingGraph";
+export type SkillMode = "workflow" | "rule";
+
+export type SkillType = "image" | "video" | "canvas" | "general" | "canvasSettingGraph";
 
 export type SkillOption = {
     id: number;
@@ -194,6 +196,8 @@ export type SkillOption = {
     systemPrompt?: string;
     /** 技能默认生成比例。 */
     aspectRatio?: string;
+    /** 技能模式：workflow主流程（单选互斥） | rule规则叠加（多选）。 */
+    skillMode?: SkillMode;
 };
 
 export type SkillOptionListResponse = {
@@ -1151,28 +1155,30 @@ export type SkillMarketCard = {
     name: string;
     subtitle: string;
     description: string;
-    category: SkillMarketCategory;
-    targetType: "image" | "video";
+    category?: SkillMarketCategory | null;
+    targetType: SkillType;
     coverUrl: string;
     aspectRatio?: string;
     workflowType?: string | null;
     authorName: string;
     official: boolean;
     favorited: boolean;
+    skillMode?: SkillMode;
 };
 
 export type SkillPendingRevision = {
     name: string;
     subtitle: string;
     description: string;
-    category: SkillMarketCategory;
-    targetType: "image" | "video";
+    category?: SkillMarketCategory | null;
+    targetType: SkillType;
     coverUrl: string;
     aspectRatio: string;
     audience: string;
     usageSteps: SkillUsageStep[];
     systemPrompt: string;
-    workflowId: string;
+    workflowId?: string | null;
+    skillMode?: SkillMode;
 };
 
 export type SkillMarketDetail = SkillMarketCard & {
@@ -1203,14 +1209,15 @@ export type SaveUserSkillInput = {
     name: string;
     subtitle?: string;
     description?: string;
-    category: SkillMarketCategory;
-    targetType: "image" | "video";
+    category?: SkillMarketCategory | null;
+    targetType: SkillType;
+    skillMode?: SkillMode;
     systemPrompt: string;
     aspectRatio?: string;
     coverUrl?: string;
     audience?: string;
     usageSteps?: SkillUsageStep[];
-    workflowId: string;
+    workflowId?: string | null;
 };
 
 export type ServerSkill = {
@@ -1218,6 +1225,7 @@ export type ServerSkill = {
     name: string;
     description: string;
     targetType: SkillType;
+    skillMode?: SkillMode;
     systemPrompt: string;
     aspectRatio?: string;
     coverUrl: string;
@@ -1269,6 +1277,7 @@ export type ServerSkillInput = {
     name: string;
     description?: string;
     targetType: SkillType;
+    skillMode?: SkillMode;
     systemPrompt: string;
     aspectRatio?: string;
     coverUrl?: string;
@@ -1278,7 +1287,7 @@ export type ServerSkillInput = {
     subtitle?: string;
     audience?: string;
     usageSteps?: SkillUsageStep[];
-    workflowId: string;
+    workflowId?: string | null;
 };
 
 export function createAdminSkill(input: Omit<ServerSkillInput, "id">) {
@@ -1322,7 +1331,7 @@ export function listMySkills(params: { tab: "created" | "favorite"; keyword?: st
 }
 
 export function createUserSkill(input: SaveUserSkillInput) {
-    return serverPost("/skill/createSkill", input);
+    return serverPost<SkillOption>("/skill/createSkill", input);
 }
 
 export function updateUserSkill(input: SaveUserSkillInput & { id: number }) {

@@ -819,13 +819,14 @@ function SettingGraphSelector({ selected, onSelect }: { selected: CanvasSettingG
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
-        if (!open || skills.length || loading) return;
+        if (!open) return;
         setLoading(true);
+        setError(null);
         void listSkills("canvasSettingGraph")
             .then((response) => setSkills(response.skills))
             .catch((reason) => setError(reason instanceof Error ? reason.message : translate("canvas.failedToLoadReferenceSheetSkills")))
             .finally(() => setLoading(false));
-    }, [loading, open, skills.length]);
+    }, [open]);
 
     return (
         <div className="relative mt-2">

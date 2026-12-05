@@ -275,6 +275,7 @@ export function chatComicDramaAgent(input: {
     mentionedShotIds?: string[];
     message: string;
     model?: string;
+    skillIds?: number[];
 }) {
     return serverPost<ComicDramaAgentChatResponse>(`${COMIC_DRAMA_PATH}/agent/chat`, input);
 }

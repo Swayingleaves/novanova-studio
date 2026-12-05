@@ -108,6 +108,7 @@ export type CanvasAgentQueuedPrompt = {
     generationStyleIds: number[];
     generationStyles: Array<{ id: number; name: string; generationType: "image" | "video" }>;
     skillId?: string;
+    skillIds?: string[];
 };
 
 export type CanvasAgentPendingApproval = {
@@ -145,6 +146,7 @@ export interface CanvasAssistantSession {
     createdAt: string;
     updatedAt: string;
     skillId?: string;
+    skillIds?: string[];
     skillName?: string;
 }
 

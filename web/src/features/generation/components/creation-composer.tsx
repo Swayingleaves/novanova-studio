@@ -19,6 +19,7 @@ import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { useSpaceBrand } from "@/features/team/use-space-brand";
 import { ComposerSnow } from "@/features/generation/components/composer-snow";
 import { ReferencePromptInput, type ReferencePromptInputHandle } from "@/features/generation/components/reference-prompt-input";
+import { AgentSkillChips, AgentSkillSelector } from "@/features/skill-market/components/agent-skill-selector";
 
 export function CreationComposer({
     agentLabel,
@@ -31,6 +32,10 @@ export function CreationComposer({
     styleLoading,
     styleError,
     selectedSkill,
+    selectedSkills,
+    skillOptions,
+    skillLoading,
+    skillTargetType,
     actions,
     creationMode,
     onCreationModeChange,
@@ -47,6 +52,8 @@ export function CreationComposer({
     onStyleSelect,
     onStyleRemove,
     onSkillRemove,
+    onSkillsChange,
+    onRefreshSkills,
     onPasteImages,
     onSubmit,
     onStop,
@@ -73,6 +80,10 @@ export function CreationComposer({
     const availableStyles = styleOptions ?? [];
     const activeStyles: CreationStyleOption[] = chatMode ? [] : selectedStyles ?? [];
     const activeSkill = chatMode ? null : selectedSkill;
+    const stackedSkills = useMemo(
+        () => (chatMode ? [] : selectedSkills ?? (activeSkill ? [activeSkill] : [])),
+        [activeSkill, chatMode, selectedSkills],
+    );
     const filteredStyles = useMemo(() => {
         return filterGenerationStyles(availableStyles, styleQuery);
     }, [availableStyles, styleQuery, translate.locale]);
@@ -277,9 +288,15 @@ export function CreationComposer({
                     </div>
                     {notice}
 
-                    {references.length || activeStyles.length || activeSkill ? (
-                        <div className={`flex flex-wrap gap-2 overflow-hidden transition-all duration-200 ${compact ? "invisible mb-0 max-h-0 opacity-0" : "mb-3 max-h-56 opacity-100"}`}>
-                            {activeSkill ? (
+                    {references.length || activeStyles.length || stackedSkills.length ? (
+                        <div className={`flex flex-wrap items-center gap-2 overflow-hidden transition-all duration-200 ${compact ? "invisible mb-0 max-h-0 opacity-0" : "mb-3 max-h-56 opacity-100"}`}>
+                            {onSkillsChange ? (
+                                <AgentSkillChips
+                                    variant="creation"
+                                    selectedSkills={stackedSkills}
+                                    onRemove={(id) => onSkillsChange(stackedSkills.filter((item) => item.id !== id))}
+                                />
+                            ) : activeSkill ? (
                                 <div className="creation-composer-chip">
                                     <GenerationStyleCover style={activeSkill} className="size-5 shrink-0 overflow-hidden rounded-sm" />
                                     <span className="min-w-0 max-w-32 truncate text-xs font-medium text-[var(--studio-muted)]">{activeSkill.name}</span>
@@ -352,6 +369,18 @@ export function CreationComposer({
                                 onHighlightedIndexChange={setHighlightedStyleIndex}
                                 onSelect={chooseStyle}
                             />
+                            {onSkillsChange ? (
+                                <AgentSkillSelector
+                                    variant="creation"
+                                    skillOptions={skillOptions ?? []}
+                                    selectedSkills={stackedSkills}
+                                    loading={skillLoading}
+                                    disabled={chatMode}
+                                    defaultImportTargetType={skillTargetType || "general"}
+                                    onChange={onSkillsChange}
+                                    onRefreshSkills={onRefreshSkills}
+                                />
+                            ) : null}
                             {toolbarActions.map(renderAction)}
                         </div>
                         <div className="flex shrink-0 items-center gap-2">

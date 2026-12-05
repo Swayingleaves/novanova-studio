@@ -26,13 +26,13 @@ public class SkillRepository {
 
     /** 技能列。 */
     private static final String SKILL_COLUMNS = """
-            id, name, description, target_type, system_prompt, workflow_id, aspect_ratio, cover_url, status, sort_order,
+            id, name, description, target_type, skill_mode, system_prompt, workflow_id, aspect_ratio, cover_url, status, sort_order,
             created_at, updated_at, deleted_at, category, subtitle, audience, usage_steps, owner_user_id,
             review_status, reject_reason, pending_revision, revision_status, revision_reject_reason
             """;
     /** 带表别名的技能列。 */
     private static final String SKILL_COLUMNS_ALIASED = """
-            s.id, s.name, s.description, s.target_type, s.system_prompt, s.workflow_id, s.aspect_ratio, s.cover_url, s.status, s.sort_order,
+            s.id, s.name, s.description, s.target_type, s.skill_mode, s.system_prompt, s.workflow_id, s.aspect_ratio, s.cover_url, s.status, s.sort_order,
             s.created_at, s.updated_at, s.deleted_at, s.category, s.subtitle, s.audience, s.usage_steps, s.owner_user_id,
             s.review_status, s.reject_reason, s.pending_revision, s.revision_status, s.revision_reject_reason
             """;
@@ -92,15 +92,23 @@ public class SkillRepository {
      */
     public Flux<SkillRecords.SkillRecord> listComposerSkills(String targetType, Long userId) {
         String ownerClause = userId == null ? "FALSE" : "s.owner_user_id = :userId";
+        List<String> targetTypes = switch (targetType) {
+            case SkillRecords.TYPE_IMAGE -> List.of(SkillRecords.TYPE_IMAGE, SkillRecords.TYPE_GENERAL);
+            case SkillRecords.TYPE_VIDEO -> List.of(SkillRecords.TYPE_VIDEO, SkillRecords.TYPE_GENERAL);
+            case SkillRecords.TYPE_CANVAS -> List.of(
+                    SkillRecords.TYPE_CANVAS, SkillRecords.TYPE_GENERAL, SkillRecords.TYPE_IMAGE, SkillRecords.TYPE_VIDEO);
+            default -> List.of(targetType);
+        };
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                 SELECT %s, '' AS author_name, FALSE AS favorited
                 FROM skills s
-                WHERE s.deleted_at IS NULL AND s.status = 1 AND s.target_type = :targetType
+                WHERE s.deleted_at IS NULL AND s.status = 1
+                  AND s.target_type IN (%s)
                   AND (s.review_status = 'published' OR %s)
                 ORDER BY s.sort_order ASC, s.id ASC
-                LIMIT 100
-                """.formatted(SKILL_COLUMNS_ALIASED, ownerClause))
-                .bind("targetType", targetType);
+                LIMIT 200
+                """.formatted(SKILL_COLUMNS_ALIASED, R2dbcBindings.namedPlaceholders("targetType", targetTypes.size()), ownerClause));
+        spec = R2dbcBindings.bindList(spec, "targetType", targetTypes);
         if (userId != null) {
             spec = spec.bind("userId", userId);
         }
@@ -304,17 +312,17 @@ public class SkillRepository {
      */
     public Mono<Long> createSkill(SkillRecords.SkillRecord record) {
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
-                INSERT INTO skills(name, description, target_type, system_prompt, workflow_id, aspect_ratio, cover_url, status, sort_order,
+                INSERT INTO skills(name, description, target_type, skill_mode, system_prompt, workflow_id, aspect_ratio, cover_url, status, sort_order,
                     category, subtitle, audience, usage_steps, owner_user_id, review_status, reject_reason)
-                VALUES (:name, :description, :targetType, :systemPrompt, :workflowId, :aspectRatio, :coverUrl, :status, :sortOrder,
+                VALUES (:name, :description, :targetType, :skillMode, :systemPrompt, :workflowId, :aspectRatio, :coverUrl, :status, :sortOrder,
                     :category, :subtitle, :audience, :usageSteps, :ownerUserId, :reviewStatus, :rejectReason)
                 RETURNING id
                 """)
                 .bind("name", record.getName())
                 .bind("description", record.getDescription())
                 .bind("targetType", record.getTargetType())
+                .bind("skillMode", empty(record.getSkillMode()).isBlank() ? SkillRecords.MODE_WORKFLOW : record.getSkillMode())
                 .bind("systemPrompt", record.getSystemPrompt())
-                .bind("workflowId", record.getWorkflowId())
                 .bind("aspectRatio", record.getAspectRatio())
                 .bind("coverUrl", record.getCoverUrl())
                 .bind("status", record.getStatus())
@@ -324,6 +332,7 @@ public class SkillRepository {
                 .bind("usageSteps", empty(record.getUsageSteps()).isBlank() ? "[]" : record.getUsageSteps())
                 .bind("reviewStatus", empty(record.getReviewStatus()).isBlank() ? SkillRecords.REVIEW_PUBLISHED : record.getReviewStatus())
                 .bind("rejectReason", empty(record.getRejectReason()));
+        spec = R2dbcBindings.bindNullable(spec, "workflowId", empty(record.getWorkflowId()).isBlank() ? null : record.getWorkflowId(), String.class);
         spec = R2dbcBindings.bindNullable(spec, "category", record.getCategory(), String.class);
         spec = R2dbcBindings.bindNullable(spec, "ownerUserId", record.getOwnerUserId(), Long.class);
         return spec.map((row, metadata) -> row.get("id", Long.class)).one();
@@ -341,6 +350,7 @@ public class SkillRepository {
                 SET name = :name,
                     description = :description,
                     target_type = :targetType,
+                    skill_mode = :skillMode,
                     system_prompt = :systemPrompt,
                     workflow_id = :workflowId,
                     aspect_ratio = :aspectRatio,
@@ -361,8 +371,8 @@ public class SkillRepository {
                 .bind("name", record.getName())
                 .bind("description", record.getDescription())
                 .bind("targetType", record.getTargetType())
+                .bind("skillMode", empty(record.getSkillMode()).isBlank() ? SkillRecords.MODE_WORKFLOW : record.getSkillMode())
                 .bind("systemPrompt", record.getSystemPrompt())
-                .bind("workflowId", record.getWorkflowId())
                 .bind("aspectRatio", record.getAspectRatio())
                 .bind("coverUrl", record.getCoverUrl())
                 .bind("status", record.getStatus())
@@ -370,6 +380,7 @@ public class SkillRepository {
                 .bind("subtitle", empty(record.getSubtitle()))
                 .bind("audience", empty(record.getAudience()))
                 .bind("usageSteps", empty(record.getUsageSteps()).isBlank() ? "[]" : record.getUsageSteps());
+        spec = R2dbcBindings.bindNullable(spec, "workflowId", empty(record.getWorkflowId()).isBlank() ? null : record.getWorkflowId(), String.class);
         spec = R2dbcBindings.bindNullable(spec, "category", record.getCategory(), String.class);
         return spec.fetch().rowsUpdated();
     }
@@ -387,6 +398,7 @@ public class SkillRepository {
                 SET name = :name,
                     description = :description,
                     target_type = :targetType,
+                    skill_mode = :skillMode,
                     system_prompt = :systemPrompt,
                     workflow_id = :workflowId,
                     aspect_ratio = :aspectRatio,
@@ -405,8 +417,8 @@ public class SkillRepository {
                 .bind("name", record.getName())
                 .bind("description", record.getDescription())
                 .bind("targetType", record.getTargetType())
+                .bind("skillMode", empty(record.getSkillMode()).isBlank() ? SkillRecords.MODE_WORKFLOW : record.getSkillMode())
                 .bind("systemPrompt", record.getSystemPrompt())
-                .bind("workflowId", record.getWorkflowId())
                 .bind("aspectRatio", record.getAspectRatio())
                 .bind("coverUrl", record.getCoverUrl())
                 .bind("subtitle", empty(record.getSubtitle()))
@@ -414,6 +426,7 @@ public class SkillRepository {
                 .bind("usageSteps", empty(record.getUsageSteps()).isBlank() ? "[]" : record.getUsageSteps())
                 .bind("reviewStatus", record.getReviewStatus())
                 .bind("rejectReason", empty(record.getRejectReason()));
+        spec = R2dbcBindings.bindNullable(spec, "workflowId", empty(record.getWorkflowId()).isBlank() ? null : record.getWorkflowId(), String.class);
         spec = R2dbcBindings.bindNullable(spec, "category", record.getCategory(), String.class);
         return spec.fetch().rowsUpdated();
     }
@@ -534,6 +547,7 @@ public class SkillRepository {
                 SET name = :name,
                     description = :description,
                     target_type = :targetType,
+                    skill_mode = :skillMode,
                     system_prompt = :systemPrompt,
                     workflow_id = :workflowId,
                     aspect_ratio = :aspectRatio,
@@ -552,13 +566,14 @@ public class SkillRepository {
                 .bind("name", revision.getName())
                 .bind("description", revision.getDescription())
                 .bind("targetType", revision.getTargetType())
+                .bind("skillMode", empty(revision.getSkillMode()).isBlank() ? SkillRecords.MODE_WORKFLOW : revision.getSkillMode())
                 .bind("systemPrompt", revision.getSystemPrompt())
-                .bind("workflowId", revision.getWorkflowId())
                 .bind("aspectRatio", revision.getAspectRatio())
                 .bind("coverUrl", revision.getCoverUrl())
                 .bind("subtitle", empty(revision.getSubtitle()))
                 .bind("audience", empty(revision.getAudience()))
                 .bind("usageSteps", empty(revision.getUsageSteps()).isBlank() ? "[]" : revision.getUsageSteps());
+        spec = R2dbcBindings.bindNullable(spec, "workflowId", empty(revision.getWorkflowId()).isBlank() ? null : revision.getWorkflowId(), String.class);
         spec = R2dbcBindings.bindNullable(spec, "category", revision.getCategory(), String.class);
         return spec.fetch().rowsUpdated();
     }
@@ -830,6 +845,8 @@ public class SkillRepository {
         record.setName(row.get("name", String.class));
         record.setDescription(empty(row.get("description", String.class)));
         record.setTargetType(row.get("target_type", String.class));
+        String mode = row.get("skill_mode", String.class);
+        record.setSkillMode(SkillRecords.MODE_RULE.equals(mode) ? SkillRecords.MODE_RULE : SkillRecords.MODE_WORKFLOW);
         record.setSystemPrompt(row.get("system_prompt", String.class));
         record.setWorkflowId(empty(row.get("workflow_id", String.class)));
         record.setAspectRatio(row.get("aspect_ratio", String.class));

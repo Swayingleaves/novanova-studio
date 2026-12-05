@@ -383,6 +383,7 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
         maxDurationSeconds?: number;
         supportedAspectRatios?: string[];
       },
+      skillIds?: string[],
     ) => {
       if (sendingRef.current || activeRequestRef.current) return false;
       sendingRef.current = true;
@@ -409,6 +410,7 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
             ? { model, generationStyleIdsByType, ...creationGenerationSettings }
             : undefined,
           skillId,
+          skillIds,
           mode,
           approvalMode: approvalModeRef.current,
           videoModelCapabilities,

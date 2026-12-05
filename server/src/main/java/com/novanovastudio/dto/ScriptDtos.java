@@ -451,7 +451,13 @@ public final class ScriptDtos {
             @Size(max = 64) String targetId,
             @Size(max = 200) String targetLabel,
             @NotBlank @Size(max = 8000) String message,
-            @Size(max = 256) String model) {
+            @Size(max = 256) String model,
+            List<Long> skillIds) {
+        /** 保留八参数构造方式。 */
+        public AgentChatRequest(String projectId, String section, String selectedEpisodeId, String targetType,
+                                String targetId, String targetLabel, String message, String model) {
+            this(projectId, section, selectedEpisodeId, targetType, targetId, targetLabel, message, model, null);
+        }
     }
 
     /** 剧本对话助手推荐的可执行草稿动作。 */
@@ -489,6 +495,12 @@ public final class ScriptDtos {
     /** 剧本对话助手历史会话响应。 */
     public record AgentHistoryResponse(
             String sessionId,
-            List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages) {
+            List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages,
+            List<Long> skillIds) {
+        /** 保留两参数构造方式。 */
+        public AgentHistoryResponse(String sessionId,
+                                    List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages) {
+            this(sessionId, messages, List.of());
+        }
     }
 }
