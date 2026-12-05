@@ -2,6 +2,7 @@ import type { ObjectStorageFile } from "@/shared/types/object-storage";
 import type { CanvasBackgroundMode } from "@/shared/lib/canvas-theme";
 import type { GenerationStyleSnapshot } from "@/services/api/server";
 import type { VideoGenerationMode } from "@/features/settings/stores/use-config-store";
+import type { AssetLibrary, CharacterProfile, CharacterStageKey, ItemProfile, SceneProfile, SceneStageKey } from "@/features/assets/stores/use-asset-store";
 
 export interface CanvasViewTransform {
     x: number;
@@ -205,7 +206,7 @@ export interface CanvasViewport {
     zoom: number;
 }
 
-export type CanvasNodeKind = "image" | "text" | "video" | "audio" | "storyboard" | "videoComposition" | "directorDesk" | "background";
+export type CanvasNodeKind = "image" | "text" | "video" | "audio" | "storyboard" | "videoComposition" | "directorDesk" | "background" | "assetCard";
 
 export type CanvasExecutionPhase = "idle" | "running" | "succeeded" | "failed";
 
@@ -646,7 +647,61 @@ export type CanvasBackgroundNode = CanvasNodeBase<"background"> & {
     labels: CanvasBackgroundLabel[];
 }
 
-export type CanvasNode = CanvasAudioNode | CanvasImageNode | CanvasTextNode | CanvasVideoNode | CanvasStoryboardNode | CanvasVideoCompositionNode | CanvasDirectorDeskNode | CanvasBackgroundNode;
+/** 设定卡连线输出到下游生成节点时的子素材开关（未设置时均按默认开启）。 */
+export interface CanvasAssetCardReferenceSelection {
+    /** 是否输出正面图、物品主图或封面参考图（默认 true）。 */
+    portrait?: boolean;
+    /** 是否输出人物四视图（默认 true；图生视频及首尾帧模式会自动跳过）。 */
+    fourViewSheet?: boolean;
+    /** 是否输出物品三视图（默认 true；图生视频及首尾帧模式会自动跳过）。 */
+    threeViewSheet?: boolean;
+    /** 是否输出场景全景主图（默认 true）。 */
+    panorama?: boolean;
+    /** 是否输出场景正视角（默认 true；图生视频及首尾帧模式仅保留主参考图）。 */
+    frontView?: boolean;
+    /** 是否输出场景侧视角（默认 true；图生视频及首尾帧模式仅保留主参考图）。 */
+    sideView?: boolean;
+    /** 是否输出场景俯视角（默认 true；图生视频及首尾帧模式仅保留主参考图）。 */
+    topView?: boolean;
+    /** 是否输出结构化文字设定（默认 true）。 */
+    text?: boolean;
+    /** 是否输出角色音色（默认 true；仅对支持音频输入的视频参考模式生效）。 */
+    voice?: boolean;
+}
+
+/** 关联「我的资产」设定分组的画布设定卡持久化数据。 */
+export interface CanvasAssetCardData {
+    /** 关联的我的资产记录 ID。 */
+    assetId: string;
+    /** 设定分组类型：character 人物设定卡、item 物品设定卡、scene 场景设定卡。 */
+    library: AssetLibrary;
+    /** 设定说明或摘要快照。 */
+    note?: string;
+    /** 标签快照。 */
+    tags: string[];
+    /** 封面图（人物正面图、物品主图、场景全景主图）快照。 */
+    cover?: CanvasImageContent;
+    /** 人物设定的多阶段档案快照（正面图、四视图、身高体重等）。 */
+    characterProfile?: CharacterProfile;
+    /** 物品设定快照（主图、三视图、类别、材质、尺寸比例与说明）。 */
+    itemProfile?: ItemProfile;
+    /** 场景设定快照（昼夜分套、全景/正/侧/俯视角与空间光线天气说明）。 */
+    sceneProfile?: SceneProfile;
+    /** 人物设定卡当前选用的年龄阶段（default / youth / middle / elder）。 */
+    selectedStage?: CharacterStageKey;
+    /** 场景设定卡当前选用的昼夜状态（default / day / night）。 */
+    selectedSceneStage?: SceneStageKey;
+    /** 连线输出开关，控制各个参考图、文字设定与音色是否参与下游生成。 */
+    referenceSelection?: CanvasAssetCardReferenceSelection;
+}
+
+/** 画布中的人物/物品/场景设定卡节点。 */
+export type CanvasAssetCardNode = CanvasNodeBase<"assetCard"> & {
+    /** 设定卡关联数据与快照。 */
+    assetCard: CanvasAssetCardData;
+}
+
+export type CanvasNode = CanvasAudioNode | CanvasImageNode | CanvasTextNode | CanvasVideoNode | CanvasStoryboardNode | CanvasVideoCompositionNode | CanvasDirectorDeskNode | CanvasBackgroundNode | CanvasAssetCardNode;
 
 export interface CanvasConnectionEndpoint {
     nodeId: string;

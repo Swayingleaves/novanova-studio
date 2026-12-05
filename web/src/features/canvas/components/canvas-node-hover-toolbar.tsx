@@ -5,13 +5,14 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Dropdown, Modal, Segmented, Tooltip } from "antd";
-import { ChevronDown, ChevronRight, Ellipsis, SkipBack, SkipForward, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Orbit, Paintbrush, Plus, RefreshCw, Scissors, Trash2, Upload, Video } from "lucide-react";
+import { ChevronDown, ChevronRight, Ellipsis, Eye, SkipBack, SkipForward, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Orbit, Paintbrush, Plus, RefreshCw, Scissors, Trash2, Upload, Video } from "lucide-react";
 
+import { canvasAssetCardLabelKey } from "@/features/assets/lib/asset-library";
 import { formatAudioTime } from "@/features/storage/utils/audio-waveform";
 import { formatBytes, getDataUrlByteSize } from "@/features/generation/lib/image-utils";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
-import type { CanvasNode, CanvasNodeKind, CanvasVideoNode, CanvasViewTransform } from "../types";
-import { isAudioNode, isDirectorDeskNode, isImageNode, isStoryboardNode, isTextNode, isVideoCompositionNode, isVideoNode } from "../domain/canvas-node";
+import type { CanvasAssetCardNode, CanvasNode, CanvasVideoNode, CanvasViewTransform } from "../types";
+import { isAssetCardNode, isAudioNode, isDirectorDeskNode, isImageNode, isStoryboardNode, isTextNode, isVideoCompositionNode, isVideoNode } from "../domain/canvas-node";
 import { buildImageToolbarTools } from "./canvas-image-toolbar-tools";
 import { useCanvasTheme } from "./canvas-theme-provider";
 import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
@@ -47,6 +48,7 @@ type ToolbarActionFactoryContext = {
     onUpload: (node: CanvasNode) => void;
     onGenerateStoryboardVideos: (node: CanvasNode) => void;
     onTrim: (node: CanvasNode) => void;
+    onOpenAssetCard?: (node: CanvasAssetCardNode) => void;
 };
 
 type CanvasNodeHoverToolbarProps = {
@@ -74,6 +76,7 @@ type CanvasNodeHoverToolbarProps = {
     onTrim: (node: CanvasNode) => void;
     onOpenAngle: (node: CanvasNode) => void;
     onOpenRepaint: (node: CanvasNode) => void;
+    onOpenAssetCard?: (node: CanvasAssetCardNode) => void;
 };
 
 export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
@@ -107,7 +110,7 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
     const hasImage = isImageNode(node) && Boolean(node.content.source);
     const hasVideo = isVideoNode(node) && Boolean(node.content.source);
     const isText = isTextNode(node);
-    const canRetry = node.execution.phase === "failed" && !isAudioNode(node) && !isVideoCompositionNode(node) && !isDirectorDeskNode(node);
+    const canRetry = node.execution.phase === "failed" && !isAudioNode(node) && !isVideoCompositionNode(node) && !isDirectorDeskNode(node) && !isAssetCardNode(node);
 
     const copyImagePrompt = (targetNode: CanvasNode) => {
         const prompt = isImageNode(targetNode) || isVideoNode(targetNode) ? targetNode.generation.prompt.trim() : "";
@@ -146,6 +149,7 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
         onUpload: props.onUpload,
         onGenerateStoryboardVideos: props.onGenerateStoryboardVideos,
         onTrim: props.onTrim,
+        onOpenAssetCard: props.onOpenAssetCard,
     });
     const imageActions = imageToolbarTools.map((tool) => ({
         id: tool.id,
@@ -304,7 +308,7 @@ export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNode 
                                     </span>
                                 }
                             />
-                            <InfoRow label={translate("canvas.type")} value={readNodeTypeLabel(node.kind)} />
+                            <InfoRow label={translate("canvas.type")} value={readNodeTypeLabel(node)} />
                             <InfoRow label={translate("canvas.dimensions")} value={`${Math.round(node.frame.width)} x ${Math.round(node.frame.height)}`} />
                             {node.frame.naturalWidth && node.frame.naturalHeight ? <InfoRow label={translate("canvas.originalResolution")} value={`${node.frame.naturalWidth} x ${node.frame.naturalHeight}`} /> : null}
                             <InfoRow label={translate("canvas.position")} value={`${Math.round(node.frame.position.x)}, ${Math.round(node.frame.position.y)}`} />
@@ -366,6 +370,16 @@ function buildBaseToolbarActions(context: ToolbarActionFactoryContext): ToolbarA
         { id: "delete", title: translate("canvas.removeNode"), label: translate("canvas.delete"), icon: <Trash2 className="size-4" />, onClick: () => context.onDelete(context.node), danger: true },
     ];
 
+    if (isAssetCardNode(context.node) && context.onOpenAssetCard) {
+        const cardNode = context.node;
+        actions.splice(1, 0, {
+            id: "viewAssetCard",
+            title: translate("canvas.viewAssetCardDetails"),
+            label: translate("canvas.viewAssetCardDetails"),
+            icon: <Eye className="size-4" />,
+            onClick: () => context.onOpenAssetCard?.(cardNode),
+        });
+    }
     if (context.canRetry) {
         actions.push({
             id: "retry",
@@ -471,7 +485,9 @@ function buildNodeInfoJson(node: CanvasNode | null) {
     );
 }
 
-function readNodeTypeLabel(type: CanvasNodeKind) {
+function readNodeTypeLabel(node: CanvasNode) {
+    if (isAssetCardNode(node)) return translate(canvasAssetCardLabelKey(node.assetCard.library));
+    const type = node.kind;
     if (type === "audio") return translate("canvas.audio");
     if (type === "text") return translate("canvas.text_dd8186");
     if (type === "image") return translate("canvas.image");

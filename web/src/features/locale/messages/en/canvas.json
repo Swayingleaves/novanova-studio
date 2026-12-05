@@ -930,5 +930,22 @@
     "referenceSelectedImageNodes": "Reference {value0} selected image nodes",
     "batchConnectImagesSuccess": "Connected {value0} nodes",
     "batchConnectImagesSkipped": "Connected {value0} nodes; {value1} were already connected",
-    "batchConnectImagesAlreadyConnected": "All selected nodes are already connected to this video node"
+    "batchConnectImagesAlreadyConnected": "All selected nodes are already connected to this video node",
+    "assetCard": "Setting card",
+    "viewAssetCardDetails": "View setting details",
+    "hasFourViewSheet": "Four-view sheet",
+    "assetCardPortrait": "Front portrait",
+    "assetCardReferenceImage": "Reference image",
+    "assetCardTextSetting": "Text specs",
+    "assetCardVoice": "Voice",
+    "assetCardCharacterVoice": "Character voice",
+    "assetCardOutputReferences": "Output references",
+    "assetCardAgeStage": "Stage",
+    "addSettingCardMenu": "Add setting card",
+    "selectAssetForCard": "Select setting",
+    "hasThreeViewSheet": "Three-view",
+    "hasMultiView": "Multi-view",
+    "assetCardMainImage": "Main view",
+    "assetCardPanorama": "Panorama",
+    "assetCardTimeStage": "Time"
 }

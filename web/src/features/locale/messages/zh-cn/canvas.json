@@ -930,5 +930,22 @@
     "referenceSelectedImageNodes": "引用选中的 {value0} 个图片节点",
     "batchConnectImagesSuccess": "已连接 {value0} 个节点",
     "batchConnectImagesSkipped": "已连接 {value0} 个节点，{value1} 个已存在连线",
-    "batchConnectImagesAlreadyConnected": "所选节点都已连接到该视频节点"
+    "batchConnectImagesAlreadyConnected": "所选节点都已连接到该视频节点",
+    "assetCard": "设定卡",
+    "viewAssetCardDetails": "查看设定详情",
+    "hasFourViewSheet": "含四视图",
+    "assetCardPortrait": "正面图",
+    "assetCardReferenceImage": "参考图",
+    "assetCardTextSetting": "文字设定",
+    "assetCardVoice": "音色",
+    "assetCardCharacterVoice": "角色音色",
+    "assetCardOutputReferences": "输出参考",
+    "assetCardAgeStage": "阶段",
+    "addSettingCardMenu": "添加设定卡",
+    "selectAssetForCard": "关联设定",
+    "hasThreeViewSheet": "含三视图",
+    "hasMultiView": "多视角",
+    "assetCardMainImage": "主图",
+    "assetCardPanorama": "全景主图",
+    "assetCardTimeStage": "时段"
 }

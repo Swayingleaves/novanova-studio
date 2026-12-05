@@ -6,6 +6,7 @@ import type { ChangeEvent, RefObject } from "react";
 import { Empty, Modal } from "antd";
 
 import { AssetPickerModal, type InsertAssetPayload } from "@/features/assets/components/asset-picker-modal";
+import type { AssetLibrary } from "@/features/assets/stores/use-asset-store";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
 import { isAudioNode, isImageNode, isVideoNode } from "../domain/canvas-node";
 import type { CanvasNode, CanvasNodeKind, CanvasPoint, ContextMenuState } from "../types";
@@ -28,10 +29,12 @@ type CanvasWorkspaceOverlaysProps = {
     previewNode: CanvasNode | null;
     clearConfirmOpen: boolean;
     assetPickerOpen: boolean;
+    assetPickerDefaultTab?: string;
     canvasAssetPickerOpen: boolean;
     canvasAssets: CanvasNavigationStoryboardAsset[];
     onCloseContextMenu: () => void;
     onCreateNode: (kind: CanvasNodeKind, position: CanvasPoint) => void;
+    onCreateAssetCard: (library: AssetLibrary, position: CanvasPoint) => void;
     onCreateFirstLastFrameVideoTemplate: (position: CanvasPoint) => void;
     onDuplicateNode: (nodeId: string) => void;
     onAddToBackground: (nodeIds: string[]) => void;
@@ -105,6 +108,10 @@ export function CanvasWorkspaceOverlays(props: CanvasWorkspaceOverlaysProps) {
                         if (props.contextMenu?.type === "canvas") props.onCreateNode(kind, props.contextMenu.position);
                         props.onCloseContextMenu();
                     }}
+                    onCreateAssetCard={(library) => {
+                        if (props.contextMenu?.type === "canvas") props.onCreateAssetCard(library, props.contextMenu.position);
+                        props.onCloseContextMenu();
+                    }}
                     onCreateFirstLastFrameVideoTemplate={() => {
                         if (props.contextMenu?.type === "canvas") props.onCreateFirstLastFrameVideoTemplate(props.contextMenu.position);
                         props.onCloseContextMenu();
@@ -170,7 +177,7 @@ export function CanvasWorkspaceOverlays(props: CanvasWorkspaceOverlaysProps) {
                 <p className="text-sm opacity-70">{translate("canvas.allNodesAndConnectionsWillBeRemovedYouCan")}</p>
             </Modal>
 
-            <AssetPickerModal open={props.assetPickerOpen} onInsert={props.onInsertAsset} onClose={props.onCloseAssetPicker} />
+            <AssetPickerModal open={props.assetPickerOpen} defaultTab={props.assetPickerDefaultTab} onInsert={props.onInsertAsset} onClose={props.onCloseAssetPicker} />
             <Modal title={translate("canvas.selectCanvasAssetImage")} open={props.canvasAssetPickerOpen} onCancel={props.onCloseCanvasAssetPicker} footer={null} width={760} centered destroyOnHidden>
                 {props.canvasAssets.length ? (
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">

@@ -1,12 +1,17 @@
-
-import { translateMessage as translate } from "@/features/locale/translate";
+import type { Asset } from "@/features/assets/stores/use-asset-store";
 import { imageReferenceLabel } from "@/features/generation/lib/image-reference-prompt";
 import { seedanceReferenceLabel } from "@/features/generation/lib/seedance-video";
-import type { CanvasConnection, CanvasNode } from "../types";
-import { isAudioNode, isImageNode, isTextNode, isVideoCompositionNode, isVideoNode } from "../domain/canvas-node";
-import { audioNodeTrimRange } from "./audio-trim";
-import { audioReferenceIdentityKeys } from "./audio-references";
+import { translateMessage as translate } from "@/features/locale/translate";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
+import { isAssetCardNode, isAudioNode, isImageNode, isTextNode, isVideoCompositionNode, isVideoNode } from "../domain/canvas-node";
+import type { CanvasConnection, CanvasNode } from "../types";
+import {
+    resolveAssetCardOutputs,
+    resolveAssetCardSnapshot,
+    type AssetCardReferenceOptions,
+} from "./asset-card-references";
+import { audioReferenceIdentityKeys } from "./audio-references";
+import { audioNodeTrimRange } from "./audio-trim";
 
 export type CanvasResourceKind = "image" | "video" | "text" | "audio";
 
@@ -32,18 +37,31 @@ type GraphIndex = {
     childNodesById: Map<string, CanvasNode[]>;
 };
 
-export function buildCanvasResourceReferences(nodes: CanvasNode[], connections: CanvasConnection[], contextNodeId?: string | null): CanvasResourceReference[] {
-    if (!contextNodeId) return mapReferences(nodes);
+export function buildCanvasResourceReferences(
+    nodes: CanvasNode[],
+    connections: CanvasConnection[],
+    contextNodeId?: string | null,
+    options?: AssetCardReferenceOptions,
+): CanvasResourceReference[] {
+    if (!contextNodeId) return mapReferences(nodes, false, options);
 
     // 已引用资产按连线解析顺序置于候选列表前部，保证与参考内容区域的编号顺序一致。
-    const referencedNodes = getMentionResourceNodes(contextNodeId, nodes, connections);
+    const targetNode = options?.targetNode ?? nodes.find((node) => node.id === contextNodeId);
+    const resolvedOptions = { ...options, targetNode };
+    const referencedNodes = getMentionResourceNodes(contextNodeId, nodes, connections, resolvedOptions.assets);
     const referencedIds = new Set(referencedNodes.map((node) => node.id));
     const orderedNodes = [...referencedNodes, ...nodes.filter((node) => !referencedIds.has(node.id))];
-    return mapReferences(orderedNodes, (node) => referencedIds.has(node.id));
+    return mapReferences(orderedNodes, (node) => referencedIds.has(node.id), resolvedOptions);
 }
 
-export function buildNodeMentionReferences(node: CanvasNode, nodes: CanvasNode[], connections: CanvasConnection[]): CanvasResourceReference[] {
-    return mapReferences(getMentionResourceNodes(node.id, nodes, connections), true);
+export function buildNodeMentionReferences(
+    node: CanvasNode,
+    nodes: CanvasNode[],
+    connections: CanvasConnection[],
+    options?: AssetCardReferenceOptions,
+): CanvasResourceReference[] {
+    const resolvedOptions = { ...options, targetNode: options?.targetNode ?? node };
+    return mapReferences(getMentionResourceNodes(node.id, nodes, connections, resolvedOptions.assets), true, resolvedOptions);
 }
 
 export function buildNodeGenerationReferences(node: CanvasNode): CanvasResourceReference[] {
@@ -73,7 +91,25 @@ export function buildNodeGenerationReferences(node: CanvasNode): CanvasResourceR
             },
         ];
     });
-    return [...mediaReferences, ...(isVideoNode(node) ? (node.generation.audioReferences || []).map((audio, index) => ({ id: audio.id, nodeId: `${node.id}-audio-reference-${index}`, kind: "audio" as const, label: translate("canvas.audio_770332", { value0: index + 1 }), title: audio.name, previewUrl: audio.url, storageKey: audio.storageKey, objectStorage: audio.objectStorage, trimStartMs: audio.trimStartMs, trimEndMs: audio.trimEndMs, durationMs: audio.durationMs, active: true })) : [])];
+    return [
+        ...mediaReferences,
+        ...(isVideoNode(node)
+            ? (node.generation.audioReferences || []).map((audio, index) => ({
+                  id: audio.id,
+                  nodeId: `${node.id}-audio-reference-${index}`,
+                  kind: "audio" as const,
+                  label: translate("canvas.audio_770332", { value0: index + 1 }),
+                  title: audio.name,
+                  previewUrl: audio.url,
+                  storageKey: audio.storageKey,
+                  objectStorage: audio.objectStorage,
+                  trimStartMs: audio.trimStartMs,
+                  trimEndMs: audio.trimEndMs,
+                  durationMs: audio.durationMs,
+                  active: true,
+              }))
+            : []),
+    ];
 }
 
 function findObjectStorage(files: Array<{ url: string; key: string; mimeType: string }>, reference: string) {
@@ -81,12 +117,12 @@ function findObjectStorage(files: Array<{ url: string; key: string; mimeType: st
     return files.find((file) => file.url === reference || file.key === key);
 }
 
-export function getMentionResourceNodes(nodeId: string, nodes: CanvasNode[], connections: CanvasConnection[]): CanvasNode[] {
-    return resolveContextResourceNodes(nodeId, buildGraphIndex(nodes, connections), true);
+export function getMentionResourceNodes(nodeId: string, nodes: CanvasNode[], connections: CanvasConnection[], assets?: readonly Asset[]): CanvasNode[] {
+    return resolveContextResourceNodes(nodeId, buildGraphIndex(nodes, connections), true, assets);
 }
 
-export function getGenerationResourceNodes(nodeId: string, nodes: CanvasNode[], connections: CanvasConnection[]): CanvasNode[] {
-    return resolveContextResourceNodes(nodeId, buildGraphIndex(nodes, connections), false);
+export function getGenerationResourceNodes(nodeId: string, nodes: CanvasNode[], connections: CanvasConnection[], assets?: readonly Asset[]): CanvasNode[] {
+    return resolveContextResourceNodes(nodeId, buildGraphIndex(nodes, connections), false, assets);
 }
 
 export function labelForKind(kind: CanvasResourceKind, index: number) {
@@ -96,33 +132,100 @@ export function labelForKind(kind: CanvasResourceKind, index: number) {
     return translate("canvas.text_923647", { value0: index + 1 });
 }
 
-function resolveContextResourceNodes(nodeId: string, graph: GraphIndex, includeSelf: boolean): CanvasNode[] {
-    const directResources = readDirectResourceInputs(nodeId, graph);
+function resolveContextResourceNodes(nodeId: string, graph: GraphIndex, includeSelf: boolean, assets?: readonly Asset[]): CanvasNode[] {
+    const directResources = readDirectResourceInputs(nodeId, graph, assets);
     if (directResources.length) return directResources;
 
     const currentNode = graph.nodeById.get(nodeId);
-    return includeSelf && currentNode && resolveResourceKind(currentNode) ? [currentNode] : [];
+    return includeSelf && currentNode && resolveResourceKind(currentNode, assets) ? [currentNode] : [];
 }
 
-function readDirectResourceInputs(nodeId: string, graph: GraphIndex): CanvasNode[] {
+function readDirectResourceInputs(nodeId: string, graph: GraphIndex, assets?: readonly Asset[]): CanvasNode[] {
     const resources = (graph.parentNodesById.get(nodeId) || []).flatMap((node) => {
         if (isVideoCompositionNode(node)) {
             return node.composition.inputVideoNodeIds
                 .map((inputNodeId) => graph.nodeById.get(inputNodeId))
-                .filter((inputNode): inputNode is CanvasNode => Boolean(inputNode && resolveResourceKind(inputNode)));
+                .filter((inputNode): inputNode is CanvasNode => Boolean(inputNode && resolveResourceKind(inputNode, assets)));
         }
-        return resolveResourceKind(node) ? [node] : [];
+        return resolveResourceKind(node, assets) ? [node] : [];
     });
     return uniqueNodes(resources);
 }
 
-function mapReferences(nodes: CanvasNode[], active: boolean | ((node: CanvasNode) => boolean) = false): CanvasResourceReference[] {
+function mapReferences(
+    nodes: CanvasNode[],
+    active: boolean | ((node: CanvasNode) => boolean) = false,
+    options?: AssetCardReferenceOptions,
+): CanvasResourceReference[] {
     const countByKind: Record<CanvasResourceKind, number> = { image: 0, video: 0, text: 0, audio: 0 };
     const references: CanvasResourceReference[] = [];
     const audioKeys = new Set<string>();
 
     uniqueNodes(nodes).forEach((node) => {
-        const kind = resolveResourceKind(node);
+        const isActive = typeof active === "function" ? active(node) : active;
+        if (isAssetCardNode(node)) {
+            const outputs = resolveAssetCardOutputs(node, options);
+            outputs.images.forEach((item) => {
+                const label = labelForKind("image", countByKind.image);
+                countByKind.image += 1;
+                references.push({
+                    id: item.id,
+                    nodeId: node.id,
+                    kind: "image",
+                    label,
+                    title: item.title,
+                    previewUrl: item.image.dataUrl,
+                    storageKey: item.image.storageKey,
+                    objectStorage: item.image.objectStorage,
+                    active: isActive,
+                });
+            });
+            if (outputs.audio) {
+                const keys = audioReferenceIdentityKeys({
+                    id: outputs.audio.id,
+                    storageKey: outputs.audio.audio.storageKey,
+                    objectStorage: outputs.audio.audio.objectStorage,
+                    previewUrl: outputs.audio.audio.url,
+                    durationMs: outputs.audio.audio.durationMs,
+                });
+                if (!keys.some((key) => audioKeys.has(key))) {
+                    keys.forEach((key) => audioKeys.add(key));
+                    const label = labelForKind("audio", countByKind.audio);
+                    countByKind.audio += 1;
+                    references.push({
+                        id: outputs.audio.id,
+                        nodeId: node.id,
+                        kind: "audio",
+                        label,
+                        title: outputs.audio.title,
+                        previewUrl: outputs.audio.audio.url,
+                        storageKey: outputs.audio.audio.storageKey,
+                        objectStorage: outputs.audio.audio.objectStorage,
+                        durationMs: outputs.audio.audio.durationMs,
+                        active: isActive,
+                    });
+                }
+            }
+            if (!outputs.images.length && !outputs.audio && (outputs.text || outputs.snapshot.plainText)) {
+                const textContent = (outputs.snapshot.plainText || outputs.text).trim();
+                if (textContent) {
+                    const label = labelForKind("text", countByKind.text);
+                    countByKind.text += 1;
+                    references.push({
+                        id: node.id,
+                        nodeId: node.id,
+                        kind: "text",
+                        label,
+                        title: outputs.snapshot.title || label,
+                        text: textContent,
+                        active: isActive,
+                    });
+                }
+            }
+            return;
+        }
+
+        const kind = resolveResourceKind(node, options?.assets);
         if (!kind) return;
         if (isAudioNode(node)) {
             const trim = audioNodeTrimRange(node.content);
@@ -140,14 +243,14 @@ function mapReferences(nodes: CanvasNode[], active: boolean | ((node: CanvasNode
             kind,
             label,
             title: node.title || label,
-            previewUrl: readPreviewUrl(node),
+            previewUrl: readPreviewUrl(node, options?.assets),
             storageKey: isAudioNode(node) ? node.content.storageKey : undefined,
             objectStorage: isAudioNode(node) ? node.content.objectStorage : undefined,
             trimStartMs: isAudioNode(node) && audioNodeTrimRange(node.content).startMs > 0 ? audioNodeTrimRange(node.content).startMs : undefined,
             trimEndMs: isAudioNode(node) && audioNodeTrimRange(node.content).endMs < audioNodeTrimRange(node.content).originalDurationMs ? audioNodeTrimRange(node.content).endMs : undefined,
             durationMs: isAudioNode(node) ? audioNodeTrimRange(node.content).durationMs : undefined,
-            text: kind === "text" ? readTextContent(node) : undefined,
-            active: typeof active === "function" ? active(node) : active,
+            text: kind === "text" ? readTextContent(node, options?.assets) : undefined,
+            active: isActive,
         });
     });
 
@@ -176,20 +279,31 @@ function appendLinkedNode(targetMap: Map<string, CanvasNode[]>, key: string, nod
     else targetMap.set(key, [node]);
 }
 
-function resolveResourceKind(node: CanvasNode): CanvasResourceKind | null {
+function resolveResourceKind(node: CanvasNode, assets?: readonly Asset[]): CanvasResourceKind | null {
     if (isAudioNode(node) && node.content.source) return "audio";
     if (isImageNode(node) && node.content.source) return "image";
+    if (isAssetCardNode(node)) {
+        const outputs = resolveAssetCardOutputs(node, { assets });
+        if (outputs.images.length) return "image";
+        if (outputs.text || outputs.snapshot.plainText) return "text";
+        if (outputs.audio) return "audio";
+        return null;
+    }
     if (isVideoNode(node) && node.content.source) return "video";
-    if (isTextNode(node) && readTextContent(node)) return "text";
+    if (isTextNode(node) && readTextContent(node, assets)) return "text";
     return null;
 }
 
-function readPreviewUrl(node: CanvasNode): string | undefined {
+function readPreviewUrl(node: CanvasNode, assets?: readonly Asset[]): string | undefined {
+    if (isAssetCardNode(node)) return resolveAssetCardSnapshot(node, assets).portraitCover?.source;
     return isAudioNode(node) || isImageNode(node) || isVideoNode(node) ? node.content.source : undefined;
 }
 
-function readTextContent(node: CanvasNode): string {
+function readTextContent(node: CanvasNode, assets?: readonly Asset[]): string {
     if (isTextNode(node)) return node.content.text.trim();
+    if (isAssetCardNode(node)) {
+        return resolveAssetCardSnapshot(node, assets).plainText;
+    }
     return isImageNode(node) || isVideoNode(node) ? node.generation.prompt.trim() : "";
 }
 

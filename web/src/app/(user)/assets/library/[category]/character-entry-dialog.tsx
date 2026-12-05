@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { App, Button, Form, Image, Input, Modal, Select } from "antd";
+import { App, Button, Form, Input, Modal, Select } from "antd";
 import { Upload } from "lucide-react";
 
 import { characterAgesEnabled, characterProfileSummary, characterStageLabelKey, compactCharacterProfile, firstCharacterPortrait } from "@/features/assets/lib/character-profile";
+import { AssetCanvasReferenceAlert, confirmAssetSyncUpdate, useAssetCanvasReferences } from "@/features/assets/components/asset-canvas-reference-notice";
+import { ProfilePhotoFrame } from "@/features/assets/components/profile-photo-frame";
 import {
     CHARACTER_STAGE_KEYS,
     useAssetStore,
@@ -47,8 +49,9 @@ export function CharacterEntryDialog({
     onSave?: (value: Parameters<ReturnType<typeof useAssetStore.getState>["addAsset"]>[0]) => void;
 }) {
     const translate = useTranslation();
-    const { message } = App.useApp();
+    const { message, modal } = App.useApp();
     const [form] = Form.useForm<CharacterFormValues>();
+    const referenceSummary = useAssetCanvasReferences(asset?.id, open && !readOnly);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const voiceInputRef = useRef<HTMLInputElement>(null);
     const uploadTarget = useRef<{ stage: CharacterStageKey; slot: ImageSlot | "voice" } | null>(null);
@@ -147,7 +150,12 @@ export function CharacterEntryDialog({
         const next = portrait
             ? { ...common, kind: "image" as const, coverUrl: portrait.dataUrl, data: portrait }
             : { ...common, kind: "text" as const, coverUrl: "", data: { content: summary || values.title.trim() } };
-        onSave?.(next);
+        confirmAssetSyncUpdate({
+            modal,
+            summary: referenceSummary,
+            translate,
+            onConfirm: () => onSave?.(next),
+        });
     };
 
     return (
@@ -166,14 +174,15 @@ export function CharacterEntryDialog({
                 <aside className="auth-showcase flex min-h-[420px] flex-col p-6 lg:h-full lg:min-h-0 lg:p-8">
                     {CHARACTER_STAGE_KEYS.map((stage) => (
                         <div key={stage} hidden={stage !== activeStage} className="flex min-h-0 flex-1 flex-col gap-4">
-                            <PhotoFrame readOnly={readOnly} label={translate("assets.characterPortrait")} image={media[stage].portrait} uploading={uploading} onPick={() => { uploadTarget.current = { stage, slot: "portrait" }; imageInputRef.current?.click(); }} />
-                            <PhotoFrame readOnly={readOnly} label={translate("assets.characterFourView")} image={media[stage].fourViewSheet} uploading={uploading} onPick={() => { uploadTarget.current = { stage, slot: "fourViewSheet" }; imageInputRef.current?.click(); }} />
+                            <ProfilePhotoFrame readOnly={readOnly} label={translate("assets.characterPortrait")} image={media[stage].portrait} uploading={uploading} onPick={() => { uploadTarget.current = { stage, slot: "portrait" }; imageInputRef.current?.click(); }} />
+                            <ProfilePhotoFrame readOnly={readOnly} label={translate("assets.characterFourView")} image={media[stage].fourViewSheet} uploading={uploading} onPick={() => { uploadTarget.current = { stage, slot: "fourViewSheet" }; imageInputRef.current?.click(); }} />
                         </div>
                     ))}
                 </aside>
                 <Form form={form} disabled={readOnly} layout="vertical" requiredMark={false} className="flex min-h-[420px] min-w-0 flex-col lg:h-full lg:min-h-0">
                     <div className="flex-1 overflow-y-auto px-6 pb-6 pt-12 lg:px-9 lg:pt-11">
                         <h2 className="mb-5 text-xl font-semibold tracking-tight text-[var(--studio-ink)]">{readOnly ? translate("assets.viewAsset") : asset ? translate("assets.editAsset") : translate("assets.addLibraryEntry")}</h2>
+                        {!readOnly && asset ? <AssetCanvasReferenceAlert summary={referenceSummary} className="mb-4" /> : null}
                         <Form.Item name="title" label={<span className="block text-xs text-[var(--studio-muted)]">{translate("assets.characterName")}</span>} rules={[{ required: true, message: translate("assets.enterATitle") }]}>
                             <Input placeholder={translate("assets.characterNamePlaceholder")} />
                         </Form.Item>
@@ -319,34 +328,6 @@ function StageFields({
                 )}
                 {media.voice ? <audio controls src={media.voice.url} className="mt-3 w-full" /> : null}
             </div>
-        </div>
-    );
-}
-
-function PhotoFrame({ label, image, uploading, readOnly, onPick }: { label: string; image: CharacterStageImage | null; uploading: boolean; readOnly: boolean; onPick: () => void }) {
-    const translate = useTranslation();
-    const [previewOpen, setPreviewOpen] = useState(false);
-    const ratio = image?.width && image?.height ? image.height / image.width : 1;
-    const openPreview = () => { if (image) setPreviewOpen(true); };
-    return (
-        <div className="flex min-h-0 flex-col" style={{ flex: `${ratio} 1 0` }}>
-            <span className="mb-2 block shrink-0 text-xs text-[var(--studio-muted)]">{label}</span>
-            <div
-                role="button"
-                tabIndex={0}
-                onClick={() => { if (uploading) return; if (image) openPreview(); else if (!readOnly) onPick(); }}
-                onKeyDown={(event) => {
-                    if (uploading || (event.key !== "Enter" && event.key !== " ")) return;
-                    event.preventDefault();
-                    if (image) openPreview();
-                    else if (!readOnly) onPick();
-                }}
-                className={`relative grid min-h-24 flex-1 place-items-center overflow-hidden rounded-lg border border-dashed border-[var(--studio-line-strong)] bg-[var(--studio-panel)] ${image ? "cursor-zoom-in" : ""}`}
-            >
-                {image ? <img src={image.dataUrl} alt={label} className="h-full w-full object-contain" /> : <span className="px-3 text-center text-xs! text-[var(--studio-faint)]!">{translate(readOnly ? "assets.noImageSelected" : "assets.selectImage")}</span>}
-                {image && !readOnly ? <button type="button" className="absolute top-2 right-2 rounded-md bg-black/55 px-2 py-1 text-xs! text-white!" onClick={(event) => { event.stopPropagation(); onPick(); }}>{translate("assets.updateLibraryImage")}</button> : null}
-            </div>
-            {image ? <Image alt={label} src={image.dataUrl} styles={{ root: { display: "none" } }} preview={{ open: previewOpen, onOpenChange: setPreviewOpen }} /> : null}
         </div>
     );
 }

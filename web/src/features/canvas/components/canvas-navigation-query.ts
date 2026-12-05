@@ -1,7 +1,11 @@
 
 import { translateMessage as translate } from "@/features/locale/translate";
+import { canvasAssetCardLabelKey } from "@/features/assets/lib/asset-library";
+import { characterProfileSearchText } from "@/features/assets/lib/character-profile";
+import { itemProfileSearchText, sceneProfileSearchText } from "@/features/assets/lib/setting-profiles";
 import { createAssetSearchText } from "@/features/assets/lib/asset-query";
 import type { Asset } from "@/features/assets/stores/use-asset-store";
+import { isAssetCardNode } from "../domain/canvas-node";
 import type { CanvasBackgroundNode, CanvasNode, CanvasStoryboardAsset, CanvasStoryboardAssetKind } from "../types";
 
 export type CanvasNavigationAsset =
@@ -25,6 +29,7 @@ export const createCanvasNavigationNodeCategoryOptions = (translator: typeof tra
     { value: "storyboard", get label() { return translator("canvas.storyboard"); } },
     { value: "videoComposition", get label() { return translator("canvas.videoComposition"); } },
     { value: "directorDesk", get label() { return translator("canvas.3DDirectorDesk"); } },
+    { value: "assetCard", get label() { return translator("canvas.assetCard"); } },
     { value: "background", get label() { return translator("canvas.background"); } },
 ]);
 
@@ -51,6 +56,7 @@ const CANVAS_NODE_KIND_LABELS: Record<CanvasNode["kind"], string> = {
     get storyboard() { return translate("canvas.storyboard"); },
     get videoComposition() { return translate("canvas.videoComposition"); },
     get directorDesk() { return translate("canvas.3DDirectorDesk"); },
+    get assetCard() { return translate("canvas.assetCard"); },
     get background() { return translate("canvas.background"); },
 };
 
@@ -109,8 +115,10 @@ export function queryCanvasNavigationAssets(assets: readonly CanvasNavigationAss
  * @param kind 画布节点类型
  * @return string 节点类型中文文案
  */
-export function canvasNavigationNodeKindLabel(kind: CanvasNode["kind"]): string {
-    return CANVAS_NODE_KIND_LABELS[kind];
+export function canvasNavigationNodeKindLabel(kindOrNode: CanvasNode["kind"] | CanvasNode): string {
+    if (typeof kindOrNode === "string") return CANVAS_NODE_KIND_LABELS[kindOrNode];
+    if (isAssetCardNode(kindOrNode)) return translate(canvasAssetCardLabelKey(kindOrNode.assetCard.library));
+    return CANVAS_NODE_KIND_LABELS[kindOrNode.kind];
 }
 
 /**
@@ -153,9 +161,19 @@ function matchesCanvasNavigationNode(node: CanvasNode, normalizedKeyword: string
 }
 
 function createCanvasNavigationNodeSearchText(node: CanvasNode): string {
-    const commonValues = [node.title, CANVAS_NODE_KIND_LABELS[node.kind]];
+    const commonValues = [node.title, canvasNavigationNodeKindLabel(node)];
     if (node.kind === "text") return normalizeSearchValues([...commonValues, node.content.text]);
     if (node.kind === "image" || node.kind === "video") return normalizeSearchValues([...commonValues, node.generation.prompt]);
+    if (isAssetCardNode(node)) {
+        return normalizeSearchValues([
+            ...commonValues,
+            node.assetCard.note || "",
+            ...node.assetCard.tags,
+            characterProfileSearchText(node.assetCard.characterProfile),
+            itemProfileSearchText(node.assetCard.itemProfile),
+            sceneProfileSearchText(node.assetCard.sceneProfile),
+        ]);
+    }
     if (node.kind !== "storyboard") return normalizeSearchValues(commonValues);
     const shotValues = node.storyboard.shots.flatMap((shot) => [
         shot.visualDescription,

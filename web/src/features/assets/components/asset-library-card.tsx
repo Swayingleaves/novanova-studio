@@ -7,6 +7,7 @@ import { Button, Tag } from "antd";
 import { Copy, Download, PencilLine, Trash2 } from "lucide-react";
 
 import { characterStageLabelKey, filledCharacterStages } from "../lib/character-profile";
+import { filledSceneStages, sceneStageLabelKey } from "../lib/setting-profiles";
 import { formatAssetSummary } from "../lib/asset-summary";
 import { AssetCover } from "./asset-cover";
 import type { Asset } from "../stores/use-asset-store";
@@ -22,7 +23,7 @@ type AssetLibraryCardProps = {
 
 export function AssetLibraryCard({ asset, onPreview, onEdit, onCopy, onDownload, onDelete }: AssetLibraryCardProps) {
     const translate = useTranslation();
-    const wide = asset.library === "character";
+    const wide = asset.library === "character" || asset.library === "scene";
     return (
         <article className="studio-panel-solid overflow-hidden">
             <button type="button" className="block w-full text-left" onClick={onPreview}>
@@ -38,7 +39,9 @@ export function AssetLibraryCard({ asset, onPreview, onEdit, onCopy, onDownload,
                     <p className="studio-subtitle mt-2 line-clamp-3 text-xs leading-5">{asset.library && asset.note ? asset.note : formatAssetSummary(asset)}</p>
                     <div className="mt-3 flex flex-wrap gap-1">
                         {filledCharacterStages(asset.characterProfile).filter((stage) => stage !== "default").map((stage) => <Tag key={stage} className="m-0 text-[11px]">{translate(characterStageLabelKey(stage))}</Tag>)}
-                        {asset.tags.length ? asset.tags.slice(0, 3).map((tag) => <Tag key={tag} className="m-0 text-[11px]">{tag}</Tag>) : asset.characterProfile ? null : <Tag className="m-0 text-[11px]">{translate("assets.noTags_c25b85")}</Tag>}
+                        {filledSceneStages(asset.sceneProfile).filter((stage) => stage !== "default").map((stage) => <Tag key={stage} className="m-0 text-[11px]">{translate(sceneStageLabelKey(stage))}</Tag>)}
+                        {asset.itemProfile?.threeViewSheet?.dataUrl ? <Tag className="m-0 text-[11px]">{translate("assets.itemThreeView")}</Tag> : null}
+                        {asset.tags.length ? asset.tags.slice(0, 3).map((tag) => <Tag key={tag} className="m-0 text-[11px]">{tag}</Tag>) : asset.characterProfile || asset.itemProfile || asset.sceneProfile ? null : <Tag className="m-0 text-[11px]">{translate("assets.noTags_c25b85")}</Tag>}
                     </div>
                 </div>
             </button>

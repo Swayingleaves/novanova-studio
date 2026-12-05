@@ -1,22 +1,22 @@
 "use client";
 
-import { use, useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Empty, Form, Input, Modal, Pagination, Select } from "antd";
-import { Plus, Search, Upload } from "lucide-react";
+import { use, useEffect, useMemo, useState } from "react";
+import { App, Button, Empty, Input, Modal, Pagination } from "antd";
+import { Plus, Search } from "lucide-react";
 
 import { findAssetLibrary } from "@/features/assets/lib/asset-library";
+import { findAssetCanvasReferences } from "@/features/assets/lib/asset-canvas-references";
+import { downloadAsset } from "@/features/assets/lib/asset-download";
 import { paginateAssets, queryAssets } from "@/features/assets/lib/asset-query";
 import { AssetLibraryCard } from "@/features/assets/components/asset-library-card";
-import { AssetPreviewDialog } from "@/features/assets/components/asset-preview-dialog";
-import { downloadAsset } from "@/features/assets/lib/asset-download";
-import { useAssetStore, type Asset, type AssetLibrary, type ImageAsset } from "@/features/assets/stores/use-asset-store";
+import { useAssetStore, type Asset } from "@/features/assets/stores/use-asset-store";
+import { useCanvasStore } from "@/features/canvas/stores/use-canvas-store";
 import { useTranslation } from "@/features/locale/use-translation";
-import { uploadImage } from "@/features/storage/services/image-storage";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { useRouter } from "@/shared/lib/team-navigation";
 import { CharacterEntryDialog } from "./character-entry-dialog";
-
-type LibraryFormValues = { title: string; note?: string; tags?: string[] };
+import { ItemEntryDialog } from "./item-entry-dialog";
+import { SceneEntryDialog } from "./scene-entry-dialog";
 
 export default function AssetLibraryPage({ params }: { params: Promise<{ category: string }> }) {
     const { category } = use(params);
@@ -75,11 +75,22 @@ export default function AssetLibraryPage({ params }: { params: Promise<{ categor
         message.success(translate("assets.assetDeleted"));
     };
     const persist = (value: Parameters<typeof addAsset>[0]) => {
-        if (editingAsset) updateAsset(editingAsset.id, value);
-        else addAsset(value);
-        message.success(editingAsset ? translate("assets.assetUpdated") : translate("assets.assetSaved"));
+        if (editingAsset) {
+            updateAsset(editingAsset.id, value);
+            const { canvases } = findAssetCanvasReferences(useCanvasStore.getState().documents, editingAsset.id);
+            message.success(
+                canvases.length
+                    ? translate("assets.assetUpdatedAndSynced", { value0: canvases.length })
+                    : translate("assets.assetUpdated"),
+            );
+        } else {
+            addAsset(value);
+            message.success(translate("assets.assetSaved"));
+        }
         setEditorOpen(false);
     };
+
+    const Dialog = library === "character" ? CharacterEntryDialog : library === "item" ? ItemEntryDialog : SceneEntryDialog;
 
     return (
         <main className="px-4 py-6 sm:px-6">
@@ -110,7 +121,7 @@ export default function AssetLibraryPage({ params }: { params: Promise<{ categor
                 </section>
 
                 {result.items.length ? (
-                    <section className={library === "character" ? "grid gap-5 sm:grid-cols-2" : "grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"}>
+                    <section className={library === "character" || library === "scene" ? "grid gap-5 sm:grid-cols-2" : "grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"}>
                         {result.items.map((asset) => (
                             <AssetLibraryCard
                                 key={asset.id}
@@ -150,40 +161,21 @@ export default function AssetLibraryPage({ params }: { params: Promise<{ categor
                 ) : null}
             </div>
 
-            {library === "character" ? (
-                <CharacterEntryDialog
-                    open={editorOpen}
-                    asset={editingAsset}
-                    libraryLabel={translate(libraryMeta.labelKey)}
-                    onClose={() => setEditorOpen(false)}
-                    onSave={persist}
-                />
-            ) : (
-                <LibraryEntryDialog
-                    open={editorOpen}
-                    asset={editingAsset}
-                    library={library}
-                    libraryLabel={translate(libraryMeta.labelKey)}
-                    onClose={() => setEditorOpen(false)}
-                    onSave={persist}
-                />
-            )}
-            {library === "character" ? (
-                <CharacterEntryDialog
-                    readOnly
-                    open={Boolean(previewAsset)}
-                    asset={previewAsset}
-                    libraryLabel={translate(libraryMeta.labelKey)}
-                    onClose={() => setPreviewAsset(null)}
-                />
-            ) : (
-                <AssetPreviewDialog
-                    asset={previewAsset}
-                    onClose={() => setPreviewAsset(null)}
-                    onCopy={() => previewAsset && copyAsset(previewAsset)}
-                    onDownload={() => previewAsset && downloadAsset(previewAsset)}
-                />
-            )}
+            <Dialog
+                open={editorOpen}
+                asset={editingAsset}
+                libraryLabel={translate(libraryMeta.labelKey)}
+                onClose={() => setEditorOpen(false)}
+                onSave={persist}
+            />
+            <Dialog
+                readOnly
+                open={Boolean(previewAsset)}
+                asset={previewAsset}
+                libraryLabel={translate(libraryMeta.labelKey)}
+                onClose={() => setPreviewAsset(null)}
+            />
+
             <Modal
                 title={translate("assets.deleteAsset")}
                 open={Boolean(deletingAsset)}
@@ -200,133 +192,5 @@ export default function AssetLibraryPage({ params }: { params: Promise<{ categor
                 </p>
             </Modal>
         </main>
-    );
-}
-
-function LibraryEntryDialog({
-    open,
-    asset,
-    library,
-    libraryLabel,
-    onClose,
-    onSave,
-}: {
-    open: boolean;
-    asset: Asset | null;
-    library: AssetLibrary;
-    libraryLabel: string;
-    onClose: () => void;
-    onSave: (value: Parameters<ReturnType<typeof useAssetStore.getState>["addAsset"]>[0]) => void;
-}) {
-    const translate = useTranslation();
-    const { message } = App.useApp();
-    const [form] = Form.useForm<LibraryFormValues>();
-    const imageInputRef = useRef<HTMLInputElement>(null);
-    const [imageDraft, setImageDraft] = useState<ImageAsset["data"] | null>(null);
-    const [uploading, setUploading] = useState(false);
-    const title = Form.useWatch("title", form) || "";
-
-    useEffect(() => {
-        if (!open) return;
-        setImageDraft(asset?.kind === "image" ? asset.data : null);
-        form.setFieldsValue({
-            title: asset?.title || "",
-            note: asset?.note || (asset?.kind === "text" ? asset.data.content : ""),
-            tags: asset?.tags || [],
-        });
-    }, [asset, form, open]);
-
-    const uploadContent = async (file?: File) => {
-        if (!file?.type.startsWith("image/")) return;
-        setUploading(true);
-        try {
-            const image = await uploadImage(file);
-            setImageDraft({
-                dataUrl: image.url,
-                storageKey: image.storageKey,
-                width: image.width,
-                height: image.height,
-                bytes: image.bytes,
-                mimeType: image.mimeType,
-                objectStorage: image.objectStorage,
-            });
-            if (!form.getFieldValue("title")) form.setFieldValue("title", file.name.replace(/\.[^.]+$/, ""));
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : translate("assets.failedToUploadAssetImage"));
-        } finally {
-            setUploading(false);
-        }
-    };
-
-    const save = async () => {
-        const values = await form.validateFields();
-        const note = values.note?.trim() || "";
-        if (!imageDraft && !note) {
-            message.error(translate("assets.libraryNeedImageOrDescription"));
-            return;
-        }
-        const common = {
-            library,
-            title: values.title.trim(),
-            coverUrl: imageDraft?.dataUrl || "",
-            tags: values.tags || [],
-            source: libraryLabel,
-            note,
-            metadata: { ...(asset?.metadata || {}), source: "asset-library", library },
-        };
-        if (imageDraft) onSave({ ...common, kind: "image", data: imageDraft });
-        else onSave({ ...common, kind: "text", coverUrl: "", data: { content: note } });
-    };
-
-    return (
-        <Modal
-            title={asset ? translate("assets.editAsset") : translate("assets.addLibraryEntry")}
-            open={open}
-            width={720}
-            okText={translate("assets.save")}
-            cancelText={translate("assets.cancel")}
-            confirmLoading={uploading}
-            mask={{ closable: true }}
-            destroyOnHidden
-            onOk={() => void save()}
-            onCancel={onClose}
-        >
-            <Form form={form} layout="vertical" requiredMark={false} className="pt-2">
-                <Form.Item name="title" label={<span className="block">{translate("assets.title")}</span>} rules={[{ required: true, message: translate("assets.enterATitle") }]}>
-                    <Input placeholder={translate("assets.aSearchableAssetName")} />
-                </Form.Item>
-                <Form.Item label={<span className="block">{translate("assets.libraryImage")}</span>}>
-                    <div className="flex flex-wrap items-center gap-3">
-                        <Button icon={<Upload className="size-4" />} loading={uploading} onClick={() => imageInputRef.current?.click()}>
-                            {translate("assets.selectImage")}
-                        </Button>
-                        {imageDraft ? (
-                            <Button onClick={() => setImageDraft(null)}>{translate("assets.removeLibraryImage")}</Button>
-                        ) : (
-                            <span className="studio-caption text-xs">{translate("assets.noImageSelected")}</span>
-                        )}
-                    </div>
-                    {imageDraft ? (
-                        <img src={imageDraft.dataUrl} alt={title || libraryLabel} className="mt-3 max-h-64 w-full rounded-lg object-contain" />
-                    ) : null}
-                </Form.Item>
-                <Form.Item name="note" label={<span className="block">{translate("assets.libraryDescription")}</span>}>
-                    <Input.TextArea rows={5} placeholder={translate("assets.libraryDescriptionPlaceholder")} />
-                </Form.Item>
-                <Form.Item name="tags" label={<span className="block">{translate("assets.tags")}</span>}>
-                    <Select mode="tags" tokenSeparators={[",", "，"]} placeholder={translate("assets.pressEnterToAdd")} />
-                </Form.Item>
-            </Form>
-            <input
-                ref={imageInputRef}
-                hidden
-                type="file"
-                accept="image/*"
-                onChange={(event) => {
-                    void uploadContent(event.target.files?.[0]);
-                    event.target.value = "";
-                }}
-            />
-        </Modal>
     );
 }

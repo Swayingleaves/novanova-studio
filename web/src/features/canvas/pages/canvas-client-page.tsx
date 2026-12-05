@@ -47,20 +47,27 @@ import { getDataUrlByteSize } from "@/features/generation/lib/image-utils";
 import { canvasThemes, type CanvasBackgroundMode } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";
 import { AssetPreviewDialog } from "@/features/assets/components/asset-preview-dialog";
+import { CharacterEntryDialog } from "@/app/(user)/assets/library/[category]/character-entry-dialog";
+import { ItemEntryDialog } from "@/app/(user)/assets/library/[category]/item-entry-dialog";
+import { SceneEntryDialog } from "@/app/(user)/assets/library/[category]/scene-entry-dialog";
+import { canvasAssetCardLabelKey } from "@/features/assets/lib/asset-library";
+import { firstCharacterPortrait } from "@/features/assets/lib/character-profile";
+import { firstItemCover, firstSceneCover } from "@/features/assets/lib/setting-profiles";
 import { downloadAsset } from "@/features/assets/lib/asset-download";
-import { useAssetStore } from "@/features/assets/stores/use-asset-store";
+import { useAssetStore, type Asset, type AssetLibrary } from "@/features/assets/stores/use-asset-store";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { cropDataUrl, splitDataUrl } from "../utils/canvas-image-data";
 import { fitNodeSize, nodeSizeFromRatio } from "../utils/canvas-node-size";
 import { App } from "antd";
 import type { OnConnectEnd, OnConnectStartParams } from "@xyflow/react";
-import { CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKGROUND_PADDING, createAudioNode, createBackgroundNode, getCanvasNodeTemplate } from "../constants";
+import { CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKGROUND_PADDING, createAssetCardNode, createAudioNode, createBackgroundNode, getCanvasNodeTemplate } from "../constants";
 import {
     applyCanvasNodeAttributes,
     clampSpeechLanguage,
     clampSpeechPitch,
     clampSpeechSpeed,
     clampSpeechVolume,
+    isAssetCardNode,
     isBackgroundNode,
     isDirectorDeskNode,
     isImageNode,
@@ -69,6 +76,7 @@ import {
     isVideoCompositionNode,
     isAudioNode,
     isVideoNode,
+    updateAssetCardNodeData,
     updateCanvasNodeExecution,
     updateCanvasNodeFrame,
     updateCanvasNodeTitle,
@@ -169,6 +177,7 @@ import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { applyCanvasAgentOps, type CanvasAgentOp, type CanvasAgentSnapshot } from "../utils/canvas-agent-ops";
 import { positionCanvasAgentAddNodeOps, type CanvasAgentToolResult } from "../utils/canvas-agent-tools";
 import { buildCanvasResourceReferences, buildNodeMentionReferences, getGenerationResourceNodes } from "../utils/canvas-resource-references";
+import { resolveAssetCardSnapshot } from "../utils/asset-card-references";
 import { synchronizeVideoNodeGenerationModes, readCanvasVideoNodeReferenceCounts, resolveVideoGenerationMode, resolveVideoNodeGenerationMode } from "../utils/canvas-video-node-mode";
 import {
     createStoryboardAssetGenerationState,
@@ -193,6 +202,8 @@ import {
     type CanvasAssistantAction,
     type CanvasAssistantMessage,
     type CanvasAssistantSession,
+    type CanvasAssetCardData,
+    type CanvasAssetCardNode,
     type CanvasConnection,
     type CanvasGenerationMode,
     type CanvasImageGenerationSettings,
@@ -501,8 +512,18 @@ function CanvasWorkspacePage() {
         }),
         [canvasDefaultModels.textModel, effectiveConfig, resolvedCanvasImageModel, resolvedCanvasTextModel, resolvedCanvasVideoModel],
     );
+    const videoNodeSupportsAudio = useCallback(
+        (node: CanvasDomainNode) => {
+            if (!isVideoNode(node)) return false;
+            const cfg = buildGenerationConfig(canvasEffectiveConfig, node, "video");
+            return Boolean(cfg.modelCapabilities.find((item) => item.model === cfg.model)?.capabilities.includes("audio-input"));
+        },
+        [canvasEffectiveConfig],
+    );
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
+    const [assetPickerDefaultTab, setAssetPickerDefaultTab] = useState<string | undefined>(undefined);
+    const [bindingAssetCardNodeId, setBindingAssetCardNodeId] = useState<string | null>(null);
     const [canvasAssetPickerOpen, setCanvasAssetPickerOpen] = useState(false);
     const [canvasAssetReplaceNodeId, setCanvasAssetReplaceNodeId] = useState<string | null>(null);
     const [navigationPanelState, setNavigationPanelState] = useState<CanvasNavigationPanelState | "hidden">("expanded");
@@ -586,6 +607,7 @@ function CanvasWorkspacePage() {
     const [isNodeDragging, setIsNodeDragging] = useState(false);
     const [storyboardWorkspaceNodeId, setStoryboardWorkspaceNodeId] = useState<string | null>(null);
     const [directorDeskWorkspaceNodeId, setDirectorDeskWorkspaceNodeId] = useState<string | null>(null);
+    const [openedAssetCardNodeId, setOpenedAssetCardNodeId] = useState<string | null>(null);
     const [storyboardVideoGenerationNodeId, setStoryboardVideoGenerationNodeId] = useState<string | null>(null);
     const [generatingStoryboardVideoNodeId, setGeneratingStoryboardVideoNodeId] = useState<string | null>(null);
     const [composingStoryboardNodeId, setComposingStoryboardNodeId] = useState<string | null>(null);
@@ -603,6 +625,7 @@ function CanvasWorkspacePage() {
     useEffect(() => {
         setNavigationPanelState("expanded");
         setPreviewAsset(null);
+        setOpenedAssetCardNodeId(null);
         agentTaskCreatedNodeIdsRef.current = [];
     }, [projectId]);
     const { start: startGenerationRequest, finish: finishGenerationRequest, stopByRunningId: stopRegisteredGenerationRequests, listTargetNodeIds: listGenerationTargetNodeIds, isRunning: isGenerationRunning } = useCanvasGenerationRequests();
@@ -986,11 +1009,12 @@ function CanvasWorkspacePage() {
     useEffect(() => {
         if (!projectLoaded) return;
         const previousCounts = previousVideoConnectedMediaCountRef.current;
-        const sync = synchronizeVideoNodeGenerationModes(nodesRef.current, connectionsRef.current, previousCounts);
+        const syncOptions = { assets, supportsAudioInput: videoNodeSupportsAudio };
+        const sync = synchronizeVideoNodeGenerationModes(nodesRef.current, connectionsRef.current, previousCounts, syncOptions);
         previousVideoConnectedMediaCountRef.current = sync.connectedMediaCounts;
         // 用函数式更新合并同一批次里其他副作用对节点的修改，避免覆盖合成节点刚同步好的输入列表。
-        if (sync.nodes !== nodesRef.current) setNodes((currentNodes) => synchronizeVideoNodeGenerationModes(currentNodes, connectionsRef.current, previousCounts).nodes);
-    }, [connections, nodes, projectLoaded]);
+        if (sync.nodes !== nodesRef.current) setNodes((currentNodes) => synchronizeVideoNodeGenerationModes(currentNodes, connectionsRef.current, previousCounts, syncOptions).nodes);
+    }, [assets, connections, nodes, projectLoaded, videoNodeSupportsAudio]);
 
     useEffect(() => {
         if (!projectLoaded || hydratingMedia || historyPausedRef.current) return;
@@ -1157,20 +1181,22 @@ function CanvasWorkspacePage() {
 
     /** 素材或连线新增时先检查增量，拒绝整次操作并保留现有画布。 */
     const readVideoReferenceAdditionIssue = useCallback((nextNodes: CanvasDomainNode[], nextConnections: CanvasConnection[]) => {
+        const liveAssets = useAssetStore.getState().assets;
         for (const node of nextNodes) {
             if (!isVideoNode(node)) continue;
             const config = buildGenerationConfig(canvasEffectiveConfig, node, "video");
             if (!readVideoModelConfiguration(config)?.isCustomModel) continue;
-            const previous = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, "");
-            const next = buildNodeGenerationContext(node.id, nextNodes, nextConnections, "");
+            const supportsAudioInput = videoNodeSupportsAudio(node);
+            const previous = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, "", { assets: liveAssets, supportsAudioInput });
+            const next = buildNodeGenerationContext(node.id, nextNodes, nextConnections, "", { assets: liveAssets, supportsAudioInput });
             if (next.imageCount <= previous.imageCount && next.videoCount <= previous.videoCount && next.audioCount <= previous.audioCount) continue;
             // 连线补齐参考内容后会按新的参考组合切换模式，校验必须使用切换后的模式，否则自定义模型会按旧模式拒绝接入。
-            const mode = resolveVideoNodeGenerationMode(node.generation.videoGenerationMode || "text-to-video", readCanvasVideoNodeReferenceCounts(node, nextNodes, nextConnections));
+            const mode = resolveVideoNodeGenerationMode(node.generation.videoGenerationMode || "text-to-video", readCanvasVideoNodeReferenceCounts(node, nextNodes, nextConnections, { assets: liveAssets, supportsAudioInput: videoNodeSupportsAudio }));
             const issue = readVideoGenerationConstraintIssue({ config, mode, imageCount: next.imageCount, videoCount: next.videoCount, audioCount: next.audioCount, addingReferences: true });
             if (issue) return issue;
         }
         return "";
-    }, [effectiveConfig]);
+    }, [canvasEffectiveConfig, videoNodeSupportsAudio]);
 
     const connectNodes = useCallback(
         (current: ConnectionHandle, targetNodeId: string) => {
@@ -1370,6 +1396,12 @@ function CanvasWorkspacePage() {
     const openedStoryboardNode = storyboardWorkspaceNode && isStoryboardNode(storyboardWorkspaceNode) ? storyboardWorkspaceNode : null;
     const directorDeskWorkspaceNode = directorDeskWorkspaceNodeId ? nodeById.get(directorDeskWorkspaceNodeId) : null;
     const openedDirectorDeskNode = directorDeskWorkspaceNode && isDirectorDeskNode(directorDeskWorkspaceNode) ? directorDeskWorkspaceNode : null;
+    const assetCardDetailNode = openedAssetCardNodeId ? nodeById.get(openedAssetCardNodeId) : null;
+    const openedAssetCardNode = assetCardDetailNode && isAssetCardNode(assetCardDetailNode) ? assetCardDetailNode : null;
+    const openedAssetCard = useMemo(
+        () => (openedAssetCardNode ? resolveAssetForCardNode(openedAssetCardNode, assets) : null),
+        [assets, openedAssetCardNode],
+    );
     const storyboardVideoGenerationNode = storyboardVideoGenerationNodeId ? nodeById.get(storyboardVideoGenerationNodeId) : null;
     const openedStoryboardVideoGenerationNode = storyboardVideoGenerationNode && isStoryboardNode(storyboardVideoGenerationNode) ? storyboardVideoGenerationNode : null;
     useEffect(() => {
@@ -1378,6 +1410,9 @@ function CanvasWorkspacePage() {
     useEffect(() => {
         if (directorDeskWorkspaceNodeId && !openedDirectorDeskNode) setDirectorDeskWorkspaceNodeId(null);
     }, [directorDeskWorkspaceNodeId, openedDirectorDeskNode]);
+    useEffect(() => {
+        if (openedAssetCardNodeId && !openedAssetCardNode) setOpenedAssetCardNodeId(null);
+    }, [openedAssetCardNode, openedAssetCardNodeId]);
     useEffect(() => {
         if (storyboardVideoGenerationNodeId && !openedStoryboardVideoGenerationNode) setStoryboardVideoGenerationNodeId(null);
     }, [openedStoryboardVideoGenerationNode, storyboardVideoGenerationNodeId]);
@@ -1438,8 +1473,8 @@ function CanvasWorkspacePage() {
     const promptPanelNode = dialogNode && dialogNode.id !== angleImageNode?.id && !selectionBox && !isStoryboardNode(dialogNode) && !isVideoCompositionNode(dialogNode) && !isDirectorDeskNode(dialogNode) ? dialogNode : null;
     const promptPanelCanGenerateWithoutPrompt = useMemo(() => {
         if (!promptPanelNode || !isImageNode(promptPanelNode) || !promptPanelNode.generation.settingGraph) return false;
-        return hasNodeGenerationInputs(promptPanelNode.id, nodes, connections);
-    }, [connections, nodes, promptPanelNode, translate.locale]);
+        return hasNodeGenerationInputs(promptPanelNode.id, nodes, connections, { assets });
+    }, [assets, connections, nodes, promptPanelNode, translate.locale]);
     const floatingPanelStyle = useMemo(() => {
         if (!promptPanelNode) return null;
         const canvasRect = containerRef.current?.getBoundingClientRect();
@@ -1514,13 +1549,20 @@ function CanvasWorkspacePage() {
     }, [activeNodeId, connections, translate.locale]);
 
     const resourceContextNodeId = dialogNodeId || activeNodeId;
-    const canvasResourceReferences = useMemo(() => buildCanvasResourceReferences(nodes, connections, resourceContextNodeId), [connections, nodes, resourceContextNodeId, translate.locale]);
+    const canvasResourceReferences = useMemo(() => {
+        const targetNode = resourceContextNodeId ? nodes.find((item) => item.id === resourceContextNodeId) : undefined;
+        return buildCanvasResourceReferences(nodes, connections, resourceContextNodeId, {
+            assets,
+            targetNode,
+            supportsAudioInput: targetNode ? videoNodeSupportsAudio(targetNode) : false,
+        });
+    }, [assets, connections, nodes, resourceContextNodeId, translate.locale, videoNodeSupportsAudio]);
     const resourceReferenceByNodeId = useMemo(() => new Map(canvasResourceReferences.map((reference) => [reference.nodeId, reference])), [canvasResourceReferences, translate.locale]);
     const mentionReferencesByNodeId = useMemo(() => {
         const map = new Map<string, ReturnType<typeof buildNodeMentionReferences>>();
-        nodes.forEach((node) => map.set(node.id, buildNodeMentionReferences(node, nodes, connections)));
+        nodes.forEach((node) => map.set(node.id, buildNodeMentionReferences(node, nodes, connections, { assets, supportsAudioInput: videoNodeSupportsAudio(node) })));
         return map;
-    }, [connections, nodes, translate.locale]);
+    }, [assets, connections, nodes, translate.locale, videoNodeSupportsAudio]);
     const cancelVideoCompositionTasksForDeletedNodes = useCallback(
         (nodeIds: Set<string>) => {
             const runningTasks = nodesRef.current
@@ -1681,6 +1723,36 @@ function CanvasWorkspacePage() {
         },
         [effectiveConfig.canvasImageCount, effectiveConfig.channels, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, getCanvasCenter, requestFocusNodes, resolvedCanvasImageModel, resolvedCanvasTextModel, resolvedCanvasVideoModel],
     );
+
+    const createAssetCard = useCallback(
+        (library: AssetLibrary, position?: CanvasPoint) => {
+            const targetPosition = position || getCanvasCenter();
+            const rawNode = createAssetCardNode({
+                id: `assetCard-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                title: translate(canvasAssetCardLabelKey(library)),
+                position: targetPosition,
+                assetCard: {
+                    assetId: "",
+                    library,
+                    tags: [],
+                },
+            });
+            const safePosition = findNonOverlappingCanvasNodePosition(nodesRef.current, rawNode.frame.position, rawNode.frame.width, rawNode.frame.height);
+            const positionedNode = updateCanvasNodeFrame(rawNode, { position: safePosition });
+            setNodes((prev) => [...prev, positionedNode]);
+            requestFocusNodes([positionedNode.id]);
+            setSelectedNodeIds(new Set([positionedNode.id]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(null);
+        },
+        [getCanvasCenter, requestFocusNodes, translate],
+    );
+
+    const openPickerForAssetCard = useCallback((node: CanvasAssetCardNode) => {
+        setBindingAssetCardNodeId(node.id);
+        setAssetPickerDefaultTab(`library:${node.assetCard.library}`);
+        setAssetPickerOpen(true);
+    }, []);
 
     const createFirstLastFrameVideoTemplateNodes = useCallback((position: CanvasPoint) => {
         let serial = 0;
@@ -2682,6 +2754,10 @@ function CanvasWorkspacePage() {
 
     const handleNodeTitleChange = useCallback((nodeId: string, title: string) => {
         setNodes((prev) => prev.map((node) => (node.id === nodeId ? updateCanvasNodeTitle(node, title) : node)));
+    }, []);
+
+    const handleUpdateAssetCard = useCallback((nodeId: string, patch: Partial<CanvasAssetCardData>) => {
+        setNodes((prev) => prev.map((node) => (node.id === nodeId && isAssetCardNode(node) ? updateAssetCardNodeData(node, patch) : node)));
     }, []);
 
     const handleBackgroundColorChange = useCallback((node: CanvasBackgroundNode, color: string) => {
@@ -4553,7 +4629,7 @@ function CanvasWorkspacePage() {
                 message.warning(translate("canvas.canvasAgentIsBusyWaitForCompletion"));
                 return;
             }
-            const effectivePrompt = resolveNodeGenerationPrompt(nodeId, nodesRef.current, connectionsRef.current, prompt, true);
+            const effectivePrompt = resolveNodeGenerationPrompt(nodeId, nodesRef.current, connectionsRef.current, prompt, true, { assets: useAssetStore.getState().assets });
             if (!effectivePrompt) {
                 message.warning(translate("canvas.enterAGenerationDescriptionOrConnectAnUpstreamNode"));
                 return;
@@ -4668,8 +4744,12 @@ function CanvasWorkspacePage() {
             const editingTextNode = mode === "text" && Boolean(sourceTextContent);
             let generationContext: Awaited<ReturnType<typeof hydrateNodeGenerationContext>>;
             try {
+                const liveAssets = useAssetStore.getState().assets;
                 generationContext = await hydrateNodeGenerationContext(
-                    buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt),
+                    buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt, {
+                        assets: liveAssets,
+                        supportsAudioInput: sourceNode ? videoNodeSupportsAudio(sourceNode) : false,
+                    }),
                     mode,
                 );
             } catch (error) {
@@ -5287,7 +5367,11 @@ function CanvasWorkspacePage() {
                 return failedCanvasGenerationResult(node.id, canvasError("configuration", translate("canvas.incompleteModelConfiguration")));
             }
 
-            const retryContext = buildNodeGenerationContext(sourceNode.id, nodesRef.current, connectionsRef.current, readCanvasNodePrompt(sourceNode));
+            const liveAssets = useAssetStore.getState().assets;
+            const retryContext = buildNodeGenerationContext(sourceNode.id, nodesRef.current, connectionsRef.current, readCanvasNodePrompt(sourceNode), {
+                assets: liveAssets,
+                supportsAudioInput: videoNodeSupportsAudio(sourceNode),
+            });
             if (retryMode !== "video" && retryContext.referenceAudios.length) {
                 message.error(translate("canvas.audioInputRequiresAVideoNode"));
                 return failedCanvasGenerationResult(node.id, canvasError("configuration", translate("canvas.audioInputRequiresAVideoNode")));
@@ -5306,7 +5390,7 @@ function CanvasWorkspacePage() {
                     : useReferenceImages
                       ? context?.referenceImages.length
                           ? context.referenceImages
-                          : sourceNodeReferenceImages(batchRoot || sourceNode)
+                          : sourceNodeReferenceImages(batchRoot || sourceNode, liveAssets)
                       : [];
             if (useReferenceImages && !retryReferenceImages) {
                 message.error(translate("canvas.referenceImageLostCannotRetry"));
@@ -5546,6 +5630,44 @@ function CanvasWorkspacePage() {
 
     const handleAssetInsert = useCallback(
         (payload: InsertAssetPayload) => {
+            if (bindingAssetCardNodeId) {
+                const targetId = bindingAssetCardNodeId;
+                setNodes((prev) =>
+                    prev.map((node) => {
+                        if (node.id !== targetId || !isAssetCardNode(node)) return node;
+                        const nextAssetCard = buildAssetCardDataFromPayload(payload, node.assetCard.library);
+                        return { ...node, assetCard: nextAssetCard, title: payload.title || node.title };
+                    }),
+                );
+                requestFocusNodes([targetId]);
+                setSelectedNodeIds(new Set([targetId]));
+                setBindingAssetCardNodeId(null);
+                setAssetPickerDefaultTab(undefined);
+                setAssetPickerOpen(false);
+                return;
+            }
+            if (payload.library) {
+                const spec = getCanvasNodeTemplate("assetCard");
+                const center = screenToCanvas((containerRef.current?.getBoundingClientRect().left || 0) + size.width / 2, (containerRef.current?.getBoundingClientRect().top || 0) + size.height / 2);
+                const id = `assetCard-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                const position = findNonOverlappingCanvasNodePosition(
+                    nodesRef.current,
+                    { x: center.x - spec.width / 2, y: center.y - spec.height / 2 },
+                    spec.width,
+                    spec.height,
+                );
+                const node = createAssetCardNode({
+                    id,
+                    title: payload.title,
+                    position,
+                    assetCard: buildAssetCardDataFromPayload(payload, payload.library),
+                });
+                setNodes((prev) => [...prev, node]);
+                requestFocusNodes([id]);
+                setSelectedNodeIds(new Set([id]));
+                setAssetPickerOpen(false);
+                return;
+            }
             if (payload.kind === "text") {
                 insertAssistantText(payload.content);
             } else if (payload.kind === "video") {
@@ -5570,7 +5692,7 @@ function CanvasWorkspacePage() {
             }
             setAssetPickerOpen(false);
         },
-        [insertAssistantImage, insertAssistantText, requestFocusNodes, screenToCanvas, size.height, size.width],
+        [bindingAssetCardNodeId, insertAssistantImage, insertAssistantText, requestFocusNodes, screenToCanvas, size.height, size.width],
     );
 
     const handleCanvasAssetSelect = useCallback(
@@ -5924,7 +6046,7 @@ function CanvasWorkspacePage() {
         const pitch = clampSpeechPitch(node.content.pitch);
         const volume = clampSpeechVolume(node.content.volume);
         const language = clampSpeechLanguage(node.content.language);
-        const speechContext = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, text);
+        const speechContext = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, text, { assets: useAssetStore.getState().assets });
         void (async () => {
             const referenceImages = await ensureVideoReferenceImagesObjectStorage(speechContext.referenceImages);
             if (!referenceImages) return;
@@ -6045,6 +6167,9 @@ function CanvasWorkspacePage() {
             },
             onOpenStoryboard: (node) => setStoryboardWorkspaceNodeId(node.id),
             onOpenDirectorDesk: (node) => setDirectorDeskWorkspaceNodeId(node.id),
+            onOpenAssetCard: (node) => setOpenedAssetCardNodeId(node.id),
+            onPickAssetForCard: openPickerForAssetCard,
+            onUpdateAssetCard: handleUpdateAssetCard,
             onStoryboardInstructionChange: handleStoryboardInstructionChange,
             onStoryboardVisualStyleChange: handleStoryboardVisualStyleChange,
             onStoryboardModelChange: handleStoryboardModelChange,
@@ -6107,6 +6232,8 @@ function CanvasWorkspacePage() {
             handleComposeVideo,
             handleNodeContentChange,
             handleNodeTitleChange,
+            handleUpdateAssetCard,
+            openPickerForAssetCard,
             handleRetryNode,
             handleStoryboardInstructionChange,
             handleStoryboardVisualStyleChange,
@@ -6572,6 +6699,7 @@ function CanvasWorkspacePage() {
                         setRepaintNodeId(node.id);
                         setToolbarNodeId(null);
                     }}
+                    onOpenAssetCard={(node) => setOpenedAssetCardNodeId(node.id)}
                     onDelete={(node) => confirmDeleteNodes(new Set([node.id]))}
                 />
 
@@ -6627,10 +6755,12 @@ function CanvasWorkspacePage() {
                     previewNode={previewNode}
                     clearConfirmOpen={clearConfirmOpen}
                     assetPickerOpen={assetPickerOpen}
+                    assetPickerDefaultTab={assetPickerDefaultTab}
                     canvasAssetPickerOpen={canvasAssetPickerOpen}
                     canvasAssets={navigationAssets.filter((asset): asset is Extract<CanvasNavigationAsset, { source: "storyboard" }> => asset.source === "storyboard" && Boolean(asset.asset.image?.source))}
                     onCloseContextMenu={() => setContextMenu(null)}
                     onCreateNode={createNode}
+                    onCreateAssetCard={createAssetCard}
                     onCreateFirstLastFrameVideoTemplate={createFirstLastFrameVideoTemplateNodes}
                     onDuplicateNode={duplicateNode}
                     onAddToBackground={addToBackgroundBoard}
@@ -6657,6 +6787,8 @@ function CanvasWorkspacePage() {
                     onInsertAsset={handleAssetInsert}
                     onCloseAssetPicker={() => {
                         setAssetPickerOpen(false);
+                        setBindingAssetCardNodeId(null);
+                        setAssetPickerDefaultTab(undefined);
                     }}
                     onSelectCanvasAsset={handleCanvasAssetSelect}
                     onCloseCanvasAssetPicker={() => {
@@ -6691,6 +6823,42 @@ function CanvasWorkspacePage() {
             />
             {openedDirectorDeskNode ? (
                 <DirectorDeskWorkspace projectId={projectId} open node={openedDirectorDeskNode} onClose={() => setDirectorDeskWorkspaceNodeId(null)} onChangeProject={handleDirectorDeskProjectChange} onChangeSettings={handleDirectorDeskSettingsChange} onImageExported={handleDirectorDeskImageExported} onVideoExported={handleDirectorDeskVideoExported} />
+            ) : null}
+            {openedAssetCardNode && openedAssetCard ? (
+                (openedAssetCard.library || openedAssetCardNode.assetCard.library) === "character" ? (
+                    <CharacterEntryDialog
+                        readOnly
+                        open
+                        asset={openedAssetCard}
+                        libraryLabel={translate(canvasAssetCardLabelKey("character"))}
+                        onClose={() => setOpenedAssetCardNodeId(null)}
+                    />
+                ) : (openedAssetCard.library || openedAssetCardNode.assetCard.library) === "item" ? (
+                    <ItemEntryDialog
+                        readOnly
+                        open
+                        asset={openedAssetCard}
+                        libraryLabel={translate(canvasAssetCardLabelKey("item"))}
+                        onClose={() => setOpenedAssetCardNodeId(null)}
+                    />
+                ) : (openedAssetCard.library || openedAssetCardNode.assetCard.library) === "scene" ? (
+                    <SceneEntryDialog
+                        readOnly
+                        open
+                        asset={openedAssetCard}
+                        libraryLabel={translate(canvasAssetCardLabelKey("scene"))}
+                        onClose={() => setOpenedAssetCardNodeId(null)}
+                    />
+                ) : (
+                    <AssetPreviewDialog
+                        asset={openedAssetCard}
+                        onClose={() => setOpenedAssetCardNodeId(null)}
+                        onCopy={() => {
+                            if (openedAssetCard.kind === "text") copyText(openedAssetCard.data.content, translate("canvas.textCopied"));
+                        }}
+                        onDownload={() => downloadAsset(openedAssetCard)}
+                    />
+                )
             ) : null}
             <StoryboardVideoGenerationModal
                 open={Boolean(openedStoryboardVideoGenerationNode)}
@@ -7210,6 +7378,13 @@ async function hydrateCanvasNode(node: CanvasDomainNode): Promise<CanvasDomainNo
         return updateStoryboardNodeData(node, { assets });
     }
     if (isVideoCompositionNode(node) || isDirectorDeskNode(node) || isBackgroundNode(node)) return node;
+    if (isAssetCardNode(node)) {
+        const cover = node.assetCard.cover;
+        if (!cover?.storageKey) return node;
+        return updateAssetCardNodeData(node, {
+            cover: { ...cover, source: await resolveImageUrl(cover.storageKey, cover.source) },
+        });
+    }
     const source = node.content.source;
     if (isVideoNode(node) || isAudioNode(node)) {
         const mediaNode = node.content.storageKey ? applyCanvasNodeAttributes(node, { content: await resolveMediaUrl(node.content.storageKey, source) }) : node;
@@ -7240,6 +7415,9 @@ function mergeHydratedMedia(currentNodes: CanvasDomainNode[], hydratedNodes: Can
         }
         if (isAudioNode(node) && isAudioNode(hydrated)) {
             return applyCanvasNodeAttributes(node, { content: hydrated.content.source });
+        }
+        if (isAssetCardNode(node) && isAssetCardNode(hydrated)) {
+            return updateAssetCardNodeData(node, { cover: hydrated.assetCard.cover });
         }
         return node;
     });
@@ -7607,7 +7785,21 @@ function validateStoryboardComposition(shots: CanvasStoryboardShot[], assets: Ca
     return null;
 }
 
-function sourceNodeReferenceImages(node: CanvasDomainNode | null): ReferenceImage[] {
+function sourceNodeReferenceImages(node: CanvasDomainNode | null, assets?: readonly Asset[]): ReferenceImage[] {
+    if (node && isAssetCardNode(node)) {
+        const cover = resolveAssetCardSnapshot(node, assets).portraitCover;
+        if (!cover?.source) return [];
+        return [
+            {
+                id: node.id,
+                name: `${node.title || node.id}.png`,
+                type: cover.mimeType || "image/png",
+                dataUrl: cover.source,
+                storageKey: cover.storageKey,
+                objectStorage: cover.objectStorage,
+            },
+        ];
+    }
     if (!node || !isImageNode(node) || !node.content.source) return [];
     return [
         {
@@ -7619,6 +7811,85 @@ function sourceNodeReferenceImages(node: CanvasDomainNode | null): ReferenceImag
             objectStorage: node.content.objectStorage,
         },
     ];
+}
+
+function buildAssetCardDataFromPayload(payload: InsertAssetPayload, fallbackLibrary: AssetLibrary): CanvasAssetCardData {
+    const library = payload.library || fallbackLibrary;
+    const libraryImage =
+        library === "character"
+            ? firstCharacterPortrait(payload.characterProfile)
+            : library === "item"
+              ? firstItemCover(payload.itemProfile)
+              : firstSceneCover(payload.sceneProfile);
+    const cover =
+        payload.kind === "image"
+            ? {
+                  source: payload.dataUrl,
+                  storageKey: payload.storageKey,
+                  mimeType: payload.mimeType,
+                  objectStorage: payload.objectStorage,
+              }
+            : libraryImage?.dataUrl
+              ? {
+                    source: libraryImage.dataUrl,
+                    storageKey: libraryImage.storageKey,
+                    mimeType: libraryImage.mimeType,
+                    bytes: libraryImage.bytes,
+                    objectStorage: libraryImage.objectStorage,
+                }
+              : undefined;
+    return {
+        assetId: payload.assetId || "",
+        library,
+        note: payload.note ?? (payload.kind === "text" ? payload.content : undefined),
+        tags: payload.tags || [],
+        cover,
+        characterProfile: payload.characterProfile,
+        itemProfile: payload.itemProfile,
+        sceneProfile: payload.sceneProfile,
+    };
+}
+
+function resolveAssetForCardNode(node: CanvasAssetCardNode, assets: readonly Asset[]): Asset {
+    const live = node.assetCard.assetId ? assets.find((item) => item.id === node.assetCard.assetId) : undefined;
+    if (live) {
+        return { ...live, title: node.title || live.title };
+    }
+    const { assetId, library, note, tags, cover, characterProfile, itemProfile, sceneProfile } = node.assetCard;
+    const now = new Date().toISOString();
+    const base = {
+        id: assetId || node.id,
+        title: node.title || translate(canvasAssetCardLabelKey(library)),
+        coverUrl: cover?.source || "",
+        tags: tags || [],
+        note,
+        library,
+        characterProfile,
+        itemProfile,
+        sceneProfile,
+        createdAt: now,
+        updatedAt: now,
+    };
+    if (cover?.source) {
+        return {
+            ...base,
+            kind: "image",
+            data: {
+                dataUrl: cover.source,
+                storageKey: cover.storageKey,
+                width: node.frame.naturalWidth || 0,
+                height: node.frame.naturalHeight || 0,
+                bytes: cover.bytes || 0,
+                mimeType: cover.mimeType || "image/png",
+                objectStorage: cover.objectStorage,
+            },
+        };
+    }
+    return {
+        ...base,
+        kind: "text",
+        data: { content: note || base.title },
+    };
 }
 
 function uniqueReferenceImages(images: ReferenceImage[]) {

@@ -1,4 +1,5 @@
 import { characterProfileSearchText } from "./character-profile.ts";
+import { itemProfileSearchText, sceneProfileSearchText } from "./setting-profiles.ts";
 import type { Asset, AssetKind, AssetLibrary } from "../stores/use-asset-store";
 
 export type AssetQuery = {
@@ -36,5 +37,17 @@ export function paginateAssets(assets: readonly Asset[], requestedPage: number, 
 
 export function createAssetSearchText(asset: Asset): string {
     const content = asset.kind === "text" ? asset.data.content : asset.data.mimeType;
-    return [asset.title, asset.source, asset.note, ...asset.tags, content, characterProfileSearchText(asset.characterProfile)].filter(Boolean).join(" ").toLocaleLowerCase("zh-CN");
+    return [
+        asset.title,
+        asset.source,
+        asset.note,
+        ...asset.tags,
+        content,
+        characterProfileSearchText(asset.characterProfile),
+        itemProfileSearchText(asset.itemProfile),
+        sceneProfileSearchText(asset.sceneProfile),
+    ]
+        .filter(Boolean)
+        .join(" ")
+        .toLocaleLowerCase("zh-CN");
 }

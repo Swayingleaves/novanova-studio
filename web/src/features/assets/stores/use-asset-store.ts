@@ -15,6 +15,9 @@ export type AssetLibrary = "character" | "item" | "scene";
 /** 人物库形象：默认，以及开启年龄后的少年、中年、老年。 */
 export type CharacterStageKey = "default" | "youth" | "middle" | "elder";
 export const CHARACTER_STAGE_KEYS = ["default", "youth", "middle", "elder"] as const satisfies readonly CharacterStageKey[];
+/** 场景设定昼夜状态：默认，以及开启昼夜后的日景、夜景。 */
+export type SceneStageKey = "default" | "day" | "night";
+export const SCENE_STAGE_KEYS = ["default", "day", "night"] as const satisfies readonly SceneStageKey[];
 
 /** 人物阶段里的一张图片。 */
 export type CharacterStageImage = {
@@ -57,6 +60,49 @@ export type CharacterProfile = {
     ageStagesEnabled?: boolean;
     stages: Partial<Record<CharacterStageKey, CharacterStage>>;
 };
+
+/** 物品设定资料。只在物品设定素材上使用。 */
+export type ItemProfile = {
+    /** 物品主图（特写外观）。 */
+    mainImage?: CharacterStageImage;
+    /** 物品三视图（结构与比例关系）。 */
+    threeViewSheet?: CharacterStageImage;
+    /** 类别，例如武器、配饰、载具、信物。 */
+    category?: string;
+    /** 材质与质感描述。 */
+    material?: string;
+    /** 尺寸与参考比例描述。 */
+    dimensions?: string;
+    /** 外观与使用说明。 */
+    note?: string;
+};
+
+/** 某一个昼夜状态的完整场景设定。各状态互不影响。 */
+export type SceneStage = {
+    /** 全景主图（建立镜头/封面）。 */
+    panorama?: CharacterStageImage;
+    /** 正视角。 */
+    frontView?: CharacterStageImage;
+    /** 侧视角。 */
+    sideView?: CharacterStageImage;
+    /** 俯视角。 */
+    topView?: CharacterStageImage;
+    /** 空间类型：indoor 室内、outdoor 室外、semiOutdoor 半室外。 */
+    spaceType?: string;
+    /** 光线色调。 */
+    lighting?: string;
+    /** 天气氛围。 */
+    weather?: string;
+    /** 陈设与环境说明。 */
+    note?: string;
+};
+
+/** 场景设定资料。只在场景设定素材上使用。 */
+export type SceneProfile = {
+    /** 为 true 时除默认外再编辑日景、夜景。 */
+    timeStagesEnabled?: boolean;
+    stages: Partial<Record<SceneStageKey, SceneStage>>;
+};
 export type TextAsset = AssetBase<"text"> & { data: { content: string } };
 export type ImageAsset = AssetBase<"image"> & { data: { dataUrl: string; storageKey?: string; width: number; height: number; bytes: number; mimeType: string; objectStorage?: ObjectStorageFile } };
 export type VideoAsset = AssetBase<"video"> & { data: { url: string; storageKey?: string; width: number; height: number; bytes: number; mimeType: string; objectStorage?: ObjectStorageFile } };
@@ -72,6 +118,8 @@ type AssetBase<T extends AssetKind> = {
     note?: string;
     library?: AssetLibrary;
     characterProfile?: CharacterProfile;
+    itemProfile?: ItemProfile;
+    sceneProfile?: SceneProfile;
     createdAt: string;
     updatedAt: string;
     metadata?: Record<string, unknown>;
@@ -148,8 +196,10 @@ async function hydrateAsset(asset: Asset): Promise<Asset> {
             data: { ...next.data, dataUrl },
         };
     }
-    if (!next.characterProfile) return next;
-    return { ...next, characterProfile: await hydrateCharacterProfile(next.characterProfile) };
+    if (next.characterProfile) next = { ...next, characterProfile: await hydrateCharacterProfile(next.characterProfile) };
+    if (next.itemProfile) next = { ...next, itemProfile: await transformItemProfileImages(next.itemProfile, hydrateStageImage) };
+    if (next.sceneProfile) next = { ...next, sceneProfile: await transformSceneProfileImages(next.sceneProfile, hydrateStageImage) };
+    return next;
 }
 
 async function persistAsset(asset: Asset, onSaved?: (asset: Asset) => void) {
@@ -177,8 +227,40 @@ async function normalizeAssetMedia(asset: Asset): Promise<Asset> {
         const video = await uploadMediaFile(nextAsset.data.url, "video");
         nextAsset = { ...nextAsset, data: { ...nextAsset.data, url: video.url, storageKey: video.storageKey, width: video.width || nextAsset.data.width, height: video.height || nextAsset.data.height, bytes: video.bytes, mimeType: video.mimeType, objectStorage: video.objectStorage } };
     }
-    if (!nextAsset.characterProfile) return nextAsset;
-    return { ...nextAsset, characterProfile: await normalizeCharacterProfile(nextAsset.characterProfile) };
+    if (nextAsset.characterProfile) nextAsset = { ...nextAsset, characterProfile: await normalizeCharacterProfile(nextAsset.characterProfile) };
+    if (nextAsset.itemProfile) nextAsset = { ...nextAsset, itemProfile: await transformItemProfileImages(nextAsset.itemProfile, normalizeStageImage) };
+    if (nextAsset.sceneProfile) nextAsset = { ...nextAsset, sceneProfile: await transformSceneProfileImages(nextAsset.sceneProfile, normalizeStageImage) };
+    return nextAsset;
+}
+
+async function transformItemProfileImages(
+    profile: ItemProfile,
+    transform: (image?: CharacterStageImage) => Promise<CharacterStageImage | undefined>,
+): Promise<ItemProfile> {
+    return {
+        ...profile,
+        mainImage: await transform(profile.mainImage),
+        threeViewSheet: await transform(profile.threeViewSheet),
+    };
+}
+
+async function transformSceneProfileImages(
+    profile: SceneProfile,
+    transform: (image?: CharacterStageImage) => Promise<CharacterStageImage | undefined>,
+): Promise<SceneProfile> {
+    const stages: SceneProfile["stages"] = {};
+    for (const key of SCENE_STAGE_KEYS) {
+        const stage = profile.stages[key];
+        if (!stage) continue;
+        stages[key] = {
+            ...stage,
+            panorama: await transform(stage.panorama),
+            frontView: await transform(stage.frontView),
+            sideView: await transform(stage.sideView),
+            topView: await transform(stage.topView),
+        };
+    }
+    return { timeStagesEnabled: profile.timeStagesEnabled, stages };
 }
 
 async function normalizeCharacterProfile(profile: CharacterProfile): Promise<CharacterProfile> {

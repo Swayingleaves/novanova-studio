@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createImageNode, createTextNode, createVideoCompositionNode, createVideoNode } from "../constants.ts";
+import { createAssetCardNode, createImageNode, createTextNode, createVideoCompositionNode, createVideoNode } from "../constants.ts";
 import { buildCanvasResourceReferences, buildNodeMentionReferences, buildNodeGenerationReferences } from "./canvas-resource-references.ts";
 
 test("视频节点可从持久化生成配置恢复参考图", () => {
@@ -134,4 +134,134 @@ test("@引用候选包含当前画布有效资产且已引用项按连线顺序�
         { nodeId: imageA.id, active: true },
         { nodeId: text.id, active: false },
     ]);
+});
+
+test("设定卡节点接入目标生成节点时可提供图片或文本参考", () => {
+    const characterCard = createAssetCardNode({
+        id: "card-char",
+        title: "林夕",
+        position: { x: 0, y: 0 },
+        assetCard: { assetId: "a1", library: "character", tags: [], cover: { source: "https://example.com/linxi.png" } },
+    });
+    const sceneCard = createAssetCardNode({
+        id: "card-scene",
+        title: "雨夜古巷",
+        position: { x: 100, y: 0 },
+        assetCard: { assetId: "a2", library: "scene", tags: [], note: "青石板路与红灯笼" },
+    });
+    const target = createImageNode({ id: "target-img", position: { x: 300, y: 0 } });
+    const connections = [
+        { id: "char-target", source: { nodeId: characterCard.id }, target: { nodeId: target.id } },
+        { id: "scene-target", source: { nodeId: sceneCard.id }, target: { nodeId: target.id } },
+    ];
+
+    const references = buildNodeMentionReferences(target, [characterCard, sceneCard, target], connections);
+
+    assert.deepEqual(
+        references.map((reference) => ({ nodeId: reference.nodeId, kind: reference.kind, previewUrl: reference.previewUrl, text: reference.text })),
+        [
+            { nodeId: characterCard.id, kind: "image", previewUrl: "https://example.com/linxi.png", text: undefined },
+            { nodeId: sceneCard.id, kind: "text", previewUrl: undefined, text: "青石板路与红灯笼" },
+        ],
+    );
+});
+
+test("人物设定卡接入生图与全能参考视频节点时展开四视图和角色音色引用", () => {
+    const characterCard = createAssetCardNode({
+        id: "card-char",
+        title: "林夕",
+        position: { x: 0, y: 0 },
+        assetCard: {
+            assetId: "a1",
+            library: "character",
+            tags: [],
+            cover: { source: "https://example.com/linxi-portrait.png" },
+            characterProfile: {
+                stages: {
+                    default: {
+                        portrait: { dataUrl: "https://example.com/linxi-portrait.png", width: 512, height: 512, bytes: 100, mimeType: "image/png" },
+                        fourViewSheet: { dataUrl: "https://example.com/linxi-4view.png", width: 1024, height: 1024, bytes: 200, mimeType: "image/png" },
+                        voice: { url: "https://example.com/linxi-voice.mp3", mimeType: "audio/mpeg", bytes: 300 },
+                    },
+                },
+            },
+        },
+    });
+    const imageTarget = createImageNode({ id: "target-img", position: { x: 300, y: 0 } });
+    const videoTarget = createVideoNode({ id: "target-vid", position: { x: 300, y: 200 } });
+    videoTarget.generation.videoGenerationMode = "reference-to-video";
+
+    const imageReferences = buildNodeMentionReferences(imageTarget, [characterCard, imageTarget], [{ id: "c1", source: { nodeId: characterCard.id }, target: { nodeId: imageTarget.id } }]);
+    assert.deepEqual(
+        imageReferences.map((item) => ({ nodeId: item.nodeId, kind: item.kind, label: item.label, previewUrl: item.previewUrl })),
+        [
+            { nodeId: characterCard.id, kind: "image", label: "图片1", previewUrl: "https://example.com/linxi-portrait.png" },
+            { nodeId: characterCard.id, kind: "image", label: "图片2", previewUrl: "https://example.com/linxi-4view.png" },
+        ],
+    );
+
+    const videoReferences = buildNodeMentionReferences(
+        videoTarget,
+        [characterCard, videoTarget],
+        [{ id: "c2", source: { nodeId: characterCard.id }, target: { nodeId: videoTarget.id } }],
+        { supportsAudioInput: true },
+    );
+    assert.deepEqual(
+        videoReferences.map((item) => ({ nodeId: item.nodeId, kind: item.kind, label: item.label, previewUrl: item.previewUrl })),
+        [
+            { nodeId: characterCard.id, kind: "image", label: "图片1", previewUrl: "https://example.com/linxi-portrait.png" },
+            { nodeId: characterCard.id, kind: "image", label: "图片2", previewUrl: "https://example.com/linxi-4view.png" },
+            { nodeId: characterCard.id, kind: "audio", label: "音频1", previewUrl: "https://example.com/linxi-voice.mp3" },
+        ],
+    );
+});
+
+test("物品与场景设定卡接入图片节点时正确展开三视图和多视角引用", () => {
+    const itemCard = createAssetCardNode({
+        id: "card-item",
+        title: "怀表",
+        position: { x: 0, y: 0 },
+        assetCard: {
+            assetId: "i1",
+            library: "item",
+            tags: [],
+            itemProfile: {
+                mainImage: { dataUrl: "https://example.com/watch-main.png", width: 800, height: 800, bytes: 100, mimeType: "image/png" },
+                threeViewSheet: { dataUrl: "https://example.com/watch-3view.png", width: 1200, height: 800, bytes: 200, mimeType: "image/png" },
+            },
+        },
+    });
+    const sceneCard = createAssetCardNode({
+        id: "card-scene",
+        title: "火车站台",
+        position: { x: 100, y: 0 },
+        assetCard: {
+            assetId: "s1",
+            library: "scene",
+            tags: [],
+            sceneProfile: {
+                stages: {
+                    default: {
+                        panorama: { dataUrl: "https://example.com/station-pano.png", width: 1920, height: 1080, bytes: 200, mimeType: "image/png" },
+                        frontView: { dataUrl: "https://example.com/station-front.png", width: 1920, height: 1080, bytes: 200, mimeType: "image/png" },
+                    },
+                },
+            },
+        },
+    });
+    const target = createImageNode({ id: "target-img", position: { x: 400, y: 0 } });
+    const references = buildNodeMentionReferences(target, [itemCard, sceneCard, target], [
+        { id: "c1", source: { nodeId: itemCard.id }, target: { nodeId: target.id } },
+        { id: "c2", source: { nodeId: sceneCard.id }, target: { nodeId: target.id } },
+    ]);
+
+    assert.deepEqual(
+        references.map((item) => ({ nodeId: item.nodeId, kind: item.kind, label: item.label, previewUrl: item.previewUrl })),
+        [
+            { nodeId: itemCard.id, kind: "image", label: "图片1", previewUrl: "https://example.com/watch-main.png" },
+            { nodeId: itemCard.id, kind: "image", label: "图片2", previewUrl: "https://example.com/watch-3view.png" },
+            { nodeId: sceneCard.id, kind: "image", label: "图片3", previewUrl: "https://example.com/station-pano.png" },
+            { nodeId: sceneCard.id, kind: "image", label: "图片4", previewUrl: "https://example.com/station-front.png" },
+        ],
+    );
 });

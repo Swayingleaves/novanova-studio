@@ -249,10 +249,10 @@ export function CanvasNodePromptPanel({
     const editorReferences = useMemo(() => {
         const references = [...displayReferences.map((item) => item.reference), ...mentionReferences.filter((reference) => reference.kind === "text")];
         if (!pendingMentionReference) return references;
-        const hasReference = references.some((reference) => reference.nodeId === pendingMentionReference.nodeId);
+        const hasReference = references.some((reference) => reference.id === pendingMentionReference.id);
         if (!hasReference) return [...references, pendingMentionReference];
         // 连线刷新后可能重新计算编号，暂时保留用户刚插入的标签，避免芯片退化为普通文本。
-        return references.map((reference) => (reference.nodeId === pendingMentionReference.nodeId ? { ...reference, label: pendingMentionReference.label, active: true } : reference));
+        return references.map((reference) => (reference.id === pendingMentionReference.id ? { ...reference, label: pendingMentionReference.label, active: true } : reference));
     }, [mentionReferences, displayReferences, pendingMentionReference, translate.locale]);
     useEffect(() => {
         if (pendingMentionReference && !prompt.includes(pendingMentionReference.label)) setPendingMentionReference(null);
@@ -478,7 +478,7 @@ export function CanvasNodePromptPanel({
                     <div className="thin-scrollbar flex min-w-0 gap-2 overflow-x-auto pb-1">
                         {displayReferences.map(({ reference, canInsert }, index) => (
                             <ReferenceContentItem
-                                key={reference.nodeId}
+                                key={reference.id}
                                 reference={reference}
                                 index={index + 1}
                                 canInsert={canInsert}
@@ -1096,7 +1096,7 @@ function MentionAssetGroup({
             </p>
             {items.map((reference) => {
                 const index = flatItems.indexOf(reference);
-                return <MentionAssetOption key={reference.nodeId} reference={reference} selected={reference.active} highlighted={index === activeIndex} theme={theme} onSelect={() => onSelect(reference)} onHighlight={() => onHighlight(index)} />;
+                return <MentionAssetOption key={reference.id} reference={reference} selected={reference.active} highlighted={index === activeIndex} theme={theme} onSelect={() => onSelect(reference)} onHighlight={() => onHighlight(index)} />;
             })}
         </div>
     );

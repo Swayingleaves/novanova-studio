@@ -11,7 +11,7 @@ import type { CanvasTheme, CanvasBackgroundMode } from "@/shared/lib/canvas-them
 import { useCanvasTheme } from "../components/canvas-theme-provider";
 import { readCanvasLastUsedGenerationSettings } from "../services/canvas-last-used-generation-settings";
 import { formatGroupedGenerationStyleMessage } from "@/features/generation/lib/style-command";
-import { createAudioNode, createBackgroundNode, createDirectorDeskNode, createImageNode, createStoryboardNode, createTextNode, createVideoCompositionNode, createVideoNode, getCanvasNodeTemplate } from "../constants";
+import { createAssetCardNode, createAudioNode, createBackgroundNode, createDirectorDeskNode, createImageNode, createStoryboardNode, createTextNode, createVideoCompositionNode, createVideoNode, getCanvasNodeTemplate } from "../constants";
 import { applyCanvasNodeAttributes, isBackgroundNode, isImageNode, isStoryboardNode, isTextNode, isVideoCompositionNode, isVideoNode, updateCanvasNodeFrame, type CanvasNodeAttributes } from "../domain/canvas-node";
 import { MINIMUM_CONTENT_NODE_DIMENSION, nodeSizeFromRatioWithMinimum } from "../utils/canvas-node-size";
 import {
@@ -92,7 +92,9 @@ export function createCanvasNode(kind: CanvasNodeKind, position: CanvasPoint, at
                         ? createDirectorDeskNode(input)
                         : kind === "background"
                             ? createBackgroundNode(input)
-                            : createTextNode(input);
+                            : kind === "assetCard"
+                                ? createAssetCardNode(input)
+                                : createTextNode(input);
     const withFrame = ratioSize ? updateCanvasNodeFrame(node, ratioSize) : node;
     return applyCanvasNodeAttributes(withFrame, { ...readCanvasLastUsedGenerationSettings(kind), ...attributes });
 }

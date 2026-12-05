@@ -1,4 +1,6 @@
 import type {
+    CanvasAssetCardData,
+    CanvasAssetCardNode,
     CanvasAudioNode,
     CanvasBackgroundNode,
     CanvasDirectorDeskData,
@@ -207,6 +209,11 @@ export function isBackgroundNode(node: CanvasNode): node is CanvasBackgroundNode
     return node.kind === "background";
 }
 
+/** 判断节点是否为人物/物品/场景设定卡。 */
+export function isAssetCardNode(node: CanvasNode): node is CanvasAssetCardNode {
+    return node.kind === "assetCard";
+}
+
 export function updateCanvasNodeTitle<Node extends CanvasNode>(node: Node, title: string): Node {
     const normalizedTitle = title.trim();
     return normalizedTitle && normalizedTitle !== node.title ? { ...node, title: normalizedTitle } : node;
@@ -303,6 +310,14 @@ export function updateStoryboardNodeData(node: CanvasStoryboardNode, patch: Part
     return {
         ...node,
         storyboard: mergeDefined(node.storyboard, patch),
+    };
+}
+
+/** 更新设定卡关联数据。 */
+export function updateAssetCardNodeData(node: CanvasAssetCardNode, patch: Partial<CanvasAssetCardData>): CanvasAssetCardNode {
+    return {
+        ...node,
+        assetCard: mergeDefined(node.assetCard, patch),
     };
 }
 
@@ -408,6 +423,7 @@ export function applyCanvasNodeAttributes(node: CanvasNode, attributes?: CanvasN
         });
     }
     if (isBackgroundNode(framed)) return framed;
+    if (isAssetCardNode(framed)) return framed;
     const withContent = updateVideoNodeContent(framed, {
         source: attributes.content ?? framed.content.source,
         storageKey: attributes.storageKey,
