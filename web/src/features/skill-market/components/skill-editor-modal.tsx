@@ -11,7 +11,7 @@ import { SkillMarkdownImportModal } from "@/features/skill-market/components/ski
 import { formatSkillMarkdown } from "@/features/skill-market/lib/skill-markdown";
 import { SKILL_PROMPT_ACTIONS } from "@/features/skill-market/lib/skill-prompt-actions";
 import { uploadImage } from "@/features/storage/services/image-storage";
-import { createUserSkill, updateUserSkill, type SaveUserSkillInput, type SkillMarketCategory, type SkillMineCard, type SkillMode, type SkillPendingRevision, type SkillType, type SkillUsageStep } from "@/services/api/server";
+import { createUserSkill, updateUserSkill, type SaveUserSkillInput, type SkillMarketCategory, type SkillMineCard, type SkillMode, type SkillPendingRevision, type SkillType } from "@/services/api/server";
 
 type SkillEditorValues = {
     name: string;
@@ -21,28 +21,16 @@ type SkillEditorValues = {
     targetType: SkillType;
     skillMode: SkillMode;
     coverUrl?: string;
-    audience?: string;
     systemPrompt: string;
     aspectRatio?: string;
-    usageSteps?: SkillUsageStep[];
     workflowId?: string;
 };
 
 const categories: SkillMarketCategory[] = ["image", "video", "ecommerce", "portrait", "viralReplica"];
 
-function emptySteps(): SkillUsageStep[] {
-    return [
-        { title: "", detail: "" },
-        { title: "", detail: "" },
-        { title: "", detail: "" },
-    ];
-}
-
-function toFormValues(skill?: SkillMineCard & { systemPrompt?: string | null; audience?: string; usageSteps?: SkillUsageStep[]; workflowId?: string | null; pendingRevision?: SkillPendingRevision | null }): SkillEditorValues {
+function toFormValues(skill?: SkillMineCard & { systemPrompt?: string | null; workflowId?: string | null; pendingRevision?: SkillPendingRevision | null }): SkillEditorValues {
     const draft = skill?.pendingRevision;
     const source = draft ? { ...skill, ...draft } : skill;
-    const steps = [...(source?.usageSteps || [])];
-    while (steps.length < 3) steps.push({ title: "", detail: "" });
     return {
         name: source?.name || "",
         subtitle: source?.subtitle || "",
@@ -51,17 +39,15 @@ function toFormValues(skill?: SkillMineCard & { systemPrompt?: string | null; au
         targetType: source?.targetType || "general",
         skillMode: source?.skillMode === "rule" ? "rule" : "workflow",
         coverUrl: source?.coverUrl || "",
-        audience: source?.audience || "",
         systemPrompt: source?.systemPrompt || "",
         aspectRatio: source?.aspectRatio || "16:9",
-        usageSteps: steps.slice(0, 3),
         workflowId: source?.workflowId || "",
     };
 }
 
 type SkillEditorModalProps = {
     open: boolean;
-    skill?: (SkillMineCard & { systemPrompt?: string | null; audience?: string; usageSteps?: SkillUsageStep[]; workflowId?: string | null }) | null;
+    skill?: (SkillMineCard & { systemPrompt?: string | null; workflowId?: string | null }) | null;
     onClose: () => void;
     onSaved: () => void;
 };
@@ -121,10 +107,10 @@ export function SkillEditorModal({ open, skill, onClose, onSaved }: SkillEditorM
                 targetType: resolvedTarget,
                 skillMode: values.skillMode || "workflow",
                 coverUrl: cover,
-                audience: values.audience?.trim() || "",
+                audience: "",
                 systemPrompt: values.systemPrompt.trim(),
                 aspectRatio: values.aspectRatio || "16:9",
-                usageSteps: (values.usageSteps || []).map((step) => ({ title: step?.title?.trim() || "", detail: step?.detail?.trim() || "" })),
+                usageSteps: [],
                 workflowId: values.workflowId?.trim() || null,
             };
             if (skill) {
@@ -284,20 +270,6 @@ export function SkillEditorModal({ open, skill, onClose, onSaved }: SkillEditorM
                 <Form.Item name="description" label={translate("skillMarket.description")}>
                     <Input.TextArea rows={4} maxLength={4000} placeholder={translate("skillMarket.descriptionPlaceholder")} />
                 </Form.Item>
-                <Form.Item name="audience" label={translate("skillMarket.audience")}>
-                    <Input.TextArea rows={2} maxLength={1000} placeholder={translate("skillMarket.audiencePlaceholder")} />
-                </Form.Item>
-                <div className="mb-2 text-sm text-[var(--studio-ink)]">{translate("skillMarket.usageSteps")}</div>
-                {[0, 1, 2].map((index) => (
-                    <div key={index} className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-[180px_minmax(0,1fr)]">
-                        <Form.Item name={["usageSteps", index, "title"]} label={`${index + 1}. ${translate("skillMarket.stepTitle")}`}>
-                            <Input maxLength={40} />
-                        </Form.Item>
-                        <Form.Item name={["usageSteps", index, "detail"]} label={translate("skillMarket.stepDetail")}>
-                            <Input maxLength={300} />
-                        </Form.Item>
-                    </div>
-                ))}
                 <Form.Item name="systemPrompt" label={<SkillPromptLabel text={translate("skillMarket.systemPrompt")} />} rules={[{ required: true, message: translate("skillMarket.promptRequired") }]}>
                     <ModelConfigTextArea
                         title={translate("skillMarket.systemPrompt")}

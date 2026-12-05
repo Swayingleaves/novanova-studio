@@ -66,7 +66,6 @@ import {
     type ServerGenerationStyle,
     type ServerSkill,
     type SkillReviewStatus,
-    type SkillUsageStep,
     type BannerActionType,
     type NotificationType,
     type SystemNotification,
@@ -2891,8 +2890,6 @@ type SkillFormValues = {
     status?: number;
     category?: string;
     subtitle?: string;
-    audience?: string;
-    usageSteps?: SkillUsageStep[];
     workflowId?: string;
 };
 
@@ -2902,10 +2899,6 @@ const skillReviewLabels: Record<SkillReviewStatus, string> = {
     published: "skillMarket.published",
     rejected: "skillMarket.rejected",
 };
-
-function emptySkillSteps(): SkillUsageStep[] {
-    return [{ title: "", detail: "" }, { title: "", detail: "" }, { title: "", detail: "" }];
-}
 
 function SkillManagement() {
     const translate = useTranslation();
@@ -2977,8 +2970,6 @@ function SkillManagement() {
             status: 1,
             category: targetType === "image" || targetType === "video" ? targetType : undefined,
             subtitle: "",
-            audience: "",
-            usageSteps: emptySkillSteps(),
             workflowId: "",
         });
         setEditOpen(true);
@@ -2999,8 +2990,6 @@ function SkillManagement() {
             status: skill.status ?? 1,
             category: skill.category || undefined,
             subtitle: skill.subtitle || "",
-            audience: skill.audience || "",
-            usageSteps: [...(skill.usageSteps || []), ...emptySkillSteps()].slice(0, 3),
             workflowId: skill.workflowId || "",
         });
         setEditOpen(true);
@@ -3029,8 +3018,8 @@ function SkillManagement() {
                 status: values.status ?? 1,
                 category: values.targetType === "canvasSettingGraph" ? null : values.category || null,
                 subtitle: values.subtitle?.trim() || "",
-                audience: values.audience?.trim() || "",
-                usageSteps: (values.usageSteps || []).map((step) => ({ title: step?.title?.trim() || "", detail: step?.detail?.trim() || "" })),
+                audience: editingSkill?.audience || "",
+                usageSteps: editingSkill?.usageSteps || [],
                 workflowId: values.workflowId?.trim() || null,
             };
             if (editingSkill) {
@@ -3340,20 +3329,6 @@ function SkillManagement() {
                             <Input maxLength={200} />
                         </Form.Item>
                     </div>
-                    <Form.Item name="audience" label={translate("administration.suitableFor")}>
-                        <Input.TextArea rows={2} maxLength={1000} />
-                    </Form.Item>
-                    <div className="mb-2 text-sm text-[var(--studio-ink)]">{translate("administration.usageSteps")}</div>
-                    {[0, 1, 2].map((index) => (
-                        <div key={index} className="grid grid-cols-[160px_minmax(0,1fr)] gap-3">
-                            <Form.Item name={["usageSteps", index, "title"]} label={`${index + 1}. ${translate("administration.stepTitle")}`}>
-                                <Input maxLength={40} />
-                            </Form.Item>
-                            <Form.Item name={["usageSteps", index, "detail"]} label={translate("administration.stepDetail")}>
-                                <Input maxLength={300} />
-                            </Form.Item>
-                        </div>
-                    ))}
                     <Form.Item name="coverUrl" label={translate("administration.cover")}>
                         <Input placeholder={translate("administration.httpsOptional")} onChange={() => { if (coverFile) clearCoverFile(); }} />
                     </Form.Item>

@@ -114,22 +114,26 @@ export default function SkillDetailPage({ params }: { params: Promise<{ id: stri
                 <h2 className="studio-title text-lg font-semibold">{translate("skillMarket.description")}</h2>
                 <p className="studio-subtitle whitespace-pre-wrap text-sm leading-7">{detail.description || translate("skillMarket.noDescription")}</p>
             </section>
-            <section className="flex flex-col gap-3">
-                <h2 className="studio-title text-lg font-semibold">{translate("skillMarket.audience")}</h2>
-                <p className="studio-subtitle whitespace-pre-wrap text-sm leading-7">{detail.audience || translate("skillMarket.noAudience")}</p>
-            </section>
-            <section className="flex flex-col gap-4">
-                <h2 className="studio-title text-lg font-semibold">{translate("skillMarket.howToUse")}</h2>
-                {detail.usageSteps.length ? detail.usageSteps.map((step, index) => (
-                    <div key={`${step.title}-${index}`} className="flex gap-3">
-                        <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-[var(--studio-primary-soft)] text-sm font-medium text-[var(--studio-action)]">{index + 1}</span>
-                        <div>
-                            <p className="text-sm font-medium text-[var(--studio-ink)]">{step.title}</p>
-                            {step.detail ? <p className="studio-subtitle mt-1 text-sm leading-6">{step.detail}</p> : null}
+            {detail.audience ? (
+                <section className="flex flex-col gap-3">
+                    <h2 className="studio-title text-lg font-semibold">{translate("skillMarket.audience")}</h2>
+                    <p className="studio-subtitle whitespace-pre-wrap text-sm leading-7">{detail.audience}</p>
+                </section>
+            ) : null}
+            {detail.usageSteps.length ? (
+                <section className="flex flex-col gap-4">
+                    <h2 className="studio-title text-lg font-semibold">{translate("skillMarket.howToUse")}</h2>
+                    {detail.usageSteps.map((step, index) => (
+                        <div key={`${step.title}-${index}`} className="flex gap-3">
+                            <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-[var(--studio-primary-soft)] text-sm font-medium text-[var(--studio-action)]">{index + 1}</span>
+                            <div>
+                                <p className="text-sm font-medium text-[var(--studio-ink)]">{step.title}</p>
+                                {step.detail ? <p className="studio-subtitle mt-1 text-sm leading-6">{step.detail}</p> : null}
+                            </div>
                         </div>
-                    </div>
-                )) : <p className="studio-subtitle text-sm">{translate("skillMarket.noSteps")}</p>}
-            </section>
+                    ))}
+                </section>
+            ) : null}
             {detail.related.length ? (
                 <section className="flex flex-col gap-3">
                     <h2 className="studio-title text-lg font-semibold">{translate("skillMarket.related")}</h2>

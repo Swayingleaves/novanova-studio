@@ -562,6 +562,7 @@ function CanvasWorkspacePage() {
     const [agentSkillLoading, setAgentSkillLoading] = useState(false);
     const [selectedAgentSkills, setSelectedAgentSkills] = useState<SkillOption[]>([]);
     const hydratedSessionSkillsRef = useRef<Set<string>>(new Set());
+    const lastSkillSyncChatIdRef = useRef<string | null>(null);
     const [activeAgentSteps, setActiveAgentSteps] = useState<CanvasAssistantTraceStep[]>([]);
     const activeAgentStepsRef = useRef<CanvasAssistantTraceStep[]>([]);
     const latestThinkingsRef = useRef<Array<{ id: string; text: string; durationMs: number }>>([]);
@@ -4449,23 +4450,37 @@ function CanvasWorkspacePage() {
 
     const activeSessionMessages = useMemo(() => chatSessions.find((s) => s.id === activeChatId)?.messages || [], [chatSessions, activeChatId, translate.locale]);
 
-    // 切换/恢复画布助手会话时，还原该会话加载的技能栈
+    // 仅在切换会话或首次加载到候选技能列表时还原技能栈，避免刷新技能列表时误清空当前未发送的已选技能
     useEffect(() => {
         if (!activeChatId) {
-            setSelectedAgentSkills([]);
+            if (lastSkillSyncChatIdRef.current !== null) {
+                lastSkillSyncChatIdRef.current = null;
+                setSelectedAgentSkills([]);
+            }
             return;
         }
         const session = chatSessions.find((item) => item.id === activeChatId);
         if (!session) return;
+        const chatChanged = lastSkillSyncChatIdRef.current !== activeChatId;
         const storedIds = session.skillIds?.length
             ? session.skillIds.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0)
             : session.skillId
               ? [Number(session.skillId)].filter((id) => Number.isFinite(id) && id > 0)
               : [];
-        if (storedIds.length > 0 && agentSkillOptions.length > 0) {
-            setSelectedAgentSkills(resolveSelectedSkillsByIds(storedIds, agentSkillOptions));
+        if (storedIds.length > 0) {
+            if (agentSkillOptions.length > 0) {
+                if (chatChanged || hydratedSessionSkillsRef.current.has(`pending:${activeChatId}`)) {
+                    hydratedSessionSkillsRef.current.delete(`pending:${activeChatId}`);
+                    lastSkillSyncChatIdRef.current = activeChatId;
+                    setSelectedAgentSkills(resolveSelectedSkillsByIds(storedIds, agentSkillOptions));
+                }
+            } else {
+                hydratedSessionSkillsRef.current.add(`pending:${activeChatId}`);
+            }
             return;
         }
+        if (!chatChanged) return;
+        lastSkillSyncChatIdRef.current = activeChatId;
         if (session.skillIds !== undefined) {
             setSelectedAgentSkills([]);
             return;

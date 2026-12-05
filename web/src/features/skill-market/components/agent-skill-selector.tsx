@@ -217,6 +217,7 @@ export function AgentSkillSelector({
         variant === "creation" ? (
             <span className="inline-flex">
                 <Tooltip
+                    open={open ? false : undefined}
                     title={
                         disabled
                             ? translate("generation.unavailableInChatMode")
@@ -245,6 +246,7 @@ export function AgentSkillSelector({
             </span>
         ) : (
             <Tooltip
+                open={open ? false : undefined}
                 title={
                     selectedSkills.length
                         ? selectedSkills.map((item) => item.name).join("、")
