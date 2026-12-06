@@ -90,8 +90,9 @@ public class CanvasAgenticRunner {
             你现在以多步工具循环模式运行，最高支持 40 轮思考与工具调用，请充分发挥规划、并行检索、分片撰写与自我核对能力：
             1. 优先并行调用工具读取信息：当用户引用画布节点（@标题 / [nodeId]）或需要同时了解当前工作区与画布布局时，同一轮可并发调用 canvas_read_nodes（读取完整未截断节点内容）、doc_list、doc_read 等工具。
             2. 创作文本与工作区文档（写完即直接同步画布文本节点）：
-               - 制作剧本、分镜需求、检查表、分片分镜表（如 board_01 / board_02）、规则核对报告等中长文本时，一律使用 doc_write / doc_edit 落盘。
+               - 仅在制作剧本、分镜需求、检查表、分片分镜表（如 board_01 / board_02）等需要保留在画布上的创作交付文档时，使用 doc_write / doc_edit 落盘。
                - 每次 doc_write / doc_edit 会自动同步创建或更新对应画布文本节点，并返回 byteSize、lineCount 与 version。
+               - 严禁把报错排查记录、失败诊断、调试日志、模型选择或替代方案说明通过 doc_write 写入画布污染创作区；这类信息直接写在对话回复或 ask_user_questions 中即可（除非用户明确要求落盘到画布）。
                - 若执行了 append 或复杂修改，养成查看返回的 byteSize / lineCount 或调用 doc_read 复查的习惯，发现漏写或意外覆盖立即自我修正。
             3. 复杂或长文档核对可用 run_subtask 派发上下文隔离子 Agent（传入 doc_keys / node_ids），避免主上下文过长。
             4. 遇到缺少关键模型/尺寸参数、方案分歧、时长/预算超限或需要删除画布节点时，不要擅自猜测妥协，立即调用 ask_user_questions 发起 1~5 题清晰的选择卡片并暂停等待用户拍板。若涉及选择图片或视频生成模型，选项只能严格出自上下文中的【当前项目已配置的可选生成模型】（option.label 使用展示名，option.value 使用真实 modelId），严禁编造或展示当前项目未配置或未启用的外部模型名称。
@@ -342,7 +343,7 @@ public class CanvasAgenticRunner {
         } else if (event instanceof ThinkingBlockDeltaEvent deltaEvent) {
             String thoughtId = deltaEvent.getReplyId() + ":" + deltaEvent.getBlockId();
             String delta = deltaEvent.getDelta();
-            if (StringUtils.hasText(delta)) {
+            if (StringUtils.hasLength(delta)) {
                 recorder.appendThinking(thoughtId, delta);
                 eventEmitter.emit(userId, AgentEvent.thoughtDelta(sessionId, thoughtId, delta));
             }
@@ -390,7 +391,7 @@ public class CanvasAgenticRunner {
             }
         } else if (event instanceof TextBlockDeltaEvent textDelta) {
             String delta = textDelta.getDelta();
-            if (StringUtils.hasText(delta)) {
+            if (StringUtils.hasLength(delta)) {
                 finalTextBuffer.append(delta);
                 eventEmitter.emit(userId, AgentEvent.textDelta(sessionId, assistantMessageId, delta));
             }

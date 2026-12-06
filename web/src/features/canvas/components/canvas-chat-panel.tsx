@@ -12,7 +12,6 @@ import type { AgentTimelineItem, AgentWorkspaceDoc, SuspendedQuestionPayload } f
 import { CanvasAgentQuestionCard } from "./canvas-agent-question-card";
 import { CanvasAgentTimeline } from "./canvas-agent-timeline";
 import type { ThinkingBlockState } from "@/features/chat/types";
-import { StreamingReplyBubble } from "@/features/generation/components/streaming-reply-bubble";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { CreationSettingsModal } from "@/features/generation/components/creation-settings-modal";
 import { ChoiceGroup } from "@/features/generation/components/creation-message-thread";
@@ -536,15 +535,17 @@ export function CanvasChatPanel({
                                 <CanvasAgentThinkingRow active thinkings={liveThinkings} steps={activeSteps} />
                             )}
                             {liveReplyText ? (
-                                <StreamingReplyBubble
-                                    animated
-                                    text={liveReplyText}
-                                    thinking={false}
-                                    thinkingLabel={translate("chat.thinking")}
-                                    bubbleBackground={assistantBubbleBg}
-                                    bubbleTextColor={theme.node.text}
-                                    onHeightChange={scrollToBottom}
-                                />
+                                <div className="flex items-start justify-start">
+                                    <div
+                                        className="max-w-[calc(100%_-_2rem)] cursor-text select-text break-words rounded-[20px] px-4 py-2.5 text-sm leading-6"
+                                        style={{
+                                            background: assistantBubbleBg,
+                                            color: theme.node.text,
+                                        }}
+                                    >
+                                        <AssistantMarkdownContent text={liveReplyText} theme={theme} />
+                                    </div>
+                                </div>
                             ) : null}
                             {liveReplyMessage?.plan ? (
                                 <div className="mr-8">

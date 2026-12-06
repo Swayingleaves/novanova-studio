@@ -120,7 +120,7 @@ public class CanvasAgenticTools {
 
         toolkit.registerAgentTool(tool(
                 "doc_write",
-                "创建或写入工作区创作文档（需求、检查表、分镜表、核对报告等），并直接同步创建/更新画布对应文本节点。返回 byteSize、lineCount、version 供核对。",
+                "创建或写入工作区创作文档（剧本、需求、检查表、分镜表等需要保留在画布上的交付文档），并直接同步创建/更新画布对应文本节点。严禁用于保存报错排查记录、失败诊断日志、调试过程或替代方案说明（此类信息请直接在对话中回复）。返回 byteSize、lineCount、version 供核对。",
                 schema(Map.of(
                         "doc_key", prop("string", "会话内唯一键，建议使用英文蛇形命名，如 episode_spec、checklist、board_01、rule_check_v1"),
                         "title", prop("string", "展示给用户的中文文档标题，同时作为画布文本节点标题"),
