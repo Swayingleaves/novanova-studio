@@ -9,6 +9,7 @@ import com.alibaba.fastjson2.JSON;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.service.OAuthAuthorizationCredentialService;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
@@ -72,5 +73,37 @@ class OAuthServerProtocolTest {
         var request = new OAuthAuthorizationCredentialService.PendingAuthorization("nv0123456789abcdef0123456789abcdef", "https://example.com/oauth/app", "state", "openid profile email", "NewAPI");
         var parsed = JSON.parseObject(JSON.toJSONString(request), OAuthAuthorizationCredentialService.PendingAuthorization.class);
         assertEquals(request, parsed);
+    }
+
+    /** MCP 动态注册仅接受 HTTPS 或本机回环 HTTP 回调地址，且支持 S256 PKCE 校验。 */
+    @Test
+    @DisplayName("PKCE S256 校验与动态客户端回调校验")
+    void shouldValidatePkceAndDynamicRedirectUris() throws Exception {
+        assertEquals("mcp profile", OAuthServerProtocol.grantedScope("mcp profile"));
+        String verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII));
+        String challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+
+        OAuthServerProtocol.validateCodeChallenge(challenge, "S256");
+        assertTrue(OAuthServerProtocol.verifyCodeVerifier(verifier, challenge));
+        String unreservedVerifier = "xNMedouBEph4uEjuF4.-X98Pr0e-X5iZY14mW0np2cA~";
+        String unreservedChallenge = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(MessageDigest.getInstance("SHA-256").digest(unreservedVerifier.getBytes(StandardCharsets.US_ASCII)));
+        assertTrue(OAuthServerProtocol.verifyCodeVerifier(unreservedVerifier, unreservedChallenge));
+        assertFalse(OAuthServerProtocol.verifyCodeVerifier("wrong-verifier-with-enough-length-0123456789abcdef", challenge));
+        assertThrows(OAuthProtocolException.class, () -> OAuthServerProtocol.validateCodeChallenge(challenge, "plain"));
+
+        assertEquals(
+                List.of("http://127.0.0.1:4321/callback", "https://agent.example.com/cb", "workbuddy://oauth/callback"),
+                OAuthServerProtocol.normalizeDynamicRedirectUris(
+                        List.of("http://127.0.0.1:4321/callback", "https://agent.example.com/cb", "workbuddy://oauth/callback")));
+        assertEquals("workbuddy://oauth/callback?code=abc&state=xyz",
+                OAuthServerProtocol.successCallback("workbuddy://oauth/callback", "abc", "xyz"));
+        assertEquals("workbuddy://workbuddy/mcp/custom-mcp%3Anovanova/oauth/callback?code=abc&state=xyz",
+                OAuthServerProtocol.successCallback("workbuddy://workbuddy/mcp/custom-mcp%3Anovanova/oauth/callback", "abc", "xyz"));
+        assertThrows(OAuthProtocolException.class,
+                () -> OAuthServerProtocol.normalizeDynamicRedirectUris(List.of("http://evil.example.com/callback")));
+        assertThrows(OAuthProtocolException.class,
+                () -> OAuthServerProtocol.normalizeDynamicRedirectUris(List.of("javascript:alert(1)")));
     }
 }

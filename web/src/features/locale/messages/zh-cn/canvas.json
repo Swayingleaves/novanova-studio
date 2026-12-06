@@ -947,5 +947,9 @@
     "hasMultiView": "多视角",
     "assetCardMainImage": "主图",
     "assetCardPanorama": "全景主图",
-    "assetCardTimeStage": "时段"
+    "assetCardTimeStage": "时段",
+    "viewText": "查看",
+    "viewTextDetails": "弹窗放大查看文本",
+    "textCopied": "文本已复制",
+    "emptyTextContent": "暂无文本内容"
 }

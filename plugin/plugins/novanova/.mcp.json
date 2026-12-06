@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "novanova": {
+      "type": "http",
+      "url": "https://your-novanova-domain.example/mcp"
+    }
+  }
+}

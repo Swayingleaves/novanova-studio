@@ -55,6 +55,7 @@ public class TokenAuthenticationWebFilter implements WebFilter {
             PathPatternParser.defaultInstance.parse("/api/v1/auth/oauth/**"),
             PathPatternParser.defaultInstance.parse("/api/v1/oauth/authorize"),
             PathPatternParser.defaultInstance.parse("/api/v1/oauth/token"),
+            PathPatternParser.defaultInstance.parse("/api/v1/oauth/register"),
             PathPatternParser.defaultInstance.parse("/api/v1/oauth/getAuthorizationRequest"),
             PathPatternParser.defaultInstance.parse("/api/v1/ai/model/listModels"),
             PathPatternParser.defaultInstance.parse("/api/v1/config/getRuntimeConfig"),
@@ -76,6 +77,9 @@ public class TokenAuthenticationWebFilter implements WebFilter {
 
     /** 对外用户信息接口使用独立访问令牌，不能按本站登录令牌解析 */
     private static final PathPattern OAUTH_USER_INFO_PATTERN = PathPatternParser.defaultInstance.parse("/api/v1/oauth/userinfo");
+
+    /** 远程 MCP 端点使用 OAuth Bearer 令牌并按 RFC 9728 返回 401 挑战 */
+    private static final PathPattern MCP_PATTERN = PathPatternParser.defaultInstance.parse("/mcp");
 
     /** 退出登录路径（登出请求不再刷新在线活跃时间） */
     private static final String LOGOUT_PATH = "/api/v1/auth/logout";
@@ -123,7 +127,8 @@ public class TokenAuthenticationWebFilter implements WebFilter {
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         String path = exchange.getRequest().getPath().value();
-        if (OAUTH_USER_INFO_PATTERN.matches(PathContainer.parsePath(path))) {
+        if (OAUTH_USER_INFO_PATTERN.matches(PathContainer.parsePath(path))
+                || MCP_PATTERN.matches(PathContainer.parsePath(path))) {
             return chain.filter(exchange);
         }
         // 优先从Authorization头读取Bearer Token，SSE场景兼容query token。

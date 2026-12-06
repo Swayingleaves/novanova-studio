@@ -33,7 +33,11 @@ function nextConfig(phase: string): NextConfig {
         async rewrites() {
             if (!isDev) return [];
 
-            return [{ source: "/api/v1/:path*", destination: `${localServerUrl}/api/v1/:path*` }];
+            return [
+                { source: "/api/v1/:path*", destination: `${localServerUrl}/api/v1/:path*` },
+                { source: "/mcp", destination: `${localServerUrl}/mcp` },
+                { source: "/.well-known/:path*", destination: `${localServerUrl}/.well-known/:path*` },
+            ];
         },
     };
 }

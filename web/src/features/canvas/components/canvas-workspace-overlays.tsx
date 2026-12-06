@@ -4,18 +4,22 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import type { ChangeEvent, RefObject } from "react";
 import { Empty, Modal } from "antd";
+import { Copy } from "lucide-react";
 
 import { AssetPickerModal, type InsertAssetPayload } from "@/features/assets/components/asset-picker-modal";
 import type { AssetLibrary } from "@/features/assets/stores/use-asset-store";
+import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
-import { isAudioNode, isImageNode, isVideoNode } from "../domain/canvas-node";
+import { isAudioNode, isImageNode, isTextNode, isVideoNode } from "../domain/canvas-node";
 import type { CanvasNode, CanvasNodeKind, CanvasPoint, ContextMenuState } from "../types";
+import { TextNodeMarkdown } from "../node-types/text-node";
 import type { CanvasNavigationStoryboardAsset } from "./canvas-navigation-panel";
 import { CanvasNodeContextMenu } from "./canvas-context-menu";
 import { CanvasNodeCropDialog, type CanvasImageCropRect } from "./canvas-node-crop-dialog";
 import { CanvasNodeInfoModal } from "./canvas-node-hover-toolbar";
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "./canvas-node-split-dialog";
 import { CanvasNodeAudioTrimDialog } from "./canvas-node-audio-trim-dialog";
+import { useCanvasTheme } from "./canvas-theme-provider";
 
 type CanvasWorkspaceOverlaysProps = {
     contextMenu: ContextMenuState | null;
@@ -62,9 +66,12 @@ type CanvasWorkspaceOverlaysProps = {
 
 export function CanvasWorkspaceOverlays(props: CanvasWorkspaceOverlaysProps) {
     const translate = useTranslation();
+    const theme = useCanvasTheme();
+    const copyText = useCopyText();
     const cropImageNode = props.cropNode && isImageNode(props.cropNode) ? props.cropNode : null;
     const splitImageNode = props.splitNode && isImageNode(props.splitNode) ? props.splitNode : null;
     const previewMediaNode = props.previewNode && (isImageNode(props.previewNode) || isVideoNode(props.previewNode)) ? props.previewNode : null;
+    const previewTextNode = props.previewNode && isTextNode(props.previewNode) ? props.previewNode : null;
     const previewIsVideo = Boolean(previewMediaNode && isVideoNode(previewMediaNode));
     const cropMedia = useMediaUrl({
         storageKey: cropImageNode?.content.storageKey,
@@ -162,6 +169,44 @@ export function CanvasWorkspaceOverlays(props: CanvasWorkspaceOverlaysProps) {
             >
                 {previewSource && previewIsVideo ? <video src={previewSource} className="block max-h-[80vh] w-full max-w-full object-contain" autoPlay controls playsInline onError={previewMediaNode?.content.storageKey ? previewMedia.onError : undefined} /> : null}
                 {previewSource && !previewIsVideo ? <img src={previewSource} alt={props.previewNode?.title || translate("canvas.image")} className="max-h-[80vh] max-w-full object-contain" onError={previewMediaNode?.content.storageKey ? previewMedia.onError : undefined} /> : null}
+            </Modal>
+
+            <Modal
+                title={
+                    <div className="flex items-center justify-between gap-3 pr-10">
+                        <span className="truncate">{previewTextNode?.title || translate("canvas.text_dd8186")}</span>
+                        {previewTextNode?.content.text ? (
+                            <button
+                                type="button"
+                                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-xs! font-normal transition hover:opacity-80"
+                                style={{ borderColor: theme.node.stroke, color: theme.node.muted }}
+                                onClick={() => copyText(previewTextNode.content.text, translate("canvas.textCopied"))}
+                            >
+                                <Copy className="size-3.5" />
+                                <span>{translate("canvas.copy")}</span>
+                            </button>
+                        ) : null}
+                    </div>
+                }
+                open={Boolean(previewTextNode)}
+                centered
+                footer={null}
+                width="min(860px, calc(100vw - 32px))"
+                destroyOnHidden
+                onCancel={props.onClosePreview}
+            >
+                <div
+                    className="thin-scrollbar max-h-[75vh] select-text overflow-y-auto pr-1 text-[15px] leading-[1.7]"
+                    style={{ color: theme.node.text }}
+                >
+                    {previewTextNode?.content.text ? (
+                        <TextNodeMarkdown content={previewTextNode.content.text} theme={theme} />
+                    ) : (
+                        <div className="py-12 text-center text-sm" style={{ color: theme.node.placeholder }}>
+                            {translate("canvas.emptyTextContent")}
+                        </div>
+                    )}
+                </div>
             </Modal>
 
             <Modal

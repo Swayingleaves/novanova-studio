@@ -5,7 +5,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Dropdown, Modal, Segmented, Tooltip } from "antd";
-import { ChevronDown, ChevronRight, Ellipsis, Eye, SkipBack, SkipForward, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Orbit, Paintbrush, Plus, RefreshCw, Scissors, Trash2, Upload, Video } from "lucide-react";
+import { ChevronDown, ChevronRight, Ellipsis, Eye, Maximize2, SkipBack, SkipForward, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Orbit, Paintbrush, Plus, RefreshCw, Scissors, Trash2, Upload, Video } from "lucide-react";
 
 import { canvasAssetCardLabelKey } from "@/features/assets/lib/asset-library";
 import { formatAudioTime } from "@/features/storage/utils/audio-waveform";
@@ -45,6 +45,7 @@ type ToolbarActionFactoryContext = {
     onDownload: (node: CanvasNode) => void;
     onDecreaseFont: (node: CanvasNode) => void;
     onIncreaseFont: (node: CanvasNode) => void;
+    onViewText: (node: CanvasNode) => void;
     onUpload: (node: CanvasNode) => void;
     onGenerateStoryboardVideos: (node: CanvasNode) => void;
     onTrim: (node: CanvasNode) => void;
@@ -60,6 +61,7 @@ type CanvasNodeHoverToolbarProps = {
     onInfo: (node: CanvasNode) => void;
     onDecreaseFont: (node: CanvasNode) => void;
     onIncreaseFont: (node: CanvasNode) => void;
+    onViewText: (node: CanvasNode) => void;
     onUpload: (node: CanvasNode) => void;
     onUploadObjectStorage: (node: CanvasNode) => void;
     onDownload: (node: CanvasNode) => void;
@@ -146,6 +148,7 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
         onDownload: props.onDownload,
         onDecreaseFont: props.onDecreaseFont,
         onIncreaseFont: props.onIncreaseFont,
+        onViewText: props.onViewImage,
         onUpload: props.onUpload,
         onGenerateStoryboardVideos: props.onGenerateStoryboardVideos,
         onTrim: props.onTrim,
@@ -428,6 +431,13 @@ function buildBaseToolbarActions(context: ToolbarActionFactoryContext): ToolbarA
     }
     if (context.isText) {
         actions.push(
+            {
+                id: "viewText",
+                title: translate("canvas.viewTextDetails"),
+                label: translate("canvas.viewText"),
+                icon: <Maximize2 className="size-4" />,
+                onClick: () => context.onViewText(context.node),
+            },
             {
                 id: "decreaseFont",
                 title: translate("canvas.decreaseFontSize"),

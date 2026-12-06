@@ -1,0 +1,8 @@
+{
+  "name": "novanova",
+  "version": "1.0.0",
+  "description": "Connect your AI Agent to NovaNova Studio for image generation, video creation, and cloud asset management.",
+  "author": {
+    "name": "NovaNova Studio"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "novanova",
+  "owner": {
+    "name": "NovaNova Studio"
+  },
+  "metadata": {
+    "description": "NovaNova Studio AI image and video creation plugins for coding agents.",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "novanova",
+      "source": "./plugins/novanova",
+      "description": "Generate images, videos, and multi-shot creative assets via NovaNova Studio remote MCP.",
+      "version": "1.0.0"
+    }
+  ]
+}

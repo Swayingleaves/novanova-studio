@@ -1,6 +1,7 @@
 package com.novanovastudio.controller;
 
 import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.common.ApiResponse;
 import com.novanovastudio.common.WebsiteLanguage;
 import com.novanovastudio.dto.OAuthServerDtos;
@@ -73,9 +74,12 @@ public class OAuthAuthorizationServerController {
                                                   @RequestParam(name = "response_type", required = false) String responseType,
                                                   @RequestParam(name = "scope", required = false) String scope,
                                                   @RequestParam(name = "state", required = false) String state,
+                                                  @RequestParam(name = "code_challenge", required = false) String codeChallenge,
+                                                  @RequestParam(name = "code_challenge_method", required = false) String codeChallengeMethod,
                                                   ServerWebExchange exchange) {
         var locale = WebsiteLanguage.resolve(exchange);
-        return authorizationServerService.beginAuthorization(clientId, redirectUri, responseType, scope, state, locale)
+        return authorizationServerService.beginAuthorization(
+                        clientId, redirectUri, responseType, scope, state, codeChallenge, codeChallengeMethod, locale)
                 .map(outcome -> {
                     if (StringUtils.hasText(outcome.redirectLocation())) {
                         return ResponseEntity.status(HttpStatus.FOUND)
@@ -132,6 +136,36 @@ public class OAuthAuthorizationServerController {
     }
 
     /**
+     * 动态注册 MCP OAuth 公共客户端（RFC 7591）。
+     *
+     * @param rawBody String JSON 请求正文
+     * @return Mono<ResponseEntity<String>> 客户端注册响应或协议错误
+     */
+    @PostMapping(value = "/register", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public Mono<ResponseEntity<String>> register(@RequestBody String rawBody) {
+        JSONObject payload;
+        try {
+            payload = JSON.parseObject(rawBody);
+        } catch (RuntimeException exception) {
+            return Mono.just(protocolError(new OAuthProtocolException("invalid_client_metadata", HttpStatus.BAD_REQUEST, "Invalid JSON payload")));
+        }
+        if (payload == null) {
+            return Mono.just(protocolError(new OAuthProtocolException("invalid_client_metadata", HttpStatus.BAD_REQUEST, "Request body is required")));
+        }
+        String clientName = payload.getString("client_name");
+        java.util.List<String> redirectUris = payload.getList("redirect_uris", String.class);
+        return authorizationServerService.registerDynamicClient(clientName, redirectUris)
+                .map(body -> ResponseEntity.status(HttpStatus.CREATED)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .cacheControl(CacheControl.noStore())
+                        .body(JSON.toJSONString(body)))
+                .onErrorResume(OAuthProtocolException.class, exception -> {
+                    log.warn("动态客户端注册被拒绝: error={}", exception.oauthError());
+                    return Mono.just(protocolError(exception));
+                });
+    }
+
+    /**
      * 用授权码换取访问令牌。响应是 OAuth 原文。
      *
      * @param exchange ServerWebExchange 当前请求
@@ -144,13 +178,21 @@ public class OAuthAuthorizationServerController {
                         exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION),
                         exchange.getRequest().getHeaders().getContentType(),
                         form))
-                .flatMap(form -> authorizationServerService.exchangeToken(
-                        exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION),
-                        form.getFirst("grant_type"),
-                        form.getFirst("code"),
-                        form.getFirst("redirect_uri"),
-                        form.getFirst("client_id"),
-                        form.getFirst("client_secret")))
+                .flatMap(form -> {
+                    String authorization = exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
+                    String grantType = form.getFirst("grant_type");
+                    String code = form.getFirst("code");
+                    String redirectUri = form.getFirst("redirect_uri");
+                    String clientId = form.getFirst("client_id");
+                    String clientSecret = form.getFirst("client_secret");
+                    String codeVerifier = form.getFirst("code_verifier");
+                    String refreshToken = form.getFirst("refresh_token");
+                    if (!StringUtils.hasText(codeVerifier) && !StringUtils.hasText(refreshToken)) {
+                        return authorizationServerService.exchangeToken(authorization, grantType, code, redirectUri, clientId, clientSecret);
+                    }
+                    return authorizationServerService.exchangeToken(
+                            authorization, grantType, code, redirectUri, clientId, clientSecret, codeVerifier, refreshToken);
+                })
                 .map(this::json)
                 .onErrorResume(OAuthProtocolException.class, exception -> {
                     log.warn("对外授权令牌请求被拒绝: error={}", exception.oauthError());

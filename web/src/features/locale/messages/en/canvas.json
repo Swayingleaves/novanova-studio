@@ -947,5 +947,9 @@
     "hasMultiView": "Multi-view",
     "assetCardMainImage": "Main view",
     "assetCardPanorama": "Panorama",
-    "assetCardTimeStage": "Time"
+    "assetCardTimeStage": "Time",
+    "viewText": "View",
+    "viewTextDetails": "Open text in modal",
+    "textCopied": "Text copied",
+    "emptyTextContent": "No text content"
 }
