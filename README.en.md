@@ -1,183 +1,303 @@
-<p align="right"><a href="README.md">Simplified Chinese</a> · <b>English</b></p>
+<p align="right"><a href="README.md">简体中文</a> · <b>English</b></p>
 
 <p align="center">
-  <img src="logo/novanovastudio.png" width="128" alt="Novanova Studio logo">
+  <img src="logo/novanovastudio.png" width="112" alt="Novanova Studio Logo">
 </p>
 
 <h1 align="center">Novanova Studio</h1>
 
 <p align="center">
-  An AI Agent-powered visual creation workspace where ideas, generation, editing, composition, and reusable results stay connected through persistent context.
+  <strong>An Agent-Powered Open-Source Platform for AI Visual Creation, Infinite Canvas, and AI Drama Production</strong>
 </p>
 
 <p align="center">
-  <a href="https://www.novanovastudio.cn/">>>>> Try it online if deployment or finding affordable providers feels cumbersome <<<<</a>
+  Go from a single prompt or full novel to structured scripts, story bibles, 3D director staging, storyboards, and video generation on an <strong>infinite canvas</strong>.<br>
+  Built with <code>Java 21 + Spring WebFlux + AgentScope + Next.js 16</code>, featuring multi-provider model routing, resilient async tasks, and a full operations console.
 </p>
 
 <p align="center">
-  <img src="https://ai-flow-1253318092.cos.ap-singapore.myqcloud.com/novanova-studio/docs/homepage2-compressed.webp" alt="Novanova Studio 首页截图">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/Java-21-orange.svg" alt="Java 21">
+  <img src="https://img.shields.io/badge/Spring%20Boot-3.5-brightgreen.svg" alt="Spring Boot 3.5">
+  <img src="https://img.shields.io/badge/Next.js-16-black.svg" alt="Next.js 16">
+  <img src="https://img.shields.io/badge/Docker-Compose-2496ED.svg" alt="Docker Compose">
+  <a href="https://github.com/swayingleaves/novanova-studio"><img src="https://img.shields.io/github/stars/swayingleaves/novanova-studio?style=social" alt="GitHub Stars"></a>
 </p>
+
 <p align="center">
-  <img src="https://ai-flow-1253318092.cos.ap-singapore.myqcloud.com/novanova-studio/docs/nova-s2.png" alt="Novanova Studio 画布截图">
+  <a href="#-quick-start-in-3-minutes">🚀 Quick Start</a> ·
+  <a href="#-feature-showcase">🎨 Showcase</a> ·
+  <a href="https://www.novanovastudio.cn/docs/en">📖 Docs</a> ·
+  <a href="https://www.novanovastudio.cn/">🌐 Live Site</a> ·
+  <a href="#-contact--community">💬 Community</a>
 </p>
+
+> [!NOTE]
+> **Online Demo Notice** (The main domain is currently undergoing ICP re-filing in China and may be temporarily unavailable; local deployment via Docker Compose takes ~3 minutes):
+> - Live Demo: [novanovastudio.cn](https://www.novanovastudio.cn/)
+
 <p align="center">
-  <img src="https://ai-flow-1253318092.cos.ap-singapore.myqcloud.com/novanova-studio/docs/fgk.png" alt="Novanova Studio 画布截图">
-</p>
-<p align="center">
-  <img src="https://ai-flow-1253318092.cos.ap-singapore.myqcloud.com/novanova-studio/docs/jbcz.png" alt="Novanova Studio 剧本创作">
-</p>
-<p align="center">
-  <img src="https://ai-flow-1253318092.cos.ap-singapore.myqcloud.com/novanova-studio/docs/mjcz.png" alt="Novanova Studio 漫剧创作">
+  <img src="github_images/homepage2-compressed.webp" alt="Novanova Studio Workbench">
 </p>
 
-## 🚀 Docs
+---
 
-[Docs](https://www.novanovastudio.cn/docs/en)
+## 🎯 Why Novanova Studio?
 
+| Dimension | Typical AI Wrappers / Standalone Tools | Novanova Studio |
+| --- | --- | --- |
+| **Workspace** | Disconnected chat boxes and isolated forms | **Infinite Canvas + Agent Orchestration**: text, references, 3D staging, images, and videos share one persistent workspace |
+| **AI Drama / Scripts** | Manual prompt copying with inconsistent characters across shots | **End-to-End Studio**: novel parsing → script & story bible → cast/location design → storyboard & frame-linked video |
+| **Agent Architecture** | One-shot prompt rewriting or simple API proxying | Powered by **AgentScope Java**: reads canvas nodes and production stages to create, connect, and trigger tasks |
+| **Task Reliability** | Long-running video generations drop or lose progress on refresh | **PostgreSQL + Redis Stream + SSE**: task locks, cancellation, polling recovery, and live event streaming |
+| **Self-Hosting & Ops** | Keys exposed in client or missing team/billing primitives | Server-side key management with **users, teams, credits, payment settings, prompt library, and access logs** |
 
-## ✨ What It Is
+---
 
-Novanova Studio is an AI creation workspace for independent creators and visual teams. Rather than separating images, videos, prompts, and generation records across multiple tools, it uses an **infinite canvas** as the creative context and an **AI Agent** as the center for understanding intent, choosing tools, and advancing tasks.
+## 🎨 Feature Showcase
 
-Creators can start with a natural-language goal or reference materials, then continue to converse, generate, edit, compare, and reuse results across image, video, and canvas workflows. Generation records, assets, prompts, and canvas nodes remain connected in the same creative workflow.
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="github_images/wxhb.png" alt="Infinite Canvas Workspace">
+      <br>
+      <b>Infinite Canvas & Agent Collaboration</b><br>
+      <sub>Arrange prompts, references, and outputs on one canvas while the Agent reads and manipulates nodes directly</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="github_images/nova-s2.png" alt="Multimodal Node Workflow">
+      <br>
+      <b>Multimodal Node Flows & Iterative Generation</b><br>
+      <sub>Reference prior nodes, edit images, compare versions, and save reusable materials into your asset library</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="github_images/jbcz.png" alt="Novel Parsing and Script Studio">
+      <br>
+      <b>Novel-to-Script Studio</b><br>
+      <sub>Break down novels or ideas into outlines, character relations, world-building, episodes, and structured scenes</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="github_images/mjcz.png" alt="AI Comic and Short Drama Production">
+      <br>
+      <b>AI Comic & Short Drama Pipeline</b><br>
+      <sub>Go from production plan and cast/location sheets to shot lists and continuous frame-linked video generation</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="github_images/fgk.png" alt="Style Presets, Prompt Library, and Workspace">
+      <br>
+      <b>Styles, Prompt Library & Asset Management</b><br>
+      <sub>Built-in prompt covers, style presets, skill market, and shareable project links for creators and teams</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 💖 Sponsors
+
+<table align="center">
+  <thead>
+    <tr>
+      <th align="center">Sponsor</th>
+      <th align="center">Details</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="center" width="33%">
+        <img src="logo/novanovastudio-108x108.png" alt="Novanova Studio" width="108" />
+      </td>
+      <td align="left" width="67%">
+        <a href="https://api.novanovastudio.cn">https://api.novanovastudio.cn</a><br>
+        <b>nana Official API</b><br>
+        Discounted official-link access for Seedance 2.0 and Wan 3.0 channels
+      </td>
+    </tr>
+    <tr>
+      <td align="center" width="33%">
+        <img src="github_images/sponsor/notoken.png" alt="notoken" width="220" />
+      </td>
+      <td align="left" width="67%">
+        <a href="https://notoken.pro/">https://notoken.pro/</a><br>
+        <b>Unleash creativity in every API call</b><br>
+        Low-discount Seedance API channels
+      </td>
+    </tr>
+    <tr>
+      <td align="center" width="33%">
+        <img src="github_images/sponsor/yyzs.png" alt="Compshare" width="220" />
+      </td>
+      <td align="left" width="67%">
+        <a href="https://www.compshare.cn/video-studio?ytag=GPU_YY_YX_git_novanova-studio">https://www.compshare.cn/video-studio?ytag=GPU_YY_YX_git_novanova-studio</a><br>
+        Compshare provides cost-effective H3 video generation (text-to-video, first/last-frame, and multi-reference) up to 30s and 4K, with API access, high concurrency, and free starter credits via the partner link.
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+---
+
+## ✨ Core Capabilities
+
+- **🎨 Infinite Canvas & 3D Director Desk**:
+  - Compose text, images, videos, references, and generation chains in one space; the Canvas Agent reads canvas state to create, move, scale, connect, and run nodes.
+  - Built-in **3D Director Desk**: poseable 3D character models, 20 motion presets with joint keyframes, Bezier/pen motion paths, camera timelines, and browser-side PNG/MP4 export directly back into canvas nodes.
+- **📖 Novel Parsing & Script Creation**:
+  - Structured screenplay workbench supporting story summaries, outlines, story events, character relations, world items, episode/scene breakdowns, and an AI script doctor.
+- **🎬 AI Comic & Short Drama Production**:
+  - End-to-end orchestration across `plan → script → cast → shot → media`, with automatic tail-frame-to-next-shot-first-frame continuity for video generation.
+- **💬 Conversational Image/Video Generation & Prompt Optimization**:
+  - Generate, edit with references, inspect history, and iterate in one session; separate optimization strategies for image and video prompts preserve your original input if optimization fails.
+- **🧩 Skills & Multi-Stage Workflows**:
+  - Configurable prompt skills and workflows (such as `first-last-frame-to-video`) with explicit media roles and tiered credit pricing.
+- **🔌 Open Model & Storage Integration**:
+  - Decoupled provider adapters with custom request/response template support; independent admin controls for display names, icons, capabilities, visibility, and credit billing.
+  - Supports Tencent Cloud COS, Alibaba Cloud OSS, Qiniu Kodo, and [Cloudflare R2](docs-api/cloudflare-r2.md#english).
+- **🔒 Enterprise-Ready Operations**:
+  - Email & OAuth2 login, team workspaces, credits and transaction logs, admin-configured Alipay/WeChat Pay, notifications, and API access logs on a scalable Java stack.
+
+---
 
 ## 🧠 An Agent Across the Creative Workflow
-
-The Agent is not an isolated chat window or a one-off endpoint that forwards model requests. It spans the complete workflow, from intent understanding to preserving results:
 
 ```mermaid
 flowchart LR
     Creator[Creator] --> Workbench[Next.js Creation Workspace]
     Workbench --> Agent[AgentScope Agent Orchestration]
-    Agent --> Tools[Tool Calls and Task Decisions]
+    Agent --> Tools[Tool Calls and Stage Decisions]
     Tools --> TaskService[AI Task Service]
-    TaskService --> Database[(PostgreSQL Tasks and Records)]
+    TaskService --> Database[(PostgreSQL Tasks and Assets)]
     TaskService --> Stream[(Redis Stream)]
     Stream --> Consumer[Task Consumer]
     Consumer --> Provider[AI Provider Adapter]
     Provider --> Events[Real-Time SSE Events]
     Events --> Workbench
-    Workbench --> Context[Canvas, Assets, and Generation Records]
+    Workbench --> Context[Canvas, Scripts, Storyboards, and Assets]
 ```
 
-| Stage | Agent and System Responsibilities | Creative Experience |
+| Stage | Agent & System Responsibilities | Creative Experience |
 | --- | --- | --- |
-| 1. Define an intent | Accept natural language, image references, or video references, then select the relevant Agent Profile (capability configuration) for the image, video, or canvas workflow. | Start with a description or existing material. |
-| 2. Choose tools | Use the context to invoke image generation, image editing, video generation, video editing, history queries, or canvas operations. | Avoid repeatedly switching among feature pages. |
-| 3. Create a task | Validate model capabilities and credits, save a task snapshot to PostgreSQL, and submit it to a Redis Stream consumer group. | Long-running generation does not block the current workflow. |
-| 4. Execute and report | Task consumers call configured AI providers; task status, tool calls, and results are delivered to the frontend through SSE (Server-Sent Events). | View progress, failures, or cancellations in real time in conversations and on the canvas. |
-| 5. Preserve context | Save generation results to generation records for continued use on the canvas and optional addition to the asset library. Canvas Agents can continue using node state and tool results. | Later edits and reuse retain the context from previous rounds of creation. |
+| 1. Define intent | Accept natural language, media references, or novel text and route to the image, video, canvas, script, or drama Agent Profile. | Start from a single sentence, image, or story chapter. |
+| 2. Choose tools | Use project and canvas context to call generation, editing, history-query, or canvas/storyboard tools. | No constant switching between disconnected pages. |
+| 3. Create task | Validate model capabilities and credits, persist a snapshot in PostgreSQL, and publish to a Redis Stream consumer group. | Long-running generations never block your workflow. |
+| 4. Execute & stream | Consumers invoke configured AI providers; status updates, tool calls, and results stream via SSE. | Real-time progress, cancellation, and error visibility. |
+| 5. Preserve context | Outputs populate generation records, project stages, and canvas nodes, ready to save to the asset library. | Every follow-up round retains full creative context. |
 
-### Agent Capabilities
+---
 
-| Workflow | Agent Capabilities | Result Destination |
+## 🤖 Supported Models & Technical Architecture
+
+### Supported Model Protocols
+
+| Protocol | Image Models | Video Models |
 | --- | --- | --- |
-| Image creation | Invoke image generation, reference-image editing, and history-query tools in response to the conversation. | Conversation turns, generation records, and canvas image nodes; optionally added to the asset library. |
-| Video creation | Invoke video generation, video editing, and history-query tools, while validating image or video references against model capabilities. | Conversation turns, generation records, and canvas video nodes; optionally added to the asset library. |
-| Infinite canvas | Read the current canvas state; create, update, move, scale, delete, and connect nodes; create text, image, or video generation flows and start tasks. | Editable canvas projects and node relationships. |
-| Prompt optimization | Apply independent strategies to optimize image and video prompts, then update the input only after optimization succeeds. | The current creation input; the original prompt is retained if optimization fails. |
-| Live coordination | The frontend returns canvas tool results to the server-side Agent after each tool execution, allowing the Agent to continue based on actual results. | A continuous "conversation -> tool -> result -> continued conversation" experience. |
+| `agnes` | agnes-image-2.x series | agnes-video-2.x series |
+| `openai` (OpenAI-compatible) | gpt-image-2.x series | wan series |
+| `gemini` | Nanobanana series | — |
+| `seedance` | — | Seedance 2.x series |
+| `minimax` | — | MiniMax-H3 series |
 
-## 🎨 Core Features
+> Also supports **Evolink / Anthropic** channels and **custom request/response templates** configured from the admin console.
 
-- **Infinite canvas**: Compose text, images, videos, reference materials, and generation results in one space while retaining creative context.
-- **Conversational image and video generation**: Generate, edit, reference historical results, and iterate further within one conversation.
-- **Multi-provider model configuration**: Manage AI providers, model capabilities, default models, and credit consumption rules in Configuration & User Preferences; video models support tiered credit pricing by specifications such as resolution and duration.
-- **Assets and generation records**: Save reusable assets, generation history, and prompts to reduce repeated uploads and configuration.
-- **Object storage integration**: Supports Tencent Cloud COS, Alibaba Cloud OSS, Qiniu Kodo, and [Cloudflare R2](docs-api/cloudflare-r2.md#english) for uploads and generated results.
-- **User and operations features**: Email login, OAuth2 login, credits with a canvas-header balance shortcut and filterable credit history, notifications, a prompt library, home-page showcases, and an administrator console.
-- **Asynchronous task processing**: Redis Stream consumer groups, task locks, failure recovery, and SSE event streams support traceable long-running tasks.
+### Technical Stack
 
-## 🌟 Key Advantages
-
-### 🧠 Agent-driven creative context
-
-The Agent is more than a one-shot model gateway. It spans intent understanding, tool selection, task orchestration, result feedback, and the next creative round. Conversations, generation records, materials, and canvas nodes can reference one another without repeatedly rebuilding context across separate tools.
-
-### 🎨 An infinite canvas for the whole process
-
-Text, reference materials, images, videos, generation tasks, and results can be arranged on one canvas. The Canvas Agent can read node state and create, move, scale, connect, and generate nodes, turning the canvas into an editable creation project rather than a result gallery.
-
-### 🧩 Skills and workflows for complex creation
-
-Skills use configurable prompts to guide users through structured interactions, while workflows define stages, task roles, and state transitions. For example, the first/last-frame video workflow (`first-last-frame-to-video`) can move from clarification and prompt confirmation to first-frame generation, last-frame generation, and video composition. First-frame and last-frame references are passed with explicit media roles to compatible providers, and a quote is shown only when the required model capabilities and credit prices are configured for every stage; the same mechanism is available for future workflows.
-
-### 🔌 Open model and provider integration
-
-Provider adapters are separated from model capability configuration. The project supports OpenAI-compatible, Gemini, Agnes, Seedance, MiniMax, and Evolink providers, as well as self-hosted image or video APIs through request/response templates. Administrators can configure model display names, icons, capabilities, visibility, and billing rules independently; models switched off stay hidden from user dropdowns.
-
-### ⚡ Reliable execution for long-running tasks
-
-Image and video generation run through Redis Stream asynchronous queues, with task locks, status polling, real-time SSE events, cancellation, failure recovery, and a unified polling setting. This keeps video-generation tasks traceable without blocking the creation interface.
-
-### 🔒 Private deployment with operational controls
-
-Provider keys and object-storage credentials stay on the server. Docker Compose, PostgreSQL, Redis, and multiple object-storage options support private deployment. The administrator console covers models, skills, styles, prompt covers, result details, credit history, and API access logs for team or business operations.The architecture used in the project is based on mainstream Java frameworks, facilitating enterprise-level scalability and naturally supporting microservice architectures like SpringCloud and K8s.
-
-## 🤖 Supported Models and Providers
-
-| Protocol | Image models | Video models |
+| Layer | Technologies | Purpose |
 | --- | --- | --- |
-| Agnes (`agnes`) | agnes-image-2.x series | agnes-video-2.x series |
-| OpenAI-compatible (`openai`) | gpt-image-2.x series | wan series |
-| Gemini (`gemini`) | Nanobanana series | — |
-| Seedance (`seedance`) | — | Seedance 2.x series |
-| MiniMax (`minimax`) | — | MiniMax-H3 series |
+| **Web** | Next.js 16, React 19, TypeScript, Ant Design 6, Tailwind CSS, Zustand, React Flow | Infinite canvas, 3D director desk, script/drama studio, and admin console |
+| **Server** | Java 21, Spring Boot 3.5, Spring WebFlux, AgentScope Java, Fastjson2 | Reactive APIs, Agent orchestration, task scheduling, auth, and billing |
+| **Data & Queue** | PostgreSQL 17, Flyway, R2DBC, Redis 8.6, Redis Stream | Persistent projects/tasks/assets, async delivery, locks, and recovery |
+| **Deployment** | Docker Compose, Nginx, Node.js 22, Maven | Local dev dependencies, containerized builds, and Linux server deployment |
 
-## ⚙️ Technical Architecture
+---
 
-| Layer | Main Technologies | Purpose |
-| --- | --- | --- |
-| Web | Next.js 16, React 19, TypeScript, Ant Design 6, Tailwind CSS, Zustand, React Flow | Creation workspace, conversations, canvas, and configuration interface. |
-| Server | Java 21, Spring Boot 3.5, Spring WebFlux, AgentScope Java, Fastjson2 | Reactive APIs, Agent orchestration, task scheduling, authentication, and business services. |
-| Data and tasks | PostgreSQL 17, Flyway, R2DBC (reactive database connectivity), Redis 8.6, Redis Stream | Persistence for users, projects, tasks, assets, and generation records; asynchronous task delivery and recovery. |
-| AI and storage | OpenAI-, Evolink-, Gemini-, Agnes-, Anthropic-, Seedance-, and MiniMax-format providers; COS, OSS, Kodo, R2 | Connect models and object storage through the administrator console instead of exposing credentials in the browser. |
-| Deployment | Docker Compose, Nginx, Node.js 22, Maven | Local dependencies, containerized builds, and Linux server deployment. |
+## 🚀 Quick Start in 3 Minutes
+
+> Prerequisites: Docker Engine 24+ and Docker Compose v2.
+
+### 1. Run with Docker Compose
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/swayingleaves/novanova-studio.git
+cd novanova-studio
+
+# 2. Create .env and generate a strong APP_SECRET_KEY
+cp .env.example .env
+openssl rand -base64 48
+
+# 3. Build and start all services (PostgreSQL, Redis, Server, Web, Nginx)
+docker compose up -d --build
+```
+
+Once running, open `http://127.0.0.1:5554` (update default admin credentials, `APP_SECRET_KEY`, and `FRONTEND_BASE_URL` in `.env` before exposing to the public internet).
+
+### 2. Development & Production Guides
+
+- 🛠️ **Run & Debug from Source**: [deploy_docs/local-source-development.md](deploy_docs/local-source-development.md)
+- 🐳 **Full Docker Deployment Guide**: [deploy_docs/docker-deploy.md](deploy_docs/docker-deploy.md)
+
+---
 
 ## 📁 Repository Layout
 
 ```text
 .
-├── web/                         # Next.js frontend and creation workspace
-├── server/                      # Spring Boot, Agent, and task services
-│   ├── config/prompts/          # Image, video, canvas Agent, and prompt-optimization templates
-│   └── src/main/resources/      # Application configuration and Flyway database migrations
+├── web/                         # Next.js 16 frontend (canvas, 3D director desk, script & drama studio)
+├── server/                      # Spring Boot 3.5 + WebFlux + AgentScope backend
+│   ├── config/prompts/          # Image, video, canvas, script, drama, and storyboard Agent prompts
+│   └── src/main/resources/      # Application config and Flyway database migrations
 ├── docker-compose.yml           # PostgreSQL, Redis, frontend, backend, and Nginx orchestration
 ├── .env.example                 # Example local and deployment environment variables
-├── docs/                        # Public Chinese/English user guides (MDX)
+├── docs/                        # Public Chinese/English user documentation (MDX)
 ├── docs-api/                    # API, database, ADR, and engineering reference docs
+├── deploy_docs/                 # Local development and Docker deployment guides
 └── logo/                        # Project brand assets
 ```
 
-## 🚀 Run Locally or Deploy
+---
 
-### Local Development
+## 📚 Documentation & Links
 
-- [Guide to Running and Debugging from Source](deploy_docs/local-source-development.md)
+- 📖 **Documentation Portal**: [novanovastudio.cn/docs/en](https://www.novanovastudio.cn/docs/en) (MDX source in [`docs/`](docs/))
+- 🧩 **Engineering & API Docs**: [docs-api/](docs-api/)
+- 🧭 **Product Overview**: [PRODUCT.md](PRODUCT.md)
+- 📄 **License**: [MIT License](LICENSE)
+- 🔗 **Community Links**: [Linux Do](https://linux.do/) · [AgentScope Java](https://java.agentscope.io/v2/en/intro.html)
 
-### Server Deployment
+---
 
-- [Complete Docker Deployment Guide](deploy_docs/docker-deploy.md)
+## 💬 Contact & Community
 
-Docker deployments run Flyway migrations automatically; the current branch must migrate through `V28__Add_Password_Reset.sql`. Production deployments should also configure `APP_SECRET_KEY`, `FRONTEND_BASE_URL`, trusted proxy addresses via `TRUSTED_PROXY_ADDRESSES`, and the unified AI-task polling interval `AI_TASK_POLLING_INTERVAL_SECONDS`. See the [Docker Deployment Guide](deploy_docs/docker-deploy.md) for details.
+<table align="center">
+  <thead>
+    <tr>
+      <th align="center">Contact the Author</th>
+      <th align="center">WeChat Community Group</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="center" width="50%">
+        <img src="github_images/wechat_me.png" alt="Author WeChat QR Code" width="200" />
+      </td>
+      <td align="center" width="50%">
+        <img src="github_images/wechat-group4.png" alt="WeChat Community Group QR Code" width="200" />
+      </td>
+    </tr>
+  </tbody>
+</table>
 
-## 📚 Related Documentation
+📧 **Email**: `zhenglin.cn.cq@gmail.com`
 
-- [Novanova Studio documentation portal](/docs)
-- [Engineering and API documentation](docs-api/)
-- [Product Overview](PRODUCT.md)
-- [Open Source License](LICENSE)
+---
 
-## External Links
+## ⭐ Star History
 
-- [Linux Do Open Source Community](https://linux.do/)
-- [AgentScope Java](https://java.agentscope.io/v2/en/intro.html)
-
-## Contact
-
-mail: zhenglin.cn.cq@gmail.com
-
-## Star History
+If Novanova Studio helps your creative workflow or engineering project, please consider giving us a **Star**!
 
 <a href="https://www.star-history.com/?repos=swayingleaves%2Fnovanova-studio&type=date&legend=top-left">
  <picture>
