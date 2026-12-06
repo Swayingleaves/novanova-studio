@@ -6,6 +6,7 @@ import { StoryboardNode } from "./storyboard-node";
 import { VideoCompositionNode } from "./video-composition-node";
 import { BackgroundNode } from "./background-node";
 import { DirectorDeskNode } from "./director-desk-node";
+import { AssetCardNode } from "./asset-card-node";
 
 export const nodeTypes = {
   audio: AudioNode,
@@ -15,5 +16,6 @@ export const nodeTypes = {
   storyboard: StoryboardNode,
   videoComposition: VideoCompositionNode,
   directorDesk: DirectorDeskNode,
+  assetCard: AssetCardNode,
   background: BackgroundNode,
 };

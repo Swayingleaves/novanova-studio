@@ -7,7 +7,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 import { useLocale } from "next-intl";
 import { useCallback, useEffect, useRef } from "react";
 
-import { agentChat, agentRequestStatus, agentReplayPendingTools, agentSubscribeEvents, agentSubmitToolResult, cancelAgentChat, type AgentAction, type AgentChatHistoryMessage, type AgentEvent, type CreationSettings } from "@/features/canvas/api/agent";
+import { agentChat, agentRequestStatus, agentReplayPendingTools, agentSubscribeEvents, agentSubmitToolResult, cancelAgentChat, submitAgentQuestionAnswers, type AgentAction, type AgentChatHistoryMessage, type AgentEvent, type AgentQuestionItem, type AgentTimelineItem, type CreationSettings, type SuspendedQuestionPayload } from "@/features/canvas/api/agent";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { isTerminalAgentRequestStatus, matchesAgentRequest, shouldApplyAgentQueueStatus, type AgentQueueStatus } from "@/features/chat/agent-event-match";
 import { readAiTaskError } from "@/services/api/server";
@@ -33,12 +33,16 @@ interface UseAgentSSEProps {
   onTextDelta: (messageId: string, delta: string) => void;
   onThoughtDelta?: (thoughtId: string, delta: string) => void;
   onThoughtComplete?: (thoughtId: string, durationMs: number) => void;
+  onDocArtifact?: (item: AgentTimelineItem) => void;
+  onToolBatch?: (item: AgentTimelineItem) => void;
+  onAskUserQuestion?: (payload: SuspendedQuestionPayload) => void;
   onTaskComplete: (messageId: string, text: string, action?: AgentAction) => void;
   onCanceled?: (message: string) => void;
   onPlanCreated?: (planId: string, summary: string, taskCount: number) => void;
   onPlanTaskStatus?: (planId: string, taskId: string, status: string, message: string) => void;
   onPromptPrepared?: (planId: string, taskId: string, strategy: "KEEP" | "OPTIMIZE") => void;
   onQueueStatus?: (status: "queued" | "running") => void;
+  onSessionResolved?: (sessionId: string) => void;
   onRequestFinished?: () => void;
   onError: (message: string) => void;
 }
@@ -47,7 +51,7 @@ interface UseAgentSSEProps {
  * Agent SSE 通信 Hook。建立 SSE 长连接，处理文本增量、工具执行、任务完成和错误事件。
  * 画布写操作工具通过 onApplyOps 应用到画布，并将执行结果回传后端继续 Agent Loop。
  */
-export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToolExecute, onToolResult, onApprovalRequired, onTextDelta, onThoughtDelta, onThoughtComplete, onTaskComplete, onCanceled, onPlanCreated, onPlanTaskStatus, onPromptPrepared, onQueueStatus, onRequestFinished, onError }: UseAgentSSEProps) {
+export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToolExecute, onToolResult, onApprovalRequired, onTextDelta, onThoughtDelta, onThoughtComplete, onDocArtifact, onToolBatch, onAskUserQuestion, onTaskComplete, onCanceled, onPlanCreated, onPlanTaskStatus, onPromptPrepared, onQueueStatus, onSessionResolved, onRequestFinished, onError }: UseAgentSSEProps) {
     const translate = useTranslation();
   const locale = useLocale();
   const subscribedLocale = useRef(locale);
@@ -75,12 +79,16 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
   const onTextDeltaRef = useRef(onTextDelta);
   const onThoughtDeltaRef = useRef(onThoughtDelta);
   const onThoughtCompleteRef = useRef(onThoughtComplete);
+  const onDocArtifactRef = useRef(onDocArtifact);
+  const onToolBatchRef = useRef(onToolBatch);
+  const onAskUserQuestionRef = useRef(onAskUserQuestion);
   const onTaskCompleteRef = useRef(onTaskComplete);
   const onCanceledRef = useRef(onCanceled);
   const onPlanCreatedRef = useRef(onPlanCreated);
   const onPlanTaskStatusRef = useRef(onPlanTaskStatus);
   const onPromptPreparedRef = useRef(onPromptPrepared);
   const onQueueStatusRef = useRef(onQueueStatus);
+  const onSessionResolvedRef = useRef(onSessionResolved);
   const onRequestFinishedRef = useRef(onRequestFinished);
   const onErrorRef = useRef(onError);
   approvalModeRef.current = approvalMode;
@@ -92,12 +100,16 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
   onTextDeltaRef.current = onTextDelta;
   onThoughtDeltaRef.current = onThoughtDelta;
   onThoughtCompleteRef.current = onThoughtComplete;
+  onDocArtifactRef.current = onDocArtifact;
+  onToolBatchRef.current = onToolBatch;
+  onAskUserQuestionRef.current = onAskUserQuestion;
   onTaskCompleteRef.current = onTaskComplete;
   onCanceledRef.current = onCanceled;
   onPlanCreatedRef.current = onPlanCreated;
   onPlanTaskStatusRef.current = onPlanTaskStatus;
   onPromptPreparedRef.current = onPromptPrepared;
   onQueueStatusRef.current = onQueueStatus;
+  onSessionResolvedRef.current = onSessionResolved;
   onRequestFinishedRef.current = onRequestFinished;
   onErrorRef.current = onError;
 
@@ -198,6 +210,59 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
       if (data.thoughtId) onThoughtCompleteRef.current?.(data.thoughtId, data.thoughtDurationMs ?? 0);
     });
 
+    es.addEventListener("doc-artifact", (e: MessageEvent) => {
+      const data = readCurrentEvent(e);
+      if (!data) return;
+      const resultData = (data.resultData as Record<string, unknown> | undefined) || {};
+      const docKey = String(resultData.docKey || "");
+      const action = String(resultData.action || data.status || "saved");
+      const version = Number(resultData.version || 1);
+      onDocArtifactRef.current?.({
+        id: `doc-${docKey}-v${version}-${action}-${data.callId || Date.now()}`,
+        roundId: data.requestId,
+        kind: "doc-artifact",
+        status: action,
+        title: String(resultData.title || data.text || docKey || "创作文档"),
+        data: resultData,
+        createdAt: Date.now(),
+      });
+    });
+
+    es.addEventListener("tool-batch", (e: MessageEvent) => {
+      const data = readCurrentEvent(e);
+      if (!data) return;
+      const resultData = (data.resultData as Record<string, unknown> | undefined) || {};
+      const batchId = String(resultData.batchId || data.callId || `batch-${Date.now()}`);
+      const tools = Array.isArray(resultData.tools)
+        ? (resultData.tools as Array<{ callId: string; name: string; status: string }>)
+        : [];
+      onToolBatchRef.current?.({
+        id: batchId,
+        roundId: data.requestId,
+        kind: "tool-batch",
+        status: data.status || "done",
+        title: String(resultData.summary || data.text || `已执行 ${tools.length} 个工具`),
+        tools,
+        createdAt: Date.now(),
+      });
+    });
+
+    es.addEventListener("ask-user-question", (e: MessageEvent) => {
+      const data = readCurrentEvent(e);
+      if (!data) return;
+      activeRequestRef.current = false;
+      queueStatusRef.current = null;
+      markRequestTerminal(data.requestId);
+      const questions = Array.isArray(data.resultData?.questions)
+        ? (data.resultData?.questions as AgentQuestionItem[])
+        : [];
+      onAskUserQuestionRef.current?.({
+        requestId: data.requestId,
+        callId: data.callId || "",
+        questions,
+      });
+    });
+
     // 工具执行事件：将工具参数转为画布操作并应用，再回传结果给后端
     es.addEventListener("tool-execute", (e: MessageEvent) => {
       const data = readCurrentEvent(e);
@@ -244,7 +309,14 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
           if (execution.ops.length > 0 && result.ok) {
             const application = await onApplyOpsRef.current(execution.ops, controller.signal);
             snapshotRef.current = application.snapshot;
-            result = application.result || result;
+            const baseResult = application.result || result;
+            result = {
+              ...baseResult,
+              data: {
+                ...(baseResult.data || {}),
+                canvasSnapshot: stripInlineMediaFromSnapshot(application.snapshot),
+              },
+            };
           }
           if (controller.signal.aborted) return;
           onToolResultRef.current?.(data.callId!, result.ok, result.message, result.data);
@@ -383,6 +455,7 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
         maxDurationSeconds?: number;
         supportedAspectRatios?: string[];
       },
+      skillIds?: string[],
     ) => {
       if (sendingRef.current || activeRequestRef.current) return false;
       sendingRef.current = true;
@@ -409,6 +482,7 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
             ? { model, generationStyleIdsByType, ...creationGenerationSettings }
             : undefined,
           skillId,
+          skillIds,
           mode,
           approvalMode: approvalModeRef.current,
           videoModelCapabilities,
@@ -417,6 +491,7 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
         });
         sessionIdRef.current = sessionId;
         requestIdRef.current = requestId;
+        onSessionResolvedRef.current?.(sessionId);
         if ((status === "queued" || status === "running") && shouldApplyAgentQueueStatus(queueStatusRef.current, status)) {
           queueStatusRef.current = status;
           onQueueStatusRef.current?.(status);
@@ -592,7 +667,67 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
     }
   }, []);
 
-  return { sendMessage, cancelMessage, resetSession, attachRequest, detachRequest, readActiveToolCallIds, readAttachedRequestId, resolveApproval };
+  const submitQuestionAnswers = useCallback(
+    async (params: {
+      sessionId: string;
+      callId: string;
+      skipped?: boolean;
+      answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>;
+      creationSettings?: CreationSettings;
+      skillId?: string;
+      skillIds?: string[];
+    }) => {
+      if (sendingRef.current || activeRequestRef.current) return false;
+      sendingRef.current = true;
+      activeRequestRef.current = true;
+      cancelRequestedRef.current = false;
+      canceledHandledRef.current = false;
+      sessionIdRef.current = params.sessionId;
+      requestIdRef.current = undefined;
+      pendingEventsRef.current = [];
+      queueStatusRef.current = "queued";
+      try {
+        const { sessionId, requestId, status } = await submitAgentQuestionAnswers({
+          ...params,
+          canvasSnapshot: snapshotRef.current as unknown as Record<string, unknown>,
+          approvalMode: approvalModeRef.current,
+        });
+        sessionIdRef.current = sessionId;
+        requestIdRef.current = requestId;
+        onSessionResolvedRef.current?.(sessionId);
+        if ((status === "queued" || status === "running") && shouldApplyAgentQueueStatus(queueStatusRef.current, status)) {
+          queueStatusRef.current = status;
+          onQueueStatusRef.current?.(status);
+        }
+        if (!isTerminalAgentRequestStatus(status)) {
+          flushPendingEvents(sessionId, requestId);
+        }
+      } catch (error) {
+        pendingEventsRef.current = [];
+        activeRequestRef.current = false;
+        queueStatusRef.current = null;
+        throw error;
+      } finally {
+        sendingRef.current = false;
+      }
+      return true;
+    },
+    [flushPendingEvents],
+  );
+
+  return { sendMessage, submitQuestionAnswers, cancelMessage, resetSession, attachRequest, detachRequest, readActiveToolCallIds, readAttachedRequestId, resolveApproval };
+}
+
+function stripInlineMediaFromSnapshot(snapshot: CanvasAgentSnapshot): Record<string, unknown> {
+  return {
+    ...snapshot,
+    nodes: snapshot.nodes.map((node) => {
+      if (node.kind === "image" && node.content.source.startsWith("data:")) {
+        return { ...node, content: { ...node.content, source: "[图片参考]" } };
+      }
+      return node;
+    }),
+  };
 }
 
 function buildToolApprovalSummary(name: string, args: Record<string, unknown>): string {

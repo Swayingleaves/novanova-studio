@@ -1,6 +1,8 @@
+import type { Asset } from "@/features/assets/stores/use-asset-store";
 import type { VideoGenerationMode } from "@/features/settings/stores/use-config-store";
+import { applyCanvasNodeAttributes, isAssetCardNode, isAudioNode, isImageNode, isVideoNode } from "../domain/canvas-node";
 import type { CanvasConnection, CanvasNode, CanvasVideoNode } from "../types";
-import { applyCanvasNodeAttributes, isAudioNode, isImageNode, isVideoNode } from "../domain/canvas-node";
+import { resolveAssetCardOutputs } from "./asset-card-references";
 import { buildNodeGenerationReferences, getGenerationResourceNodes } from "./canvas-resource-references";
 
 /** 视频节点的参考素材数量，按来源与素材类型分组。 */
@@ -19,23 +21,44 @@ export type CanvasVideoNodeGenerationModeSyncResult = {
     connectedMediaCounts: Map<string, number>;
 };
 
+export type CanvasVideoModeSyncOptions = {
+    assets?: readonly Asset[];
+    supportsAudioInput?: (node: CanvasVideoNode) => boolean;
+};
+
 /**
  * 统计视频节点可用的参考素材。
  *
  * @param node 视频节点
  * @param nodes 当前画布节点
  * @param connections 当前画布连线
+ * @param options 设定卡实时资产与音频能力检查
  * @return 连线接入与节点持久化的参考素材数量
  */
-export function readCanvasVideoNodeReferenceCounts(node: CanvasVideoNode, nodes: CanvasNode[], connections: CanvasConnection[]): CanvasVideoNodeReferenceCounts {
+export function readCanvasVideoNodeReferenceCounts(
+    node: CanvasVideoNode,
+    nodes: CanvasNode[],
+    connections: CanvasConnection[],
+    options?: CanvasVideoModeSyncOptions,
+): CanvasVideoNodeReferenceCounts {
     const counts: CanvasVideoNodeReferenceCounts = {
         connected: { image: 0, video: 0, audio: 0 },
         persisted: { image: 0, video: 0, audio: 0 },
     };
-    for (const resource of getGenerationResourceNodes(node.id, nodes, connections)) {
+    const supportsAudio = options?.supportsAudioInput?.(node) ?? false;
+    for (const resource of getGenerationResourceNodes(node.id, nodes, connections, options?.assets)) {
         if (isAudioNode(resource) && resource.content.source) counts.connected.audio += 1;
         else if (isImageNode(resource) && resource.content.source) counts.connected.image += 1;
         else if (isVideoNode(resource) && resource.content.source) counts.connected.video += 1;
+        else if (isAssetCardNode(resource)) {
+            const outputs = resolveAssetCardOutputs(resource, {
+                assets: options?.assets,
+                targetNode: node,
+                supportsAudioInput: supportsAudio,
+            });
+            counts.connected.image += outputs.images.length;
+            if (outputs.audio) counts.connected.audio += 1;
+        }
     }
     for (const reference of buildNodeGenerationReferences(node)) {
         if (reference.kind === "audio") counts.persisted.audio += 1;
@@ -92,14 +115,20 @@ export function resolveVideoNodeGenerationMode(currentMode: VideoGenerationMode,
  * @param nodes 当前画布节点
  * @param connections 当前画布连线
  * @param previousConnectedMediaCounts 上一次同步时各视频节点连线接入的素材数量
+ * @param options 设定卡实时资产与音频能力检查
  * @return 同步结果
  */
-export function synchronizeVideoNodeGenerationModes(nodes: CanvasNode[], connections: CanvasConnection[], previousConnectedMediaCounts: ReadonlyMap<string, number> = new Map()): CanvasVideoNodeGenerationModeSyncResult {
+export function synchronizeVideoNodeGenerationModes(
+    nodes: CanvasNode[],
+    connections: CanvasConnection[],
+    previousConnectedMediaCounts: ReadonlyMap<string, number> = new Map(),
+    options?: CanvasVideoModeSyncOptions,
+): CanvasVideoNodeGenerationModeSyncResult {
     const connectedMediaCounts = new Map<string, number>();
     let changed = false;
     const synchronizedNodes = nodes.map((node) => {
         if (!isVideoNode(node)) return node;
-        const counts = readCanvasVideoNodeReferenceCounts(node, nodes, connections);
+        const counts = readCanvasVideoNodeReferenceCounts(node, nodes, connections, options);
         const connectedMediaCount = counts.connected.image + counts.connected.video + counts.connected.audio;
         connectedMediaCounts.set(node.id, connectedMediaCount);
         const currentMode = node.generation.videoGenerationMode || "text-to-video";

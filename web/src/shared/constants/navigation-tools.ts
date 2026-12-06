@@ -1,4 +1,4 @@
-import { BookOpenText, Clapperboard, FileText, Film, Frame, ImageIcon, Images, SendToBack, Store, Users } from "lucide-react";
+import { BookOpenText, Clapperboard, FileText, Film, Frame, ImageIcon, Images, Plug, SendToBack, Store, Users } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 export type NavigationTool = {
@@ -21,6 +21,7 @@ export const navigationTools = [
     { slug: "assets",  labelKey: "common.assetLibrary",   icon: Images,       group: "resources", adminOnly: undefined, isNew: undefined },
     { slug: "prompts", labelKey: "common.promptLibrary",   icon: FileText,     group: "resources", adminOnly: undefined, isNew: undefined },
     { slug: "skill-market", labelKey: "common.skillMarket", icon: Store,      group: "resources", adminOnly: undefined, isNew: undefined },
+    { slug: "plugin",       labelKey: "common.agentPlugin", icon: Plug,       group: "resources", adminOnly: undefined, isNew: true },
     { slug: "admin/system", labelKey: "common.administration", icon: Users,    group: "settings",  adminOnly: true,      isNew: undefined },
 ] as const satisfies readonly NavigationTool[];
 

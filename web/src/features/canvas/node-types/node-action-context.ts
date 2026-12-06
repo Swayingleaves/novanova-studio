@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext } from "react";
-import type { CanvasBackgroundLabel, CanvasBackgroundLabelSelection, CanvasBackgroundNode, CanvasDirectorDeskNode, CanvasNode, CanvasPoint, CanvasStoryboardNode, CanvasVideoCompositionNode, CanvasVideoNode } from "../types";
+import type { CanvasAssetCardData, CanvasAssetCardNode, CanvasAudioNode, CanvasBackgroundLabel, CanvasBackgroundLabelSelection, CanvasBackgroundNode, CanvasDirectorDeskNode, CanvasNode, CanvasPoint, CanvasStoryboardNode, CanvasVideoCompositionNode, CanvasVideoNode } from "../types";
 
 export type BatchImagePreview = {
     id: string;
@@ -19,6 +19,8 @@ export type NodeActions = {
     onDecreaseFont: (node: CanvasNode) => void;
     onIncreaseFont: (node: CanvasNode) => void;
     onGenerateImage: (node: CanvasNode) => void;
+    onGenerateAudio?: (node: CanvasAudioNode, prompt: string) => void;
+    onAudioMetadata?: (nodeId: string, metadata: { durationMs: number; waveformPeaks?: number[] }) => void;
     onUpload: (node: CanvasNode) => void;
     onUploadObjectStorage: (node: CanvasNode) => void;
     onDownload: (node: CanvasNode) => void;
@@ -33,6 +35,9 @@ export type NodeActions = {
     onResumeFailedTask?: (node: CanvasNode) => void;
     onOpenStoryboard: (node: CanvasStoryboardNode) => void;
     onOpenDirectorDesk?: (node: CanvasDirectorDeskNode) => void;
+    onOpenAssetCard?: (node: CanvasAssetCardNode) => void;
+    onPickAssetForCard?: (node: CanvasAssetCardNode) => void;
+    onUpdateAssetCard?: (nodeId: string, patch: Partial<CanvasAssetCardData>) => void;
     onStoryboardInstructionChange?: (nodeId: string, instruction: string) => void;
     onStoryboardVisualStyleChange?: (nodeId: string, visualStyle: string) => void;
     onStoryboardModelChange?: (nodeId: string, model: string) => void;

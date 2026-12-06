@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createAudioNode, createImageNode, createTextNode, createVideoNode } from "../constants.ts";
+import { createAssetCardNode, createAudioNode, createImageNode, createTextNode, createVideoNode } from "../constants.ts";
 import { buildCanvasAgentMentionCandidates, buildCanvasAgentMentionMessage, filterCanvasAgentMentionCandidates, formatCanvasAgentMentionDisplayText, readCanvasAgentMentionCommand, readCanvasAgentMentionNodeIds } from "./canvas-agent-mentions.ts";
 
 function imageNode(id: string, title: string, source = "") {
@@ -60,4 +60,36 @@ test("读取输入框中已引用的节点标识并去重", () => {
 
     assert.deepEqual(readCanvasAgentMentionNodeIds(prompt, nodes), ["image-1", "image-2"]);
     assert.deepEqual(readCanvasAgentMentionNodeIds("没有引用", nodes), []);
+});
+
+test("设定卡节点在 @ 候选中显示对应设定卡类型名称和封面缩略图", () => {
+    const character = createAssetCardNode({
+        id: "card-char",
+        title: "林夕",
+        position: { x: 0, y: 0 },
+        assetCard: { assetId: "a1", library: "character", tags: [], cover: { source: "https://example.com/char.png" } },
+    });
+    const item = createAssetCardNode({
+        id: "card-item",
+        title: "怀表",
+        position: { x: 0, y: 0 },
+        assetCard: { assetId: "a2", library: "item", tags: [] },
+    });
+    const scene = createAssetCardNode({
+        id: "card-scene",
+        title: "古镇雨夜",
+        position: { x: 0, y: 0 },
+        assetCard: { assetId: "a3", library: "scene", tags: [] },
+    });
+
+    const candidates = buildCanvasAgentMentionCandidates([character, item, scene]);
+
+    assert.deepEqual(
+        candidates.map((itemCandidate) => ({ kindLabel: itemCandidate.kindLabel, title: itemCandidate.title, previewUrl: itemCandidate.previewUrl })),
+        [
+            { kindLabel: "人物设定卡", title: "林夕", previewUrl: "https://example.com/char.png" },
+            { kindLabel: "物品设定卡", title: "怀表", previewUrl: undefined },
+            { kindLabel: "场景设定卡", title: "古镇雨夜", previewUrl: undefined },
+        ],
+    );
 });

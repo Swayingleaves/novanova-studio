@@ -5,6 +5,7 @@ import type { CanvasBackgroundLabel, CanvasBackgroundNode, CanvasConnection, Can
 import { MINIMUM_CONTENT_NODE_DIMENSION, nodeSizeFromRatio, nodeSizeFromRatioWithMinimum } from "../utils/canvas-node-size.ts";
 import {
     applyCanvasNodeAttributes,
+    isAudioNode,
     isImageNode,
     isBackgroundNode,
     isStoryboardNode,
@@ -71,6 +72,7 @@ export function readCanvasNodeContent(node: CanvasNode): string {
 }
 
 export function readCanvasNodePrompt(node: CanvasNode): string {
+    if (isAudioNode(node)) return node.content.prompt || "";
     return isImageNode(node) || node.kind === "video" ? node.generation.prompt : "";
 }
 

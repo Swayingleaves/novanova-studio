@@ -777,7 +777,9 @@ public class PersistenceService {
                     group.getString("queryResponseExample"),
                     group.getString("queryResultPath"),
                     group.getObject("videoGenerationConstraints", com.novanovastudio.dto.VideoGenerationConstraints.class),
-                    group.getBoolean("asyncQuery")));
+                    group.containsKey("asyncQuery") ? group.getBoolean("asyncQuery") : null,
+                    group.getString("audioResponseFormat"),
+                    group.getString("audioResultDelivery")));
         }
         return Map.copyOf(result);
     }
@@ -810,10 +812,11 @@ public class PersistenceService {
             return Map.of();
         }
         boolean videoModel = "video".equals(modelType);
+        boolean audioModel = "audio".equals(modelType);
         Set<String> allowedKeys = videoModel
                 ? Set.of(VideoGenerationMode.TEXT_TO_VIDEO, VideoGenerationMode.IMAGE_TO_VIDEO, VideoGenerationMode.REFERENCE_TO_VIDEO,
                 VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO)
-                : Set.of("text-to-image", "image-to-image");
+                : audioModel ? Set.of("text-to-speech") : Set.of("text-to-image", "image-to-image");
         Map<String, PersistenceDtos.CustomModelGroupConfig> normalized = new LinkedHashMap<>();
         for (Map.Entry<String, PersistenceDtos.CustomModelGroupConfig> entry : input.entrySet()) {
             String key = entry.getKey() == null ? "" : entry.getKey().trim();
@@ -835,20 +838,24 @@ public class PersistenceService {
             if (!"GET".equals(requestMethod) && !StringUtils.hasText(group.requestTemplate()) && !StringUtils.hasText(group.aiRequestPrompt())) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.pOSTRequiresAnExampleOrAIPrompt", key));
             }
-            if (!StringUtils.hasText(group.resultPath())) {
-                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.resultPathForIsRequired", key));
-            }
+            String audioResponseFormat = audioModel ? normalizeAudioResponseFormat(group.audioResponseFormat()) : null;
+            String audioResultDelivery = audioModel ? normalizeAudioResultDelivery(group.audioResultDelivery()) : null;
+            boolean binaryAudio = audioModel && "binary".equals(audioResultDelivery);
             // 视频沿用"配置了查询字段即异步"的隐式判定，保证已有视频配置不受影响；
-            // 图片只看能力级开关，切回同步后残留的查询字段原样保存但不触发必填校验。
+            // 图片和音频只看能力级开关，切回同步后残留的查询字段原样保存但不触发必填校验。
             boolean asyncEnabled = videoModel
                     ? StringUtils.hasText(group.queryPath())
                     || StringUtils.hasText(group.queryRequestTemplate()) || StringUtils.hasText(group.aiQueryPrompt())
                     : Boolean.TRUE.equals(group.asyncQuery());
+            // 同步且响应体本身就是音频时，没有JSON结果路径。异步仍要从提交响应里取出任务ID。
+            if (!(binaryAudio && !asyncEnabled) && !StringUtils.hasText(group.resultPath())) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.resultPathForIsRequired", key));
+            }
             if (asyncEnabled) {
                 if (!StringUtils.hasText(group.queryPath())) {
                     throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.asyncRequiresAQueryPath", key));
                 }
-                if (!StringUtils.hasText(group.queryResultPath())) {
+                if (!binaryAudio && !StringUtils.hasText(group.queryResultPath())) {
                     throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.asyncRequiresAQueryResultPath", key));
                 }
             }
@@ -864,7 +871,8 @@ public class PersistenceService {
                     group.queryRequestTemplate(), group.aiQueryPrompt(),
                     group.queryResponseExample(), group.queryResultPath(), videoModel ? group.videoGenerationConstraints() : null,
                     // 同步态不落键，避免前端草稿与服务端回包在 null/false 之间反复判定为脏配置
-                    !videoModel && asyncEnabled ? Boolean.TRUE : null));
+                    !videoModel && asyncEnabled ? Boolean.TRUE : null,
+                    audioResponseFormat, audioResultDelivery));
         }
         // 启用的每个视频模式都必须配置，不能只遍历已提交的分组而遗漏整组缺失。
         if (videoModel) {
@@ -891,6 +899,17 @@ public class PersistenceService {
      */
     private static boolean mentionsGenerateAudio(String text) {
         return text != null && text.contains("{{" + VideoAudioSupport.PARAMETER + "}}");
+    }
+
+    /** 音频返回格式只接受 mp3、pcm、wav，其余回落到 mp3。 */
+    private static String normalizeAudioResponseFormat(String value) {
+        String format = value == null ? "" : value.trim().toLowerCase();
+        return Set.of("mp3", "pcm", "wav").contains(format) ? format : "mp3";
+    }
+
+    /** 音频结果只区分直接返回字节和 JSON 解析，缺省按 JSON。 */
+    private static String normalizeAudioResultDelivery(String value) {
+        return "binary".equals(value == null ? "" : value.trim().toLowerCase()) ? "binary" : "json";
     }
 
     /** 规范化模型自定义JSON请求体参数。 */
@@ -989,8 +1008,8 @@ public class PersistenceService {
 
     /** 校验模型类型。 */
     private void validateModelType(String modelType) {
-        if (!Set.of("image", "video", "text").contains(modelType)) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.modelTypeMustBeImageVideoOrText"));
+        if (!Set.of("image", "video", "text", "audio").contains(modelType)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.modelTypeMustBeImageVideoTextOrAudio"));
         }
     }
 
@@ -1943,6 +1962,16 @@ public class PersistenceService {
      */
     public Mono<PersistenceDtos.MediaAccessResponse> batchListThumbnailAccess(List<String> storageKeys) {
         return batchMediaAccess(storageKeys, MediaAccessService.Purpose.LIST_THUMBNAIL);
+    }
+
+    /**
+     * 批量换取资产卡片封面地址。支持的对象存储会在读取时把长边缩到 960 像素。
+     *
+     * @param storageKeys List&lt;String&gt; 媒体存储键
+     * @return Mono&lt;MediaAccessResponse&gt; 封面读地址明细
+     */
+    public Mono<PersistenceDtos.MediaAccessResponse> batchCardCoverAccess(List<String> storageKeys) {
+        return batchMediaAccess(storageKeys, MediaAccessService.Purpose.CARD_COVER);
     }
 
     /**

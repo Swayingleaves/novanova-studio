@@ -12,6 +12,8 @@ function nextConfig(phase: string): NextConfig {
         output: "standalone",
         poweredByHeader: false,
         allowedDevOrigins: isDev ? ["*.*.*.*"] : [],
+        // 开发时给 Turbopack 一个 2GB 目标，超出后释放缓存，避免调试进程一直涨。
+        experimental: isDev ? { turbopackMemoryLimit: 2 * 1024 * 1024 * 1024 } : undefined,
         env: {
             NEXT_PUBLIC_APP_VERSION: localVersion,
         },
@@ -31,7 +33,11 @@ function nextConfig(phase: string): NextConfig {
         async rewrites() {
             if (!isDev) return [];
 
-            return [{ source: "/api/v1/:path*", destination: `${localServerUrl}/api/v1/:path*` }];
+            return [
+                { source: "/api/v1/:path*", destination: `${localServerUrl}/api/v1/:path*` },
+                { source: "/mcp", destination: `${localServerUrl}/mcp` },
+                { source: "/.well-known/:path*", destination: `${localServerUrl}/.well-known/:path*` },
+            ];
         },
     };
 }

@@ -75,6 +75,7 @@ import { clearResumedSkillConversation, skillOptionFromSnapshot, writeResumedSki
 import { clearInitialPromptFromLocation, readInitialPromptFromLocation } from "@/shared/lib/initial-prompt";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
+import { getAgentSessionSkills, updateAgentSessionSkills } from "@/features/canvas/api/agent";
 import { deleteGenerationLogs, getAgentSessionHistory, getAiTaskPollingIntervalMilliseconds, listGenerationStyles, listSkills, markGenerationLogViewed, renameGenerationLogTitle, waitAiTask, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server";
 import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-button";
 
@@ -165,7 +166,15 @@ export default function ImagePage() {
     const [styleLoading, setStyleLoading] = useState(false);
     const [styleError, setStyleError] = useState<string | null>(null);
     const [skillOptions, setSkillOptions] = useState<SkillOption[]>([]);
-    const [selectedSkill, setSelectedSkill] = useState<SkillOption | null>(null);
+    const [selectedSkills, setSelectedSkills] = useState<SkillOption[]>([]);
+    const selectedSkill = useMemo(() => selectedSkills.find((item) => item.skillMode !== "rule") || null, [selectedSkills]);
+    const setSelectedSkill = useCallback((skill: SkillOption | null) => {
+        setSelectedSkills((current) =>
+            skill
+                ? [skill, ...current.filter((item) => item.skillMode === "rule" && item.id !== skill.id)]
+                : current.filter((item) => item.skillMode === "rule"),
+        );
+    }, []);
     const [skillLoading, setSkillLoading] = useState(false);
     const [skillError, setSkillError] = useState<string | null>(null);
     const [references, setReferences] = useState<ReferenceImage[]>([]);
@@ -179,7 +188,7 @@ export default function ImagePage() {
         if (skillTaskLockedRef.current && nextMode === "chat") return;
         if (nextMode === "chat") {
             setSelectedStyles([]);
-            setSelectedSkill(null);
+            setSelectedSkills([]);
             clearResumedSkillConversation("image");
         }
         changeCreationMode(nextMode);
@@ -255,7 +264,15 @@ export default function ImagePage() {
         setPrompt(homepageDraft.prompt);
         setReferences(homepageDraft.images);
         setSelectedStyles(homepageDraft.creationMode === "chat" ? [] : homepageDraft.styles);
-        setSelectedSkill(homepageDraft.creationMode === "chat" ? null : homepageDraft.skill);
+        setSelectedSkills(
+            homepageDraft.creationMode === "chat"
+                ? []
+                : homepageDraft.skills?.length
+                  ? homepageDraft.skills
+                  : homepageDraft.skill
+                    ? [homepageDraft.skill]
+                    : [],
+        );
         changeCreationMode(homepageDraft.creationMode);
         setFocusInitialPrompt(true);
         setHomepageReady(true);
@@ -317,24 +334,39 @@ export default function ImagePage() {
         };
     }, [message]);
 
-    useEffect(() => {
-        let cancelled = false;
+    const refreshSkills = useCallback(async () => {
         setSkillLoading(true);
         setSkillError(null);
-        void listSkills("image")
-            .then((result) => {
-                if (!cancelled) setSkillOptions(result.skills);
-            })
-            .catch((error) => {
-                if (!cancelled) setSkillError(error instanceof Error ? error.message : translate("image.failedToLoadSkills"));
-            })
-            .finally(() => {
-                if (!cancelled) setSkillLoading(false);
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, [message]);
+        try {
+            const result = await listSkills("image");
+            setSkillOptions(result.skills);
+        } catch (error) {
+            setSkillError(error instanceof Error ? error.message : translate("image.failedToLoadSkills"));
+        } finally {
+            setSkillLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        void refreshSkills();
+    }, [refreshSkills]);
+
+    const handleSkillsChange = useCallback(
+        (next: SkillOption[]) => {
+            setSelectedSkills(next);
+            if (!next.some((item) => item.skillMode !== "rule")) {
+                clearResumedSkillConversation("image");
+            }
+            if (activeIdRef.current) {
+                void updateAgentSessionSkills({
+                    sessionId: activeIdRef.current,
+                    entrySource: "imagePage",
+                    skillIds: next.map((item) => item.id),
+                }).catch(() => undefined);
+            }
+        },
+        [],
+    );
 
     useEffect(() => {
         if (!configHydrated || peekHomepageCreationHandoff("image")) return;
@@ -393,6 +425,7 @@ export default function ImagePage() {
         entrySource: "imagePage",
         creationSettings: agentCreationSettings,
         skillId: selectedSkill ? String(selectedSkill.id) : undefined,
+        skillIds: selectedSkills.map((item) => String(item.id)),
         mode: creationMode,
         onRequestActivity: () => {
             void refreshConversations();
@@ -884,7 +917,7 @@ export default function ImagePage() {
         setPrompt(savedDraft?.prompt || "");
         setReferences(savedDraft?.references || []);
         setSelectedStyles([]);
-        setSelectedSkill(null);
+        setSelectedSkills([]);
         setSkillMarketTaskActive(false);
         clearResumedSkillConversation("image");
         setSelectedIds([]);
@@ -941,12 +974,19 @@ export default function ImagePage() {
         setSelectedStyles([]);
         setSkillMarketTaskActive(false);
         const skill = skillOptionFromSnapshot(conversation.rounds.at(-1)?.skill, skillOptions);
-        setSelectedSkill(skill);
+        setSelectedSkills(skill ? [skill] : []);
         if (skill) changeCreationMode("agent");
         else clearResumedSkillConversation("image");
         setMobileSidebarOpen(false);
         restoreSession(conversation.id);
         void loadConversationHistory(conversation);
+        void getAgentSessionSkills(conversation.id)
+            .then((sessionSkills) => {
+                if (activeIdRef.current !== conversation.id || !sessionSkills?.length) return;
+                setSelectedSkills(sessionSkills);
+                if (sessionSkills.some((item) => item.skillMode !== "rule")) changeCreationMode("agent");
+            })
+            .catch(() => undefined);
     };
 
     const toggleAll = () => {
@@ -970,7 +1010,7 @@ export default function ImagePage() {
             setPrompt("");
             setReferences([]);
             setSelectedStyles([]);
-            setSelectedSkill(null);
+            setSelectedSkills([]);
             setSkillMarketTaskActive(false);
             clearResumedSkillConversation("image");
             resetSession();
@@ -1415,8 +1455,10 @@ export default function ImagePage() {
                     styleError,
                     skillOptions,
                     selectedSkill,
+                    selectedSkills,
                     skillLoading,
                     skillError,
+                    skillTargetType: "image",
                     actions: composerActions,
                     creationMode,
                     onCreationModeChange: handleCreationModeChange,
@@ -1431,8 +1473,10 @@ export default function ImagePage() {
                     onStyleSelect: (style) => setSelectedStyles([style]),
                     onStyleRemove: (styleId) => setSelectedStyles((current) => current.filter((style) => style.id !== styleId)),
                     onSkillSelect: (skill) => setSelectedSkill(skill),
+                    onSkillsChange: handleSkillsChange,
+                    onRefreshSkills: refreshSkills,
                     onSkillRemove: () => {
-                        setSelectedSkill(null);
+                        setSelectedSkills([]);
                         clearResumedSkillConversation("image");
                     },
                     onPasteImages: (files) => void addReferences(files),

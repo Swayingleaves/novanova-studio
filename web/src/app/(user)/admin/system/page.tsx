@@ -66,7 +66,8 @@ import {
     type ServerGenerationStyle,
     type ServerSkill,
     type SkillReviewStatus,
-    type SkillUsageStep,
+    type BannerActionType,
+    type NotificationType,
     type SystemNotification,
 } from "@/services/api/server";
 import { canManageCurrentSpace, useTeamStore } from "@/features/team/stores/use-team-store";
@@ -74,16 +75,25 @@ import { useUserStore, type ServerUserProfile, type ServerUserRole } from "@/fea
 import { getHomepageTargetPath } from "@/features/homepage/api/homepage-showcases";
 import { AssetPickerModal, type InsertAssetPayload } from "@/features/assets/components/asset-picker-modal";
 import { useAssetStore } from "@/features/assets/stores/use-asset-store";
-import { ANNOUNCEMENT_TARGET_PAGE_OPTIONS, announcementTargetCapability } from "@/features/notification/lib/announcement-action";
+import {
+    ANNOUNCEMENT_TARGET_PAGE_OPTIONS,
+    announcementTargetCapability,
+    BANNER_RECHARGE_PATH,
+    resolveBannerActionLabel,
+} from "@/features/notification/lib/announcement-action";
 import { AnnouncementPopupPreviewModal } from "@/features/notification/components/announcement-popup-modal";
+import { NotificationBannerBar } from "@/features/notification/components/top-notification-banner";
+import { useNotificationStore } from "@/features/notification/stores/use-notification-store";
 import { ModelPicker } from "@/features/settings/components/model-picker";
-import { modelOptionLabel, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { modelOptionLabel, selectableModelsByCapability, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { adminCreditFilterKey, adminCreditUserLabel } from "./admin-credit-utils";
 import { AdminUserLabel } from "./components/admin-user-label";
 import { TeamContentScope } from "./components/team-content-scope";
 import { TeamManagement, CurrentTeamManagement } from "./components/team-management";
 import { ModelConfigTextArea } from "./components/model-config-textarea";
 import { SkillPromptLabel } from "@/features/skill-market/components/skill-prompt-help";
+import { SkillMarkdownImportModal } from "@/features/skill-market/components/skill-markdown-import-modal";
+import type { SkillMode, SkillType } from "@/services/api/server";
 import { SKILL_PROMPT_ACTIONS } from "@/features/skill-market/lib/skill-prompt-actions";
 import { SystemConfiguration, type ConfigurationTabKey, type SystemConfigurationHandle } from "./components/system-configuration";
 import { NavigationMenuManagement } from "./components/navigation-menu-management";
@@ -1286,6 +1296,7 @@ function NotificationManagement() {
     const { message, modal } = App.useApp();
     const effectiveConfig = useEffectiveConfig();
     const [notifications, setNotifications] = useState<SystemNotification[]>([]);
+    const [typeFilter, setTypeFilter] = useState<"all" | NotificationType>("all");
     const [loading, setLoading] = useState(false);
     const [createOpen, setCreateOpen] = useState(false);
     const [newTitle, setNewTitle] = useState("");
@@ -1304,22 +1315,32 @@ function NotificationManagement() {
     const [editTargetModel, setEditTargetModel] = useState("");
     const [editActionLabel, setEditActionLabel] = useState("");
     const [uploadingEditImage, setUploadingEditImage] = useState(false);
+    const [bannerModalMode, setBannerModalMode] = useState<"create" | "edit" | null>(null);
+    const [bannerEditId, setBannerEditId] = useState<number | null>(null);
+    const [bannerTitle, setBannerTitle] = useState("");
+    const [bannerActionType, setBannerActionType] = useState<BannerActionType>("trial");
+    const [bannerTargetPath, setBannerTargetPath] = useState("/image");
+    const [bannerTargetModel, setBannerTargetModel] = useState("");
+    const [bannerActionLabel, setBannerActionLabel] = useState("");
+    const [bannerCountdownEndAt, setBannerCountdownEndAt] = useState<Dayjs | null>(null);
+    const [savingBanner, setSavingBanner] = useState(false);
     const [assetPickerTarget, setAssetPickerTarget] = useState<"create" | "edit" | null>(null);
     const [previewNotification, setPreviewNotification] = useState<SystemNotification | null>(null);
+    const [previewBanner, setPreviewBanner] = useState<SystemNotification | null>(null);
     const createImageInputRef = useRef<HTMLInputElement>(null);
     const editImageInputRef = useRef<HTMLInputElement>(null);
 
     const loadNotifications = useCallback(async () => {
         setLoading(true);
         try {
-            const result = await listAdminNotifications();
+            const result = await listAdminNotifications(typeFilter === "all" ? undefined : typeFilter);
             setNotifications(result.notifications || []);
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("administration.failedToLoadAnnouncements"));
         } finally {
             setLoading(false);
         }
-    }, [message]);
+    }, [message, typeFilter]);
 
     useEffect(() => {
         void loadNotifications();
@@ -1410,7 +1431,82 @@ function NotificationManagement() {
         }
     };
 
+    const openCreateBanner = () => {
+        setBannerEditId(null);
+        setBannerTitle("");
+        setBannerActionType("trial");
+        setBannerTargetPath("/image");
+        setBannerTargetModel("");
+        setBannerActionLabel("");
+        setBannerCountdownEndAt(null);
+        setBannerModalMode("create");
+    };
+
+    const openEditBanner = (record: SystemNotification) => {
+        setBannerEditId(record.id);
+        setBannerTitle(record.title || "");
+        setBannerActionType(record.bannerActionType === "recharge" ? "recharge" : "trial");
+        setBannerTargetPath(record.targetPath || "/image");
+        setBannerTargetModel(record.targetModel || "");
+        setBannerActionLabel(record.actionLabel || "");
+        setBannerCountdownEndAt(record.countdownEndAt ? dayjs(record.countdownEndAt) : null);
+        setBannerModalMode("edit");
+    };
+
+    const handleSaveBanner = async () => {
+        const title = bannerTitle.trim();
+        if (!title) {
+            message.warning("请输入横幅通知文案");
+            return;
+        }
+        const isRecharge = bannerActionType === "recharge";
+        const targetPath = isRecharge ? BANNER_RECHARGE_PATH : bannerTargetPath.trim();
+        const targetModel = isRecharge ? null : bannerTargetModel.trim() || null;
+        if (!isRecharge) {
+            if (!targetPath) {
+                message.warning("请选择试用跳转页面");
+                return;
+            }
+            const capability = announcementTargetCapability(targetPath);
+            if (!targetModel && capability && selectableModelsByCapability(effectiveConfig, capability).length > 0) {
+                message.warning("请选择跳转后预选的具体模型");
+                return;
+            }
+        }
+        const payload = {
+            title,
+            notificationType: "banner" as const,
+            bannerActionType,
+            targetPath,
+            targetModel,
+            actionLabel: bannerActionLabel.trim() || null,
+            countdownEndAt: bannerCountdownEndAt ? bannerCountdownEndAt.toISOString() : null,
+        };
+        setSavingBanner(true);
+        try {
+            if (bannerModalMode === "edit" && bannerEditId !== null) {
+                await updateAdminNotification({ id: bannerEditId, ...payload });
+                message.success("横幅通知已更新");
+            } else {
+                await createAdminNotification(payload);
+                message.success("横幅通知已创建");
+            }
+            setBannerModalMode(null);
+            setBannerEditId(null);
+            await loadNotifications();
+            void useNotificationStore.getState().loadBanners();
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "保存横幅通知失败");
+        } finally {
+            setSavingBanner(false);
+        }
+    };
+
     const handleEdit = (record: SystemNotification) => {
+        if (record.notificationType === "banner") {
+            openEditBanner(record);
+            return;
+        }
         setEditId(record.id);
         setEditTitle(record.title || "");
         setEditContent(record.content || "");
@@ -1433,6 +1529,7 @@ function NotificationManagement() {
         try {
             await updateAdminNotification({
                 id: editId,
+                notificationType: "announcement",
                 title,
                 content,
                 imageUrl: imageUrl || null,
@@ -1464,6 +1561,7 @@ function NotificationManagement() {
                     await publishAdminNotification(id);
                     message.success(translate("administration.announcementPublished"));
                     await loadNotifications();
+                    void useNotificationStore.getState().loadBanners();
                 } catch (error) {
                     message.error(error instanceof Error ? error.message : translate("administration.failedToPublishAnnouncement"));
                 }
@@ -1472,6 +1570,13 @@ function NotificationManagement() {
     };
 
     const columns: ColumnsType<SystemNotification> = [
+        {
+            title: "类型",
+            dataIndex: "notificationType",
+            width: 100,
+            render: (type?: NotificationType) =>
+                type === "banner" ? <Tag color="blue">横幅通知</Tag> : <Tag>公告</Tag>,
+        },
         {
             title: translate("administration.title"),
             dataIndex: "title",
@@ -1493,9 +1598,34 @@ function NotificationManagement() {
         {
             title: "引导跳转",
             dataIndex: "targetPath",
-            width: 190,
-            render: (path: string | null | undefined, record) =>
-                path ? (
+            width: 240,
+            render: (path: string | null | undefined, record) => {
+                if (record.notificationType === "banner") {
+                    const isRecharge = record.bannerActionType === "recharge";
+                    return (
+                        <div className="space-y-0.5 text-xs">
+                            <div className="flex flex-wrap items-center gap-1 font-medium text-[var(--studio-ink)]">
+                                <Tag color={isRecharge ? "gold" : "cyan"} className="mr-0!">
+                                    {isRecharge ? "充值" : "试用"}
+                                </Tag>
+                                <span>
+                                    {resolveBannerActionLabel(record)} → {path || "-"}
+                                </span>
+                            </div>
+                            {record.targetModel ? (
+                                <div className="truncate text-[var(--studio-muted)]" title={modelOptionLabel(effectiveConfig, record.targetModel)}>
+                                    模型：{modelOptionLabel(effectiveConfig, record.targetModel)}
+                                </div>
+                            ) : null}
+                            {record.countdownEndAt ? (
+                                <div className="text-[var(--studio-faint)]">
+                                    倒计时截止：{new Date(record.countdownEndAt).toLocaleString(currentLanguageTag())}
+                                </div>
+                            ) : null}
+                        </div>
+                    );
+                }
+                return path ? (
                     <div className="space-y-0.5 text-xs">
                         <div className="font-medium text-[var(--studio-ink)]">
                             {record.actionLabel?.trim() || "去试一试"} → {path}
@@ -1508,7 +1638,8 @@ function NotificationManagement() {
                     </div>
                 ) : (
                     "-"
-                ),
+                );
+            },
         },
         {
             title: translate("administration.priority"),
@@ -1539,7 +1670,13 @@ function NotificationManagement() {
             width: 220,
             render: (_, record) => (
                 <span className="inline-flex gap-1">
-                    <Button size="small" onClick={() => setPreviewNotification(record)}>
+                    <Button
+                        size="small"
+                        onClick={() => {
+                            if (record.notificationType === "banner") setPreviewBanner(record);
+                            else setPreviewNotification(record);
+                        }}
+                    >
                         预览
                     </Button>
                     <Button size="small" onClick={() => handleEdit(record)}>
@@ -1673,11 +1810,27 @@ function NotificationManagement() {
         );
     };
 
+    const bannerTargetCapability = announcementTargetCapability(bannerTargetPath);
+
     return (
         <div>
-            <div className="mb-4 flex justify-end">
-                <Button type="primary" icon={<Plus className="size-4" />} onClick={() => setCreateOpen(true)}>
-                    {translate("administration.newAnnouncement")}</Button>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <Segmented
+                    value={typeFilter}
+                    onChange={(value) => setTypeFilter(value as "all" | NotificationType)}
+                    options={[
+                        { label: "全部", value: "all" },
+                        { label: "公告", value: "announcement" },
+                        { label: "横幅通知", value: "banner" },
+                    ]}
+                />
+                <Space>
+                    <Button icon={<Plus className="size-4" />} onClick={openCreateBanner}>
+                        新建横幅通知
+                    </Button>
+                    <Button type="primary" icon={<Plus className="size-4" />} onClick={() => setCreateOpen(true)}>
+                        {translate("administration.newAnnouncement")}</Button>
+                </Space>
             </div>
             <Table rowKey="id" columns={columns} dataSource={notifications} loading={loading} pagination={false} />
 
@@ -1746,6 +1899,161 @@ function NotificationManagement() {
                     message.info(`预览模式：点击后将跳转到 ${item.targetPath}${modelText}`);
                 }}
             />
+
+            <Modal
+                title={bannerModalMode === "edit" ? "编辑横幅通知" : "新建横幅通知"}
+                open={bannerModalMode !== null}
+                width={580}
+                mask={{ closable: false }}
+                onOk={() => void handleSaveBanner()}
+                confirmLoading={savingBanner}
+                onCancel={() => {
+                    setBannerModalMode(null);
+                    setBannerEditId(null);
+                }}
+                okText={bannerModalMode === "edit" ? translate("administration.save") : translate("administration.create")}
+                cancelText={translate("administration.cancel")}
+            >
+                <div className="flex flex-col gap-4 pt-2">
+                    <div>
+                        <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">横幅文案</label>
+                        <Input
+                            value={bannerTitle}
+                            maxLength={200}
+                            onChange={(e) => setBannerTitle(e.target.value)}
+                            placeholder="例如：SD2.5 Flash 限时低价体验，点击立即试用"
+                        />
+                    </div>
+                    <div>
+                        <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">跳转类型</label>
+                        <Segmented
+                            value={bannerActionType}
+                            onChange={(value) => {
+                                const nextType = value as BannerActionType;
+                                setBannerActionType(nextType);
+                                if (nextType === "trial" && !bannerTargetPath) {
+                                    setBannerTargetPath("/image");
+                                }
+                            }}
+                            options={[
+                                { label: "试用", value: "trial" },
+                                { label: "充值", value: "recharge" },
+                            ]}
+                        />
+                    </div>
+                    {bannerActionType === "trial" ? (
+                        <div className="space-y-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-3">
+                            <div className="grid gap-3 sm:grid-cols-2">
+                                <div>
+                                    <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">目标页面</label>
+                                    <Select
+                                        value={bannerTargetPath || undefined}
+                                        placeholder="选择试用页面"
+                                        className="w-full!"
+                                        options={ANNOUNCEMENT_TARGET_PAGE_OPTIONS.map((item) => ({ value: item.value, label: item.label }))}
+                                        onChange={(value) => {
+                                            const nextPath = value || "";
+                                            setBannerTargetPath(nextPath);
+                                            const nextCap = announcementTargetCapability(nextPath);
+                                            if (nextCap && nextCap !== bannerTargetCapability) {
+                                                setBannerTargetModel("");
+                                            }
+                                        }}
+                                    />
+                                </div>
+                                <div>
+                                    <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">按钮文案（可选）</label>
+                                    <Input
+                                        value={bannerActionLabel}
+                                        maxLength={32}
+                                        placeholder="默认：去试用"
+                                        onChange={(e) => setBannerActionLabel(e.target.value)}
+                                    />
+                                </div>
+                            </div>
+                            <div>
+                                <div className="mb-1.5 flex items-center justify-between gap-2">
+                                    <label className="block text-xs font-medium text-[var(--studio-ink)]">预选模型</label>
+                                    {bannerTargetModel ? (
+                                        <button
+                                            type="button"
+                                            className="cursor-pointer text-xs! text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]!"
+                                            onClick={() => setBannerTargetModel("")}
+                                        >
+                                            清除模型
+                                        </button>
+                                    ) : null}
+                                </div>
+                                <ModelPicker
+                                    config={effectiveConfig}
+                                    value={bannerTargetModel}
+                                    onChange={setBannerTargetModel}
+                                    capability={bannerTargetCapability}
+                                    fullWidth
+                                    placeholder="选择点击横幅后自动选中的模型"
+                                />
+                            </div>
+                        </div>
+                    ) : (
+                        <div className="space-y-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-3">
+                            <div className="text-xs text-[var(--studio-muted)]">
+                                用户点击横幅后将直接跳转至购买积分页面（{BANNER_RECHARGE_PATH}）。
+                            </div>
+                            <div>
+                                <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">按钮文案（可选）</label>
+                                <Input
+                                    value={bannerActionLabel}
+                                    maxLength={32}
+                                    placeholder="默认：立即充值"
+                                    onChange={(e) => setBannerActionLabel(e.target.value)}
+                                />
+                            </div>
+                        </div>
+                    )}
+                    <div>
+                        <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">倒计时结束时间（可选）</label>
+                        <DatePicker
+                            showTime
+                            allowClear
+                            value={bannerCountdownEndAt}
+                            onChange={(value) => setBannerCountdownEndAt(value)}
+                            format="YYYY-MM-DD HH:mm:ss"
+                            placeholder="不填则不显示倒计时"
+                            className="w-full!"
+                        />
+                    </div>
+                </div>
+            </Modal>
+
+            <Modal
+                title="横幅通知预览"
+                open={previewBanner !== null}
+                width={880}
+                footer={null}
+                onCancel={() => setPreviewBanner(null)}
+            >
+                {previewBanner ? (
+                    <div className="space-y-3 pt-2">
+                        <div className="overflow-hidden rounded-lg border border-[var(--studio-line)]">
+                            <NotificationBannerBar
+                                banner={previewBanner}
+                                onAction={(item) => {
+                                    if (item.bannerActionType === "recharge") {
+                                        message.info(`预览模式：点击后将跳转到购买积分页面（${BANNER_RECHARGE_PATH}）`);
+                                        return;
+                                    }
+                                    const modelText = item.targetModel ? `，并选中模型「${modelOptionLabel(effectiveConfig, item.targetModel)}」` : "";
+                                    message.info(`预览模式：点击后将跳转到 ${item.targetPath}${modelText}`);
+                                }}
+                                onClose={() => message.info("预览模式：用户点击右侧关闭按钮后将在本次会话内隐藏该横幅")}
+                            />
+                        </div>
+                        <div className="text-xs text-[var(--studio-muted)]">
+                            实际效果将全宽显示在用户端所有非管理后台页面的最上方。
+                        </div>
+                    </div>
+                ) : null}
+            </Modal>
         </div>
     );
 }
@@ -2572,7 +2880,8 @@ function splitTags(value?: string) {
 
 type SkillFormValues = {
     name: string;
-    targetType: "image" | "video" | "canvasSettingGraph";
+    targetType: SkillType;
+    skillMode?: SkillMode;
     description?: string;
     systemPrompt: string;
     aspectRatio?: string;
@@ -2581,9 +2890,7 @@ type SkillFormValues = {
     status?: number;
     category?: string;
     subtitle?: string;
-    audience?: string;
-    usageSteps?: SkillUsageStep[];
-    workflowId: string;
+    workflowId?: string;
 };
 
 const skillReviewLabels: Record<SkillReviewStatus, string> = {
@@ -2593,10 +2900,6 @@ const skillReviewLabels: Record<SkillReviewStatus, string> = {
     rejected: "skillMarket.rejected",
 };
 
-function emptySkillSteps(): SkillUsageStep[] {
-    return [{ title: "", detail: "" }, { title: "", detail: "" }, { title: "", detail: "" }];
-}
-
 function SkillManagement() {
     const translate = useTranslation();
     const { message, modal } = App.useApp();
@@ -2605,7 +2908,7 @@ function SkillManagement() {
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
     const [keyword, setKeyword] = useState("");
-    const [targetType, setTargetType] = useState<"image" | "video" | "canvasSettingGraph">("image");
+    const [targetType, setTargetType] = useState<SkillType>("image");
     const [status, setStatus] = useState<number | undefined>();
     const [reviewStatus, setReviewStatus] = useState<"all" | SkillReviewStatus>("all");
     const [rejecting, setRejecting] = useState<ServerSkill | null>(null);
@@ -2613,6 +2916,7 @@ function SkillManagement() {
     const [loading, setLoading] = useState(false);
     const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([]);
     const [editOpen, setEditOpen] = useState(false);
+    const [importMdOpen, setImportMdOpen] = useState(false);
     const [editingSkill, setEditingSkill] = useState<ServerSkill | null>(null);
     const [coverUploading, setCoverUploading] = useState(false);
     const [coverFile, setCoverFile] = useState<File | null>(null);
@@ -2654,7 +2958,20 @@ function SkillManagement() {
     const openCreate = () => {
         setEditingSkill(null);
         clearCoverFile();
-        form.setFieldsValue({ name: "", targetType, description: "", systemPrompt: "", aspectRatio: "16:9", coverUrl: "", sortOrder: 1000, status: 1, category: targetType === "canvasSettingGraph" ? undefined : targetType, subtitle: "", audience: "", usageSteps: emptySkillSteps(), workflowId: "" });
+        form.setFieldsValue({
+            name: "",
+            targetType,
+            skillMode: "workflow",
+            description: "",
+            systemPrompt: "",
+            aspectRatio: "16:9",
+            coverUrl: "",
+            sortOrder: 1000,
+            status: 1,
+            category: targetType === "image" || targetType === "video" ? targetType : undefined,
+            subtitle: "",
+            workflowId: "",
+        });
         setEditOpen(true);
     };
 
@@ -2664,6 +2981,7 @@ function SkillManagement() {
         form.setFieldsValue({
             name: skill.name,
             targetType: skill.targetType,
+            skillMode: skill.skillMode === "rule" ? "rule" : "workflow",
             description: skill.description || "",
             systemPrompt: skill.systemPrompt,
             aspectRatio: skill.aspectRatio || "16:9",
@@ -2672,8 +2990,6 @@ function SkillManagement() {
             status: skill.status ?? 1,
             category: skill.category || undefined,
             subtitle: skill.subtitle || "",
-            audience: skill.audience || "",
-            usageSteps: [...(skill.usageSteps || []), ...emptySkillSteps()].slice(0, 3),
             workflowId: skill.workflowId || "",
         });
         setEditOpen(true);
@@ -2693,6 +3009,7 @@ function SkillManagement() {
             const input = {
                 name: values.name.trim(),
                 targetType: values.targetType,
+                skillMode: values.skillMode || "workflow",
                 description: (values.description || "").trim(),
                 systemPrompt: values.systemPrompt.trim(),
                 aspectRatio: values.aspectRatio || "16:9",
@@ -2701,9 +3018,9 @@ function SkillManagement() {
                 status: values.status ?? 1,
                 category: values.targetType === "canvasSettingGraph" ? null : values.category || null,
                 subtitle: values.subtitle?.trim() || "",
-                audience: values.audience?.trim() || "",
-                usageSteps: (values.usageSteps || []).map((step) => ({ title: step?.title?.trim() || "", detail: step?.detail?.trim() || "" })),
-                workflowId: values.workflowId.trim(),
+                audience: editingSkill?.audience || "",
+                usageSteps: editingSkill?.usageSteps || [],
+                workflowId: values.workflowId?.trim() || null,
             };
             if (editingSkill) {
                 await updateAdminSkill({ id: editingSkill.id, ...input });
@@ -2810,10 +3127,12 @@ function SkillManagement() {
                 items={[
                     { key: "image", label: translate("administration.image") },
                     { key: "video", label: translate("administration.video") },
+                    { key: "canvas", label: translate("administration.canvasAgent") },
+                    { key: "general", label: translate("administration.generalAllEntries") },
                     { key: "canvasSettingGraph", label: translate("administration.canvasReferenceSheet") },
                 ]}
                 onChange={(value) => {
-                    setTargetType(value as "image" | "video" | "canvasSettingGraph");
+                    setTargetType(value as SkillType);
                     setSelectedRowKeys([]);
                     setPage(1);
                 }}
@@ -2934,10 +3253,26 @@ function SkillManagement() {
             ) : (
                 <Empty description={translate("administration.noSkills")} className="border border-dashed border-[var(--studio-line)] py-12" />
             )}
-            <Modal title={editingSkill ? translate("administration.editSkill_149fb4") : translate("administration.addSkill")} open={editOpen} onOk={saveSkill} onCancel={() => { clearCoverFile(); setEditOpen(false); }} okText={translate("administration.save")} cancelText={translate("administration.cancel")} width={640} confirmLoading={coverUploading}>
+            <Modal
+                title={
+                    <div className="flex items-center justify-between gap-3 pr-8">
+                        <span>{editingSkill ? translate("administration.editSkill_149fb4") : translate("administration.addSkill")}</span>
+                        <Button size="small" onClick={() => setImportMdOpen(true)}>
+                            {translate("skillMarket.importSkillMd")}
+                        </Button>
+                    </div>
+                }
+                open={editOpen}
+                onOk={saveSkill}
+                onCancel={() => { clearCoverFile(); setEditOpen(false); }}
+                okText={translate("administration.save")}
+                cancelText={translate("administration.cancel")}
+                width={660}
+                confirmLoading={coverUploading}
+            >
                 <Form form={form} layout="vertical">
                     <div className="grid grid-cols-3 gap-3">
-                        <Form.Item name="name" label={translate("administration.skillName")} rules={[{ required: true, message: translate("administration.enterSkillName") }]} className="col-span-2">
+                        <Form.Item name="name" label={translate("administration.skillName")} rules={[{ required: true, message: translate("administration.enterSkillName") }]}>
                             <Input placeholder={translate("administration.eGECommerceProductImages")} maxLength={100} />
                         </Form.Item>
                         <Form.Item name="targetType" label={translate("administration.targetType")} rules={[{ required: true, message: translate("administration.selectAType") }]}>
@@ -2945,6 +3280,8 @@ function SkillManagement() {
                                 options={[
                                     { label: translate("administration.image"), value: "image" },
                                     { label: translate("administration.video"), value: "video" },
+                                    { label: translate("administration.canvasAgent"), value: "canvas" },
+                                    { label: translate("administration.generalAllEntries"), value: "general" },
                                     { label: translate("administration.canvasReferenceSheet"), value: "canvasSettingGraph" },
                                 ]}
                                 onChange={(value) => {
@@ -2952,17 +3289,24 @@ function SkillManagement() {
                                 }}
                             />
                         </Form.Item>
+                        <Form.Item name="skillMode" label={translate("administration.skillMode")}>
+                            <Select
+                                options={[
+                                    { label: translate("administration.skillModeWorkflow"), value: "workflow" },
+                                    { label: translate("administration.skillModeRule"), value: "rule" },
+                                ]}
+                            />
+                        </Form.Item>
                     </div>
                     <Form.Item
                         name="workflowId"
                         label={translate("administration.workflowId")}
-                        extra={translate("administration.workflowIdHint")}
+                        extra={translate("skillMarket.optionalWorkflowIdHint")}
                         rules={[
-                            { required: true, message: translate("administration.workflowIdRequired") },
-                            { pattern: /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/, message: translate("administration.workflowIdInvalid") },
+                            { pattern: /^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63})?$/, message: translate("administration.workflowIdInvalid") },
                         ]}
                     >
-                        <Input maxLength={64} placeholder="fight-storyboard" />
+                        <Input maxLength={64} placeholder="fight-storyboard（可留空）" />
                     </Form.Item>
                         <Form.Item name="description" label={translate("administration.skillIntroduction")}>
                         <Input.TextArea rows={2} maxLength={4000} placeholder={translate("administration.introductionShownInTheSkillSelector")} />
@@ -2985,20 +3329,6 @@ function SkillManagement() {
                             <Input maxLength={200} />
                         </Form.Item>
                     </div>
-                    <Form.Item name="audience" label={translate("administration.suitableFor")}>
-                        <Input.TextArea rows={2} maxLength={1000} />
-                    </Form.Item>
-                    <div className="mb-2 text-sm text-[var(--studio-ink)]">{translate("administration.usageSteps")}</div>
-                    {[0, 1, 2].map((index) => (
-                        <div key={index} className="grid grid-cols-[160px_minmax(0,1fr)] gap-3">
-                            <Form.Item name={["usageSteps", index, "title"]} label={`${index + 1}. ${translate("administration.stepTitle")}`}>
-                                <Input maxLength={40} />
-                            </Form.Item>
-                            <Form.Item name={["usageSteps", index, "detail"]} label={translate("administration.stepDetail")}>
-                                <Input maxLength={300} />
-                            </Form.Item>
-                        </div>
-                    ))}
                     <Form.Item name="coverUrl" label={translate("administration.cover")}>
                         <Input placeholder={translate("administration.httpsOptional")} onChange={() => { if (coverFile) clearCoverFile(); }} />
                     </Form.Item>
@@ -3067,6 +3397,23 @@ function SkillManagement() {
             >
                 <Input.TextArea rows={3} maxLength={500} value={rejectReason} placeholder={translate("administration.enterRejectReason")} onChange={(event) => setRejectReason(event.target.value)} />
             </Modal>
+            <SkillMarkdownImportModal
+                open={importMdOpen}
+                mode="populate"
+                defaultTargetType={targetType}
+                onClose={() => setImportMdOpen(false)}
+                onParsed={(parsed) => {
+                    form.setFieldsValue({
+                        name: parsed.name,
+                        description: parsed.description,
+                        targetType: parsed.targetType,
+                        skillMode: parsed.skillMode,
+                        aspectRatio: parsed.aspectRatio,
+                        workflowId: parsed.workflowId || "",
+                        systemPrompt: parsed.systemPrompt,
+                    });
+                }}
+            />
         </div>
     );
 }

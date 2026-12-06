@@ -27,7 +27,12 @@ public final class SkillDtos {
      * @param systemPrompt 技能流程提示词，画布设定图节点用于保存快照
      */
     public record SkillOption(Long id, String name, String description, String targetType, String coverUrl,
-                              String workflowType, String systemPrompt, String aspectRatio) {
+                              String workflowType, String systemPrompt, String aspectRatio, String skillMode) {
+        /** 保留八参数构造方式。 */
+        public SkillOption(Long id, String name, String description, String targetType, String coverUrl,
+                           String workflowType, String systemPrompt, String aspectRatio) {
+            this(id, name, description, targetType, coverUrl, workflowType, systemPrompt, aspectRatio, "workflow");
+        }
     }
 
     /**
@@ -36,7 +41,7 @@ public final class SkillDtos {
      * @param id 技能ID
      * @param name 技能名称
      * @param description 技能简介
-     * @param targetType 适用生成类型：image、video或canvasSettingGraph
+     * @param targetType 适用范围：image、video、canvas、general或canvasSettingGraph
      * @param systemPrompt 技能流程系统提示词
      * @param aspectRatio 默认生成比例
      * @param coverUrl 封面地址
@@ -44,12 +49,23 @@ public final class SkillDtos {
      * @param sortOrder 排序值
      * @param createdAt 创建时间
      * @param updatedAt 更新时间
+     * @param skillMode 技能模式：workflow主流程 | rule规则叠加
      */
     public record SkillItem(Long id, String name, String description, String targetType, String systemPrompt, String coverUrl,
                             String aspectRatio, Integer status, Integer sortOrder, String createdAt, String updatedAt,
                             String category, String subtitle, String audience, List<SkillUsageStep> usageSteps,
                             Long ownerUserId, String reviewStatus, String rejectReason, String authorName, String workflowId,
-                            String revisionStatus) {
+                            String revisionStatus, String skillMode) {
+        /** 保留二十一参数构造方式。 */
+        public SkillItem(Long id, String name, String description, String targetType, String systemPrompt, String coverUrl,
+                         String aspectRatio, Integer status, Integer sortOrder, String createdAt, String updatedAt,
+                         String category, String subtitle, String audience, List<SkillUsageStep> usageSteps,
+                         Long ownerUserId, String reviewStatus, String rejectReason, String authorName, String workflowId,
+                         String revisionStatus) {
+            this(id, name, description, targetType, systemPrompt, coverUrl, aspectRatio, status, sortOrder, createdAt,
+                    updatedAt, category, subtitle, audience, usageSteps, ownerUserId, reviewStatus, rejectReason,
+                    authorName, workflowId, revisionStatus, "workflow");
+        }
     }
 
     /**
@@ -101,7 +117,16 @@ public final class SkillDtos {
                                      String aspectRatio, String coverUrl,
                                      Integer status, Integer sortOrder,
                                      String category, String subtitle, String audience, List<SkillUsageStep> usageSteps,
-                                     @NotBlank(message = "business.skillWorkflowIdIsRequired") String workflowId) {
+                                     String workflowId,
+                                     String skillMode) {
+        /** 保留十三参数构造方式。 */
+        public CreateSkillRequest(String name, String description, String targetType, String systemPrompt,
+                                  String aspectRatio, String coverUrl, Integer status, Integer sortOrder,
+                                  String category, String subtitle, String audience, List<SkillUsageStep> usageSteps,
+                                  String workflowId) {
+            this(name, description, targetType, systemPrompt, aspectRatio, coverUrl, status, sortOrder,
+                    category, subtitle, audience, usageSteps, workflowId, "workflow");
+        }
     }
 
     /**
@@ -110,13 +135,14 @@ public final class SkillDtos {
      * @param id 技能ID
      * @param name 技能名称
      * @param description 技能简介
-     * @param targetType 适用生成类型
+     * @param targetType 适用范围
      * @param systemPrompt 技能流程系统提示词
      * @param aspectRatio 默认生成比例
      * @param coverUrl 封面地址
      * @param status 状态
      * @param sortOrder 排序值
-     * @param workflowId 工作流标识，必填且唯一
+     * @param workflowId 工作流标识，可为空
+     * @param skillMode 技能模式：workflow主流程 | rule规则叠加
      */
     public record UpdateSkillRequest(Long id,
                                      @NotBlank(message = "business.skillNameIsRequired") String name,
@@ -126,7 +152,16 @@ public final class SkillDtos {
                                      String aspectRatio, String coverUrl,
                                      Integer status, Integer sortOrder,
                                      String category, String subtitle, String audience, List<SkillUsageStep> usageSteps,
-                                     @NotBlank(message = "business.skillWorkflowIdIsRequired") String workflowId) {
+                                     String workflowId,
+                                     String skillMode) {
+        /** 保留十四参数构造方式。 */
+        public UpdateSkillRequest(Long id, String name, String description, String targetType, String systemPrompt,
+                                  String aspectRatio, String coverUrl, Integer status, Integer sortOrder,
+                                  String category, String subtitle, String audience, List<SkillUsageStep> usageSteps,
+                                  String workflowId) {
+            this(id, name, description, targetType, systemPrompt, aspectRatio, coverUrl, status, sortOrder,
+                    category, subtitle, audience, usageSteps, workflowId, "workflow");
+        }
     }
 
     /**
@@ -173,7 +208,14 @@ public final class SkillDtos {
      */
     public record SkillMarketCard(Long id, String name, String subtitle, String description, String category, String targetType,
                                   String coverUrl, String aspectRatio, String workflowType, String authorName,
-                                  boolean official, boolean favorited) {
+                                  boolean official, boolean favorited, String skillMode) {
+        /** 保留十二参数构造方式。 */
+        public SkillMarketCard(Long id, String name, String subtitle, String description, String category, String targetType,
+                               String coverUrl, String aspectRatio, String workflowType, String authorName,
+                               boolean official, boolean favorited) {
+            this(id, name, subtitle, description, category, targetType, coverUrl, aspectRatio, workflowType, authorName,
+                    official, favorited, "workflow");
+        }
     }
 
     /**
@@ -196,7 +238,17 @@ public final class SkillDtos {
                               String coverUrl, String aspectRatio, String workflowType, String audience, List<SkillUsageStep> usageSteps,
                               String authorName, boolean official, boolean favorited, Integer status, String reviewStatus,
                               String rejectReason, String systemPrompt, boolean owned, List<SkillMarketCard> related, String workflowId,
-                              String revisionStatus, String revisionRejectReason, SkillPendingRevision pendingRevision) {
+                              String revisionStatus, String revisionRejectReason, SkillPendingRevision pendingRevision, String skillMode) {
+        /** 保留二十四参数构造方式。 */
+        public SkillDetail(Long id, String name, String subtitle, String description, String category, String targetType,
+                           String coverUrl, String aspectRatio, String workflowType, String audience, List<SkillUsageStep> usageSteps,
+                           String authorName, boolean official, boolean favorited, Integer status, String reviewStatus,
+                           String rejectReason, String systemPrompt, boolean owned, List<SkillMarketCard> related, String workflowId,
+                           String revisionStatus, String revisionRejectReason, SkillPendingRevision pendingRevision) {
+            this(id, name, subtitle, description, category, targetType, coverUrl, aspectRatio, workflowType, audience,
+                    usageSteps, authorName, official, favorited, status, reviewStatus, rejectReason, systemPrompt,
+                    owned, related, workflowId, revisionStatus, revisionRejectReason, pendingRevision, "workflow");
+        }
     }
 
     /**
@@ -204,7 +256,14 @@ public final class SkillDtos {
      */
     public record SkillPendingRevision(String name, String subtitle, String description, String category, String targetType,
                                        String coverUrl, String aspectRatio, String audience, List<SkillUsageStep> usageSteps,
-                                       String systemPrompt, String workflowId) {
+                                       String systemPrompt, String workflowId, String skillMode) {
+        /** 保留十一参数构造方式。 */
+        public SkillPendingRevision(String name, String subtitle, String description, String category, String targetType,
+                                    String coverUrl, String aspectRatio, String audience, List<SkillUsageStep> usageSteps,
+                                    String systemPrompt, String workflowId) {
+            this(name, subtitle, description, category, targetType, coverUrl, aspectRatio, audience, usageSteps,
+                    systemPrompt, workflowId, "workflow");
+        }
     }
 
     /**
@@ -213,7 +272,15 @@ public final class SkillDtos {
     public record SkillMineCard(Long id, String name, String subtitle, String description, String category, String targetType,
                                 String coverUrl, String aspectRatio, String workflowType, String authorName, boolean official,
                                 boolean favorited, Integer status, String reviewStatus, String rejectReason, boolean owned,
-                                String revisionStatus) {
+                                String revisionStatus, String skillMode) {
+        /** 保留十七参数构造方式。 */
+        public SkillMineCard(Long id, String name, String subtitle, String description, String category, String targetType,
+                             String coverUrl, String aspectRatio, String workflowType, String authorName, boolean official,
+                             boolean favorited, Integer status, String reviewStatus, String rejectReason, boolean owned,
+                             String revisionStatus) {
+            this(id, name, subtitle, description, category, targetType, coverUrl, aspectRatio, workflowType, authorName,
+                    official, favorited, status, reviewStatus, rejectReason, owned, revisionStatus, "workflow");
+        }
     }
 
     /**
@@ -245,11 +312,19 @@ public final class SkillDtos {
                                        @NotBlank(message = "business.skillNameIsRequired") String name,
                                        String subtitle,
                                        String description,
-                                       @NotBlank(message = "business.skillCategoryIsRequired") String category,
+                                       String category,
                                        @NotBlank(message = "business.skillTypeIsRequired") String targetType,
                                        @NotBlank(message = "business.skillSystemPromptIsRequired") String systemPrompt,
                                        String aspectRatio, String coverUrl, String audience, List<SkillUsageStep> usageSteps,
-                                       @NotBlank(message = "business.skillWorkflowIdIsRequired") String workflowId) {
+                                       String workflowId,
+                                       String skillMode) {
+        /** 保留十二参数构造方式。 */
+        public SaveUserSkillRequest(Long id, String name, String subtitle, String description, String category,
+                                    String targetType, String systemPrompt, String aspectRatio, String coverUrl,
+                                    String audience, List<SkillUsageStep> usageSteps, String workflowId) {
+            this(id, name, subtitle, description, category, targetType, systemPrompt, aspectRatio, coverUrl,
+                    audience, usageSteps, workflowId, "workflow");
+        }
     }
 
     /**

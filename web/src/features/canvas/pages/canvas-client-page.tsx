@@ -47,16 +47,27 @@ import { getDataUrlByteSize } from "@/features/generation/lib/image-utils";
 import { canvasThemes, type CanvasBackgroundMode } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";
 import { AssetPreviewDialog } from "@/features/assets/components/asset-preview-dialog";
+import { CharacterEntryDialog } from "@/app/(user)/assets/library/[category]/character-entry-dialog";
+import { ItemEntryDialog } from "@/app/(user)/assets/library/[category]/item-entry-dialog";
+import { SceneEntryDialog } from "@/app/(user)/assets/library/[category]/scene-entry-dialog";
+import { canvasAssetCardLabelKey } from "@/features/assets/lib/asset-library";
+import { firstCharacterPortrait } from "@/features/assets/lib/character-profile";
+import { firstItemCover, firstSceneCover } from "@/features/assets/lib/setting-profiles";
 import { downloadAsset } from "@/features/assets/lib/asset-download";
-import { useAssetStore } from "@/features/assets/stores/use-asset-store";
+import { useAssetStore, type Asset, type AssetLibrary } from "@/features/assets/stores/use-asset-store";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { cropDataUrl, splitDataUrl } from "../utils/canvas-image-data";
 import { fitNodeSize, nodeSizeFromRatio } from "../utils/canvas-node-size";
 import { App } from "antd";
 import type { OnConnectEnd, OnConnectStartParams } from "@xyflow/react";
-import { CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKGROUND_PADDING, createAudioNode, createBackgroundNode, getCanvasNodeTemplate } from "../constants";
+import { CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKGROUND_PADDING, createAssetCardNode, createAudioNode, createBackgroundNode, getCanvasNodeTemplate } from "../constants";
 import {
     applyCanvasNodeAttributes,
+    clampSpeechLanguage,
+    clampSpeechPitch,
+    clampSpeechSpeed,
+    clampSpeechVolume,
+    isAssetCardNode,
     isBackgroundNode,
     isDirectorDeskNode,
     isImageNode,
@@ -65,6 +76,7 @@ import {
     isVideoCompositionNode,
     isAudioNode,
     isVideoNode,
+    updateAssetCardNodeData,
     updateCanvasNodeExecution,
     updateCanvasNodeFrame,
     updateCanvasNodeTitle,
@@ -99,7 +111,8 @@ import { canvasNodeContainsPoint, planBatchNodesToVideoConnections, readCanvasNo
 import { createFirstLastFrameVideoTemplate } from "../domain/canvas-first-last-frame-template";
 import { ActiveConnectionPath, ConnectionPath } from "../components/canvas-connections";
 import { CanvasChatPanel } from "../components/canvas-chat-panel";
-import type { CanvasAgentSkillOption } from "../components/canvas-agent-composer";
+import { getAgentSessionSkills, getCanvasAgentState, updateAgentSessionSkills, type AgentTimelineItem, type AgentWorkspaceDoc, type SuspendedQuestionPayload } from "../api/agent";
+import { resolveSelectedSkillsByIds } from "@/features/skill-market/components/agent-skill-selector";
 import { CreationSettingsModal } from "@/features/generation/components/creation-settings-modal";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import type {
@@ -109,6 +122,7 @@ import type {
     CanvasAgentQueuedPrompt,
     CanvasAssistantReference,
     CanvasAssistantTraceStep,
+    CanvasAudioNode,
     CanvasDefaultModels,
 } from "../types";
 import type { CanvasImageCropRect } from "../components/canvas-node-crop-dialog";
@@ -164,6 +178,7 @@ import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { applyCanvasAgentOps, type CanvasAgentOp, type CanvasAgentSnapshot } from "../utils/canvas-agent-ops";
 import { positionCanvasAgentAddNodeOps, type CanvasAgentToolResult } from "../utils/canvas-agent-tools";
 import { buildCanvasResourceReferences, buildNodeMentionReferences, getGenerationResourceNodes } from "../utils/canvas-resource-references";
+import { resolveAssetCardSnapshot } from "../utils/asset-card-references";
 import { synchronizeVideoNodeGenerationModes, readCanvasVideoNodeReferenceCounts, resolveVideoGenerationMode, resolveVideoNodeGenerationMode } from "../utils/canvas-video-node-mode";
 import {
     createStoryboardAssetGenerationState,
@@ -188,6 +203,8 @@ import {
     type CanvasAssistantAction,
     type CanvasAssistantMessage,
     type CanvasAssistantSession,
+    type CanvasAssetCardData,
+    type CanvasAssetCardNode,
     type CanvasConnection,
     type CanvasGenerationMode,
     type CanvasImageGenerationSettings,
@@ -496,8 +513,18 @@ function CanvasWorkspacePage() {
         }),
         [canvasDefaultModels.textModel, effectiveConfig, resolvedCanvasImageModel, resolvedCanvasTextModel, resolvedCanvasVideoModel],
     );
+    const videoNodeSupportsAudio = useCallback(
+        (node: CanvasDomainNode) => {
+            if (!isVideoNode(node)) return false;
+            const cfg = buildGenerationConfig(canvasEffectiveConfig, node, "video");
+            return Boolean(cfg.modelCapabilities.find((item) => item.model === cfg.model)?.capabilities.includes("audio-input"));
+        },
+        [canvasEffectiveConfig],
+    );
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
+    const [assetPickerDefaultTab, setAssetPickerDefaultTab] = useState<string | undefined>(undefined);
+    const [bindingAssetCardNodeId, setBindingAssetCardNodeId] = useState<string | null>(null);
     const [canvasAssetPickerOpen, setCanvasAssetPickerOpen] = useState(false);
     const [canvasAssetReplaceNodeId, setCanvasAssetReplaceNodeId] = useState<string | null>(null);
     const [navigationPanelState, setNavigationPanelState] = useState<CanvasNavigationPanelState | "hidden">("expanded");
@@ -507,6 +534,7 @@ function CanvasWorkspacePage() {
     const [hydratingMedia, setHydratingMedia] = useState(false);
     const [toolbarNodeId, setToolbarNodeId] = useState<string | null>(null);
     const [nodeImageSettingsOpen, setNodeImageSettingsOpen] = useState(false);
+    const [audioSettingsOpen, setAudioSettingsOpen] = useState(false);
     const [dialogNodeId, setDialogNodeId] = useState<string | null>(null);
     const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
     const [editRequestNonce, setEditRequestNonce] = useState(0);
@@ -530,8 +558,11 @@ function CanvasWorkspacePage() {
     const agentResumeAttemptedRef = useRef(false);
     const { completedThinkings, activeThinking, onThoughtDelta, onThoughtComplete, resetThinkings } = useAgentThinking();
     const [approvalMode, setApprovalMode] = useState<"auto" | "manual">("manual");
-    const [agentSkillOptions, setAgentSkillOptions] = useState<CanvasAgentSkillOption[]>([]);
-    const [selectedAgentSkill, setSelectedAgentSkill] = useState<CanvasAgentSkillOption | null>(null);
+    const [agentSkillOptions, setAgentSkillOptions] = useState<SkillOption[]>([]);
+    const [agentSkillLoading, setAgentSkillLoading] = useState(false);
+    const [selectedAgentSkills, setSelectedAgentSkills] = useState<SkillOption[]>([]);
+    const hydratedSessionSkillsRef = useRef<Set<string>>(new Set());
+    const lastSkillSyncChatIdRef = useRef<string | null>(null);
     const [activeAgentSteps, setActiveAgentSteps] = useState<CanvasAssistantTraceStep[]>([]);
     const activeAgentStepsRef = useRef<CanvasAssistantTraceStep[]>([]);
     const latestThinkingsRef = useRef<Array<{ id: string; text: string; durationMs: number }>>([]);
@@ -539,38 +570,53 @@ function CanvasWorkspacePage() {
     const activePlanMessageIdRef = useRef<string | null>(null);
     const [queuedAgentPrompts, setQueuedAgentPrompts] = useState<CanvasAgentQueuedPrompt[]>([]);
     const [pendingAgentApproval, setPendingAgentApproval] = useState<CanvasAgentPendingApproval | null>(null);
+    const [liveTimeline, setLiveTimeline] = useState<AgentTimelineItem[]>([]);
+    const liveTimelineRef = useRef<AgentTimelineItem[]>([]);
+    const [workspaceDocsByKey, setWorkspaceDocsByKey] = useState<Record<string, AgentWorkspaceDoc>>({});
+    const [pendingQuestion, setPendingQuestion] = useState<SuspendedQuestionPayload | null>(null);
+    const [questionSubmitting, setQuestionSubmitting] = useState(false);
+
+    const resetLiveTimeline = useCallback(() => {
+        liveTimelineRef.current = [];
+        setLiveTimeline([]);
+    }, []);
+
+    const upsertLiveTimelineItem = useCallback(
+        (id: string, buildNext: (existing: AgentTimelineItem | undefined) => AgentTimelineItem) => {
+            const current = liveTimelineRef.current;
+            const index = current.findIndex((item) => item.id === id);
+            const nextItem = buildNext(index >= 0 ? current[index] : undefined);
+            const next =
+                index >= 0
+                    ? current.map((item, idx) => (idx === index ? nextItem : item))
+                    : [...current, nextItem];
+            liveTimelineRef.current = next;
+            setLiveTimeline(next);
+        },
+        [],
+    );
 
     latestThinkingsRef.current = [
         ...completedThinkings.map((item) => ({ id: item.id, text: item.text, durationMs: item.durationMs })),
         ...(activeThinking ? [{ id: activeThinking.id, text: activeThinking.text, durationMs: activeThinking.durationMs }] : []),
     ];
 
+    const refreshAgentSkills = useCallback(async () => {
+        setAgentSkillLoading(true);
+        try {
+            const response = await listSkills("canvas");
+            setAgentSkillOptions(response.skills || []);
+        } catch {
+            // 保持既有可用列表，避免瞬时网络抖动清空技能菜单
+        } finally {
+            setAgentSkillLoading(false);
+        }
+    }, []);
+
     useEffect(() => {
-        if (!assistantMounted || agentSkillOptions.length > 0) return;
-        let cancelled = false;
-        void Promise.all([
-            listSkills("video").catch(() => ({ skills: [] as SkillOption[] })),
-            listSkills("image").catch(() => ({ skills: [] as SkillOption[] })),
-        ]).then(([videoRes, imageRes]) => {
-            if (cancelled) return;
-            const merged = new Map<string, CanvasAgentSkillOption>();
-            for (const item of [...(videoRes.skills || []), ...(imageRes.skills || [])]) {
-                const key = String(item.id);
-                if (!merged.has(key)) {
-                    merged.set(key, {
-                        id: key,
-                        name: item.name,
-                        description: item.description,
-                        targetType: item.targetType,
-                    });
-                }
-            }
-            setAgentSkillOptions(Array.from(merged.values()));
-        });
-        return () => {
-            cancelled = true;
-        };
-    }, [agentSkillOptions.length, assistantMounted]);
+        if (!assistantMounted) return;
+        void refreshAgentSkills();
+    }, [assistantMounted, refreshAgentSkills]);
     const [titleEditing, setTitleEditing] = useState(false);
     const [titleDraft, setTitleDraft] = useState("");
     const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
@@ -580,6 +626,7 @@ function CanvasWorkspacePage() {
     const [isNodeDragging, setIsNodeDragging] = useState(false);
     const [storyboardWorkspaceNodeId, setStoryboardWorkspaceNodeId] = useState<string | null>(null);
     const [directorDeskWorkspaceNodeId, setDirectorDeskWorkspaceNodeId] = useState<string | null>(null);
+    const [openedAssetCardNodeId, setOpenedAssetCardNodeId] = useState<string | null>(null);
     const [storyboardVideoGenerationNodeId, setStoryboardVideoGenerationNodeId] = useState<string | null>(null);
     const [generatingStoryboardVideoNodeId, setGeneratingStoryboardVideoNodeId] = useState<string | null>(null);
     const [composingStoryboardNodeId, setComposingStoryboardNodeId] = useState<string | null>(null);
@@ -597,6 +644,7 @@ function CanvasWorkspacePage() {
     useEffect(() => {
         setNavigationPanelState("expanded");
         setPreviewAsset(null);
+        setOpenedAssetCardNodeId(null);
         agentTaskCreatedNodeIdsRef.current = [];
     }, [projectId]);
     const { start: startGenerationRequest, finish: finishGenerationRequest, stopByRunningId: stopRegisteredGenerationRequests, listTargetNodeIds: listGenerationTargetNodeIds, isRunning: isGenerationRunning } = useCanvasGenerationRequests();
@@ -980,11 +1028,12 @@ function CanvasWorkspacePage() {
     useEffect(() => {
         if (!projectLoaded) return;
         const previousCounts = previousVideoConnectedMediaCountRef.current;
-        const sync = synchronizeVideoNodeGenerationModes(nodesRef.current, connectionsRef.current, previousCounts);
+        const syncOptions = { assets, supportsAudioInput: videoNodeSupportsAudio };
+        const sync = synchronizeVideoNodeGenerationModes(nodesRef.current, connectionsRef.current, previousCounts, syncOptions);
         previousVideoConnectedMediaCountRef.current = sync.connectedMediaCounts;
         // 用函数式更新合并同一批次里其他副作用对节点的修改，避免覆盖合成节点刚同步好的输入列表。
-        if (sync.nodes !== nodesRef.current) setNodes((currentNodes) => synchronizeVideoNodeGenerationModes(currentNodes, connectionsRef.current, previousCounts).nodes);
-    }, [connections, nodes, projectLoaded]);
+        if (sync.nodes !== nodesRef.current) setNodes((currentNodes) => synchronizeVideoNodeGenerationModes(currentNodes, connectionsRef.current, previousCounts, syncOptions).nodes);
+    }, [assets, connections, nodes, projectLoaded, videoNodeSupportsAudio]);
 
     useEffect(() => {
         if (!projectLoaded || hydratingMedia || historyPausedRef.current) return;
@@ -1005,6 +1054,7 @@ function CanvasWorkspacePage() {
 
     useEffect(() => {
         if (!dialogNodeId) setNodeImageSettingsOpen(false);
+        setAudioSettingsOpen(false);
     }, [dialogNodeId]);
 
     nodesRef.current = nodes;
@@ -1150,20 +1200,22 @@ function CanvasWorkspacePage() {
 
     /** 素材或连线新增时先检查增量，拒绝整次操作并保留现有画布。 */
     const readVideoReferenceAdditionIssue = useCallback((nextNodes: CanvasDomainNode[], nextConnections: CanvasConnection[]) => {
+        const liveAssets = useAssetStore.getState().assets;
         for (const node of nextNodes) {
             if (!isVideoNode(node)) continue;
             const config = buildGenerationConfig(canvasEffectiveConfig, node, "video");
             if (!readVideoModelConfiguration(config)?.isCustomModel) continue;
-            const previous = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, "");
-            const next = buildNodeGenerationContext(node.id, nextNodes, nextConnections, "");
+            const supportsAudioInput = videoNodeSupportsAudio(node);
+            const previous = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, "", { assets: liveAssets, supportsAudioInput });
+            const next = buildNodeGenerationContext(node.id, nextNodes, nextConnections, "", { assets: liveAssets, supportsAudioInput });
             if (next.imageCount <= previous.imageCount && next.videoCount <= previous.videoCount && next.audioCount <= previous.audioCount) continue;
             // 连线补齐参考内容后会按新的参考组合切换模式，校验必须使用切换后的模式，否则自定义模型会按旧模式拒绝接入。
-            const mode = resolveVideoNodeGenerationMode(node.generation.videoGenerationMode || "text-to-video", readCanvasVideoNodeReferenceCounts(node, nextNodes, nextConnections));
+            const mode = resolveVideoNodeGenerationMode(node.generation.videoGenerationMode || "text-to-video", readCanvasVideoNodeReferenceCounts(node, nextNodes, nextConnections, { assets: liveAssets, supportsAudioInput: videoNodeSupportsAudio }));
             const issue = readVideoGenerationConstraintIssue({ config, mode, imageCount: next.imageCount, videoCount: next.videoCount, audioCount: next.audioCount, addingReferences: true });
             if (issue) return issue;
         }
         return "";
-    }, [effectiveConfig]);
+    }, [canvasEffectiveConfig, videoNodeSupportsAudio]);
 
     const connectNodes = useCallback(
         (current: ConnectionHandle, targetNodeId: string) => {
@@ -1363,6 +1415,12 @@ function CanvasWorkspacePage() {
     const openedStoryboardNode = storyboardWorkspaceNode && isStoryboardNode(storyboardWorkspaceNode) ? storyboardWorkspaceNode : null;
     const directorDeskWorkspaceNode = directorDeskWorkspaceNodeId ? nodeById.get(directorDeskWorkspaceNodeId) : null;
     const openedDirectorDeskNode = directorDeskWorkspaceNode && isDirectorDeskNode(directorDeskWorkspaceNode) ? directorDeskWorkspaceNode : null;
+    const assetCardDetailNode = openedAssetCardNodeId ? nodeById.get(openedAssetCardNodeId) : null;
+    const openedAssetCardNode = assetCardDetailNode && isAssetCardNode(assetCardDetailNode) ? assetCardDetailNode : null;
+    const openedAssetCard = useMemo(
+        () => (openedAssetCardNode ? resolveAssetForCardNode(openedAssetCardNode, assets) : null),
+        [assets, openedAssetCardNode],
+    );
     const storyboardVideoGenerationNode = storyboardVideoGenerationNodeId ? nodeById.get(storyboardVideoGenerationNodeId) : null;
     const openedStoryboardVideoGenerationNode = storyboardVideoGenerationNode && isStoryboardNode(storyboardVideoGenerationNode) ? storyboardVideoGenerationNode : null;
     useEffect(() => {
@@ -1371,6 +1429,9 @@ function CanvasWorkspacePage() {
     useEffect(() => {
         if (directorDeskWorkspaceNodeId && !openedDirectorDeskNode) setDirectorDeskWorkspaceNodeId(null);
     }, [directorDeskWorkspaceNodeId, openedDirectorDeskNode]);
+    useEffect(() => {
+        if (openedAssetCardNodeId && !openedAssetCardNode) setOpenedAssetCardNodeId(null);
+    }, [openedAssetCardNode, openedAssetCardNodeId]);
     useEffect(() => {
         if (storyboardVideoGenerationNodeId && !openedStoryboardVideoGenerationNode) setStoryboardVideoGenerationNodeId(null);
     }, [openedStoryboardVideoGenerationNode, storyboardVideoGenerationNodeId]);
@@ -1428,21 +1489,22 @@ function CanvasWorkspacePage() {
             naturalHeight,
         };
     }, [repaintImageNode, viewport.k, viewport.x, viewport.y]);
-    const promptPanelNode = dialogNode && dialogNode.id !== angleImageNode?.id && !selectionBox && !isAudioNode(dialogNode) && !isStoryboardNode(dialogNode) && !isVideoCompositionNode(dialogNode) && !isDirectorDeskNode(dialogNode) ? dialogNode : null;
+    const promptPanelNode = dialogNode && dialogNode.id !== angleImageNode?.id && !selectionBox && !isStoryboardNode(dialogNode) && !isVideoCompositionNode(dialogNode) && !isDirectorDeskNode(dialogNode) ? dialogNode : null;
     const promptPanelCanGenerateWithoutPrompt = useMemo(() => {
         if (!promptPanelNode || !isImageNode(promptPanelNode) || !promptPanelNode.generation.settingGraph) return false;
-        return hasNodeGenerationInputs(promptPanelNode.id, nodes, connections);
-    }, [connections, nodes, promptPanelNode, translate.locale]);
+        return hasNodeGenerationInputs(promptPanelNode.id, nodes, connections, { assets });
+    }, [assets, connections, nodes, promptPanelNode, translate.locale]);
     const floatingPanelStyle = useMemo(() => {
         if (!promptPanelNode) return null;
         const canvasRect = containerRef.current?.getBoundingClientRect();
         const left = viewport.x + (promptPanelNode.frame.position.x + promptPanelNode.frame.width / 2) * viewport.k - PROMPT_PANEL_WIDTH / 2;
         const top = viewport.y + (promptPanelNode.frame.position.y + promptPanelNode.frame.height) * viewport.k + PROMPT_PANEL_GAP;
+        const panelHeight = isAudioNode(promptPanelNode) ? (audioSettingsOpen ? 520 : 360) : PROMPT_PANEL_HEIGHT;
         return {
             left: Math.max(PROMPT_PANEL_GAP, Math.min((canvasRect?.width || size.width) - PROMPT_PANEL_WIDTH - PROMPT_PANEL_GAP, left)),
-            top: Math.max(PROMPT_PANEL_GAP, Math.min((canvasRect?.height || size.height) - PROMPT_PANEL_HEIGHT - PROMPT_PANEL_GAP, top)),
+            top: Math.max(PROMPT_PANEL_GAP, Math.min((canvasRect?.height || size.height) - panelHeight - PROMPT_PANEL_GAP, top)),
         };
-    }, [promptPanelNode, size.height, size.width, viewport.k, viewport.x, viewport.y, translate.locale]);
+    }, [audioSettingsOpen, promptPanelNode, size.height, size.width, viewport.k, viewport.x, viewport.y, translate.locale]);
     const anglePanelStyle = useMemo(() => {
         if (!angleImageNode) return null;
         const container = containerRef.current;
@@ -1506,13 +1568,20 @@ function CanvasWorkspacePage() {
     }, [activeNodeId, connections, translate.locale]);
 
     const resourceContextNodeId = dialogNodeId || activeNodeId;
-    const canvasResourceReferences = useMemo(() => buildCanvasResourceReferences(nodes, connections, resourceContextNodeId), [connections, nodes, resourceContextNodeId, translate.locale]);
+    const canvasResourceReferences = useMemo(() => {
+        const targetNode = resourceContextNodeId ? nodes.find((item) => item.id === resourceContextNodeId) : undefined;
+        return buildCanvasResourceReferences(nodes, connections, resourceContextNodeId, {
+            assets,
+            targetNode,
+            supportsAudioInput: targetNode ? videoNodeSupportsAudio(targetNode) : false,
+        });
+    }, [assets, connections, nodes, resourceContextNodeId, translate.locale, videoNodeSupportsAudio]);
     const resourceReferenceByNodeId = useMemo(() => new Map(canvasResourceReferences.map((reference) => [reference.nodeId, reference])), [canvasResourceReferences, translate.locale]);
     const mentionReferencesByNodeId = useMemo(() => {
         const map = new Map<string, ReturnType<typeof buildNodeMentionReferences>>();
-        nodes.forEach((node) => map.set(node.id, buildNodeMentionReferences(node, nodes, connections)));
+        nodes.forEach((node) => map.set(node.id, buildNodeMentionReferences(node, nodes, connections, { assets, supportsAudioInput: videoNodeSupportsAudio(node) })));
         return map;
-    }, [connections, nodes, translate.locale]);
+    }, [assets, connections, nodes, translate.locale, videoNodeSupportsAudio]);
     const cancelVideoCompositionTasksForDeletedNodes = useCallback(
         (nodeIds: Set<string>) => {
             const runningTasks = nodesRef.current
@@ -1673,6 +1742,36 @@ function CanvasWorkspacePage() {
         },
         [effectiveConfig.canvasImageCount, effectiveConfig.channels, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, getCanvasCenter, requestFocusNodes, resolvedCanvasImageModel, resolvedCanvasTextModel, resolvedCanvasVideoModel],
     );
+
+    const createAssetCard = useCallback(
+        (library: AssetLibrary, position?: CanvasPoint) => {
+            const targetPosition = position || getCanvasCenter();
+            const rawNode = createAssetCardNode({
+                id: `assetCard-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                title: translate(canvasAssetCardLabelKey(library)),
+                position: targetPosition,
+                assetCard: {
+                    assetId: "",
+                    library,
+                    tags: [],
+                },
+            });
+            const safePosition = findNonOverlappingCanvasNodePosition(nodesRef.current, rawNode.frame.position, rawNode.frame.width, rawNode.frame.height);
+            const positionedNode = updateCanvasNodeFrame(rawNode, { position: safePosition });
+            setNodes((prev) => [...prev, positionedNode]);
+            requestFocusNodes([positionedNode.id]);
+            setSelectedNodeIds(new Set([positionedNode.id]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(null);
+        },
+        [getCanvasCenter, requestFocusNodes, translate],
+    );
+
+    const openPickerForAssetCard = useCallback((node: CanvasAssetCardNode) => {
+        setBindingAssetCardNodeId(node.id);
+        setAssetPickerDefaultTab(`library:${node.assetCard.library}`);
+        setAssetPickerOpen(true);
+    }, []);
 
     const createFirstLastFrameVideoTemplateNodes = useCallback((position: CanvasPoint) => {
         let serial = 0;
@@ -2674,6 +2773,10 @@ function CanvasWorkspacePage() {
 
     const handleNodeTitleChange = useCallback((nodeId: string, title: string) => {
         setNodes((prev) => prev.map((node) => (node.id === nodeId ? updateCanvasNodeTitle(node, title) : node)));
+    }, []);
+
+    const handleUpdateAssetCard = useCallback((nodeId: string, patch: Partial<CanvasAssetCardData>) => {
+        setNodes((prev) => prev.map((node) => (node.id === nodeId && isAssetCardNode(node) ? updateAssetCardNodeData(node, patch) : node)));
     }, []);
 
     const handleBackgroundColorChange = useCallback((node: CanvasBackgroundNode, color: string) => {
@@ -3998,6 +4101,7 @@ function CanvasWorkspacePage() {
 
     const {
         sendMessage: sendAgentMessage,
+        submitQuestionAnswers: submitAgentQuestionAnswersAction,
         cancelMessage: cancelAgentMessage,
         resetSession: resetAgentSession,
         attachRequest: attachAgentRequest,
@@ -4008,11 +4112,23 @@ function CanvasWorkspacePage() {
     } = useAgentSSE({
         snapshot: agentSnapshot,
         approvalMode,
+        onSessionResolved: (backendSessionId) => {
+            const localId = activeAgentSessionIdRef.current;
+            if (!backendSessionId || !localId || localId === backendSessionId) return;
+            activeAgentSessionIdRef.current = backendSessionId;
+            hydratedSessionSkillsRef.current.delete(localId);
+            hydratedSessionSkillsRef.current.add(backendSessionId);
+            setChatSessions((prev) => prev.map((item) => (item.id === localId ? { ...item, id: backendSessionId } : item)));
+            setActiveChatId((prev) => (prev === localId ? backendSessionId : prev));
+        },
         onApplyOps: applyAgentOps,
         onApprovalRequired: (approval) => {
             setPendingAgentApproval(approval);
         },
         onToolExecute: (call) => {
+            if (call.arguments?.internalSync === true) {
+                return;
+            }
             // 工具开始执行时保留当前流式规划对话，并追加与图片/视频页一致的工具调用对话行。
             resetTextStream(true);
             const sessionId = activeAgentSessionIdRef.current;
@@ -4083,9 +4199,94 @@ function CanvasWorkspacePage() {
             activeAgentAssistantMessageIdRef.current = displayMessageId;
             appendTextDelta(sessionId, displayMessageId, delta);
         },
-        onThoughtDelta,
-        onThoughtComplete,
+        onThoughtDelta: (thoughtId, delta) => {
+            onThoughtDelta(thoughtId, delta);
+            upsertLiveTimelineItem(thoughtId, (existing) => ({
+                id: thoughtId,
+                kind: "thinking",
+                status: "running",
+                title: "思考过程",
+                text: `${existing?.text || ""}${delta}`,
+                durationMs: existing?.durationMs ?? 0,
+                createdAt: existing?.createdAt ?? Date.now(),
+            }));
+        },
+        onThoughtComplete: (thoughtId, durationMs) => {
+            onThoughtComplete(thoughtId, durationMs);
+            upsertLiveTimelineItem(thoughtId, (existing) => ({
+                id: thoughtId,
+                kind: "thinking",
+                status: "done",
+                title: "思考过程",
+                text: existing?.text || "",
+                durationMs,
+                createdAt: existing?.createdAt ?? Date.now(),
+            }));
+        },
+        onDocArtifact: (item) => {
+            upsertLiveTimelineItem(item.id, () => item);
+            const docKey = typeof item.data?.docKey === "string" ? item.data.docKey : "";
+            const sessionId = activeAgentSessionIdRef.current;
+            if (docKey && sessionId) {
+                const canvasNodeId = typeof item.data?.canvasNodeId === "string" ? item.data.canvasNodeId : undefined;
+                const syncedNode = canvasNodeId ? nodesRef.current.find((n) => n.id === canvasNodeId) : undefined;
+                const nodeContent = syncedNode && isTextNode(syncedNode) ? syncedNode.content.text : "";
+                setWorkspaceDocsByKey((prev) => ({
+                    ...prev,
+                    [docKey]: {
+                        sessionId,
+                        docKey,
+                        title: String(item.data?.title || item.title || docKey),
+                        docType: String(item.data?.docType || "note"),
+                        content: nodeContent || prev[docKey]?.content || "",
+                        canvasNodeId: canvasNodeId || prev[docKey]?.canvasNodeId,
+                        byteSize: Number(item.data?.byteSize || prev[docKey]?.byteSize || 0),
+                        lineCount: Number(item.data?.lineCount || prev[docKey]?.lineCount || 0),
+                        version: Number(item.data?.version || prev[docKey]?.version || 1),
+                    },
+                }));
+            }
+        },
+        onToolBatch: (item) => {
+            upsertLiveTimelineItem(item.id, (existing) => {
+                if (existing?.kind === "tool-batch" && (existing.status === "done" || existing.status === "error") && item.status === "running") {
+                    return existing;
+                }
+                return item;
+            });
+        },
+        onAskUserQuestion: (payload) => {
+            const capturedTimeline = liveTimelineRef.current.length > 0 ? [...liveTimelineRef.current] : [];
+            resetLiveTimeline();
+            resetThinkings();
+            activeAgentStepsRef.current = [];
+            setActiveAgentSteps([]);
+            setPendingQuestion(payload);
+            setQuestionSubmitting(false);
+            setAgentRunning(false);
+            setAgentQueued(false);
+            const sessionId = activeAgentSessionIdRef.current;
+            if (sessionId && capturedTimeline.length > 0) {
+                const targetId = activeAgentAssistantMessageIdRef.current || nanoid();
+                activeAgentAssistantMessageIdRef.current = targetId;
+                updateAssistantSession(sessionId, (session) => {
+                    const exists = session.messages.some((item) => item.id === targetId);
+                    const nextMessages = exists
+                        ? session.messages.map((item) =>
+                              item.id === targetId
+                                  ? { ...item, timeline: [...(item.timeline || []), ...capturedTimeline] }
+                                  : item,
+                          )
+                        : [...session.messages, { id: targetId, role: "assistant" as const, text: "", timeline: capturedTimeline }];
+                    return { ...session, messages: nextMessages, updatedAt: new Date().toISOString() };
+                });
+            }
+        },
         onTaskComplete: (_messageId, text, action) => {
+            const capturedTimeline = liveTimelineRef.current.length > 0 ? [...liveTimelineRef.current] : undefined;
+            resetLiveTimeline();
+            setPendingQuestion(null);
+            setQuestionSubmitting(false);
             const capturedTrace =
                 latestThinkingsRef.current.length > 0 || activeAgentStepsRef.current.length > 0
                     ? {
@@ -4134,6 +4335,9 @@ function CanvasWorkspacePage() {
                                 ...item,
                                 text: settledText,
                                 ...(capturedTrace ? { trace: capturedTrace } : {}),
+                                ...(capturedTimeline
+                                    ? { timeline: [...(item.timeline || []), ...capturedTimeline] }
+                                    : {}),
                                 ...(action?.type === "choice" && action.options?.length
                                     ? { action: { type: action.type, options: action.options } }
                                     : {}),
@@ -4148,7 +4352,7 @@ function CanvasWorkspacePage() {
                 return;
             }
             completeTextMessage(sessionId, displayMessageId, text);
-            if (capturedTrace) {
+            if (capturedTrace || capturedTimeline) {
                 updateAssistantSession(sessionId, (session) => {
                     const hasDisplayMsg = session.messages.some((item) => item.id === displayMessageId);
                     const targetId = hasDisplayMsg
@@ -4156,17 +4360,29 @@ function CanvasWorkspacePage() {
                         : [...session.messages].reverse().find((item) => item.role === "assistant")?.id;
                     return {
                         ...session,
-                        messages: session.messages.map((item) => (item.id === targetId ? { ...item, trace: capturedTrace } : item)),
+                        messages: session.messages.map((item) =>
+                            item.id === targetId
+                                ? {
+                                      ...item,
+                                      ...(capturedTrace ? { trace: capturedTrace } : {}),
+                                      ...(capturedTimeline
+                                          ? { timeline: [...(item.timeline || []), ...capturedTimeline] }
+                                          : {}),
+                                  }
+                                : item,
+                        ),
                         updatedAt: new Date().toISOString(),
                     };
                 });
             }
         },
         onCanceled: () => {
+            resetLiveTimeline();
             resetThinkings();
             activeAgentStepsRef.current = [];
             setActiveAgentSteps([]);
             setPendingAgentApproval(null);
+            setQuestionSubmitting(false);
             resetTextStream(false);
             agentTaskCreatedNodeIdsRef.current = [];
             const sessionId = activeAgentSessionIdRef.current;
@@ -4259,7 +4475,9 @@ function CanvasWorkspacePage() {
             appendCanvasDialogueLine(sessionId, line, `plan-${planId}`);
         },
         onError: (errorMessage) => {
+            resetLiveTimeline();
             resetThinkings();
+            setQuestionSubmitting(false);
             agentTaskCreatedNodeIdsRef.current = [];
             const sessionId = activeAgentSessionIdRef.current;
             const messageId = activeAgentAssistantMessageIdRef.current;
@@ -4325,7 +4543,11 @@ function CanvasWorkspacePage() {
 
     const handleCreateAgentSession = useCallback(() => {
         if (agentRunning || agentQueued) return;
+        resetLiveTimeline();
         resetThinkings();
+        setPendingQuestion(null);
+        setQuestionSubmitting(false);
+        setWorkspaceDocsByKey({});
         activeAgentStepsRef.current = [];
         setActiveAgentSteps([]);
         setPendingAgentApproval(null);
@@ -4356,7 +4578,11 @@ function CanvasWorkspacePage() {
     const handleSelectAgentSession = useCallback(
         (nextSessionId: string) => {
             if (agentRunning || agentQueued || nextSessionId === activeChatId) return;
+            resetLiveTimeline();
             resetThinkings();
+            setPendingQuestion(null);
+            setQuestionSubmitting(false);
+            setWorkspaceDocsByKey({});
             activeAgentStepsRef.current = [];
             setActiveAgentSteps([]);
             setPendingAgentApproval(null);
@@ -4372,6 +4598,218 @@ function CanvasWorkspacePage() {
 
     const activeSessionMessages = useMemo(() => chatSessions.find((s) => s.id === activeChatId)?.messages || [], [chatSessions, activeChatId, translate.locale]);
 
+    const agentBusyRef = useRef(false);
+    agentBusyRef.current = agentRunning || agentQueued;
+
+    // 切换会话或页面加载后恢复后端持久化的工作区文档与 ask_user 挂起提问卡片
+    useEffect(() => {
+        if (!projectLoaded || !activeChatId) return;
+        const activeSession = chatSessions.find((item) => item.id === activeChatId);
+        if (!activeSession || activeSession.messages.length === 0) {
+            setWorkspaceDocsByKey({});
+            setPendingQuestion(null);
+            return;
+        }
+        if (agentBusyRef.current) {
+            return;
+        }
+        let cancelled = false;
+        void getCanvasAgentState(activeChatId)
+            .then((state) => {
+                if (cancelled) return;
+                const docMap: Record<string, AgentWorkspaceDoc> = {};
+                (state.workspaceDocs || []).forEach((doc) => {
+                    docMap[doc.docKey] = doc;
+                });
+                setWorkspaceDocsByKey(docMap);
+                setPendingQuestion(state.suspendedQuestion || null);
+                const serverTimeline = state.timeline || [];
+                const hasLocalTimeline = activeSession.messages.some((msg) => (msg.timeline?.length || 0) > 0);
+                if (serverTimeline.length > 0 && !hasLocalTimeline && liveTimelineRef.current.length === 0) {
+                    const lastAssistantIdx = activeSession.messages.map((m) => m.role).lastIndexOf("assistant");
+                    if (lastAssistantIdx >= 0) {
+                        const restored = serverTimeline.filter((item) => item.kind !== "text");
+                        if (restored.length > 0) {
+                            handleAssistantSessionsChange(
+                                chatSessions.map((session) =>
+                                    session.id === activeChatId
+                                        ? {
+                                              ...session,
+                                              messages: session.messages.map((msg, idx) =>
+                                                  idx === lastAssistantIdx ? { ...msg, timeline: restored } : msg,
+                                              ),
+                                          }
+                                        : session,
+                                ),
+                                activeChatId,
+                            );
+                        }
+                    } else {
+                        liveTimelineRef.current = serverTimeline;
+                        setLiveTimeline(serverTimeline);
+                    }
+                } else if (serverTimeline.length > 0 && hasLocalTimeline) {
+                    const serverById = new Map(serverTimeline.map((item) => [item.id, item]));
+                    const findServerCounterpart = (item: (typeof serverTimeline)[number]) =>
+                        serverById.get(item.id)
+                        || (item.kind === "ask-user" && item.id.startsWith("ask-")
+                            ? serverById.get(item.id.slice(4))
+                            : undefined);
+                    const needsSync = activeSession.messages.some((msg) =>
+                        (msg.timeline || []).some((t) => {
+                            const remote = findServerCounterpart(t);
+                            if (!remote) return false;
+                            if (t.kind === "tool-batch" && t.status === "running" && remote.status !== "running") return true;
+                            if (t.kind === "ask-user" && !Array.isArray(t.data?.questions) && Array.isArray(remote.data?.questions)) {
+                                return true;
+                            }
+                            return false;
+                        }),
+                    );
+                    if (needsSync) {
+                        setChatSessions((prev) =>
+                            prev.map((session) =>
+                                session.id === activeChatId
+                                    ? {
+                                          ...session,
+                                          messages: session.messages.map((msg) =>
+                                              msg.timeline?.length
+                                                  ? {
+                                                        ...msg,
+                                                        timeline: msg.timeline.map((t) => {
+                                                            const remote = findServerCounterpart(t);
+                                                            if (!remote) return t;
+                                                            if (t.kind === "ask-user" && !Array.isArray(t.data?.questions) && Array.isArray(remote.data?.questions)) {
+                                                                return {
+                                                                    ...t,
+                                                                    data: {
+                                                                        ...remote.data,
+                                                                        ...(t.data || {}),
+                                                                        questions: remote.data.questions,
+                                                                    },
+                                                                };
+                                                            }
+                                                            return t.kind === "tool-batch" && t.status === "running" ? remote : t;
+                                                        }),
+                                                    }
+                                                  : msg,
+                                          ),
+                                      }
+                                    : session,
+                            ),
+                        );
+                    }
+                }
+            })
+            .catch(() => undefined);
+        return () => {
+            cancelled = true;
+        };
+    }, [activeChatId, projectLoaded]);
+
+    // 仅在切换会话或首次加载到候选技能列表时还原技能栈，避免刷新技能列表时误清空当前未发送的已选技能
+    useEffect(() => {
+        if (!activeChatId) {
+            if (lastSkillSyncChatIdRef.current !== null) {
+                lastSkillSyncChatIdRef.current = null;
+                setSelectedAgentSkills([]);
+            }
+            return;
+        }
+        const session = chatSessions.find((item) => item.id === activeChatId);
+        if (!session) return;
+        const chatChanged = lastSkillSyncChatIdRef.current !== activeChatId;
+        const storedIds = session.skillIds?.length
+            ? session.skillIds.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0)
+            : session.skillId
+              ? [Number(session.skillId)].filter((id) => Number.isFinite(id) && id > 0)
+              : [];
+        if (storedIds.length > 0) {
+            if (agentSkillOptions.length > 0) {
+                if (chatChanged || hydratedSessionSkillsRef.current.has(`pending:${activeChatId}`)) {
+                    hydratedSessionSkillsRef.current.delete(`pending:${activeChatId}`);
+                    lastSkillSyncChatIdRef.current = activeChatId;
+                    setSelectedAgentSkills(resolveSelectedSkillsByIds(storedIds, agentSkillOptions));
+                }
+            } else {
+                hydratedSessionSkillsRef.current.add(`pending:${activeChatId}`);
+            }
+            return;
+        }
+        if (!chatChanged) return;
+        lastSkillSyncChatIdRef.current = activeChatId;
+        if (session.skillIds !== undefined) {
+            setSelectedAgentSkills([]);
+            return;
+        }
+        if (session.messages.length === 0 || hydratedSessionSkillsRef.current.has(activeChatId)) {
+            setSelectedAgentSkills([]);
+            return;
+        }
+        hydratedSessionSkillsRef.current.add(activeChatId);
+        let cancelled = false;
+        void getAgentSessionSkills(activeChatId)
+            .then((skills) => {
+                if (cancelled) return;
+                setSelectedAgentSkills(skills || []);
+                if (skills?.length) {
+                    const primary = skills.find((item) => item.skillMode !== "rule") || skills[0];
+                    handleAssistantSessionsChange(
+                        chatSessions.map((item) =>
+                            item.id === activeChatId
+                                ? {
+                                      ...item,
+                                      skillIds: skills.map((s) => String(s.id)),
+                                      skillId: primary ? String(primary.id) : undefined,
+                                      skillName: primary?.name,
+                                  }
+                                : item,
+                        ),
+                        activeChatId,
+                    );
+                }
+            })
+            .catch(() => {
+                if (!cancelled) setSelectedAgentSkills([]);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [activeChatId, agentSkillOptions, chatSessions, handleAssistantSessionsChange]);
+
+    const handleAgentSkillsChange = useCallback(
+        (nextSkills: SkillOption[]) => {
+            setSelectedAgentSkills(nextSkills);
+            if (!activeChatId) return;
+            const primary = nextSkills.find((item) => item.skillMode !== "rule") || nextSkills[0];
+            const nextSkillIds = nextSkills.map((item) => String(item.id));
+            const targetSession = chatSessions.find((item) => item.id === activeChatId);
+            if (targetSession) {
+                handleAssistantSessionsChange(
+                    chatSessions.map((item) =>
+                        item.id === activeChatId
+                            ? {
+                                  ...item,
+                                  skillIds: nextSkillIds,
+                                  skillId: primary ? String(primary.id) : undefined,
+                                  skillName: primary?.name,
+                              }
+                            : item,
+                    ),
+                    activeChatId,
+                );
+            }
+            if (targetSession && targetSession.messages.length > 0) {
+                void updateAgentSessionSkills({
+                    sessionId: activeChatId,
+                    entrySource: "canvas",
+                    skillIds: nextSkills.map((item) => item.id),
+                }).catch(() => undefined);
+            }
+        },
+        [activeChatId, chatSessions, handleAssistantSessionsChange],
+    );
+
     const dispatchCanvasAgentPrompt = useCallback(
         async (
             text: string,
@@ -4380,7 +4818,11 @@ function CanvasWorkspacePage() {
             generationStyles: Array<{ id: number; name: string; generationType: "image" | "video" }> = [],
             agentText = text,
             skillIdOverride?: string,
+            skillIdsOverride?: string[],
         ) => {
+            const workflowSelected = selectedAgentSkills.find((item) => item.skillMode !== "rule");
+            const effectiveSkillIds = skillIdsOverride ?? selectedAgentSkills.map((item) => String(item.id));
+            const effectiveWorkflowId = skillIdOverride ?? (workflowSelected ? String(workflowSelected.id) : undefined);
             if (agentRunning || agentQueued) {
                 setQueuedAgentPrompts((current) => [
                     ...current,
@@ -4391,7 +4833,8 @@ function CanvasWorkspacePage() {
                         references,
                         generationStyleIds: _generationStyleIds,
                         generationStyles,
-                        skillId: skillIdOverride ?? selectedAgentSkill?.id,
+                        skillId: effectiveWorkflowId,
+                        skillIds: effectiveSkillIds,
                     },
                 ]);
                 return;
@@ -4406,6 +4849,9 @@ function CanvasWorkspacePage() {
             activeAgentStepsRef.current = [];
             setActiveAgentSteps([]);
             setPendingAgentApproval(null);
+            setPendingQuestion(null);
+            setQuestionSubmitting(false);
+            resetLiveTimeline();
             resetTextStream(false);
             resetThinkings();
             setAgentRunning(false);
@@ -4418,8 +4864,9 @@ function CanvasWorkspacePage() {
                     messages: [userMessage],
                     createdAt: now,
                     updatedAt: now,
-                    skillId: skillIdOverride ?? selectedAgentSkill?.id,
-                    skillName: selectedAgentSkill?.name,
+                    skillId: effectiveWorkflowId,
+                    skillIds: effectiveSkillIds,
+                    skillName: workflowSelected?.name || selectedAgentSkills[0]?.name,
                 };
                 handleAssistantSessionsChange([...chatSessions, newSession], sessionId);
             } else {
@@ -4480,9 +4927,10 @@ function CanvasWorkspacePage() {
                         imageQuality: config.quality || "medium",
                         videoModel: resolvedCanvasVideoModel || undefined,
                     },
-                    skillIdOverride ?? selectedAgentSkill?.id,
+                    effectiveWorkflowId,
                     "agent",
                     videoModelCapabilities,
+                    effectiveSkillIds,
                 );
                 if (!submitted) {
                     setAgentRunning(false);
@@ -4515,14 +4963,91 @@ function CanvasWorkspacePage() {
             resetThinkings,
             resolvedCanvasImageModel,
             resolvedCanvasVideoModel,
-            selectedAgentSkill?.id,
-            selectedAgentSkill?.name,
+            selectedAgentSkills,
             sendAgentMessage,
         ],
     );
 
     const dispatchCanvasAgentPromptRef = useRef(dispatchCanvasAgentPrompt);
     dispatchCanvasAgentPromptRef.current = dispatchCanvasAgentPrompt;
+
+    const handleSubmitAgentQuestion = useCallback(
+        async (
+            answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>,
+            skipped: boolean,
+        ) => {
+            if (!pendingQuestion || !activeChatId || questionSubmitting) return;
+            const currentQuestion = pendingQuestion;
+            const targetSessionId = activeAgentSessionIdRef.current || activeChatId;
+            const workflowSelected = selectedAgentSkills.find((item) => item.skillMode !== "rule");
+            setQuestionSubmitting(true);
+            activeAgentSessionIdRef.current = targetSessionId;
+            try {
+                const reconciledVideo = reconcileVideoSettingsForModel(canvasEffectiveConfig, resolvedCanvasVideoModel);
+                await submitAgentQuestionAnswersAction({
+                    sessionId: targetSessionId,
+                    callId: currentQuestion.callId,
+                    skipped,
+                    answers,
+                    creationSettings: {
+                        model: canvasEffectiveConfig.agentModel || undefined,
+                        size: reconciledVideo.size || config.size || "16:9",
+                        resolution: reconciledVideo.vquality || config.vquality || "720p",
+                        seconds: reconciledVideo.videoSeconds || config.videoSeconds || "5",
+                        watermark: String(config.videoWatermark).toLowerCase() === "true",
+                        videoGenerationMode: reconciledVideo.videoGenerationMode || config.videoGenerationMode,
+                        imageModel: resolvedCanvasImageModel || undefined,
+                        imageResolution: config.imageResolution || "2K",
+                        imageQuality: config.quality || "medium",
+                        videoModel: resolvedCanvasVideoModel || undefined,
+                    },
+                    skillId: workflowSelected ? String(workflowSelected.id) : undefined,
+                    skillIds: selectedAgentSkills.map((item) => String(item.id)),
+                });
+                upsertLiveTimelineItem(`ask-${currentQuestion.callId}`, (existing) => ({
+                    id: `ask-${currentQuestion.callId}`,
+                    kind: "ask-user",
+                    status: skipped ? "skipped" : "answered",
+                    title: "已确认决策",
+                    data: {
+                        ...(existing?.data || {}),
+                        callId: currentQuestion.callId,
+                        questions: currentQuestion.questions,
+                        skipped,
+                        answers,
+                    },
+                    createdAt: existing?.createdAt ?? Date.now(),
+                }));
+                setPendingQuestion(null);
+                setAgentQueued(true);
+            } catch (error) {
+                setAgentRunning(false);
+                setAgentQueued(false);
+                message.error(error instanceof Error ? error.message : "提交确认回答失败");
+            } finally {
+                setQuestionSubmitting(false);
+            }
+        },
+        [
+            activeChatId,
+            canvasEffectiveConfig,
+            config.imageResolution,
+            config.quality,
+            config.size,
+            config.videoGenerationMode,
+            config.videoSeconds,
+            config.videoWatermark,
+            config.vquality,
+            message,
+            pendingQuestion,
+            questionSubmitting,
+            resolvedCanvasImageModel,
+            resolvedCanvasVideoModel,
+            selectedAgentSkills,
+            submitAgentQuestionAnswersAction,
+            upsertLiveTimelineItem,
+        ],
+    );
 
     // 当前 Agent 任务结束后自动弹出并执行队列中的下一条用户指令。
     useEffect(() => {
@@ -4536,6 +5061,7 @@ function CanvasWorkspacePage() {
             nextPrompt.generationStyles,
             nextPrompt.agentText,
             nextPrompt.skillId,
+            nextPrompt.skillIds,
         );
     }, [agentQueued, agentRunning, queuedAgentPrompts]);
 
@@ -4545,7 +5071,7 @@ function CanvasWorkspacePage() {
                 message.warning(translate("canvas.canvasAgentIsBusyWaitForCompletion"));
                 return;
             }
-            const effectivePrompt = resolveNodeGenerationPrompt(nodeId, nodesRef.current, connectionsRef.current, prompt, true);
+            const effectivePrompt = resolveNodeGenerationPrompt(nodeId, nodesRef.current, connectionsRef.current, prompt, true, { assets: useAssetStore.getState().assets });
             if (!effectivePrompt) {
                 message.warning(translate("canvas.enterAGenerationDescriptionOrConnectAnUpstreamNode"));
                 return;
@@ -4660,8 +5186,12 @@ function CanvasWorkspacePage() {
             const editingTextNode = mode === "text" && Boolean(sourceTextContent);
             let generationContext: Awaited<ReturnType<typeof hydrateNodeGenerationContext>>;
             try {
+                const liveAssets = useAssetStore.getState().assets;
                 generationContext = await hydrateNodeGenerationContext(
-                    buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt),
+                    buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt, {
+                        assets: liveAssets,
+                        supportsAudioInput: sourceNode ? videoNodeSupportsAudio(sourceNode) : false,
+                    }),
                     mode,
                 );
             } catch (error) {
@@ -5279,7 +5809,11 @@ function CanvasWorkspacePage() {
                 return failedCanvasGenerationResult(node.id, canvasError("configuration", translate("canvas.incompleteModelConfiguration")));
             }
 
-            const retryContext = buildNodeGenerationContext(sourceNode.id, nodesRef.current, connectionsRef.current, readCanvasNodePrompt(sourceNode));
+            const liveAssets = useAssetStore.getState().assets;
+            const retryContext = buildNodeGenerationContext(sourceNode.id, nodesRef.current, connectionsRef.current, readCanvasNodePrompt(sourceNode), {
+                assets: liveAssets,
+                supportsAudioInput: videoNodeSupportsAudio(sourceNode),
+            });
             if (retryMode !== "video" && retryContext.referenceAudios.length) {
                 message.error(translate("canvas.audioInputRequiresAVideoNode"));
                 return failedCanvasGenerationResult(node.id, canvasError("configuration", translate("canvas.audioInputRequiresAVideoNode")));
@@ -5298,7 +5832,7 @@ function CanvasWorkspacePage() {
                     : useReferenceImages
                       ? context?.referenceImages.length
                           ? context.referenceImages
-                          : sourceNodeReferenceImages(batchRoot || sourceNode)
+                          : sourceNodeReferenceImages(batchRoot || sourceNode, liveAssets)
                       : [];
             if (useReferenceImages && !retryReferenceImages) {
                 message.error(translate("canvas.referenceImageLostCannotRetry"));
@@ -5538,6 +6072,44 @@ function CanvasWorkspacePage() {
 
     const handleAssetInsert = useCallback(
         (payload: InsertAssetPayload) => {
+            if (bindingAssetCardNodeId) {
+                const targetId = bindingAssetCardNodeId;
+                setNodes((prev) =>
+                    prev.map((node) => {
+                        if (node.id !== targetId || !isAssetCardNode(node)) return node;
+                        const nextAssetCard = buildAssetCardDataFromPayload(payload, node.assetCard.library);
+                        return { ...node, assetCard: nextAssetCard, title: payload.title || node.title };
+                    }),
+                );
+                requestFocusNodes([targetId]);
+                setSelectedNodeIds(new Set([targetId]));
+                setBindingAssetCardNodeId(null);
+                setAssetPickerDefaultTab(undefined);
+                setAssetPickerOpen(false);
+                return;
+            }
+            if (payload.library) {
+                const spec = getCanvasNodeTemplate("assetCard");
+                const center = screenToCanvas((containerRef.current?.getBoundingClientRect().left || 0) + size.width / 2, (containerRef.current?.getBoundingClientRect().top || 0) + size.height / 2);
+                const id = `assetCard-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                const position = findNonOverlappingCanvasNodePosition(
+                    nodesRef.current,
+                    { x: center.x - spec.width / 2, y: center.y - spec.height / 2 },
+                    spec.width,
+                    spec.height,
+                );
+                const node = createAssetCardNode({
+                    id,
+                    title: payload.title,
+                    position,
+                    assetCard: buildAssetCardDataFromPayload(payload, payload.library),
+                });
+                setNodes((prev) => [...prev, node]);
+                requestFocusNodes([id]);
+                setSelectedNodeIds(new Set([id]));
+                setAssetPickerOpen(false);
+                return;
+            }
             if (payload.kind === "text") {
                 insertAssistantText(payload.content);
             } else if (payload.kind === "video") {
@@ -5562,7 +6134,7 @@ function CanvasWorkspacePage() {
             }
             setAssetPickerOpen(false);
         },
-        [insertAssistantImage, insertAssistantText, requestFocusNodes, screenToCanvas, size.height, size.width],
+        [bindingAssetCardNodeId, insertAssistantImage, insertAssistantText, requestFocusNodes, screenToCanvas, size.height, size.width],
     );
 
     const handleCanvasAssetSelect = useCallback(
@@ -5900,6 +6472,85 @@ function CanvasWorkspacePage() {
     const onEdgesChange = useMemo(() => createEdgesChangeHandler(setConnections), [translate.locale]);
     const onConnect = useMemo(() => createConnectHandler(setConnections, connectionsRef, nodesRef, (errorMessage) => message.warning(errorMessage)), [message, translate.locale]);
 
+    const handleGenerateAudio = useCallback((node: CanvasAudioNode, prompt: string) => {
+        const text = prompt.trim();
+        if (!text) {
+            message.warning(translate("canvas.speechPromptPlaceholder"));
+            return;
+        }
+        const model = node.content.model || effectiveConfig.audioModel;
+        if (!model || !isAiConfigReady(effectiveConfig, model)) {
+            message.warning(translate("canvas.selectAudioModel"));
+            return;
+        }
+        if (isGenerationRunning(node.id)) return;
+        const speed = clampSpeechSpeed(node.content.speed);
+        const pitch = clampSpeechPitch(node.content.pitch);
+        const volume = clampSpeechVolume(node.content.volume);
+        const language = clampSpeechLanguage(node.content.language);
+        const speechContext = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, text, { assets: useAssetStore.getState().assets });
+        void (async () => {
+            const referenceImages = await ensureVideoReferenceImagesObjectStorage(speechContext.referenceImages);
+            if (!referenceImages) return;
+            const referenceAudios = await ensureVideoReferenceAudiosObjectStorage(speechContext.referenceAudios);
+            if (!referenceAudios) return;
+            const controller = startGenerationRequest(node.id, node.id, node.id);
+            setRunningNodeId(node.id);
+            setNodes((prev) => prev.map((item) => (item.id === node.id ? applyCanvasNodeAttributes(item, { status: NODE_STATUS_LOADING, errorDetails: "", prompt: text, model, speed, pitch, volume, language }) : item)));
+            try {
+                const task = await createAiTask({
+                    taskType: "audio",
+                    prompt: speechContext.prompt.trim() || text,
+                    model,
+                    generationSource: "canvas",
+                    parameters: { speed, pitch, volume, language },
+                    references: referenceImages.map((image) => ({
+                        id: image.id,
+                        name: image.name,
+                        mimeType: image.type,
+                        storageKey: image.storageKey,
+                        url: image.objectStorage?.url || image.url || (/^https?:\/\//i.test(image.dataUrl || "") ? image.dataUrl : undefined),
+                    })),
+                    audioReferences: referenceAudios.map((audio) => ({
+                        id: audio.id,
+                        name: audio.name,
+                        mimeType: audio.type,
+                        storageKey: audio.storageKey,
+                        url: audio.objectStorage?.url || audio.url,
+                        ...(audio.trimStartMs !== undefined ? { trimStartMs: audio.trimStartMs } : {}),
+                        ...(audio.trimEndMs !== undefined ? { trimEndMs: audio.trimEndMs } : {}),
+                    })),
+                });
+                if (controller.signal.aborted) {
+                    void cancelAiTask(task.id).catch(() => {});
+                    return;
+                }
+                setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { taskId: task.id }) : item)));
+                const completed = await waitAiTask(task.id, { signal: controller.signal });
+                const media = (completed.resultData as { item?: { url?: string; storageKey?: string; mimeType?: string; bytes?: number; durationMs?: number; objectStorage?: CanvasAudioNode["content"]["objectStorage"] } } | null)?.item;
+                if (!media?.url && !media?.storageKey) throw new Error(translate("common.generationFailed"));
+                setNodes((prev) => prev.map((current) => {
+                    if (current.id !== node.id || !isAudioNode(current)) return current;
+                    const content = { ...current.content, source: media.url || "", storageKey: media.storageKey, mimeType: media.mimeType, bytes: media.bytes, objectStorage: media.objectStorage };
+                    if (media.durationMs) content.durationMilliseconds = media.durationMs;
+                    else delete content.durationMilliseconds;
+                    delete content.trimStartMilliseconds;
+                    delete content.trimEndMilliseconds;
+                    return { ...current, title: current.title || text.slice(0, 32), execution: { phase: "succeeded", progress: 100, taskId: task.id }, content };
+                }));
+            } catch (error) {
+                if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
+                if (isInsufficientCreditsError(error)) return;
+                const details = readAiTaskError(error);
+                setNodes((prev) => prev.map((item) => (item.id === node.id ? applyCanvasNodeAttributes(item, { status: "error", errorDetails: details.message }) : item)));
+                message.error(details.message);
+            } finally {
+                finishGenerationRequest(node.id, controller);
+                setRunningNodeId((current) => (current === node.id ? null : current));
+            }
+        })();
+    }, [effectiveConfig, ensureVideoReferenceAudiosObjectStorage, ensureVideoReferenceImagesObjectStorage, finishGenerationRequest, isAiConfigReady, isGenerationRunning, message, startGenerationRequest, translate]);
+
     const nodeActions = useMemo(
         (): NodeActions => ({
             textEditingNodeId: editingNodeId,
@@ -5916,6 +6567,19 @@ function CanvasWorkspacePage() {
             },
             onGenerateImage: (node) => {
                 if (isTextNode(node) && node.content.text) void handleGenerateNode(node.id, "image", node.content.text);
+            },
+            onGenerateAudio: handleGenerateAudio,
+            onAudioMetadata: (nodeId, metadata) => {
+                setNodes((prev) => prev.map((item) => {
+                    if (item.id !== nodeId || !isAudioNode(item)) return item;
+                    const hasDuration = (item.content.durationMilliseconds || 0) > 0;
+                    const hasPeaks = item.content.waveformPeaks.length > 0;
+                    if ((hasDuration || !metadata.durationMs) && (hasPeaks || !metadata.waveformPeaks?.length)) return item;
+                    return applyCanvasNodeAttributes(item, {
+                        durationMs: hasDuration ? undefined : metadata.durationMs,
+                        waveformPeaks: hasPeaks ? undefined : metadata.waveformPeaks,
+                    });
+                }));
             },
             onUpload: (n) => handleUploadRequest(n.id),
             onUploadObjectStorage: (n) => void uploadNodeObjectStorage(n),
@@ -5945,6 +6609,9 @@ function CanvasWorkspacePage() {
             },
             onOpenStoryboard: (node) => setStoryboardWorkspaceNodeId(node.id),
             onOpenDirectorDesk: (node) => setDirectorDeskWorkspaceNodeId(node.id),
+            onOpenAssetCard: (node) => setOpenedAssetCardNodeId(node.id),
+            onPickAssetForCard: openPickerForAssetCard,
+            onUpdateAssetCard: handleUpdateAssetCard,
             onStoryboardInstructionChange: handleStoryboardInstructionChange,
             onStoryboardVisualStyleChange: handleStoryboardVisualStyleChange,
             onStoryboardModelChange: handleStoryboardModelChange,
@@ -6002,10 +6669,13 @@ function CanvasWorkspacePage() {
             selectedBackgroundLabel,
             handleNodeResize,
             handleGenerateNode,
+            handleGenerateAudio,
             handleGenerateStoryboard,
             handleComposeVideo,
             handleNodeContentChange,
             handleNodeTitleChange,
+            handleUpdateAssetCard,
+            openPickerForAssetCard,
             handleRetryNode,
             handleStoryboardInstructionChange,
             handleStoryboardVisualStyleChange,
@@ -6369,6 +7039,10 @@ function CanvasWorkspacePage() {
                             onConfigChange={handleConfigNodeChange}
                             onGenerate={(nodeId, mode, prompt, styleIds, styleSnapshots) => {
                                 const target = nodesRef.current.find((item) => item.id === nodeId);
+                                if (mode === "audio" && target && isAudioNode(target)) {
+                                    handleGenerateAudio(target, prompt);
+                                    return;
+                                }
                                 if (target && isImageNode(target) && target.generation.settingGraph) {
                                     void handleSettingGraphGenerate(nodeId, prompt, target.generation.settingGraph);
                                     return;
@@ -6386,6 +7060,7 @@ function CanvasWorkspacePage() {
                             onRemoveReference={(reference) => removeNodeReferenceConnection(promptPanelNode.id, reference.nodeId)}
                             mentionCandidates={canvasResourceReferences}
                             onMentionSelect={(reference) => connectMentionReference(reference.nodeId, promptPanelNode.id)}
+                            onAudioSettingsOpenChange={setAudioSettingsOpen}
                             onImageSettingsOpenChange={(open) => {
                                 setNodeImageSettingsOpen(open);
                                 if (open) setToolbarNodeId(null);
@@ -6466,6 +7141,7 @@ function CanvasWorkspacePage() {
                         setRepaintNodeId(node.id);
                         setToolbarNodeId(null);
                     }}
+                    onOpenAssetCard={(node) => setOpenedAssetCardNodeId(node.id)}
                     onDelete={(node) => confirmDeleteNodes(new Set([node.id]))}
                 />
 
@@ -6521,10 +7197,12 @@ function CanvasWorkspacePage() {
                     previewNode={previewNode}
                     clearConfirmOpen={clearConfirmOpen}
                     assetPickerOpen={assetPickerOpen}
+                    assetPickerDefaultTab={assetPickerDefaultTab}
                     canvasAssetPickerOpen={canvasAssetPickerOpen}
                     canvasAssets={navigationAssets.filter((asset): asset is Extract<CanvasNavigationAsset, { source: "storyboard" }> => asset.source === "storyboard" && Boolean(asset.asset.image?.source))}
                     onCloseContextMenu={() => setContextMenu(null)}
                     onCreateNode={createNode}
+                    onCreateAssetCard={createAssetCard}
                     onCreateFirstLastFrameVideoTemplate={createFirstLastFrameVideoTemplateNodes}
                     onDuplicateNode={duplicateNode}
                     onAddToBackground={addToBackgroundBoard}
@@ -6551,6 +7229,8 @@ function CanvasWorkspacePage() {
                     onInsertAsset={handleAssetInsert}
                     onCloseAssetPicker={() => {
                         setAssetPickerOpen(false);
+                        setBindingAssetCardNodeId(null);
+                        setAssetPickerDefaultTab(undefined);
                     }}
                     onSelectCanvasAsset={handleCanvasAssetSelect}
                     onCloseCanvasAssetPicker={() => {
@@ -6585,6 +7265,42 @@ function CanvasWorkspacePage() {
             />
             {openedDirectorDeskNode ? (
                 <DirectorDeskWorkspace projectId={projectId} open node={openedDirectorDeskNode} onClose={() => setDirectorDeskWorkspaceNodeId(null)} onChangeProject={handleDirectorDeskProjectChange} onChangeSettings={handleDirectorDeskSettingsChange} onImageExported={handleDirectorDeskImageExported} onVideoExported={handleDirectorDeskVideoExported} />
+            ) : null}
+            {openedAssetCardNode && openedAssetCard ? (
+                (openedAssetCard.library || openedAssetCardNode.assetCard.library) === "character" ? (
+                    <CharacterEntryDialog
+                        readOnly
+                        open
+                        asset={openedAssetCard}
+                        libraryLabel={translate(canvasAssetCardLabelKey("character"))}
+                        onClose={() => setOpenedAssetCardNodeId(null)}
+                    />
+                ) : (openedAssetCard.library || openedAssetCardNode.assetCard.library) === "item" ? (
+                    <ItemEntryDialog
+                        readOnly
+                        open
+                        asset={openedAssetCard}
+                        libraryLabel={translate(canvasAssetCardLabelKey("item"))}
+                        onClose={() => setOpenedAssetCardNodeId(null)}
+                    />
+                ) : (openedAssetCard.library || openedAssetCardNode.assetCard.library) === "scene" ? (
+                    <SceneEntryDialog
+                        readOnly
+                        open
+                        asset={openedAssetCard}
+                        libraryLabel={translate(canvasAssetCardLabelKey("scene"))}
+                        onClose={() => setOpenedAssetCardNodeId(null)}
+                    />
+                ) : (
+                    <AssetPreviewDialog
+                        asset={openedAssetCard}
+                        onClose={() => setOpenedAssetCardNodeId(null)}
+                        onCopy={() => {
+                            if (openedAssetCard.kind === "text") copyText(openedAssetCard.data.content, translate("canvas.textCopied"));
+                        }}
+                        onDownload={() => downloadAsset(openedAssetCard)}
+                    />
+                )
             ) : null}
             <StoryboardVideoGenerationModal
                 open={Boolean(openedStoryboardVideoGenerationNode)}
@@ -6625,11 +7341,18 @@ function CanvasWorkspacePage() {
                         resolveAgentApproval(pendingAgentApproval.callId, approved);
                         setPendingAgentApproval(null);
                     }}
+                    liveTimeline={liveTimeline}
+                    workspaceDocsByKey={workspaceDocsByKey}
+                    pendingQuestion={pendingQuestion}
+                    questionSubmitting={questionSubmitting}
+                    onSubmitQuestion={handleSubmitAgentQuestion}
                     approvalMode={approvalMode}
                     onApprovalModeChange={setApprovalMode}
                     skillOptions={agentSkillOptions}
-                    selectedSkill={selectedAgentSkill}
-                    onSkillSelect={setSelectedAgentSkill}
+                    selectedSkills={selectedAgentSkills}
+                    skillLoading={agentSkillLoading}
+                    onSkillsChange={handleAgentSkillsChange}
+                    onRefreshSkills={refreshAgentSkills}
                     onNewSession={handleCreateAgentSession}
                     onStop={() => void runCancelWithProviderRequestPolicy(modal, (forfeit) => cancelAgentMessage(forfeit)).catch((error) => message.error(error instanceof Error ? error.message : translate("canvas.failedToStop")))}
                     initialPrompt={initialPrompt}
@@ -7104,6 +7827,13 @@ async function hydrateCanvasNode(node: CanvasDomainNode): Promise<CanvasDomainNo
         return updateStoryboardNodeData(node, { assets });
     }
     if (isVideoCompositionNode(node) || isDirectorDeskNode(node) || isBackgroundNode(node)) return node;
+    if (isAssetCardNode(node)) {
+        const cover = node.assetCard.cover;
+        if (!cover?.storageKey) return node;
+        return updateAssetCardNodeData(node, {
+            cover: { ...cover, source: await resolveImageUrl(cover.storageKey, cover.source) },
+        });
+    }
     const source = node.content.source;
     if (isVideoNode(node) || isAudioNode(node)) {
         const mediaNode = node.content.storageKey ? applyCanvasNodeAttributes(node, { content: await resolveMediaUrl(node.content.storageKey, source) }) : node;
@@ -7134,6 +7864,9 @@ function mergeHydratedMedia(currentNodes: CanvasDomainNode[], hydratedNodes: Can
         }
         if (isAudioNode(node) && isAudioNode(hydrated)) {
             return applyCanvasNodeAttributes(node, { content: hydrated.content.source });
+        }
+        if (isAssetCardNode(node) && isAssetCardNode(hydrated)) {
+            return updateAssetCardNodeData(node, { cover: hydrated.assetCard.cover });
         }
         return node;
     });
@@ -7178,9 +7911,10 @@ function createRightToLeftConnection(sourceNodeId: string, targetNodeId: string)
 }
 
 function buildGenerationConfig(config: AiConfig, node: CanvasDomainNode | undefined, mode: CanvasNodeGenerationMode): AiConfig {
-    const defaultModel = mode === "image" ? config.imageModel : mode === "video" ? config.videoModel : config.textModel;
+    const defaultModel = mode === "image" ? config.imageModel : mode === "video" ? config.videoModel : mode === "audio" ? config.audioModel : config.textModel;
     const generation = node && (isImageNode(node) || isVideoNode(node)) ? node.generation : null;
-    const model = normalizeModelOptionValue(generation?.model || defaultModel || config.model || defaultConfig.model, config.channels);
+    const savedAudioModel = node && isAudioNode(node) ? node.content.model : "";
+    const model = normalizeModelOptionValue(generation?.model || savedAudioModel || defaultModel || config.model || defaultConfig.model, config.channels);
     const rawImageResolution = node && isImageNode(node) ? (node.generation.resolution || "").trim().toUpperCase() : "";
     const validNodeImageResolution =
         rawImageResolution === "1K" || rawImageResolution === "2K" || rawImageResolution === "4K" ? rawImageResolution : "";
@@ -7500,7 +8234,21 @@ function validateStoryboardComposition(shots: CanvasStoryboardShot[], assets: Ca
     return null;
 }
 
-function sourceNodeReferenceImages(node: CanvasDomainNode | null): ReferenceImage[] {
+function sourceNodeReferenceImages(node: CanvasDomainNode | null, assets?: readonly Asset[]): ReferenceImage[] {
+    if (node && isAssetCardNode(node)) {
+        const cover = resolveAssetCardSnapshot(node, assets).portraitCover;
+        if (!cover?.source) return [];
+        return [
+            {
+                id: node.id,
+                name: `${node.title || node.id}.png`,
+                type: cover.mimeType || "image/png",
+                dataUrl: cover.source,
+                storageKey: cover.storageKey,
+                objectStorage: cover.objectStorage,
+            },
+        ];
+    }
     if (!node || !isImageNode(node) || !node.content.source) return [];
     return [
         {
@@ -7512,6 +8260,85 @@ function sourceNodeReferenceImages(node: CanvasDomainNode | null): ReferenceImag
             objectStorage: node.content.objectStorage,
         },
     ];
+}
+
+function buildAssetCardDataFromPayload(payload: InsertAssetPayload, fallbackLibrary: AssetLibrary): CanvasAssetCardData {
+    const library = payload.library || fallbackLibrary;
+    const libraryImage =
+        library === "character"
+            ? firstCharacterPortrait(payload.characterProfile)
+            : library === "item"
+              ? firstItemCover(payload.itemProfile)
+              : firstSceneCover(payload.sceneProfile);
+    const cover =
+        payload.kind === "image"
+            ? {
+                  source: payload.dataUrl,
+                  storageKey: payload.storageKey,
+                  mimeType: payload.mimeType,
+                  objectStorage: payload.objectStorage,
+              }
+            : libraryImage?.dataUrl
+              ? {
+                    source: libraryImage.dataUrl,
+                    storageKey: libraryImage.storageKey,
+                    mimeType: libraryImage.mimeType,
+                    bytes: libraryImage.bytes,
+                    objectStorage: libraryImage.objectStorage,
+                }
+              : undefined;
+    return {
+        assetId: payload.assetId || "",
+        library,
+        note: payload.note ?? (payload.kind === "text" ? payload.content : undefined),
+        tags: payload.tags || [],
+        cover,
+        characterProfile: payload.characterProfile,
+        itemProfile: payload.itemProfile,
+        sceneProfile: payload.sceneProfile,
+    };
+}
+
+function resolveAssetForCardNode(node: CanvasAssetCardNode, assets: readonly Asset[]): Asset {
+    const live = node.assetCard.assetId ? assets.find((item) => item.id === node.assetCard.assetId) : undefined;
+    if (live) {
+        return { ...live, title: node.title || live.title };
+    }
+    const { assetId, library, note, tags, cover, characterProfile, itemProfile, sceneProfile } = node.assetCard;
+    const now = new Date().toISOString();
+    const base = {
+        id: assetId || node.id,
+        title: node.title || translate(canvasAssetCardLabelKey(library)),
+        coverUrl: cover?.source || "",
+        tags: tags || [],
+        note,
+        library,
+        characterProfile,
+        itemProfile,
+        sceneProfile,
+        createdAt: now,
+        updatedAt: now,
+    };
+    if (cover?.source) {
+        return {
+            ...base,
+            kind: "image",
+            data: {
+                dataUrl: cover.source,
+                storageKey: cover.storageKey,
+                width: node.frame.naturalWidth || 0,
+                height: node.frame.naturalHeight || 0,
+                bytes: cover.bytes || 0,
+                mimeType: cover.mimeType || "image/png",
+                objectStorage: cover.objectStorage,
+            },
+        };
+    }
+    return {
+        ...base,
+        kind: "text",
+        data: { content: note || base.title },
+    };
 }
 
 function uniqueReferenceImages(images: ReferenceImage[]) {

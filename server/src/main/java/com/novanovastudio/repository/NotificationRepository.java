@@ -1,9 +1,11 @@
 package com.novanovastudio.repository;
 
 import com.novanovastudio.entity.NotificationRecords;
+import java.time.OffsetDateTime;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -17,33 +19,72 @@ import reactor.core.publisher.Mono;
 @RequiredArgsConstructor
 public class NotificationRepository {
 
+    private static final String NOTIFICATION_COLUMNS = """
+            id, notification_type, banner_action_type, countdown_end_at,
+            title, content, image_url, action_label, target_path, target_model,
+            priority, status, published_at, created_by, created_at, updated_at
+            """;
+
     private final DatabaseClient databaseClient;
 
     /**
-     * 查询所有公告（管理员用）
+     * 查询所有公告与横幅通知（管理员用）
      *
-     * @return Flux<SystemNotificationRecord> 公告列表
+     * @return Flux<SystemNotificationRecord> 通知列表
      */
     public Flux<NotificationRecords.SystemNotificationRecord> listAllNotifications() {
-        return databaseClient.sql("""
-                SELECT id, title, content, image_url, action_label, target_path, target_model, priority, status, published_at, created_by, created_at, updated_at
-                FROM system_notifications
-                ORDER BY created_at DESC
-                """).map((row, metadata) -> mapNotificationRow(row)).all();
+        return listAllNotifications(null);
     }
 
     /**
-     * 查询已发布的公告（带用户的已读状态）
+     * 按类型查询公告与横幅通知（管理员用）
+     *
+     * @param notificationType String 可选通知类型：announcement/banner
+     * @return Flux<SystemNotificationRecord> 通知列表
+     */
+    public Flux<NotificationRecords.SystemNotificationRecord> listAllNotifications(String notificationType) {
+        if (StringUtils.hasText(notificationType)) {
+            return databaseClient.sql("SELECT " + NOTIFICATION_COLUMNS + """
+                    FROM system_notifications
+                    WHERE notification_type = :notificationType
+                    ORDER BY created_at DESC, id DESC
+                    """)
+                    .bind("notificationType", notificationType.trim())
+                    .map((row, metadata) -> mapNotificationRow(row))
+                    .all();
+        }
+        return databaseClient.sql("SELECT " + NOTIFICATION_COLUMNS + """
+                FROM system_notifications
+                ORDER BY created_at DESC, id DESC
+                """)
+                .map((row, metadata) -> mapNotificationRow(row))
+                .all();
+    }
+
+    /**
+     * 查询已发布的系统公告（仅公告类型，不含顶部横幅）
      *
      * @param userId Long 用户ID
      * @return Flux<SystemNotificationRecord> 公告列表
      */
     public Flux<NotificationRecords.SystemNotificationRecord> listPublishedNotifications(Long userId) {
-        return databaseClient.sql("""
-                SELECT n.id, n.title, n.content, n.image_url, n.action_label, n.target_path, n.target_model, n.priority, n.status, n.published_at, n.created_by, n.created_at, n.updated_at
-                FROM system_notifications n
-                WHERE n.status = 1
-                ORDER BY n.published_at DESC
+        return databaseClient.sql("SELECT " + NOTIFICATION_COLUMNS + """
+                FROM system_notifications
+                WHERE status = 1 AND notification_type = 'announcement'
+                ORDER BY published_at DESC, id DESC
+                """).map((row, metadata) -> mapNotificationRow(row)).all();
+    }
+
+    /**
+     * 查询已发布的顶部横幅通知（公开读取，按发布时间倒序）
+     *
+     * @return Flux<SystemNotificationRecord> 横幅通知列表
+     */
+    public Flux<NotificationRecords.SystemNotificationRecord> listPublishedBanners() {
+        return databaseClient.sql("SELECT " + NOTIFICATION_COLUMNS + """
+                FROM system_notifications
+                WHERE status = 1 AND notification_type = 'banner'
+                ORDER BY published_at DESC, id DESC
                 """).map((row, metadata) -> mapNotificationRow(row)).all();
     }
 
@@ -60,20 +101,34 @@ public class NotificationRepository {
     }
 
     /**
-     * 创建公告
+     * 创建公告或横幅通知
      *
-     * @param record SystemNotificationRecord 公告记录
-     * @return Mono<Long> 公告ID
+     * @param record SystemNotificationRecord 通知记录
+     * @return Mono<Long> 记录ID
      */
     public Mono<Long> createNotification(NotificationRecords.SystemNotificationRecord record) {
+        String notificationType = StringUtils.hasText(record.getNotificationType())
+                ? record.getNotificationType().trim()
+                : NotificationRecords.TYPE_ANNOUNCEMENT;
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
-                INSERT INTO system_notifications(title, content, image_url, action_label, target_path, target_model, priority, status, created_by)
-                VALUES (:title, :content, :imageUrl, :actionLabel, :targetPath, :targetModel, :priority, 0, :createdBy)
+                INSERT INTO system_notifications(
+                    notification_type, banner_action_type, countdown_end_at,
+                    title, content, image_url, action_label, target_path, target_model,
+                    priority, status, created_by
+                )
+                VALUES (
+                    :notificationType, :bannerActionType, :countdownEndAt,
+                    :title, :content, :imageUrl, :actionLabel, :targetPath, :targetModel,
+                    :priority, 0, :createdBy
+                )
                 """)
+                .bind("notificationType", notificationType)
                 .bind("title", record.getTitle() == null ? "" : record.getTitle())
                 .bind("content", record.getContent() == null ? "" : record.getContent())
                 .bind("priority", record.getPriority() == null ? "normal" : record.getPriority())
                 .bind("createdBy", record.getCreatedBy());
+        spec = bindNullableString(spec, "bannerActionType", record.getBannerActionType());
+        spec = bindNullableTimestamp(spec, "countdownEndAt", record.getCountdownEndAt());
         spec = bindNullableString(spec, "imageUrl", record.getImageUrl());
         spec = bindNullableString(spec, "actionLabel", record.getActionLabel());
         spec = bindNullableString(spec, "targetPath", record.getTargetPath());
@@ -84,7 +139,7 @@ public class NotificationRepository {
     }
 
     /**
-     * 更新公告（已发布和草稿均可编辑）
+     * 更新公告（兼容不传递横幅字段的调用方）
      *
      * @param id Long 公告ID
      * @param title String 标题
@@ -98,6 +153,27 @@ public class NotificationRepository {
     public Mono<Void> updateNotification(
             Long id, String title, String content, String imageUrl,
             String actionLabel, String targetPath, String targetModel) {
+        return updateNotification(id, title, content, imageUrl, actionLabel, targetPath, targetModel, null, null);
+    }
+
+    /**
+     * 更新公告或横幅通知（已发布和草稿均可编辑）
+     *
+     * @param id Long 记录ID
+     * @param title String 标题或横幅文案
+     * @param content String 内容
+     * @param imageUrl String 图片地址，可为null
+     * @param actionLabel String 引导按钮文案，可为null
+     * @param targetPath String 站内跳转路径，可为null
+     * @param targetModel String 预选模型标识，可为null
+     * @param bannerActionType String 横幅跳转类型，可为null
+     * @param countdownEndAt OffsetDateTime 横幅倒计时结束时间，可为null
+     * @return Mono<Void>
+     */
+    public Mono<Void> updateNotification(
+            Long id, String title, String content, String imageUrl,
+            String actionLabel, String targetPath, String targetModel,
+            String bannerActionType, OffsetDateTime countdownEndAt) {
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                 UPDATE system_notifications
                 SET title = :title,
@@ -106,6 +182,8 @@ public class NotificationRepository {
                     action_label = :actionLabel,
                     target_path = :targetPath,
                     target_model = :targetModel,
+                    banner_action_type = :bannerActionType,
+                    countdown_end_at = :countdownEndAt,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = :id
                 """)
@@ -116,11 +194,13 @@ public class NotificationRepository {
         spec = bindNullableString(spec, "actionLabel", actionLabel);
         spec = bindNullableString(spec, "targetPath", targetPath);
         spec = bindNullableString(spec, "targetModel", targetModel);
+        spec = bindNullableString(spec, "bannerActionType", bannerActionType);
+        spec = bindNullableTimestamp(spec, "countdownEndAt", countdownEndAt);
         return spec.fetch().rowsUpdated().then();
     }
 
     /**
-     * 发布公告
+     * 发布公告或横幅通知
      *
      * @param id Long 公告ID
      * @return Mono<Void>
@@ -158,7 +238,7 @@ public class NotificationRepository {
                 INSERT INTO user_notification_reads(user_id, notification_id)
                 SELECT :userId, notifications.id
                 FROM system_notifications notifications
-                WHERE notifications.status = 1
+                WHERE notifications.status = 1 AND notifications.notification_type = 'announcement'
                 ON CONFLICT (team_id, user_id, notification_id) DO NOTHING
                 """).bind("userId", userId).fetch().rowsUpdated().then();
     }
@@ -166,6 +246,11 @@ public class NotificationRepository {
     private DatabaseClient.GenericExecuteSpec bindNullableString(
             DatabaseClient.GenericExecuteSpec spec, String name, String value) {
         return value == null ? spec.bindNull(name, String.class) : spec.bind(name, value);
+    }
+
+    private DatabaseClient.GenericExecuteSpec bindNullableTimestamp(
+            DatabaseClient.GenericExecuteSpec spec, String name, OffsetDateTime value) {
+        return value == null ? spec.bindNull(name, OffsetDateTime.class) : spec.bind(name, value);
     }
 
     /**
@@ -177,6 +262,10 @@ public class NotificationRepository {
     private NotificationRecords.SystemNotificationRecord mapNotificationRow(io.r2dbc.spi.Row row) {
         NotificationRecords.SystemNotificationRecord record = new NotificationRecords.SystemNotificationRecord();
         record.setId(row.get("id", Long.class));
+        String type = row.get("notification_type", String.class);
+        record.setNotificationType(StringUtils.hasText(type) ? type : NotificationRecords.TYPE_ANNOUNCEMENT);
+        record.setBannerActionType(row.get("banner_action_type", String.class));
+        record.setCountdownEndAt(row.get("countdown_end_at", OffsetDateTime.class));
         record.setTitle(row.get("title", String.class));
         record.setContent(row.get("content", String.class));
         record.setImageUrl(row.get("image_url", String.class));
@@ -185,10 +274,10 @@ public class NotificationRepository {
         record.setTargetModel(row.get("target_model", String.class));
         record.setPriority(row.get("priority", String.class));
         record.setStatus(row.get("status", Integer.class));
-        record.setPublishedAt(row.get("published_at", java.time.OffsetDateTime.class));
+        record.setPublishedAt(row.get("published_at", OffsetDateTime.class));
         record.setCreatedBy(row.get("created_by", Long.class));
-        record.setCreatedAt(row.get("created_at", java.time.OffsetDateTime.class));
-        record.setUpdatedAt(row.get("updated_at", java.time.OffsetDateTime.class));
+        record.setCreatedAt(row.get("created_at", OffsetDateTime.class));
+        record.setUpdatedAt(row.get("updated_at", OffsetDateTime.class));
         return record;
     }
 }

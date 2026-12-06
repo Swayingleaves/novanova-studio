@@ -138,7 +138,7 @@ export function AppSidebar() {
     return (
         <>
             <NotificationDetailModal notification={detailNotification} onClose={() => setDetailNotification(null)} />
-            <aside className={cn("studio-sidebar-rail flex h-dvh shrink-0 flex-col", translate.locale === "en" ? "w-28" : "w-[88px]")}>
+            <aside className={cn("studio-sidebar-rail flex h-full shrink-0 flex-col", translate.locale === "en" ? "w-28" : "w-[88px]")}>
                 <div className="flex h-[72px] shrink-0 items-center justify-center border-b border-[var(--studio-line)]">
                     <Tooltip title={brand.name} placement="right">
                         <Link href="/" className="sidebar-brand-mark" aria-label={translate("appShell.brandHome", { name: brand.name })}>

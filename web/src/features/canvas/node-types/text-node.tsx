@@ -2,12 +2,139 @@
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { memo, useState, useRef, useEffect, useCallback, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useState, useRef, useEffect, useCallback, useMemo, type ComponentProps, type MouseEvent as ReactMouseEvent } from "react";
 import { NodeResizer, type NodeProps, type Node } from "@xyflow/react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import type { CanvasTheme } from "@/shared/lib/canvas-theme";
 import type { CanvasTextNode } from "../types";
 import { useNodeActions } from "./node-action-context";
 import { CanvasConnectionHandles, CanvasNodeTitle, NodeError, NodeHoverSurface, NodeLoading } from "./shared";
 import { useCanvasTheme } from "../components/canvas-theme-provider";
+
+type MarkdownComponents = NonNullable<ComponentProps<typeof ReactMarkdown>["components"]>;
+
+/**
+ * 预处理画布文本节点的 Markdown：
+ * 统一换行符，并在非代码块、非表格行保留单行换行，兼容普通多行文本与标准 Markdown 文档。
+ */
+function prepareTextNodeMarkdown(text: string): string {
+    const lines = text.replace(/\r\n?/g, "\n").split("\n");
+    let inFence = false;
+    return lines
+        .map((line, index) => {
+            const trimmed = line.trim();
+            if (/^(`{3,}|~{3,})/.test(trimmed)) {
+                inFence = !inFence;
+                return line;
+            }
+            if (inFence || !trimmed || index === lines.length - 1) return line;
+            const nextTrimmed = lines[index + 1]?.trim() ?? "";
+            if (!nextTrimmed || trimmed.startsWith("|") || nextTrimmed.startsWith("|")) return line;
+            return `${line}  `;
+        })
+        .join("\n");
+}
+
+function createTextNodeMarkdownComponents(theme: CanvasTheme): MarkdownComponents {
+    const codeBg = theme.toolbar.itemHover;
+    const borderColor = theme.node.stroke;
+    return {
+        a: ({ href, children }) => (
+            <a
+                href={href}
+                target="_blank"
+                rel="noreferrer"
+                onClick={(event) => event.stopPropagation()}
+                className="underline underline-offset-2"
+                style={{ color: theme.node.activeStroke }}
+            >
+                {children}
+            </a>
+        ),
+        blockquote: ({ children }) => (
+            <blockquote
+                className="my-[0.5em] border-l-[3px] py-[0.1em] pl-[0.75em]"
+                style={{ borderColor, color: theme.node.muted }}
+            >
+                {children}
+            </blockquote>
+        ),
+        code: ({ className, children, ...props }) => (
+            <code
+                className={`rounded px-[0.3em] py-[0.1em] font-mono text-[0.88em] ${className ?? ""}`}
+                style={{ background: codeBg }}
+                {...props}
+            >
+                {children}
+            </code>
+        ),
+        h1: ({ children }) => <h1 className="mb-[0.45em] mt-[0.75em] text-[1.35em] font-bold leading-[1.35]">{children}</h1>,
+        h2: ({ children }) => <h2 className="mb-[0.4em] mt-[0.7em] text-[1.18em] font-bold leading-[1.4]">{children}</h2>,
+        h3: ({ children }) => <h3 className="mb-[0.35em] mt-[0.6em] text-[1.06em] font-semibold leading-[1.45]">{children}</h3>,
+        h4: ({ children }) => <h4 className="mb-[0.3em] mt-[0.5em] text-[1em] font-semibold leading-[1.45]">{children}</h4>,
+        hr: () => <hr className="my-[0.7em] border-0 border-t" style={{ borderColor }} />,
+        img: ({ src, alt }) => <img src={src} alt={alt ?? ""} className="my-[0.5em] max-w-full rounded-lg" />,
+        input: ({ type, checked, disabled: _disabled, ...props }) =>
+            type === "checkbox" ? (
+                <input
+                    type="checkbox"
+                    checked={Boolean(checked)}
+                    readOnly
+                    tabIndex={-1}
+                    className="pointer-events-none mr-[0.45em] inline-block size-[0.85em] align-middle"
+                    style={{ accentColor: theme.node.activeStroke }}
+                    {...props}
+                />
+            ) : (
+                <input type={type} disabled={_disabled} {...props} />
+            ),
+        li: ({ className, children }) => (
+            <li className={`my-[0.2em] ${className?.includes("task-list-item") ? "list-none" : "pl-[0.15em]"}`}>{children}</li>
+        ),
+        ol: ({ children }) => <ol className="my-[0.4em] list-decimal pl-[1.4em]">{children}</ol>,
+        p: ({ children }) => <p className="my-[0.4em]">{children}</p>,
+        pre: ({ children }) => (
+            <pre
+                className="my-[0.55em] overflow-x-auto rounded-xl border p-[0.7em] text-[0.86em] leading-[1.5] [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-inherit"
+                style={{ borderColor, background: codeBg }}
+            >
+                {children}
+            </pre>
+        ),
+        strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
+        table: ({ children }) => (
+            <div className="my-[0.55em] overflow-x-auto">
+                <table className="w-full border-collapse text-left text-[0.84em] leading-[1.45]">{children}</table>
+            </div>
+        ),
+        td: ({ children }) => (
+            <td className="border px-[0.55em] py-[0.35em] align-top" style={{ borderColor }}>
+                {children}
+            </td>
+        ),
+        th: ({ children }) => (
+            <th className="whitespace-nowrap border px-[0.55em] py-[0.35em] align-top font-semibold" style={{ borderColor, background: codeBg }}>
+                {children}
+            </th>
+        ),
+        ul: ({ className, children }) => (
+            <ul className={`my-[0.4em] ${className?.includes("contains-task-list") ? "list-none pl-0" : "list-disc pl-[1.4em]"}`}>{children}</ul>
+        ),
+    };
+}
+
+export const TextNodeMarkdown = memo(function TextNodeMarkdown({ content, theme }: { content: string; theme: CanvasTheme }) {
+    const markdown = useMemo(() => prepareTextNodeMarkdown(content), [content]);
+    const components = useMemo(() => createTextNodeMarkdownComponents(theme), [theme]);
+    return (
+        <div className="min-w-0 break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+                {markdown}
+            </ReactMarkdown>
+        </div>
+    );
+});
 
 export const TextNode = memo(function TextNode({ data, selected }: NodeProps<Node<CanvasTextNode>>) {
     const translate = useTranslation();
@@ -131,8 +258,12 @@ export const TextNode = memo(function TextNode({ data, selected }: NodeProps<Nod
                         ) : showsError ? (
                             <NodeError node={data} />
                         ) : (
-                            <div className="h-full w-full cursor-text overflow-y-auto whitespace-pre-wrap break-words p-4" style={textStyle}>
-                                {localContent || <span style={{ color: theme.node.placeholder }}>{translate("canvas.clickToEditText")}</span>}
+                            <div className="h-full w-full cursor-text overflow-y-auto break-words p-4" style={textStyle}>
+                                {localContent ? (
+                                    <TextNodeMarkdown content={localContent} theme={theme} />
+                                ) : (
+                                    <span style={{ color: theme.node.placeholder }}>{translate("canvas.clickToEditText")}</span>
+                                )}
                             </div>
                         )}
                     </div>

@@ -1,258 +1,322 @@
 <p align="right"><b>简体中文</b> · <a href="README.en.md">English</a></p>
 
 <p align="center">
-  <img src="logo/novanovastudio.png" width="128" alt="Novanova Studio logo">
+  <img src="logo/novanovastudio.png" width="112" alt="Novanova Studio Logo">
 </p>
 
 <h1 align="center">Novanova Studio</h1>
 
 <p align="center">
-  NovaNova Studio 一个 Agent 驱动的集 AI图片生成、AI视频生成、无限画布、自定义模型 API 、AI漫剧、AI短剧、小说解析剧本、小说转短剧、3D导演台、用户管理、积分管理于一体的企业级全流程开源平台
-</p>
-
-> 最近在重新备案，暂时无法访问
-
-<p align="center">
-  <a href="https://www.novanovastudio.cn/">>>>>如果觉得部署麻烦、找便宜渠道麻烦->点我在线体验 <<<<<</a> <br>
-  <a href="https://www.novanovastudio.cn/">🚀seedance系列最低4折官转API、30s 2.5按条计费🚀</a><br>
-  <a href="https://www.novanovastudio.cn/">🚀minmax-h3 高清 最低5分钱一秒🚀</a><br>
-  <a href="https://www.novanovastudio.cn/">🚀gpt-image-2.5、2.6 最低5分钱一张🚀</a>
+  <strong>Agent 驱动的一站式 AI 视觉创作、无限画布与漫剧 / 短剧全流程开源平台</strong>
 </p>
 
 <p align="center">
-  <img src="github_images/homepage2-compressed.webp" alt="Novanova Studio 首页截图">
-</p>
-<p align="center">
-  <img src="github_images/wxhb.png" alt="Novanova Studio 画布截图">
-</p>
-<p align="center">
-  <img src="github_images/nova-s2.png" alt="Novanova Studio 画布截图">
-</p>
-<p align="center">
-  <img src="github_images/fgk.png" alt="Novanova Studio 画布截图">
-</p>
-<p align="center">
-  <img src="github_images/jbcz.png" alt="Novanova Studio 剧本创作">
-</p>
-<p align="center">
-  <img src="github_images/mjcz.png" alt="Novanova Studio 漫剧创作">
+  从一句灵感或一本小说出发，在<strong>无限画布</strong>中贯通剧本拆解、世界观与角色沉淀、3D 导演台构图、分镜编排与图生视频成片；<br>
+  基于 <code>Java 21 + Spring WebFlux + AgentScope + Next.js 16</code> 打造，内置多渠道模型聚合、异步任务恢复与完整运营管理后台。
 </p>
 
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/Java-21-orange.svg" alt="Java 21">
+  <img src="https://img.shields.io/badge/Spring%20Boot-3.5-brightgreen.svg" alt="Spring Boot 3.5">
+  <img src="https://img.shields.io/badge/Next.js-16-black.svg" alt="Next.js 16">
+  <img src="https://img.shields.io/badge/Docker-Compose-2496ED.svg" alt="Docker Compose">
+  <a href="https://github.com/swayingleaves/novanova-studio"><img src="https://img.shields.io/github/stars/swayingleaves/novanova-studio?style=social" alt="GitHub Stars"></a>
+</p>
 
-## 联系我
-- 企业版集群版
-- 技术支持
+<p align="center">
+  <a href="#-3-分钟快速启动">🚀 快速部署</a> ·
+  <a href="#-核心场景一览">🎨 功能展示</a> ·
+  <a href="https://www.novanovastudio.cn/docs/zh-cn">📖 在线文档</a> ·
+  <a href="https://www.novanovastudio.cn/">🌐 在线体验</a> ·
+  <a href="#-联系作者与交流群">💬 加入交流群</a>
+</p>
 
-<table align="center">
-  <thead>
-    <tr>
-      <th align="center">联系作者</th>
-      <th align="center">加入交流群(群满加作者拉)</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td align="center" width="33%">
-        <img src="github_images/wechat_me.png" alt="作者微信二维码" width="220" />
-      </td>
-      <td align="center" width="33%">
-        <img src="github_images/wechat-group4.png" alt="交流群二维码" width="220" />
-      </td>
-    </tr>
-  </tbody>
+> [!NOTE]
+> **在线体验与渠道说明**（主站近期在重新备案，可能存在暂时无法访问的情况，建议优先通过下方 Docker 命令 3 分钟本地部署）：
+> - 在线体验地址：[novanovastudio.cn](https://www.novanovastudio.cn/)（如果觉得自建部署或对接渠道较麻烦，可直接在线体验）
+> - 官方高性价比渠道：`seedance` 系列最低 4 折官转 API（支持 30s 2.5 按条计费）、`minimax-h3` 高清最低 5 分钱/秒、`gpt-image-2.5 / 2.6` 最低 5 分钱/张。
+
+<p align="center">
+  <img src="github_images/homepage2-compressed.webp" alt="Novanova Studio 首页工作台截图">
+</p>
+
+---
+
+## 🎯 为什么选择 Novanova Studio？
+
+市面上已经有很多 AI 绘图前端或 API 聚合套壳工具，但真正用于**连续创作**和**团队/商业化落地**时，往往会遇到上下文割裂、长任务丢状态、缺乏编排能力等问题。Novanova Studio 从工程架构和创作流两条主线解决这些痛点：
+
+| 维度 | 传统 AI 工具 / 套壳前端 | Novanova Studio |
+| --- | --- | --- |
+| **创作形态** | 聊天框与单页表单割裂，出图后只能下载再上传 | **无限画布 + Agent 编排**：文字、参考图、3D 导演台、图片、视频在同一空间流转 |
+| **漫剧 / 短剧** | 手动复制提示词，角色与画风难以跨镜头保持一致 | **全流程工作台**：小说解析 → 剧本与世界观 → 角色/场景定妆 → 分镜与首尾帧衔接成片 |
+| **Agent 能力** | 仅作一次性文本润色或简单接口转发 | 基于 **AgentScope Java**，可读取画布节点与工程阶段状态，直接驱动创建、连线与媒体任务 |
+| **任务可靠性** | 长耗时视频生成容易超时断连，刷新即丢失 | **PostgreSQL + Redis Stream 消费组 + SSE 实时流**，支持任务锁、取消与失败恢复 |
+| **私有化与运营** | 密钥放前端或缺少后台，难以多人使用与计费 | 服务端集中管理密钥，自带**用户、团队、积分计费、支付、提示词库、模型模板与访问日志** |
+
+---
+
+## 🎨 核心场景一览
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="github_images/wxhb.png" alt="无限画布创作工作台">
+      <br>
+      <b>无限画布与 Agent 协同</b><br>
+      <sub>把提示词、参考图、生成结果和连线关系放到同一张画布，Agent 可直接读写节点并推进下一步生成</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="github_images/nova-s2.png" alt="Novanova Studio 多节点工作流">
+      <br>
+      <b>多模态节点流与风格化出图</b><br>
+      <sub>支持引用历史节点、参考图编辑、多版本对比与一键沉淀进资产库，保持连续创作上下文</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="github_images/jbcz.png" alt="小说解析与剧本创作工作台">
+      <br>
+      <b>小说解析与结构化剧本创作</b><br>
+      <sub>支持从小说素材或灵感拆解故事大纲、人物关系、世界观设定与分集分场剧本，配套剧本医生协助改稿</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="github_images/mjcz.png" alt="AI 漫剧与短剧生产工作台">
+      <br>
+      <b>AI 漫剧 / 短剧全链路生产</b><br>
+      <sub>贯通制作方案、角色/场景定妆、分镜脚本与视频出片，支持前镜尾帧自动衔接下一镜首帧</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="github_images/fgk.png" alt="风格库、提示词广场与工作台界面">
+      <br>
+      <b>风格预设、提示词库与资产管理</b><br>
+      <sub>内置可运营的提示词封面、风格配置、技能市场与公开分享页，兼顾个人创作沉浸感与团队协同</sub>
+    </td>
+  </tr>
 </table>
 
+---
 
-### 感谢以下赞助商的鼎力支持
+## 💖 感谢赞助商的鼎力支持
+
 <table align="center">
   <thead>
     <tr>
       <th align="center">赞助商</th>
-      <th align="center">note</th>
+      <th align="center">简介与专属优惠</th>
     </tr>
   </thead>
   <tbody>
     <tr>
       <td align="center" width="33%">
-        <img src="logo/novanovastudio-108x108.png" alt="Novanova Studio" width="220" />
+        <img src="logo/novanovastudio-108x108.png" alt="Novanova Studio" width="108" />
       </td>
-      <td align="left" width="33%">
-       https://api.novanovastudio.cn <br>
-        nana官方API <br>
-        seedance2.0、wan3.0渠道超低折扣;官链返回~
+      <td align="left" width="67%">
+        <a href="https://api.novanovastudio.cn">https://api.novanovastudio.cn</a><br>
+        <b>nana 官方 API</b><br>
+        seedance2.0、wan3.0 渠道超低折扣；官链返回~
       </td>
     </tr>
     <tr>
       <td align="center" width="33%">
         <img src="github_images/sponsor/notoken.png" alt="notoken" width="220" />
       </td>
-      <td align="left" width="33%">
-        https://notoken.pro/ <br>
-        让每一次调用 都释放创造力 <br>
-        seedance渠道超低折扣
+      <td align="left" width="67%">
+        <a href="https://notoken.pro/">https://notoken.pro/</a><br>
+        <b>让每一次调用 都释放创造力</b><br>
+        seedance 渠道超低折扣
       </td>
     </tr>
-     <tr>
-          <td align="center" width="33%">
-            <img src="github_images/sponsor/yyzs.png" alt="notoken" width="220" />
-          </td>
-          <td align="left" width="33%">
-             https://www.compshare.cn/video-studio?ytag=GPU_YY_YX_git_novanova-studio <br>
- <br>
-            优云智算提供高性价比 H3 视频生成服务，涵盖文生视频、首尾帧及全能参考。支持最长 30s 视频、4K 画质，768P 仅 0.08 元/秒。支持 API 调用、企业高并发、自助开票。通过专属链接注册，即可领取免费赠送额度。
-          </td>
-        </tr>
-
+    <tr>
+      <td align="center" width="33%">
+        <img src="github_images/sponsor/yyzs.png" alt="优云智算" width="220" />
+      </td>
+      <td align="left" width="67%">
+        <a href="https://www.compshare.cn/video-studio?ytag=GPU_YY_YX_git_novanova-studio">https://www.compshare.cn/video-studio?ytag=GPU_YY_YX_git_novanova-studio</a><br>
+        优云智算提供高性价比 H3 视频生成服务，涵盖文生视频、首尾帧及全能参考。支持最长 30s 视频、4K 画质，768P 仅 0.08 元/秒。支持 API 调用、企业高并发、自助开票。通过专属链接注册，即可领取免费赠送额度。
+      </td>
+    </tr>
   </tbody>
 </table>
 
-## 🚀 在线文档
+---
 
-[文档](https://www.novanovastudio.cn/docs/zh-cn)
+## ✨ 核心能力全景
 
+- **🎨 无限画布 & 3D 导演台**：
+  - 在画布中自由编排文本、图片、视频、参考图与生成流；画布 Agent 可读取当前画布状态并执行创建、更新、移动、缩放、删除和连线操作。
+  - 内置 **3D 导演台**：支持三维人体模型、20 种动作预设与关节姿态关键帧、钢笔/贝塞尔运动轨迹、多段机位轨道与浏览器本地导出 PNG / MP4 回填为画布节点，为图生视频提供精准构图与动态控制。
+- **📖 小说解析与剧本创作**：
+  - 面向中文叙事场景打造的剧本工作台：自动归纳素材、生成故事梗概、大纲主支线、核心事件、人物关系图谱、世界观设定与分集分场正文（动作 / 对白 / 旁白 / 转场），支持全书分批改编与剧本医生审校。
+- **🎬 AI 漫剧 & 短剧工作台**：
+  - 按 `制作方案 (plan) → 剧本 (script) → 角色与场景定妆 (cast) → 分镜镜头 (shot) → 视频成片` 推进，各阶段产物结构化沉淀，支持单镜定向重做及首尾帧连续衔接。
+- **💬 对话式图片 / 视频生成与提示词优化**：
+  - 在同一会话中完成生成、参考图编辑、历史结果引用与多轮迭代；图片与视频采用独立提示词优化策略，优化成功后再回填输入框，失败不破坏原始提示词。
+- **🧩 技能（Skills）与工作流编排**：
+  - 支持引导式技能配置与多阶段工作流（如首尾帧视频工作流 `first-last-frame-to-video`），方便按团队业务扩展自定义创作流程。
+- **🔌 开放式模型与存储接入**：
+  - 渠道适配器与模型能力配置解耦，支持通过请求/响应模板接入自有图片或视频接口；模型名称、图标、能力、启停状态与按规格分档的积分计费规则均可在管理后台独立维护。
+  - 对象存储支持腾讯云 COS、阿里云 OSS、七牛云 Kodo 和 [Cloudflare R2](docs-api/cloudflare-r2.md)。
+- **🔒 企业级工程底座与运营体系**：
+  - 邮箱登录、OAuth2 登录、团队空间、积分与充值/兑换记录、支付宝/微信支付后台配置、通知系统、接口访问日志，架构基于主流 Java 生态，便于向 SpringCloud / K8s 微服务演进。
 
-## ✨ 项目定位
-
-Novanova Studio 是面向独立创作者与视觉团队的 AI 创作工作台。它不是把图片、视频、提示词和生成记录拆散在多个工具中的集合，而是以**无限画布**作为创作上下文，以 **AI Agent** 作为理解意图、选择工具和推进任务的中枢。
-
-创作者可以从一句自然语言目标或一组参考素材开始，在图片、视频和画布场景中持续对话、生成、编辑、比较与复用结果；生成记录、资产、提示词和画布节点会保留在同一条创作链路中。
+---
 
 ## 🧠 Agent 贯穿创作链路
 
-Agent 不是单独的聊天窗口，也不是一次性转发模型请求的接口。它贯穿从意图理解到结果沉淀的完整流程：
+Agent 不是单独的聊天窗口，也不是一次性转发请求的网关，而是贯穿“意图理解 → 工具决策 → 异步任务 → 实时反馈 → 上下文沉淀”的中枢：
 
 ```mermaid
 flowchart LR
     Creator[创作者] --> Workbench[Next.js 创作工作台]
     Workbench --> Agent[AgentScope Agent 编排]
-    Agent --> Tools[工具调用与任务决策]
+    Agent --> Tools[工具调用与阶段决策]
     Tools --> TaskService[AI 任务服务]
-    TaskService --> Database[(PostgreSQL 任务与记录)]
+    TaskService --> Database[(PostgreSQL 任务与资产)]
     TaskService --> Stream[(Redis Stream)]
     Stream --> Consumer[任务消费者]
     Consumer --> Provider[AI 渠道适配器]
-    Provider --> Events[SSE 实时事件]
+    Provider --> Events[SSE 实时事件流]
     Events --> Workbench
-    Workbench --> Context[画布、资产与生成记录]
+    Workbench --> Context[画布、剧本、分镜与资产库]
 ```
 
-| 阶段 | Agent 与系统职责 | 创作体验 |
+| 阶段 | 系统与 Agent 职责 | 创作者体验 |
 | --- | --- | --- |
-| 1. 输入目标 | 接收自然语言、图片或视频参考素材，按图片、视频或画布场景选择对应 Agent Profile（能力配置）。 | 从一句描述或已有素材开始。 |
-| 2. 选择工具 | 根据上下文调用图片生成、图片编辑、视频生成、视频编辑、历史查询或画布操作工具。 | 不必在多个功能页之间反复切换。 |
-| 3. 创建任务 | 校验模型能力与积分，写入 PostgreSQL 任务快照，并投递到 Redis Stream（Redis 的持久消息流）消费组。 | 长耗时生成不会阻塞当前创作。 |
-| 4. 执行与反馈 | 任务消费者调用已配置的 AI 渠道；状态、工具调用和结果通过 SSE（Server-Sent Events，服务端推送事件流）推送回前端。 | 在对话和画布中看到实时进度、失败或取消状态。 |
-| 5. 沉淀上下文 | 生成结果写入生成记录，可在画布中继续引用，并按需加入资产库；画布 Agent 可继续引用节点状态与工具结果。 | 下一轮修改和复用保留前一轮创作上下文。 |
+| 1. 理解意图 | 接收自然语言、参考图/视频或小说文本，匹配图片、视频、画布、剧本或短剧 Agent Profile。 | 从一句话、一张参考图或章节文本直接开局。 |
+| 2. 选择工具 | 基于当前画布节点或工程阶段，自主调用生成、编辑、历史查询或画布/分镜操作工具。 | 无需在多个割裂的功能页面间反复跳转。 |
+| 3. 投递任务 | 校验模型能力与积分余额，写入 PostgreSQL 快照并投递到 Redis Stream 消费组。 | 长耗时视频任务异步执行，不阻塞当前创作。 |
+| 4. 实时反馈 | 消费者调用对应 AI 渠道，状态变更、工具执行和结果通过 SSE 实时推回前端。 | 对话与画布内实时看到进度、取消与异常原因。 |
+| 5. 沉淀复用 | 结果自动写入生成记录与项目阶段，回填画布节点并可一键收入资产库供下一轮引用。 | 每一轮修改与续写都保留完整的创作上下文。 |
 
-### Agent 能力
+---
 
-| 场景 | Agent 能力 | 结果去向 |
+## 🤖 支持的模型渠道与技术栈
+
+### 已适配模型协议
+
+| 协议标识 | 图片模型示例 | 视频模型示例 | 扩展方式 |
+| --- | --- | --- | --- |
+| `agnes` | agnes-image-2.x 系列 | agnes-video-2.x 系列 | 渠道适配器 |
+| `openai`（OpenAI 兼容） | gpt-image-2.x 系列 | wan 系列 | 兼容标准协议与自定义模板 |
+| `gemini` | Nanobanana 系列 | — | 官方 / 代理协议 |
+| `seedance` | — | Seedance 2.x 系列 | 原生任务与首尾帧参考 |
+| `minimax` | — | MiniMax-H3 系列 | 原生高清视频协议 |
+
+> 管理后台还支持 **Evolink / Anthropic** 等渠道接入以及**自定义请求/响应模板**，关闭的模型不会出现在前端用户下拉列表中。
+
+### 技术架构
+
+| 层级 | 核心技术栈 | 职责说明 |
 | --- | --- | --- |
-| 图片创作 | 根据对话调用图片生成、参考图编辑与历史查询工具。 | 对话轮次、生成记录与画布图片节点；可按需加入资产库。 |
-| 视频创作 | 调用视频生成、视频编辑与历史查询工具，并按模型能力校验图片或视频参考。 | 对话轮次、生成记录与画布视频节点；可按需加入资产库。 |
-| 无限画布 | 读取当前画布状态，创建、更新、移动、缩放、删除和连接节点；可创建文本、图片、视频生成流并启动任务。 | 可继续编辑的画布项目与节点关系。 |
-| 提示词优化 | 图片和视频使用独立策略优化提示词，优化成功后再回填输入内容。 | 当前创作输入，不覆盖失败前的原始提示词。 |
-| 实时协作 | 前端画布工具执行后把工具结果回传给服务端 Agent，Agent 可基于真实执行结果继续下一轮。 | 保持“对话 -> 工具 -> 结果 -> 继续对话”的连续体验。 |
+| **前端工作台** | Next.js 16, React 19, TypeScript, Ant Design 6, Tailwind CSS, Zustand, React Flow | 无限画布、3D 导演台、剧本/漫剧工作台、对话创作与管理后台 |
+| **后端服务** | Java 21, Spring Boot 3.5, Spring WebFlux, AgentScope Java, Fastjson2 | 全响应式 API、Agent 编排、任务调度、鉴权与计费服务 |
+| **数据与异步队列** | PostgreSQL 17, Flyway, R2DBC, Redis 8.6, Redis Stream | 持久化任务/资产/剧本数据，异步队列分发、任务锁与断点恢复 |
+| **部署与运维** | Docker Compose, Nginx, Node.js 22, Maven | 容器化一键编排、反向代理与生产环境部署 |
 
-## 🎨 核心功能
+---
 
-- **无限画布**：把文字、图片、视频、参考素材和生成结果放到同一空间编排，保留创作上下文。
-- **对话式图片与视频生成**：在同一会话中完成生成、编辑、引用历史结果和继续迭代。
-- **多渠道模型配置**：在“配置与用户偏好”中维护 AI 渠道、模型能力、默认模型和积分消耗规则。
-- **素材与生成记录**：保存可复用资产、生成历史和提示词，减少重复上传与重复配置。
-- **对象存储接入**：支持腾讯云 COS、阿里云 OSS、七牛云 Kodo 和 [Cloudflare R2](docs-api/cloudflare-r2.md)，用于上传素材与保存生成结果。
-- **用户与运营能力**：邮箱登录、OAuth2 登录、积分、通知、提示词库、首页展示和管理员后台。
-- **异步任务机制**：Redis Stream 消费组、任务锁、失败恢复与 SSE 事件流支撑可追踪的长耗时任务。
+## 🚀 3 分钟快速启动
 
-## 🌟 项目优势特点
+> 环境要求：Docker Engine 24+、Docker Compose v2。
 
-### 🧠 Agent 驱动的连续创作上下文
+### 1. 一键启动（Docker Compose）
 
-Agent 不只是一次性调用模型，而是贯穿需求理解、工具选择、任务编排、结果反馈和下一轮创作。对话、生成记录、素材与画布节点可以持续互相引用，减少在多个工具之间重复整理上下文。
+```bash
+# 1. 克隆仓库
+git clone https://github.com/swayingleaves/novanova-studio.git
+cd novanova-studio
 
-### 🎨 无限画布连接创作过程
+# 2. 复制环境变量并生成安全密钥（写入 APP_SECRET_KEY= 后）
+cp .env.example .env
+openssl rand -base64 48
 
-文字、参考素材、图片、视频、生成任务和结果都可以放在同一张画布中进行编排。画布 Agent 能读取节点状态并执行创建、移动、缩放、连接和生成等操作，让画布成为可继续编辑的创作项目，而不只是结果展示页。
+# 3. 构建并启动全套服务（PostgreSQL、Redis、后端、前端、Nginx）
+docker compose up -d --build
+```
 
-### 🧩 技能化、工作流化的复杂创作
+启动完成后，默认通过 `http://127.0.0.1:5554` 访问（端口与默认管理员账号可在 `.env` 中修改，公网部署前请务必修改默认密码与 `FRONTEND_BASE_URL`）。
 
-技能通过可配置提示词驱动引导式交互，工作流负责定义阶段、任务角色和状态流转。例如首尾帧视频工作流可以依次完成需求澄清、提示词确认、首帧生成、尾帧生成和视频合成，后续可以沿用同一机制扩展更多创作流程。
+### 2. 进阶开发与生产部署文档
 
-### 🔌 开放的模型与渠道接入
+- 🛠️ **本地源码启动与调试**：[deploy_docs/local-source-development.md](deploy_docs/local-source-development.md)
+- 🐳 **完整 Docker 生产部署指南**：[deploy_docs/docker-deploy.md](deploy_docs/docker-deploy.md)（含 HTTPS 反代、`TRUSTED_PROXY_ADDRESSES`、后台支付与邮件配置说明）
 
-项目采用渠道适配器和模型能力配置解耦的方式，支持 OpenAI 兼容、Gemini、Agnes、Seedance、MiniMax、Evolink 等渠道，也支持通过请求/响应模板接入自有图片或视频模型。模型展示名称、图标、能力、启用状态和计费规则可以由管理员独立配置；关闭的模型不会出现在用户的模型下拉中。
+<details>
+<summary>📌 已有数据库升级与 Flyway 迁移注意事项（新部署开源版可忽略）</summary>
 
-### ⚡ 面向长耗时任务的可靠执行
+Docker 部署会自动执行 Flyway 迁移：
+- **新建开源数据库**：默认加载 `classpath:db/migration-community`。
+- **原企业版继承数据库**：必须在 `.env` 中设置 `FLYWAY_MIGRATION_LOCATION=classpath:db/migration`（保留线上 V1–V76）。
+- **原开源版升级**：沿用社区历史，从 V38 升级至 V77。已有数据库不可切换或混用两套迁移目录，升级前请先备份并参考 [数据库迁移说明](docs-api/backend-database.md#合并后的数据库迁移历史)。
 
-图片和视频生成通过 Redis Stream 异步队列执行，结合任务锁、状态轮询、SSE 实时事件、取消、失败恢复和统一轮询配置，适合处理视频生成等长耗时任务，并保持任务状态可追踪。
+生产环境还请妥善配置 `APP_SECRET_KEY`、`FRONTEND_BASE_URL`、`TRUSTED_PROXY_ADDRESSES`，并按需调整 `AI_TASK_POLLING_INTERVAL_SECONDS`。
 
-### 🔒 可私有化部署、可运营扩展
+</details>
 
-服务端集中管理模型密钥和对象存储凭证，支持 Docker Compose、PostgreSQL、Redis 及多种对象存储部署方式。管理后台覆盖模型、技能、风格、提示词封面、结果详情、积分流水和接口访问日志，便于按团队或业务场景运营。项目使用的架构基于主流 Java 框架，方便企业化扩展，天然支持类似于 SpringCloud、K8s 的微服务架构。
-
-## 🤖 支持的模型与渠道
-
-| 协议 | 图片模型 | 视频模型 |
-| --- | --- | --- |
-| Agnes（`agnes`） | agnes-image-2.x 系列 | agnes-video-2.x 系列 |
-| OpenAI 兼容（`openai`） | gpt-image-2.x 系列 | wan 系列 |
-| Gemini（`gemini`） | Nanobanana 系列 | — |
-| Seedance（`seedance`） | — | Seedance 2.x 系列 |
-| MiniMax（`minimax`） | — | MiniMax-H3 系列 |
-
-## ⚙️ 技术架构
-
-| 层级 | 主要技术 | 作用 |
-| --- | --- | --- |
-| Web | Next.js 16、React 19、TypeScript、Ant Design 6、Tailwind CSS、Zustand、React Flow | 创作工作台、对话、画布与配置界面。 |
-| 服务端 | Java 21、Spring Boot 3.5、Spring WebFlux、AgentScope Java、Fastjson2 | 响应式 API、Agent 编排、任务调度、鉴权与业务服务。 |
-| 数据与任务 | PostgreSQL 17、Flyway、R2DBC（响应式数据库连接）、Redis 8.6、Redis Stream | 用户、项目、任务、资产和生成记录持久化；异步任务分发与恢复。 |
-| AI 与存储 | OpenAI、Evolink、Gemini、Agnes、Anthropic、Seedance、MiniMax 格式渠道；COS、OSS、Kodo、R2 | 通过后台配置接入模型渠道和对象存储，而非把密钥放入浏览器。 |
-| 部署 | Docker Compose、Nginx、Node.js 22、Maven | 本地依赖服务、容器化构建与 Linux 服务器部署。 |
+---
 
 ## 📁 目录说明
 
 ```text
 .
-├── web/                         # Next.js 前端与创作工作台
-├── server/                      # Spring Boot、Agent 与任务服务
-│   ├── config/prompts/          # 图片、视频、画布、分镜 Agent 与提示词优化模板
-│   └── src/main/resources/      # 应用配置与 Flyway 数据库迁移
-├── docker-compose.yml           # PostgreSQL、Redis、前后端与 Nginx 编排
-├── .env.example                 # 本地与部署环境变量样例
-├── docs/                        # 面向用户的中英文使用指南（MDX）
-├── docs-api/                    # API、数据库设计、ADR 与工程参考文档
+├── web/                         # Next.js 16 前端工作台（无限画布、3D 导演台、剧本、漫剧、后台）
+├── server/                      # Spring Boot 3.5 + WebFlux + AgentScope 后端服务
+│   ├── config/prompts/          # 图片、视频、画布、剧本、漫剧、分镜等 Agent 提示词模板
+│   └── src/main/resources/      # 应用配置与 Flyway 数据库迁移脚本
+├── docker-compose.yml           # PostgreSQL、Redis、前后端与 Nginx 容器编排
+├── .env.example                 # 本地开发与生产部署环境变量样例
+├── docs/                        # 中英文用户使用文档源码（MDX）
+├── docs-api/                    # API 设计、数据库说明与工程参考文档
+├── deploy_docs/                 # 本地开发与 Docker 部署文档
 └── logo/                        # 项目品牌资源
 ```
 
-## 🚀 本地启动或部署
+---
 
-### 本地开发
+## 📚 相关文档与社区链接
 
-- [本地源码启动与调试指南](deploy_docs/local-source-development.md)
+- 📖 **在线文档站**：[novanovastudio.cn/docs/zh-cn](https://www.novanovastudio.cn/docs/zh-cn)（仓库内文档源码位于 [`docs/`](docs/)）
+- 🧩 **工程与 API 文档**：[docs-api/](docs-api/)
+- 🧭 **产品定位说明**：[PRODUCT.md](PRODUCT.md)
+- 📄 **开源许可证**：[MIT License](LICENSE)
+- 🔗 **友情链接**：[Linux Do 开源社区](https://linux.do/) · [AgentScope Java](https://java.agentscope.io/v2/en/intro.html)
 
-### 服务器部署
+---
 
-- [Docker 完整部署指南](deploy_docs/docker-deploy.md)
+## 💬 联系作者与交流群
 
-Docker 部署会由 Flyway 自动执行数据库迁移。新建开源库默认使用 `classpath:db/migration-community`；继承企业版的现有数据库必须在 `.env` 中设置 `FLYWAY_MIGRATION_LOCATION=classpath:db/migration`，保留线上 V1–V76。原开源版数据库沿用社区历史，从 V38 升级至 V77。已有数据库不能切换或同时加载这两套历史，详见 [数据库迁移说明](docs-api/backend-database.md#合并后的数据库迁移历史)。
+欢迎反馈建议、探讨 Agent 编排实践，或咨询企业版 / 集群版部署与技术支持：
 
-生产环境还应配置 `APP_SECRET_KEY`、`FRONTEND_BASE_URL`、可信代理地址 `TRUSTED_PROXY_ADDRESSES`，并按需调整统一 AI 任务轮询间隔 `AI_TASK_POLLING_INTERVAL_SECONDS`。部署只使用 `docker-compose.yml`，按需通过 `.env` 选择 `production` 配置档并设置容器名称及端口；已有数据库更新前须先完成备份与迁移校验，具体说明见 [Docker 部署指南](deploy_docs/docker-deploy.md)。
+<table align="center">
+  <thead>
+    <tr>
+      <th align="center">联系作者（备注来意）</th>
+      <th align="center">加入微信交流群（群满可加作者拉群）</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="center" width="50%">
+        <img src="github_images/wechat_me.png" alt="作者微信二维码" width="200" />
+      </td>
+      <td align="center" width="50%">
+        <img src="github_images/wechat-group4.png" alt="Novanova Studio 交流群二维码" width="200" />
+      </td>
+    </tr>
+  </tbody>
+</table>
 
-## 📚 相关文档
+📧 **Email**: `zhenglin.cn.cq@gmail.com`
 
-- [Novanova Studio 文档门户](/docs)
-- [工程与 API 文档](docs-api/)
-- [产品定位](PRODUCT.md)
-- [开源许可证](LICENSE)
+---
 
+## ⭐ Star History
 
-## 友链
-
-- [开源社区Linux Do](https://linux.do/)
-- [Agentscope-Java](https://java.agentscope.io/v2/en/intro.html)
-
-## Star History
+如果这个项目对你的创作或研发有所帮助，欢迎点一颗免费的 **Star** 支持我们持续迭代！
 
 <a href="https://www.star-history.com/?repos=swayingleaves%2Fnovanova-studio&type=date&legend=top-left">
  <picture>

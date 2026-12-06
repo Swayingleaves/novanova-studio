@@ -19,6 +19,7 @@ type UseAgentChatSSEProps = {
   entrySource: "imagePage" | "videoPage" | "canvas";
   creationSettings?: CreationSettings;
   skillId?: string;
+  skillIds?: string[];
   /** 对话模式：agent 由主 Agent 规划优化，chat 跳过规划直接生成。 */
   mode?: "agent" | "chat";
   onTextDelta?: (messageId: string, delta: string) => void;
@@ -45,7 +46,7 @@ type AgentChatSSEReturn = {
   isStreaming: boolean;
   isQueued: boolean;
   isStopping: boolean;
-  sendMessage: (message: string, attachments?: AgentAttachment[], creationSettings?: CreationSettings, skillIdOverride?: string) => Promise<void>;
+  sendMessage: (message: string, attachments?: AgentAttachment[], creationSettings?: CreationSettings, skillIdOverride?: string, skillIdsOverride?: string[]) => Promise<void>;
   cancelMessage: (forfeitSubmittedGeneration?: boolean) => Promise<void>;
   /** 指定会话是否仍有未结束的本页请求。 */
   isSessionBusy: (sessionId?: string | null) => boolean;
@@ -78,7 +79,7 @@ export function useAgentChatSSE(props: UseAgentChatSSEProps): AgentChatSSEReturn
     const translate = useTranslation();
   const locale = useLocale();
   const subscribedLocale = useRef(locale);
-  const { entrySource, creationSettings, skillId, mode } = props;
+  const { entrySource, creationSettings, skillId, skillIds, mode } = props;
 
   const viewedSessionIdRef = useRef<string | null>(null);
   const focusKeyRef = useRef<string | null>(null);
@@ -381,7 +382,7 @@ export function useAgentChatSSE(props: UseAgentChatSSEProps): AgentChatSSEReturn
 
   connectSSERef.current = connectSSE;
 
-  const sendMessage = useCallback(async (message: string, attachments?: AgentAttachment[], settingsOverride?: CreationSettings, skillIdOverride?: string) => {
+  const sendMessage = useCallback(async (message: string, attachments?: AgentAttachment[], settingsOverride?: CreationSettings, skillIdOverride?: string, skillIdsOverride?: string[]) => {
     const current = focusKeyRef.current ? inflightRef.current.get(focusKeyRef.current) : undefined;
     if (current && !current.settled) return;
     const nextSessionId = viewedSessionIdRef.current ?? undefined;
@@ -410,6 +411,7 @@ export function useAgentChatSSE(props: UseAgentChatSSEProps): AgentChatSSEReturn
         attachments,
         creationSettings: settingsOverride || creationSettings,
         skillId: skillIdOverride ?? skillId,
+        skillIds: skillIdsOverride ?? skillIds,
       });
       if (item.settled) return;
       bindIdentity(item, sid, rid);
@@ -439,7 +441,7 @@ export function useAgentChatSSE(props: UseAgentChatSSEProps): AgentChatSSEReturn
         if (live) callbacksRef.current.onError?.(err instanceof Error ? err.message : translate("chat.failedToSend"));
       }
     }
-  }, [applyQueueStatus, beginSettle, bindIdentity, cancelInflight, creationSettings, entrySource, flushPending, focusOn, mode, notifyActivity, showLive, skillId]);
+  }, [applyQueueStatus, beginSettle, bindIdentity, cancelInflight, creationSettings, entrySource, flushPending, focusOn, mode, notifyActivity, showLive, skillId, skillIds]);
 
   const isSessionBusy = useCallback((sessionIdToCheck?: string | null) => {
     if (!sessionIdToCheck) return false;

@@ -34,7 +34,7 @@ class NotificationServiceTest {
         currentUserProvider = mock(CurrentUserProvider.class);
         when(currentUserProvider.currentUserId()).thenReturn(Mono.just(1L));
         when(repository.createNotification(any())).thenReturn(Mono.just(10L));
-        when(repository.updateNotification(any(), any(), any(), any(), any(), any(), any())).thenReturn(Mono.empty());
+        when(repository.updateNotification(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(Mono.empty());
         service = new NotificationService(repository, currentUserProvider);
     }
 
@@ -82,5 +82,60 @@ class NotificationServiceTest {
                 "新模型上线", "欢迎体验", "normal", null, "去试一试", "https://evil.example.com", "ch-1::gpt-image")))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("站内相对路径");
+    }
+
+    @Test
+    void createBannerTrialPersistsTargetPathAndModel() {
+        StepVerifier.create(service.createNotification(new NotificationDtos.CreateNotificationRequest(
+                        "SD2.5 Flash 限时体验开启",
+                        null,
+                        "normal",
+                        null,
+                        "立即试用",
+                        "/image",
+                        "ch-1::sd-2.5-flash",
+                        "banner",
+                        "trial",
+                        "2026-12-31T23:59:59+08:00")))
+                .verifyComplete();
+
+        verify(repository).createNotification(org.mockito.ArgumentMatchers.argThat((NotificationRecords.SystemNotificationRecord record) ->
+                "banner".equals(record.getNotificationType())
+                        && "trial".equals(record.getBannerActionType())
+                        && "/image".equals(record.getTargetPath())
+                        && "ch-1::sd-2.5-flash".equals(record.getTargetModel())
+                        && "立即试用".equals(record.getActionLabel())
+                        && record.getCountdownEndAt() != null));
+    }
+
+    @Test
+    void createBannerRechargeForcesCreditsPurchasePathAndClearsModel() {
+        StepVerifier.create(service.createNotification(new NotificationDtos.CreateNotificationRequest(
+                        "年末积分充值立减",
+                        null,
+                        "normal",
+                        null,
+                        "限时抢购",
+                        "/image",
+                        "ch-1::should-clear",
+                        "banner",
+                        "recharge",
+                        null)))
+                .verifyComplete();
+
+        verify(repository).createNotification(org.mockito.ArgumentMatchers.argThat((NotificationRecords.SystemNotificationRecord record) ->
+                "banner".equals(record.getNotificationType())
+                        && "recharge".equals(record.getBannerActionType())
+                        && "/credits/purchase".equals(record.getTargetPath())
+                        && record.getTargetModel() == null
+                        && "限时抢购".equals(record.getActionLabel())));
+    }
+
+    @Test
+    void createBannerTrialRequiresTargetPath() {
+        assertThatThrownBy(() -> service.createNotification(new NotificationDtos.CreateNotificationRequest(
+                "新模型上线", null, "normal", null, "去试用", "", "ch-1::model", "banner", "trial", null)))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("跳转页面");
     }
 }

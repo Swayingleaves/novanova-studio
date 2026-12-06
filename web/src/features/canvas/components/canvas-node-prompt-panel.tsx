@@ -8,8 +8,8 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { cloneElement, forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { ArrowUp, BookOpenText, ChevronDown, Copy, FileText, Image as ImageIcon, Info, LoaderCircle, Maximize2, Plus, Search, Sparkles, Square, AudioLines, Video, X } from "lucide-react";
-import { App, Button, Modal, Tooltip } from "antd";
+import { ArrowUp, BookOpenText, ChevronDown, Copy, FileText, Globe, Image as ImageIcon, Info, LoaderCircle, Maximize2, Plus, Search, SlidersHorizontal, Sparkles, Square, AudioLines, Video, X } from "lucide-react";
+import { App, Button, Modal, Select, Slider, Tooltip } from "antd";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 import { ModelPicker } from "@/features/settings/components/model-picker";
@@ -32,7 +32,7 @@ import { CanvasPromptPicker } from "./canvas-prompt-picker";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import type { CanvasGenerationMode, CanvasNode, CanvasNodeKind } from "../types";
 import type { CanvasSettingGraphSkillSnapshot } from "../types";
-import { isImageNode, isTextNode, isVideoNode, type CanvasNodeAttributes } from "../domain/canvas-node";
+import { clampSpeechLanguage, clampSpeechPitch, clampSpeechSpeed, clampSpeechVolume, SPEECH_LANGUAGES, SPEECH_PITCH_MAX, SPEECH_PITCH_MIN, SPEECH_SPEED_MAX, SPEECH_SPEED_MIN, SPEECH_VOLUME_MAX, SPEECH_VOLUME_MIN, isAudioNode, isImageNode, isTextNode, isVideoNode, type CanvasNodeAttributes } from "../domain/canvas-node";
 import { buildNodeGenerationReferences, labelForKind, type CanvasResourceReference } from "../utils/canvas-resource-references";
 import { audioReferenceIdentityKeys, mergeAudioReferences } from "../utils/audio-references";
 import { useCanvasTheme } from "./canvas-theme-provider";
@@ -64,6 +64,7 @@ type CanvasNodePromptPanelProps = {
     isPromptGenerating?: boolean;
     mentionReferences?: CanvasResourceReference[];
     onImageSettingsOpenChange?: (open: boolean) => void;
+    onAudioSettingsOpenChange?: (open: boolean) => void;
     canGenerateWithoutPrompt?: boolean;
     /** 重绘等临时指令使用独立草稿，不读取、也不写回节点提示词。 */
     isolatedPrompt?: boolean;
@@ -84,6 +85,7 @@ export function CanvasNodePromptPanel({
     isPromptGenerating = false,
     mentionReferences = [],
     onImageSettingsOpenChange,
+    onAudioSettingsOpenChange,
     canGenerateWithoutPrompt = false,
     isolatedPrompt = false,
 }: CanvasNodePromptPanelProps) {
@@ -108,6 +110,7 @@ export function CanvasNodePromptPanel({
     const [mentionHighlightedIndex, setMentionHighlightedIndex] = useState(0);
     const [mentionPosition, setMentionPosition] = useState<{ left: number; top: number } | null>(null);
     const [editorModalOpen, setEditorModalOpen] = useState(false);
+    const [speechSettingsOpen, setSpeechSettingsOpen] = useState(false);
     const [pendingMentionReference, setPendingMentionReference] = useState<CanvasResourceReference | null>(null);
     const promptEditorRef = useRef<PromptEditorHandle>(null);
     const promptPanelRef = useRef<HTMLDivElement>(null);
@@ -246,10 +249,10 @@ export function CanvasNodePromptPanel({
     const editorReferences = useMemo(() => {
         const references = [...displayReferences.map((item) => item.reference), ...mentionReferences.filter((reference) => reference.kind === "text")];
         if (!pendingMentionReference) return references;
-        const hasReference = references.some((reference) => reference.nodeId === pendingMentionReference.nodeId);
+        const hasReference = references.some((reference) => reference.id === pendingMentionReference.id);
         if (!hasReference) return [...references, pendingMentionReference];
         // 连线刷新后可能重新计算编号，暂时保留用户刚插入的标签，避免芯片退化为普通文本。
-        return references.map((reference) => (reference.nodeId === pendingMentionReference.nodeId ? { ...reference, label: pendingMentionReference.label, active: true } : reference));
+        return references.map((reference) => (reference.id === pendingMentionReference.id ? { ...reference, label: pendingMentionReference.label, active: true } : reference));
     }, [mentionReferences, displayReferences, pendingMentionReference, translate.locale]);
     useEffect(() => {
         if (pendingMentionReference && !prompt.includes(pendingMentionReference.label)) setPendingMentionReference(null);
@@ -475,7 +478,7 @@ export function CanvasNodePromptPanel({
                     <div className="thin-scrollbar flex min-w-0 gap-2 overflow-x-auto pb-1">
                         {displayReferences.map(({ reference, canInsert }, index) => (
                             <ReferenceContentItem
-                                key={reference.nodeId}
+                                key={reference.id}
                                 reference={reference}
                                 index={index + 1}
                                 canInsert={canInsert}
@@ -566,7 +569,7 @@ export function CanvasNodePromptPanel({
                         value,
                         styleCatalog.styles.filter((style) => style.generationType === mode),
                     );
-                    if (!parsed || mode === "text") return false;
+                    if (!parsed || mode === "text" || mode === "audio") return false;
                     const nextStyles = parsed.styles as GenerationStyleOption[];
                     const additions = nextStyles.filter((style) => !selectedStyles.some((item) => item.id === style.id));
                     const remaining = Math.max(0, MAX_GENERATION_STYLE_SELECTION_COUNT - selectedStyles.length);
@@ -578,6 +581,10 @@ export function CanvasNodePromptPanel({
                     return true;
                 }}
                 onStyleInput={(value, cursor) => {
+                    if (mode !== "image" && mode !== "video") {
+                        if (styleMenuOpen) closeStyleMenu();
+                        return;
+                    }
                     const command = getStyleCommandRange(value, cursor);
                     setStyleCommand(command ? { start: command.start, end: command.end } : null);
                     setStyleQuery(command?.query || "");
@@ -617,7 +624,7 @@ export function CanvasNodePromptPanel({
 
             {mode === "image" && isImageNode(node) && node.generation.settingGraph ? <SettingGraphSelector selected={node.generation.settingGraph} onSelect={(skill) => onConfigChange(node.id, { settingGraph: toSettingGraphSnapshot(skill) })} /> : null}
 
-            {mode !== "text" ? <GenerationStyleChips styles={selectedStyles} onRemove={(id) => setSelectedStyles((current) => current.filter((style) => style.id !== id))} className="mt-2" /> : null}
+            {mode === "image" || mode === "video" ? <GenerationStyleChips styles={selectedStyles} onRemove={(id) => setSelectedStyles((current) => current.filter((style) => style.id !== id))} className="mt-2" /> : null}
 
             {mode === "video" && videoQuote && !videoQuote.available ? (
                 <div className="mt-2 flex items-start gap-1 text-xs" style={{ color: theme.node.muted }}>
@@ -632,7 +639,7 @@ export function CanvasNodePromptPanel({
             <div className="mt-2 flex min-w-0 items-center gap-2">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                     <CanvasPromptPicker onChoose={applyPromptFromLibrary} />
-                    {mode !== "text" ? (
+                    {mode === "image" || mode === "video" ? (
                         <GenerationStyleMenu
                             styles={styleCatalog.styles}
                             selected={selectedStyles}
@@ -709,12 +716,32 @@ export function CanvasNodePromptPanel({
                                 }}
                             />
                         </>
+                    ) : mode === "audio" && isAudioNode(node) ? (
+                        <>
+                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" showChannel={false} className="!h-10 !min-w-0 !max-w-[180px] flex-1" onMissingConfig={() => onMissingConfig("audio")} />
+                            <SpeechLanguageSelect value={clampSpeechLanguage(node.content.language)} onChange={(value) => onConfigChange(node.id, { language: clampSpeechLanguage(value) })} />
+                            <Tooltip title={translate("canvas.speechAdvanced")}>
+                                <Button
+                                    type="text"
+                                    aria-label={translate("canvas.speechAdvanced")}
+                                    aria-pressed={speechSettingsOpen}
+                                    className="!size-10 shrink-0 !rounded-full !p-0"
+                                    style={{ background: speechSettingsOpen ? theme.toolbar.activeBg : theme.toolbar.itemHover, color: speechSettingsOpen ? theme.toolbar.activeText : theme.node.text }}
+                                    icon={<SlidersHorizontal className="size-4" />}
+                                    onClick={() => setSpeechSettingsOpen((open) => {
+                                        const next = !open;
+                                        onAudioSettingsOpenChange?.(next);
+                                        return next;
+                                    })}
+                                />
+                            </Tooltip>
+                        </>
                     ) : (
                         <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="text" showChannel={false} className="!h-10 !min-w-0 !max-w-[180px] flex-1" onMissingConfig={() => onMissingConfig("text")} />
                     )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                    {mode !== "text" ? (
+                    {mode === "image" || mode === "video" ? (
                         <Tooltip title={translate("canvas.optimizePromptWithAI")}>
                             <Button
                                 type="text"
@@ -764,6 +791,14 @@ export function CanvasNodePromptPanel({
                     </Tooltip>
                 </div>
             </div>
+            {mode === "audio" && isAudioNode(node) && speechSettingsOpen ? (
+                <div className="mt-3 space-y-2 border-t pt-3" style={{ borderColor: theme.toolbar.border }}>
+                    <div className="text-xs" style={{ color: theme.node.muted }}>{translate("canvas.speechAdvanced")}</div>
+                    <SpeechSliderRow label={translate("canvas.speechSpeed")} min={SPEECH_SPEED_MIN} max={SPEECH_SPEED_MAX} step={0.1} value={clampSpeechSpeed(node.content.speed)} onChange={(value) => onConfigChange(node.id, { speed: clampSpeechSpeed(value) })} />
+                    <SpeechSliderRow label={translate("canvas.speechPitch")} min={SPEECH_PITCH_MIN} max={SPEECH_PITCH_MAX} step={1} value={clampSpeechPitch(node.content.pitch)} onChange={(value) => onConfigChange(node.id, { pitch: clampSpeechPitch(value) })} />
+                    <SpeechSliderRow label={translate("canvas.speechVolume")} min={SPEECH_VOLUME_MIN} max={SPEECH_VOLUME_MAX} step={0.1} value={clampSpeechVolume(node.content.volume)} onChange={(value) => onConfigChange(node.id, { volume: clampSpeechVolume(value) })} />
+                </div>
+            ) : null}
             <Modal title={referencePreview?.title || translate("canvas.referenceImage")} open={Boolean(referencePreview?.previewUrl)} centered footer={null} width="auto" destroyOnHidden onCancel={() => setReferencePreview(null)}>
                 {referencePreview?.kind === "audio" ? (
                     <audio ref={audioPreviewRef} controls src={referencePreview.previewUrl} onPlay={(event) => activateCanvasAudio(event.currentTarget)} onKeyDown={(event) => event.stopPropagation()} />
@@ -784,13 +819,14 @@ function SettingGraphSelector({ selected, onSelect }: { selected: CanvasSettingG
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
-        if (!open || skills.length || loading) return;
+        if (!open) return;
         setLoading(true);
+        setError(null);
         void listSkills("canvasSettingGraph")
             .then((response) => setSkills(response.skills))
             .catch((reason) => setError(reason instanceof Error ? reason.message : translate("canvas.failedToLoadReferenceSheetSkills")))
             .finally(() => setLoading(false));
-    }, [loading, open, skills.length]);
+    }, [open]);
 
     return (
         <div className="relative mt-2">
@@ -846,13 +882,17 @@ function toSettingGraphSnapshot(skill: SkillOption): CanvasSettingGraphSkillSnap
 }
 
 function defaultMode(type: CanvasNodeKind): CanvasNodeGenerationMode {
-    return type === "text" ? "text" : type === "video" ? "video" : "image";
+    if (type === "text") return "text";
+    if (type === "video") return "video";
+    if (type === "audio") return "audio";
+    return "image";
 }
 
 function buildNodeConfig(globalConfig: AiConfig, node: CanvasNode, mode: CanvasNodeGenerationMode): AiConfig {
-    const defaultModel = mode === "image" ? globalConfig.imageModel : mode === "video" ? globalConfig.videoModel : globalConfig.textModel;
+    const defaultModel = mode === "image" ? globalConfig.imageModel : mode === "video" ? globalConfig.videoModel : mode === "audio" ? globalConfig.audioModel : globalConfig.textModel;
     const generation = isImageNode(node) || isVideoNode(node) ? node.generation : null;
-    const model = normalizeModelOptionValue(generation?.model || defaultModel || globalConfig.model || defaultConfig.model, globalConfig.channels);
+    const savedAudioModel = isAudioNode(node) ? node.content.model : "";
+    const model = normalizeModelOptionValue(generation?.model || savedAudioModel || defaultModel || globalConfig.model || defaultConfig.model, globalConfig.channels);
     const rawImageResolution = isImageNode(node) ? (node.generation.resolution || "").trim().toUpperCase() : "";
     const validImageResolution = rawImageResolution === "1K" || rawImageResolution === "2K" || rawImageResolution === "4K" ? rawImageResolution : "";
     return {
@@ -881,10 +921,12 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNode, mode: CanvasN
  * 文本节点的正文由节点自身编辑，提示面板只作为指令输入，不回显正文。
  */
 function readNodePrompt(node: CanvasNode): string {
+    if (isAudioNode(node)) return node.content.prompt || "";
     return isImageNode(node) || isVideoNode(node) ? node.generation.prompt : "";
 }
 
 function promptPlaceholder(mode: CanvasNodeGenerationMode, hasImageContent: boolean, hasTextContent: boolean) {
+    if (mode === "audio") return translate("canvas.speechPromptPlaceholder");
     if (mode === "video") return translate("canvas.describeTheVideo");
     if (mode === "image") return hasImageContent ? translate("canvas.describeHowYouWantToEditThisImage") : translate("canvas.describeTheImage");
     return hasTextContent ? translate("canvas.describeChangesForAIToRewriteThisText") : translate("canvas.enterTheTextYouWantToGenerate");
@@ -1055,7 +1097,7 @@ function MentionAssetGroup({
             </p>
             {items.map((reference) => {
                 const index = flatItems.indexOf(reference);
-                return <MentionAssetOption key={reference.nodeId} reference={reference} selected={reference.active} highlighted={index === activeIndex} theme={theme} onSelect={() => onSelect(reference)} onHighlight={() => onHighlight(index)} />;
+                return <MentionAssetOption key={reference.id} reference={reference} selected={reference.active} highlighted={index === activeIndex} theme={theme} onSelect={() => onSelect(reference)} onHighlight={() => onHighlight(index)} />;
             })}
         </div>
     );
@@ -2057,4 +2099,50 @@ function setCaretAtTextOffset(editor: HTMLElement, fullText: string, offset: num
     if (!walk(editor)) {
         placeCaretAtEnd(editor);
     }
+}
+
+function SpeechLanguageSelect({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+    const theme = useCanvasTheme();
+    const label = translate("canvas.speechLanguage");
+    return (
+        <Select
+            size="middle"
+            variant="borderless"
+            showSearch
+            popupMatchSelectWidth={false}
+            value={value}
+            aria-label={label}
+            prefix={<span className="inline-flex items-center gap-1"><Globe className="size-3.5 shrink-0" style={{ color: theme.node.muted }} /><span className="text-xs!" style={{ color: theme.node.muted }}>{label}</span></span>}
+            options={SPEECH_LANGUAGES.map(([code, key]) => ({ value: code, label: translate(`canvas.${key}`) }))}
+            filterOption={(input, option) => String(option?.label ?? "").toLowerCase().includes(input.trim().toLowerCase())}
+            getPopupContainer={() => document.body}
+            className="h-10! w-[148px]! shrink-0"
+            classNames={{ popup: { root: "z-[1200]" } }}
+            styles={{
+                root: { height: 40, borderRadius: 999, background: theme.toolbar.itemHover, color: theme.node.text, border: `1px solid ${theme.toolbar.border}` },
+                popup: { root: { background: theme.node.panel, color: theme.node.text } },
+            }}
+            onChange={(next) => onChange(next)}
+        />
+    );
+}
+
+function SpeechSliderRow({ label, min, max, step, value, onChange }: { label: string; min: number; max: number; step: number; value: number; onChange: (value: number) => void }) {
+    const theme = useCanvasTheme();
+    return (
+        <div className="flex items-center gap-3">
+            <span className="w-8 shrink-0 text-sm" style={{ color: theme.node.muted }}>{label}</span>
+            <Slider
+                className="min-w-0 flex-1"
+                min={min}
+                max={max}
+                step={step}
+                tooltip={{ open: false }}
+                value={value}
+                aria-label={label}
+                onChange={(next) => onChange(Array.isArray(next) ? next[0] : next)}
+            />
+            <span className="w-8 shrink-0 text-right text-sm tabular-nums" style={{ color: theme.node.text }}>{value}</span>
+        </div>
+    );
 }

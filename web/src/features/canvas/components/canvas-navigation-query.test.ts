@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { Asset } from "../../assets/stores/use-asset-store.ts";
-import { createAudioNode, createBackgroundNode, createImageNode, createStoryboardNode, createTextNode, createVideoCompositionNode, createVideoNode } from "../constants.ts";
+import { createAssetCardNode, createAudioNode, createBackgroundNode, createImageNode, createStoryboardNode, createTextNode, createVideoCompositionNode, createVideoNode } from "../constants.ts";
 import type { CanvasNode, CanvasStoryboardAsset, CanvasStoryboardShot } from "../types.ts";
 import {
     CANVAS_NAVIGATION_ASSET_CATEGORY_OPTIONS,
@@ -51,9 +51,18 @@ test("无条件时保留普通节点原有顺序", () => {
 });
 
 test("节点分类与关键词取交集", () => {
-    const nodes = [...baseNodes(), createAudioNode({ id: "node-audio", position: { x: 1600, y: 0 } })];
+    const nodes = [
+        ...baseNodes(),
+        createAudioNode({ id: "node-audio", position: { x: 1600, y: 0 } }),
+        createAssetCardNode({
+            id: "node-card",
+            position: { x: 2000, y: 0 },
+            title: "林夕",
+            assetCard: { assetId: "asset-1", library: "character", tags: ["主角"], note: "短发少女" },
+        }),
+    ];
     const expectedByCategory: Record<CanvasNavigationNodeCategory, string[]> = {
-        all: ["node-text", "node-image", "node-video", "node-composition", "node-audio"],
+        all: ["node-text", "node-image", "node-video", "node-composition", "node-audio", "node-card"],
         text: ["node-text"],
         image: ["node-image"],
         video: ["node-video"],
@@ -61,6 +70,7 @@ test("节点分类与关键词取交集", () => {
         storyboard: [],
         videoComposition: ["node-composition"],
         directorDesk: [],
+        assetCard: ["node-card"],
         background: [],
     };
 

@@ -8,8 +8,9 @@ import { App, Button, Empty, Input, Modal, Pagination, Segmented, Select, Spin, 
 import { BookImage, Box, Flame, FolderHeart, LoaderCircle, Mountain, PersonStanding, Search, Shirt, Sparkles, Users, type LucideIcon } from "lucide-react";
 
 import { AssetCover } from "./asset-cover";
+import { ASSET_LIBRARIES, assetLibraryLabelKey } from "@/features/assets/lib/asset-library";
 import { paginateAssets, queryAssets } from "@/features/assets/lib/asset-query";
-import { useAssetStore, type Asset, type AssetKind } from "@/features/assets/stores/use-asset-store";
+import { useAssetStore, type Asset, type AssetKind, type AssetLibrary, type CharacterProfile, type ItemProfile, type SceneProfile } from "@/features/assets/stores/use-asset-store";
 import {
     listReferenceGalleryItems,
     REFERENCE_GALLERY_LIBRARIES,
@@ -23,10 +24,22 @@ import {
 import { cn } from "@/shared/lib/utils";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
 
-export type InsertAssetPayload =
+type InsertAssetMeta = {
+    assetId?: string;
+    library?: AssetLibrary;
+    note?: string;
+    tags?: string[];
+    characterProfile?: CharacterProfile;
+    itemProfile?: ItemProfile;
+    sceneProfile?: SceneProfile;
+};
+
+export type InsertAssetPayload = (
     | { kind: "text"; content: string; title: string }
     | { kind: "image"; dataUrl: string; title: string; storageKey?: string; mimeType: string; objectStorage?: ObjectStorageFile }
-    | { kind: "video"; url: string; title: string; storageKey?: string; width?: number; height?: number; objectStorage?: ObjectStorageFile };
+    | { kind: "video"; url: string; title: string; storageKey?: string; width?: number; height?: number; objectStorage?: ObjectStorageFile }
+) &
+    InsertAssetMeta;
 
 type AssetPickerModalProps = {
     open: boolean;
@@ -35,10 +48,17 @@ type AssetPickerModalProps = {
     defaultTab?: string;
 };
 
-type PickerSource = "my-assets" | ReferenceLibraryType;
+type MyAssetLibrarySource = `library:${AssetLibrary}`;
+type PickerSource = "my-assets" | MyAssetLibrarySource | ReferenceLibraryType;
 
 const MY_ASSET_PAGE_SIZE = 8;
 const REFERENCE_PAGE_SIZE = 12;
+
+const ASSET_LIBRARY_ICONS: Record<AssetLibrary, LucideIcon> = {
+    character: Users,
+    item: Box,
+    scene: Mountain,
+};
 
 const LIBRARY_ICONS: Record<ReferenceLibraryType, LucideIcon> = {
     pose: PersonStanding,
@@ -77,6 +97,16 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
     const [refPage, setRefPage] = useState(1);
     const [preparingId, setPreparingId] = useState<string | null>(null);
 
+    /* 打开选择器时确保用户资产与设定分组已水合，并在指定默认页签时切换过去。 */
+    useEffect(() => {
+        if (!open) return;
+        void useAssetStore.getState().hydrateAssets();
+        if (!defaultTab) return;
+        setSource(readInitialSource(defaultTab));
+        setKind(readInitialKind(defaultTab));
+        setPage(1);
+    }, [defaultTab, open]);
+
     /* 参考图库关键词防抖 */
     useEffect(() => {
         const timer = window.setTimeout(() => {
@@ -86,10 +116,18 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
         return () => window.clearTimeout(timer);
     }, [refKeyword]);
 
-    const filteredAssets = useMemo(() => queryAssets(assets, { keyword, kind }), [assets, keyword, kind, translate.locale]);
+    const activeMyAssetLibrary: AssetLibrary | undefined = source.startsWith("library:")
+        ? (source.slice("library:".length) as AssetLibrary)
+        : undefined;
+    const isMyAssetSource = source === "my-assets" || Boolean(activeMyAssetLibrary);
+
+    const filteredAssets = useMemo(
+        () => queryAssets(assets, { keyword, kind: activeMyAssetLibrary ? "all" : kind, library: activeMyAssetLibrary }),
+        [activeMyAssetLibrary, assets, keyword, kind, translate.locale],
+    );
     const result = useMemo(() => paginateAssets(filteredAssets, page, MY_ASSET_PAGE_SIZE), [filteredAssets, page, translate.locale]);
 
-    const activeReferenceType = source === "my-assets" ? null : source;
+    const activeReferenceType = isMyAssetSource ? null : (source as ReferenceLibraryType);
     const useDepth = activeReferenceType === "pose" && poseMode === "depth";
 
     const referenceQuery = useQuery({
@@ -127,6 +165,7 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
 
     const switchSource = (nextSource: PickerSource) => {
         setSource(nextSource);
+        setPage(1);
         setRefKeyword("");
         setDebouncedRefKeyword("");
         setRefCategory(undefined);
@@ -190,6 +229,30 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
                         <span className="truncate">{translate("assets.myAssets")}</span>
                     </button>
 
+                    <div className="flex shrink-0 gap-1 md:flex-col md:gap-0.5 md:pl-2">
+                        {ASSET_LIBRARIES.map((library) => {
+                            const Icon = ASSET_LIBRARY_ICONS[library.type];
+                            const targetSource: MyAssetLibrarySource = `library:${library.type}`;
+                            const active = source === targetSource;
+                            return (
+                                <button
+                                    key={library.type}
+                                    type="button"
+                                    onClick={() => switchSource(targetSource)}
+                                    className={cn(
+                                        "flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs! transition md:w-full",
+                                        active
+                                            ? "bg-[var(--studio-primary-soft)] font-medium text-[var(--studio-primary)]!"
+                                            : "text-[var(--studio-text)]! hover:bg-[var(--studio-surface-hover)]",
+                                    )}
+                                >
+                                    <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                                    <span className="truncate">{translate(library.labelKey)}</span>
+                                </button>
+                            );
+                        })}
+                    </div>
+
                     <div className="hidden items-center gap-1.5 px-2.5 pb-1 pt-2.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--studio-muted)] md:flex">
                         <BookImage className="size-3.5 shrink-0" aria-hidden="true" />
                         <span>{translate("assets.referenceGallery")}</span>
@@ -219,22 +282,24 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
 
                 {/* 右侧内容区 */}
                 <div className="min-w-0 flex-1">
-                    {source === "my-assets" ? (
+                    {isMyAssetSource ? (
                         <div className="grid gap-4">
                             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                                 <Input
                                     allowClear
                                     prefix={<Search className="size-4 text-[var(--studio-faint)]" />}
                                     value={keyword}
-                                    placeholder={translate("assets.searchTitleTagsOrContent")}
+                                    placeholder={activeMyAssetLibrary ? translate("assets.searchLibraryPlaceholder") : translate("assets.searchTitleTagsOrContent")}
                                     className="sm:max-w-sm"
                                     onChange={(event) => changeMyAssetsQuery({ keyword: event.target.value })}
                                 />
-                                <Segmented
-                                    options={createKindOptions(translate)}
-                                    value={kind}
-                                    onChange={(value) => changeMyAssetsQuery({ kind: value as AssetKind | "all" })}
-                                />
+                                {!activeMyAssetLibrary ? (
+                                    <Segmented
+                                        options={createKindOptions(translate)}
+                                        value={kind}
+                                        onChange={(value) => changeMyAssetsQuery({ kind: value as AssetKind | "all" })}
+                                    />
+                                ) : null}
                             </div>
 
                             {result.items.length ? (
@@ -394,6 +459,8 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
 }
 
 function AssetChoiceCard({ asset, onChoose }: { asset: Asset; onChoose: () => void }) {
+    const translate = useTranslation();
+    const badge = asset.library ? translate(assetLibraryLabelKey(asset.library)) : assetKindLabel(asset.kind);
     return (
         <button type="button" className="studio-panel-solid overflow-hidden text-left transition hover:-translate-y-0.5 hover:border-[var(--studio-primary-line)]" onClick={onChoose}>
             <AssetCover asset={asset} className="aspect-[4/3] w-full object-cover">
@@ -405,7 +472,7 @@ function AssetChoiceCard({ asset, onChoose }: { asset: Asset; onChoose: () => vo
             </AssetCover>
             <div className="flex items-center justify-between gap-2 p-3">
                 <span className="truncate text-sm font-medium">{asset.title}</span>
-                <Tag className="m-0 shrink-0">{assetKindLabel(asset.kind)}</Tag>
+                <Tag className="m-0 shrink-0">{badge}</Tag>
             </div>
         </button>
     );
@@ -458,7 +525,18 @@ function ReferenceChoiceCard({
 }
 
 function createInsertPayload(asset: Asset): InsertAssetPayload {
-    if (asset.kind === "text") return { kind: "text", content: asset.data.content, title: asset.title };
+    const libraryMeta: InsertAssetMeta = asset.library
+        ? {
+              assetId: asset.id,
+              library: asset.library,
+              note: asset.note,
+              tags: asset.tags,
+              characterProfile: asset.characterProfile,
+              itemProfile: asset.itemProfile,
+              sceneProfile: asset.sceneProfile,
+          }
+        : {};
+    if (asset.kind === "text") return { kind: "text", content: asset.data.content, title: asset.title, ...libraryMeta };
     if (asset.kind === "image") {
         return {
             kind: "image",
@@ -467,6 +545,7 @@ function createInsertPayload(asset: Asset): InsertAssetPayload {
             mimeType: asset.data.mimeType,
             title: asset.title,
             objectStorage: asset.data.objectStorage,
+            ...libraryMeta,
         };
     }
     return {
@@ -477,6 +556,7 @@ function createInsertPayload(asset: Asset): InsertAssetPayload {
         width: asset.data.width,
         height: asset.data.height,
         objectStorage: asset.data.objectStorage,
+        ...libraryMeta,
     };
 }
 
@@ -485,6 +565,9 @@ function readInitialKind(value?: string): AssetKind | "all" {
 }
 
 function readInitialSource(value?: string): PickerSource {
+    if (value === "library:character" || value === "library:item" || value === "library:scene") {
+        return value;
+    }
     if (value && REFERENCE_GALLERY_LIBRARIES.some((item) => item.type === value)) {
         return value as ReferenceLibraryType;
     }

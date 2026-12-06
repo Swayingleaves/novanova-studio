@@ -6,7 +6,7 @@ import type { ImageResolution } from "@/features/generation/lib/image-size-mappi
 /** 单个模型的积分消耗定义。 */
 export interface ModelCreditCost {
     model: string;
-    taskType: "image" | "video" | "text";
+    taskType: "image" | "video" | "text" | "audio";
     credits: CreditAmount;
     unit: ModelCreditUnit;
     /** 图片模型按清晰度配置的单价，未配置的档位回退到 credits。 */

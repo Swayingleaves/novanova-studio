@@ -374,8 +374,9 @@ flowchart TB
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
+| `task_type` | `VARCHAR(20)` | 任务类型：`text`、`image`、`video`、`audio`。 |
 | `model_config_id` | `VARCHAR(64)` | 创建任务使用的全站模型配置业务 ID，用于任务恢复时进入正确的模型队列。 |
-| `provider_request_sent` | `BOOLEAN` | 图片或视频生成请求是否已经发往供应商。发出后用户取消不退积分，默认 `false`。企业版 V86 / 社区版 V87。 |
+| `provider_request_sent` | `BOOLEAN` | 图片、视频或音频生成请求是否已经发往供应商。发出后用户取消不退积分，默认 `false`。企业版 V86 / 社区版 V87。 |
 | `provider_task_id` | `VARCHAR(255)` | 供应商返回的异步任务 ID，用于后端重启后恢复轮询上游结果，默认空字符串。企业版 V112 / 社区版 V113。 |
 | `error_message_key` | `VARCHAR(180)` | 与语言无关的系统消息键，空值表示无系统提示。 |
 | `error_message_arguments` | `JSONB` | 消息插值参数数组；原始诊断保留在 `error_message` 中。 |
@@ -501,13 +502,15 @@ COMMENT ON COLUMN generation_styles.category IS '风格分类';
 | `id` | `BIGINT` | 技能 ID，主键自增。 |
 | `name` | `VARCHAR(100)` | 技能名称。 |
 | `description` | `TEXT` | 技能简介，展示在用户侧选择面板。 |
-| `target_type` | `VARCHAR(20)` | 适用生成类型：`image` 图片、`video` 视频、`canvasSettingGraph` 画布设定图。 |
+| `target_type` | `VARCHAR(20)` | 适用范围：`image` 图片生成、`video` 视频生成、`canvas` 画布助手、`general` 全场景通用、`canvasSettingGraph` 画布设定图。 |
+| `skill_mode` | `VARCHAR(32)` | 技能模式：`workflow` 主流程技能（单选互斥）、`rule` 补充规则或规范（可多选叠加）。 |
+| `workflow_id` | `VARCHAR(64)` | 技能工作流标识，关联内置编排工作流时填写（未删除技能间唯一），自定义技能可留空。 |
 | `system_prompt` | `TEXT` | 技能流程系统提示词，驱动主 Agent 引导式多轮对话。 |
 | `aspect_ratio` | `VARCHAR(16)` | 技能默认生成比例，例如 `16:9`、`9:16`；图片和视频生成时优先使用。 |
 | `cover_url` | `TEXT` | 技能封面公开访问地址。 |
 | `status` | `INTEGER` | 状态：`1` 启用，`0` 停用。 |
 | `sort_order` | `INTEGER` | 排序值，越小越靠前。 |
-| `category` | `VARCHAR(32)` | 市场分类：`image` 图片、`video` 视频、`ecommerce` 电商、`portrait` 人像、`viralReplica` 爆款复刻。画布设定图为空，不进市场。 |
+| `category` | `VARCHAR(32)` | 市场分类：`image` 图片、`video` 视频、`ecommerce` 电商、`portrait` 人像、`viralReplica` 爆款复刻。私有自定义技能和画布设定图可为空，不进市场。 |
 | `subtitle` | `VARCHAR(200)` | 一句话介绍。 |
 | `audience` | `TEXT` | 适合人群。 |
 | `usage_steps` | `TEXT` | 使用步骤 JSON，最多三步，每步包含 `title` 与 `detail`。 |
@@ -524,6 +527,8 @@ CREATE TABLE skills (
     name VARCHAR(100) NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     target_type VARCHAR(20) NOT NULL,
+    skill_mode VARCHAR(32) NOT NULL DEFAULT 'workflow',
+    workflow_id VARCHAR(64),
     system_prompt TEXT NOT NULL,
     aspect_ratio VARCHAR(16) NOT NULL DEFAULT '16:9',
     cover_url TEXT NOT NULL DEFAULT '',
@@ -539,7 +544,8 @@ CREATE TABLE skills (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted_at TIMESTAMPTZ,
-    CONSTRAINT ck_skills_target_type CHECK (target_type IN ('image', 'video', 'canvasSettingGraph')),
+    CONSTRAINT ck_skills_target_type CHECK (target_type IN ('image', 'video', 'canvas', 'general', 'canvasSettingGraph')),
+    CONSTRAINT ck_skills_skill_mode CHECK (skill_mode IN ('workflow', 'rule')),
     CONSTRAINT ck_skills_status CHECK (status IN (0, 1)),
     CONSTRAINT ck_skills_aspect_ratio CHECK (aspect_ratio ~ '^[0-9]+:[0-9]+$'),
     CONSTRAINT ck_skills_category CHECK (category IS NULL OR category IN ('image', 'video', 'ecommerce', 'portrait', 'viralReplica')),
@@ -1236,3 +1242,28 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | 表 | 新增字段 | 类型 | 说明 |
 | --- | --- | --- | --- |
 | `users` | `remark` | `VARCHAR(20)` | 管理员为用户设置的内部备注（最多 20 字符），仅在管理后台展示为 `用户名(备注)`，不向普通用户侧暴露 |
+
+## 顶部横幅通知字段（V134 / 社区版 V135）
+
+| 表 | 新增字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `system_notifications` | `notification_type` | `VARCHAR(32) NOT NULL DEFAULT 'announcement'` | 通知类型：`announcement` 系统公告、`banner` 顶部横幅通知 |
+| `system_notifications` | `banner_action_type` | `VARCHAR(32)` | 横幅跳转类型：`trial` 试用、`recharge` 充值 |
+| `system_notifications` | `countdown_end_at` | `TIMESTAMPTZ` | 横幅倒计时结束时间，为空时不显示倒计时 |
+
+## 自定义技能与会话技能绑定（V135 / 社区版 V136）
+
+| 表 | 变更字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `skills` | `skill_mode` | `VARCHAR(32) NOT NULL DEFAULT 'workflow'` | 技能模式：`workflow` 主流程技能（单选互斥），`rule` 补充规则或规范（可多选叠加） |
+| `skills` | `target_type` | `VARCHAR(20)` | 放宽范围至 `image`、`video`、`canvas`、`general`、`canvasSettingGraph`；私有自定义技能允许省略 `workflow_id` 与 `category` |
+| `agent_session` | `skill_ids` | `JSONB NOT NULL DEFAULT '[]'::jsonb` | 会话当前加载的技能 ID 列表（按选择顺序保存，如 `[12, 34]`） |
+
+## 画布 Agent 长程工作区与断点恢复（V136 / 社区版 V137）
+
+| 表 | 变更/新增字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `agent_workspace_doc` | 新建表 | — | 会话创作工作区文档表：`id`、`session_id`、`user_id`、`doc_key`、`title`、`doc_type`（`spec`/`checklist`/`storyboard`/`verification`/`note`）、`content`、`canvas_node_id`、`byte_size`、`line_count`、`version`、`created_at`、`updated_at` |
+| `agent_session` | `timeline` | `JSONB NOT NULL DEFAULT '[]'::jsonb` | 持久化画布交错时间线事件（思考过程、折叠工具批次、创作文档卡片、计划进度、提问卡片、回复文本） |
+| `agent_session` | `suspended_state` | `JSONB` | `ask_user_questions` 挂起时的 AgentScope 断点状态快照 |
+| `creation_agent_request` | `status` | `VARCHAR(20)` | 扩展约束支持 `'waiting_user'`（等待用户回答多步提问卡片） |

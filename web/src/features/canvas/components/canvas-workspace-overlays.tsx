@@ -4,17 +4,22 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import type { ChangeEvent, RefObject } from "react";
 import { Empty, Modal } from "antd";
+import { Copy } from "lucide-react";
 
 import { AssetPickerModal, type InsertAssetPayload } from "@/features/assets/components/asset-picker-modal";
+import type { AssetLibrary } from "@/features/assets/stores/use-asset-store";
+import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
-import { isAudioNode, isImageNode, isVideoNode } from "../domain/canvas-node";
+import { isAudioNode, isImageNode, isTextNode, isVideoNode } from "../domain/canvas-node";
 import type { CanvasNode, CanvasNodeKind, CanvasPoint, ContextMenuState } from "../types";
+import { TextNodeMarkdown } from "../node-types/text-node";
 import type { CanvasNavigationStoryboardAsset } from "./canvas-navigation-panel";
 import { CanvasNodeContextMenu } from "./canvas-context-menu";
 import { CanvasNodeCropDialog, type CanvasImageCropRect } from "./canvas-node-crop-dialog";
 import { CanvasNodeInfoModal } from "./canvas-node-hover-toolbar";
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "./canvas-node-split-dialog";
 import { CanvasNodeAudioTrimDialog } from "./canvas-node-audio-trim-dialog";
+import { useCanvasTheme } from "./canvas-theme-provider";
 
 type CanvasWorkspaceOverlaysProps = {
     contextMenu: ContextMenuState | null;
@@ -28,10 +33,12 @@ type CanvasWorkspaceOverlaysProps = {
     previewNode: CanvasNode | null;
     clearConfirmOpen: boolean;
     assetPickerOpen: boolean;
+    assetPickerDefaultTab?: string;
     canvasAssetPickerOpen: boolean;
     canvasAssets: CanvasNavigationStoryboardAsset[];
     onCloseContextMenu: () => void;
     onCreateNode: (kind: CanvasNodeKind, position: CanvasPoint) => void;
+    onCreateAssetCard: (library: AssetLibrary, position: CanvasPoint) => void;
     onCreateFirstLastFrameVideoTemplate: (position: CanvasPoint) => void;
     onDuplicateNode: (nodeId: string) => void;
     onAddToBackground: (nodeIds: string[]) => void;
@@ -59,9 +66,12 @@ type CanvasWorkspaceOverlaysProps = {
 
 export function CanvasWorkspaceOverlays(props: CanvasWorkspaceOverlaysProps) {
     const translate = useTranslation();
+    const theme = useCanvasTheme();
+    const copyText = useCopyText();
     const cropImageNode = props.cropNode && isImageNode(props.cropNode) ? props.cropNode : null;
     const splitImageNode = props.splitNode && isImageNode(props.splitNode) ? props.splitNode : null;
     const previewMediaNode = props.previewNode && (isImageNode(props.previewNode) || isVideoNode(props.previewNode)) ? props.previewNode : null;
+    const previewTextNode = props.previewNode && isTextNode(props.previewNode) ? props.previewNode : null;
     const previewIsVideo = Boolean(previewMediaNode && isVideoNode(previewMediaNode));
     const cropMedia = useMediaUrl({
         storageKey: cropImageNode?.content.storageKey,
@@ -103,6 +113,10 @@ export function CanvasWorkspaceOverlays(props: CanvasWorkspaceOverlaysProps) {
                     onClose={props.onCloseContextMenu}
                     onCreateNode={(kind) => {
                         if (props.contextMenu?.type === "canvas") props.onCreateNode(kind, props.contextMenu.position);
+                        props.onCloseContextMenu();
+                    }}
+                    onCreateAssetCard={(library) => {
+                        if (props.contextMenu?.type === "canvas") props.onCreateAssetCard(library, props.contextMenu.position);
                         props.onCloseContextMenu();
                     }}
                     onCreateFirstLastFrameVideoTemplate={() => {
@@ -158,6 +172,44 @@ export function CanvasWorkspaceOverlays(props: CanvasWorkspaceOverlaysProps) {
             </Modal>
 
             <Modal
+                title={
+                    <div className="flex items-center justify-between gap-3 pr-10">
+                        <span className="truncate">{previewTextNode?.title || translate("canvas.text_dd8186")}</span>
+                        {previewTextNode?.content.text ? (
+                            <button
+                                type="button"
+                                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-xs! font-normal transition hover:opacity-80"
+                                style={{ borderColor: theme.node.stroke, color: theme.node.muted }}
+                                onClick={() => copyText(previewTextNode.content.text, translate("canvas.textCopied"))}
+                            >
+                                <Copy className="size-3.5" />
+                                <span>{translate("canvas.copy")}</span>
+                            </button>
+                        ) : null}
+                    </div>
+                }
+                open={Boolean(previewTextNode)}
+                centered
+                footer={null}
+                width="min(860px, calc(100vw - 32px))"
+                destroyOnHidden
+                onCancel={props.onClosePreview}
+            >
+                <div
+                    className="thin-scrollbar max-h-[75vh] select-text overflow-y-auto pr-1 text-[15px] leading-[1.7]"
+                    style={{ color: theme.node.text }}
+                >
+                    {previewTextNode?.content.text ? (
+                        <TextNodeMarkdown content={previewTextNode.content.text} theme={theme} />
+                    ) : (
+                        <div className="py-12 text-center text-sm" style={{ color: theme.node.placeholder }}>
+                            {translate("canvas.emptyTextContent")}
+                        </div>
+                    )}
+                </div>
+            </Modal>
+
+            <Modal
                 title={translate("canvas.clearThisCanvas")}
                 open={props.clearConfirmOpen}
                 centered
@@ -170,7 +222,7 @@ export function CanvasWorkspaceOverlays(props: CanvasWorkspaceOverlaysProps) {
                 <p className="text-sm opacity-70">{translate("canvas.allNodesAndConnectionsWillBeRemovedYouCan")}</p>
             </Modal>
 
-            <AssetPickerModal open={props.assetPickerOpen} onInsert={props.onInsertAsset} onClose={props.onCloseAssetPicker} />
+            <AssetPickerModal open={props.assetPickerOpen} defaultTab={props.assetPickerDefaultTab} onInsert={props.onInsertAsset} onClose={props.onCloseAssetPicker} />
             <Modal title={translate("canvas.selectCanvasAssetImage")} open={props.canvasAssetPickerOpen} onCancel={props.onCloseCanvasAssetPicker} footer={null} width={760} centered destroyOnHidden>
                 {props.canvasAssets.length ? (
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">

@@ -310,6 +310,89 @@ public record AgentEvent(
     }
 
     /**
+     * 构造工作区创作文档变更事件（保存 / 修改 / 读取，关联已同步的画布文本节点）。
+     *
+     * @param sessionId    String 会话 ID
+     * @param callId       String 工具调用 ID
+     * @param action       String saved | updated | read
+     * @param docKey       String 文档键
+     * @param title        String 文档标题
+     * @param docType      String 文档类型
+     * @param canvasNodeId String 同步关联的画布文本节点 ID
+     * @param byteSize     int 内容 UTF-8 字节数
+     * @param lineCount    int 总行数
+     * @param version      int 文档版本号
+     * @return AgentEvent 文档产物事件
+     */
+    public static AgentEvent docArtifact(
+            String sessionId,
+            String callId,
+            String action,
+            String docKey,
+            String title,
+            String docType,
+            String canvasNodeId,
+            int byteSize,
+            int lineCount,
+            int version) {
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("docKey", docKey == null ? "" : docKey);
+        data.put("title", title == null ? "" : title);
+        data.put("docType", docType == null ? "note" : docType);
+        data.put("action", action == null ? "saved" : action);
+        data.put("canvasNodeId", canvasNodeId == null ? "" : canvasNodeId);
+        data.put("byteSize", byteSize);
+        data.put("lineCount", lineCount);
+        data.put("version", version);
+        return new AgentEvent("doc-artifact", sessionId, callId, "doc_workspace", null, null, null,
+                title, null, null, null, null, Boolean.TRUE, null, data, null, null, action, null);
+    }
+
+    /**
+     * 构造工具批次聚合事件（用于前端折叠显示“已执行 N 个工具”）。
+     *
+     * @param sessionId String 会话 ID
+     * @param batchId   String 批次 ID
+     * @param status    String running | done | error
+     * @param summary   String 展示摘要
+     * @param tools     List<Map<String, Object>> 批次内工具列表
+     * @return AgentEvent 工具批次事件
+     */
+    public static AgentEvent toolBatch(
+            String sessionId,
+            String batchId,
+            String status,
+            String summary,
+            java.util.List<Map<String, Object>> tools) {
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("batchId", batchId == null ? "" : batchId);
+        data.put("summary", summary == null ? "" : summary);
+        data.put("tools", tools == null ? java.util.List.of() : tools);
+        return new AgentEvent("tool-batch", sessionId, batchId, "tool_batch", null, null, null,
+                summary, null, null, null, null, !"error".equals(status), null, data, null, null, status, null);
+    }
+
+    /**
+     * 构造 ask_user_questions 多步提问卡片事件。
+     *
+     * @param sessionId String 会话 ID
+     * @param requestId String 请求 ID
+     * @param callId    String 挂起工具调用 ID
+     * @param questions java.util.List<Map<String, Object>> 问题列表
+     * @return AgentEvent 多步提问事件
+     */
+    public static AgentEvent askUserQuestion(
+            String sessionId,
+            String requestId,
+            String callId,
+            java.util.List<Map<String, Object>> questions) {
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("questions", questions == null ? java.util.List.of() : questions);
+        return new AgentEvent("ask-user-question", sessionId, callId, "ask_user_questions", null, null, null,
+                null, null, null, null, null, null, null, data, null, null, "waiting_user", null, requestId);
+    }
+
+    /**
      * 返回携带指定主Agent请求ID的事件副本。
      *
      * @param value String 主Agent请求ID

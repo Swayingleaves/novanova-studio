@@ -350,18 +350,71 @@ public class AiHttpClient {
      */
     public Mono<GeneratedBinary> postJsonForBinary(AiTaskDtos.AiChannelConfig channel, String path, Object payload, String defaultMimeType, String errorPrefix) {
         return ensureProviderRequestAccepted("POST").then(callBlocking(() -> {
+            String url = buildAiUrl(channel.baseUrl(), path);
+            String jsonBody = AiJsonUtils.toJson(payload);
+            log.info("AI请求: POST {} body={}", url, jsonBody.length() > 10000 ? jsonBody.substring(0, 10000) + "..." : jsonBody);
             HttpRequest request = baseBearerRequest(channel, path)
-                    .POST(HttpRequest.BodyPublishers.ofString(AiJsonUtils.toJson(payload)))
+                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
                     .header("Content-Type", "application/json")
                     .build();
             HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw AiErrorSupport.providerException(response.statusCode(),
-                        new String(response.body(), StandardCharsets.UTF_8), "submission");
+                String errorBody = new String(response.body(), StandardCharsets.UTF_8);
+                log.info("AI响应 状态码: {} body:{}", response.statusCode(), abbreviateResponseForLog(errorBody));
+                throw AiErrorSupport.providerException(response.statusCode(), errorBody, "submission");
             }
             String mimeType = response.headers().firstValue("Content-Type").orElse(defaultMimeType);
+            log.info("AI响应: status={}, contentType={}, bytes={}", response.statusCode(), mimeType, response.body().length);
             return new GeneratedBinary(response.body(), mimeType);
         }));
+    }
+
+    /**
+     * 用 X-Api-Key 向完整地址发送 JSON，供豆包语音等非 Bearer 接口使用。
+     *
+     * @param url String 完整请求地址
+     * @param apiKey String API Key
+     * @param requestId String 请求追踪ID
+     * @param payload Object 请求体
+     * @return Mono<JSONObject> 响应JSON
+     */
+    public Mono<JSONObject> postApiKeyJson(String url, String apiKey, String requestId, Object payload) {
+        return ensureProviderRequestAccepted("POST").then(callBlocking(() -> {
+            if (!StringUtils.hasText(apiKey)) {
+                throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.serverAIChannelHasNoAPIKey"));
+            }
+            String jsonBody = AiJsonUtils.toJson(payload);
+            log.info("AI请求: POST {} body={}", url, jsonBody.length() > 10000 ? jsonBody.substring(0, 10000) + "..." : jsonBody);
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofMinutes(10))
+                    .header("Content-Type", "application/json")
+                    .header("X-Api-Key", apiKey.trim())
+                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody));
+            if (StringUtils.hasText(requestId)) builder.header("X-Api-Request-Id", requestId.trim());
+            HttpResponse<String> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+            String body = response.body() == null ? "" : response.body();
+            String logid = response.headers().firstValue("X-Tt-Logid").orElse("");
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                log.info("AI响应 状态码: {} logid={} body:{}", response.statusCode(), logid, abbreviateResponseForLog(body));
+                throw AiErrorSupport.providerException(response.statusCode(), body, "submission");
+            }
+            log.info("AI响应: status={}, logid={}, body={}", response.statusCode(), logid, abbreviateSpeechResponse(body));
+            return AiJsonUtils.parseJson(body);
+        }));
+    }
+
+    /** 语音响应里的 base64 音频不写入日志。 */
+    private static String abbreviateSpeechResponse(String body) {
+        try {
+            JSONObject json = AiJsonUtils.parseJson(body);
+            if (json.containsKey("audio")) {
+                String audio = json.getString("audio");
+                json.put("audio", "<base64 " + (audio == null ? 0 : audio.length()) + " chars>");
+            }
+            return abbreviateResponseForLog(json.toJSONString());
+        } catch (RuntimeException exception) {
+            return abbreviateResponseForLog(body);
+        }
     }
 
     /**
@@ -393,6 +446,44 @@ public class AiHttpClient {
             JSONObject json = AiJsonUtils.parseJson(response.body());
             AiJsonUtils.validateEnvelope(json, requestStage(normalizedMethod));
             return json;
+            }));
+        });
+    }
+
+    /**
+     * 发送带Bearer鉴权的完整URL请求并读取响应字节，用于自定义音频模型直接返回音频。
+     *
+     * @param channel AiChannelConfig 渠道配置
+     * @param method String HTTP方法
+     * @param url String 完整URL
+     * @param payload Object 请求体
+     * @param defaultMimeType String 响应未声明类型时使用的MIME
+     * @return Mono<GeneratedBinary> 响应字节
+     */
+    public Mono<GeneratedBinary> sendBearerBinaryUrlRequest(AiTaskDtos.AiChannelConfig channel, String method, String url,
+                                                            Object payload, String defaultMimeType) {
+        return Mono.defer(() -> {
+            String normalizedMethod = normalizeRequestMethod(method);
+            return ensureProviderRequestAccepted(normalizedMethod).then(callBlocking(() -> {
+                if (!StringUtils.hasText(channel.apiKey())) {
+                    throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.serverAIChannelHasNoAPIKey"));
+                }
+                String jsonBody = "POST".equals(normalizedMethod) ? AiJsonUtils.toJson(payload) : "";
+                log.info("AI请求: {} {} body={}", normalizedMethod, url, jsonBody.length() > 10000 ? jsonBody.substring(0, 10000) + "..." : jsonBody);
+                HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
+                        .timeout(Duration.ofMinutes(10))
+                        .header("Authorization", "Bearer " + channel.apiKey().trim())
+                        .header("Content-Type", "application/json");
+                applyRequestMethod(builder, normalizedMethod, jsonBody);
+                HttpResponse<byte[]> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
+                if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                    String errorBody = new String(response.body(), StandardCharsets.UTF_8);
+                    log.info("AI响应 状态码: {} body:{}", response.statusCode(), abbreviateResponseForLog(errorBody));
+                    throw AiErrorSupport.providerException(response.statusCode(), errorBody, requestStage(normalizedMethod));
+                }
+                String mimeType = response.headers().firstValue("Content-Type").orElse(defaultMimeType);
+                log.info("AI响应: status={}, contentType={}, bytes={}", response.statusCode(), mimeType, response.body().length);
+                return new GeneratedBinary(response.body(), mimeType);
             }));
         });
     }
@@ -529,9 +620,6 @@ public class AiHttpClient {
     public Mono<ChannelModelsResult> fetchChannelModelList(String baseUrl, String apiKey, String apiFormat) {
         return Mono.defer(() -> {
             String normalizedFormat = normalizeModelApiFormat(apiFormat);
-            if ("minimax".equals(normalizedFormat)) {
-                return Mono.<ChannelModelsResult>error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.miniMaxCannotFetchModelsConfigureMiniMaxH3Manually")));
-            }
             if ("custom".equals(normalizedFormat)) {
                 return Mono.<ChannelModelsResult>error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.customChannelsCannotFetchModelsConfigureThemManually")));
             }
@@ -848,7 +936,7 @@ public class AiHttpClient {
             throw new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.aPIFormatIsRequired"));
         }
         String normalizedFormat = apiFormat.trim().toLowerCase(Locale.ROOT);
-        Set<String> supportedFormats = Set.of("openai", "nana", "newapi", "evolink", "gemini", "anthropic", "agnes", "seedance", "minimax", "custom");
+        Set<String> supportedFormats = Set.of("openai", "openrouter", "nana", "newapi", "evolink", "gemini", "anthropic", "agnes", "seedance", "minimax", "custom");
         if (!supportedFormats.contains(normalizedFormat)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.unsupportedAPIFormat", normalizedFormat));
         }
@@ -870,6 +958,7 @@ public class AiHttpClient {
         String url = switch (apiFormat) {
             case "gemini" -> buildGeminiUrl(baseUrl, "/models");
             case "anthropic" -> buildAnthropicUrl(baseUrl, "/v1/models");
+            case "minimax" -> stripApiVersion(baseUrl) + "/v1/models";
             case "nana" -> buildAiUrl(buildNanaBaseUrl(baseUrl), "/models");
             default -> buildAiUrl(baseUrl, "/models");
         };
@@ -904,6 +993,10 @@ public class AiHttpClient {
             JSONObject error = response.getJSONObject("error");
             if (error != null && StringUtils.hasText(error.getString("message"))) {
                 throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, error.getString("message"));
+            }
+            String baseMessage = readBaseResponseMessage(response);
+            if (StringUtils.hasText(baseMessage)) {
+                throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, baseMessage);
             }
             JSONArray values = response.getJSONArray("gemini".equals(apiFormat) ? "models" : "data");
             if (values == null) {
@@ -966,6 +1059,10 @@ public class AiHttpClient {
             JSONObject error = response == null ? null : response.getJSONObject("error");
             if (error != null && StringUtils.hasText(error.getString("message"))) {
                 return error.getString("message");
+            }
+            String baseMessage = readBaseResponseMessage(response);
+            if (StringUtils.hasText(baseMessage)) {
+                return baseMessage;
             }
             if (response != null && StringUtils.hasText(response.getString("msg"))) {
                 return response.getString("msg");
@@ -1160,21 +1257,40 @@ public class AiHttpClient {
     }
 
     /**
-     * 构建Anthropic接口完整地址
-     * <p>
-     * Anthropic路径由调用方提供完整路径（如/v1/messages），
-     * 此处只拼接不追加，并去除baseUrl尾部的/v1避免重复。
+     * 读取 MiniMax 风格错误。status_code 为 0 或字段缺失时返回空串。
+     *
+     * @param response JSONObject 第三方响应
+     * @return String 错误消息
+     */
+    private static String readBaseResponseMessage(JSONObject response) {
+        JSONObject baseResp = response == null ? null : response.getJSONObject("base_resp");
+        if (baseResp == null || !baseResp.containsKey("status_code") || baseResp.getIntValue("status_code") == 0) {
+            return "";
+        }
+        String message = baseResp.getString("status_msg");
+        return StringUtils.hasText(message) ? message : String.valueOf(baseResp.getIntValue("status_code"));
+    }
+
+    /**
+     * 去掉基础地址尾部的版本前缀，避免和接口路径里的 /v1 叠在一起。
+     *
+     * @param baseUrl String 渠道基础地址
+     * @return String 不含尾部 /v1 的地址
+     */
+    private static String stripApiVersion(String baseUrl) {
+        String normalized = baseUrl == null ? "" : baseUrl.trim().replaceAll("/+$", "");
+        return normalized.toLowerCase(Locale.ROOT).endsWith("/v1") ? normalized.substring(0, normalized.length() - 3) : normalized;
+    }
+
+    /**
+     * 构建 Anthropic 接口地址。路径自带版本，基础地址尾部的 /v1 会先去掉。
      *
      * @param baseUrl String 基础地址
      * @param path String 接口路径
      * @return String 完整地址
      */
     private String buildAnthropicUrl(String baseUrl, String path) {
-        String normalized = baseUrl == null ? "" : baseUrl.trim().replaceAll("/+$", "");
-        if (normalized.toLowerCase().endsWith("/v1")) {
-            normalized = normalized.substring(0, normalized.length() - 3);
-        }
-        return normalized + path;
+        return stripApiVersion(baseUrl) + path;
     }
 
     /**

@@ -95,12 +95,16 @@ public class CreationAgentOrchestrator {
     private VideoWorkflowRegistry videoWorkflowRegistry;
     /** 视频技能工作流上下文仓储。 */
     private VideoWorkflowContextRepository videoWorkflowContextRepository;
+    /** 技能装配服务。 */
+    private com.novanovastudio.service.SkillPromptAssembler skillPromptAssembler;
     /** 本实例正在执行的请求上下文 */
     private final Map<String, ActiveRequestExecution> activeRequests = new ConcurrentHashMap<>();
     /** 已领取请求的可取消订阅，用于及时中断前端工具等待 */
     private final Map<String, Disposable> claimedRequestSubscriptions = new ConcurrentHashMap<>();
     /** 短剧处理器，执行时再取，避免和调度器形成构造循环。 */
     private ObjectProvider<com.novanovastudio.service.DramaAgentService> dramaAgentServices;
+    /** 画布长程 ReAct 执行引擎（替换画布旧 CreationPlan 主规划环）。 */
+    private ObjectProvider<CanvasAgenticRunner> canvasAgenticRunnerProvider;
 
     /**
      * 注入短剧处理器。
@@ -110,6 +114,16 @@ public class CreationAgentOrchestrator {
     @Autowired
     void setDramaAgentServices(ObjectProvider<com.novanovastudio.service.DramaAgentService> dramaAgentServices) {
         this.dramaAgentServices = dramaAgentServices;
+    }
+
+    /**
+     * 注入画布长程 ReAct 执行引擎。
+     *
+     * @param canvasAgenticRunnerProvider 画布长程执行器提供者
+     */
+    @Autowired
+    void setCanvasAgenticRunnerProvider(ObjectProvider<CanvasAgenticRunner> canvasAgenticRunnerProvider) {
+        this.canvasAgenticRunnerProvider = canvasAgenticRunnerProvider;
     }
     /** 画布图片命令的原始用户提示词格式 */
     private static final Pattern CANVAS_IMAGE_COMMAND_PATTERN = Pattern.compile(
@@ -154,14 +168,35 @@ public class CreationAgentOrchestrator {
         this.videoWorkflowContextRepository = repository;
     }
 
+    /** 注入技能装配服务。 */
+    @Autowired
+    void setSkillPromptAssembler(com.novanovastudio.service.SkillPromptAssembler skillPromptAssembler) {
+        this.skillPromptAssembler = skillPromptAssembler;
+    }
+
+    /** 获取技能装配器（兼容未注入的可选单测构造场景）。 */
+    private com.novanovastudio.service.SkillPromptAssembler skillAssembler() {
+        return skillPromptAssembler != null
+                ? skillPromptAssembler
+                : new com.novanovastudio.service.SkillPromptAssembler(skillService);
+    }
+
     /**
-     * 判断请求是否应进入统一主Agent。
+     * 提交画布 ask_user_questions 多步提问回答，从断点恢复并继续排队执行。
      *
-     * @param entrySource String 入口来源
-     * @return boolean 是否支持
+     * @param userId  Long 用户 ID
+     * @param request AgentChatRequest 携带 resumeQuestionPayload 的恢复请求
+     * @return Mono<CreationAgentChatResponse> 会话、请求与状态
      */
-    public boolean supports(String entrySource) {
-        return CreationEntrySource.supported(entrySource);
+    public Mono<CreationAgentChatResponse> submitQuestionAnswers(Long userId, AgentChatRequest request) {
+        if (request == null || !CreationEntrySource.CANVAS.equals(request.entrySource())
+                || !StringUtils.hasText(request.sessionId())
+                || request.resumeQuestionPayload() == null || request.resumeQuestionPayload().isEmpty()) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "提问恢复参数无效"));
+        }
+        return com.novanovastudio.security.TeamScope.current()
+                .flatMap(scope -> sessionService.getOrCreateSession(userId, request.sessionId(), request.entrySource())
+                        .flatMap(session -> enqueueChat(userId, scope, session, request)));
     }
 
     /**
@@ -223,6 +258,7 @@ public class CreationAgentOrchestrator {
                     queuedRequest.setStatus("queued");
                     queuedRequest.setCreatedAt(OffsetDateTime.now());
                     return cancelSupersededQueuedRequests(userId, snapshot)
+                            .then(persistRequestedSessionSkills(userId, session.id(), snapshot))
                             .then(ensureGenerationLogForRequest(userId, session.id(), snapshot))
                             .then(requestRepository.create(queuedRequest))
                             .then(Mono.fromRunnable(() -> eventEmitter.emit(userId,
@@ -260,6 +296,21 @@ public class CreationAgentOrchestrator {
                             return requestQueue.removeQueuedRequest(userId, queued.getQueueSource(), queued.getId());
                         }))
                 .then();
+    }
+
+    /** 请求显式传递了技能列表或单技能时，将其同步持久化到会话记录。 */
+    private Mono<Void> persistRequestedSessionSkills(Long userId, String sessionId, AgentChatRequest request) {
+        List<Long> explicitIds = skillAssembler().parseRequestedSkillIds(request.skillIds(), request.skillId());
+        if (explicitIds == null) {
+            return Mono.empty();
+        }
+        return Mono.defer(() -> {
+            Mono<Void> save = sessionService.updateSessionSkillIds(userId, sessionId, explicitIds);
+            return save == null ? Mono.empty() : save;
+        }).onErrorResume(exception -> {
+            log.warn("保存会话技能绑定失败: sessionId={}, 原因={}", sessionId, exception.getMessage());
+            return Mono.empty();
+        });
     }
 
     /**
@@ -361,15 +412,11 @@ public class CreationAgentOrchestrator {
      * @return Mono<Map<String, Object>> 技能快照或空Map
      */
     private Mono<Map<String, Object>> resolveSkillSnapshot(AgentChatRequest request, Long userId) {
-        if (request == null || !StringUtils.hasText(request.skillId())) {
+        List<Long> ids = request == null ? null : skillAssembler().parseRequestedSkillIds(request.skillIds(), request.skillId());
+        if (ids == null || ids.isEmpty()) {
             return Mono.just(readCanvasSettingGraphSnapshot(request));
         }
-        Long skillId;
-        try {
-            skillId = Long.valueOf(request.skillId());
-        } catch (NumberFormatException exception) {
-            return Mono.just(readCanvasSettingGraphSnapshot(request));
-        }
+        Long skillId = ids.get(0);
         return skillService.findUsableSkill(skillId, userId)
                 .map(skill -> {
                     Map<String, Object> snapshot = new LinkedHashMap<>();
@@ -571,6 +618,16 @@ public class CreationAgentOrchestrator {
     }
 
     /**
+     * 判断请求是否应进入统一主Agent。
+     *
+     * @param entrySource String 入口来源
+     * @return boolean 是否支持
+     */
+    public boolean supports(String entrySource) {
+        return CreationEntrySource.supported(entrySource);
+    }
+
+    /**
      * 执行主Agent规划、计划执行和结果汇总。
      *
      * @param userId Long 用户ID
@@ -581,6 +638,9 @@ public class CreationAgentOrchestrator {
      */
     private Mono<Void> executeConversation(Long userId, AgentSession session, AgentChatRequest request,
                                            ActiveRequestExecution active) {
+        if (isCanvasQuestionResume(request)) {
+            return executeCanvasAgenticResume(userId, session, request, active);
+        }
         String userMessageId = UUID.randomUUID().toString();
         return isRequestCancellationRequested(active)
                 .flatMap(canceled -> Boolean.TRUE.equals(canceled)
@@ -599,10 +659,64 @@ public class CreationAgentOrchestrator {
                                     if (canceledDelete != null) {
                                         return canceledDelete;
                                     }
+                                    if (shouldUseCanvasAgenticRunner(session, request)) {
+                                        return executeCanvasAgenticTurn(userId, session, request, active);
+                                    }
                                     return request.chatMode()
                                             ? executeChatGeneration(userId, session, request, active)
                                             : createAndExecutePlan(userId, session, request, active);
                                 }));
+    }
+
+    private boolean isCanvasQuestionResume(AgentChatRequest request) {
+        return request != null
+                && CreationEntrySource.CANVAS.equals(request.entrySource())
+                && request.resumeQuestionPayload() != null
+                && !request.resumeQuestionPayload().isEmpty();
+    }
+
+    private boolean shouldUseCanvasAgenticRunner(AgentSession session, AgentChatRequest request) {
+        if (request == null || !CreationEntrySource.CANVAS.equals(request.entrySource()) || request.chatMode()) {
+            return false;
+        }
+        CanvasAgenticRunner runner = canvasAgenticRunnerProvider == null ? null : canvasAgenticRunnerProvider.getIfAvailable();
+        if (runner == null) {
+            return false;
+        }
+        return !StringUtils.hasText(request.settingGraphNodeId()) && buildStyleFollowUpPlan(session, request) == null;
+    }
+
+    private Mono<Void> executeCanvasAgenticTurn(Long userId, AgentSession session, AgentChatRequest request,
+                                                ActiveRequestExecution active) {
+        CanvasAgenticRunner runner = canvasAgenticRunnerProvider.getObject();
+        return runner.runTurn(userId, session, request, active.requestId(), planId -> {
+                    active.planId().set(planId);
+                    requestRepository.updatePlanId(active.requestId(), planId)
+                            .onErrorResume(err -> Mono.empty())
+                            .subscribe();
+                })
+                .contextWrite(context -> MappedDiagnosticContext.put(
+                        context, MappedDiagnosticContext.SESSION_ID, session.id()))
+                .doOnNext(outcome -> active.setCompletion(outcome.status(), outcome.systemMessage()))
+                .then();
+    }
+
+    private Mono<Void> executeCanvasAgenticResume(Long userId, AgentSession session, AgentChatRequest request,
+                                                  ActiveRequestExecution active) {
+        CanvasAgenticRunner runner = canvasAgenticRunnerProvider == null ? null : canvasAgenticRunnerProvider.getIfAvailable();
+        if (runner == null) {
+            return Mono.error(new IllegalStateException("画布长程引擎不可用"));
+        }
+        return runner.resumeTurn(userId, session, request, active.requestId(), planId -> {
+                    active.planId().set(planId);
+                    requestRepository.updatePlanId(active.requestId(), planId)
+                            .onErrorResume(err -> Mono.empty())
+                            .subscribe();
+                })
+                .contextWrite(context -> MappedDiagnosticContext.put(
+                        context, MappedDiagnosticContext.SESSION_ID, session.id()))
+                .doOnNext(outcome -> active.setCompletion(outcome.status(), outcome.systemMessage()))
+                .then();
     }
 
     /**
@@ -1144,33 +1258,34 @@ public class CreationAgentOrchestrator {
      * @return Mono<CreationPlan> 首轮对话计划；非工作流技能时为空
      */
     private Mono<CreationPlan> startWorkflowConversation(Long userId, AgentSession session, AgentChatRequest request, Model model) {
-        if (!StringUtils.hasText(request.skillId())) return Mono.empty();
-        Long skillId;
-        try {
-            skillId = Long.valueOf(request.skillId());
-        } catch (NumberFormatException exception) {
-            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidSkillID")));
+        List<Long> effectiveIds = skillAssembler().resolveEffectiveSkillIds(
+                skillAssembler().parseRequestedSkillIds(request.skillIds(), request.skillId()),
+                session.skillIds());
+        if (effectiveIds.isEmpty()) {
+            return Mono.empty();
         }
-        return skillService.findUsableSkill(skillId, userId).flatMap(skill -> {
-            if (!"video".equals(skill.getTargetType())) {
-                return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.thisSkillDoesNotSupportTheVideoPage")));
-            }
-            String workflowId = skill.getWorkflowId() == null ? "" : skill.getWorkflowId().trim().toLowerCase(java.util.Locale.ROOT);
-            if (!videoWorkflowRegistry.isRegistered(workflowId)) {
-                return Mono.empty();
-            }
-            VideoWorkflowDefinition definition = videoWorkflowRegistry.require(workflowId);
-            Map<String, Object> skillSnapshot = new LinkedHashMap<>();
-            skillSnapshot.put("id", skill.getId());
-            skillSnapshot.put("name", skill.getName());
-            skillSnapshot.put("targetType", skill.getTargetType());
-            skillSnapshot.put("systemPrompt", skill.getSystemPrompt());
-            skillSnapshot.put("workflowId", workflowId);
-            skillSnapshot.put("workflowType", workflowId);
-            VideoWorkflowContext context = new VideoWorkflowContext(UUID.randomUUID().toString(), workflowId,
-                    skillSnapshot, request.message(), definition.clarificationQuestion(), List.of(), Map.of(),
-                    Map.of(), request.creationSettings(), "clarifying", 1);
-            return videoWorkflowContextRepository.create(userId, session.id(), context)
+        return skillAssembler().resolve(userId, request.entrySource(), effectiveIds, false)
+                .flatMap(resolved -> {
+                    com.novanovastudio.entity.SkillRecords.SkillRecord skill = resolved.workflowSkill();
+                    if (skill == null || !"video".equals(skill.getTargetType())) {
+                        return Mono.empty();
+                    }
+                    String workflowId = skill.getWorkflowId() == null ? "" : skill.getWorkflowId().trim().toLowerCase(java.util.Locale.ROOT);
+                    if (videoWorkflowRegistry == null || !videoWorkflowRegistry.isRegistered(workflowId)) {
+                        return Mono.empty();
+                    }
+                    VideoWorkflowDefinition definition = videoWorkflowRegistry.require(workflowId);
+                    Map<String, Object> skillSnapshot = new LinkedHashMap<>();
+                    skillSnapshot.put("id", skill.getId());
+                    skillSnapshot.put("name", skill.getName());
+                    skillSnapshot.put("targetType", skill.getTargetType());
+                    skillSnapshot.put("systemPrompt", skill.getSystemPrompt());
+                    skillSnapshot.put("workflowId", workflowId);
+                    skillSnapshot.put("workflowType", workflowId);
+                    VideoWorkflowContext context = new VideoWorkflowContext(UUID.randomUUID().toString(), workflowId,
+                            skillSnapshot, request.message(), definition.clarificationQuestion(), List.of(), Map.of(),
+                            Map.of(), request.creationSettings(), "clarifying", 1);
+                    return videoWorkflowContextRepository.create(userId, session.id(), context)
                             .then(callWorkflowConversationAgent(userId, session, request, model,
                                     videoWorkflowRegistry.require(context.workflowType()), context, "clarifying"))
                             .flatMap(turn -> {
@@ -1181,7 +1296,7 @@ public class CreationAgentOrchestrator {
                                 }
                                 return Mono.just(workflowClarificationPlan(context, definition, turn.message(), turn.choices()));
                             });
-        });
+                });
     }
 
     /**
@@ -1662,8 +1777,8 @@ public class CreationAgentOrchestrator {
                         request.sessionId(), request.entrySource(), request.message(), request.canvasSnapshot(),
                         request.references(), request.attachments(), request.history(),
                         mergeRetrySettings(request.creationSettings(), historicalSettings), request.skillId(),
-                        request.settingGraphNodeId(), request.settingGraphSkillSnapshot(), request.mode(),
-                        request.approvalMode(), request.videoModelCapabilities()))
+                        request.skillIds(), request.settingGraphNodeId(), request.settingGraphSkillSnapshot(),
+                        request.mode(), request.approvalMode(), request.videoModelCapabilities()))
                 .defaultIfEmpty(request);
     }
 
@@ -1749,43 +1864,40 @@ public class CreationAgentOrchestrator {
             input.put("canvasTools", CreationEntrySource.CANVAS.equals(request.entrySource())
                     ? toolRegistry.allTools().stream().filter(com.novanovastudio.agent.dto.AgentTool::frontend).toList()
                     : List.of());
-            if (StringUtils.hasText(request.skillId())) {
-                Long skillId;
-                try {
-                    skillId = Long.valueOf(request.skillId());
-                } catch (NumberFormatException exception) {
-                    return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidSkillID")));
-                }
-                return skillService.findUsableSkill(skillId, userId)
-                        .filter(skill -> CreationEntrySource.CANVAS.equals(request.entrySource())
-                                || (("imagePage".equals(request.entrySource()) || "videoPage".equals(request.entrySource()))
-                                && !"canvasSettingGraph".equals(skill.getTargetType())))
-                        .onErrorResume(exception -> Mono.empty())
-                        .flatMap(skill -> {
+            List<Long> requestedSkillIds = skillAssembler().resolveEffectiveSkillIds(
+                    skillAssembler().parseRequestedSkillIds(request.skillIds(), request.skillId()),
+                    session.skillIds());
+            if (!requestedSkillIds.isEmpty()) {
+                return skillAssembler().resolve(userId, request.entrySource(), requestedSkillIds, true)
+                        .flatMap(resolved -> {
+                            input.put("skills", resolved.toSummaryList());
+                            com.novanovastudio.entity.SkillRecords.SkillRecord primarySkill = resolved.workflowSkill() != null
+                                    ? resolved.workflowSkill()
+                                    : resolved.ruleSkills().get(0);
                             Map<String, Object> skillInput = new java.util.LinkedHashMap<>();
-                            skillInput.put("name", skill.getName());
-                            skillInput.put("targetType", skill.getTargetType());
-                            skillInput.put("workflowId", skill.getWorkflowId() == null ? "" : skill.getWorkflowId());
-                            skillInput.put("instructions", skill.getSystemPrompt());
-                            input.put("skillId", request.skillId());
+                            skillInput.put("name", primarySkill.getName());
+                            skillInput.put("targetType", primarySkill.getTargetType());
+                            skillInput.put("skillMode", primarySkill.getSkillMode());
+                            skillInput.put("workflowId", primarySkill.getWorkflowId() == null ? "" : primarySkill.getWorkflowId());
+                            skillInput.put("instructions", resolved.combinedSystemPrompt());
+                            input.put("skillId", String.valueOf(primarySkill.getId()));
                             input.put("skill", skillInput);
-                            String workflowInstruction = StringUtils.hasText(skill.getWorkflowId())
-                                    ? "\n\n工作流标识：CreationPlan 的 workflowId 必须填写为「" + skill.getWorkflowId()
-                                    + "」，与技能声明完全一致，不得留空或改写。workflowType 必须留空，由服务端根据 workflowId 确认工作流。"
-                                    : "";
-                            String prompt = skill.getSystemPrompt() == null ? "" : skill.getSystemPrompt();
-                            return callMainAgentWith(agentFactory.mainAgent(model, prompt + workflowInstruction), userId, session, input)
-                                    .map(plan -> SkillWorkflowConfirmation.confirm(plan, skill.getWorkflowId(), videoWorkflowRegistry));
+                            String expectedWorkflowId = resolved.workflowSkill() == null ? null : resolved.workflowSkill().getWorkflowId();
+                            return callMainAgentWith(agentFactory.mainAgent(model, resolved.combinedSystemPrompt()), userId, session, input)
+                                    .map(plan -> expectedWorkflowId == null ? plan
+                                            : SkillWorkflowConfirmation.confirm(plan, expectedWorkflowId, videoWorkflowRegistry));
                         })
-                        .switchIfEmpty(Mono.defer(() -> {
+                        .onErrorResume(exception -> {
                             Map<String, Object> snapshot = readCanvasSettingGraphSnapshot(request);
-                            if (!"canvas".equals(request.entrySource()) || snapshot.isEmpty()) {
-                                return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.skillTypeDoesNotMatchAgentEntry")));
+                            if (CreationEntrySource.CANVAS.equals(request.entrySource()) && !snapshot.isEmpty()) {
+                                input.put("skillId", request.skillId());
+                                input.put("skill", Map.of("name", snapshot.get("name"), "targetType", snapshot.get("targetType"),
+                                        "instructions", snapshot.get("systemPrompt")));
+                                return callMainAgentWith(agentFactory.mainAgent(model, String.valueOf(snapshot.get("systemPrompt"))),
+                                        userId, session, input);
                             }
-                            input.put("skillId", request.skillId());
-                            input.put("skill", Map.of("name", snapshot.get("name"), "targetType", snapshot.get("targetType"), "instructions", snapshot.get("systemPrompt")));
-                            return callMainAgentWith(agentFactory.mainAgent(model, String.valueOf(snapshot.get("systemPrompt"))), userId, session, input);
-                        }));
+                            return Mono.error(exception);
+                        });
             }
             agent = agentFactory.mainAgent(model);
             return callMainAgentWith(agent, userId, session, input);
@@ -2356,10 +2468,12 @@ public class CreationAgentOrchestrator {
         if (request == null || !supports(request.entrySource())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidAgentEntry"));
         }
-        if (!StringUtils.hasText(request.message())) {
+        if (!isCanvasQuestionResume(request) && !StringUtils.hasText(request.message())) {
             throw new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.userMessageIsRequired"));
         }
-        if (StringUtils.hasText(request.skillId())
+        boolean hasSkillPayload = StringUtils.hasText(request.skillId())
+                || (request.skillIds() != null && !request.skillIds().isEmpty());
+        if (hasSkillPayload
                 && !"imagePage".equals(request.entrySource()) && !"videoPage".equals(request.entrySource()) && !"canvas".equals(request.entrySource())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidSkillEntry"));
         }
@@ -2730,8 +2844,8 @@ public class CreationAgentOrchestrator {
     private AgentChatRequest requestWithSessionId(AgentChatRequest request, String sessionId) {
         return new AgentChatRequest(sessionId, request.entrySource(), request.message(), request.canvasSnapshot(),
                 request.references(), request.attachments(), request.history(), request.creationSettings(),
-                request.skillId(), request.settingGraphNodeId(), request.settingGraphSkillSnapshot(), request.mode(),
-                request.approvalMode(), request.videoModelCapabilities());
+                request.skillId(), request.skillIds(), request.settingGraphNodeId(), request.settingGraphSkillSnapshot(),
+                request.mode(), request.approvalMode(), request.videoModelCapabilities(), request.resumeQuestionPayload());
     }
 
     /**
@@ -2759,10 +2873,16 @@ public class CreationAgentOrchestrator {
          * @param message SystemMessage 计划执行说明
          */
         private void setCompletion(String planStatus, SystemMessage message) {
-            completionStatus.set("canceled".equals(planStatus) ? "canceled"
-                    : "success".equals(planStatus) ? "success" : "failed");
-            completionMessage.set("success".equals(planStatus) ? "" : message.diagnostic());
-            completionSystemMessage.set("success".equals(planStatus) ? null : message);
+            String mapped = switch (planStatus == null ? "" : planStatus) {
+                case "canceled" -> "canceled";
+                case "waiting_user" -> "waiting_user";
+                case "success" -> "success";
+                default -> "failed";
+            };
+            completionStatus.set(mapped);
+            boolean clean = "success".equals(mapped) || "waiting_user".equals(mapped);
+            completionMessage.set("success".equals(mapped) ? "" : (message == null ? "" : message.diagnostic()));
+            completionSystemMessage.set(clean ? null : message);
         }
 
         /**

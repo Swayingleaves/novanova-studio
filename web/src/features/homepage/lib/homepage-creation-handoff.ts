@@ -31,6 +31,7 @@ export type HomepageCreationDraft = {
     creationMode: CreationMode;
     styles: CreationStyleOption[];
     skill: SkillOption | null;
+    skills?: SkillOption[];
     images: ReferenceImage[];
     videos: ReferenceVideo[];
     imageSettings?: HomepageImageSettings;
@@ -107,6 +108,7 @@ export function parseHomepageCreationDraft(value: unknown): HomepageCreationDraf
         creationMode: value.creationMode === "chat" ? "chat" : "agent",
         styles: Array.isArray(value.styles) ? value.styles.filter(isStyle) : [],
         skill: isSkill(value.skill) ? value.skill : null,
+        skills: Array.isArray(value.skills) ? value.skills.filter(isSkill) : undefined,
         images: Array.isArray(value.images) ? value.images.filter(isImage) : [],
         videos: Array.isArray(value.videos) ? value.videos.filter(isVideo) : [],
         imageSettings: readImageSettings(value.imageSettings),

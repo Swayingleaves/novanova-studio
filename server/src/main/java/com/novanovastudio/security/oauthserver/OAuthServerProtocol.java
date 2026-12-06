@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.util.StringUtils;
-import org.springframework.web.util.UriComponentsBuilder;
+import org.springframework.web.util.UriUtils;
 
 /**
  * 对外 OAuth2 授权码协议中可独立校验的规则。
@@ -29,8 +29,26 @@ public final class OAuthServerProtocol {
     /** 客户端标识格式：nv 加 32 位小写十六进制 */
     private static final java.util.regex.Pattern CLIENT_ID_PATTERN = java.util.regex.Pattern.compile("^nv[a-f0-9]{32}$");
 
-    /** 允许出现在授权请求中的范围。openid 只表示允许登录，不签发身份令牌 */
-    private static final Set<String> ALLOWED_SCOPES = Set.of("openid", "profile", "email");
+    /** 动态 MCP 客户端标识前缀 */
+    public static final String DYNAMIC_CLIENT_ID_PREFIX = "nvmcp_";
+
+    /** 动态 MCP 客户端标识格式：nvmcp_ 加 32 位小写十六进制 */
+    private static final java.util.regex.Pattern DYNAMIC_CLIENT_ID_PATTERN = java.util.regex.Pattern.compile("^nvmcp_[a-f0-9]{32}$");
+
+    /** PKCE code_challenge 允许的 base64url 字符格式 */
+    private static final java.util.regex.Pattern PKCE_CHALLENGE_PATTERN = java.util.regex.Pattern.compile("^[A-Za-z0-9_-]{43,128}$");
+
+    /** PKCE code_verifier 允许的 RFC 7636 非保留字符格式（含 . 与 ~） */
+    private static final java.util.regex.Pattern PKCE_VERIFIER_PATTERN = java.util.regex.Pattern.compile("^[A-Za-z0-9._~-]{43,128}$");
+
+    /** 合法 URI scheme 格式（RFC 3986） */
+    private static final java.util.regex.Pattern URI_SCHEME_PATTERN = java.util.regex.Pattern.compile("^[a-zA-Z][a-zA-Z0-9+.-]*$");
+
+    /** 禁止用作 OAuth 动态回调的危险 scheme */
+    private static final Set<String> BLOCKED_REDIRECT_SCHEMES = Set.of("javascript", "data", "vbscript", "file", "blob", "about", "mailto", "tel");
+
+    /** 允许出现在授权请求中的范围。openid 只表示允许登录，不签发身份令牌；mcp 表示远程 MCP 插件工具访问 */
+    private static final Set<String> ALLOWED_SCOPES = Set.of("openid", "profile", "email", "mcp");
 
     /** 单个客户端最多登记的回调地址数量 */
     private static final int MAX_REDIRECT_URIS = 10;
@@ -66,6 +84,121 @@ public final class OAuthServerProtocol {
             throw new OAuthProtocolException("invalid_scope", HttpStatus.BAD_REQUEST, "Unsupported scope");
         }
         return String.join(" ", granted);
+    }
+
+    /**
+     * 判断是否为动态注册的 MCP 公共客户端标识。
+     *
+     * @param clientId String 客户端标识
+     * @return boolean 是否为动态客户端标识
+     */
+    public static boolean isDynamicClientId(String clientId) {
+        return StringUtils.hasText(clientId) && DYNAMIC_CLIENT_ID_PATTERN.matcher(clientId.trim()).matches();
+    }
+
+    /**
+     * 校验 PKCE 挑战参数，仅支持 S256 算法。
+     *
+     * @param codeChallenge String 挑战摘要
+     * @param codeChallengeMethod String 挑战方法
+     * @throws OAuthProtocolException 挑战参数格式错误或方法不受支持时抛出
+     */
+    public static void validateCodeChallenge(String codeChallenge, String codeChallengeMethod) {
+        if (!StringUtils.hasText(codeChallenge)) {
+            if (StringUtils.hasText(codeChallengeMethod)) {
+                throw new OAuthProtocolException("invalid_request", HttpStatus.BAD_REQUEST, "code_challenge is required");
+            }
+            return;
+        }
+        if (!"S256".equals(codeChallengeMethod)) {
+            throw new OAuthProtocolException("invalid_request", HttpStatus.BAD_REQUEST, "Only S256 code_challenge_method is supported");
+        }
+        if (!PKCE_CHALLENGE_PATTERN.matcher(codeChallenge.trim()).matches()) {
+            throw new OAuthProtocolException("invalid_request", HttpStatus.BAD_REQUEST, "Invalid code_challenge");
+        }
+    }
+
+    /**
+     * 校验 PKCE code_verifier 与已保存的 S256 code_challenge 是否匹配。
+     *
+     * @param codeVerifier String 原始验证码
+     * @param codeChallenge String 已保存的挑战摘要
+     * @return boolean 是否校验通过
+     */
+    public static boolean verifyCodeVerifier(String codeVerifier, String codeChallenge) {
+        if (!StringUtils.hasText(codeVerifier) || !StringUtils.hasText(codeChallenge)) {
+            return false;
+        }
+        String verifier = codeVerifier.trim();
+        if (!PKCE_VERIFIER_PATTERN.matcher(verifier).matches()) {
+            return false;
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII));
+            String computed = Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+            return constantEquals(computed, codeChallenge.trim());
+        } catch (java.security.NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("当前 Java 环境不支持 SHA-256", exception);
+        }
+    }
+
+    /**
+     * 校验动态客户端注册提交的回调地址：允许 HTTPS、本机回环 HTTP(S) 及 RFC 8252 原生应用自定义协议（如 workbuddy://、cursor://）。
+     *
+     * @param redirectUris List<String> 回调地址列表
+     * @return List<String> 规范化后的回调地址列表
+     * @throws OAuthProtocolException 回调地址不合法时抛出
+     */
+    public static List<String> normalizeDynamicRedirectUris(List<String> redirectUris) {
+        if (redirectUris == null || redirectUris.isEmpty()) {
+            throw new OAuthProtocolException("invalid_redirect_uri", HttpStatus.BAD_REQUEST, "redirect_uris is required");
+        }
+        if (redirectUris.size() > MAX_REDIRECT_URIS) {
+            throw new OAuthProtocolException("invalid_redirect_uri", HttpStatus.BAD_REQUEST, "Too many redirect_uris");
+        }
+        List<String> normalized = new ArrayList<>();
+        for (String redirectUri : redirectUris) {
+            String value = redirectUri == null ? "" : redirectUri.trim();
+            if (!StringUtils.hasText(value) || value.length() > 512 || value.chars().anyMatch(Character::isWhitespace)) {
+                throw new OAuthProtocolException("invalid_redirect_uri", HttpStatus.BAD_REQUEST, "Invalid redirect_uri");
+            }
+            if (normalized.contains(value)) {
+                continue;
+            }
+            try {
+                URI uri = URI.create(value);
+                String scheme = uri.getScheme();
+                String host = uri.getHost();
+                if (!StringUtils.hasText(scheme)
+                        || !URI_SCHEME_PATTERN.matcher(scheme).matches()
+                        || BLOCKED_REDIRECT_SCHEMES.contains(scheme.toLowerCase(java.util.Locale.ROOT))
+                        || StringUtils.hasText(uri.getRawUserInfo())
+                        || StringUtils.hasText(uri.getRawFragment())) {
+                    throw new OAuthProtocolException("invalid_redirect_uri", HttpStatus.BAD_REQUEST, "Invalid redirect_uri");
+                }
+                boolean isHttps = "https".equalsIgnoreCase(scheme);
+                boolean isHttp = "http".equalsIgnoreCase(scheme);
+                if (isHttps) {
+                    if (!StringUtils.hasText(host)) {
+                        throw new OAuthProtocolException("invalid_redirect_uri", HttpStatus.BAD_REQUEST, "Invalid redirect_uri");
+                    }
+                } else if (isHttp) {
+                    boolean isLoopback = "localhost".equalsIgnoreCase(host)
+                            || "127.0.0.1".equals(host)
+                            || "::1".equals(host)
+                            || "[::1]".equals(host);
+                    if (!isLoopback) {
+                        throw new OAuthProtocolException("invalid_redirect_uri", HttpStatus.BAD_REQUEST, "Dynamic http redirect_uri must use loopback host");
+                    }
+                } else if (!StringUtils.hasText(host) && !StringUtils.hasText(uri.getRawPath())) {
+                    throw new OAuthProtocolException("invalid_redirect_uri", HttpStatus.BAD_REQUEST, "Invalid native app redirect_uri");
+                }
+            } catch (IllegalArgumentException exception) {
+                throw new OAuthProtocolException("invalid_redirect_uri", HttpStatus.BAD_REQUEST, "Invalid redirect_uri");
+            }
+            normalized.add(value);
+        }
+        return List.copyOf(normalized);
     }
 
     /**
@@ -144,11 +277,12 @@ public final class OAuthServerProtocol {
      * @return String 回调地址
      */
     public static String successCallback(String redirectUri, String code, String state) {
-        UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(redirectUri).queryParam("code", code);
+        StringBuilder query = new StringBuilder();
+        query.append("code=").append(UriUtils.encodeQueryParam(text(code), StandardCharsets.UTF_8));
         if (StringUtils.hasText(state)) {
-            builder.queryParam("state", state);
+            query.append("&state=").append(UriUtils.encodeQueryParam(state, StandardCharsets.UTF_8));
         }
-        return builder.build().encode().toUriString();
+        return appendQuery(redirectUri, query.toString());
     }
 
     /**
@@ -161,13 +295,27 @@ public final class OAuthServerProtocol {
      * @return String 回调地址
      */
     public static String errorCallback(String redirectUri, String error, String description, String state) {
-        UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(redirectUri)
-                .queryParam("error", error)
-                .queryParam("error_description", description);
+        StringBuilder query = new StringBuilder();
+        query.append("error=").append(UriUtils.encodeQueryParam(text(error), StandardCharsets.UTF_8));
+        query.append("&error_description=").append(UriUtils.encodeQueryParam(description == null ? "" : description, StandardCharsets.UTF_8));
         if (StringUtils.hasText(state)) {
-            builder.queryParam("state", state);
+            query.append("&state=").append(UriUtils.encodeQueryParam(state, StandardCharsets.UTF_8));
         }
-        return builder.build().encode().toUriString();
+        return appendQuery(redirectUri, query.toString());
+    }
+
+    /** 保留原回调地址的已编码部分（如 %3A），仅在末尾追加新查询参数。 */
+    private static String appendQuery(String redirectUri, String query) {
+        String base = text(redirectUri);
+        String separator;
+        if (!base.contains("?")) {
+            separator = "?";
+        } else if (base.endsWith("?") || base.endsWith("&")) {
+            separator = "";
+        } else {
+            separator = "&";
+        }
+        return base + separator + query;
     }
 
     /**

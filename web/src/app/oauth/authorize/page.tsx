@@ -10,13 +10,27 @@ import { useSearchParams } from "next/navigation";
 import { Button } from "antd";
 import { CircleAlert, LoaderCircle } from "lucide-react";
 
-/** 只允许跳回 http(s) 回调，避免授权结果被带到站内路径。 */
+const BLOCKED_CALLBACK_SCHEMES = new Set(["javascript:", "data:", "vbscript:", "file:", "blob:", "about:", "mailto:", "tel:"]);
+
+/** 只允许跳回安全的外部回调（http(s) 或原生桌面端协议如 workbuddy://），避免跳回站内或危险协议。 */
 const externalCallback = (value: string) => {
     try {
         const url = new URL(value);
-        return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : "";
+        if (BLOCKED_CALLBACK_SCHEMES.has(url.protocol.toLowerCase())) {
+            return "";
+        }
+        return /^[a-z][a-z0-9+.-]*:$/i.test(url.protocol) ? url.toString() : "";
     } catch {
         return "";
+    }
+};
+
+const isHttpCallback = (value: string) => {
+    try {
+        const protocol = new URL(value).protocol.toLowerCase();
+        return protocol === "https:" || protocol === "http:";
+    } catch {
+        return false;
     }
 };
 
@@ -36,9 +50,11 @@ function OAuthAuthorizeContent() {
     const hydrateSession = useUserStore((state) => state.hydrateSession);
     const hydrated = useUserStore((state) => state.hydrated);
     const user = useUserStore((state) => state.user);
+    const userId = user?.id ?? "";
     const [request, setRequest] = useState<OAuthAuthorizationRequestView | null>(null);
     const [errorMessage, setErrorMessage] = useState("");
     const [submitting, setSubmitting] = useState<"allow" | "deny" | "">("");
+    const [completedCallback, setCompletedCallback] = useState("");
 
     useEffect(() => {
         hydrateSession();
@@ -51,7 +67,7 @@ function OAuthAuthorizeContent() {
     }, [hydrated, requestId, user]);
 
     useEffect(() => {
-        if (!hydrated || !user || !requestId) return;
+        if (!hydrated || !userId || !requestId || completedCallback) return;
         let cancelled = false;
         void getOAuthAuthorizationRequest(requestId)
             .then((view) => {
@@ -63,7 +79,7 @@ function OAuthAuthorizeContent() {
         return () => {
             cancelled = true;
         };
-    }, [hydrated, requestId, translate, user]);
+    }, [completedCallback, hydrated, requestId, translate, userId]);
 
     const finish = async (decision: "allow" | "deny") => {
         setSubmitting(decision);
@@ -72,9 +88,16 @@ function OAuthAuthorizeContent() {
             const callback = externalCallback(result.redirectUrl);
             if (!callback) {
                 setErrorMessage(translate("auth.externalAuthorizationFailed"));
+                setSubmitting("");
                 return;
             }
-            window.location.replace(callback);
+            if (isHttpCallback(callback)) {
+                window.location.replace(callback);
+                return;
+            }
+            setCompletedCallback(callback);
+            setSubmitting("");
+            window.location.href = callback;
         } catch (error) {
             setErrorMessage(error instanceof Error ? error.message : translate("auth.externalAuthorizationFailed"));
             setSubmitting("");
@@ -101,10 +124,18 @@ function OAuthAuthorizeContent() {
                     </div>
                 </div>
                 {request.displayContent ? <p className="studio-subtitle mt-5 whitespace-pre-wrap break-words text-sm leading-6">{request.displayContent}</p> : null}
-                <div className="mt-6 flex flex-col gap-3">
-                    <Button type="primary" size="large" block loading={submitting === "allow"} disabled={submitting === "deny"} onClick={() => void finish("allow")}>{translate("auth.externalAuthorizationAllow")}</Button>
-                    <Button size="large" block loading={submitting === "deny"} disabled={submitting === "allow"} onClick={() => void finish("deny")}>{translate("auth.externalAuthorizationDeny")}</Button>
-                </div>
+                {completedCallback ? (
+                    <div className="mt-6 flex flex-col gap-3">
+                        <p className="text-sm font-medium text-[var(--studio-ink)]">{translate("auth.externalAuthorizationCompletedTitle")}</p>
+                        <p className="studio-subtitle text-xs leading-5">{translate("auth.externalAuthorizationCompletedHint", { value0: request.displayName })}</p>
+                        <Button type="primary" size="large" block href={completedCallback}>{translate("auth.externalAuthorizationOpenApp", { value0: request.displayName })}</Button>
+                    </div>
+                ) : (
+                    <div className="mt-6 flex flex-col gap-3">
+                        <Button type="primary" size="large" block loading={submitting === "allow"} disabled={submitting === "deny"} onClick={() => void finish("allow")}>{translate("auth.externalAuthorizationAllow")}</Button>
+                        <Button size="large" block loading={submitting === "deny"} disabled={submitting === "allow"} onClick={() => void finish("deny")}>{translate("auth.externalAuthorizationDeny")}</Button>
+                    </div>
+                )}
             </section>
         </main>
     );

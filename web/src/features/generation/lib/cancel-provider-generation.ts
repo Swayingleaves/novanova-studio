@@ -19,7 +19,7 @@ type ConfirmModal = {
 
 /** 图片或视频任务是否已经把生成请求发往供应商且尚未结束。 */
 export function isSubmittedMediaTask(task: Pick<ServerAiTask, "taskType" | "status" | "providerRequestSent">) {
-    return (task.taskType === "image" || task.taskType === "video")
+    return (task.taskType === "image" || task.taskType === "video" || task.taskType === "audio")
         && (task.status === "pending" || task.status === "running")
         && task.providerRequestSent === true;
 }

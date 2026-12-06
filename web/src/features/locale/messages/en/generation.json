@@ -46,6 +46,8 @@
     "skill": "Skill: {value0}",
     "styleAlreadySelected": "Style already selected",
     "agentReady": "Agent ready",
+    "hideSnow": "Hide snow",
+    "showSnow": "Show snow",
     "agentModeShort": "Agent",
     "chatModeShort": "Chat",
     "switchToChatMode": "Switch to Chat mode: skip Agent planning and refine, generate directly",

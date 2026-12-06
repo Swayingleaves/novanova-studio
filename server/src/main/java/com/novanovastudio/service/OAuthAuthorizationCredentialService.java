@@ -10,6 +10,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.stereotype.Service;
@@ -35,6 +36,15 @@ public class OAuthAuthorizationCredentialService {
     /** 访问令牌有效期 */
     public static final Duration ACCESS_TOKEN_EXPIRE_DURATION = Duration.ofMinutes(10);
 
+    /** MCP 插件访问令牌有效期 */
+    public static final Duration MCP_ACCESS_TOKEN_EXPIRE_DURATION = Duration.ofHours(2);
+
+    /** 刷新令牌有效期 */
+    public static final Duration REFRESH_TOKEN_EXPIRE_DURATION = Duration.ofDays(30);
+
+    /** 动态注册客户端有效期 */
+    public static final Duration DYNAMIC_CLIENT_EXPIRE_DURATION = Duration.ofDays(90);
+
     /** 随机字节数 */
     private static final int RANDOM_BYTES = 32;
 
@@ -46,6 +56,12 @@ public class OAuthAuthorizationCredentialService {
 
     /** 访问令牌键前缀 */
     private static final String ACCESS_TOKEN_KEY_PREFIX = "novanova:oauth-server:access:";
+
+    /** 刷新令牌键前缀 */
+    private static final String REFRESH_TOKEN_KEY_PREFIX = "novanova:oauth-server:refresh:";
+
+    /** 动态客户端键前缀 */
+    private static final String DYNAMIC_CLIENT_KEY_PREFIX = "novanova:oauth-server:dynamic-client:";
 
     /** 安全随机数生成器 */
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
@@ -124,8 +140,19 @@ public class OAuthAuthorizationCredentialService {
      * @return Mono<String> 访问令牌
      */
     public Mono<String> saveAccessToken(IssuedAccessToken token) {
+        return saveAccessToken(token, ACCESS_TOKEN_EXPIRE_DURATION);
+    }
+
+    /**
+     * 保存指定有效期的访问令牌。
+     *
+     * @param token IssuedAccessToken 访问令牌内容
+     * @param duration Duration 有效期
+     * @return Mono<String> 访问令牌
+     */
+    public Mono<String> saveAccessToken(IssuedAccessToken token, Duration duration) {
         String accessToken = randomToken();
-        return save(ACCESS_TOKEN_KEY_PREFIX, accessToken, JSON.toJSONString(token), ACCESS_TOKEN_EXPIRE_DURATION).thenReturn(accessToken);
+        return save(ACCESS_TOKEN_KEY_PREFIX, accessToken, JSON.toJSONString(token), duration).thenReturn(accessToken);
     }
 
     /**
@@ -140,6 +167,59 @@ public class OAuthAuthorizationCredentialService {
         }
         return redisTemplate.opsForValue().get(ACCESS_TOKEN_KEY_PREFIX + sha256(accessToken.trim()))
                 .map(value -> JSON.parseObject(value, IssuedAccessToken.class));
+    }
+
+    /**
+     * 保存刷新令牌。
+     *
+     * @param token IssuedRefreshToken 刷新令牌内容
+     * @return Mono<String> 刷新令牌
+     */
+    public Mono<String> saveRefreshToken(IssuedRefreshToken token) {
+        String refreshToken = randomToken();
+        return save(REFRESH_TOKEN_KEY_PREFIX, refreshToken, JSON.toJSONString(token), REFRESH_TOKEN_EXPIRE_DURATION).thenReturn(refreshToken);
+    }
+
+    /**
+     * 原子消费刷新令牌。
+     *
+     * @param refreshToken String 刷新令牌
+     * @return Mono<IssuedRefreshToken> 刷新令牌内容，不存在或已使用时为空
+     */
+    public Mono<IssuedRefreshToken> consumeRefreshToken(String refreshToken) {
+        if (!StringUtils.hasText(refreshToken)) {
+            return Mono.empty();
+        }
+        return redisTemplate.opsForValue().getAndDelete(REFRESH_TOKEN_KEY_PREFIX + sha256(refreshToken.trim()))
+                .map(value -> JSON.parseObject(value, IssuedRefreshToken.class));
+    }
+
+    /**
+     * 保存动态注册的 MCP 客户端。
+     *
+     * @param client DynamicOAuthClient 动态客户端信息
+     * @return Mono<Void> 完成信号
+     */
+    public Mono<Void> saveDynamicClient(DynamicOAuthClient client) {
+        return redisTemplate.opsForValue()
+                .set(DYNAMIC_CLIENT_KEY_PREFIX + client.clientId(), JSON.toJSONString(client), DYNAMIC_CLIENT_EXPIRE_DURATION)
+                .flatMap(saved -> saved
+                        ? Mono.empty()
+                        : Mono.error(new BusinessException(ErrorCode.SYSTEM_ERROR, SystemMessage.of("business.oauthCredentialSaveFailed"))));
+    }
+
+    /**
+     * 读取动态注册的 MCP 客户端。
+     *
+     * @param clientId String 客户端标识
+     * @return Mono<DynamicOAuthClient> 动态客户端信息，不存在时为空
+     */
+    public Mono<DynamicOAuthClient> readDynamicClient(String clientId) {
+        if (!StringUtils.hasText(clientId)) {
+            return Mono.empty();
+        }
+        return redisTemplate.opsForValue().get(DYNAMIC_CLIENT_KEY_PREFIX + clientId.trim())
+                .map(value -> JSON.parseObject(value, DynamicOAuthClient.class));
     }
 
     /**
@@ -193,8 +273,16 @@ public class OAuthAuthorizationCredentialService {
      * @param state 授权状态
      * @param scope 授权范围
      * @param displayName 应用名称
+     * @param codeChallenge PKCE 挑战摘要
+     * @param codeChallengeMethod PKCE 挑战方法
      */
-    public record PendingAuthorization(String clientId, String redirectUri, String state, String scope, String displayName) {
+    public record PendingAuthorization(String clientId, String redirectUri, String state, String scope, String displayName,
+                                       String codeChallenge, String codeChallengeMethod) {
+
+        /** 兼容无 PKCE 的构造方式。 */
+        public PendingAuthorization(String clientId, String redirectUri, String state, String scope, String displayName) {
+            this(clientId, redirectUri, state, scope, displayName, null, null);
+        }
     }
 
     /**
@@ -204,8 +292,14 @@ public class OAuthAuthorizationCredentialService {
      * @param redirectUri 回调地址
      * @param userId 用户 ID
      * @param scope 授权范围
+     * @param codeChallenge PKCE 挑战摘要
      */
-    public record IssuedCode(String clientId, String redirectUri, long userId, String scope) {
+    public record IssuedCode(String clientId, String redirectUri, long userId, String scope, String codeChallenge) {
+
+        /** 兼容无 PKCE 的构造方式。 */
+        public IssuedCode(String clientId, String redirectUri, long userId, String scope) {
+            this(clientId, redirectUri, userId, scope, null);
+        }
     }
 
     /**
@@ -216,5 +310,25 @@ public class OAuthAuthorizationCredentialService {
      * @param scope 授权范围
      */
     public record IssuedAccessToken(String clientId, long userId, String scope) {
+    }
+
+    /**
+     * 已签发的刷新令牌。
+     *
+     * @param clientId 客户端标识
+     * @param userId 用户 ID
+     * @param scope 授权范围
+     */
+    public record IssuedRefreshToken(String clientId, long userId, String scope) {
+    }
+
+    /**
+     * 动态注册的 MCP 客户端。
+     *
+     * @param clientId 客户端标识
+     * @param clientName 客户端名称
+     * @param redirectUris 允许的回调地址列表
+     */
+    public record DynamicOAuthClient(String clientId, String clientName, List<String> redirectUris) {
     }
 }

@@ -7,7 +7,10 @@ import { AtSign, Clapperboard, MessageSquarePlus, Sparkles, X } from "lucide-rea
 import { useTranslation } from "@/features/locale/use-translation";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { updateAgentSessionSkills } from "@/features/canvas/api/agent";
+import { AgentSkillChips, AgentSkillSelector, resolveSelectedSkillsByIds } from "@/features/skill-market/components/agent-skill-selector";
 import { chatComicDramaAgent, getComicDramaAgentHistory, resetComicDramaAgentSession, type ComicDramaShotDurationLevel } from "@/services/api/comic-drama";
+import { listSkills, type SkillOption } from "@/services/api/server";
 import {
     NanaApprovalCard,
     NanaChatBubble,
@@ -90,9 +93,36 @@ export function ComicDramaAgentPanel({
     const [draft, setDraft] = useState("");
     const [model, setModel] = useState("");
     const [quickMenuOpen, setQuickMenuOpen] = useState(false);
+    const [sessionId, setSessionId] = useState("");
+    const [skillOptions, setSkillOptions] = useState<SkillOption[]>([]);
+    const [skillLoading, setSkillLoading] = useState(false);
+    const [persistedSkillIds, setPersistedSkillIds] = useState<number[]>([]);
+    const [selectedSkills, setSelectedSkills] = useState<SkillOption[]>([]);
     const scrollRef = useRef<HTMLDivElement>(null);
 
     const projectId = workspace?.projectId;
+
+    const refreshSkills = useCallback(async () => {
+        setSkillLoading(true);
+        try {
+            const result = await listSkills("general");
+            setSkillOptions(result.skills || []);
+        } catch {
+            // 保留已有列表
+        } finally {
+            setSkillLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        void refreshSkills();
+    }, [refreshSkills]);
+
+    useEffect(() => {
+        if (!persistedSkillIds.length || !skillOptions.length) return;
+        setSelectedSkills(resolveSelectedSkillsByIds(persistedSkillIds, skillOptions));
+        setPersistedSkillIds([]);
+    }, [persistedSkillIds, skillOptions]);
 
     useEffect(() => {
         if (!model && config.textModel) {
@@ -107,10 +137,18 @@ export function ComicDramaAgentPanel({
         setAnimatingMsgId(null);
         getComicDramaAgentHistory(projectId)
             .then((res) => {
-                if (!cancelled) setMessages(res.messages || []);
+                if (cancelled) return;
+                setSessionId(res.sessionId || "");
+                setMessages(res.messages || []);
+                setPersistedSkillIds(res.skillIds || []);
+                if (!(res.skillIds || []).length) setSelectedSkills([]);
             })
             .catch(() => {
-                if (!cancelled) setMessages([]);
+                if (!cancelled) {
+                    setSessionId("");
+                    setMessages([]);
+                    setSelectedSkills([]);
+                }
             })
             .finally(() => {
                 if (!cancelled) setLoadingHistory(false);
@@ -206,7 +244,9 @@ export function ComicDramaAgentPanel({
                 mentionedShotIds: currentMentions.length > 0 ? currentMentions : undefined,
                 message: text,
                 model: model || config.textModel || undefined,
+                skillIds: selectedSkills.map((item) => item.id),
             });
+            setSessionId(response.sessionId || sessionId);
             const meta = JSON.stringify({
                 appliedEdits: response.appliedEdits,
                 suggestions: response.suggestions,
@@ -236,8 +276,11 @@ export function ComicDramaAgentPanel({
     const handleReset = async () => {
         if (!projectId || sending) return;
         try {
-            await resetComicDramaAgentSession(projectId);
+            const reset = await resetComicDramaAgentSession(projectId);
+            setSessionId(reset.sessionId || "");
             setMessages([]);
+            setSelectedSkills([]);
+            setPersistedSkillIds([]);
             setAnimatingMsgId(null);
             clearAgentEvents();
             onClearMentions();
@@ -417,6 +460,16 @@ export function ComicDramaAgentPanel({
                             <AtSign className="size-3 shrink-0 opacity-70" />
                             <span>引用当前镜</span>
                         </button>
+                        <AgentSkillChips
+                            selectedSkills={selectedSkills}
+                            onRemove={(id) => {
+                                const next = selectedSkills.filter((item) => item.id !== id);
+                                setSelectedSkills(next);
+                                if (sessionId) {
+                                    void updateAgentSessionSkills({ sessionId, skillIds: next.map((item) => item.id) }).catch(() => undefined);
+                                }
+                            }}
+                        />
                         {mentionedShotIds.map((shotId) => {
                             const shot = episodeShots.find((item) => item.id === shotId);
                             if (!shot) return null;
@@ -444,7 +497,22 @@ export function ComicDramaAgentPanel({
                     </>
                 }
                 leftControls={
-                    <Popover
+                    <div className="flex items-center gap-1">
+                        <AgentSkillSelector
+                            skillOptions={skillOptions}
+                            selectedSkills={selectedSkills}
+                            loading={skillLoading}
+                            disabled={sending}
+                            defaultImportTargetType="general"
+                            onChange={(next) => {
+                                setSelectedSkills(next);
+                                if (sessionId) {
+                                    void updateAgentSessionSkills({ sessionId, skillIds: next.map((item) => item.id) }).catch(() => undefined);
+                                }
+                            }}
+                            onRefreshSkills={refreshSkills}
+                        />
+                        <Popover
                         open={quickMenuOpen}
                         onOpenChange={setQuickMenuOpen}
                         trigger="click"
@@ -476,6 +544,7 @@ export function ComicDramaAgentPanel({
                             </button>
                         </Tooltip>
                     </Popover>
+                    </div>
                 }
                 contextUsage={contextUsage}
                 rightControls={

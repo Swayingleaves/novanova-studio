@@ -17,6 +17,8 @@ import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentEventEmitter;
 import com.novanovastudio.agent.AgentSessionService;
 import com.novanovastudio.agent.AgentTaskOrchestrator;
+import com.novanovastudio.agent.AgentWorkspaceDocService;
+import com.novanovastudio.agent.CanvasAgenticRunner;
 import com.novanovastudio.agent.CreationAgentOrchestrator;
 import com.novanovastudio.agent.CreationEntrySource;
 import com.novanovastudio.agent.AgentToolResultRelay;
@@ -26,17 +28,23 @@ import com.novanovastudio.agent.dto.AgentChatRequest;
 import com.novanovastudio.agent.dto.AgentReplayToolsRequest;
 import com.novanovastudio.agent.dto.AgentRequestStatusResponse;
 import com.novanovastudio.agent.dto.AgentSessionHistoryMessage;
+import com.novanovastudio.agent.dto.AgentTimelineItem;
+import com.novanovastudio.agent.dto.AgentWorkspaceDoc;
 import com.novanovastudio.agent.dto.CreationAgentChatResponse;
+import com.novanovastudio.agent.dto.CreationSettings;
 import com.novanovastudio.agent.dto.AgentEvent;
 import com.novanovastudio.agent.dto.AgentToolResult;
 import com.novanovastudio.common.ApiResponse;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.dto.SkillDtos;
 import com.novanovastudio.repository.CreationAgentRequestRepository;
 import com.novanovastudio.security.CurrentUserProvider;
+import com.novanovastudio.service.SkillPromptAssembler;
 import jakarta.validation.Valid;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -69,6 +77,10 @@ public class AgentController {
     private final AgentToolResultRelay toolResultRelay;
     private final CreationAgentRequestRepository creationAgentRequestRepository;
     private final CurrentUserProvider currentUserProvider;
+    /** 技能装配服务，延迟注入或构造注入均可，查询/保存会话技能时使用。 */
+    private final SkillPromptAssembler skillPromptAssembler;
+    /** 工作区文档服务。 */
+    private final AgentWorkspaceDocService workspaceDocService;
     /** AgentScope任务编排器，延迟获取避免与CreationAgentOrchestrator形成构造器循环 */
     private final ObjectProvider<AgentTaskOrchestrator> agentTaskOrchestratorProvider;
 
@@ -102,6 +114,156 @@ public class AgentController {
                 .flatMap(userId -> teamTaskScopeService.requireSessionAccess(userId, sessionId)
                         .then(agentSessionService.getSessionHistory(userId, sessionId)))
                 .map(ApiResponse::ok);
+    }
+
+    /**
+     * 查询会话已绑定的启用技能列表。
+     *
+     * @param sessionId String 会话标识
+     * @return Mono<ApiResponse<List<SkillDtos.SkillOption>>> 会话绑定的技能列表
+     */
+    @GetMapping("/getSessionSkills")
+    public Mono<ApiResponse<List<SkillDtos.SkillOption>>> getSessionSkills(@RequestParam String sessionId) {
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> teamTaskScopeService.requireSessionAccess(userId, sessionId)
+                        .then(agentSessionService.getSessionSkillIds(userId, sessionId))
+                        .flatMap(skillIds -> skillPromptAssembler.loadSessionSkillOptions(userId, skillIds)))
+                .map(ApiResponse::ok);
+    }
+
+    /**
+     * 更新会话绑定的技能列表。
+     *
+     * @param request UpdateSessionSkillsRequest 会话技能绑定请求
+     * @return Mono<ApiResponse<List<Long>>> 校验后的技能ID列表
+     */
+    @PostMapping("/updateSessionSkills")
+    public Mono<ApiResponse<List<Long>>> updateSessionSkills(@Valid @RequestBody UpdateSessionSkillsRequest request) {
+        if (request == null || request.sessionId() == null || request.sessionId().isBlank()) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, "会话标识不能为空"));
+        }
+        String entry = CreationEntrySource.supported(request.entrySource()) ? request.entrySource() : CreationEntrySource.CANVAS;
+        List<Long> normalized = skillPromptAssembler.normalizeNumericIds(request.skillIds() == null ? List.of() : request.skillIds());
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> teamTaskScopeService.requireSessionAccess(userId, request.sessionId())
+                        .then(skillPromptAssembler.resolve(userId, entry, normalized, false))
+                        .then(agentSessionService.updateSessionSkillIds(userId, request.sessionId(), normalized))
+                        .thenReturn(ApiResponse.ok(normalized)));
+    }
+
+    /** 会话技能绑定请求。 */
+    public record UpdateSessionSkillsRequest(String sessionId, String entrySource, List<Long> skillIds) {
+    }
+
+    /**
+     * 查询画布会话的持久化状态（时间线事件、工作区文档及挂起的多步提问卡片）。
+     *
+     * @param sessionId String 会话标识
+     * @return Mono<ApiResponse<CanvasAgentStateResponse>> 画布会话状态
+     */
+    @GetMapping("/getCanvasAgentState")
+    public Mono<ApiResponse<CanvasAgentStateResponse>> getCanvasAgentState(@RequestParam String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, "会话标识不能为空"));
+        }
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> teamTaskScopeService.requireSessionAccess(userId, sessionId)
+                        .then(Mono.zip(
+                                agentSessionService.getOrCreateSession(userId, sessionId, CreationEntrySource.CANVAS)
+                                        .onErrorResume(err -> Mono.empty()),
+                                workspaceDocService.listDocs(userId, sessionId))))
+                .map(tuple -> {
+                    var session = tuple.getT1();
+                    List<AgentTimelineItem> timeline = session.timeline() == null ? List.of() : session.timeline();
+                    Map<String, Object> suspendedQuestion = parseSuspendedQuestion(session.suspendedState());
+                    return ApiResponse.ok(new CanvasAgentStateResponse(timeline, tuple.getT2(), suspendedQuestion));
+                })
+                .defaultIfEmpty(ApiResponse.ok(new CanvasAgentStateResponse(List.of(), List.of(), null)));
+    }
+
+    /**
+     * 提交画布 ask_user_questions 多步提问回答，从挂起断点唤醒继续执行。
+     *
+     * @param request SubmitQuestionAnswersRequest 提问答案提交请求
+     * @return Mono<ApiResponse<CreationAgentChatResponse>> 排队恢复状态
+     */
+    @PostMapping("/submitQuestionAnswers")
+    public Mono<ApiResponse<CreationAgentChatResponse>> submitQuestionAnswers(
+            @RequestBody SubmitQuestionAnswersRequest request) {
+        if (request == null || request.sessionId() == null || request.sessionId().isBlank()) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, "会话标识不能为空"));
+        }
+        java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        payload.put("callId", request.callId() == null ? "" : request.callId());
+        payload.put("skipped", Boolean.TRUE.equals(request.skipped()));
+        payload.put("answers", request.answers() == null ? List.of() : request.answers());
+
+        AgentChatRequest chatRequest = new AgentChatRequest(
+                request.sessionId(),
+                CreationEntrySource.CANVAS,
+                "",
+                request.canvasSnapshot(),
+                List.of(),
+                List.of(),
+                List.of(),
+                request.creationSettings(),
+                request.skillId(),
+                request.skillIds(),
+                null,
+                null,
+                "agent",
+                request.approvalMode(),
+                null,
+                payload);
+        log.info("画布多步提问回答恢复: sessionId={}, callId={}, skipped={}",
+                request.sessionId(), request.callId(), Boolean.TRUE.equals(request.skipped()));
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> teamTaskScopeService.requireSessionAccess(userId, request.sessionId())
+                        .then(creationAgentOrchestrator.submitQuestionAnswers(userId, chatRequest)))
+                .map(ApiResponse::ok);
+    }
+
+    private Map<String, Object> parseSuspendedQuestion(String suspendedJson) {
+        if (suspendedJson == null || suspendedJson.isBlank()) {
+            return null;
+        }
+        try {
+            CanvasAgenticRunner.SuspendedStateSnapshot snapshot =
+                    JSON.parseObject(suspendedJson, CanvasAgenticRunner.SuspendedStateSnapshot.class);
+            if (snapshot == null || snapshot.questions() == null || snapshot.questions().isEmpty()) {
+                return null;
+            }
+            java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+            result.put("requestId", snapshot.requestId());
+            result.put("callId", snapshot.callId());
+            result.put("questions", snapshot.questions());
+            return result;
+        } catch (Exception exception) {
+            log.warn("解析画布挂起提问失败: {}", exception.getMessage());
+            return null;
+        }
+    }
+
+    /** 画布会话状态响应。 */
+    public record CanvasAgentStateResponse(
+            List<AgentTimelineItem> timeline,
+            List<AgentWorkspaceDoc> workspaceDocs,
+            Map<String, Object> suspendedQuestion
+    ) {
+    }
+
+    /** 提交提问卡片回答请求。 */
+    public record SubmitQuestionAnswersRequest(
+            String sessionId,
+            String callId,
+            Boolean skipped,
+            List<Map<String, Object>> answers,
+            Map<String, Object> canvasSnapshot,
+            CreationSettings creationSettings,
+            String approvalMode,
+            String skillId,
+            List<String> skillIds
+    ) {
     }
 
     /**

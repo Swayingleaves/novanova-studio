@@ -18,8 +18,8 @@ import { cloneImageSizeMappings } from "@/features/generation/lib/image-size-map
 import type { ImageResolution } from "@/features/generation/lib/image-size-mappings";
 import { refreshModelConfigurationSnapshot } from "../lib/model-configuration-refresh";
 
-export type ApiCallFormat = "openai" | "nana" | "newapi" | "evolink" | "gemini" | "agnes" | "anthropic" | "seedance" | "minimax" | "custom";
-export type ModelCapability = "image" | "video" | "text";
+export type ApiCallFormat = "openai" | "openrouter" | "nana" | "newapi" | "evolink" | "gemini" | "agnes" | "anthropic" | "seedance" | "minimax" | "custom";
+export type ModelCapability = "image" | "video" | "text" | "audio";
 export type ModelCreditUnit = "generation" | "second";
 export type VideoGenerationMode = "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video";
 export type VideoResolution = "auto" | "480p" | "720p" | "768p" | "1080p" | "1088p" | "1440p" | "2k" | "4k";
@@ -62,8 +62,12 @@ export type CustomModelGroupConfig = {
     aiQueryPrompt: string;
     queryResponseExample: string;
     queryResultPath: string;
-    /** 仅图片能力使用：true为异步（提交响应取出任务ID后轮询查询接口），缺省或false为同步；视频沿用查询字段非空即异步的判断。 */
+    /** 图片和音频能力使用：true为异步（提交响应取出任务ID后轮询查询接口），缺省或false为同步；视频沿用查询字段非空即异步的判断。 */
     asyncQuery?: boolean | null;
+    /** 音频返回格式。 */
+    audioResponseFormat?: "mp3" | "pcm" | "wav" | null;
+    /** 音频结果交付：binary 为响应体直接是音频，json 为按结果路径解析。 */
+    audioResultDelivery?: "binary" | "json" | null;
     videoGenerationConstraints?: VideoGenerationConstraints | null;
 };
 export type VideoModelBillingConfiguration = {
@@ -91,6 +95,9 @@ export const createModelCapabilityOptions = (translator: typeof translate = tran
         { value: "image-to-video", get label() { return translator("settings.imageToVideo"); } },
         { value: "reference-to-video", get label() { return translator("settings.universalReference"); } },
         { value: "first-last-frame-to-video", get label() { return translator("settings.nativeFirstAndLastFrames"); } },
+    ],
+    audio: [
+        { value: "text-to-speech", get label() { return translator("settings.textToSpeech"); } },
     ],
 });
 
@@ -120,6 +127,7 @@ export type AiConfig = {
     /** 系统配置的默认视频模型（新建对话时恢复用，不随用户临时切换改变）。 */
     defaultVideoModel?: string;
     textModel: string;
+    audioModel: string;
     agentModel: string;
     videoSeconds: string;
     vquality: string;
@@ -133,6 +141,7 @@ export type AiConfig = {
     imageModels: string[];
     videoModels: string[];
     textModels: string[];
+    audioModels: string[];
     modelCapabilities: ModelCapabilityConfig[];
     videoModelBillingConfigurations: VideoModelBillingConfiguration[];
     modelDisplayNames: Record<string, string>;
@@ -192,6 +201,7 @@ export const defaultConfig: AiConfig = {
     defaultImageModel: "",
     defaultVideoModel: "",
     textModel: "",
+    audioModel: "",
     agentModel: "",
     videoSeconds: "5",
     vquality: "720p",
@@ -204,6 +214,7 @@ export const defaultConfig: AiConfig = {
     imageModels: [],
     videoModels: [],
     textModels: [],
+    audioModels: [],
     modelCapabilities: [],
     videoModelBillingConfigurations: [],
     modelDisplayNames: {},
@@ -439,6 +450,7 @@ export function buildApiUrl(baseUrl: string, path: string) {
 }
 
 export function defaultBaseUrlForApiFormat(apiFormat: ApiCallFormat) {
+    if (apiFormat === "openrouter") return "https://openrouter.ai/api/v1";
     if (apiFormat === "nana") return "https://api.novanovastudio.cn/v1";
     if (apiFormat === "newapi") return "";
     if (apiFormat === "evolink") return "https://api.evolink.ai/v1";
@@ -584,11 +596,13 @@ function normalizeConfig(config: Partial<AiConfig> = {}): AiConfig {
     next.imageModels = sortModelOptions(normalizeCapabilityList(next.imageModels, next.models, channels), next);
     next.videoModels = sortModelOptions(normalizeCapabilityList(next.videoModels, next.models, channels), next);
     next.textModels = sortModelOptions(normalizeCapabilityList(next.textModels, next.models, channels), next);
+    next.audioModels = sortModelOptions(normalizeCapabilityList(next.audioModels, next.models, channels), next);
     next.imageModel = normalizeSelectedModel(next.imageModel, next.imageModels, channels);
     next.videoModel = normalizeSelectedModel(next.videoModel, next.videoModels, channels);
     next.defaultImageModel = normalizeSelectedModel(next.defaultImageModel, next.imageModels, channels) || next.imageModel;
     next.defaultVideoModel = normalizeSelectedModel(next.defaultVideoModel, next.videoModels, channels) || next.videoModel;
     next.textModel = normalizeSelectedModel(next.textModel, next.textModels, channels);
+    next.audioModel = normalizeSelectedModel(next.audioModel, next.audioModels, channels);
     next.model = normalizeSelectedModel(next.model, next.models, channels) || next.imageModel || next.textModel || next.videoModel;
     next.agentModel = normalizeSelectedModel(next.agentModel, next.textModels, channels) || next.textModel;
     next.baseUrl = next.baseUrl || channels[0]?.baseUrl || "";
@@ -614,11 +628,13 @@ export function configFromModelConfigs(channels: ModelChannel[], modelConfigs: S
         imageModels: valuesByType("image"),
         videoModels: valuesByType("video"),
         textModels: valuesByType("text"),
+        audioModels: valuesByType("audio"),
         imageModel: defaultByType("image"),
         videoModel: defaultByType("video"),
         defaultImageModel: defaultByType("image"),
         defaultVideoModel: defaultByType("video"),
         textModel: defaultByType("text"),
+        audioModel: defaultByType("audio"),
         modelCapabilities: modelConfigs.map((item) => ({
             model: `${item.channelId}${CHANNEL_MODEL_SEPARATOR}${item.modelName}`,
             capabilities: item.capabilities,
@@ -690,11 +706,13 @@ function configFromServerModels(modelList: ServerAiModelList | null) {
         imageModels: modelList?.imageModels || [],
         videoModels: modelList?.videoModels || [],
         textModels: modelList?.textModels || [],
+        audioModels: modelList?.audioModels || [],
         imageModel: defaultByType("image"),
         videoModel: defaultByType("video"),
         defaultImageModel: defaultByType("image"),
         defaultVideoModel: defaultByType("video"),
         textModel: defaultByType("text"),
+        audioModel: defaultByType("audio"),
         modelCosts: models.map((model) => ({
             model: model.value,
             taskType: model.capability as ModelCapability,
@@ -786,6 +804,7 @@ function resolveActiveObjectStorageId(storages: ObjectStorageConfig[], preferred
 function capabilityModels(config: AiConfig, capability: ModelCapability) {
     if (capability === "image") return config.imageModels;
     if (capability === "video") return config.videoModels;
+    if (capability === "audio") return config.audioModels;
     return config.textModels;
 }
 
@@ -799,7 +818,7 @@ function parseModelOption(value: string) {
 }
 
 function normalizeApiFormat(value: unknown): ApiCallFormat {
-    if (value === "nana" || value === "newapi" || value === "evolink" || value === "gemini" || value === "agnes" || value === "anthropic" || value === "seedance" || value === "minimax" || value === "custom") return value;
+    if (value === "openrouter" || value === "nana" || value === "newapi" || value === "evolink" || value === "gemini" || value === "agnes" || value === "anthropic" || value === "seedance" || value === "minimax" || value === "custom") return value;
     return "openai";
 }
 

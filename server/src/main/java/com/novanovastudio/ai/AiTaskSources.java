@@ -25,8 +25,11 @@ public final class AiTaskSources {
     /** 智能短剧来源 */
     public static final String DRAMA = "drama";
 
+    /** 外部 Agent MCP 插件来源 */
+    public static final String MCP_PLUGIN = "mcpPlugin";
+
     /** 支持记录的生成来源 */
-    private static final Set<String> SUPPORTED_SOURCES = Set.of(IMAGE_PAGE, VIDEO_PAGE, CANVAS, STORYBOARD, DRAMA);
+    private static final Set<String> SUPPORTED_SOURCES = Set.of(IMAGE_PAGE, VIDEO_PAGE, CANVAS, STORYBOARD, DRAMA, MCP_PLUGIN);
 
     /**
      * 禁止实例化。

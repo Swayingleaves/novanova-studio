@@ -59,19 +59,29 @@ export function resolveCanvasAgentTool(name: string, args: Record<string, unknow
                 },
             ]);
         }
-        case "canvas_create_text_node":
-            return successExecution(name, [
-                {
-                    type: "add_node",
-                    nodeType: "text",
-                    title: (args.title as string) || translate("canvas.text_dd8186"),
-                    x: args.x as number,
-                    y: args.y as number,
-                    width: args.width as number,
-                    height: args.height as number,
-                    attributes: { content: args.text as string, status: "success" },
+        case "canvas_create_text_node": {
+            const nodeId = readString(args.id) || `text-${createId()}`;
+            return {
+                ops: [
+                    {
+                        type: "add_node",
+                        id: nodeId,
+                        nodeType: "text",
+                        title: (args.title as string) || translate("canvas.text_dd8186"),
+                        x: args.x as number,
+                        y: args.y as number,
+                        width: args.width as number,
+                        height: args.height as number,
+                        attributes: { content: args.text as string, status: "success" },
+                    },
+                ],
+                result: {
+                    ok: true,
+                    message: translate("canvas.toolCompleted", { value0: name }),
+                    data: { nodeId },
                 },
-            ]);
+            };
+        }
         case "canvas_create_text_nodes":
             return successExecution(name, createTextNodeOps(args));
         case "canvas_create_image_prompt_flow":
@@ -88,8 +98,26 @@ export function resolveCanvasAgentTool(name: string, args: Record<string, unknow
             ]);
         case "canvas_update_node":
             return successExecution(name, [{ type: "update_node", id: args.id as string, patch: readNodePatch(args.patch), attributes: readNodeAttributes(args) }]);
-        case "canvas_update_node_text":
-            return successExecution(name, [{ type: "update_node", id: args.id as string, title: args.title as string, attributes: { content: args.text as string, status: "success" } }]);
+        case "canvas_update_node_text": {
+            const nodeId = readString(args.id);
+            if (!nodeId) return failureExecution(translate("canvas.generationNodeIDIsRequired"));
+            return {
+                ops: [
+                    {
+                        type: "update_node",
+                        id: nodeId,
+                        title: args.title as string,
+                        createIfMissing: args.createIfMissing === true,
+                        attributes: { content: args.text as string, status: "success" },
+                    },
+                ],
+                result: {
+                    ok: true,
+                    message: translate("canvas.toolCompleted", { value0: name }),
+                    data: { nodeId },
+                },
+            };
+        }
         case "canvas_move_nodes":
             return successExecution(name, createMoveNodeOps(args));
         case "canvas_resize_node":
@@ -216,6 +244,7 @@ function createRecoveryGenerationExecution(name: string, args: Record<string, un
     const videoGeneration = name === "canvas_generate_video" || args.mode === "video";
     const attributes: CanvasAgentOp["attributes"] = {
         ...(prompt ? (textGeneration ? { content: prompt } : { prompt }) : {}),
+        ...(readString(args.model) ? { model: readString(args.model) } : {}),
         ...(readString(args.size) ? { size: readString(args.size) } : {}),
         ...(readString(args.quality) ? { quality: readString(args.quality) } : {}),
         ...(readImageResolution(args.imageResolution) ? { imageResolution: readImageResolution(args.imageResolution) } : {}),
@@ -273,6 +302,7 @@ function generationAttributes(mode: "text" | "image" | "video", args: Record<str
     return {
         prompt,
         status: "idle",
+        ...(readString(args.model) ? { model: readString(args.model) } : {}),
         ...(readString(args.size) ? { size: readString(args.size) } : {}),
         ...(readString(args.quality) ? { quality: readString(args.quality) } : {}),
         ...(readImageResolution(args.imageResolution) ? { imageResolution: readImageResolution(args.imageResolution) } : {}),

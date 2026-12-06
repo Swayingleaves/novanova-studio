@@ -130,8 +130,8 @@ public class SkillController {
 
     /** 用户创建技能。 */
     @PostMapping("/skill/createSkill")
-    public Mono<ApiResponse<String>> createUserSkill(@Valid @RequestBody SkillDtos.SaveUserSkillRequest request) {
-        return skillService.createUserSkill(request).thenReturn(ApiResponse.ok("ok"));
+    public Mono<ApiResponse<SkillDtos.SkillOption>> createUserSkill(@Valid @RequestBody SkillDtos.SaveUserSkillRequest request) {
+        return skillService.createUserSkill(request).map(ApiResponse::ok);
     }
 
     /** 用户更新自己的技能。 */

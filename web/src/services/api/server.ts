@@ -73,6 +73,8 @@ export type ServerMediaAccessItem = {
 };
 
 export type ServerAiTaskType = "image" | "video" | "text";
+/** 任务响应和创建请求使用的类型。音频不进入积分筛选里的图片/视频类型。 */
+export type ServerGenerationTaskType = ServerAiTaskType | "audio";
 export type ServerAiTaskStatus = "pending" | "running" | "success" | "failed" | "canceled";
 export type ServerGenerationSource = "imagePage" | "videoPage" | "canvas" | "storyboard";
 
@@ -99,7 +101,7 @@ export type ServerAiTaskMediaReference = {
 
 export type ServerAiTask = {
     id: string;
-    taskType: ServerAiTaskType;
+    taskType: ServerGenerationTaskType;
     model: string;
     provider: string;
     status: ServerAiTaskStatus;
@@ -141,7 +143,7 @@ export class AiTaskFailureError extends Error {
 }
 
 export type ServerAiTaskCreateInput = {
-    taskType: ServerAiTaskType;
+    taskType: ServerGenerationTaskType;
     prompt: string;
     model?: string;
     parameters?: Record<string, unknown>;
@@ -178,7 +180,9 @@ export type PromptOptimizationType = "image" | "video";
 
 export type GenerationStyleType = "image" | "video";
 
-export type SkillType = "image" | "video" | "canvasSettingGraph";
+export type SkillMode = "workflow" | "rule";
+
+export type SkillType = "image" | "video" | "canvas" | "general" | "canvasSettingGraph";
 
 export type SkillOption = {
     id: number;
@@ -192,6 +196,8 @@ export type SkillOption = {
     systemPrompt?: string;
     /** 技能默认生成比例。 */
     aspectRatio?: string;
+    /** 技能模式：workflow主流程（单选互斥） | rule规则叠加（多选）。 */
+    skillMode?: SkillMode;
 };
 
 export type SkillOptionListResponse = {
@@ -270,6 +276,7 @@ export type ServerAiModelList = {
     imageModels: string[];
     videoModels: string[];
     textModels: string[];
+    audioModels: string[];
 };
 
 export type AuthResponse = {
@@ -470,7 +477,7 @@ export type ServerModelConfig = {
     id: string;
     channelId: string;
     modelName: string;
-    modelType: "image" | "video" | "text";
+    modelType: "image" | "video" | "text" | "audio";
     capabilities: string[];
     defaultModel: boolean;
     /** 是否开启，关闭后不出现在用户的模型下拉选择中。 */
@@ -972,6 +979,9 @@ export function unlockServerUserPassword(userId: number) {
 
 // ---- 系统公告 ----
 
+export type NotificationType = "announcement" | "banner";
+export type BannerActionType = "trial" | "recharge";
+
 export type SystemNotification = {
     id: number;
     title: string;
@@ -980,6 +990,9 @@ export type SystemNotification = {
     actionLabel?: string | null;
     targetPath?: string | null;
     targetModel?: string | null;
+    notificationType?: NotificationType;
+    bannerActionType?: BannerActionType | null;
+    countdownEndAt?: string | null;
     priority: "normal" | "high";
     status: number;
     publishedAt?: string;
@@ -1142,28 +1155,30 @@ export type SkillMarketCard = {
     name: string;
     subtitle: string;
     description: string;
-    category: SkillMarketCategory;
-    targetType: "image" | "video";
+    category?: SkillMarketCategory | null;
+    targetType: SkillType;
     coverUrl: string;
     aspectRatio?: string;
     workflowType?: string | null;
     authorName: string;
     official: boolean;
     favorited: boolean;
+    skillMode?: SkillMode;
 };
 
 export type SkillPendingRevision = {
     name: string;
     subtitle: string;
     description: string;
-    category: SkillMarketCategory;
-    targetType: "image" | "video";
+    category?: SkillMarketCategory | null;
+    targetType: SkillType;
     coverUrl: string;
     aspectRatio: string;
     audience: string;
     usageSteps: SkillUsageStep[];
     systemPrompt: string;
-    workflowId: string;
+    workflowId?: string | null;
+    skillMode?: SkillMode;
 };
 
 export type SkillMarketDetail = SkillMarketCard & {
@@ -1194,14 +1209,15 @@ export type SaveUserSkillInput = {
     name: string;
     subtitle?: string;
     description?: string;
-    category: SkillMarketCategory;
-    targetType: "image" | "video";
+    category?: SkillMarketCategory | null;
+    targetType: SkillType;
+    skillMode?: SkillMode;
     systemPrompt: string;
     aspectRatio?: string;
     coverUrl?: string;
     audience?: string;
     usageSteps?: SkillUsageStep[];
-    workflowId: string;
+    workflowId?: string | null;
 };
 
 export type ServerSkill = {
@@ -1209,6 +1225,7 @@ export type ServerSkill = {
     name: string;
     description: string;
     targetType: SkillType;
+    skillMode?: SkillMode;
     systemPrompt: string;
     aspectRatio?: string;
     coverUrl: string;
@@ -1260,6 +1277,7 @@ export type ServerSkillInput = {
     name: string;
     description?: string;
     targetType: SkillType;
+    skillMode?: SkillMode;
     systemPrompt: string;
     aspectRatio?: string;
     coverUrl?: string;
@@ -1269,7 +1287,7 @@ export type ServerSkillInput = {
     subtitle?: string;
     audience?: string;
     usageSteps?: SkillUsageStep[];
-    workflowId: string;
+    workflowId?: string | null;
 };
 
 export function createAdminSkill(input: Omit<ServerSkillInput, "id">) {
@@ -1313,7 +1331,7 @@ export function listMySkills(params: { tab: "created" | "favorite"; keyword?: st
 }
 
 export function createUserSkill(input: SaveUserSkillInput) {
-    return serverPost("/skill/createSkill", input);
+    return serverPost<SkillOption>("/skill/createSkill", input);
 }
 
 export function updateUserSkill(input: SaveUserSkillInput & { id: number }) {
@@ -1420,8 +1438,9 @@ export function deleteAdminGenerationStyles(ids: number[]) {
     return serverPost("/admin/style/deleteStyles", { ids });
 }
 
-export function listAdminNotifications() {
-    return serverGet<{ notifications: SystemNotification[] }>("/admin/notification/list");
+export function listAdminNotifications(notificationType?: NotificationType) {
+    const query = notificationType ? `?notificationType=${encodeURIComponent(notificationType)}` : "";
+    return serverGet<{ notifications: SystemNotification[] }>(`/admin/notification/list${query}`);
 }
 
 export function createAdminNotification(input: {
@@ -1431,6 +1450,9 @@ export function createAdminNotification(input: {
     actionLabel?: string | null;
     targetPath?: string | null;
     targetModel?: string | null;
+    notificationType?: NotificationType;
+    bannerActionType?: BannerActionType | null;
+    countdownEndAt?: string | null;
     priority?: string;
 }) {
     return serverPost("/admin/notification/create", input);
@@ -1448,12 +1470,21 @@ export function updateAdminNotification(input: {
     actionLabel?: string | null;
     targetPath?: string | null;
     targetModel?: string | null;
+    notificationType?: NotificationType;
+    bannerActionType?: BannerActionType | null;
+    countdownEndAt?: string | null;
 }) {
     return serverPost("/admin/notification/update", input);
 }
 
 export function listMyNotifications() {
     return serverGet<{ notifications: SystemNotification[] }>("/notification/list");
+}
+
+export function listPublishedBanners() {
+    return serverGet<{ notifications: SystemNotification[] }>("/notification/listBanners", {
+        auth: Boolean(useUserStore.getState().token),
+    });
 }
 
 export function markNotificationRead(notificationId: number) {
@@ -1549,6 +1580,11 @@ export function batchGetServerMediaAccess(storageKeys: string[]) {
 /** 批量换取任务列表缩略图地址。支持的对象存储会在读取时把长边缩到 160 像素。 */
 export function batchGetServerListThumbnailAccess(storageKeys: string[]) {
     return serverPost<{ items: ServerMediaAccessItem[] }>("/media/batchListThumbnailAccess", { storageKeys });
+}
+
+/** 批量换取资产卡片封面地址。支持的对象存储会在读取时把长边缩到 960 像素。 */
+export function batchGetServerCardCoverAccess(storageKeys: string[]) {
+    return serverPost<{ items: ServerMediaAccessItem[] }>("/media/batchCardCoverAccess", { storageKeys });
 }
 
 /** 批量换取视频生成结果的封面地址。历史视频没有封面时地址为空。 */

@@ -108,14 +108,14 @@ test("节点生成工具和提交操作保持在同一行", () => {
 test("设定图节点存在上游资源时允许空输入生成", () => {
     assert.ok(promptPanelSource.includes("canGenerateWithoutPrompt"), "提示面板缺少设定图上游内容生成开关");
     assert.ok(promptPanelSource.includes("const canSubmit = Boolean(prompt.trim()) || canGenerateWithoutPrompt"), "提示面板未允许使用上游内容提交空输入");
-    assert.ok(canvasPageSource.includes("hasNodeGenerationInputs(promptPanelNode.id, nodes, connections)"), "画布未根据通用上游资源解析结果启用设定图空输入生成");
+    assert.ok(canvasPageSource.includes("hasNodeGenerationInputs(promptPanelNode.id, nodes, connections"), "画布未根据通用上游资源解析结果启用设定图空输入生成");
     assert.ok(canvasPageSource.includes("canGenerateWithoutPrompt={promptPanelCanGenerateWithoutPrompt}"), "设定图空输入能力未传入提示面板");
     assert.ok(canvasPageSource.includes("!promptPanelNode.generation.settingGraph"), "普通图片节点未与设定图节点区分空输入规则");
 });
 
 test("设定图请求提交前合并上游内容并拒绝完全空提示词", () => {
-    assert.ok(canvasPageSource.includes("resolveNodeGenerationPrompt(nodeId, nodesRef.current, connectionsRef.current, prompt, true)"), "设定图请求未解析节点自身输入和上游内容");
-    assert.ok(canvasPageSource.includes("resolveNodeGenerationPrompt(nodeId, nodesRef.current, connectionsRef.current, prompt, true)"), "设定图请求未使用图片引用提示词解析能力");
+    assert.ok(canvasPageSource.includes("resolveNodeGenerationPrompt(nodeId, nodesRef.current, connectionsRef.current, prompt, true"), "设定图请求未解析节点自身输入和上游内容");
+    assert.ok(canvasPageSource.includes("resolveNodeGenerationPrompt(nodeId, nodesRef.current, connectionsRef.current, prompt, true"), "设定图请求未使用图片引用提示词解析能力");
     assert.ok(canvasPageSource.includes('message.warning(translate("canvas.enterAGenerationDescriptionOrConnectAnUpstreamNode"))'), "完全空的设定图请求缺少明确提示");
     assert.match(canvasPageSource, /sendAgentMessage\(\s*effectivePrompt,/, "设定图请求未使用合并后的最终提示词");
 });

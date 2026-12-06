@@ -1,6 +1,6 @@
 
 import { translateMessage as translate } from "@/features/locale/translate";
-import { type CanvasAudioNode, type CanvasBackgroundNode, type CanvasDirectorDeskAspectRatio, type CanvasDirectorDeskCamera, type CanvasDirectorDeskNode, type CanvasDirectorDeskObject, type CanvasDirectorDeskProject, type CanvasExecutionState, type CanvasImageNode, type CanvasNodeFrame, type CanvasNodeKind, type CanvasPoint, type CanvasStoryboardNode, type CanvasTextNode, type CanvasVideoCompositionNode, type CanvasVideoNode } from "./types.ts";
+import { type CanvasAssetCardData, type CanvasAssetCardNode, type CanvasAudioNode, type CanvasBackgroundNode, type CanvasDirectorDeskAspectRatio, type CanvasDirectorDeskCamera, type CanvasDirectorDeskNode, type CanvasDirectorDeskObject, type CanvasDirectorDeskProject, type CanvasExecutionState, type CanvasImageNode, type CanvasNodeFrame, type CanvasNodeKind, type CanvasPoint, type CanvasStoryboardNode, type CanvasTextNode, type CanvasVideoCompositionNode, type CanvasVideoNode } from "./types.ts";
 
 export interface CreateCanvasNodeInput {
     id: string;
@@ -68,6 +68,12 @@ const BACKGROUND_NODE_TEMPLATE: CanvasNodeTemplate = {
     height: 640,
 };
 
+const ASSET_CARD_NODE_TEMPLATE: CanvasNodeTemplate = {
+    get title() { return translate("canvas.assetCard"); },
+    width: 360,
+    height: 388,
+};
+
 const CANVAS_NODE_TEMPLATES: Record<CanvasNodeKind, CanvasNodeTemplate> = {
     audio: { get title() { return translate("canvas.audio"); }, width: 480, height: 200 },
     image: IMAGE_NODE_TEMPLATE,
@@ -77,6 +83,7 @@ const CANVAS_NODE_TEMPLATES: Record<CanvasNodeKind, CanvasNodeTemplate> = {
     videoComposition: VIDEO_COMPOSITION_NODE_TEMPLATE,
     directorDesk: DIRECTOR_DESK_NODE_TEMPLATE,
     background: BACKGROUND_NODE_TEMPLATE,
+    assetCard: ASSET_CARD_NODE_TEMPLATE,
 };
 
 export const CANVAS_BACKGROUND_MIN_WIDTH = 320;
@@ -280,6 +287,28 @@ export function createBackgroundNode(input: CreateCanvasNodeInput & { background
         backgroundColor: input.backgroundColor || CANVAS_BACKGROUND_DEFAULT_COLOR,
         memberNodeIds: [...(input.memberNodeIds || [])],
         labels: [],
+    };
+}
+
+/** 创建关联我的资产的设定卡节点（人物设定卡 / 物品设定卡 / 场景设定卡）。 */
+export function createAssetCardNode(input: CreateCanvasNodeInput & { assetCard?: CanvasAssetCardData }): CanvasAssetCardNode {
+    return {
+        id: input.id,
+        kind: "assetCard",
+        title: input.title?.trim() || ASSET_CARD_NODE_TEMPLATE.title,
+        frame: createNodeFrame(ASSET_CARD_NODE_TEMPLATE, input.position),
+        execution: createIdleExecution(),
+        assetCard: input.assetCard
+            ? {
+                  ...input.assetCard,
+                  tags: [...(input.assetCard.tags || [])],
+                  ...(input.assetCard.referenceSelection ? { referenceSelection: { ...input.assetCard.referenceSelection } } : {}),
+              }
+            : {
+                  assetId: "",
+                  library: "character",
+                  tags: [],
+              },
     };
 }
 

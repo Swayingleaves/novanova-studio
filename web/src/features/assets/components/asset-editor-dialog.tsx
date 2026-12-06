@@ -9,14 +9,16 @@ import { Upload } from "lucide-react";
 import { formatBytes } from "@/features/generation/lib/image-utils";
 import { uploadImage } from "@/features/storage/services/image-storage";
 import { useAssetStore, type Asset, type ImageAsset } from "../stores/use-asset-store";
+import { AssetCanvasReferenceAlert, confirmAssetSyncUpdate, useAssetCanvasReferences } from "./asset-canvas-reference-notice";
 
 type AssetFormValues = { kind: "text" | "image"; title: string; coverUrl: string; tags: string[]; source?: string; note?: string; content?: string };
 type ImageDraft = ImageAsset["data"] | null;
 
 export function AssetEditorDialog({ open, asset, onClose }: { open: boolean; asset: Asset | null; onClose: () => void }) {
     const translate = useTranslation();
-    const { message } = App.useApp();
+    const { message, modal } = App.useApp();
     const [form] = Form.useForm<AssetFormValues>();
+    const referenceSummary = useAssetCanvasReferences(asset?.id, open);
     const addAsset = useAssetStore((state) => state.addAsset);
     const updateAsset = useAssetStore((state) => state.updateAsset);
     const coverInputRef = useRef<HTMLInputElement>(null);
@@ -47,14 +49,29 @@ export function AssetEditorDialog({ open, asset, onClose }: { open: boolean; ass
     const save = async () => {
         const values = await form.validateFields();
         const common = { title: values.title.trim(), coverUrl: values.coverUrl.trim() || (imageDraft?.dataUrl ?? ""), tags: values.tags || [], source: values.source?.trim(), note: values.note?.trim(), metadata: asset?.metadata || { source: "manual" } };
-        if (values.kind === "text") {
-            persist({ ...common, kind: "text", data: { content: (values.content || "").trim() } });
-        } else {
-            if (!imageDraft) return void message.error(translate("assets.selectAnImageFile"));
-            persist({ ...common, kind: "image", data: imageDraft });
+        if (values.kind !== "text" && !imageDraft) {
+            return void message.error(translate("assets.selectAnImageFile"));
         }
-        message.success(asset ? translate("assets.assetUpdated") : translate("assets.assetSaved"));
-        onClose();
+        const nextValue: Parameters<typeof addAsset>[0] =
+            values.kind === "text"
+                ? { ...common, kind: "text", data: { content: (values.content || "").trim() } }
+                : { ...common, kind: "image", data: imageDraft! };
+        confirmAssetSyncUpdate({
+            modal,
+            summary: referenceSummary,
+            translate,
+            onConfirm: () => {
+                persist(nextValue);
+                message.success(
+                    asset
+                        ? referenceSummary.canvases.length
+                            ? translate("assets.assetUpdatedAndSynced", { value0: referenceSummary.canvases.length })
+                            : translate("assets.assetUpdated")
+                        : translate("assets.assetSaved"),
+                );
+                onClose();
+            },
+        });
     };
     const persist = (value: Parameters<typeof addAsset>[0]) => asset ? updateAsset(asset.id, value) : addAsset(value);
     const uploadCover = async (file?: File) => {
@@ -74,6 +91,7 @@ export function AssetEditorDialog({ open, asset, onClose }: { open: boolean; ass
 
     return (
         <Modal title={asset ? translate("assets.editAsset") : translate("assets.addAsset")} open={open} width={900} okText={translate("assets.save")} cancelText={translate("assets.cancel")} onOk={() => void save()} onCancel={onClose} destroyOnHidden>
+            {asset ? <AssetCanvasReferenceAlert summary={referenceSummary} className="mt-2 mb-3" /> : null}
             <div className="grid gap-6 pt-2 lg:grid-cols-[minmax(0,1fr)_280px]">
                 <Form form={form} layout="vertical" requiredMark={false}>
                     <Form.Item name="kind" label={translate("assets.type")}><Select options={[{ label: translate("assets.text"), value: "text" }, { label: translate("assets.image"), value: "image" }]} onChange={setKind} /></Form.Item>

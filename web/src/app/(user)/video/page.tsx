@@ -96,6 +96,7 @@ import { formatGenerationStyleMessage } from "@/features/generation/lib/style-co
 import { availableVideoModelsForMode, quoteVideoGeneration, reconcileVideoSettingsForModel, resolveVideoModeForInput, videoGenerationReferenceIssue } from "@/features/generation/lib/video-billing";
 import { requestCreditCost } from "@/features/generation/constants/credits";
 import { cancelAiTasksWithRefundPolicy, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
+import { getAgentSessionSkills, updateAgentSessionSkills } from "@/features/canvas/api/agent";
 import {
     deleteGenerationLogs,
     getAiTaskPollingIntervalMilliseconds,
@@ -267,7 +268,15 @@ export default function VideoPage() {
     const [styleLoading, setStyleLoading] = useState(false);
     const [styleError, setStyleError] = useState<string | null>(null);
     const [skillOptions, setSkillOptions] = useState<SkillOption[]>([]);
-    const [selectedSkill, setSelectedSkill] = useState<SkillOption | null>(null);
+    const [selectedSkills, setSelectedSkills] = useState<SkillOption[]>([]);
+    const selectedSkill = useMemo(() => selectedSkills.find((item) => item.skillMode !== "rule") || null, [selectedSkills]);
+    const setSelectedSkill = useCallback((skill: SkillOption | null) => {
+        setSelectedSkills((current) =>
+            skill
+                ? [skill, ...current.filter((item) => item.skillMode === "rule" && item.id !== skill.id)]
+                : current.filter((item) => item.skillMode === "rule"),
+        );
+    }, []);
     const [serverWorkflowQuote, setServerWorkflowQuote] = useState<ServerVideoWorkflowQuote | null>(null);
     const [workflowImageSelection, setWorkflowImageSelection] = useState<WorkflowImageSelection | null>(null);
     const [workflowVideoSelection, setWorkflowVideoSelection] = useState<WorkflowVideoSelection | null>(null);
@@ -286,7 +295,7 @@ export default function VideoPage() {
         if (skillTaskLockedRef.current && nextMode === "chat") return;
         if (nextMode === "chat") {
             setSelectedStyles([]);
-            setSelectedSkill(null);
+            setSelectedSkills([]);
             clearResumedSkillConversation("video");
         }
         changeCreationMode(nextMode);
@@ -389,7 +398,15 @@ export default function VideoPage() {
         setReferences(homepageDraft.images);
         setVideoReferences(homepageDraft.videos);
         setSelectedStyles(homepageDraft.creationMode === "chat" ? [] : homepageDraft.styles);
-        setSelectedSkill(homepageDraft.creationMode === "chat" ? null : homepageDraft.skill);
+        setSelectedSkills(
+            homepageDraft.creationMode === "chat"
+                ? []
+                : homepageDraft.skills?.length
+                  ? homepageDraft.skills
+                  : homepageDraft.skill
+                    ? [homepageDraft.skill]
+                    : [],
+        );
         changeCreationMode(homepageDraft.creationMode);
         setFocusInitialPrompt(true);
         setHomepageReady(true);
@@ -455,24 +472,39 @@ export default function VideoPage() {
         };
     }, [message]);
 
-    useEffect(() => {
-        let cancelled = false;
+    const refreshSkills = useCallback(async () => {
         setSkillLoading(true);
         setSkillError(null);
-        void listSkills("video")
-            .then((result) => {
-                if (!cancelled) setSkillOptions(result.skills);
-            })
-            .catch((error) => {
-                if (!cancelled) setSkillError(error instanceof Error ? error.message : translate("video.failedToLoadSkills"));
-            })
-            .finally(() => {
-                if (!cancelled) setSkillLoading(false);
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, [message]);
+        try {
+            const result = await listSkills("video");
+            setSkillOptions(result.skills);
+        } catch (error) {
+            setSkillError(error instanceof Error ? error.message : translate("video.failedToLoadSkills"));
+        } finally {
+            setSkillLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        void refreshSkills();
+    }, [refreshSkills]);
+
+    const handleSkillsChange = useCallback(
+        (next: SkillOption[]) => {
+            setSelectedSkills(next);
+            if (!next.some((item) => item.skillMode !== "rule")) {
+                clearResumedSkillConversation("video");
+            }
+            if (activeIdRef.current) {
+                void updateAgentSessionSkills({
+                    sessionId: activeIdRef.current,
+                    entrySource: "videoPage",
+                    skillIds: next.map((item) => item.id),
+                }).catch(() => undefined);
+            }
+        },
+        [],
+    );
 
     const manualModeLockedRef = useRef(false);
     const prevReferenceTotalRef = useRef(0);
@@ -649,6 +681,7 @@ export default function VideoPage() {
     const { sessionId, isStreaming, isQueued, isStopping, sendMessage, cancelMessage, isSessionBusy, hasInflightWork, resetSession, restoreSession } = useAgentChatSSE({
         entrySource: "videoPage",
         skillId: selectedSkill ? String(selectedSkill.id) : undefined,
+        skillIds: selectedSkills.map((item) => String(item.id)),
         creationSettings: agentCreationSettings,
         mode: creationMode,
         onRequestActivity: () => {
@@ -1770,7 +1803,7 @@ export default function VideoPage() {
         setVideoReferences(savedDraft?.videoReferences || []);
         setAudioReferences(savedDraft?.audioReferences || []);
         setSelectedStyles([]);
-        setSelectedSkill(null);
+        setSelectedSkills([]);
         setSkillMarketTaskActive(false);
         clearResumedSkillConversation("video");
         setSelectedIds([]);
@@ -1817,11 +1850,18 @@ export default function VideoPage() {
         setSelectedStyles([]);
         setSkillMarketTaskActive(false);
         const skill = skillOptionFromSnapshot(conversation.rounds.at(-1)?.skill, skillOptions);
-        setSelectedSkill(skill);
+        setSelectedSkills(skill ? [skill] : []);
         if (skill) changeCreationMode("agent");
         else clearResumedSkillConversation("video");
         setMobileSidebarOpen(false);
         restoreSession(conversation.id);
+        void getAgentSessionSkills(conversation.id)
+            .then((sessionSkills) => {
+                if (activeIdRef.current !== conversation.id || !sessionSkills?.length) return;
+                setSelectedSkills(sessionSkills);
+                if (sessionSkills.some((item) => item.skillMode !== "rule")) changeCreationMode("agent");
+            })
+            .catch(() => undefined);
     };
 
     const toggleAll = () => {
@@ -1847,7 +1887,7 @@ export default function VideoPage() {
             setReferences([]);
             setVideoReferences([]);
             setSelectedStyles([]);
-            setSelectedSkill(null);
+            setSelectedSkills([]);
             setSkillMarketTaskActive(false);
             clearResumedSkillConversation("video");
             resetSession();
@@ -2521,8 +2561,10 @@ export default function VideoPage() {
                     styleError,
                     skillOptions,
                     selectedSkill,
+                    selectedSkills,
                     skillLoading,
                     skillError,
+                    skillTargetType: "video",
                     actions: composerActions,
                     creationMode,
                     onCreationModeChange: handleCreationModeChange,
@@ -2538,8 +2580,10 @@ export default function VideoPage() {
                     onStyleSelect: (style) => setSelectedStyles([style]),
                     onStyleRemove: (styleId) => setSelectedStyles((current) => current.filter((style) => style.id !== styleId)),
                     onSkillSelect: (skill) => setSelectedSkill(skill),
+                    onSkillsChange: handleSkillsChange,
+                    onRefreshSkills: refreshSkills,
                     onSkillRemove: () => {
-                        setSelectedSkill(null);
+                        setSelectedSkills([]);
                         clearResumedSkillConversation("video");
                     },
                     onPasteImages: (files) => void addReferences(files),

@@ -441,4 +441,5 @@ export type ScriptAgentChatResponse = {
 export type ScriptAgentHistoryResponse = {
     sessionId: string;
     messages: ScriptAgentHistoryMessage[];
+    skillIds?: number[];
 };

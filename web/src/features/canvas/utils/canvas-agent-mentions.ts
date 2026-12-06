@@ -1,6 +1,7 @@
 import { translateMessage as translate } from "@/features/locale/translate";
+import { canvasAssetCardLabelKey } from "@/features/assets/lib/asset-library";
 
-import { isImageNode, isVideoNode } from "../domain/canvas-node";
+import { isAssetCardNode, isImageNode, isVideoNode } from "../domain/canvas-node";
 import type { CanvasNode, CanvasNodeKind } from "../types";
 
 /** 画布 Agent 输入框 @ 引用候选项。 */
@@ -22,8 +23,9 @@ function mentionTitle(node: CanvasNode, kindLabel: string) {
 }
 
 /** 读取节点类型显示文案。 */
-function mentionKindLabel(kind: CanvasNodeKind) {
-    switch (kind) {
+function mentionKindLabel(node: CanvasNode) {
+    if (isAssetCardNode(node)) return translate(canvasAssetCardLabelKey(node.assetCard.library));
+    switch (node.kind) {
         case "image":
             return translate("canvas.image");
         case "video":
@@ -43,14 +45,15 @@ function mentionKindLabel(kind: CanvasNodeKind) {
     }
 }
 
-/** 图片和视频节点在读引用菜单中展示缩略图。 */
+/** 图片、视频和设定卡节点在引用菜单中展示缩略图。 */
 function mentionPreviewUrl(node: CanvasNode) {
+    if (isAssetCardNode(node)) return node.assetCard.cover?.source || undefined;
     return isImageNode(node) || isVideoNode(node) ? node.content.source || undefined : undefined;
 }
 /** 构建画布 Agent 输入框的 @ 引用候选项，保持画布节点顺序。 */
 export function buildCanvasAgentMentionCandidates(nodes: CanvasNode[]): CanvasAgentMentionCandidate[] {
     return nodes.map((node) => {
-        const kindLabel = mentionKindLabel(node.kind);
+        const kindLabel = mentionKindLabel(node);
         return { id: node.id, kind: node.kind, kindLabel, title: mentionTitle(node, kindLabel), previewUrl: mentionPreviewUrl(node) };
     });
 }
@@ -89,12 +92,12 @@ function replaceCanvasAgentMentions(value: string, nodes: CanvasNode[], replace:
 
 /** 将输入框内的节点引用标记转换为用户可读的 @ 名称。 */
 export function formatCanvasAgentMentionDisplayText(value: string, nodes: CanvasNode[]) {
-    return replaceCanvasAgentMentions(value, nodes, (node) => `@${mentionTitle(node, mentionKindLabel(node.kind))}`);
+    return replaceCanvasAgentMentions(value, nodes, (node) => `@${mentionTitle(node, mentionKindLabel(node))}`);
 }
 
 /** 将输入框内的节点引用标记转换为带真实节点 ID 的 Agent 消息。 */
 export function buildCanvasAgentMentionMessage(value: string, nodes: CanvasNode[]) {
-    return replaceCanvasAgentMentions(value, nodes, (node) => `@${mentionTitle(node, mentionKindLabel(node.kind))}（节点ID：${node.id}）`);
+    return replaceCanvasAgentMentions(value, nodes, (node) => `@${mentionTitle(node, mentionKindLabel(node))}（节点ID：${node.id}）`);
 }
 
 /** 读取输入框中已引用的节点标识，保持首次出现顺序并去重。 */

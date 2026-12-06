@@ -1,5 +1,6 @@
 "use client";
 import { translateMessage as translate } from "@/features/locale/translate";
+import { canvasAssetCardLabelKey } from "@/features/assets/lib/asset-library";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
@@ -10,7 +11,7 @@ import { canvasThemes } from "@/shared/lib/canvas-theme";
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";
 import type { CanvasConnection, CanvasDocument, CanvasNode } from "../types";
-import { isBackgroundNode, isDirectorDeskNode, isImageNode, isStoryboardNode, isTextNode, isVideoCompositionNode, isVideoNode } from "../domain/canvas-node";
+import { isAssetCardNode, isBackgroundNode, isDirectorDeskNode, isImageNode, isStoryboardNode, isTextNode, isVideoCompositionNode, isVideoNode } from "../domain/canvas-node";
 
 const previewWidth = 320;
 const previewHeight = 180;
@@ -148,7 +149,9 @@ function PreviewNodeShape({ node, theme, imageHref }: { node: PreviewNode; theme
                     ? translate("canvas.nodes_4f04bf", { value0: node.memberNodeIds.length })
                     : isDirectorDeskNode(node)
                         ? translate("canvas.objects", { value0: node.director.project.objects.length })
-                        : node.content.source || node.generation.prompt;
+                        : isAssetCardNode(node)
+                            ? node.assetCard.note || translate(canvasAssetCardLabelKey(node.assetCard.library))
+                            : node.content.source || node.generation.prompt;
     const showText = node.previewWidth >= 42 && node.previewHeight >= 24;
 
     if (isBackgroundNode(node)) {
@@ -344,6 +347,7 @@ function nodeLabel(node: CanvasNode) {
     if (isStoryboardNode(node)) return translate("canvas.storyboardScript");
     if (isVideoCompositionNode(node)) return translate("canvas.composeVideo");
     if (isDirectorDeskNode(node)) return translate("canvas.3DDirectorDesk");
+    if (isAssetCardNode(node)) return translate(canvasAssetCardLabelKey(node.assetCard.library));
     if (isBackgroundNode(node)) return translate("canvas.background");
     return translate("canvas.video");
 }

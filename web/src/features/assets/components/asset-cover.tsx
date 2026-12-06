@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Play } from "lucide-react";
 
-import { loadImageListThumbnail, loadRemoteListThumbnail } from "@/features/generation/lib/image-list-thumbnail";
+import { IMAGE_CARD_COVER_EDGE, loadImageCardCover, loadRemoteListThumbnail } from "@/features/generation/lib/image-list-thumbnail";
 import { loadVideoListCover, type VideoCoverSource } from "@/features/generation/lib/video-list-cover";
 import { WatermarkBadge } from "@/features/watermark/components/watermark-badge";
 import { getAssetCoverRequest } from "../lib/asset-cover-request";
@@ -15,7 +15,7 @@ type AssetCoverProps = {
     children: ReactNode;
 };
 
-/** 资产列表与选择器复用已缓存的小图，进入视口后才查询封面。 */
+/** 资产列表与选择器读取卡片封面，进入视口后才查询。 */
 export function AssetCover({ asset, className, children }: AssetCoverProps) {
     const container = useRef<HTMLDivElement>(null);
     const [visible, setVisible] = useState(false);
@@ -68,7 +68,7 @@ export function useAssetCoverSource(asset: Asset | null, enabled: boolean) {
         let objectUrl = "";
         const loadCover = async (): Promise<VideoCoverSource | null> => {
             if (kind === "video") return loadVideoListCover(key);
-            const blob = kind === "imageUrl" ? await loadRemoteListThumbnail(key, url || "") : await loadImageListThumbnail(key);
+            const blob = kind === "imageUrl" ? await loadRemoteListThumbnail(key, url || "", IMAGE_CARD_COVER_EDGE) : await loadImageCardCover(key);
             return blob ? { blob } : null;
         };
         void loadCover().then((result) => {

@@ -7,9 +7,9 @@ import { useMemo, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import type { MenuProps } from "antd";
 import { Button, Dropdown, Empty, Input, Modal, Tag, Tooltip } from "antd";
-import { AudioLines, Box, Boxes, Check, ChevronDown, ChevronsLeft, ChevronRight, Clapperboard, FileText, Image as ImageIcon, ListFilter, PanelLeftClose, PanelLeftOpen, Search, UserRound, Video, X } from "lucide-react";
+import { AudioLines, Box, Boxes, Check, ChevronDown, ChevronsLeft, ChevronRight, Clapperboard, FileText, Image as ImageIcon, ListFilter, Mountain, PanelLeftClose, PanelLeftOpen, Search, UserRound, Users, Video, X } from "lucide-react";
 
-import { isBackgroundNode, isImageNode, isVideoNode } from "../domain/canvas-node";
+import { isAssetCardNode, isBackgroundNode, isImageNode, isVideoNode } from "../domain/canvas-node";
 import type { CanvasBackgroundNode, CanvasNode, CanvasStoryboardAssetKind } from "../types";
 import { createCanvasNavigationNodeCategoryOptions, canvasNavigationCategoryLabel, canvasNavigationNodeKindLabel, queryCanvasNavigationNodes, type CanvasNavigationAsset, type CanvasNavigationCategoryOption, type CanvasNavigationNodeCategory, type CanvasNavigationNodeResult, type CanvasNavigationStoryboardAsset } from "./canvas-navigation-query";
 import { useCanvasTheme } from "./canvas-theme-provider";
@@ -283,7 +283,7 @@ function NodeRow({ node, selected, onLocateNode }: { node: CanvasNode; selected:
             <NodePreview node={node} />
             <span className="min-w-0 flex-1">
                 <span className="block truncate text-xs font-medium">{node.title || translate("canvas.untitledNode")}</span>
-                <span className="mt-0.5 flex items-center gap-1 text-[11px]" style={{ color: theme.node.muted }}><NodeKindIcon kind={node.kind} className="size-3" />{canvasNavigationNodeKindLabel(node.kind)}</span>
+                <span className="mt-0.5 flex items-center gap-1 text-[11px]" style={{ color: theme.node.muted }}><NodeKindIcon node={node} className="size-3" />{canvasNavigationNodeKindLabel(node)}</span>
             </span>
             {batchCount > 0 ? <span className="shrink-0 text-[11px]" style={{ color: theme.node.muted }}>{batchCount} {translate("canvas.images_f56a04")}</span> : null}
         </button>
@@ -305,7 +305,7 @@ function NavigationNoResult({ description, onClearQuery }: { description: string
 
 function NodePreview({ node }: { node: CanvasNode }) {
     const theme = useCanvasTheme();
-    const imageSource = isImageNode(node) ? node.content.source : "";
+    const imageSource = isImageNode(node) ? node.content.source : isAssetCardNode(node) ? node.assetCard.cover?.source || "" : "";
     const videoSource = isVideoNode(node) ? node.content.source : "";
     const [failedSource, setFailedSource] = useState<string | null>(null);
     const showImage = Boolean(imageSource) && failedSource !== imageSource;
@@ -317,14 +317,19 @@ function NodePreview({ node }: { node: CanvasNode }) {
             ) : showVideo ? (
                 <video src={videoSource} aria-hidden="true" muted playsInline preload="auto" className="pointer-events-none size-full object-cover" onError={() => setFailedSource(videoSource)} />
             ) : isBackgroundNode(node) ? <Boxes className="size-4" /> : (
-                <NodeKindIcon kind={node.kind} className="size-4" />
+                <NodeKindIcon kind={node.kind} node={node} className="size-4" />
             )}
         </span>
     );
 }
 
-function NodeKindIcon({ kind, className }: { kind: CanvasNode["kind"]; className?: string }) {
-    const Icon = kind === "audio" ? AudioLines : kind === "image" ? ImageIcon : kind === "text" ? FileText : kind === "video" ? Video : kind === "storyboard" ? Clapperboard : kind === "directorDesk" ? Box : Boxes;
+function NodeKindIcon({ kind, node, className }: { kind?: CanvasNode["kind"]; node?: CanvasNode; className?: string }) {
+    if (node && isAssetCardNode(node)) {
+        const CardIcon = node.assetCard.library === "character" ? Users : node.assetCard.library === "scene" ? Mountain : Box;
+        return <CardIcon className={className} />;
+    }
+    const resolvedKind = node?.kind || kind;
+    const Icon = resolvedKind === "audio" ? AudioLines : resolvedKind === "image" ? ImageIcon : resolvedKind === "text" ? FileText : resolvedKind === "video" ? Video : resolvedKind === "storyboard" ? Clapperboard : resolvedKind === "directorDesk" ? Box : Boxes;
     return <Icon className={className} />;
 }
 

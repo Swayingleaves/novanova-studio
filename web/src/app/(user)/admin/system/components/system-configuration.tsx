@@ -11,7 +11,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { Alert, App, Button, Checkbox, Form, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tabs } from "antd";
 import { nanoid } from "nanoid";
-import { Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, Image, Info, Monitor, Pencil, Plus, RefreshCw, Search, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi } from "lucide-react";
+import { AudioLines, Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, Image, Info, Monitor, Pencil, Plus, RefreshCw, Search, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi, X } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { canManageCurrentSpace, useTeamStore } from "@/features/team/stores/use-team-store";
@@ -127,8 +127,8 @@ const timeoutSettingsSignature = (settings: TimeoutSettings) =>
 
 type ModelGroup = {
     capability: ModelCapability;
-    modelKey: "imageModel" | "videoModel" | "textModel";
-    modelsKey: "imageModels" | "videoModels" | "textModels";
+    modelKey: "imageModel" | "videoModel" | "textModel" | "audioModel";
+    modelsKey: "imageModels" | "videoModels" | "textModels" | "audioModels";
     defaultLabel: string;
     optionsLabel: string;
 };
@@ -167,9 +167,20 @@ const createModelGroups = (translator: typeof translate = translate): ModelGroup
             return translator("appShell.availableTextModels");
         },
     },
+    {
+        capability: "audio",
+        modelKey: "audioModel",
+        modelsKey: "audioModels",
+        get defaultLabel() {
+            return translator("appShell.defaultAudioModel");
+        },
+        get optionsLabel() {
+            return translator("appShell.availableAudioModels");
+        },
+    },
 ];
 
-const createCapabilityGroups = (translator: typeof translate = translate): Array<{ capability: ModelCapability; modelsKey: "textModels" | "imageModels" | "videoModels"; label: string }> => [
+const createCapabilityGroups = (translator: typeof translate = translate): Array<{ capability: ModelCapability; modelsKey: "textModels" | "imageModels" | "videoModels" | "audioModels"; label: string }> => [
     {
         capability: "text",
         modelsKey: "textModels",
@@ -189,6 +200,13 @@ const createCapabilityGroups = (translator: typeof translate = translate): Array
         modelsKey: "videoModels",
         get label() {
             return translator("appShell.videoModel");
+        },
+    },
+    {
+        capability: "audio",
+        modelsKey: "audioModels",
+        get label() {
+            return translator("appShell.audioModel");
         },
     },
 ];
@@ -211,6 +229,7 @@ const modelIconSelectOptions = MODEL_ICON_OPTIONS.map((option) => ({
 
 const createApiFormatOptions = (translator: typeof translate = translate): Array<{ label: ReactNode; value: ApiCallFormat }> => [
     { label: "OpenAI", value: "openai" },
+    { label: "OpenRouter", value: "openrouter" },
     {
         get label() {
             return apiFormatLabelNode("nana");
@@ -385,6 +404,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
     const [loadAttempt, setLoadAttempt] = useState(0);
     const [savingTab, setSavingTab] = useState<ConfigurationTabKey | "">("");
     const [loadingChannelId, setLoadingChannelId] = useState("");
+    const [modelListDiffs, setModelListDiffs] = useState<Record<string, { added: string[]; missing: string[] }>>({});
     const [refreshingObjectStorages, setRefreshingObjectStorages] = useState(false);
     const [testingObjectStorageId, setTestingObjectStorageId] = useState("");
     const [testedObjectStorageId, setTestedObjectStorageId] = useState("");
@@ -610,8 +630,11 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         setLoadingChannelId(channel.id);
         try {
             const result = await refreshServerChannelModels(channel);
-            updateDraftChannel(channel.id, { models: result.models, modelGroups: result.modelGroups || {} });
-            message.success(translate("appShell.modelsUpdatedSaveYourChanges", { value0: channel.name }));
+            const diff = diffFetchedModels(channel.models, result.models);
+            updateDraftChannel(channel.id, { models: [...channel.models, ...diff.added], modelGroups: result.modelGroups || {} });
+            setModelListDiffs((current) => ({ ...current, [channel.id]: channel.models.length ? diff : { added: [], missing: [] } }));
+            const diffText = [diff.added.length ? translate("appShell.fetchedModelsAdded", { value0: diff.added.length }) : "", diff.missing.length ? translate("appShell.fetchedModelsMissing", { value0: diff.missing.length }) : ""].filter(Boolean).join("，");
+            message.success(diffText ? `${channel.name}：${diffText}` : translate("appShell.modelsUpdatedSaveYourChanges", { value0: channel.name }));
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("appShell.failedToLoadModels"));
         } finally {
@@ -1420,7 +1443,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                                                 {filteredChannels.map((channel) => {
                                                     const hasKey = Boolean(channel.apiKey?.trim());
-                                                    const canFetch = channel.apiFormat !== "minimax" && channel.apiFormat !== "custom";
+                                                    const canFetch = channel.apiFormat !== "custom";
                                                     return (
                                                         <section
                                                             key={channel.id}
@@ -1454,6 +1477,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                     <div className="text-xs text-[var(--studio-muted)]">
                                                                         {translate("appShell.configured")} {channel.models.length} {translate("appShell.models")}
                                                                     </div>
+                                                                    <ChannelModelDiffSummary channel={channel} diff={modelListDiffs[channel.id]} />
                                                                 </div>
                                                             </div>
                                                             <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--studio-line)] pt-3">
@@ -1465,13 +1489,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                         size="small"
                                                                         disabled={isSaving || !canFetch}
                                                                         loading={loadingChannelId === channel.id}
-                                                                        title={
-                                                                            channel.apiFormat === "minimax"
-                                                                                ? translate("appShell.configureMiniMaxH3ManuallyForMiniMax")
-                                                                                : channel.apiFormat === "custom"
-                                                                                  ? translate("appShell.configureModelListManuallyForCustomFormats")
-                                                                                  : undefined
-                                                                        }
+                                                                        title={channel.apiFormat === "custom" ? translate("appShell.configureModelListManuallyForCustomFormats") : undefined}
                                                                         onClick={() => void refreshChannelModels(channel)}
                                                                     >
                                                                         {translate("appShell.fetchModels")}
@@ -1499,7 +1517,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                 <div className="flex items-center justify-between gap-2">
                                                     {editingChannel ? (
                                                         <Button
-                                                            disabled={isSaving || editingChannel.apiFormat === "minimax" || editingChannel.apiFormat === "custom"}
+                                                            disabled={isSaving || editingChannel.apiFormat === "custom"}
                                                             loading={loadingChannelId === editingChannel.id}
                                                             icon={<RefreshCw className="size-3.5" />}
                                                             onClick={() => void refreshChannelModels(editingChannel)}
@@ -1546,20 +1564,16 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                             </Space.Compact>
                                                         </Form.Item>
                                                         <Form.Item label={translate("appShell.models_ea4bf0")} className="mb-0 md:col-span-2">
-                                                            <Select
-                                                                mode="tags"
-                                                                showSearch
-                                                                allowClear
-                                                                maxTagCount="responsive"
-                                                                placeholder={
-                                                                    editingChannel.apiFormat === "minimax"
-                                                                        ? translate("appShell.enterMiniMaxH3")
-                                                                        : editingChannel.apiFormat === "custom"
-                                                                          ? translate("appShell.enterModelNameCustomFormatsCannotFetchModels")
-                                                                          : translate("appShell.enterModelNameOrFetchModels")
-                                                                }
-                                                                value={editingChannel.models}
+                                                            <ChannelModelListEditor
+                                                                models={editingChannel.models}
+                                                                added={modelListDiffs[editingChannel.id]?.added || []}
+                                                                missing={modelListDiffs[editingChannel.id]?.missing || []}
                                                                 disabled={isSaving}
+                                                                placeholder={
+                                                                    editingChannel.apiFormat === "custom"
+                                                                        ? translate("appShell.enterModelNameCustomFormatsCannotFetchModels")
+                                                                        : translate("appShell.enterModelNameOrFetchModels")
+                                                                }
                                                                 onChange={(models) => updateDraftChannel(editingChannel.id, { models })}
                                                             />
                                                         </Form.Item>
@@ -1628,9 +1642,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             {translate("appShell.save")}
                                         </Button>
                                     </div>
-                                    <div className="grid gap-4 lg:grid-cols-3">
+                                    <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-4">
                                         {createModelGroups(translate).map((group) => {
-                                            const GroupIcon = group.capability === "image" ? Image : group.capability === "video" ? Video : TextCursorInput;
+                                            const GroupIcon = group.capability === "image" ? Image : group.capability === "video" ? Video : group.capability === "audio" ? AudioLines : TextCursorInput;
                                             const selectedCount = draftConfig[group.modelsKey].length;
                                             return (
                                                 <section key={group.capability} className="flex flex-col gap-3 rounded-xl border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
@@ -2331,10 +2345,12 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                 {editingModelConfig ? (() => {
                     const isVideo = editingModelConfig.modelType === "video" && editingModelIsMedia;
                     const isImage = editingModelConfig.modelType === "image";
+                    const isAudio = editingModelConfig.modelType === "audio";
                     const videoModes = createVideoGenerationCapabilityOptions(translate);
                     const selectedVideoMode = videoModes.find((item) => item.value === activeEditingVideoMode) || videoModes[0];
                     const selectedVideoModeIndex = videoModes.findIndex((item) => item.value === selectedVideoMode.value);
                     const imageModes = createModelCapabilityOptions(translate).image;
+                    const audioModes = createModelCapabilityOptions(translate).audio;
                     const selectedImageMode = imageModes.find((item) => item.value === activeEditingImageMode) || imageModes[0];
                     const hasVideoConstraintError = isVideo && Boolean(customVideoConfigurationIssue(editingModelConfig));
 
@@ -2854,6 +2870,50 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                 ) : null}
                             </div>
                         </div>
+                    ) : isAudio && editingModelConfig.isCustomModel ? (
+                        <div className="space-y-3">
+                            {customModelSwitchBar}
+                            {audioModes.map((option) => (
+                                <div key={option.value} className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                    <div className="flex items-center justify-between gap-3 border-b border-[var(--studio-line)] pb-3">
+                                        <span className="text-sm font-semibold">{option.label}</span>
+                                        <Switch
+                                            checked={editingModelConfig.capabilities.includes(option.value)}
+                                            onChange={(checked) =>
+                                                updateEditingModelConfig({
+                                                    capabilities: checked
+                                                        ? uniqueModels([...editingModelConfig.capabilities, option.value])
+                                                        : editingModelConfig.capabilities.filter((value) => value !== option.value),
+                                                    customModelConfig: checked
+                                                        ? {
+                                                              ...(editingModelConfig.customModelConfig || {}),
+                                                              [option.value]: editingModelConfig.customModelConfig?.[option.value] || {
+                                                                  ...emptyCustomModelGroup(),
+                                                                  audioResponseFormat: "mp3",
+                                                                  audioResultDelivery: "json",
+                                                              },
+                                                          }
+                                                        : editingModelConfig.customModelConfig,
+                                                })
+                                            }
+                                        />
+                                    </div>
+                                    {editingModelConfig.capabilities.includes(option.value) ? (
+                                        <CustomModelGroupEditor
+                                            label={option.label}
+                                            group={editingModelConfig.customModelConfig?.[option.value]}
+                                            isVideo={false}
+                                            isAudio
+                                            onChange={(group) =>
+                                                updateEditingModelConfig({
+                                                    customModelConfig: { ...(editingModelConfig.customModelConfig || {}), [option.value]: group },
+                                                })
+                                            }
+                                        />
+                                    ) : null}
+                                </div>
+                            ))}
+                        </div>
                     ) : (
                         <div className="space-y-3">
                             {customModelSwitchBar}
@@ -3186,6 +3246,111 @@ function createChannelModelGroups(config: AiConfig, models: string[], translator
     return groups;
 }
 
+/** 对比拉取结果和当前列表。新增的是接口多出来的，不存在的是列表里有但接口没返回的。 */
+function diffFetchedModels(previous: string[], fetched: string[]) {
+    const previousSet = new Set(previous);
+    const fetchedSet = new Set(fetched);
+    return {
+        added: fetched.filter((model) => !previousSet.has(model)),
+        missing: previous.filter((model) => !fetchedSet.has(model)),
+    };
+}
+
+function ChannelModelDiffSummary({ channel, diff }: { channel: ModelChannel; diff?: { added: string[]; missing: string[] } }) {
+    if (!diff) return null;
+    const names = new Set(channel.models);
+    const added = diff.added.filter((model) => names.has(model)).length;
+    const missing = diff.missing.filter((model) => names.has(model)).length;
+    if (!added && !missing) return null;
+    return (
+        <div className="text-xs">
+            {added ? <span className="text-[var(--studio-primary)]">{translate("appShell.fetchedModelsAdded", { value0: added })}</span> : null}
+            {added && missing ? <span className="text-[var(--studio-muted)]"> · </span> : null}
+            {missing ? <span className="text-amber-600 dark:text-amber-400">{translate("appShell.fetchedModelsMissing", { value0: missing })}</span> : null}
+        </div>
+    );
+}
+
+/** 渠道模型列表：搜索、逐条移除，输入新名称后回车添加。 */
+function ChannelModelListEditor({ models, added = [], missing = [], disabled, placeholder, onChange }: { models: string[]; added?: string[]; missing?: string[]; disabled: boolean; placeholder: string; onChange: (models: string[]) => void }) {
+    const [query, setQuery] = useState("");
+    const keyword = query.trim();
+    const addedSet = new Set(added);
+    const missingSet = new Set(missing);
+    const ordered = [...models].sort((left, right) => modelFetchRank(left, addedSet, missingSet) - modelFetchRank(right, addedSet, missingSet));
+    const visible = keyword ? ordered.filter((model) => model.toLowerCase().includes(keyword.toLowerCase())) : ordered;
+    const addedCount = models.filter((model) => addedSet.has(model)).length;
+    const missingCount = models.filter((model) => missingSet.has(model)).length;
+    const canAdd = Boolean(keyword) && !models.includes(keyword);
+    const addModel = () => {
+        if (!canAdd) return;
+        onChange([...models, keyword]);
+        setQuery("");
+    };
+    return (
+        <div className="overflow-hidden rounded-lg border border-[var(--studio-line)] bg-[var(--studio-panel)]">
+            <Input
+                variant="borderless"
+                allowClear
+                prefix={<Search className="size-3.5 text-[var(--studio-muted)]" />}
+                value={query}
+                disabled={disabled}
+                placeholder={placeholder}
+                className="w-full!"
+                onChange={(event) => setQuery(event.target.value)}
+                onPressEnter={addModel}
+            />
+            <div className="flex items-center justify-between gap-2 border-t border-[var(--studio-line)] px-3 py-1.5">
+                <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs">
+                    <span className="text-[var(--studio-muted)]">{translate("appShell.configuredModelCount", { value0: models.length })}</span>
+                    {addedCount ? <span className="text-[var(--studio-primary)]">{translate("appShell.fetchedModelsAdded", { value0: addedCount })}</span> : null}
+                    {missingCount ? <span className="text-amber-600 dark:text-amber-400">{translate("appShell.fetchedModelsMissing", { value0: missingCount })}</span> : null}
+                </span>
+                {models.length ? (
+                    <button type="button" disabled={disabled} className="text-xs! text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]! disabled:opacity-40" onClick={() => onChange([])}>
+                        {translate("appShell.clearModelList")}
+                    </button>
+                ) : null}
+            </div>
+            <div className="max-h-56 overflow-y-auto border-t border-[var(--studio-line)]">
+                {canAdd ? (
+                    <button type="button" disabled={disabled} className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm! text-[var(--studio-ink)]! hover:bg-[var(--studio-surface-soft)] disabled:opacity-40" onClick={addModel}>
+                        <Plus className="size-3.5 shrink-0 text-[var(--studio-muted)]" />
+                        <span className="min-w-0 truncate">{translate("appShell.addTypedModel", { value0: keyword })}</span>
+                    </button>
+                ) : null}
+                {visible.map((model) => (
+                    <div key={model} className="flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--studio-surface-soft)]">
+                        <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-[var(--studio-ink)]" title={model}>{model}</span>
+                        {missingSet.has(model) ? <span className="shrink-0 rounded bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-600 dark:text-amber-400">{translate("appShell.missingFetchedModel")}</span> : null}
+                        {addedSet.has(model) ? <span className="shrink-0 rounded bg-[var(--studio-primary-soft)] px-1.5 py-0.5 text-[11px] text-[var(--studio-primary)]">{translate("appShell.newFetchedModel")}</span> : null}
+                        <button
+                            type="button"
+                            disabled={disabled}
+                            aria-label={`${translate("appShell.remove")} ${model}`}
+                            className="inline-flex size-6 shrink-0 items-center justify-center rounded text-[var(--studio-muted)]! hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]! disabled:opacity-40"
+                            onClick={() => onChange(models.filter((item) => item !== model))}
+                        >
+                            <X className="size-3.5" />
+                        </button>
+                    </div>
+                ))}
+                {!visible.length && !canAdd ? (
+                    <div className="px-3 py-8 text-center text-xs text-[var(--studio-muted)]">
+                        {models.length ? translate("appShell.noMatchingModels") : translate("appShell.noModelsInChannel")}
+                    </div>
+                ) : null}
+            </div>
+        </div>
+    );
+}
+
+function modelFetchRank(model: string, added: Set<string>, missing: Set<string>) {
+    if (missing.has(model)) return 0;
+    if (added.has(model)) return 1;
+    return 2;
+}
+
 /** 模型选择弹窗的触发器：展示已选模型，点击按钮打开弹窗。 */
 function ModelFieldTrigger({ config, models, multiple = false, placeholder, actionLabel, disabled, onOpen }: { config: AiConfig; models: string[]; multiple?: boolean; placeholder: string; actionLabel: string; disabled: boolean; onOpen: () => void }) {
     return (
@@ -3265,6 +3430,8 @@ const customTemplatePlaceholderOptions = [
     { label: "{{seconds}}", value: "{{seconds}}" },
     { label: "{{count}}", value: "{{count}}" },
     { label: "{{taskId}}", value: "{{taskId}}" },
+    { label: "{{speed}}", value: "{{speed}}" },
+    { label: "{{responseFormat}}", value: "{{responseFormat}}" },
 ];
 
 /** 用同一模型的其他模式补全当前模式的空字段。 */
@@ -3278,14 +3445,18 @@ function AutoFillButton({ onClick }: { onClick: () => void }) {
 }
 
 /** 自定义模型单个能力/模式分组的调用配置编辑器。 */
-function CustomModelGroupEditor({ label, group, isVideo, onAutoFill, onChange }: { label: string; group: CustomModelGroupConfig | undefined; isVideo: boolean; onAutoFill?: () => void; onChange: (group: CustomModelGroupConfig) => void }) {
+function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAutoFill, onChange }: { label: string; group: CustomModelGroupConfig | undefined; isVideo: boolean; isAudio?: boolean; onAutoFill?: () => void; onChange: (group: CustomModelGroupConfig) => void }) {
     const translate = useTranslation();
     const current = { ...emptyCustomModelGroup(), ...(group || {}) };
     const update = (patch: Partial<CustomModelGroupConfig>) => onChange({ ...current, ...patch });
     const requestIsPost = current.requestMethod !== "GET";
     const queryIsPost = current.queryMethod !== "GET";
-    // 图片能力按开关决定是否走异步查询；视频一直是「配了查询字段即异步」
-    const imageAsync = !isVideo && current.asyncQuery === true;
+    // 图片和音频按开关决定是否走异步查询；视频一直是「配了查询字段即异步」
+    const imageAsync = !isVideo && !isAudio && current.asyncQuery === true;
+    const audioAsync = isAudio && current.asyncQuery === true;
+    const audioFormat = current.audioResponseFormat === "pcm" || current.audioResponseFormat === "wav" ? current.audioResponseFormat : "mp3";
+    const binaryAudio = isAudio && current.audioResultDelivery === "binary";
+    const showResultPath = !(binaryAudio && !audioAsync);
     /** 放大弹窗标题带上能力/模式名称，避免多个分组同时展开时分不清正在编辑哪一项。 */
     const fieldTitle = (name: string) => `${name} · ${label}`;
     return (
@@ -3313,6 +3484,11 @@ function CustomModelGroupEditor({ label, group, isVideo, onAutoFill, onChange }:
                 </div>
             </div>
             {imageAsync ? <p className="text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.asyncImageQueryHint")}</p> : null}
+            {audioAsync ? (
+                <p className="text-xs leading-5 text-[var(--studio-muted)]">
+                    {translate(binaryAudio ? "appShell.asyncAudioBinaryQueryHint" : "appShell.asyncAudioQueryHint")}
+                </p>
+            ) : null}
             <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_112px]">
                 <div>
                     <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.requestPath")}</div>
@@ -3323,15 +3499,47 @@ function CustomModelGroupEditor({ label, group, isVideo, onAutoFill, onChange }:
                     <Select value={current.requestMethod} options={customRequestMethodOptions} className="w-full" onChange={(value: "GET" | "POST") => update({ requestMethod: value })} />
                 </div>
             </div>
-            <div className="grid gap-3 md:grid-cols-2">
+            {isAudio ? (
+                <div className="grid gap-3 md:grid-cols-2">
+                    <div>
+                        <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.audioResponseFormat")}</div>
+                        <Select
+                            value={audioFormat}
+                            options={[
+                                { value: "mp3", label: "mp3" },
+                                { value: "pcm", label: "pcm" },
+                                { value: "wav", label: "wav" },
+                            ]}
+                            className="w-full!"
+                            onChange={(value: "mp3" | "pcm" | "wav") => update({ audioResponseFormat: value })}
+                        />
+                    </div>
+                    <div>
+                        <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.audioResultDelivery")}</div>
+                        <Select
+                            value={binaryAudio ? "binary" : "json"}
+                            options={[
+                                { value: "json", label: translate("appShell.audioResultJson") },
+                                { value: "binary", label: translate("appShell.audioResultBinary") },
+                            ]}
+                            className="w-full!"
+                            onChange={(value: "json" | "binary") => update({ audioResultDelivery: value })}
+                        />
+                    </div>
+                </div>
+            ) : null}
+            <div className={`grid gap-3 ${showResultPath ? "md:grid-cols-2" : ""}`}>
                 <div>
                     <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.modelRequestName")}</div>
                     <Input value={current.requestModelName} placeholder={translate("appShell.modelNameUsedByTheRequestBodyPlaceholder")} onChange={(event) => update({ requestModelName: event.target.value })} />
                 </div>
-                <div>
-                    <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate(imageAsync ? "appShell.resultPathTaskId" : "appShell.resultPath")}</div>
-                    <Input value={current.resultPath} placeholder={translate(imageAsync ? "appShell.eGDataTaskId" : "appShell.eGDataImageUrl")} onChange={(event) => update({ resultPath: event.target.value })} />
-                </div>
+                {showResultPath ? (
+                    <div>
+                        <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate(imageAsync || audioAsync ? "appShell.resultPathTaskId" : "appShell.resultPath")}</div>
+                        <Input value={current.resultPath} placeholder={translate(imageAsync || audioAsync ? "appShell.eGDataTaskId" : isAudio ? "appShell.eGDataAudioUrl" : "appShell.eGDataImageUrl")} onChange={(event) => update({ resultPath: event.target.value })} />
+                        {isAudio && !binaryAudio && !audioAsync ? <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.audioJsonAdaptiveHint")}</p> : null}
+                    </div>
+                ) : null}
             </div>
             {requestIsPost ? (
                 <div className="space-y-2">
@@ -3360,13 +3568,14 @@ function CustomModelGroupEditor({ label, group, isVideo, onAutoFill, onChange }:
                             minRows={3}
                             maxRows={8}
                             mono
-                            placeholders={customTemplatePlaceholderOptions}
+                            placeholders={isAudio ? [...customTemplatePlaceholderOptions, { label: "{{pitch}}", value: "{{pitch}}" }, { label: "{{volume}}", value: "{{volume}}" }, { label: "{{language}}", value: "{{language}}" }] : customTemplatePlaceholderOptions}
                             placeholder='{"model":"{{model}}","prompt":"{{prompt}}","image":{{references}}}'
                             onChange={(value) => update({ requestTemplate: value })}
                         />
                     </div>
                 </div>
             ) : null}
+            {binaryAudio && !audioAsync ? null : (
             <div>
                 <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.responseExampleJSONStructure")}</div>
                 <ModelConfigTextArea
@@ -3379,7 +3588,8 @@ function CustomModelGroupEditor({ label, group, isVideo, onAutoFill, onChange }:
                     onChange={(value) => update({ responseExample: value })}
                 />
             </div>
-            {isVideo || imageAsync ? (
+            )}
+            {isVideo || imageAsync || audioAsync ? (
                 <>
                     <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_112px]">
                         <div>
@@ -3429,21 +3639,25 @@ function CustomModelGroupEditor({ label, group, isVideo, onAutoFill, onChange }:
                             </div>
                         </div>
                     ) : null}
-                    <div>
-                        <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.queryResponseExampleJSON")}</div>
-                        <ModelConfigTextArea
-                            title={fieldTitle(translate("appShell.queryResponseExample"))}
-                            value={current.queryResponseExample}
-                            minRows={2}
-                            maxRows={6}
-                            mono
-                            onChange={(value) => update({ queryResponseExample: value })}
-                        />
-                    </div>
-                    <div>
-                        <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.queryResultPathRequiredWithQueryPath")}</div>
-                        <Input value={current.queryResultPath} placeholder={translate(isVideo ? "appShell.eGDataVideoUrl" : "appShell.eGDataImageUrl")} onChange={(event) => update({ queryResultPath: event.target.value })} />
-                    </div>
+                    {binaryAudio ? null : (
+                        <>
+                            <div>
+                                <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.queryResponseExampleJSON")}</div>
+                                <ModelConfigTextArea
+                                    title={fieldTitle(translate("appShell.queryResponseExample"))}
+                                    value={current.queryResponseExample}
+                                    minRows={2}
+                                    maxRows={6}
+                                    mono
+                                    onChange={(value) => update({ queryResponseExample: value })}
+                                />
+                            </div>
+                            <div>
+                                <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.queryResultPathRequiredWithQueryPath")}</div>
+                                <Input value={current.queryResultPath} placeholder={translate(isVideo ? "appShell.eGDataVideoUrl" : isAudio ? "appShell.eGDataAudioUrl" : "appShell.eGDataImageUrl")} onChange={(event) => update({ queryResultPath: event.target.value })} />
+                            </div>
+                        </>
+                    )}
                 </>
             ) : null}
         </div>
@@ -3451,6 +3665,7 @@ function CustomModelGroupEditor({ label, group, isVideo, onAutoFill, onChange }:
 }
 
 function apiFormatLabel(apiFormat: ApiCallFormat) {
+    if (apiFormat === "openrouter") return "OpenRouter";
     if (apiFormat === "nana") return "NANA-API";
     if (apiFormat === "newapi") return "New API";
     if (apiFormat === "evolink") return "Evolink";

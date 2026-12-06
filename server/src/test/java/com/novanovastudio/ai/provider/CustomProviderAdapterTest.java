@@ -630,4 +630,68 @@ class CustomProviderAdapterTest {
     private PersistenceDtos.UploadedMediaResponse mediaResponse(String url, String sourceUrl, String mimeType) {
         return new PersistenceDtos.UploadedMediaResponse("media:test", url, 12L, mimeType, null, null, null, null, sourceUrl);
     }
+
+    /**
+     * 画布选择的语言应补进 MiniMax 请求的 language_boost。自动语言和已有字段不改。
+     */
+    @Test
+    void shouldFillMiniMaxLanguageBoostFromCanvasLanguage() {
+        JSONObject body = JSON.parseObject("{\"voice_setting\":{\"voice_id\":\"male-qn-qingse\",\"pitch\":0,\"vol\":1}}");
+        CustomProviderAdapter.keepCanvasSpeechLanguage(body, AiTaskTypes.AUDIO, Map.of("language", "Chinese,Yue"));
+        Assertions.assertEquals("Chinese,Yue", body.getString("language_boost"));
+        Assertions.assertEquals("Cantonese_GentleLady", body.getJSONObject("voice_setting").getString("voice_id"));
+
+        JSONObject japanese = JSON.parseObject("{\"text\":\"今天天气不错\",\"voice_setting\":{\"voice_id\":\"male-qn-qingse\"}}");
+        CustomProviderAdapter.keepCanvasSpeechLanguage(japanese, AiTaskTypes.AUDIO, Map.of("language", "Japanese"));
+        Assertions.assertEquals("Japanese", japanese.getString("language_boost"));
+        Assertions.assertEquals("Japanese_KindLady", japanese.getJSONObject("voice_setting").getString("voice_id"));
+        Assertions.assertTrue(SpeechLanguageSupport.shouldTranslate("Japanese", japanese.getString("text")));
+        Assertions.assertFalse(SpeechLanguageSupport.shouldTranslate("Japanese", "こんにちは"));
+        Assertions.assertFalse(SpeechLanguageSupport.shouldTranslate("Chinese,Yue", "今天天气不错"));
+
+        JSONObject explicit = JSON.parseObject("{\"voice_setting\":{\"voice_id\":\"English_Graceful_Lady\"}}");
+        CustomProviderAdapter.keepCanvasSpeechLanguage(explicit, AiTaskTypes.AUDIO, Map.of("language", "Japanese"));
+        Assertions.assertEquals("English_Graceful_Lady", explicit.getJSONObject("voice_setting").getString("voice_id"));
+
+        JSONObject automatic = JSON.parseObject("{\"voice_setting\":{\"voice_id\":\"male-qn-qingse\"}}");
+        CustomProviderAdapter.keepCanvasSpeechLanguage(automatic, AiTaskTypes.AUDIO, Map.of("language", "auto"));
+        Assertions.assertFalse(automatic.containsKey("language_boost"));
+
+        JSONObject specified = JSON.parseObject("{\"voice_setting\":{},\"language_boost\":\"English\"}");
+        CustomProviderAdapter.keepCanvasSpeechLanguage(specified, AiTaskTypes.AUDIO, Map.of("language", "Chinese,Yue"));
+        Assertions.assertEquals("English", specified.getString("language_boost"));
+
+        JSONObject otherProvider = JSON.parseObject("{\"input\":\"hello\"}");
+        CustomProviderAdapter.keepCanvasSpeechLanguage(otherProvider, AiTaskTypes.AUDIO, Map.of("language", "English"));
+        Assertions.assertFalse(otherProvider.containsKey("language_boost"));
+    }
+
+    /**
+     * MiniMax 同步语音的 data.audio 是 hex，时长和格式在 extra_info。结果路径留空时也能取到音频。
+     */
+    @Test
+    void shouldReadMiniMaxHexSpeechFromCustomJson() {
+        String hex = "6869".repeat(40);
+        JSONObject response = JSON.parseObject("""
+                {"data":{"audio":"%s","status":2},"extra_info":{"audio_length":9900,"audio_format":"mp3"},"base_resp":{"status_code":0,"status_msg":"success"}}
+                """.formatted(hex));
+
+        CustomProviderAdapter.SpeechContent content = CustomProviderAdapter.readSpeechContent("", response, "wav");
+
+        Assertions.assertEquals(80, content.data().length);
+        Assertions.assertEquals((byte) 'h', content.data()[0]);
+        Assertions.assertEquals("mp3", content.format());
+        Assertions.assertEquals(9900, content.durationMs());
+        Assertions.assertEquals("", ReflectionTestUtils.invokeMethod(CustomProviderAdapter.class, "providerErrorMessage", response));
+    }
+
+    /**
+     * MiniMax base_resp 非 0 时应把 status_msg 当成错误。
+     */
+    @Test
+    void shouldReadMiniMaxBaseResponseError() {
+        JSONObject response = JSON.parseObject("{\"base_resp\":{\"status_code\":1004,\"status_msg\":\"login fail\"}}");
+
+        Assertions.assertEquals("login fail", ReflectionTestUtils.invokeMethod(CustomProviderAdapter.class, "providerErrorMessage", response));
+    }
 }

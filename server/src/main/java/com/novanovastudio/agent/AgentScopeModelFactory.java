@@ -250,6 +250,9 @@ public class AgentScopeModelFactory {
             case "openai" -> new StructuredOutputFallbackModel(OpenAIChatModel.builder()
                     .apiKey(channel.apiKey()).baseUrl(channel.baseUrl()).endpointPath("/chat/completions")
                     .modelName(modelName).stream(true).generateOptions(openAiGenerateOptions(thinkingEnabled, reasoningEffort, customBodyParameters)).build());
+            case "openrouter" -> new StructuredOutputFallbackModel(OpenAIChatModel.builder()
+                    .apiKey(channel.apiKey()).baseUrl(channel.baseUrl()).endpointPath("/chat/completions")
+                    .modelName(modelName).stream(true).generateOptions(openRouterGenerateOptions(thinkingEnabled, reasoningEffort, customBodyParameters)).build());
             case "nana" -> new StructuredOutputFallbackModel(OpenAIChatModel.builder()
                     .apiKey(channel.apiKey()).baseUrl(AiHttpClient.buildNanaBaseUrl(channel.baseUrl())).endpointPath("/chat/completions")
                     .modelName(modelName).stream(true)
@@ -310,6 +313,16 @@ public class AgentScopeModelFactory {
      * @param reasoningEffort String 思考强度
      * @return GenerateOptions AgentScope生成参数
      */
+    /** OpenRouter 使用 Chat Completions。开启思考时写 reasoning.effort，关闭时不附带思考字段。 */
+    private GenerateOptions openRouterGenerateOptions(boolean thinkingEnabled, String reasoningEffort, JSONObject customBodyParameters) {
+        GenerateOptions.Builder builder = GenerateOptions.builder()
+                .additionalBodyParams(customBodyParameters == null ? Map.of() : customBodyParameters);
+        if (thinkingEnabled) {
+            builder.additionalBodyParam("reasoning", Map.of("effort", "max".equals(reasoningEffort(reasoningEffort)) ? "high" : reasoningEffort(reasoningEffort)));
+        }
+        return builder.build();
+    }
+
     private GenerateOptions openAiGenerateOptions(boolean thinkingEnabled, String reasoningEffort, JSONObject customBodyParameters) {
         GenerateOptions.Builder builder = GenerateOptions.builder()
                 .additionalBodyParams(customBodyParameters == null ? Map.of() : customBodyParameters)

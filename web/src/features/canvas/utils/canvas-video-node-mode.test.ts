@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createAudioNode, createImageNode, createTextNode, createVideoNode } from "../constants.ts";
+import { createAssetCardNode, createAudioNode, createImageNode, createTextNode, createVideoNode } from "../constants.ts";
 import { createCanvasConnection } from "../domain/canvas-page-node.ts";
 import type { CanvasNode, CanvasVideoNode } from "../types.ts";
 import { readCanvasVideoNodeReferenceCounts, resolveVideoNodeGenerationMode, synchronizeVideoNodeGenerationModes, type CanvasVideoNodeReferenceCounts } from "./canvas-video-node-mode.ts";
@@ -183,4 +183,40 @@ test("按参考类型推导模式的基础规则", () => {
     assert.equal(resolveVideoNodeGenerationMode("text-to-video", videoOnly), "reference-to-video");
     assert.equal(resolveVideoNodeGenerationMode("text-to-video", imageAndVideo), "reference-to-video");
     assert.equal(resolveVideoNodeGenerationMode("first-last-frame-to-video", imageAndVideo), "first-last-frame-to-video");
+});
+
+test("设定卡节点接入文生视频节点时切换为图生视频且只计入正面图", () => {
+    const characterCard = createAssetCardNode({
+        id: "card-char",
+        title: "林夕",
+        position: { x: 0, y: 0 },
+        assetCard: {
+            assetId: "a1",
+            library: "character",
+            tags: [],
+            cover: { source: "https://example.com/linxi.png" },
+            characterProfile: {
+                stages: {
+                    default: {
+                        portrait: { dataUrl: "https://example.com/linxi.png", width: 512, height: 512, bytes: 100, mimeType: "image/png" },
+                        fourViewSheet: { dataUrl: "https://example.com/linxi-4view.png", width: 1024, height: 1024, bytes: 200, mimeType: "image/png" },
+                        voice: { url: "https://example.com/linxi-voice.mp3", mimeType: "audio/mpeg", bytes: 300 },
+                    },
+                },
+            },
+        },
+    });
+    const video = createTargetVideo("video-card");
+    const connections = [createCanvasConnection("conn-card", characterCard.id, video.id)];
+
+    const result = synchronizeVideoNodeGenerationModes([characterCard, video], connections);
+
+    assert.equal(readVideoMode(result.nodes, "video-card"), "image-to-video");
+    assert.equal(result.connectedMediaCounts.get("video-card"), 1);
+
+    const refVideo = createTargetVideo("video-ref", "reference-to-video");
+    const refCounts = readCanvasVideoNodeReferenceCounts(refVideo, [characterCard, refVideo], [createCanvasConnection("conn-ref", characterCard.id, refVideo.id)], {
+        supportsAudioInput: () => true,
+    });
+    assert.deepEqual(refCounts.connected, { image: 2, video: 0, audio: 1 });
 });

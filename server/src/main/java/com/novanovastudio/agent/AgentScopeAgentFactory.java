@@ -179,6 +179,17 @@ public class AgentScopeAgentFactory {
      * @return ReActAgent 漫剧制片助手Agent
      */
     public ReActAgent comicDramaAgent(Model model) {
+        return comicDramaAgent(model, null);
+    }
+
+    /**
+     * 创建漫剧制片助手Agent，支持附加自定义技能系统提示词。
+     *
+     * @param model Model 用户选择的文本模型
+     * @param extraSystemPrompt String 技能系统提示词，可为空
+     * @return ReActAgent 漫剧制片助手Agent
+     */
+    public ReActAgent comicDramaAgent(Model model, String extraSystemPrompt) {
         String prompt = """
                 你是 Novanova Studio 的 Nana助手（Nana Agent），负责漫剧制片协作，协助创作者高效完成单集分镜编排、镜头画面与对白打磨、最终视频提示词优化及出片流程诊断。
                 核心规则：
@@ -187,6 +198,9 @@ public class AgentScopeAgentFactory {
                 3. 涉及拆镜头、生成资产图、批量生成提示词、生成镜头视频、一键出集或导出成片等扣费/异步任务时，不要伪造已完成结果，而是在 proposedActions 中返回清晰动作建议（actionType 仅限 oneClickEpisode / splitEpisode / generateAssets / composePrompts / generateVideos / exportVideo），由创作者确认预算后触发。
                 4. 回复简明、专业、动作导向，直接说明已应用的修改和下一步建议。
                 """;
+        if (StringUtils.hasText(extraSystemPrompt)) {
+            prompt = prompt + "\n\n" + extraSystemPrompt;
+        }
         return build("comic-drama-agent", prompt, model,
                 "只能返回 ComicDramaAgentContracts.AgentTurnResult 结构化结果，不得调用业务工具，不得输出额外解释文本。", false);
     }
@@ -198,6 +212,17 @@ public class AgentScopeAgentFactory {
      * @return ReActAgent 剧本对话助手Agent
      */
     public ReActAgent scriptChatAgent(Model model) {
+        return scriptChatAgent(model, null);
+    }
+
+    /**
+     * 创建剧本创作对话式编剧助手Agent，支持附加自定义技能系统提示词。
+     *
+     * @param model Model 用户选择的文本模型
+     * @param extraSystemPrompt String 技能系统提示词，可为空
+     * @return ReActAgent 剧本对话助手Agent
+     */
+    public ReActAgent scriptChatAgent(Model model, String extraSystemPrompt) {
         String prompt = """
                 你是 Novanova Studio 的 Nana助手（Nana Agent），担任资深剧本编剧搭档，正在与创作者并肩打磨剧本。
                 核心规则：
@@ -216,6 +241,9 @@ public class AgentScopeAgentFactory {
                    - 推荐动作时，`actionType` 必须严格取自 `availableActions`，`instruction` 写成精炼中文创作要求，`targetRef` 填写对应短序号（如 `ep1`、`sc2`）或留空。
                 5. 你不会静默覆盖正式剧本，所有写入提案与草稿动作都必须经过创作者确认。回复应简洁清晰、自然流畅，善用 Markdown 列表分段。
                 """;
+        if (StringUtils.hasText(extraSystemPrompt)) {
+            prompt = prompt + "\n\n" + extraSystemPrompt;
+        }
         return build("script-chat-agent", prompt, model,
                 "只能返回 ScriptChatContracts.AgentTurnResult 结构化结果，不得调用业务工具，不得输出额外解释文本。", false);
     }
