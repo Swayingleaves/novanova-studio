@@ -7,6 +7,8 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentScopeModelFactory;
+import com.novanovastudio.agent.TokenEstimator;
+import com.novanovastudio.dto.TokenCostEstimate;
 import com.novanovastudio.agent.TokenBillingContext;
 import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.ai.AiTaskTypes;
@@ -530,10 +532,14 @@ public class EpisodeBodiesService {
             // 单价来自后台的分集正文定价，不再取模型自身的 creditCost：未配置的模型不给报价，
             // 否则会落到一个管理员看不到也管不了的兜底价格上。
             return modelFactory.resolveTextModel(model)
-                    .map(selection -> new Prepared(snapshot.project().revision(), selection.modelValue(),
-                            selection.modelConfigId(), selection.billingConfiguration(), List.of(), targets, mode,
-                            JSON.parseObject(JSON.toJSONString(adaptation), NovelAdaptationDtos.Settings.class),
-                            fingerprint(snapshot.project().revision(), targets, model, mode)));
+                    .map(selection -> {
+                        TokenCostEstimate estimate = estimateBodiesCost(
+                                snapshot, targets.size(), episodeSeconds, selection.billingConfiguration());
+                        return new Prepared(snapshot.project().revision(), selection.modelValue(),
+                                selection.modelConfigId(), selection.billingConfiguration(), List.of(), targets, mode,
+                                JSON.parseObject(JSON.toJSONString(adaptation), NovelAdaptationDtos.Settings.class),
+                                fingerprint(snapshot.project().revision(), targets, model, mode), estimate);
+                    });
         });
     }
 
@@ -570,6 +576,24 @@ public class EpisodeBodiesService {
     /** 输入指纹，覆盖分集范围、项目修订、模型与模式。 */
     private String fingerprint(long revision, List<String> episodeIds, String model, String mode) {
         return Integer.toHexString(Objects.hash(revision, model, mode, episodeIds));
+    }
+
+    private TokenCostEstimate estimateBodiesCost(
+            ScriptDtos.ProjectSnapshot snapshot,
+            int episodeCount,
+            int episodeSeconds,
+            TextBillingConfiguration billing) {
+        long sharedContextTokens = TokenEstimator.estimateTextTokens(JSON.toJSONString(snapshot.project().overview()))
+                + TokenEstimator.estimateTextTokens(JSON.toJSONString(snapshot.project().outlineSections()))
+                + 1_800L;
+        long minEpIn = sharedContextTokens + 1_200L;
+        long maxEpIn = sharedContextTokens + 4_500L;
+        long minEpOut = Math.max(1_200L, episodeSeconds * 14L);
+        long maxEpOut = Math.max(2_400L, episodeSeconds * 28L);
+        TokenCostEstimate estimated = textTokenBillingService.estimateRange(
+                minEpIn * episodeCount, maxEpIn * episodeCount,
+                minEpOut * episodeCount, maxEpOut * episodeCount, billing);
+        return estimated == null ? TokenCostEstimate.zero() : estimated;
     }
 
     /** 解析所选文本模型对应的平台模型配置标识，队列按该标识限并发。 */
@@ -614,10 +638,10 @@ public class EpisodeBodiesService {
     private record Prepared(long revision, String modelValue, String modelConfigId,
                             TextBillingConfiguration billingConfiguration,
                             List<StoryBibleRepository.Item> facts, List<String> episodeIds, String mode,
-                            NovelAdaptationDtos.Settings settings, String fingerprint) {
+                            NovelAdaptationDtos.Settings settings, String fingerprint, TokenCostEstimate costEstimate) {
         EpisodeBodiesDtos.Quote quote() {
             return new EpisodeBodiesDtos.Quote(revision, episodeIds.size(), episodeIds.size(), BigDecimal.ZERO,
-                    fingerprint, episodeIds, billingConfiguration);
+                    fingerprint, episodeIds, billingConfiguration, costEstimate);
         }
     }
 }

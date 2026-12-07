@@ -69,9 +69,10 @@ public class CreditController {
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
             @RequestParam(required = false) String direction,
             @RequestParam(required = false) String source,
+            @RequestParam(required = false) Boolean excludeToken,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int pageSize) {
-        return creditService.listCreditTransactions(startDate, endDate, direction, source, page, pageSize).map(ApiResponse::ok);
+        return creditService.listCreditTransactions(startDate, endDate, direction, source, Boolean.TRUE.equals(excludeToken), page, pageSize).map(ApiResponse::ok);
     }
 
     /**

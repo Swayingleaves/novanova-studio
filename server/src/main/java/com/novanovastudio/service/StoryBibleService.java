@@ -2,8 +2,11 @@ package com.novanovastudio.service;
 
 import com.novanovastudio.common.CreditAmounts;
 import java.math.BigDecimal;
+import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentScopeModelFactory;
+import com.novanovastudio.agent.TokenEstimator;
+import com.novanovastudio.dto.TokenCostEstimate;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -23,6 +26,7 @@ import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.reactive.TransactionalOperator;
@@ -81,6 +85,14 @@ public class StoryBibleService {
     private final TransactionalOperator transactionalOperator;
     /** 分析队列，延迟获取避免构造期依赖环。 */
     private final ObjectProvider<StoryBibleAnalysisQueue> queueProvider;
+
+    /** 运行中任务工作单元实时追踪器（可选注入以保持单元测试构造兼容）。 */
+    private StoryBibleAnalysisRunner analysisRunner;
+
+    @Autowired(required = false)
+    void setAnalysisRunner(StoryBibleAnalysisRunner analysisRunner) {
+        this.analysisRunner = analysisRunner;
+    }
 
     /**
      * 按所选模型与范围报价。
@@ -528,19 +540,55 @@ public class StoryBibleService {
                         String modelConfigId = selection.modelConfigId();
                         StoryBibleDtos.QuickConfiguration configuration =
                                 StoryBibleSupport.resolveQuickConfiguration(selection.billingConfiguration());
-                        Mono<Integer> batches = sourceRepository.listSections(document.id()).filter(section -> section.parentId() == null)
-                                .collectList().map(sections -> StoryBibleQuickPlanner.plan(text, sections, ranges, configuration).size());
-                        return batches.flatMap(count -> {
-                            if (count == 0) {
-                                return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "所选范围没有可分析的章节文字"));
-                            }
-                            StoryBibleDtos.Quote quote = new StoryBibleDtos.Quote(selection.modelValue(), chars, BigDecimal.ZERO,
-                                    1, null, document.revision(), 0L, count,
-                                    configuration, selection.billingConfiguration());
-                            return Mono.just(new QuoteContext(document, modelConfigId, selected, ranges, quote));
-                        });
+                        return sourceRepository.listSections(document.id()).filter(section -> section.parentId() == null)
+                                .collectList()
+                                .flatMap(sections -> {
+                                    List<StoryBibleQuickPlanner.Batch> batches =
+                                            StoryBibleQuickPlanner.plan(text, sections, ranges, configuration);
+                                    if (batches.isEmpty()) {
+                                        return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "所选范围没有可分析的章节文字"));
+                                    }
+                                    TokenCostEstimate estimate = estimateStoryBibleCost(
+                                            batches, configuration, selection.billingConfiguration());
+                                    StoryBibleDtos.Quote quote = new StoryBibleDtos.Quote(selection.modelValue(), chars, BigDecimal.ZERO,
+                                            1, null, document.revision(), 0L, batches.size(),
+                                            configuration, selection.billingConfiguration(), estimate);
+                                    return Mono.just(new QuoteContext(document, modelConfigId, selected, ranges, quote));
+                                });
                     });
         });
+    }
+
+    private TokenCostEstimate estimateStoryBibleCost(
+            List<StoryBibleQuickPlanner.Batch> batches,
+            StoryBibleDtos.QuickConfiguration configuration,
+            com.novanovastudio.dto.TextBillingConfiguration billing) {
+        int maxOutLimit = configuration.maximumOutputTokens() != null && configuration.maximumOutputTokens() > 0
+                ? configuration.maximumOutputTokens() : StoryBibleSupport.DEFAULT_MAXIMUM_OUTPUT_TOKENS;
+        int maxSup = configuration.maximumSupplementCalls() != null && configuration.maximumSupplementCalls() >= 0
+                ? configuration.maximumSupplementCalls() : StoryBibleSupport.DEFAULT_MAXIMUM_SUPPLEMENT_CALLS;
+        long baseInput = 0L;
+        long minOutput = 0L;
+        long maxOutput = 0L;
+        for (StoryBibleQuickPlanner.Batch batch : batches) {
+            long batchTokens = TokenEstimator.estimateTextTokens(batch.input().toJSONString()) + 1_500L;
+            baseInput += batchTokens;
+            minOutput += Math.min(Math.round(maxOutLimit * 0.6), Math.max(1_200L, Math.round(batchTokens * 0.25)));
+            maxOutput += Math.min(maxOutLimit, Math.max(2_500L, Math.round(batchTokens * 0.55)));
+        }
+        long minInput = baseInput;
+        if (batches.size() > 1) {
+            long slInput = Math.min(20_000L, batches.size() * 1_500L);
+            minInput += slInput;
+            minOutput += 1_500L;
+            maxOutput += 3_000L;
+        }
+        int estSup = maxSup == 0 || batches.isEmpty() ? 0 : Math.min(maxSup, Math.max(1, (batches.size() + 3) / 4));
+        long avgBatchTokens = batches.isEmpty() ? 0L : (baseInput / batches.size());
+        long maxInput = minInput + (long) estSup * (avgBatchTokens / 3 + 1_200L);
+        maxOutput += (long) estSup * Math.max(1_000L, maxOutLimit / 2L);
+        TokenCostEstimate estimated = textTokenBillingService.estimateRange(minInput, maxInput, minOutput, maxOutput, billing);
+        return estimated == null ? TokenCostEstimate.zero() : estimated;
     }
 
     /**
@@ -595,10 +643,127 @@ public class StoryBibleService {
                 : creditRepository.getCreditBalance(balanceUserId).map(java.util.Optional::of).defaultIfEmpty(java.util.Optional.empty());
         Mono<List<StoryBibleDtos.AnalysisGap>> gaps = List.of("partial", "failed", "canceled").contains(job.status())
                 ? repository.listGaps(job.id()).collectList() : Mono.just(List.of());
+        Flux<StoryBibleRepository.Unit> rawUnits = repository.listAllUnits(job.id());
+        Mono<List<StoryBibleRepository.Unit>> unitsMono = rawUnits == null ? Mono.just(List.of()) : rawUnits.collectList();
         Mono<BigDecimal> refunded = Mono.just(BigDecimal.ZERO);
-        return Mono.zip(balance, gaps, refunded).map(tuple -> new StoryBibleDtos.JobStatus(job.id(), job.status(), job.stage(), job.processedUnits(),
-                job.totalUnits(), job.modelValue(), job.billableChars(), job.credits(), job.sectionIds(), job.errorMessage(),
-                job.createdAt(), tuple.getT1().orElse(null), job.supplementCalls(), tuple.getT2(), tuple.getT3()));
+        return Mono.zip(balance, gaps, refunded, unitsMono).map(tuple -> {
+            Set<String> runningIds = analysisRunner == null ? Set.of() : analysisRunner.runningUnitIds(job.id());
+            List<StoryBibleDtos.UnitProgress> unitProgresses = tuple.getT4().stream()
+                    .map(unit -> toUnitProgress(unit, runningIds))
+                    .toList();
+            return new StoryBibleDtos.JobStatus(job.id(), job.status(), job.stage(), job.processedUnits(),
+                    job.totalUnits(), job.modelValue(), job.billableChars(), job.credits(), job.sectionIds(),
+                    job.errorMessage(), job.createdAt(), tuple.getT1().orElse(null), job.supplementCalls(),
+                    tuple.getT2(), tuple.getT3(), unitProgresses);
+        });
+    }
+
+    private StoryBibleDtos.UnitProgress toUnitProgress(StoryBibleRepository.Unit unit, Set<String> runningIds) {
+        JSONObject result = unit.result();
+        String status;
+        if ("completed".equals(unit.status())) {
+            if (result != null && result.getBooleanValue("split")) {
+                status = "split";
+            } else if (result != null && result.getBooleanValue("gap")) {
+                status = "gap";
+            } else {
+                status = "completed";
+            }
+        } else {
+            status = runningIds.contains(unit.id()) ? "running" : "pending";
+        }
+        JSONObject usage = result == null ? null : result.getJSONObject("usage");
+        BigDecimal consumedCredits = BigDecimal.ZERO;
+        long inputTokens = 0L;
+        long outputTokens = 0L;
+        long totalTokens = 0L;
+        if (usage != null) {
+            BigDecimal rawCredits = usage.getBigDecimal("credits");
+            if (rawCredits != null) {
+                consumedCredits = CreditAmounts.of(rawCredits);
+            }
+            inputTokens = Math.max(0L, usage.getLongValue("inputTokens"));
+            outputTokens = Math.max(0L, usage.getLongValue("outputTokens"));
+            totalTokens = Math.max(inputTokens + outputTokens, usage.getLongValue("totalTokens"));
+        }
+        String label = formatUnitLabel(unit);
+        String detail = formatUnitDetail(unit, status, result);
+        return new StoryBibleDtos.UnitProgress(
+                unit.id(), unit.unitType(), unit.unitKey(), label, status,
+                consumedCredits, inputTokens, outputTokens, totalTokens, detail);
+    }
+
+    private String formatUnitLabel(StoryBibleRepository.Unit unit) {
+        String key = unit.unitKey() == null ? "" : unit.unitKey();
+        if ("book".equals(unit.unitType())) {
+            String suffix = "";
+            int colon = key.indexOf(':');
+            if (colon >= 0 && colon + 1 < key.length()) {
+                try {
+                    suffix = " " + (Integer.parseInt(key.substring(colon + 1)) + 1);
+                } catch (NumberFormatException ignored) { }
+            }
+            JSONArray keys = unit.snapshot() == null ? null : unit.snapshot().getJSONArray("keys");
+            String countHint = keys == null || keys.isEmpty() ? "" : "（" + keys.size() + " 条事件）";
+            return "故事线归纳" + suffix + countHint;
+        }
+        String batchLabel = formatBatchKey(key, unit.seq());
+        List<String> titles = new ArrayList<>();
+        JSONArray parts = unit.snapshot() == null ? null : unit.snapshot().getJSONArray("parts");
+        if (parts != null) {
+            for (int i = 0; i < parts.size(); i++) {
+                JSONObject part = parts.getJSONObject(i);
+                String title = part == null ? null : trimToNull(part.getString("title"));
+                if (title != null && (titles.isEmpty() || !titles.getLast().equals(title))) {
+                    titles.add(title);
+                }
+            }
+        }
+        if (titles.isEmpty()) {
+            return batchLabel;
+        }
+        String scope = titles.size() == 1 ? titles.getFirst() : (titles.getFirst() + " ~ " + titles.getLast());
+        return batchLabel + " · " + scope;
+    }
+
+    private String formatBatchKey(String key, int seq) {
+        if (key.startsWith("batch:")) {
+            String raw = key.substring("batch:".length());
+            StringBuilder digits = new StringBuilder();
+            StringBuilder suffix = new StringBuilder();
+            for (int i = 0; i < raw.length(); i++) {
+                char c = raw.charAt(i);
+                if (suffix.isEmpty() && Character.isDigit(c)) {
+                    digits.append(c);
+                } else {
+                    suffix.append(c);
+                }
+            }
+            if (!digits.isEmpty()) {
+                int num = Integer.parseInt(digits.toString()) + 1;
+                return suffix.isEmpty() ? ("批次 " + num) : ("批次 " + num + suffix + "（拆批）");
+            }
+        }
+        return "批次 " + (seq + 1);
+    }
+
+    private String formatUnitDetail(StoryBibleRepository.Unit unit, String status, JSONObject result) {
+        if ("split".equals(status)) {
+            return "已拆分子批重试";
+        }
+        if ("gap".equals(status)) {
+            String reason = result == null ? null : trimToNull(result.getString("reason"));
+            return reason != null ? reason : "未覆盖";
+        }
+        if ("completed".equals(status) && result != null) {
+            JSONArray candidates = result.getJSONArray("candidates");
+            int count = candidates == null ? 0 : candidates.size();
+            if ("book".equals(unit.unitType())) {
+                return "归纳 " + count + " 条故事线";
+            }
+            return "提取 " + count + " 条候选";
+        }
+        return "";
     }
 
     /**

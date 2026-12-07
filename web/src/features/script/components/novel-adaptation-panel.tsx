@@ -8,10 +8,9 @@ import { App, Alert, Button, InputNumber, Progress, Select, Steps, Tag } from "a
 import { nanoid } from "nanoid";
 
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
-import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useModelConfigurationGuard } from "@/features/settings/hooks/use-model-configuration-guard";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
-import { advanceWholeBookAdaptation, cancelWholeBookAdaptation, confirmWholeBookAdaptation, listActiveWholeBookAdaptation, listStoryBibleItems, quoteWholeBookAdaptation, retryWholeBookAdaptation, startWholeBookAdaptation, wholeBookAdaptationStatus } from "@/services/api/script";
+import { advanceWholeBookAdaptation, cancelWholeBookAdaptation, confirmWholeBookAdaptation, listActiveWholeBookAdaptation, listStoryBibleItems, quoteWholeBookAdaptation, retryWholeBookAdaptation, wholeBookAdaptationStatus } from "@/services/api/script";
 import { formatTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { useScriptStore } from "../stores/use-script-store";
 import type { EpisodeBodiesJob, WholeBookAdaptationJob, WholeBookAdaptationOptions } from "../types";
@@ -86,16 +85,20 @@ export function NovelAdaptationPanel({ onOpenStoryBible }: { onOpenStoryBible?: 
     const project = useScriptStore((state) => state.project);
     const saveStatus = useScriptStore((state) => state.saveStatus);
     const reloadProject = useScriptStore((state) => state.reloadProject);
+    const adaptationRefreshKey = useScriptStore((state) => state.novelRefreshKeys.adaptation);
+    const assistantModel = useScriptStore((state) => state.assistantModel);
+    const setPendingNovelAction = useScriptStore((state) => state.setPendingNovelAction);
+    const setAssistantOpen = useScriptStore((state) => state.setAssistantOpen);
+    const setAiTarget = useScriptStore((state) => state.setAiTarget);
     const config = useEffectiveConfig();
     const ensureModelConfiguration = useModelConfigurationGuard();
-    const [model, setModel] = useState("");
     const [settings, setSettings] = useState<WholeBookAdaptationOptions>({ format: "comicDrama", episodeDurationSeconds: 180, pacing: "balanced", adaptationLevel: "balanced" });
     const [loadError, setLoadError] = useState("");
     const [jobLoadKey, setJobLoadKey] = useState(0);
     const projectId = project?.id || "";
     /* 项目详情已带回原文类型：空值说明这个项目不是从原文导入创建的，无需再请求改编任务接口。 */
     const hasSource = Boolean(project?.sourceType);
-    const creditCost = config.modelCosts.find((item) => item.taskType === "text" && item.model === model)?.credits;
+    const activeModel = assistantModel || config.textModel;
     const [job, setJob] = useState<WholeBookAdaptationJob | null>(null);
     const [jobBusy, setJobBusy] = useState(false);
     // 第八步「分集正文」由内嵌的分集正文面板执行，这里只接收它的任务状态，用于步骤条的进度与状态。
@@ -106,7 +109,6 @@ export function NovelAdaptationPanel({ onOpenStoryBible }: { onOpenStoryBible?: 
     // 统计故事知识库中已确认的事件与故事线总数，用于启动前引导。
     const [confirmedCoreFactCount, setConfirmedCoreFactCount] = useState<number | null>(null);
 
-    useEffect(() => { if (!model && config.textModel) setModel(config.textModel); }, [config.textModel, model]);
     useEffect(() => {
         if (!project) return;
         const count = Math.max(1, project.overview.targetEpisodeCount);
@@ -156,43 +158,48 @@ export function NovelAdaptationPanel({ onOpenStoryBible }: { onOpenStoryBible?: 
         return () => window.clearInterval(timer);
     }, [jobId, jobRunning, projectId]);
 
+    /* 响应右侧 Nana 助手发起/推进/确认全书拆解后的状态刷新，并自动同步上下文胶囊。 */
+    useEffect(() => {
+        if (adaptationRefreshKey > 0) {
+            setJobLoadKey((value) => value + 1);
+        }
+    }, [adaptationRefreshKey]);
+
+    useEffect(() => {
+        const phaseName = job ? (getPhaseLabels(translate)[job.phase] || job.phase) : "";
+        setAiTarget({
+            targetType: "adaptation",
+            targetId: job?.jobId || "",
+            label: phaseName ? `小说拆解 · ${phaseName}` : "小说拆解",
+        });
+    }, [job?.jobId, job?.phase, setAiTarget, translate]);
+
     if (!project) return null;
 
     if (!hasSource) return <SourceRequiredHint hint={translate("script.returnToTheScriptLibraryAndUseUploadScriptNovelAdaptation")} />;
 
-    /** 全书改编：先用全部已确认事实报价素材与策略阶段，确认后交给后台异步执行。 */
+    /** 全书改编：先用全部已确认事实报价素材与策略阶段，再交由右侧 Nana 助手确认启动。 */
     const runWholeBook = async () => {
-        if (!ensureModelConfiguration("text", model)) return;
+        const selectedModel = useScriptStore.getState().assistantModel || config.textModel;
+        if (!ensureModelConfiguration("text", selectedModel)) return;
         if (!["saved", "idle"].includes(saveStatus)) return message.warning(translate("script.saveScriptChangesBeforeStartingAdaptation"));
         setJobBusy(true);
         try {
-            const clientRequestId = nanoid();
-            const quote = await quoteWholeBookAdaptation({ projectId, expectedRevision: project.revision, model, options: settings });
+            const quote = await quoteWholeBookAdaptation({ projectId, expectedRevision: project.revision, model: selectedModel, options: settings });
             const rateText = formatTextBillingRate(
-                quote.billingConfiguration ?? resolveModelTextBillingConfiguration(config.modelCosts, model),
+                quote.billingConfiguration ?? resolveModelTextBillingConfiguration(config.modelCosts, selectedModel),
             );
-            modal.confirm({
-                title: translate("script.confirmCount", { value0: startLabel }),
-                content: (
-                    <div className="mt-3 space-y-1 text-sm">
-                        <p>{translate("script.inputAllConfirmedStoryFactsIncludingTheMainPlotCharacter")}</p>
-                        <p>{translate("script.thisRunSourceSynthesisBookStrategyThenPauseForEpisode")}</p>
-                        <p>{translate("script.estimatedCallsCount_21cb78", { value0: quote.calls })}</p>
-                        <p className="font-semibold">计费费率：{rateText}</p>
-                        {job ? <p>{translate("script.thisIsANewAdaptationRunItCreatesANew")}</p> : null}
-                        <p className="text-xs text-[var(--studio-muted)]">全书改编各阶段均按模型实际消耗 Token 实时结算，不在启动时预扣固定积分。</p>
-                    </div>
-                ),
-                okText: "确认并开始改编",
-                cancelText: translate("script.cancel"),
-                onOk: async () => {
-                    const latest = useScriptStore.getState().project;
-                    if (!latest || latest.id !== projectId) throw new Error(translate("script.theCurrentProjectHasChangedStartAgain"));
-                    setJob(await startWholeBookAdaptation({ projectId, expectedRevision: latest.revision, clientRequestId,
-                        model, options: settings, expectedCredits: quote.credits, expectedFingerprint: quote.fingerprint }));
-                    message.success(translate("script.submittedSynthesizingSourcesAndCreatingTheBookStrategyInThe"));
-                },
+            setPendingNovelAction({
+                kind: "wholeBookAdaptation",
+                model: selectedModel,
+                options: { ...settings },
+                clientRequestId: nanoid(),
+                startLabel,
+                hasExistingJob: Boolean(job),
+                quote,
+                billingRate: rateText,
             });
+            setAssistantOpen(true);
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("script.couldNotStartFullBookAdaptation"));
         } finally {
@@ -425,8 +432,12 @@ export function NovelAdaptationPanel({ onOpenStoryBible }: { onOpenStoryBible?: 
                         <label className="block text-sm">{translate("script.narrativePacing")}<Select className="mt-1 w-full" value={settings.pacing} options={[{ value: "slow", label: translate("script.relaxed") }, { value: "balanced", label: translate("script.balanced") }, { value: "fast", label: translate("script.fastPaced") }]} onChange={(value) => setSettings((current) => ({ ...current, pacing: value }))} /></label>
                         <label className="block text-sm">{translate("script.adaptationApproach")}<Select className="mt-1 w-full" value={settings.adaptationLevel} options={[{ value: "faithful", label: translate("script.faithful") }, { value: "balanced", label: translate("script.balanced") }, { value: "bold", label: translate("script.bold") }]} onChange={(value) => setSettings((current) => ({ ...current, adaptationLevel: value }))} /></label>
                     </div>
-                    <label className="block text-sm">{translate("script.textModel")}<div className="mt-1"><ModelPicker config={config} value={model} onChange={setModel} capability="text" fullWidth /></div></label>
-                    <Alert type="info" showIcon title={translate("script.textModelPriceCount", { value0: creditCost === undefined ? translate("script.notConfigured") : translate("script.countCreditsCall", { value0: creditCost }) })} description={translate("script.creditsAreReservedInBatchesForSourceStrategyAndPlanning")} />
+                    <Alert
+                        type="info"
+                        showIcon
+                        title={`文本模型跟随右侧 Nana 助手（当前费率：${formatTextBillingRate(resolveModelTextBillingConfiguration(config.modelCosts, activeModel))}）`}
+                        description={translate("script.creditsAreReservedInBatchesForSourceStrategyAndPlanning")}
+                    />
                 </div> : <p className="text-xs text-[var(--studio-muted)]">{translate("script.theCurrentTaskSettingsWereFixedAtLaunchReturnHere")}</p>) : null}
                 {detailStep === BODIES_STEP_INDEX ? <EpisodeBodiesPanel onJobChange={setBodiesJob} /> : null}
             </div>

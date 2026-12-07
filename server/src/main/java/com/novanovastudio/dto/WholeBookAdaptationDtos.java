@@ -41,12 +41,17 @@ public final class WholeBookAdaptationDtos {
     public record AdvanceRequest(@NotBlank String projectId, @NotBlank String jobId,
                                  @Min(0) long expectedRevision, @Min(0) int expectedRetryCount,
                                  @Min(0) @Max(1000) int episodeCount) { }
-    /** 生成单元及其Token计费率信息（credits始终为0由按Token实时扣费）。 */
-    public record Quote(long revision, String phase, int calls, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, String fingerprint, TextBillingConfiguration billingConfiguration) {
+    /** 生成单元、Token计费率及预估积分消耗区间（credits始终为0由按Token实时扣费）。 */
+    public record Quote(long revision, String phase, int calls, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, String fingerprint, TextBillingConfiguration billingConfiguration, TokenCostEstimate costEstimate) {
 
         /** 兼容旧5参构造。 */
         public Quote(long revision, String phase, int calls, BigDecimal credits, String fingerprint) {
-            this(revision, phase, calls, credits, fingerprint, TextBillingConfiguration.zero());
+            this(revision, phase, calls, credits, fingerprint, TextBillingConfiguration.zero(), TokenCostEstimate.zero());
+        }
+
+        /** 兼容旧6参构造。 */
+        public Quote(long revision, String phase, int calls, BigDecimal credits, String fingerprint, TextBillingConfiguration billingConfiguration) {
+            this(revision, phase, calls, credits, fingerprint, billingConfiguration, TokenCostEstimate.zero());
         }
     }
     /** 一个输入批次的归纳，只允许简明摘要，不复制全部事件正文。 */

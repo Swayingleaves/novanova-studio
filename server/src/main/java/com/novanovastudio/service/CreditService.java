@@ -516,11 +516,27 @@ public class CreditService {
      * @return Mono<UserCreditTransactionListResponse> 积分明细
      */
     public Mono<CreditDtos.UserCreditTransactionListResponse> listCreditTransactions(LocalDate startDate, LocalDate endDate, String direction, String source, int page, int pageSize) {
+        return listCreditTransactions(startDate, endDate, direction, source, false, page, pageSize);
+    }
+
+    /**
+     * 分页查询当前用户的积分明细（含增加与消耗，支持按需隐藏 Token 消耗）。
+     *
+     * @param startDate LocalDate 筛选起始日期
+     * @param endDate LocalDate 筛选结束日期
+     * @param direction String 变动方向：all/add/spend，可为空
+     * @param source String 来源筛选，可为空
+     * @param excludeToken boolean 是否隐藏 Token 消耗记录
+     * @param page int 页码
+     * @param pageSize int 每页数量
+     * @return Mono<UserCreditTransactionListResponse> 积分明细
+     */
+    public Mono<CreditDtos.UserCreditTransactionListResponse> listCreditTransactions(LocalDate startDate, LocalDate endDate, String direction, String source, boolean excludeToken, int page, int pageSize) {
         if (page < 1 || pageSize < 1 || pageSize > 100) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidPaginationParameters")));
         }
         return currentUserProvider.currentUserId().flatMap(userId -> {
-            CreditRepository.UserCreditQuery query = createUserCreditQuery(userId, startDate, endDate, direction, source, null);
+            CreditRepository.UserCreditQuery query = createUserCreditQuery(userId, startDate, endDate, direction, source, null, excludeToken);
             return Mono.zip(
                             persistenceService.getPlatformModelConfigs().map(CreditService::displayNameIndex),
                             creditRepository.listUserTransactions(query, page, pageSize).collectList(),
@@ -807,11 +823,18 @@ public class CreditService {
      * @return Mono<AdminCreditTransactionListResponse> 积分明细
      */
     public Mono<CreditDtos.AdminCreditTransactionListResponse> listAdminCreditTransactions(Long userId, LocalDate startDate, LocalDate endDate, String direction, String source, String keyword, int page, int pageSize) {
+        return listAdminCreditTransactions(userId, startDate, endDate, direction, source, keyword, false, page, pageSize);
+    }
+
+    /**
+     * 分页查询管理员可见的积分明细（支持按需隐藏 Token 消耗）。
+     */
+    public Mono<CreditDtos.AdminCreditTransactionListResponse> listAdminCreditTransactions(Long userId, LocalDate startDate, LocalDate endDate, String direction, String source, String keyword, boolean excludeToken, int page, int pageSize) {
         if (page < 1 || pageSize < 1 || pageSize > 100) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidPaginationParameters")));
         }
         return Mono.defer(() -> {
-            CreditRepository.UserCreditQuery query = createUserCreditQuery(userId, startDate, endDate, direction, source, keyword);
+            CreditRepository.UserCreditQuery query = createUserCreditQuery(userId, startDate, endDate, direction, source, keyword, excludeToken);
             return Mono.zip(
                             creditRepository.listAdminCreditTransactions(query, page, pageSize).collectList(),
                             creditRepository.countAdminTransactions(query))
@@ -874,7 +897,7 @@ public class CreditService {
      * @param keyword String 用户名、昵称或邮箱搜索词，可为空
      * @return UserCreditQuery 已校验的查询条件
      */
-    private CreditRepository.UserCreditQuery createUserCreditQuery(Long userId, LocalDate startDate, LocalDate endDate, String direction, String source, String keyword) {
+    private CreditRepository.UserCreditQuery createUserCreditQuery(Long userId, LocalDate startDate, LocalDate endDate, String direction, String source, String keyword, boolean excludeToken) {
         if (startDate == null || endDate == null || startDate.isAfter(endDate)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidCreditDateFilter"));
         }
@@ -887,7 +910,7 @@ public class CreditService {
         OffsetDateTime startAt = startDate.atStartOfDay(CREDIT_TIME_ZONE).toOffsetDateTime();
         OffsetDateTime endAt = endDate.plusDays(1).atStartOfDay(CREDIT_TIME_ZONE).toOffsetDateTime();
         String normalizedKeyword = keyword == null || keyword.isBlank() ? null : keyword.trim();
-        return new CreditRepository.UserCreditQuery(userId, startDate, endDate, startAt, endAt, direction, source, normalizedKeyword);
+        return new CreditRepository.UserCreditQuery(userId, startDate, endDate, startAt, endAt, direction, source, normalizedKeyword, excludeToken);
     }
 
     /**

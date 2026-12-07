@@ -11,7 +11,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import dayjs, { type Dayjs } from "dayjs";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, DatePicker, Empty, Pagination, Segmented, Select, Skeleton, Table, Tabs, type TableProps } from "antd";
+import { Alert, Button, Checkbox, DatePicker, Empty, Pagination, Segmented, Select, Skeleton, Table, Tabs, type TableProps } from "antd";
 import { Zap } from "lucide-react";
 
 import { useUserStore } from "@/features/auth/stores/use-user-store";
@@ -87,6 +87,7 @@ export default function CreditsPage() {
     const [detailDateRange, setDetailDateRange] = useState<[Dayjs, Dayjs]>(() => [dayjs().subtract(29, "day").startOf("day"), dayjs().endOf("day")]);
     const [detailDirection, setDetailDirection] = useState<"all" | ServerCreditDirection>("all");
     const [detailSource, setDetailSource] = useState<"all" | ServerCreditSource>("all");
+    const [hideTokenUsage, setHideTokenUsage] = useState(false);
     const [activeTab, setActiveTab] = useState<CreditDetailTab>("transactions");
     const [page, setPage] = useState(1);
 
@@ -101,14 +102,15 @@ export default function CreditsPage() {
         endDate: detailDateRange[1].format("YYYY-MM-DD"),
         direction: detailDirection === "all" ? undefined : detailDirection,
         source: detailSource === "all" ? undefined : detailSource,
-    }), [detailDateRange, detailDirection, detailSource, translate.locale]);
+        excludeToken: hideTokenUsage || undefined,
+    }), [detailDateRange, detailDirection, detailSource, hideTokenUsage, translate.locale]);
 
     const overviewQuery = useQuery({
         queryKey: ["credit-overview", filters.startDate, filters.endDate, filters.generationType, trendUnit],
         queryFn: () => getCreditOverview({ ...filters, trendUnit }),
     });
     const transactionsQuery = useQuery({
-        queryKey: ["credit-transactions", detailFilters.startDate, detailFilters.endDate, detailFilters.direction, detailFilters.source, page],
+        queryKey: ["credit-transactions", detailFilters.startDate, detailFilters.endDate, detailFilters.direction, detailFilters.source, detailFilters.excludeToken ?? false, page],
         queryFn: () => listCreditTransactions({ ...detailFilters, page, pageSize: CREDIT_TRANSACTION_PAGE_SIZE }),
     });
 
@@ -240,10 +242,27 @@ export default function CreditsPage() {
                                             options={createCreditSourceOptions(translate)}
                                             className="w-40"
                                             onChange={(value) => {
-                                                setDetailSource(value as "all" | ServerCreditSource);
+                                                const nextSource = value as "all" | ServerCreditSource;
+                                                setDetailSource(nextSource);
+                                                if (nextSource === "text" || nextSource === "token_charge") {
+                                                    setHideTokenUsage(false);
+                                                }
                                                 setPage(1);
                                             }}
                                         />
+                                        <Checkbox
+                                            checked={hideTokenUsage}
+                                            onChange={(event) => {
+                                                const checked = event.target.checked;
+                                                setHideTokenUsage(checked);
+                                                if (checked && (detailSource === "text" || detailSource === "token_charge")) {
+                                                    setDetailSource("all");
+                                                }
+                                                setPage(1);
+                                            }}
+                                        >
+                                            {translate("credits.hideTokenUsage")}
+                                        </Checkbox>
                                     </div>
 
                                     <div className="hidden md:block">

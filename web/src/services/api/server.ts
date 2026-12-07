@@ -1970,7 +1970,7 @@ export function getCreditOverview(params: { startDate: string; endDate: string; 
     return serverGet<ServerCreditOverview>(`/credit/getCreditOverview?${query}`);
 }
 
-export function listCreditTransactions(params: { startDate: string; endDate: string; direction?: ServerCreditDirection; source?: ServerCreditSource; page: number; pageSize: number }) {
+export function listCreditTransactions(params: { startDate: string; endDate: string; direction?: ServerCreditDirection; source?: ServerCreditSource; excludeToken?: boolean; page: number; pageSize: number }) {
     const query = new URLSearchParams({
         startDate: params.startDate,
         endDate: params.endDate,
@@ -1979,6 +1979,7 @@ export function listCreditTransactions(params: { startDate: string; endDate: str
     });
     if (params.direction) query.set("direction", params.direction);
     if (params.source) query.set("source", params.source);
+    if (params.excludeToken) query.set("excludeToken", "true");
     return serverGet<ServerUserCreditTransactionList>(`/credit/listCreditTransactions?${query}`);
 }
 
@@ -2027,7 +2028,7 @@ export function getAdminCreditOverview(params: { filterTeamId?: number; userId?:
     return serverGet<ServerCreditOverview>(`/admin/credit/getCreditOverview?${query}`);
 }
 
-export function listAdminCreditTransactions(params: { filterTeamId?: number; userId?: number; startDate: string; endDate: string; direction?: ServerCreditDirection; source?: ServerCreditSource; keyword?: string; page: number; pageSize: number }) {
+export function listAdminCreditTransactions(params: { filterTeamId?: number; userId?: number; startDate: string; endDate: string; direction?: ServerCreditDirection; source?: ServerCreditSource; keyword?: string; excludeToken?: boolean; page: number; pageSize: number }) {
     const query = new URLSearchParams({
         startDate: params.startDate,
         endDate: params.endDate,
@@ -2039,6 +2040,7 @@ export function listAdminCreditTransactions(params: { filterTeamId?: number; use
     if (params.direction) query.set("direction", params.direction);
     if (params.source) query.set("source", params.source);
     if (params.keyword) query.set("keyword", params.keyword);
+    if (params.excludeToken) query.set("excludeToken", "true");
     return serverGet<ServerAdminCreditTransactionList>(`/admin/credit/listCreditTransactions?${query}`);
 }
 

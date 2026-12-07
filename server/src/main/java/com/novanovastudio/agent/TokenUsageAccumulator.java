@@ -16,6 +16,23 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class TokenUsageAccumulator {
 
+    /** 可选父级累加器：子累加器记录单单元精确消耗的同时向父级汇总全任务累计指标。 */
+    private final TokenUsageAccumulator parent;
+
+    /** 构造无父级汇总的独立累加器。 */
+    public TokenUsageAccumulator() {
+        this(null);
+    }
+
+    /**
+     * 构造绑定父级累加器的子累加器（单步调用同时计入本步与整批/整任务汇总）。
+     *
+     * @param parent TokenUsageAccumulator 可选父级累加器
+     */
+    public TokenUsageAccumulator(TokenUsageAccumulator parent) {
+        this.parent = parent;
+    }
+
     /** 累计输入 Token 数。 */
     private final AtomicLong inputTokens = new AtomicLong();
 
@@ -54,6 +71,9 @@ public final class TokenUsageAccumulator {
         if (charged != null && charged.compareTo(BigDecimal.ZERO) > 0) {
             consumedCredits.accumulateAndGet(charged, BigDecimal::add);
         }
+        if (parent != null) {
+            parent.record(input, output, cached, isEstimated, charged);
+        }
     }
 
     /**
@@ -82,5 +102,14 @@ public final class TokenUsageAccumulator {
                 callCount.get(),
                 estimated.get(),
                 totalConsumedCredits());
+    }
+
+    /**
+     * 导出用于积分账本合并流水的全局累加快照：若存在父级累加器则返回父级累计结果。
+     *
+     * @return TokenUsageSummary 全局或当前累加快照
+     */
+    public TokenUsageSummary ledgerSnapshot() {
+        return parent != null ? parent.ledgerSnapshot() : snapshot();
     }
 }

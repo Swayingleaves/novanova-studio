@@ -491,6 +491,7 @@ function CreditConsumptionManagement() {
     const [detailDateRange, setDetailDateRange] = useState<[Dayjs, Dayjs]>(() => [dayjs().subtract(29, "day").startOf("day"), dayjs().endOf("day")]);
     const [detailDirection, setDetailDirection] = useState<"all" | ServerCreditDirection>("all");
     const [detailSource, setDetailSource] = useState<"all" | ServerCreditSource>("all");
+    const [hideTokenUsage, setHideTokenUsage] = useState(false);
     const [statisticsTab, setStatisticsTab] = useState<CreditStatisticsTab>("usage");
     const [detailKeyword, setDetailKeyword] = useState("");
     const [detailSearchKeyword, setDetailSearchKeyword] = useState("");
@@ -527,15 +528,16 @@ function CreditConsumptionManagement() {
             direction: detailDirection === "all" ? undefined : detailDirection,
             source: detailSource === "all" ? undefined : detailSource,
             keyword: detailSearchKeyword || undefined,
+            excludeToken: hideTokenUsage || undefined,
         }),
-        [detailDateRange, detailDirection, detailSource, detailSearchKeyword, selectedUser?.id, filterTeamId, translate.locale],
+        [detailDateRange, detailDirection, detailSource, detailSearchKeyword, hideTokenUsage, selectedUser?.id, filterTeamId, translate.locale],
     );
     const overviewQuery = useQuery({
         queryKey: ["admin-credit-overview", filterTeamId, ...filterKey, trendUnit],
         queryFn: () => getAdminCreditOverview({ ...filters, trendUnit }),
     });
     const transactionsQuery = useQuery({
-        queryKey: ["admin-credit-transactions", filterTeamId, detailFilters.userId ?? null, detailFilters.startDate, detailFilters.endDate, detailFilters.direction ?? null, detailFilters.source ?? null, detailFilters.keyword ?? null, page],
+        queryKey: ["admin-credit-transactions", filterTeamId, detailFilters.userId ?? null, detailFilters.startDate, detailFilters.endDate, detailFilters.direction ?? null, detailFilters.source ?? null, detailFilters.keyword ?? null, detailFilters.excludeToken ?? false, page],
         queryFn: () => listAdminCreditTransactions({ ...detailFilters, page, pageSize: CREDIT_TRANSACTION_PAGE_SIZE }),
     });
 
@@ -717,10 +719,27 @@ function CreditConsumptionManagement() {
                                                 options={createCreditSourceOptions(translate)}
                                                 className="w-40"
                                                 onChange={(value) => {
-                                                    setDetailSource(value as "all" | ServerCreditSource);
+                                                    const nextSource = value as "all" | ServerCreditSource;
+                                                    setDetailSource(nextSource);
+                                                    if (nextSource === "text" || nextSource === "token_charge") {
+                                                        setHideTokenUsage(false);
+                                                    }
                                                     resetPage();
                                                 }}
                                             />
+                                            <Checkbox
+                                                checked={hideTokenUsage}
+                                                onChange={(event) => {
+                                                    const checked = event.target.checked;
+                                                    setHideTokenUsage(checked);
+                                                    if (checked && (detailSource === "text" || detailSource === "token_charge")) {
+                                                        setDetailSource("all");
+                                                    }
+                                                    resetPage();
+                                                }}
+                                            >
+                                                {translate("credits.hideTokenUsage")}
+                                            </Checkbox>
                                             <div className="flex items-center gap-3">
                                                 <Input
                                                     placeholder={translate("administration.searchDisplayNameUsernameOrEmail")}

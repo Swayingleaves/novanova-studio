@@ -100,4 +100,14 @@ test("Token扣费流水支持文本类型、来源与Token估算明细", () => {
         }),
         "文本 / Agent · 剧本创作 · deepseek-chat（输入 1,200 / 输出 350 / 缓存 200 · 估算）",
     );
+    assert.equal(
+        creditTransactionDetail("token_charge", "text", "deepseek-chat", "画布Agent对话（共 6 次调用，输入 15000 / 输出 3200 / 缓存 10000 tokens）", {
+            inputTokens: 15000,
+            outputTokens: 3200,
+            cachedTokens: 10000,
+            tokenEstimated: false,
+            generationSource: "canvas",
+        }),
+        "文本 / Agent · 无限画布 · deepseek-chat（共 6 次调用 / 输入 15,000 / 输出 3,200 / 缓存 10,000）",
+    );
 });

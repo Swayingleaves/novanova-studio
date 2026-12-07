@@ -69,4 +69,9 @@ public final class ScriptSourceDtos {
 
     /** 模型返回的小说章节候选行序号列表。 */
     public record DetectedChapters(List<Integer> candidateIds) { }
+
+    /** AI 识别章节报价响应（免费报价，包含预估 Token 与积分消耗区间）。 */
+    public record DetectChaptersQuote(long revision, int candidateCount, String model,
+                                      TextBillingConfiguration billingConfiguration,
+                                      TokenCostEstimate costEstimate) { }
 }

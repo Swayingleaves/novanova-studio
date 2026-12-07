@@ -265,4 +265,36 @@ class CreditRepositoryTest {
         Assertions.assertTrue(sql.contains("credit_transactions.transaction_type = :source"));
         Assertions.assertTrue(sql.endsWith("\n"));
     }
+
+    /**
+     * 勾选隐藏 Token 消耗时应排除 token_charge 类型流水，未勾选时保留。
+     */
+    @Test
+    void shouldExcludeTokenChargeWhenExcludeTokenFlagEnabled() {
+        CreditRepository.UserCreditQuery excluded = new CreditRepository.UserCreditQuery(
+                1L,
+                LocalDate.of(2026, 7, 1),
+                LocalDate.of(2026, 7, 1),
+                OffsetDateTime.of(2026, 7, 1, 0, 0, 0, 0, ZoneOffset.ofHours(8)),
+                OffsetDateTime.of(2026, 7, 2, 0, 0, 0, 0, ZoneOffset.ofHours(8)),
+                null,
+                null,
+                null,
+                true);
+        CreditRepository.UserCreditQuery included = new CreditRepository.UserCreditQuery(
+                1L,
+                LocalDate.of(2026, 7, 1),
+                LocalDate.of(2026, 7, 1),
+                OffsetDateTime.of(2026, 7, 1, 0, 0, 0, 0, ZoneOffset.ofHours(8)),
+                OffsetDateTime.of(2026, 7, 2, 0, 0, 0, 0, ZoneOffset.ofHours(8)),
+                null,
+                null,
+                null,
+                false);
+
+        Assertions.assertTrue(CreditRepository.userTransactionQuery(excluded)
+                .contains("credit_transactions.transaction_type <> 'token_charge'"));
+        Assertions.assertFalse(CreditRepository.userTransactionQuery(included)
+                .contains("credit_transactions.transaction_type <> 'token_charge'"));
+    }
 }

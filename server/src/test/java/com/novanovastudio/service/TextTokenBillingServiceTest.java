@@ -118,4 +118,90 @@ class TextTokenBillingServiceTest {
         assertFalse(summary.estimated());
         assertEquals(0, BigDecimal.ZERO.compareTo(summary.consumedCredits()));
     }
+
+    @Test
+    void shouldShareBillingReferenceAcrossStepsWithinSameTurnContext() {
+        TextBillingConfiguration paid = new TextBillingConfiguration(
+                new BigDecimal("10"), new BigDecimal("30"), null, null);
+        org.mockito.ArgumentCaptor<String> refCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        org.mockito.ArgumentCaptor<String> reasonCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        when(creditService.chargeTokenUsage(
+                eq(9L), eq("cfg-1"), eq("deepseek-chat"), eq("canvas"),
+                reasonCaptor.capture(), refCaptor.capture(), any(),
+                anyLong(), anyLong(), anyLong(), anyBoolean()))
+                .thenReturn(Mono.just(CreditAmounts.of("0.01")));
+
+        TokenUsageAccumulator turnAcc = new TokenUsageAccumulator();
+        TokenBillingContext turnCtx = new TokenBillingContext(9L, "canvas", "画布Agent对话", "req-turn-1", turnAcc);
+        billingService.settleCall(turnCtx, "cfg-1", "deepseek-chat", paid, 1000L, 200L, 0L, false).block();
+        billingService.settleCall(turnCtx, "cfg-1", "deepseek-chat", paid, 1500L, 300L, 500L, false).block();
+
+        TokenBillingContext nextTurnCtx = new TokenBillingContext(9L, "canvas", "画布Agent对话", "req-turn-2", new TokenUsageAccumulator());
+        billingService.settleCall(nextTurnCtx, "cfg-1", "deepseek-chat", paid, 500L, 100L, 0L, false).block();
+
+        java.util.List<String> refs = refCaptor.getAllValues();
+        java.util.List<String> reasons = reasonCaptor.getAllValues();
+        assertEquals(3, refs.size());
+        assertEquals(refs.get(0), refs.get(1));
+        assertTrue(!refs.get(0).equals(refs.get(2)));
+        assertTrue(reasons.get(1).contains("共 2 次调用"));
+        assertTrue(reasons.get(1).contains("输入 2500"));
+        assertTrue(reasons.get(1).contains("输出 500"));
+    }
+
+    @Test
+    void shouldEstimateTokenCostRangeAccurately() {
+        TextBillingConfiguration paid = new TextBillingConfiguration(
+                new BigDecimal("2"), new BigDecimal("8"), null, null);
+        // min: 100_000 * 2 + 20_000 * 8 = 360_000 / 1_000_000 = 0.36
+        // max: 200_000 * 2 + 50_000 * 8 = 800_000 / 1_000_000 = 0.80
+        com.novanovastudio.dto.TokenCostEstimate estimate =
+                billingService.estimateRange(100_000L, 200_000L, 20_000L, 50_000L, paid);
+        assertEquals(100_000L, estimate.estimatedInputTokensMin());
+        assertEquals(200_000L, estimate.estimatedInputTokensMax());
+        assertEquals(20_000L, estimate.estimatedOutputTokensMin());
+        assertEquals(50_000L, estimate.estimatedOutputTokensMax());
+        assertEquals(0, CreditAmounts.of("0.36").compareTo(estimate.estimatedMinCredits()));
+        assertEquals(0, CreditAmounts.of("0.8").compareTo(estimate.estimatedMaxCredits()));
+
+        com.novanovastudio.dto.TokenCostEstimate free =
+                billingService.estimateRange(50_000L, 50_000L, 10_000L, 10_000L, TextBillingConfiguration.zero());
+        assertEquals(0, BigDecimal.ZERO.compareTo(free.estimatedMaxCredits()));
+    }
+
+    @Test
+    void shouldIsolateChildAccumulatorWhileMergingParentLedger() {
+        TextBillingConfiguration paid = new TextBillingConfiguration(
+                new BigDecimal("10"), new BigDecimal("20"), null, null);
+        org.mockito.ArgumentCaptor<String> reasonCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        when(creditService.chargeTokenUsage(
+                eq(8L), eq("cfg-1"), eq("deepseek-chat"), eq("script"),
+                reasonCaptor.capture(), eq("token:story_bible:job-parent"), any(),
+                anyLong(), anyLong(), anyLong(), anyBoolean()))
+                .thenReturn(Mono.just(CreditAmounts.of("0.012")))
+                .thenReturn(Mono.just(CreditAmounts.of("0.018")));
+
+        TokenUsageAccumulator jobAcc = new TokenUsageAccumulator();
+        TokenUsageAccumulator unit1Acc = new TokenUsageAccumulator(jobAcc);
+        TokenUsageAccumulator unit2Acc = new TokenUsageAccumulator(jobAcc);
+
+        TokenBillingContext ctx1 = new TokenBillingContext(
+                8L, "script", "故事知识库分析", "job-parent", unit1Acc, null, "token:story_bible:job-parent");
+        TokenBillingContext ctx2 = new TokenBillingContext(
+                8L, "script", "故事知识库分析", "job-parent", unit2Acc, null, "token:story_bible:job-parent");
+
+        billingService.settleCall(ctx1, "cfg-1", "deepseek-chat", paid, 800L, 200L, 0L, false).block();
+        billingService.settleCall(ctx2, "cfg-1", "deepseek-chat", paid, 1200L, 300L, 0L, false).block();
+
+        assertEquals(1000L, unit1Acc.snapshot().totalTokens());
+        assertEquals(0, CreditAmounts.of("0.012").compareTo(unit1Acc.snapshot().consumedCredits()));
+        assertEquals(1500L, unit2Acc.snapshot().totalTokens());
+        assertEquals(0, CreditAmounts.of("0.018").compareTo(unit2Acc.snapshot().consumedCredits()));
+
+        assertEquals(2, jobAcc.snapshot().callCount());
+        assertEquals(2500L, jobAcc.snapshot().totalTokens());
+        assertEquals(0, CreditAmounts.of("0.03").compareTo(jobAcc.snapshot().consumedCredits()));
+        assertTrue(reasonCaptor.getAllValues().get(1).contains("共 2 次调用"));
+        assertTrue(reasonCaptor.getAllValues().get(1).contains("输入 2000"));
+    }
 }

@@ -37,9 +37,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import reactor.core.Disposable;
@@ -59,20 +61,26 @@ public class ScriptAgenticRunner {
     private static final int MAX_ITERS = 14;
     private static final int MAX_HISTORY_TURNS = 14;
     private static final Set<String> DEDICATED_CARD_TOOLS = Set.of("ask_user_questions");
+    private static final Set<String> NOVEL_SECTIONS = Set.of("source", "storyBible", "adaptation");
     private static final Set<String> VALID_SECTION_TYPES = Set.of("act", "mainPlot", "subplot", "characterArc");
     private static final Set<String> VALID_WORLD_ITEM_TYPES = Set.of(
             "rule", "organization", "faction", "hierarchy", "restriction", "history");
 
     private static final String SYSTEM_PROMPT = """
-            你是 Novanova Studio 的 Nana 助手（Nana Agent），担任资深剧本编剧搭档，正在与创作者并肩打磨剧本。
+            你是 Novanova Studio 的 Nana 助手（Nana Agent），担任资深剧本编剧与小说改编搭档，陪伴创作者完成剧本打磨及小说素材分析、知识库梳理与全书拆解全流程。
 
             核心工作规范：
-            1. 先读后写：通过 script_get_project_summary（以及必要时的 script_read_episode）获取最新剧本内容与前置进度。上下文中的分集和场次一律使用批内短序号（ep1、ep2...；sc1、sc2...），严禁编造或输出数据库 UUID。
-            2. 直接协助落稿，绝不推诿：当创作者明确要求「填进去 / 写进概览 / 更新大纲 / 写入人物 / 写入世界观」，或在讨论确定方案后表示可以写入时，调用对应的结构化写入工具（script_save_overview、script_save_outline、script_save_characters、script_save_world），不要拒绝说没有写入权限。
-            3. 破坏性覆盖与消耗积分草稿先确认：
-               - 若待写入的目标板块已有非空正式内容（且创作者尚未明确同意覆盖），或将调用 script_generate_draft 触发扣费草稿生成但用户尚未拍板，请先调用 ask_user_questions 发起 1~3 题确认卡片（可给出关键方向选项与覆盖确认），待用户点击「继续」后再调用写入或生成工具；
-               - 目标板块为空或用户已明确授权覆盖/确认生成时，可直接调用工具完成落稿或生成草稿，并在完成后结合返回的真实状态与 chargedCredits 向创作者反馈结果。
-            4. 严格遵守正式 AI 动作前置条件：仅当 availableActions 中包含对应动作时，才能调用 script_generate_draft（概览未就绪先帮用户完善概览，大纲未就绪先引导或生成大纲）。
+            1. 先读后写与短序号约束：
+               - 剧本侧通过 script_get_project_summary（以及必要时的 script_read_episode）获取最新内容；分集使用 ep1、ep2...，场次使用 sc1、sc2...；
+               - 小说侧通过 novel_source_get_overview / novel_source_read_section / novel_story_bible_list_items / novel_story_bible_get_item / novel_adaptation_get_status 获取原文、知识库与拆解最新状态；章节使用 ch1、ch2...，知识库条目使用 sb1、sb2...，分集使用 ep1、ep2...。严禁编造或输出数据库 UUID。
+            2. 直接协助落稿，绝不推诿：当创作者明确要求在剧本概览/大纲/人物/世界观落稿时，调用对应的结构化写入工具（script_save_overview、script_save_outline、script_save_characters、script_save_world）。
+            3. 确认门禁（硬约束）：
+               - 剧本侧：若待写入的目标板块已有非空正式内容且创作者尚未同意覆盖，或将调用 script_generate_draft 触发扣费草稿生成但用户尚未拍板，请先调用 ask_user_questions 发起确认卡片；
+               - 小说侧（全写确认）：任何会修改数据或触发任务的小说工具（包括 novel_source_rename_section、novel_source_confirm_structure、novel_source_detect_chapters、novel_story_bible_save_item、novel_story_bible_confirm_items、novel_story_bible_reject_item、novel_story_bible_start_analysis、novel_story_bible_control_analysis、novel_adaptation_start_whole_book、novel_adaptation_advance_episode_count、novel_adaptation_confirm_planning、novel_adaptation_control_job、novel_episode_bodies_start、novel_episode_bodies_control_job），在调用前都必须先调用 ask_user_questions 发起确认卡片（说明具体改动内容、影响范围；涉及文本模型扣费时需先调用对应的 quote 工具并将预计调用次数/批次数、estimatedCreditsRange 预估积分区间与 billingRate 费率写入确认卡片），待用户确认后再执行；只读查询工具可直接调用。
+            4. 小说板块优先上下文原则：当 currentSection 为 source / storyBible / adaptation 且 novelContext.hasSource 为 true 时，本项目属于「导入小说改编工作台」而非空白原创项目！问候与引导必须聚焦创作者当前所在的小说板块（例如 source：核对章节结构/AI识别章节；storyBible：报价并启动知识库分析或审阅待审条目；adaptation：查看已确认事实并规划全书拆解与集数），严禁把已导入小说当成空白项目让用户从零编故事创意或建议修改原著书名。
+            5. 小说异步任务提交即返回：提交知识库分析、全书拆解或逐集正文批量生成后，立即向用户汇报任务已进入后台、当前进度/预计调用次数及费率，提示用户可在中间面板实时查看进度条，无需空等或循环查询。
+            6. 尚未导入原文的友好引导：若 novelContext.hasSource 为 false 且创作者处于小说板块，友好说明当前项目尚未导入小说或剧本原文，可先继续探讨故事与改编构思，或前往剧本库通过「上传小说/剧本」导入原文。
+            7. 严格遵守正式 AI 动作前置条件：仅当 availableActions 中包含对应动作时，才能调用 script_generate_draft。
             """;
 
     private final AgentScopeModelFactory modelFactory;
@@ -84,6 +92,12 @@ public class ScriptAgenticRunner {
     private final ScriptRepository repository;
     private final ScriptService scriptService;
     private final ScriptAgentService scriptAgentService;
+    private ScriptNovelAgentTools novelAgentTools;
+
+    @Autowired(required = false)
+    void setNovelAgentTools(ScriptNovelAgentTools novelAgentTools) {
+        this.novelAgentTools = novelAgentTools;
+    }
 
     /**
      * 受理一轮剧本流式对话并在后台异步执行，立即返回会话与请求标识供前端订阅 SSE。
@@ -181,23 +195,33 @@ public class ScriptAgenticRunner {
                     AgentScopeModelFactory.TextModelSelection selection = tuple.getT4();
                     Model model = selection.agentModel();
                     String effectiveModel = StringUtils.hasText(request.model()) ? request.model() : selection.modelValue();
-
-                    RefMapping mapping = buildRefMapping(project, selectedEpisode.orElse(null));
-                    List<Msg> inputMsgs = buildFreshMessages(
-                            session, project, selectedEpisode.orElse(null), request, mapping);
-                    CanvasSessionStateStore stateStore = new CanvasSessionStateStore(
-                            String.valueOf(userId), session.id(), null);
-                    Map<String, Object> extraContext = buildExtraContext(
-                            request.projectId(), request.section(), request.selectedEpisodeId(),
-                            request.targetType(), request.targetId(), request.targetLabel(), effectiveModel);
-                    AgentChatRequest loopRequest = new AgentChatRequest(
-                            session.id(), AgentSession.PROFILE_SCRIPT, request.message(),
-                            null, List.of(), List.of(), List.of(), null,
-                            null, toStringIds(effectiveSkillIds), null, null, null, null, null);
-                    return executeLoop(userId, session, loopRequest, requestId, model,
-                            resolvedSkills.combinedSystemPrompt(), stateStore, inputMsgs, accumulator,
-                            request.projectId(), request.selectedEpisodeId(), request.targetType(),
-                            request.targetId(), request.targetLabel(), effectiveModel, extraContext);
+                    ConcurrentHashMap<String, String> novelRefMap = new ConcurrentHashMap<>();
+                    boolean loadNovel = novelAgentTools != null && (StringUtils.hasText(project.sourceType())
+                            || NOVEL_SECTIONS.contains(str(request.section())));
+                    Mono<JSONObject> novelCtxMono = loadNovel
+                            ? novelAgentTools.buildNovelContext(
+                                    request.projectId(), str(request.section()),
+                                    request.targetType(), request.targetId(), novelRefMap)
+                            : Mono.just(new JSONObject());
+                    return novelCtxMono.flatMap(novelContext -> {
+                        RefMapping mapping = buildRefMapping(project, selectedEpisode.orElse(null));
+                        List<Msg> inputMsgs = buildFreshMessages(
+                                session, project, selectedEpisode.orElse(null), request, mapping, novelContext);
+                        CanvasSessionStateStore stateStore = new CanvasSessionStateStore(
+                                String.valueOf(userId), session.id(), null);
+                        Map<String, Object> extraContext = buildExtraContext(
+                                request.projectId(), request.section(), request.selectedEpisodeId(),
+                                request.targetType(), request.targetId(), request.targetLabel(),
+                                effectiveModel, novelRefMap);
+                        AgentChatRequest loopRequest = new AgentChatRequest(
+                                session.id(), AgentSession.PROFILE_SCRIPT, request.message(),
+                                null, List.of(), List.of(), List.of(), null,
+                                null, toStringIds(effectiveSkillIds), null, null, null, null, null);
+                        return executeLoop(userId, session, loopRequest, requestId, model,
+                                resolvedSkills.combinedSystemPrompt(), stateStore, inputMsgs, accumulator,
+                                request.projectId(), request.selectedEpisodeId(), request.targetType(),
+                                request.targetId(), request.targetLabel(), effectiveModel, extraContext, novelRefMap);
+                    });
                 });
     }
 
@@ -253,15 +277,18 @@ public class ScriptAgenticRunner {
                     String effectiveModel = StringUtils.hasText(selectedModel) ? selectedModel : selection.modelValue();
                     CanvasSessionStateStore stateStore = new CanvasSessionStateStore(
                             String.valueOf(userId), session.id(), suspended.agentStateJson());
+                    ConcurrentHashMap<String, String> novelRefMap = restoreNovelRefMap(savedExtra.get("novelRefMap"));
                     Map<String, Object> extraContext = buildExtraContext(
-                            projectId, section, selectedEpisodeId, targetType, targetId, targetLabel, effectiveModel);
+                            projectId, section, selectedEpisodeId, targetType, targetId, targetLabel,
+                            effectiveModel, novelRefMap);
                     AgentChatRequest loopRequest = new AgentChatRequest(
                             session.id(), AgentSession.PROFILE_SCRIPT, "",
                             null, List.of(), List.of(), List.of(), null,
                             null, toStringIds(effectiveSkillIds), null, null, null, null, null);
                     return executeLoop(userId, updatedSession, loopRequest, requestId, model,
                             resolvedSkills.combinedSystemPrompt(), stateStore, List.of(resumeMsg), accumulator,
-                            projectId, selectedEpisodeId, targetType, targetId, targetLabel, effectiveModel, extraContext);
+                            projectId, selectedEpisodeId, targetType, targetId, targetLabel, effectiveModel,
+                            extraContext, novelRefMap);
                 });
     }
 
@@ -281,12 +308,13 @@ public class ScriptAgenticRunner {
             String defaultTargetId,
             String defaultTargetLabel,
             String textModel,
-            Map<String, Object> extraContext) {
+            Map<String, Object> extraContext,
+            Map<String, String> novelRefMap) {
         AgenticLoopRunner.TimelineRecorder recorder = new AgenticLoopRunner.TimelineRecorder(
                 session.timeline() == null ? List.of() : session.timeline(), requestId);
         Toolkit toolkit = buildToolkit(
                 userId, session.id(), projectId, defaultEpisodeId, defaultTargetType,
-                defaultTargetId, defaultTargetLabel, textModel);
+                defaultTargetId, defaultTargetLabel, textModel, novelRefMap);
         String sysPrompt = StringUtils.hasText(extraSkillPrompt)
                 ? SYSTEM_PROMPT + "\n\n【当前加载技能规范与流程指南】\n" + extraSkillPrompt
                 : SYSTEM_PROMPT;
@@ -334,7 +362,8 @@ public class ScriptAgenticRunner {
             String defaultTargetType,
             String defaultTargetId,
             String defaultTargetLabel,
-            String textModel) {
+            String textModel,
+            Map<String, String> novelRefMap) {
         Toolkit toolkit = new Toolkit(ToolkitConfig.builder().parallel(true).build());
         AgenticLoopRunner.registerAskUserQuestionsSchema(toolkit);
 
@@ -456,6 +485,12 @@ public class ScriptAgenticRunner {
                         userId, sessionId, callId, projectId, defaultEpisodeId, defaultTargetType,
                         defaultTargetId, defaultTargetLabel, textModel, args)
                         .onErrorResume(err -> Mono.just(errResult(callId, "script_generate_draft", err.getMessage())))));
+
+        if (novelAgentTools != null) {
+            novelAgentTools.registerTools(toolkit, new ScriptNovelAgentTools.ToolSession(
+                    userId, sessionId, projectId, textModel, defaultTargetType, defaultTargetId,
+                    novelRefMap == null ? new ConcurrentHashMap<>() : novelRefMap));
+        }
 
         return toolkit;
     }
@@ -773,10 +808,14 @@ public class ScriptAgenticRunner {
             ScriptDtos.ProjectDetail project,
             ScriptDtos.EpisodeDetail selectedEpisode,
             ScriptDtos.AgentChatRequest request,
-            RefMapping mapping) {
+            RefMapping mapping,
+            JSONObject novelContext) {
         List<Msg> msgs = AgenticLoopRunner.buildHistoryMessages(session, request.message(), MAX_HISTORY_TURNS);
         JSONObject ctx = buildProjectSummaryPayload(project, mapping, request.selectedEpisodeId());
         ctx.put("currentSection", StringUtils.hasText(request.section()) ? request.section().trim() : "overview");
+        if (novelContext != null && !novelContext.isEmpty()) {
+            ctx.put("novelContext", novelContext);
+        }
         if (StringUtils.hasText(request.targetType())) {
             JSONObject targetObj = new JSONObject();
             targetObj.put("targetType", request.targetType().trim());
@@ -1009,7 +1048,8 @@ public class ScriptAgenticRunner {
             String targetType,
             String targetId,
             String targetLabel,
-            String model) {
+            String model,
+            Map<String, String> novelRefMap) {
         Map<String, Object> ctx = new LinkedHashMap<>();
         ctx.put("projectId", projectId);
         if (StringUtils.hasText(section)) ctx.put("section", section);
@@ -1018,7 +1058,20 @@ public class ScriptAgenticRunner {
         if (StringUtils.hasText(targetId)) ctx.put("targetId", targetId);
         if (StringUtils.hasText(targetLabel)) ctx.put("targetLabel", targetLabel);
         if (StringUtils.hasText(model)) ctx.put("model", model);
+        if (novelRefMap != null) ctx.put("novelRefMap", novelRefMap);
         return ctx;
+    }
+
+    private ConcurrentHashMap<String, String> restoreNovelRefMap(Object raw) {
+        ConcurrentHashMap<String, String> out = new ConcurrentHashMap<>();
+        if (raw instanceof Map<?, ?> map) {
+            map.forEach((k, v) -> {
+                if (k != null && v != null) {
+                    out.put(String.valueOf(k), String.valueOf(v));
+                }
+            });
+        }
+        return out;
     }
 
     private List<String> toStringIds(List<Long> ids) {

@@ -46,12 +46,17 @@ public final class EpisodeBodiesDtos {
     /** 只按项目查询的请求。 */
     public record ProjectRequest(@NotBlank String projectId) { }
 
-    /** 报价：本次要生成的分集、调用次数与Token费率信息（credits始终为0由按Token实时扣费）。 */
-    public record Quote(long revision, int episodes, int calls, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, String fingerprint, List<String> episodeIds, TextBillingConfiguration billingConfiguration) {
+    /** 报价：本次要生成的分集、调用次数、Token费率及预估积分消耗区间（credits始终为0由按Token实时扣费）。 */
+    public record Quote(long revision, int episodes, int calls, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, String fingerprint, List<String> episodeIds, TextBillingConfiguration billingConfiguration, TokenCostEstimate costEstimate) {
 
         /** 兼容旧6参构造。 */
         public Quote(long revision, int episodes, int calls, BigDecimal credits, String fingerprint, List<String> episodeIds) {
-            this(revision, episodes, calls, credits, fingerprint, episodeIds, TextBillingConfiguration.zero());
+            this(revision, episodes, calls, credits, fingerprint, episodeIds, TextBillingConfiguration.zero(), TokenCostEstimate.zero());
+        }
+
+        /** 兼容旧7参构造。 */
+        public Quote(long revision, int episodes, int calls, BigDecimal credits, String fingerprint, List<String> episodeIds, TextBillingConfiguration billingConfiguration) {
+            this(revision, episodes, calls, credits, fingerprint, episodeIds, billingConfiguration, TokenCostEstimate.zero());
         }
     }
 

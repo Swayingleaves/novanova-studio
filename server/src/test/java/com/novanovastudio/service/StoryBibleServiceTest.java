@@ -406,6 +406,59 @@ class StoryBibleServiceTest {
         verify(repository, never()).updateItem(any(), any());
     }
 
+    @Test
+    void shouldMapUnitProgressAndPerStepCreditsInStatus() {
+        when(sourceRepository.findByProject(USER_ID, PROJECT_ID)).thenReturn(Mono.just(document(3, 3L)));
+        StoryBibleRepository.Job job = job("job-units", "running");
+        when(repository.findJob(PROJECT_ID, "job-units")).thenReturn(Mono.just(job));
+
+        StoryBibleRepository.Unit doneBatch = new StoryBibleRepository.Unit(
+                "u-1", "batch", "batch:0", 0,
+                new JSONObject().fluentPut("parts", List.of(new JSONObject().fluentPut("title", "第一章"))),
+                new JSONObject()
+                        .fluentPut("candidates", List.of(new JSONObject(), new JSONObject()))
+                        .fluentPut("usage", new JSONObject()
+                                .fluentPut("credits", "0.245")
+                                .fluentPut("inputTokens", 12000)
+                                .fluentPut("outputTokens", 1800)
+                                .fluentPut("totalTokens", 13800)),
+                "completed");
+        StoryBibleRepository.Unit splitBatch = new StoryBibleRepository.Unit(
+                "u-2", "batch", "batch:1", 1,
+                new JSONObject().fluentPut("parts", List.of(
+                        new JSONObject().fluentPut("title", "第二章"),
+                        new JSONObject().fluentPut("title", "第三章"))),
+                new JSONObject()
+                        .fluentPut("split", true)
+                        .fluentPut("usage", new JSONObject()
+                                .fluentPut("credits", "0.08")
+                                .fluentPut("inputTokens", 4000)
+                                .fluentPut("outputTokens", 400)
+                                .fluentPut("totalTokens", 4400)),
+                "completed");
+        StoryBibleRepository.Unit runningBatch = new StoryBibleRepository.Unit(
+                "u-3", "batch", "batch:1a", 2,
+                new JSONObject().fluentPut("parts", List.of(new JSONObject().fluentPut("title", "第二章"))),
+                null, "pending");
+
+        when(repository.listAllUnits("job-units")).thenReturn(reactor.core.publisher.Flux.just(doneBatch, splitBatch, runningBatch));
+        com.novanovastudio.service.StoryBibleAnalysisRunner runnerMock = mock(com.novanovastudio.service.StoryBibleAnalysisRunner.class);
+        when(runnerMock.runningUnitIds("job-units")).thenReturn(java.util.Set.of("u-3"));
+        service.setAnalysisRunner(runnerMock);
+
+        StoryBibleDtos.JobStatus status = service.getAnalysisStatus(new StoryBibleDtos.JobRequest(PROJECT_ID, "job-units")).block();
+        org.junit.jupiter.api.Assertions.assertNotNull(status);
+        org.junit.jupiter.api.Assertions.assertEquals(3, status.units().size());
+        org.junit.jupiter.api.Assertions.assertEquals("批次 1 · 第一章", status.units().get(0).label());
+        org.junit.jupiter.api.Assertions.assertEquals("completed", status.units().get(0).status());
+        org.junit.jupiter.api.Assertions.assertEquals(0, new java.math.BigDecimal("0.245").compareTo(status.units().get(0).consumedCredits()));
+        org.junit.jupiter.api.Assertions.assertEquals("提取 2 条候选", status.units().get(0).detail());
+        org.junit.jupiter.api.Assertions.assertEquals("批次 2 · 第二章 ~ 第三章", status.units().get(1).label());
+        org.junit.jupiter.api.Assertions.assertEquals("split", status.units().get(1).status());
+        org.junit.jupiter.api.Assertions.assertEquals("批次 2a（拆批） · 第二章", status.units().get(2).label());
+        org.junit.jupiter.api.Assertions.assertEquals("running", status.units().get(2).status());
+    }
+
     /**
      * 准备报价所需的桩。
      *

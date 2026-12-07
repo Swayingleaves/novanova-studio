@@ -6,6 +6,8 @@ import com.novanovastudio.common.CreditAmounts;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentScopeModelFactory;
+import com.novanovastudio.agent.TokenEstimator;
+import com.novanovastudio.dto.TokenCostEstimate;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -376,10 +378,13 @@ public class WholeBookAdaptationService {
                                     List<StoryBibleRepository.Item> facts = input.getT1();
                                     List<WholeBookAdaptationPlanner.Unit> units =
                                             WholeBookAdaptationPlanner.materials(facts);
+                                    TokenCostEstimate estimate = estimateWholeBookCost(
+                                            units, selection.billingConfiguration());
                                     return new Prepared(snapshot.project().revision(), selection.modelValue(),
                                             selection.modelConfigId(), selection.billingConfiguration(),
                                             facts, input.getT2(), units,
-                                            fingerprint(snapshot.project().revision(), facts, model, options), options);
+                                            fingerprint(snapshot.project().revision(), facts, model, options),
+                                            options, estimate);
                                 })));
     }
 
@@ -452,6 +457,36 @@ public class WholeBookAdaptationService {
                 });
     }
 
+    private TokenCostEstimate estimateWholeBookCost(
+            List<WholeBookAdaptationPlanner.Unit> units,
+            TextBillingConfiguration billing) {
+        long minIn = 0L;
+        long maxIn = 0L;
+        long minOut = 0L;
+        long maxOut = 0L;
+        for (WholeBookAdaptationPlanner.Unit unit : units) {
+            if (STAGE_MATERIAL.equals(unit.stage())) {
+                long in = TokenEstimator.estimateTextTokens(unit.input().toJSONString()) + 1_200L;
+                minIn += in;
+                maxIn += in;
+                minOut += 1_500L;
+                maxOut += 3_200L;
+            } else if ("summary".equals(unit.stage())) {
+                minIn += 3_500L;
+                maxIn += 7_000L;
+                minOut += 1_800L;
+                maxOut += 3_600L;
+            } else {
+                minIn += 5_000L;
+                maxIn += 12_000L;
+                minOut += 2_200L;
+                maxOut += 4_500L;
+            }
+        }
+        TokenCostEstimate estimated = textTokenBillingService.estimateRange(minIn, maxIn, minOut, maxOut, billing);
+        return estimated == null ? TokenCostEstimate.zero() : estimated;
+    }
+
     /** 解析所选文本模型对应的平台模型配置标识，队列按该标识限并发。 */
     private Mono<String> modelConfigId(String model) {
         String value = model == null ? "" : model.trim();
@@ -473,12 +508,12 @@ public class WholeBookAdaptationService {
                             TextBillingConfiguration billingConfiguration,
                             List<StoryBibleRepository.Item> facts, List<JSONObject> links,
                             List<WholeBookAdaptationPlanner.Unit> units, String fingerprint,
-                            WholeBookAdaptationDtos.Options options) {
+                            WholeBookAdaptationDtos.Options options, TokenCostEstimate costEstimate) {
         List<String> factIds() { return facts.stream().map(StoryBibleRepository.Item::id).toList(); }
         int calls() { return units.size(); }
         WholeBookAdaptationDtos.Quote quote() {
             return new WholeBookAdaptationDtos.Quote(revision, PHASE_MATERIALS, calls(), BigDecimal.ZERO,
-                    fingerprint, billingConfiguration);
+                    fingerprint, billingConfiguration, costEstimate);
         }
     }
 }

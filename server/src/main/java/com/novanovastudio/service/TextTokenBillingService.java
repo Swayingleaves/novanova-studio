@@ -3,6 +3,8 @@ package com.novanovastudio.service;
 import com.novanovastudio.agent.TokenBillingContext;
 import com.novanovastudio.common.CreditAmounts;
 import com.novanovastudio.dto.TextBillingConfiguration;
+import com.novanovastudio.dto.TokenCostEstimate;
+import com.novanovastudio.dto.TokenUsageSummary;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.UUID;
@@ -73,6 +75,28 @@ public class TextTokenBillingService {
     }
 
     /**
+     * 基于预估输入/输出 Token 上下限与模型单价计算预估积分消耗区间（假定无缓存命中，给出稳健上限）。
+     *
+     * @param minInputTokens  long 最小预估输入 Token 数
+     * @param maxInputTokens  long 最大预估输入 Token 数
+     * @param minOutputTokens long 最小预估输出 Token 数
+     * @param maxOutputTokens long 最大预估输出 Token 数
+     * @param billing         TextBillingConfiguration 模型计费配置
+     * @return TokenCostEstimate 预估 Token 与积分区间
+     */
+    public TokenCostEstimate estimateRange(long minInputTokens, long maxInputTokens,
+                                           long minOutputTokens, long maxOutputTokens,
+                                           TextBillingConfiguration billing) {
+        long minIn = Math.max(0L, minInputTokens);
+        long maxIn = Math.max(minIn, maxInputTokens);
+        long minOut = Math.max(0L, minOutputTokens);
+        long maxOut = Math.max(minOut, maxOutputTokens);
+        BigDecimal minCredits = calculateCredits(minIn, minOut, 0L, billing);
+        BigDecimal maxCredits = calculateCredits(maxIn, maxOut, 0L, billing);
+        return new TokenCostEstimate(minIn, maxIn, minOut, maxOut, minCredits, maxCredits);
+    }
+
+    /**
      * 结算单次底层 LLM 调用消耗：实时扣费（最多扣至 0），并更新累加器与业务回调。
      *
      * @param context       TokenBillingContext 计费上下文
@@ -102,8 +126,17 @@ public class TextTokenBillingService {
                     safeInput, safeOutput, safeCached, estimated);
             return Mono.just(CreditAmounts.of(0));
         }
-        String reason = buildTransactionReason(context.operationName(), safeInput, safeOutput, safeCached, estimated);
-        String billingReference = "token:" + UUID.randomUUID();
+        TokenUsageSummary prev = context.accumulator() == null ? null : context.accumulator().ledgerSnapshot();
+        long totalInput = (prev == null ? 0L : prev.inputTokens()) + safeInput;
+        long totalOutput = (prev == null ? 0L : prev.outputTokens()) + safeOutput;
+        long totalCached = (prev == null ? 0L : prev.cachedTokens()) + safeCached;
+        long totalCalls = (prev == null ? 0L : prev.callCount()) + 1L;
+        boolean anyEstimated = (prev != null && prev.estimated()) || estimated;
+        String reason = buildTransactionReason(
+                context.operationName(), totalInput, totalOutput, totalCached, anyEstimated, totalCalls);
+        String billingReference = (context.billingReference() != null && !context.billingReference().isBlank())
+                ? context.billingReference()
+                : ("token:" + UUID.randomUUID());
         return creditService.chargeTokenUsage(
                         context.userId(), modelConfigId, modelName, context.generationSource(),
                         reason, billingReference, billedCredits, safeInput, safeOutput, safeCached, estimated)
@@ -129,10 +162,13 @@ public class TextTokenBillingService {
     }
 
     private String buildTransactionReason(String operationName, long inputTokens, long outputTokens,
-                                          long cachedTokens, boolean estimated) {
+                                          long cachedTokens, boolean estimated, long callCount) {
         String name = (operationName == null || operationName.isBlank()) ? "文本模型调用" : operationName.trim();
-        StringBuilder sb = new StringBuilder(name)
-                .append("（输入 ")
+        StringBuilder sb = new StringBuilder(name).append("（");
+        if (callCount > 1) {
+            sb.append("共 ").append(callCount).append(" 次调用，");
+        }
+        sb.append("输入 ")
                 .append(inputTokens)
                 .append(" / 输出 ")
                 .append(outputTokens)

@@ -1,5 +1,5 @@
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
-import type { TextBillingConfiguration, TokenUsageSummary } from "@/shared/lib/token-billing";
+import type { TextBillingConfiguration, TokenCostEstimate, TokenUsageSummary } from "@/shared/lib/token-billing";
 import type { AgentTimelineItem, SuspendedQuestionPayload } from "@/features/canvas/api/agent";
 export type ScriptStage = "idea" | "outline" | "writing" | "completed" | "production";
 export type ScriptContentType = "comicDrama" | "liveActionShort" | "animation" | "advertisement" | "musicVideo" | "storyShort";
@@ -223,7 +223,7 @@ export type WholeBookAdaptationArc = { title: string; summary: string; sourceKey
 export type WholeBookAdaptationStrategy = { mainPlot: string; ending: string; reasoning: string; compression: string; arcs: WholeBookAdaptationArc[] };
 /** 服务端固定生成的分集身份，模型只能填写内容。 */
 export type WholeBookAdaptationSlot = { id: string; episodeNumber: number; sortOrder: number; arcIndex: number };
-export type WholeBookAdaptationQuote = { revision: number; phase: string; calls: number; credits: CreditAmount; fingerprint: string; billingConfiguration?: TextBillingConfiguration };
+export type WholeBookAdaptationQuote = { revision: number; phase: string; calls: number; credits: CreditAmount; fingerprint: string; billingConfiguration?: TextBillingConfiguration; costEstimate?: TokenCostEstimate };
 /** 全书改编任务视图，素材与策略阶段的进度、策略与锁定集数都在这里。 */
 export type WholeBookAdaptationJob = {
     jobId: string;
@@ -248,7 +248,7 @@ export type WholeBookAdaptationJob = {
 /** 逐集正文生成模式：只出草稿先审阅，或生成后立即写入正式剧本。 */
 export type EpisodeBodiesMode = "draft" | "apply";
 /** 逐集正文批量报价：本次要生成的分集、调用次数与Token费率信息。 */
-export type EpisodeBodiesQuote = { revision: number; episodes: number; calls: number; credits: CreditAmount; fingerprint: string; episodeIds: string[]; billingConfiguration?: TextBillingConfiguration };
+export type EpisodeBodiesQuote = { revision: number; episodes: number; calls: number; credits: CreditAmount; fingerprint: string; episodeIds: string[]; billingConfiguration?: TextBillingConfiguration; costEstimate?: TokenCostEstimate };
 /** 逐集正文批量任务进度，分集身份由全书改编固定，这里只反映生成到第几集。 */
 export type EpisodeBodiesJob = {
     jobId: string;
@@ -320,7 +320,66 @@ export type StoryBibleItemStatus = "pending" | "confirmed" | "rejected";
 export type StoryBibleJobStatus = "queued" | "running" | "retryable" | "completed" | "partial" | "failed" | "canceled";
 export type StoryBibleQuickConfiguration = { contextWindowTokens: number; maximumInputCharacters: number; maximumOutputTokens: number; maximumSupplementCalls: number };
 export type StoryBibleAnalysisGap = { sectionId: string; title: string; startOffset: number; endOffset: number; reason: string };
-export type StoryBibleQuote = { model: string; billableChars: number; credits: CreditAmount; tierMinChars: number; tierMaxChars: number | null; sourceRevision: number; pricingRevision: number; estimatedBatches: number; quickConfiguration: StoryBibleQuickConfiguration; billingConfiguration?: TextBillingConfiguration };
+/** 单个故事知识库分析工作单元（批次或故事线归纳）的实时进度与积分消耗明细。 */
+export type StoryBibleUnitProgress = {
+    id: string;
+    unitType: string;
+    unitKey: string;
+    label: string;
+    status: "pending" | "running" | "completed" | "split" | "gap" | string;
+    consumedCredits: CreditAmount;
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    detail: string;
+};
+export type StoryBibleQuote = { model: string; billableChars: number; credits: CreditAmount; tierMinChars: number; tierMaxChars: number | null; sourceRevision: number; pricingRevision: number; estimatedBatches: number; quickConfiguration: StoryBibleQuickConfiguration; billingConfiguration?: TextBillingConfiguration; costEstimate?: TokenCostEstimate };
+/** AI 识别原文章节的免费报价结果。 */
+export type ScriptSourceDetectChaptersQuote = {
+    revision: number;
+    candidateCount: number;
+    model: string;
+    billingConfiguration?: TextBillingConfiguration;
+    costEstimate?: TokenCostEstimate;
+};
+/** 由小说面板发起、交由右侧 Nana 助手对话流内联确认的待执行任务。 */
+export type PendingNovelAction =
+    | {
+          kind: "detectChapters";
+          model: string;
+          expectedRevision: number;
+          candidateCount: number;
+          billingRate: string;
+          costEstimate?: TokenCostEstimate;
+      }
+    | {
+          kind: "storyBibleAnalysis";
+          model: string;
+          sectionIds: string[];
+          scopeLabel: string;
+          clientRequestId: string;
+          quote: StoryBibleQuote;
+          billingRate: string;
+      }
+    | {
+          kind: "wholeBookAdaptation";
+          model: string;
+          options: WholeBookAdaptationOptions;
+          clientRequestId: string;
+          startLabel: string;
+          hasExistingJob: boolean;
+          quote: WholeBookAdaptationQuote;
+          billingRate: string;
+      }
+    | {
+          kind: "episodeBodies";
+          model: string;
+          mode: EpisodeBodiesMode;
+          episodeIds: string[];
+          clientRequestId: string;
+          quote: EpisodeBodiesQuote;
+          billingRate: string;
+      };
 export type StoryBibleJob = {
     jobId: string;
     status: StoryBibleJobStatus;
@@ -337,6 +396,7 @@ export type StoryBibleJob = {
     supplementCalls: number;
     gaps: StoryBibleAnalysisGap[];
     refundedCredits: CreditAmount;
+    units?: StoryBibleUnitProgress[];
 };
 export type StoryBibleItem = {
     id: string;

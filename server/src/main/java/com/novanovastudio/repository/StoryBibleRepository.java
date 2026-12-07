@@ -158,6 +158,17 @@ public class StoryBibleRepository {
     }
 
     /**
+     * 服务停机时主动释放当前运行中任务的租约，使新实例启动后可立即续跑。
+     *
+     * @param jobId String 任务标识
+     * @return Mono&lt;Void&gt; 更新结果
+     */
+    public Mono<Void> releaseJobLease(String jobId) {
+        return databaseClient.sql("UPDATE story_bible_analysis_jobs SET lease_until=CURRENT_TIMESTAMP-make_interval(secs=>1),updated_at=CURRENT_TIMESTAMP WHERE id=:id AND status='running'")
+                .bind("id", jobId).fetch().rowsUpdated().then();
+    }
+
+    /**
      * 读取任务状态。
      * @param jobId String 任务标识
      * @return Mono<String> 状态
@@ -226,12 +237,25 @@ public class StoryBibleRepository {
      */
     public Flux<Unit> listUnits(String jobId, String unitType) {
         return databaseClient.sql("SELECT id,unit_type,unit_key,seq,input_snapshot::text AS snapshot,result::text AS result,status FROM story_bible_analysis_units WHERE job_id=:jobId AND unit_type=:type ORDER BY seq")
-                .bind("jobId", jobId).bind("type", unitType).map((row, metadata) -> {
-                    String result = row.get("result", String.class);
-                    return new Unit(row.get("id", String.class), row.get("unit_type", String.class), row.get("unit_key", String.class),
-                            row.get("seq", Integer.class), JSON.parseObject(row.get("snapshot", String.class)),
-                            result == null ? null : JSON.parseObject(result), row.get("status", String.class));
-                }).all();
+                .bind("jobId", jobId).bind("type", unitType).map((row, metadata) -> mapUnit(row)).all();
+    }
+
+    /**
+     * 按执行阶段和序号列出任务的全部工作单元（用于向前端展示分步进度与积分明细）。
+     *
+     * @param jobId String 任务标识
+     * @return Flux&lt;Unit&gt; 工作单元列表
+     */
+    public Flux<Unit> listAllUnits(String jobId) {
+        return databaseClient.sql("SELECT id,unit_type,unit_key,seq,input_snapshot::text AS snapshot,result::text AS result,status FROM story_bible_analysis_units WHERE job_id=:jobId ORDER BY CASE WHEN unit_type = 'batch' THEN 0 ELSE 1 END, seq, unit_key")
+                .bind("jobId", jobId).map((row, metadata) -> mapUnit(row)).all();
+    }
+
+    private Unit mapUnit(Row row) {
+        String result = row.get("result", String.class);
+        return new Unit(row.get("id", String.class), row.get("unit_type", String.class), row.get("unit_key", String.class),
+                row.get("seq", Integer.class), JSON.parseObject(row.get("snapshot", String.class)),
+                result == null ? null : JSON.parseObject(result), row.get("status", String.class));
     }
 
     /**

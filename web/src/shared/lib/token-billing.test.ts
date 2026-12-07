@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+    formatEstimatedCreditRange,
     formatTextBillingRate,
     formatTokenCount,
+    formatTokenRange,
     formatTokenUsageCompact,
     hasPositiveTextBillingRate,
     normalizeTextBillingConfiguration,
@@ -82,4 +84,43 @@ test("Token 数量与精简消耗摘要格式化准确", () => {
         }),
         "600 tokens（估算）",
     );
+});
+
+test("预估消耗积分区间与 Token 区间格式化正确", () => {
+    assert.equal(formatEstimatedCreditRange(null), "按实际 Token 实时结算");
+    assert.equal(
+        formatEstimatedCreditRange({
+            estimatedInputTokensMin: 1000,
+            estimatedInputTokensMax: 2000,
+            estimatedOutputTokensMin: 300,
+            estimatedOutputTokensMax: 600,
+            estimatedMinCredits: 0,
+            estimatedMaxCredits: 0,
+        }),
+        "免费（0 积分）",
+    );
+    assert.equal(
+        formatEstimatedCreditRange({
+            estimatedInputTokensMin: 10000,
+            estimatedInputTokensMax: 10000,
+            estimatedOutputTokensMin: 2000,
+            estimatedOutputTokensMax: 2000,
+            estimatedMinCredits: "0.25",
+            estimatedMaxCredits: "0.25",
+        }),
+        "预计约 0.25 积分",
+    );
+    assert.equal(
+        formatEstimatedCreditRange({
+            estimatedInputTokensMin: 10000,
+            estimatedInputTokensMax: 25000,
+            estimatedOutputTokensMin: 2000,
+            estimatedOutputTokensMax: 6000,
+            estimatedMinCredits: "0.35",
+            estimatedMaxCredits: "0.82",
+        }),
+        "预计约 0.35 ~ 0.82 积分",
+    );
+    assert.equal(formatTokenRange(800, 800), "800");
+    assert.equal(formatTokenRange(12000, 28500), "12k ~ 28.5k");
 });

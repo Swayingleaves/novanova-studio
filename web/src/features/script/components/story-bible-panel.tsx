@@ -1,5 +1,6 @@
 "use client";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
+import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import { formatTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 
 import { translateMessage } from "@/features/locale/translate";
@@ -10,9 +11,8 @@ import { App, Alert, Button, Checkbox, Empty, Input, Pagination, Progress, Segme
 import { Plus, RefreshCw } from "lucide-react";
 import { nanoid } from "nanoid";
 
-import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useModelConfigurationGuard } from "@/features/settings/hooks/use-model-configuration-guard";
-import { modelOptionLabel, selectableModelsByCapability, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import {
     cancelStoryBibleAnalysis,
     confirmAllStoryBibleItems,
@@ -22,7 +22,6 @@ import {
     listStoryBibleItems,
     quoteStoryBibleAnalysis,
     retryStoryBibleAnalysis,
-    startStoryBibleAnalysis,
 } from "@/services/api/script";
 import { useScriptStore } from "../stores/use-script-store";
 import type { ScriptSourceTree, StoryBibleItem, StoryBibleItemPage, StoryBibleItemStatus, StoryBibleItemType, StoryBibleJob } from "../types";
@@ -52,6 +51,8 @@ export function StoryBiblePanel({ onOpenSource }: { onOpenSource: (start: number
     const projectId = useScriptStore((state) => state.project?.id || "");
     /* 项目详情已带回原文类型：空值说明这个项目不是从原文导入创建的，无需再请求原文接口。 */
     const hasSource = useScriptStore((state) => Boolean(state.project?.sourceType));
+    const storyBibleRefreshKey = useScriptStore((state) => state.novelRefreshKeys.storyBible);
+    const setAiTarget = useScriptStore((state) => state.setAiTarget);
     const { message, modal } = App.useApp();
     const [tree, setTree] = useState<ScriptSourceTree | null>(null);
     const [treeError, setTreeError] = useState("");
@@ -158,13 +159,38 @@ export function StoryBiblePanel({ onOpenSource }: { onOpenSource: (start: number
         setSelectedItemIds([]);
     }, [keyword, page, pageSize, projectId, refreshKey, status, tab]);
 
+    /* 同步知识库当前分类或打开条目到右侧 Nana 助手上下文胶囊。 */
+    useEffect(() => {
+        if (openItemId) {
+            const matched = data?.items.find((item) => item.id === openItemId);
+            setAiTarget({
+                targetType: "storyBibleItem",
+                targetId: openItemId,
+                label: matched ? `知识库 · ${matched.name}` : "世界知识库 · 条目详情",
+            });
+            return;
+        }
+        setAiTarget({
+            targetType: "storyBibleTab",
+            targetId: tab,
+            label: `世界知识库 · ${getItemTypeLabels(translate)[tab]}`,
+        });
+    }, [data?.items, openItemId, setAiTarget, tab, translate]);
+
+    /* 响应右侧 Nana 助手对知识库条目或分析任务的改动。 */
+    useEffect(() => {
+        if (!storyBibleRefreshKey || !projectId || !hasSource) return;
+        refresh();
+        void loadTree();
+    }, [hasSource, loadTree, projectId, refresh, storyBibleRefreshKey]);
+
     if (!projectId) return null;
 
     if (!hasSource) return <SourceRequiredHint hint={translate("script.returnToTheScriptLibraryAndUseUploadScriptNovelStoryBible")} />;
 
     return (
         <section className="flex min-h-0 flex-col">
-            <AnalysisBar key={projectId} projectId={projectId} tree={tree} treeError={treeError} onCompleted={refresh} />
+            <AnalysisBar key={projectId} projectId={projectId} tree={tree} treeError={treeError} externalRefreshKey={storyBibleRefreshKey} onCompleted={refresh} />
             <div className="flex flex-wrap items-center gap-2 border-b border-[var(--studio-line)] px-4 py-3 sm:px-6">
                 <Segmented value={tab} options={getTypeTabs(translate)} onChange={(value) => { setTab(value as typeof tab); setPage(1); }} />
                 <Select className="w-28" value={status} onChange={(value) => { setStatus(value); setPage(1); }} options={[{ value: "", label: translate("script.allActive") }, { value: "pending", label: translate("script.pendingApproval") }, { value: "confirmed", label: translate("script.confirmed") }, { value: "rejected", label: translate("script.rejected") }]} />
@@ -263,31 +289,21 @@ function ItemRow({ item, selected, onToggle, onOpen, onEvidence }: { item: Story
 }
 
 /** 分析报价、启动、进度、续跑与取消。 */
-function AnalysisBar({ projectId, tree, treeError, onCompleted }: { projectId: string; tree: ScriptSourceTree | null; treeError: string; onCompleted: () => void }) {
+function AnalysisBar({ projectId, tree, treeError, externalRefreshKey = 0, onCompleted }: { projectId: string; tree: ScriptSourceTree | null; treeError: string; externalRefreshKey?: number; onCompleted: () => void }) {
     const translate = useTranslation();
     const { message, modal } = App.useApp();
     const config = useEffectiveConfig();
     const ensureModelConfiguration = useModelConfigurationGuard();
-    const [model, setModel] = useState("");
+    const setPendingNovelAction = useScriptStore((state) => state.setPendingNovelAction);
+    const setAssistantOpen = useScriptStore((state) => state.setAssistantOpen);
+    const setStoryBibleJob = useScriptStore((state) => state.setStoryBibleJob);
     const [sectionIds, setSectionIds] = useState<string[]>([]);
     const [job, setJob] = useState<StoryBibleJob | null>(null);
-    const [jobLoaded, setJobLoaded] = useState(false);
     const [busy, setBusy] = useState(false);
     const [cancellationPending, setCancellationPending] = useState(false);
     const jobRef = useRef<StoryBibleJob | null>(null);
     const jobUpdateVersionRef = useRef(0);
     const jobMutationInProgressRef = useRef(false);
-
-    useEffect(() => {
-        // 回显最近一次分析任务的模型，但模型可能已被管理员改名或重建：必须以当前模型目录校验，
-        // 否则会把失效的模型串发给服务端，报价只会报「所选文本模型不可用」。轮询不覆盖用户仍然有效的选择。
-        if (!jobLoaded) return;
-        const options = selectableModelsByCapability(config, "text");
-        setModel((current) => {
-            if (options.includes(current)) return current;
-            return job?.model && options.includes(job.model) ? job.model : config.textModel;
-        });
-    }, [config, job?.model, jobLoaded]);
 
     const loadJob = useCallback(async () => {
         if (jobMutationInProgressRef.current) return;
@@ -299,13 +315,13 @@ function AnalysisBar({ projectId, tree, treeError, onCompleted }: { projectId: s
             const previous = jobRef.current;
             jobRef.current = next;
             setJob(next);
-            setJobLoaded(true);
+            setStoryBibleJob(next);
             if (previous && next && previous.jobId === next.jobId
                 && (previous.processedUnits !== next.processedUnits || previous.status !== next.status)) onCompleted();
         } catch {
             /* 状态查询失败时保留上次结果，下一轮继续查询。 */
         }
-    }, [onCompleted, projectId]);
+    }, [onCompleted, projectId, setStoryBibleJob]);
 
     useEffect(() => {
         void loadJob();
@@ -316,47 +332,41 @@ function AnalysisBar({ projectId, tree, treeError, onCompleted }: { projectId: s
         return () => window.clearInterval(timer);
     }, [loadJob]);
 
+    useEffect(() => {
+        if (externalRefreshKey > 0) void loadJob();
+    }, [externalRefreshKey, loadJob]);
+
     const applyJob = (next: StoryBibleJob) => {
         jobUpdateVersionRef.current += 1;
         jobRef.current = next;
         setJob(next);
+        setStoryBibleJob(next);
         if (next.creditBalance != null || ["completed", "partial", "failed", "canceled"].includes(next.status)) {
             void refreshCreditWallets().catch((error) => message.error(error instanceof Error ? error.message : "读取积分钱包失败"));
         }
     };
 
     const start = async () => {
-        if (!ensureModelConfiguration("text", model)) return;
+        const activeModel = useScriptStore.getState().assistantModel || config.textModel;
+        if (!ensureModelConfiguration("text", activeModel)) return;
         setBusy(true);
         try {
-            const quote = await quoteStoryBibleAnalysis(projectId, model, sectionIds);
+            const quote = await quoteStoryBibleAnalysis(projectId, activeModel, sectionIds);
             const rateText = formatTextBillingRate(
-                quote.billingConfiguration ?? resolveModelTextBillingConfiguration(config.modelCosts, model),
+                quote.billingConfiguration ?? resolveModelTextBillingConfiguration(config.modelCosts, activeModel),
             );
-            const clientRequestId = nanoid();
-            modal.confirm({
-                title: translate("script.startStoryBibleAnalysis"),
-                content: (
-                    <div className="mt-3 space-y-1 text-sm">
-                        <p>{translate("script.modelCount_d0ad77", { value0: modelOptionLabel(config, quote.model) })}</p>
-                        <p>{translate("script.scopeCount_cdf959", { value0: sectionIds.length ? translate("script.countChaptersOrScenesSelected", { value0: sectionIds.length }) : translate("script.entireBook") })}</p>
-                        <p>{translate("script.billableCharactersCountExcludingSpacesAndLineBreaks_b7f4a6", { value0: quote.billableChars.toLocaleString(translate.locale) })}</p>
-                        <p className="font-semibold">计费费率：{rateText}</p>
-                        <p>{translate("script.estimatedInitialBatchesCountUpToCountAdditionalAnalyses_30dc54", { value0: quote.estimatedBatches, value1: quote.quickConfiguration.maximumSupplementCalls })}</p>
-                        <p className="text-xs text-[var(--studio-muted)]">分析过程按每批次实际消耗的 Token 数量实时结算积分，取消后未执行批次不计费。</p>
-                    </div>
-                ),
-                okText: "确认并开始分析",
-                cancelText: translate("script.cancel"),
-                onOk: async () => {
-                    try {
-                        applyJob(await startStoryBibleAnalysis({ projectId, model, sectionIds, clientRequestId, expectedCredits: quote.credits, expectedSourceRevision: quote.sourceRevision, expectedPricingRevision: quote.pricingRevision }));
-                        message.success(translate("script.analysisStarted"));
-                    } catch (error) {
-                        message.error(error instanceof Error ? error.message : translate("script.couldNotStartAnalysis"));
-                    }
-                },
+            setPendingNovelAction({
+                kind: "storyBibleAnalysis",
+                model: quote.model || activeModel,
+                sectionIds: [...sectionIds],
+                scopeLabel: sectionIds.length
+                    ? translate("script.countChaptersOrScenesSelected", { value0: sectionIds.length })
+                    : translate("script.entireBook"),
+                clientRequestId: nanoid(),
+                quote,
+                billingRate: rateText,
             });
+            setAssistantOpen(true);
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("script.couldNotGetAQuote"));
         } finally {
@@ -399,7 +409,6 @@ function AnalysisBar({ projectId, tree, treeError, onCompleted }: { projectId: s
             {treeError ? <Alert type="info" showIcon className="mb-2" title={treeError} /> : null}
             {tree && !confirmed ? <Alert type="warning" showIcon className="mb-2" title={translate("script.reviewAndConfirmChaptersAndScenesInSourceBeforeStarting")} /> : null}
             <div className="flex flex-wrap items-center gap-2">
-                <div className="w-60"><ModelPicker config={config} value={model} onChange={setModel} capability="text" fullWidth /></div>
                 <TreeSelect className="min-w-56 flex-1" treeData={treeData} value={sectionIds} onChange={setSectionIds} treeCheckable showCheckedStrategy={TreeSelect.SHOW_PARENT} placeholder={translate("script.analysisScopeEntireBookSelectChaptersOrScenesToReanalyze")} allowClear maxTagCount={3} disabled={!tree} />
                 <Button type="primary" loading={busy && !active} disabled={!confirmed || active} onClick={() => void start()}>{translate("script.getQuoteAndAnalyze")}</Button>
             </div>
@@ -408,7 +417,7 @@ function AnalysisBar({ projectId, tree, treeError, onCompleted }: { projectId: s
                     <Tag color={job.status === "completed" ? "green" : job.status === "failed" || job.status === "canceled" ? "default" : job.status === "retryable" || job.status === "partial" ? "orange" : "blue"} className="mr-0">{cancellationPending ? translate("script.canceling") : getJobStatusLabels(translate)[job.status]}</Tag>
                     {active ? <span>{getStageLabels(translate)[job.stage] || job.stage} · {job.processedUnits} / {job.totalUnits || "?"}</span> : null}
                     {active ? <Progress percent={percent} size="small" className="w-40" showInfo={false} strokeColor="var(--studio-primary)" /> : null}
-                    <span>{job.billableChars.toLocaleString(translate.locale)} 字符 · {job.sectionIds.length ? translate("script.partial") : translate("script.entireBook")} · 按 Token 实时结算</span>
+                    <span>{job.billableChars.toLocaleString(translate.locale)} 字符 · {job.sectionIds.length ? translate("script.partial") : translate("script.entireBook")} · 按 Token 实时结算{creditAmount(job.credits).greaterThan(0) ? ` · 已消耗 ${creditText(job.credits)} 积分` : ""}</span>
                     {job.errorMessage ? <span className="text-[var(--studio-danger)]">{job.errorMessage}</span> : null}
                     {job.status === "retryable" ? <Button size="small" type="primary" loading={busy} onClick={() => void act(() => retryStoryBibleAnalysis(projectId, job.jobId), translate("script.analysisResumed"))}>{translate("script.resume")}</Button> : null}
                     {active ? <Button size="small" danger loading={busy} onClick={() => modal.confirm({ title: translate("script.cancelAnalysis"), content: translate("script.onlySuccessfulInitialBatchesAreChargedOtherCreditsAreRefunded"), okText: translate("script.confirmCancellation"), cancelText: translate("script.continueAnalysis"), onOk: () => act(() => cancelStoryBibleAnalysis(projectId, job.jobId), translate("script.canceledCompletedContentIsRetained"), true) })}>{translate("script.cancel")}</Button> : null}

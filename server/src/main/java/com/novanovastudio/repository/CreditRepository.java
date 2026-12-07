@@ -561,21 +561,21 @@ public class CreditRepository {
     }
 
     /**
-     * 写入文本模型按 Token 计费流水并利用 billing_reference 抢占幂等键。
+     * 写入或按同一 billing_reference 合并更新文本模型按 Token 计费流水（单回合/单任务归并为 1 条流水）。
      *
      * @param userId Long 用户ID
-     * @param billingReference String 唯一计费引用
-     * @param changeAmount BigDecimal 变动金额（负数）
-     * @param balanceAfter BigDecimal 变动后余额
-     * @param reason String 流水原因
+     * @param billingReference String 唯一或回合级合并计费引用
+     * @param changeAmount BigDecimal 本次变动金额（负数）
+     * @param balanceAfter BigDecimal 本次变动后余额
+     * @param reason String 合并后的流水原因
      * @param generationSource String 生成来源
      * @param modelName String 模型名称
      * @param modelConfigId String 模型配置标识
-     * @param inputTokens long 输入 Token 数
-     * @param outputTokens long 输出 Token 数
-     * @param cachedTokens long 缓存命中输入 Token 数
+     * @param inputTokens long 本次输入 Token 数
+     * @param outputTokens long 本次输出 Token 数
+     * @param cachedTokens long 本次缓存命中输入 Token 数
      * @param tokenEstimated boolean 是否由字符估算
-     * @return Mono<Long> 新流水ID，幂等冲突时为空
+     * @return Mono<Long> 新建或更新后的流水ID
      */
     public Mono<Long> createTokenChargeTransaction(Long userId, String billingReference, BigDecimal changeAmount,
                                                    BigDecimal balanceAfter, String reason, String generationSource,
@@ -593,7 +593,16 @@ public class CreditRepository {
                         'token_charge', :generationSource, :modelName, :resourceId,
                         :inputTokens, :outputTokens, :cachedTokens, :tokenEstimated,
                         :billingReference, :changeAmount, :balanceAfter, :reason)
-                    ON CONFLICT (billing_reference) WHERE billing_reference IS NOT NULL DO NOTHING
+                    ON CONFLICT (billing_reference) WHERE billing_reference IS NOT NULL
+                    DO UPDATE SET
+                        change_amount = user_credit_transactions.change_amount + EXCLUDED.change_amount,
+                        balance_after = EXCLUDED.balance_after,
+                        input_tokens = COALESCE(user_credit_transactions.input_tokens, 0) + COALESCE(EXCLUDED.input_tokens, 0),
+                        output_tokens = COALESCE(user_credit_transactions.output_tokens, 0) + COALESCE(EXCLUDED.output_tokens, 0),
+                        cached_tokens = COALESCE(user_credit_transactions.cached_tokens, 0) + COALESCE(EXCLUDED.cached_tokens, 0),
+                        token_estimated = COALESCE(user_credit_transactions.token_estimated, false) OR COALESCE(EXCLUDED.token_estimated, false),
+                        reason = EXCLUDED.reason,
+                        created_at = CURRENT_TIMESTAMP
                     RETURNING id
                     """)
                     .bind("walletTeamId", walletTeamId)
@@ -990,7 +999,19 @@ public class CreditRepository {
                                   OffsetDateTime endAt,
                                   String direction,
                                   String source,
-                                  String keyword) {
+                                  String keyword,
+                                  boolean excludeToken) {
+        /** 保留八参数兼容构造方式，默认不排除 Token 消耗流水。 */
+        public UserCreditQuery(Long userId,
+                               LocalDate startDate,
+                               LocalDate endDate,
+                               OffsetDateTime startAt,
+                               OffsetDateTime endAt,
+                               String direction,
+                               String source,
+                               String keyword) {
+            this(userId, startDate, endDate, startAt, endAt, direction, source, keyword, false);
+        }
     }
 
     /** 用户统一积分明细基础查询条件。 */
@@ -1054,6 +1075,9 @@ public class CreditRepository {
                     .append("SELECT 1 FROM user_credit_transactions refunded_transactions ")
                     .append("WHERE refunded_transactions.task_id = credit_transactions.task_id ")
                     .append("AND refunded_transactions.transaction_type = 'task_refund'))\n");
+        }
+        if (query.excludeToken()) {
+            sql.append(" AND credit_transactions.transaction_type <> 'token_charge'\n");
         }
         if (query.source() != null) {
             if ("image".equals(query.source()) || "video".equals(query.source())) {

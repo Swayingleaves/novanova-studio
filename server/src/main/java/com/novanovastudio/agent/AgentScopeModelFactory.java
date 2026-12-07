@@ -207,6 +207,20 @@ public class AgentScopeModelFactory {
                 billingConfig));
     }
 
+    /**
+     * 为已解析的基础文本模型选择动态绑定按 Token 实时计费上下文（用于任务拆单元独立统计同时共用合并账单）。
+     *
+     * @param baseSelection  TextModelSelection 基础文本模型选择
+     * @param billingContext TokenBillingContext 账务上下文
+     * @param modelContext   ContextView Reactor 团队上下文
+     * @return TextModelSelection 绑定实时计费装饰器后的模型选择
+     */
+    public TextModelSelection bindBilling(TextModelSelection baseSelection,
+                                          TokenBillingContext billingContext,
+                                          reactor.util.context.ContextView modelContext) {
+        return wrapSelectionWithBilling(baseSelection, billingContext, modelContext);
+    }
+
     private TextModelSelection wrapSelectionWithBilling(TextModelSelection selection,
                                                         TokenBillingContext billingContext,
                                                         reactor.util.context.ContextView modelContext) {

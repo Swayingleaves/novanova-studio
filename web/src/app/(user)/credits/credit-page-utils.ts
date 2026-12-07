@@ -245,10 +245,15 @@ export function creditTransactionDetail(
         const header = [typeLabel, sourcePart, model].filter(Boolean).join(" · ");
         const hasTokens = tokenMeta?.inputTokens != null || tokenMeta?.outputTokens != null;
         if (!hasTokens) return header || operationReasonLabel(reason);
-        const tokenParts = [
+        const tokenParts: string[] = [];
+        const callMatch = typeof reason === "string" ? /共\s*(\d+)\s*次调用/.exec(reason) : null;
+        if (callMatch && Number(callMatch[1]) > 1) {
+            tokenParts.push(`共 ${Number(callMatch[1]).toLocaleString("zh-CN")} 次调用`);
+        }
+        tokenParts.push(
             `输入 ${Number(tokenMeta?.inputTokens || 0).toLocaleString("zh-CN")}`,
             `输出 ${Number(tokenMeta?.outputTokens || 0).toLocaleString("zh-CN")}`,
-        ];
+        );
         if ((tokenMeta?.cachedTokens ?? 0) > 0) {
             tokenParts.push(`缓存 ${Number(tokenMeta?.cachedTokens || 0).toLocaleString("zh-CN")}`);
         }

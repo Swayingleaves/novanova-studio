@@ -1,6 +1,7 @@
 "use client";
 
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
+import type { TokenUsageSummary } from "@/shared/lib/token-billing";
 
 import { serverGet, serverPost, serverUpload } from "./server";
 import type {
@@ -26,6 +27,7 @@ import type {
     ScriptOverview,
     ScriptProjectDetail,
     ScriptProjectList,
+    ScriptSourceDetectChaptersQuote,
     ScriptSourceFileEncoding,
     ScriptSourceImportStatus,
     ScriptSourceSectionDetail,
@@ -290,8 +292,12 @@ export function mergeScriptSourceSections(projectId: string, firstSectionId: str
     return serverPost<MutationResult>(`${SOURCE_PATH}/mergeSections`, { projectId, firstSectionId, secondSectionId, expectedRevision });
 }
 
+export function quoteScriptSourceDetectChapters(projectId: string, expectedRevision: number, model: string) {
+    return serverPost<ScriptSourceDetectChaptersQuote>(`${SOURCE_PATH}/quoteDetectChapters`, { projectId, expectedRevision, model });
+}
+
 export function detectScriptSourceChapters(projectId: string, expectedRevision: number, model: string) {
-    return serverPost<{ revision: number; confirmedRevision: number | null; chapterCount: number; warning: string }>(`${SOURCE_PATH}/detectChapters`, { projectId, expectedRevision, model });
+    return serverPost<{ revision: number; confirmedRevision: number | null; chapterCount: number; warning: string; tokenUsage?: TokenUsageSummary }>(`${SOURCE_PATH}/detectChapters`, { projectId, expectedRevision, model });
 }
 
 const STORY_BIBLE_PATH = `${SCRIPT_PATH}/storyBible`;

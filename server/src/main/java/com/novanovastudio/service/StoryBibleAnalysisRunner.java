@@ -13,12 +13,14 @@ import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.ScriptSourceDtos;
 import com.novanovastudio.dto.StoryBibleDtos;
+import com.novanovastudio.dto.TokenUsageSummary;
 import com.novanovastudio.repository.ScriptSourceRepository;
 import com.novanovastudio.repository.StoryBibleRepository;
 import com.novanovastudio.repository.PersistenceRepository;
 import io.agentscope.core.ReActAgent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.Msg;
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -27,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -48,8 +51,10 @@ public class StoryBibleAnalysisRunner {
 
     /** 持久化任务的团队作用域恢复。 */
     private final TeamTaskScopeService teamTaskScopeService;
+    /** 当前正在运行的工作单元标识集合（按 jobId 索引，仅内存跟踪以保持数据库 CHECK 约束不变）。 */
+    private final Map<String, Set<String>> runningUnitsByJob = new ConcurrentHashMap<>();
     /** 任务执行租约秒数。 */
-    public static final int LEASE_SECONDS = 300;
+    public static final int LEASE_SECONDS = 90;
     /** 故事线归纳每批事件数。 */
     private static final int STORYLINE_BATCH = 300;
     /** 可恢复故障的最多整项执行次数。 */
@@ -83,6 +88,20 @@ public class StoryBibleAnalysisRunner {
     }
 
     /**
+     * 读取指定任务当前正在执行中的工作单元标识集合。
+     *
+     * @param jobId String 分析任务标识
+     * @return Set&lt;String&gt; 正在运行中的单元标识只读快照
+     */
+    public Set<String> runningUnitIds(String jobId) {
+        if (jobId == null || jobId.isBlank()) {
+            return Set.of();
+        }
+        Set<String> active = runningUnitsByJob.get(jobId);
+        return active == null || active.isEmpty() ? Set.of() : Set.copyOf(active);
+    }
+
+    /**
      * 在原任务空间内执行业务，保留现有错误收尾与退款。
      * @param jobId 任务标识
      * @return 执行完成信号
@@ -98,7 +117,10 @@ public class StoryBibleAnalysisRunner {
             return repository.findJobById(jobId)
                     .flatMap(this::run)
                     .onErrorResume(error -> handleFailure(jobId, error))
-                    .doFinally(signal -> renewal.dispose());
+                    .doFinally(signal -> {
+                        runningUnitsByJob.remove(jobId);
+                        renewal.dispose();
+                    });
         });
     }
 
@@ -110,25 +132,22 @@ public class StoryBibleAnalysisRunner {
      */
     private Mono<Void> run(StoryBibleRepository.Job job) {
         log.info("故事知识库分析开始: jobId={}, attempt={}", job.id(), job.attemptCount());
-        TokenBillingContext billingContext = new TokenBillingContext(
-                job.userId(),
-                "script",
-                StoryBibleService.OPERATION_NAME,
-                job.id(),
-                new TokenUsageAccumulator(),
-                delta -> repository.addJobCredits(job.id(), delta)
-                        .subscribe(null, error -> log.error("累计故事知识库任务消耗积分失败: jobId={}", job.id(), error)));
-        Mono<AgentScopeModelFactory.TextModelSelection> model = modelFactory.resolveBillableTextModel(job.modelValue(), billingContext)
-                .onErrorMap(error -> error instanceof BusinessException ? error
-                        : new FatalException("所选文本模型已不可用：" + error.getMessage()));
-        Mono<String> text = sourceRepository.normalizedText(job.documentId())
-                .switchIfEmpty(Mono.error(new FatalException("原文正文缺失")));
-        return Mono.zip(model, text, sourceRepository.listSections(job.documentId())
-                        .filter(section -> section.parentId() == null).collectList())
-                .flatMap(tuple -> {
-                    Context context = new Context(job, tuple.getT1(), tuple.getT2(), tuple.getT3());
-                    return runQuick(context);
-                });
+        TokenUsageAccumulator jobAccumulator = new TokenUsageAccumulator();
+        String billingReference = "token:story_bible:" + job.id();
+        return Mono.deferContextual(modelContext -> {
+            Mono<AgentScopeModelFactory.TextModelSelection> baseModel = modelFactory.resolveTextModel(job.modelValue())
+                    .onErrorMap(error -> error instanceof BusinessException ? error
+                            : new FatalException("所选文本模型已不可用：" + error.getMessage()));
+            Mono<String> text = sourceRepository.normalizedText(job.documentId())
+                    .switchIfEmpty(Mono.error(new FatalException("原文正文缺失")));
+            return Mono.zip(baseModel, text, sourceRepository.listSections(job.documentId())
+                            .filter(section -> section.parentId() == null).collectList())
+                    .flatMap(tuple -> {
+                        Context context = new Context(job, tuple.getT1(), tuple.getT2(), tuple.getT3(),
+                                modelContext, jobAccumulator, billingReference);
+                        return runQuick(context);
+                    });
+        });
     }
 
     /**
@@ -221,11 +240,14 @@ public class StoryBibleAnalysisRunner {
                 .toList();
         Mono<Boolean> admission = supplement
                 ? repository.reserveSupplement(job.id(), job.quickConfiguration().maximumSupplementCalls()) : Mono.just(true);
+        TokenUsageAccumulator unitAccumulator = new TokenUsageAccumulator(context.jobAccumulator());
         return ensureRunning(context).then(admission).flatMap(allowed -> allowed
-                ? callOnce(context, new StoryBibleQuickPlanner.Batch(unit.seq(), parts).input(), StoryBibleDtos.QuickExtraction.class)
-                        .flatMap(result -> saveQuickBatch(context, unit, parts, result))
+                ? callOnce(context, unit.id(), unitAccumulator,
+                        new StoryBibleQuickPlanner.Batch(unit.seq(), parts).input(),
+                        StoryBibleDtos.QuickExtraction.class)
+                        .flatMap(result -> saveQuickBatch(context, unit, parts, result, unitAccumulator.snapshot()))
                         .onErrorResume(error -> error instanceof InvalidQuickResultException || truncatedOutput(error),
-                                error -> splitQuickBatch(context, unit, parts, truncate(error.getMessage())))
+                                error -> splitQuickBatch(context, unit, parts, truncate(error.getMessage()), unitAccumulator.snapshot()))
                 : markQuickGap(context, unit, parts, "补分析次数已达上限"));
     }
 
@@ -249,7 +271,8 @@ public class StoryBibleAnalysisRunner {
      * @return Mono&lt;Void&gt; 保存结果
      */
     private Mono<Void> saveQuickBatch(Context context, StoryBibleRepository.Unit unit,
-                                      List<StoryBibleQuickPlanner.Part> parts, StoryBibleDtos.QuickExtraction result) {
+                                      List<StoryBibleQuickPlanner.Part> parts, StoryBibleDtos.QuickExtraction result,
+                                      TokenUsageSummary unitUsage) {
         if (result == null || result.sections() == null || result.sections().size() != parts.size()) {
             return Mono.error(new InvalidQuickResultException("批次输出不完整"));
         }
@@ -277,7 +300,7 @@ public class StoryBibleAnalysisRunner {
                     .thenMany(Flux.fromIterable(List.of("character", "location", "relationship", "event"))
                             .concatMap(type -> Flux.fromIterable(ordered).filter(candidate -> type.equals(candidate.itemType()))
                                     .concatMap(writer::write)))
-                    .then(repository.completeUnit(unit.id(), candidatesJson(ordered)))
+                    .then(repository.completeUnit(unit.id(), candidatesJson(ordered, unitUsage)))
                     .then(repository.updateProgress(context.job().id(), "extract"))
                     .then(repository.refreshNarrativeOffsets(context.job().projectId()));
         });
@@ -293,7 +316,8 @@ public class StoryBibleAnalysisRunner {
      * @return Mono&lt;Void&gt; 子批次结果
      */
     private Mono<Void> splitQuickBatch(Context context, StoryBibleRepository.Unit unit,
-                                       List<StoryBibleQuickPlanner.Part> parts, String reason) {
+                                       List<StoryBibleQuickPlanner.Part> parts, String reason,
+                                       TokenUsageSummary unitUsage) {
         List<List<StoryBibleQuickPlanner.Part>> children = new ArrayList<>();
         if (parts.size() > 1) {
             int middle = parts.size() / 2;
@@ -315,8 +339,12 @@ public class StoryBibleAnalysisRunner {
             plans.add(repository.insertUnit(context.job().id(), "batch", unit.unitKey() + (index == 0 ? "a" : "b"),
                     unit.seq() * 2 + index + 1, snapshot(children.get(index))));
         }
+        JSONObject splitResult = new JSONObject().fluentPut("split", true);
+        if (unitUsage != null && unitUsage.totalTokens() > 0) {
+            splitResult.put("usage", usageJson(unitUsage));
+        }
         Mono<Void> save = repository.lockRunningJob(context.job()).flatMap(running -> running
-                ? Flux.concat(plans).then(repository.completeUnit(unit.id(), new JSONObject().fluentPut("split", true)))
+                ? Flux.concat(plans).then(repository.completeUnit(unit.id(), splitResult))
                 : Mono.error(new CanceledException()));
         return transactionalOperator.transactional(save);
     }
@@ -373,12 +401,14 @@ public class StoryBibleAnalysisRunner {
                                     .fluentPut("summary", event.summary())
                                     .fluentPut("participants", event.attributes().get("participants")))
                             .toList();
+                    TokenUsageAccumulator unitAccumulator = new TokenUsageAccumulator(context.jobAccumulator());
                     return ensureRunning(context)
-                            .then(callOnce(context, new JSONObject().fluentPut("requestType", "storylines").fluentPut("events", input),
+                            .then(callOnce(context, unit.id(), unitAccumulator,
+                                    new JSONObject().fluentPut("requestType", "storylines").fluentPut("events", input),
                                     StoryBibleDtos.StorylineResult.class))
                             .map(result -> storylineCandidates(result, byKey, unit.unitKey()))
                             .flatMap(lines -> {
-                                JSONObject result = json(candidatesJson(lines));
+                                JSONObject result = json(candidatesJson(lines, unitAccumulator.snapshot()));
                                 return repository.completeUnit(unit.id(), result)
                                         .then(repository.updateProgress(context.job().id(), "book")).thenReturn(result);
                             });
@@ -395,18 +425,36 @@ public class StoryBibleAnalysisRunner {
      * @param <T> T 结果类型
      * @return Mono&lt;T&gt; 模型结果
      */
-    private <T> Mono<T> callOnce(Context context, JSONObject input, Class<T> resultType) {
+    private <T> Mono<T> callOnce(Context context, String unitId, TokenUsageAccumulator unitAccumulator,
+                                 JSONObject input, Class<T> resultType) {
         return Mono.defer(() -> {
-                    ReActAgent agent = agentFactory.storyBibleAgent(modelFactory.withOutputLimit(
-                            context.model().agentModel(), context.job().quickConfiguration().maximumOutputTokens()));
-                    return agent.call(JSON.toJSONString(input), resultType, RuntimeContext.builder()
-                                    .sessionId("story-bible:" + context.job().id()).userId(String.valueOf(context.job().userId())).build())
-                            .timeout(Duration.ofSeconds(properties.timeoutSettings().storyBibleAgentTimeoutSeconds()))
-                            .map(message -> parseAgentResult(message, resultType, context.job().id(),
-                                    context.job().quickConfiguration().maximumOutputTokens()))
-                            .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, "故事知识库Agent未返回结构化结果")))
-                            .doFinally(signal -> agent.close());
-                });
+            StoryBibleRepository.Job job = context.job();
+            Set<String> activeSet = runningUnitsByJob.computeIfAbsent(job.id(), key -> ConcurrentHashMap.newKeySet());
+            activeSet.add(unitId);
+            TokenBillingContext unitBillingContext = new TokenBillingContext(
+                    job.userId(),
+                    "script",
+                    StoryBibleService.OPERATION_NAME,
+                    job.id(),
+                    unitAccumulator,
+                    delta -> repository.addJobCredits(job.id(), delta)
+                            .subscribe(null, error -> log.error("累计故事知识库任务消耗积分失败: jobId={}", job.id(), error)),
+                    context.billingReference());
+            AgentScopeModelFactory.TextModelSelection unitModel = modelFactory.bindBilling(
+                    context.baseModel(), unitBillingContext, context.modelContext());
+            ReActAgent agent = agentFactory.storyBibleAgent(modelFactory.withOutputLimit(
+                    unitModel.agentModel(), job.quickConfiguration().maximumOutputTokens()));
+            return agent.call(JSON.toJSONString(input), resultType, RuntimeContext.builder()
+                            .sessionId("story-bible:" + job.id()).userId(String.valueOf(job.userId())).build())
+                    .timeout(Duration.ofSeconds(properties.timeoutSettings().storyBibleAgentTimeoutSeconds()))
+                    .map(message -> parseAgentResult(message, resultType, job.id(),
+                            job.quickConfiguration().maximumOutputTokens()))
+                    .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, "故事知识库Agent未返回结构化结果")))
+                    .doFinally(signal -> {
+                        activeSet.remove(unitId);
+                        agent.close();
+                    });
+        });
     }
 
     /**
@@ -538,8 +586,22 @@ public class StoryBibleAnalysisRunner {
      * @param candidates List&lt;Candidate&gt; 候选
      * @return JSONObject 单元结果
      */
-    private JSONObject candidatesJson(List<StoryBibleDtos.Candidate> candidates) {
-        return new JSONObject().fluentPut("candidates", candidates);
+    private JSONObject candidatesJson(List<StoryBibleDtos.Candidate> candidates, TokenUsageSummary usage) {
+        JSONObject out = new JSONObject().fluentPut("candidates", candidates);
+        if (usage != null && (usage.totalTokens() > 0 || (usage.consumedCredits() != null && usage.consumedCredits().compareTo(BigDecimal.ZERO) > 0))) {
+            out.put("usage", usageJson(usage));
+        }
+        return out;
+    }
+
+    private JSONObject usageJson(TokenUsageSummary usage) {
+        return new JSONObject()
+                .fluentPut("credits", CreditAmounts.text(usage.consumedCredits() == null ? BigDecimal.ZERO : usage.consumedCredits()))
+                .fluentPut("inputTokens", usage.inputTokens())
+                .fluentPut("outputTokens", usage.outputTokens())
+                .fluentPut("cachedTokens", usage.cachedTokens())
+                .fluentPut("totalTokens", usage.totalTokens())
+                .fluentPut("estimated", usage.estimated());
     }
 
     /**
@@ -857,8 +919,13 @@ public class StoryBibleAnalysisRunner {
     }
 
     /** 执行上下文。 */
-    private record Context(StoryBibleRepository.Job job, AgentScopeModelFactory.TextModelSelection model, String text,
-                           List<ScriptSourceDtos.Section> sections) { }
+    private record Context(StoryBibleRepository.Job job,
+                           AgentScopeModelFactory.TextModelSelection baseModel,
+                           String text,
+                           List<ScriptSourceDtos.Section> sections,
+                           reactor.util.context.ContextView modelContext,
+                           TokenUsageAccumulator jobAccumulator,
+                           String billingReference) { }
 
     /** 任务已取消或不再处于运行状态。 */
     private static final class CanceledException extends RuntimeException {

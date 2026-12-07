@@ -5,6 +5,8 @@ import com.novanovastudio.repository.StoryBibleRepository;
 import com.novanovastudio.service.StoryBibleAnalysisRunner;
 import jakarta.annotation.PreDestroy;
 import java.time.Duration;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import lombok.RequiredArgsConstructor;
@@ -41,6 +43,8 @@ public class StoryBibleAnalysisQueue {
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     /** 恢复扫描订阅。 */
     private Disposable recoverySubscription;
+    /** 本实例当前正在执行中的任务（jobId -> queueId），用于停机时主动释放租约。 */
+    private final Map<String, String> activeJobs = new ConcurrentHashMap<>();
 
     /**
      * 按模型并发写入队列并尝试调度。
@@ -62,7 +66,7 @@ public class StoryBibleAnalysisQueue {
      */
     @EventListener(ApplicationReadyEvent.class)
     public void start() {
-        recoverySubscription = Flux.interval(Duration.ZERO, Duration.ofMinutes(1))
+        recoverySubscription = Flux.interval(Duration.ZERO, Duration.ofSeconds(15))
                 .concatMap(ignored -> repository.recoverableJobs()
                         .concatMap(job -> enqueue(job.modelConfigId(), job.id()))
                         .onErrorResume(error -> {
@@ -80,7 +84,19 @@ public class StoryBibleAnalysisQueue {
         if (recoverySubscription != null) {
             recoverySubscription.dispose();
         }
-        // 不等待长任务结束，数据库租约过期后由其他实例或重启后续跑。
+        Map<String, String> snapshot = Map.copyOf(activeJobs);
+        if (!snapshot.isEmpty()) {
+            Flux.fromIterable(snapshot.entrySet())
+                    .flatMap(entry -> repository.releaseJobLease(entry.getKey())
+                            .onErrorResume(err -> Mono.empty())
+                            .then(modelTaskQueue.releaseActiveTask(entry.getValue(), entry.getKey())
+                                    .onErrorResume(err -> Mono.empty())))
+                    .contextWrite(ctx -> ctx.put(com.novanovastudio.security.TeamScope.SYSTEM_KEY, true))
+                    .then()
+                    .onErrorResume(err -> Mono.empty())
+                    .block(Duration.ofSeconds(3));
+        }
+        // 已主动释放本实例租约，未释放到的（如强杀）会在租约到期后由恢复扫描接管。
         executor.shutdownNow();
     }
 
@@ -103,6 +119,7 @@ public class StoryBibleAnalysisQueue {
      * @param jobId String 任务标识
      */
     private void execute(String queueId, String jobId) {
+        activeJobs.put(jobId, queueId);
         Disposable renewal = Flux.interval(Duration.ofSeconds(properties.getAi().getTask().getLockRenewSeconds()))
                 .flatMap(ignored -> modelTaskQueue.renewActiveTask(queueId, jobId))
                 .subscribe(ignored -> { }, error -> log.error("故事知识库任务名额续期失败: jobId={}", jobId, error));
@@ -111,6 +128,7 @@ public class StoryBibleAnalysisQueue {
         } catch (Exception error) {
             log.error("执行故事知识库分析失败: jobId={}", jobId, error);
         } finally {
+            activeJobs.remove(jobId);
             renewal.dispose();
             modelTaskQueue.releaseActiveTask(queueId, jobId)
                     .then(dispatch(queueId))

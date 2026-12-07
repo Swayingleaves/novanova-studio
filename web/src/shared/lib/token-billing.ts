@@ -27,6 +27,16 @@ export type TokenUsageSummary = {
     consumedCredits: CreditAmount;
 };
 
+/** 任务启动前基于批次数、上下文和模型单价估算的 Token 与积分消耗区间。 */
+export type TokenCostEstimate = {
+    estimatedInputTokensMin: number;
+    estimatedInputTokensMax: number;
+    estimatedOutputTokensMin: number;
+    estimatedOutputTokensMax: number;
+    estimatedMinCredits: CreditAmount;
+    estimatedMaxCredits: CreditAmount;
+};
+
 /** 默认故事知识库分析容量，与后端 StoryBibleSupport 保持一致。 */
 export const DEFAULT_STORY_BIBLE_CAPACITY: Required<StoryBibleCapacityConfiguration> = {
     contextWindowTokens: 128000,
@@ -147,4 +157,22 @@ export function formatTokenUsageCompact(usage: TokenUsageSummary | null | undefi
         return `消耗 ${creditText(credits)} 积分 · ${tokenText}${estSuffix}`;
     }
     return `${tokenText}${estSuffix}`;
+}
+
+/** 格式化预估 Token 区间（例如 12,000 或 12.0k ~ 28.5k）。 */
+export function formatTokenRange(min: number | null | undefined, max: number | null | undefined): string {
+    const safeMin = Math.max(0, Math.floor(Number(min) || 0));
+    const safeMax = Math.max(safeMin, Math.floor(Number(max) || 0));
+    if (safeMin === safeMax) return formatTokenCount(safeMin);
+    return `${formatTokenCount(safeMin)} ~ ${formatTokenCount(safeMax)}`;
+}
+
+/** 格式化预估消耗积分区间（免费 / 单点 / 上下限区间）。 */
+export function formatEstimatedCreditRange(estimate: TokenCostEstimate | null | undefined): string {
+    if (!estimate) return "按实际 Token 实时结算";
+    const maxVal = creditAmount(estimate.estimatedMaxCredits || 0);
+    if (maxVal.lte(0)) return "免费（0 积分）";
+    const minVal = creditAmount(estimate.estimatedMinCredits || 0);
+    if (minVal.eq(maxVal)) return `预计约 ${creditText(maxVal)} 积分`;
+    return `预计约 ${creditText(minVal)} ~ ${creditText(maxVal)} 积分`;
 }
