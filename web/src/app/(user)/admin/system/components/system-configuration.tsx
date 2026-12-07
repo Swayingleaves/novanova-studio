@@ -12,7 +12,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { Alert, App, Button, Checkbox, Collapse, Form, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tabs } from "antd";
 import { nanoid } from "nanoid";
-import { AudioLines, Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, Image, Info, Monitor, Pencil, Plus, RefreshCw, Search, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi, X } from "lucide-react";
+import { AudioLines, Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, CreditCard, Image, Info, LayoutTemplate, Monitor, Pencil, Plus, RefreshCw, Search, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi, X } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { canManageCurrentSpace, useTeamStore } from "@/features/team/stores/use-team-store";
@@ -97,9 +97,20 @@ import { saveExternalLinkConfig } from "@/services/api/external-link";
 import { useExternalLinkStore } from "@/features/external-link/stores/use-external-link-store";
 import { getVideoExportSettings, saveVideoExportSettings } from "@/services/api/video-export-settings";
 import { getClientDownloadSettings, saveClientDownloadSettings, type ClientDownloadSettings } from "@/services/api/client-download-settings";
+import { getSiteSettings, saveCreditStoreSettings, saveHeaderFooterSettings, type SaveHeaderFooterSettingsRequest } from "@/services/api/site-settings";
+import { DEFAULT_SITE_SETTINGS, normalizeSiteSettings, useSiteSettingsStore } from "@/features/site-settings/stores/use-site-settings-store";
 import { useVideoExportSettingsStore } from "@/features/comic-drama/stores/use-video-export-settings-store";
 
-export type ConfigurationTabKey = "channels" | "models" | "credits" | "creditProducts" | "invitationReward" | "checkIn" | "firstPurchaseBonus" | "objectStorage" | "timeouts" | "modelStats" | "community" | "externalLink" | "videoExport" | "clientDownload";
+export type ConfigurationTabKey = "channels" | "models" | "credits" | "creditProducts" | "invitationReward" | "checkIn" | "firstPurchaseBonus" | "objectStorage" | "timeouts" | "modelStats" | "community" | "externalLink" | "videoExport" | "clientDownload" | "creditStore" | "headerFooter";
+
+const isValidHttpUrl = (value: string) => {
+    try {
+        const url = new URL(value);
+        return url.protocol === "http:" || url.protocol === "https:";
+    } catch {
+        return false;
+    }
+};
 
 const defaultTimeoutSettings = (): TimeoutSettings => ({
     aiRequestBodyTimeoutSeconds: 60,
@@ -443,6 +454,20 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
     const [draftModelStatsDays, setDraftModelStatsDays] = useState<number>(3);
     const [clientDownloadBaseline, setClientDownloadBaseline] = useState<ClientDownloadSettings>({ macIntelUrl: null, macAppleSiliconUrl: null, windowsUrl: null });
     const [draftClientDownload, setDraftClientDownload] = useState<ClientDownloadSettings>({ macIntelUrl: null, macAppleSiliconUrl: null, windowsUrl: null });
+    const [creditStoreBaselineUrl, setCreditStoreBaselineUrl] = useState<string>("");
+    const [draftCreditStoreUrl, setDraftCreditStoreUrl] = useState<string>("");
+    const [headerFooterBaseline, setHeaderFooterBaseline] = useState<SaveHeaderFooterSettingsRequest>({
+        githubUrl: null,
+        icpRecordNumber: null,
+        footerBrandText: DEFAULT_SITE_SETTINGS.footerBrandText,
+        footerCopyrightText: DEFAULT_SITE_SETTINGS.footerCopyrightText,
+    });
+    const [draftHeaderFooter, setDraftHeaderFooter] = useState<SaveHeaderFooterSettingsRequest>({
+        githubUrl: null,
+        icpRecordNumber: null,
+        footerBrandText: DEFAULT_SITE_SETTINGS.footerBrandText,
+        footerCopyrightText: DEFAULT_SITE_SETTINGS.footerCopyrightText,
+    });
     const [editingModelConfig, setEditingModelConfig] = useState<ServerModelConfig | null>(null);
     const [modelPicker, setModelPicker] = useState<{ capability: ModelCapability; mode: "options" | "default" } | null>(null);
     const [editingCustomBodyParameters, setEditingCustomBodyParameters] = useState("{}");
@@ -518,8 +543,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             useTeamStore.getState().team ? Promise.resolve({ enabled: true }) : getVideoExportSettings(),
             useTeamStore.getState().team ? Promise.resolve({ macIntelUrl: null, macAppleSiliconUrl: null, windowsUrl: null }) : getClientDownloadSettings(),
             useTeamStore.getState().team ? Promise.resolve({ successRateWindowDays: 3 }) : getModelStatsSettings(),
+            useTeamStore.getState().team ? Promise.resolve(DEFAULT_SITE_SETTINGS) : getSiteSettings(),
         ])
-            .then(([, , creditSettings, invitationRewardSettings, checkInSettings, firstPurchaseBonusSettings, , , timeoutSettings, videoExportSettings, clientDownloadSettings, modelStatsSettings]) => {
+            .then(([, , creditSettings, invitationRewardSettings, checkInSettings, firstPurchaseBonusSettings, , , timeoutSettings, videoExportSettings, clientDownloadSettings, modelStatsSettings, siteSettings]) => {
                 if (!active) return;
                 resetAllDrafts();
                 setCreditBaseline(creditSettings.initialCredits);
@@ -548,6 +574,20 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                     : 3;
                 setModelStatsBaselineDays(windowDays);
                 setDraftModelStatsDays(windowDays);
+                const normalizedSite = normalizeSiteSettings(siteSettings);
+                if (!useTeamStore.getState().team) {
+                    useSiteSettingsStore.getState().setSettings(normalizedSite);
+                }
+                setCreditStoreBaselineUrl(normalizedSite.creditStoreUrl || "");
+                setDraftCreditStoreUrl(normalizedSite.creditStoreUrl || "");
+                const headerFooterSnapshot: SaveHeaderFooterSettingsRequest = {
+                    githubUrl: normalizedSite.githubUrl,
+                    icpRecordNumber: normalizedSite.icpRecordNumber,
+                    footerBrandText: normalizedSite.footerBrandText,
+                    footerCopyrightText: normalizedSite.footerCopyrightText,
+                };
+                setHeaderFooterBaseline(headerFooterSnapshot);
+                setDraftHeaderFooter(headerFooterSnapshot);
                 setDraftsReady(true);
             })
             .catch((error) => {
@@ -588,9 +628,15 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         (draftClientDownload.macIntelUrl?.trim() || null) !== (clientDownloadBaseline.macIntelUrl?.trim() || null) ||
         (draftClientDownload.macAppleSiliconUrl?.trim() || null) !== (clientDownloadBaseline.macAppleSiliconUrl?.trim() || null) ||
         (draftClientDownload.windowsUrl?.trim() || null) !== (clientDownloadBaseline.windowsUrl?.trim() || null);
+    const creditStoreDirty = draftCreditStoreUrl.trim() !== creditStoreBaselineUrl.trim();
+    const headerFooterDirty =
+        (draftHeaderFooter.githubUrl?.trim() || null) !== (headerFooterBaseline.githubUrl?.trim() || null) ||
+        (draftHeaderFooter.icpRecordNumber?.trim() || null) !== (headerFooterBaseline.icpRecordNumber?.trim() || null) ||
+        draftHeaderFooter.footerBrandText.trim() !== headerFooterBaseline.footerBrandText.trim() ||
+        draftHeaderFooter.footerCopyrightText.trim() !== headerFooterBaseline.footerCopyrightText.trim();
     const editingModelBaseline = editingModelConfig && draftModelConfigs.find((item) => item.id === editingModelConfig.id);
     const modelEditorDirty = Boolean(editingModelConfig && (!sameValue(editingModelConfig, editingModelBaseline) || editingCustomBodyParameters !== JSON.stringify(editingModelBaseline?.customBodyParameters || {}, null, 2)));
-    const hasUnsavedChanges = channelsDirty || modelConfigsDirty || objectStoragesDirty || creditsDirty || invitationRewardDirty || checkInDirty || firstPurchaseBonusDirty || communityDirty || externalLinkDirty || timeoutDirty || modelStatsDirty || videoExportDirty || clientDownloadDirty || modelEditorDirty;
+    const hasUnsavedChanges = channelsDirty || modelConfigsDirty || objectStoragesDirty || creditsDirty || invitationRewardDirty || checkInDirty || firstPurchaseBonusDirty || communityDirty || externalLinkDirty || timeoutDirty || modelStatsDirty || videoExportDirty || clientDownloadDirty || creditStoreDirty || headerFooterDirty || modelEditorDirty;
     const isSaving = Boolean(savingTab);
     useConfigurationLeaveGuard(draftsReady && hasUnsavedChanges);
 
@@ -1172,6 +1218,59 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             message.success(translate("administration.clientDownloadSettingsSaved"));
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("administration.clientDownloadSettingsSaveFailed"));
+        } finally {
+            setSavingTab("");
+        }
+    };
+
+    const saveCreditStoreConfigSettings = async () => {
+        const trimmedUrl = draftCreditStoreUrl.trim();
+        if (trimmedUrl && !isValidHttpUrl(trimmedUrl)) {
+            message.error(translate("administration.creditStoreUrlInvalid"));
+            return;
+        }
+        setSavingTab("creditStore");
+        try {
+            const saved = normalizeSiteSettings(await saveCreditStoreSettings(trimmedUrl || null));
+            useSiteSettingsStore.getState().setSettings(saved);
+            setCreditStoreBaselineUrl(saved.creditStoreUrl || "");
+            setDraftCreditStoreUrl(saved.creditStoreUrl || "");
+            message.success(translate("administration.creditStoreSaved"));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : translate("administration.creditStoreSaveFailed"));
+        } finally {
+            setSavingTab("");
+        }
+    };
+
+    const saveHeaderFooterConfigSettings = async () => {
+        const githubUrl = draftHeaderFooter.githubUrl?.trim() || null;
+        if (githubUrl && !isValidHttpUrl(githubUrl)) {
+            message.error(translate("administration.githubUrlInvalid"));
+            return;
+        }
+        setSavingTab("headerFooter");
+        try {
+            const saved = normalizeSiteSettings(
+                await saveHeaderFooterSettings({
+                    githubUrl,
+                    icpRecordNumber: draftHeaderFooter.icpRecordNumber?.trim() || null,
+                    footerBrandText: draftHeaderFooter.footerBrandText.trim(),
+                    footerCopyrightText: draftHeaderFooter.footerCopyrightText.trim(),
+                }),
+            );
+            useSiteSettingsStore.getState().setSettings(saved);
+            const nextHeaderFooter: SaveHeaderFooterSettingsRequest = {
+                githubUrl: saved.githubUrl,
+                icpRecordNumber: saved.icpRecordNumber,
+                footerBrandText: saved.footerBrandText,
+                footerCopyrightText: saved.footerCopyrightText,
+            };
+            setHeaderFooterBaseline(nextHeaderFooter);
+            setDraftHeaderFooter(nextHeaderFooter);
+            message.success(translate("administration.headerFooterSaved"));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : translate("administration.headerFooterSaveFailed"));
         } finally {
             setSavingTab("");
         }
@@ -2297,7 +2396,174 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                 </Form>
                             ),
                         },
-                    ].filter((item) => !team || !["credits", "creditProducts", "invitationReward", "checkIn", "firstPurchaseBonus", "community", "externalLink", "timeouts", "modelStats", "videoExport", "clientDownload"].includes(item.key))}
+                        {
+                            key: "creditStore",
+                            label: translate("administration.creditStoreConfig"),
+                            children: (
+                                <Form layout="vertical" requiredMark={false} className="max-w-2xl">
+                                    <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                        <div className="flex items-center gap-2 text-sm font-semibold">
+                                            <CreditCard className="size-4" aria-hidden="true" />
+                                            {translate("administration.creditStoreConfig")}
+                                        </div>
+                                        <div className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">{translate("administration.creditStoreConfigHint")}</div>
+                                        <div className="mt-4">
+                                            <Form.Item
+                                                label={<span className="block">{translate("administration.creditStoreUrl")}</span>}
+                                                extra={translate("administration.creditStoreUrlHint")}
+                                                className="mb-0"
+                                            >
+                                                <Input
+                                                    maxLength={1024}
+                                                    allowClear
+                                                    placeholder="https://..."
+                                                    value={draftCreditStoreUrl}
+                                                    disabled={isSaving}
+                                                    onChange={(event) => setDraftCreditStoreUrl(event.target.value)}
+                                                />
+                                            </Form.Item>
+                                        </div>
+                                        <Button
+                                            type="primary"
+                                            className="mt-5"
+                                            disabled={!creditStoreDirty || isSaving}
+                                            loading={savingTab === "creditStore"}
+                                            onClick={() => void saveCreditStoreConfigSettings()}
+                                        >
+                                            {translate("appShell.save")}
+                                        </Button>
+                                    </div>
+                                </Form>
+                            ),
+                        },
+                        {
+                            key: "headerFooter",
+                            label: translate("administration.headerFooterConfig"),
+                            children: (
+                                <Form layout="vertical" requiredMark={false} className="max-w-3xl">
+                                    <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                        <div className="flex items-center gap-2 text-sm font-semibold">
+                                            <LayoutTemplate className="size-4" aria-hidden="true" />
+                                            {translate("administration.headerFooterConfig")}
+                                        </div>
+                                        <div className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">{translate("administration.headerFooterConfigHint")}</div>
+
+                                        <div className="mt-5 border-t border-[var(--studio-line)] pt-4">
+                                            <div className="mb-3 text-xs font-semibold uppercase tracking-wide text-[var(--studio-muted)]">
+                                                {translate("administration.headerSettingsSection")}
+                                            </div>
+                                            <Form.Item
+                                                label={<span className="block">{translate("administration.githubUrlLabel")}</span>}
+                                                extra={translate("administration.githubUrlHint")}
+                                                className="mb-0"
+                                            >
+                                                <Input
+                                                    maxLength={1024}
+                                                    allowClear
+                                                    placeholder="https://github.com/Swayingleaves/novanova-studio"
+                                                    value={draftHeaderFooter.githubUrl || ""}
+                                                    disabled={isSaving}
+                                                    onChange={(event) =>
+                                                        setDraftHeaderFooter((current) => ({ ...current, githubUrl: event.target.value || null }))
+                                                    }
+                                                />
+                                            </Form.Item>
+                                        </div>
+
+                                        <div className="mt-5 border-t border-[var(--studio-line)] pt-4">
+                                            <div className="mb-3 text-xs font-semibold uppercase tracking-wide text-[var(--studio-muted)]">
+                                                {translate("administration.footerSettingsSection")}
+                                            </div>
+                                            <div className="space-y-4">
+                                                <Form.Item
+                                                    label={<span className="block">{translate("administration.icpRecordNumberLabel")}</span>}
+                                                    extra={translate("administration.icpRecordNumberHint")}
+                                                    className="mb-0"
+                                                >
+                                                    <Input
+                                                        maxLength={128}
+                                                        allowClear
+                                                        placeholder={translate("administration.icpRecordNumberPlaceholder")}
+                                                        value={draftHeaderFooter.icpRecordNumber || ""}
+                                                        disabled={isSaving}
+                                                        onChange={(event) =>
+                                                            setDraftHeaderFooter((current) => ({
+                                                                ...current,
+                                                                icpRecordNumber: event.target.value || null,
+                                                            }))
+                                                        }
+                                                    />
+                                                </Form.Item>
+                                                <div className="grid gap-4 md:grid-cols-2">
+                                                    <Form.Item
+                                                        label={<span className="block">{translate("administration.footerBrandTextLabel")}</span>}
+                                                        extra={translate("administration.footerBrandTextHint")}
+                                                        className="mb-0"
+                                                    >
+                                                        <Input
+                                                            maxLength={200}
+                                                            allowClear
+                                                            placeholder={translate("administration.footerBrandTextPlaceholder")}
+                                                            value={draftHeaderFooter.footerBrandText}
+                                                            disabled={isSaving}
+                                                            onChange={(event) =>
+                                                                setDraftHeaderFooter((current) => ({
+                                                                    ...current,
+                                                                    footerBrandText: event.target.value,
+                                                                }))
+                                                            }
+                                                        />
+                                                    </Form.Item>
+                                                    <Form.Item
+                                                        label={<span className="block">{translate("administration.footerCopyrightTextLabel")}</span>}
+                                                        extra={translate("administration.footerCopyrightTextHint")}
+                                                        className="mb-0"
+                                                    >
+                                                        <Input
+                                                            maxLength={200}
+                                                            allowClear
+                                                            placeholder={translate("administration.footerCopyrightTextPlaceholder")}
+                                                            value={draftHeaderFooter.footerCopyrightText}
+                                                            disabled={isSaving}
+                                                            onChange={(event) =>
+                                                                setDraftHeaderFooter((current) => ({
+                                                                    ...current,
+                                                                    footerCopyrightText: event.target.value,
+                                                                }))
+                                                            }
+                                                        />
+                                                    </Form.Item>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div className="mt-5 rounded-md border border-[var(--studio-line)] bg-[var(--studio-panel)] px-3.5 py-3">
+                                            <div className="mb-2 text-[11px] font-medium text-[var(--studio-muted)]">
+                                                {translate("administration.footerPreviewLabel")}
+                                            </div>
+                                            <div className="flex flex-col gap-2 border-t border-[var(--studio-line)] pt-3 text-[11px] text-[var(--studio-faint)] sm:flex-row sm:items-center sm:justify-between">
+                                                <span>{draftHeaderFooter.footerBrandText.trim()}</span>
+                                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                                    {draftHeaderFooter.icpRecordNumber?.trim() ? <span>{draftHeaderFooter.icpRecordNumber.trim()}</span> : null}
+                                                    {draftHeaderFooter.footerCopyrightText.trim() ? <span>{draftHeaderFooter.footerCopyrightText.trim()}</span> : null}
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <Button
+                                            type="primary"
+                                            className="mt-5"
+                                            disabled={!headerFooterDirty || isSaving}
+                                            loading={savingTab === "headerFooter"}
+                                            onClick={() => void saveHeaderFooterConfigSettings()}
+                                        >
+                                            {translate("appShell.save")}
+                                        </Button>
+                                    </div>
+                                </Form>
+                            ),
+                        },
+                    ].filter((item) => !team || !["credits", "creditProducts", "invitationReward", "checkIn", "firstPurchaseBonus", "community", "externalLink", "timeouts", "modelStats", "videoExport", "clientDownload", "creditStore", "headerFooter"].includes(item.key))}
                 />
             )}
             {modelPicker && modelPickerGroup ? (

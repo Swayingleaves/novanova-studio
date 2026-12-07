@@ -1,0 +1,28 @@
+import { serverGet, serverPost } from "./server";
+
+export type SiteSettings = {
+    creditStoreUrl: string | null;
+    githubUrl: string | null;
+    icpRecordNumber: string | null;
+    footerBrandText: string;
+    footerCopyrightText: string;
+};
+
+export type SaveHeaderFooterSettingsRequest = {
+    githubUrl: string | null;
+    icpRecordNumber: string | null;
+    footerBrandText: string;
+    footerCopyrightText: string;
+};
+
+/** 读取平台站点配置（发卡网地址、页头 GitHub 仓库与页脚文案），公开接口且未登录也可访问。 */
+export const getSiteSettings = () =>
+    serverGet<SiteSettings>("/platform/getSiteSettings", { auth: false, scope: "platform" });
+
+/** 平台管理员保存发卡网配置。 */
+export const saveCreditStoreSettings = (creditStoreUrl: string | null) =>
+    serverPost<SiteSettings>("/admin/platform/saveCreditStoreSettings", { creditStoreUrl });
+
+/** 平台管理员保存页头与页尾配置。 */
+export const saveHeaderFooterSettings = (settings: SaveHeaderFooterSettingsRequest) =>
+    serverPost<SiteSettings>("/admin/platform/saveHeaderFooterSettings", settings);

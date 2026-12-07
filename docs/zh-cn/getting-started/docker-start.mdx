@@ -73,9 +73,9 @@ FRONTEND_BASE_URL=http://127.0.0.1:5554
 - 邮件（`EMAIL_SMTP_*`）：可选能力，不配置就是关闭状态。linux.do 与 Google 登录在管理后台「系统管理 · 身份认证 · OAuth 集成」中配置。
 - AI 渠道密钥、对象存储凭证**不写在 `.env` 里**，而是登录后在“系统配置”界面填写，见[系统配置](../using-studio/system-configuration)。
 
-### 特别注意：`NEXT_PUBLIC_*` 是构建期变量
+### 特别注意：前端站点配置已改为后台维护
 
-`NEXT_PUBLIC_CREDIT_STORE_URL`、`NEXT_PUBLIC_ICP_RECORD_NUMBER`、`NEXT_PUBLIC_GITHUB_URL` 会作为构建参数写进前端产物，所以**改完必须重新构建镜像**，`docker compose restart` 不会生效。
+发卡网站地址、ICP 备案号、GitHub 仓库地址以及首页页脚文案不再通过 `NEXT_PUBLIC_*` 构建参数注入，而是在管理后台「配置与用户偏好 → 发卡网配置 / 页头和页尾」中修改并实时生效。
 
 前端在 Docker 里通过同源 `/api/v1/**` 调用后端（Compose 已把 `NEXT_PUBLIC_SERVER_URL` 固定为空），不需要额外配置服务端地址。
 

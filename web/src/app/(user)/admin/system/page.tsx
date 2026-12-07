@@ -188,6 +188,8 @@ export default function AdminSystemPage() {
                 { key: "configuration:externalLink", label: translate("administration.externalLinkConfig"), tab: "configuration", sub: "externalLink" },
                 ...(!team ? [{ key: "configuration:videoExport", label: translate("administration.videoExportSettings"), tab: "configuration", sub: "videoExport" }] : []),
                 ...(!team ? [{ key: "configuration:clientDownload", label: translate("administration.clientDownloadSettings"), tab: "configuration", sub: "clientDownload" }] : []),
+                ...(!team ? [{ key: "configuration:creditStore", label: translate("administration.creditStoreConfig"), tab: "configuration", sub: "creditStore" }] : []),
+                ...(!team ? [{ key: "configuration:headerFooter", label: translate("administration.headerFooterConfig"), tab: "configuration", sub: "headerFooter" }] : []),
             ],
         },
         ...(!team ? [{ key: "navigationMenus", label: translate("administration.menuManagement"), icon: <PanelLeft className="size-4" />, tab: "navigationMenus" }] : []),

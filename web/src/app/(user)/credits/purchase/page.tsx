@@ -17,8 +17,7 @@ import Link, { useSearchParams } from "@/shared/lib/team-navigation";
 import { cn } from "@/shared/lib/utils";
 
 import { FirstPurchaseBonusModal } from "./first-purchase-bonus-modal";
-
-const creditStoreUrl = process.env.NEXT_PUBLIC_CREDIT_STORE_URL?.trim();
+import { useSiteSettingsStore } from "@/features/site-settings/stores/use-site-settings-store";
 
 /** 从官方原图中展示绿色支付标识，保留原始颜色、透明度和比例。 */
 function WechatPaymentIcon({ className }: { className: string }) {
@@ -53,6 +52,11 @@ export default function CreditPurchasePage() {
     const brand = useSpaceBrand();
     const setUser = useUserStore((state) => state.setUser);
     const user = useUserStore((state) => state.user);
+    const creditStoreUrl = useSiteSettingsStore((state) => state.settings.creditStoreUrl);
+
+    useEffect(() => {
+        void useSiteSettingsStore.getState().refresh();
+    }, []);
     const [selectedProductId, setSelectedProductId] = useState<number | null>(null);
     const [paymentMethod, setPaymentMethod] = useState<"alipay" | "wechat">("alipay");
     const [orderPaymentMethod, setOrderPaymentMethod] = useState("alipay");

@@ -73,9 +73,9 @@ FRONTEND_BASE_URL=http://127.0.0.1:5554
 - Email (`EMAIL_SMTP_*`): optional, and stays off until configured. linux.do and Google sign-in are configured in Admin, under System, Identity, OAuth integration.
 - AI channel keys and object storage credentials do **not** belong in `.env`; you enter them in System configuration after signing in — see [System configuration](../using-studio/system-configuration).
 
-### Note: `NEXT_PUBLIC_*` variables are build-time
+### Note: Site settings are configured in Admin
 
-`NEXT_PUBLIC_CREDIT_STORE_URL`, `NEXT_PUBLIC_ICP_RECORD_NUMBER`, and `NEXT_PUBLIC_GITHUB_URL` are passed as build arguments and baked into the web bundle. After changing them you must **rebuild the image**; `docker compose restart` will not apply them.
+Credit store URL, ICP record number, GitHub repository URL, and homepage footer text are no longer passed as `NEXT_PUBLIC_*` build arguments; they are configured in Admin under **Configuration & user preferences → Credit store / Header & Footer** and take effect immediately.
 
 In Docker the web app calls the API on the same origin via `/api/v1/**` (Compose sets `NEXT_PUBLIC_SERVER_URL` to empty), so there is no server URL to configure.
 

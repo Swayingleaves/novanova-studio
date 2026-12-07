@@ -1262,3 +1262,11 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | `agent_session` | `timeline` | `JSONB NOT NULL DEFAULT '[]'::jsonb` | 持久化画布交错时间线事件（思考过程、折叠工具批次、创作文档卡片、计划进度、提问卡片、回复文本） |
 | `agent_session` | `suspended_state` | `JSONB` | `ask_user_questions` 挂起时的 AgentScope 断点状态快照 |
 | `creation_agent_request` | `status` | `VARCHAR(20)` | 扩展约束支持 `'waiting_user'`（等待用户回答多步提问卡片） |
+
+## 平台站点配置（发卡网配置、页头和页尾）（V139 / 社区版 V140）
+
+| 表 | 关键字段及约束 |
+| --- | --- |
+| `platform_site_settings` | 单行表，`id` 固定为 1；`credit_store_url`（最长 1024，发卡网站地址，留空时购买积分页面不显示外部购买入口）、`github_url`（最长 1024，页头 GitHub 仓库地址，留空时不显示入口，默认 `https://github.com/Swayingleaves/novanova-studio`）、`icp_record_number`（最长 128，页脚 ICP 备案号，留空时不显示备案链接）、`footer_brand_text`（最长 200，非空，页脚左侧品牌文案，默认 `Novanova Studio`）、`footer_copyright_text`（最长 200，非空，页脚右侧版权文案，默认 `© 2026 All rights reserved`）、`created_at`/`updated_at` |
+
+后台入口为「配置与用户偏好 · 发卡网配置」和「配置与用户偏好 · 页头和页尾」。公开读取走 `GET /api/v1/platform/getSiteSettings`，未登录及全部团队空间均可读取；平台管理员保存分别走 `POST /api/v1/admin/platform/saveCreditStoreSettings` 与 `POST /api/v1/admin/platform/saveHeaderFooterSettings`，仅平台空间的全局管理员可修改。这些配置不再通过前端 `NEXT_PUBLIC_*` 环境变量注入。
