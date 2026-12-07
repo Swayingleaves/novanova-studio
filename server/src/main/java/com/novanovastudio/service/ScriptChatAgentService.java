@@ -5,6 +5,8 @@ import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentScopeAgentFactory;
 import com.novanovastudio.agent.AgentScopeModelFactory;
 import com.novanovastudio.agent.AgentSessionService;
+import com.novanovastudio.agent.TokenBillingContext;
+import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.agent.dto.AgentSession;
 import com.novanovastudio.agent.dto.AgentSessionHistoryMessage;
 import com.novanovastudio.common.BusinessException;
@@ -12,6 +14,7 @@ import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.ScriptChatContracts;
 import com.novanovastudio.dto.ScriptDtos;
+import com.novanovastudio.dto.TokenUsageSummary;
 import com.novanovastudio.repository.ScriptRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import io.agentscope.core.ReActAgent;
@@ -152,6 +155,9 @@ public class ScriptChatAgentService {
     public Mono<ScriptDtos.AgentChatResponse> chat(ScriptDtos.AgentChatRequest request) {
         return currentUserProvider.currentUserId().flatMap(userId -> ensureSessionId(userId, request.projectId())
                 .flatMap(sessionId -> {
+                    TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+                    TokenBillingContext billingContext = new TokenBillingContext(
+                            userId, "script", "剧本编剧助手对话", sessionId, accumulator);
                     Mono<Optional<ScriptDtos.EpisodeDetail>> episodeMono = StringUtils.hasText(request.selectedEpisodeId())
                             ? scriptService.getEpisode(request.projectId(), request.selectedEpisodeId())
                                     .map(Optional::of)
@@ -162,7 +168,7 @@ public class ScriptChatAgentService {
                             episodeMono,
                             sessionService.getSessionHistory(userId, sessionId).onErrorReturn(List.of()),
                             sessionService.getSessionSkillIds(userId, sessionId).onErrorReturn(List.of()),
-                            resolveModel(request.model()))
+                            resolveModel(request.model(), billingContext))
                             .flatMap(tuple -> {
                                 ScriptDtos.ProjectDetail project = tuple.getT1();
                                 Optional<ScriptDtos.EpisodeDetail> selectedEpisode = tuple.getT2();
@@ -188,7 +194,7 @@ public class ScriptChatAgentService {
                                             return persistSkills
                                                     .then(sessionService.appendUserMessage(sessionId, userMsgId, request.message().trim()))
                                                     .then(invokeAgent(userId, sessionId, model, agentInput, resolvedSkills.combinedSystemPrompt()))
-                                                    .flatMap(turn -> persistTurnResult(sessionId, project, request, mapping, turn));
+                                                    .flatMap(turn -> persistTurnResult(sessionId, project, request, mapping, turn, accumulator.snapshot()));
                                         });
                             });
                 }));
@@ -204,12 +210,10 @@ public class ScriptChatAgentService {
                                 .thenReturn(session.id()))));
     }
 
-    /** 解析指定文本模型或回退到平台默认文本模型。 */
-    private Mono<Model> resolveModel(String selectedModel) {
-        if (StringUtils.hasText(selectedModel)) {
-            return modelFactory.resolveTextModel(selectedModel).map(AgentScopeModelFactory.TextModelSelection::agentModel);
-        }
-        return modelFactory.defaultTextModel();
+    /** 解析指定文本模型或回退到平台默认文本模型，并绑定按 Token 计费。 */
+    private Mono<Model> resolveModel(String selectedModel, TokenBillingContext billingContext) {
+        return modelFactory.resolveBillableTextModel(selectedModel, billingContext)
+                .map(AgentScopeModelFactory.TextModelSelection::agentModel);
     }
 
     /** 调用 AgentScope 获取编剧助手结构化回复。 */
@@ -236,7 +240,8 @@ public class ScriptChatAgentService {
             ScriptDtos.ProjectDetail project,
             ScriptDtos.AgentChatRequest request,
             RefMapping mapping,
-            ScriptChatContracts.AgentTurnResult turn) {
+            ScriptChatContracts.AgentTurnResult turn,
+            TokenUsageSummary tokenUsage) {
         String reply = StringUtils.hasText(turn.reply()) ? turn.reply().trim() : "已收到你的想法，可以告诉我更具体的方向，或点击下方卡片确认写入或生成草稿。";
         List<ScriptDtos.AgentProposedWrite> proposedWrites = mapProposedWrites(turn.proposedWrites(), project);
         java.util.Set<String> proposedSections = proposedWrites.stream()
@@ -249,8 +254,11 @@ public class ScriptChatAgentService {
         meta.put("kind", "scriptAgent");
         meta.put("recommendations", recommendations);
         meta.put("proposedWrites", proposedWrites);
+        if (tokenUsage != null) {
+            meta.put("tokenUsage", tokenUsage);
+        }
         return sessionService.appendAssistantMessage(sessionId, assistantMsgId, reply, meta.toJSONString())
-                .thenReturn(new ScriptDtos.AgentChatResponse(sessionId, assistantMsgId, reply, recommendations, proposedWrites));
+                .thenReturn(new ScriptDtos.AgentChatResponse(sessionId, assistantMsgId, reply, recommendations, proposedWrites, tokenUsage));
     }
 
     /** 校验并整理待确认结构化写入提案，同时检测当前项目已有内容的覆盖情况。 */

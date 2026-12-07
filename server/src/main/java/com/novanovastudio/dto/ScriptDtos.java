@@ -334,7 +334,21 @@ public final class ScriptDtos {
     /** AI草稿。 */
     public record AiDraft(String id, String projectId, String actionType, String targetType, String targetId,
                           long baseRevision, String instruction, JSONObject sourceData, JSONObject draftData,
-                          String model, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits, String status, OffsetDateTime createdAt) {
+                          String model, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits, String status, OffsetDateTime createdAt,
+                          TokenUsageSummary tokenUsage) {
+        /** 兼容不包含 Token 消耗明细的旧构造调用。 */
+        public AiDraft(String id, String projectId, String actionType, String targetType, String targetId,
+                       long baseRevision, String instruction, JSONObject sourceData, JSONObject draftData,
+                       String model, BigDecimal chargedCredits, String status, OffsetDateTime createdAt) {
+            this(id, projectId, actionType, targetType, targetId, baseRevision, instruction, sourceData, draftData,
+                    model, chargedCredits, status, createdAt, null);
+        }
+
+        /** 附加本次生成实际消耗的 Token 明细。 */
+        public AiDraft withTokenUsage(TokenUsageSummary summary) {
+            return new AiDraft(id, projectId, actionType, targetType, targetId, baseRevision, instruction,
+                    sourceData, draftData, model, chargedCredits, status, createdAt, summary);
+        }
     }
 
     /** 应用AI草稿请求。 */
@@ -431,7 +445,19 @@ public final class ScriptDtos {
     /** 分析报告。 */
     public record AnalysisReport(String id, String projectId, String scopeType, String scopeId, String summary,
                                  String model, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits, long sourceRevision,
-                                 OffsetDateTime createdAt, List<AnalysisIssue> issues) {
+                                 OffsetDateTime createdAt, List<AnalysisIssue> issues, TokenUsageSummary tokenUsage) {
+        /** 兼容不包含 Token 消耗明细的旧构造调用。 */
+        public AnalysisReport(String id, String projectId, String scopeType, String scopeId, String summary,
+                              String model, BigDecimal chargedCredits, long sourceRevision,
+                              OffsetDateTime createdAt, List<AnalysisIssue> issues) {
+            this(id, projectId, scopeType, scopeId, summary, model, chargedCredits, sourceRevision, createdAt, issues, null);
+        }
+
+        /** 附加本次分析实际消耗的 Token 明细。 */
+        public AnalysisReport withTokenUsage(TokenUsageSummary summary) {
+            return new AnalysisReport(id, projectId, scopeType, scopeId, this.summary, model, chargedCredits,
+                    sourceRevision, createdAt, issues, summary);
+        }
     }
 
     /** 准备度检查项。 */
@@ -489,7 +515,14 @@ public final class ScriptDtos {
             String messageId,
             String reply,
             List<AgentActionRecommendation> recommendations,
-            List<AgentProposedWrite> proposedWrites) {
+            List<AgentProposedWrite> proposedWrites,
+            TokenUsageSummary tokenUsage) {
+        /** 兼容不包含 Token 消耗明细的旧构造调用。 */
+        public AgentChatResponse(String sessionId, String messageId, String reply,
+                                 List<AgentActionRecommendation> recommendations,
+                                 List<AgentProposedWrite> proposedWrites) {
+            this(sessionId, messageId, reply, recommendations, proposedWrites, null);
+        }
     }
 
     /** 剧本对话助手历史会话响应。 */

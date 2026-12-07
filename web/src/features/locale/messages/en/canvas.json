@@ -951,5 +951,7 @@
     "viewText": "View",
     "viewTextDetails": "Open text in modal",
     "textCopied": "Text copied",
-    "emptyTextContent": "No text content"
+    "emptyTextContent": "No text content",
+    "emptyCanvasHintTitle": "Right-click the canvas to start creating",
+    "emptyCanvasHintDescription": "Or use the bottom toolbar to add nodes, drag files to upload, or open Nana Agent"
 }

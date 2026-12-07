@@ -196,7 +196,13 @@ public final class ComicDramaDtos {
     }
 
     /** 批量媒体任务创建结果。 */
-    public record GenerationTaskResult(List<MediaResult> mediaResults, int taskCount) {
+    public record GenerationTaskResult(
+            List<MediaResult> mediaResults,
+            int taskCount,
+            @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits) {
+        public GenerationTaskResult(List<MediaResult> mediaResults, int taskCount) {
+            this(mediaResults, taskCount, BigDecimal.ZERO);
+        }
     }
 
     /** 通用写操作修订结果。 */
@@ -307,8 +313,12 @@ public final class ComicDramaDtos {
     public record ComposePromptRequest(@NotBlank @Size(max = 64) String projectId,
                                        @NotBlank @Size(max = 64) String shotId,
                                        @NotBlank @Size(max = 256) String model,
-                                       @NotNull @Positive Long expectedPricingRevision,
+                                       Long expectedPricingRevision,
                                        @AssertTrue(message = "合成提示词前必须明确确认费用") boolean confirmed) {
+        /** 兼容4参构造。 */
+        public ComposePromptRequest(String projectId, String shotId, String model, boolean confirmed) {
+            this(projectId, shotId, model, null, confirmed);
+        }
     }
 
     /** 批量合成镜头提示词请求，一次提交多个镜头由服务端并发处理。 */
@@ -316,13 +326,23 @@ public final class ComicDramaDtos {
                                         @Min(0) long expectedRevision,
                                         @NotEmpty @Size(max = 100, message = "单次批量合成最多支持100个镜头") List<@NotBlank @Size(max = 64) String> shotIds,
                                         @NotBlank @Size(max = 256) String model,
-                                        @NotNull @Positive Long expectedPricingRevision,
+                                        Long expectedPricingRevision,
                                         @AssertTrue(message = "合成提示词前必须明确确认费用") boolean confirmed) {
+        /** 兼容5参构造。 */
+        public ComposePromptsRequest(String projectId, long expectedRevision, List<String> shotIds, String model, boolean confirmed) {
+            this(projectId, expectedRevision, shotIds, model, null, confirmed);
+        }
     }
 
-    /** 批量合成结果：成功与失败的镜头标识、失败原因与实际扣费。 */
+    /** 批量合成结果：成功与失败的镜头标识、失败原因、实际扣费与Token消耗汇总。 */
     public record ComposePromptsResult(List<String> succeededShotIds, List<String> failedShotIds, String failureMessage,
-                                       @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits) {
+                                       @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits,
+                                       TokenUsageSummary tokenUsage) {
+        /** 兼容4参构造。 */
+        public ComposePromptsResult(List<String> succeededShotIds, List<String> failedShotIds,
+                                    String failureMessage, BigDecimal chargedCredits) {
+            this(succeededShotIds, failedShotIds, failureMessage, chargedCredits, TokenUsageSummary.empty());
+        }
     }
 
     /** 手动保存提示词请求。 */
@@ -471,7 +491,15 @@ public final class ComicDramaDtos {
     public record AgentChatResponse(String sessionId, String messageId, String reply,
                                     List<AgentAppliedEdit> appliedEdits,
                                     List<AgentActionSuggestion> suggestions,
-                                    boolean workspaceChanged) {
+                                    boolean workspaceChanged,
+                                    TokenUsageSummary tokenUsage) {
+        /** 兼容6参构造。 */
+        public AgentChatResponse(String sessionId, String messageId, String reply,
+                                 List<AgentAppliedEdit> appliedEdits,
+                                 List<AgentActionSuggestion> suggestions,
+                                 boolean workspaceChanged) {
+            this(sessionId, messageId, reply, appliedEdits, suggestions, workspaceChanged, TokenUsageSummary.empty());
+        }
     }
 
     /** 漫剧制片助手历史会话响应。 */

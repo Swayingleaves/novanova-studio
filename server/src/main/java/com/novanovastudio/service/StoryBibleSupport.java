@@ -4,6 +4,7 @@ import com.novanovastudio.common.CreditAmounts;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.StoryBibleDtos;
+import com.novanovastudio.dto.TextBillingConfiguration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -11,7 +12,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
- * 故事知识库计费字数、价格档位与原文证据定位的纯函数工具。
+ * 故事知识库计费字数、默认容量配置与原文证据定位的纯函数工具。
  *
  * @author zhenglin.cn.cq@gmail.com
  * @date 2026-09-27 00:00
@@ -21,11 +22,54 @@ public final class StoryBibleSupport {
     private static final int MAX_TIER_CHARS = 100_000_000;
     /** 单条证据最大UTF-16字符数。 */
     private static final int MAX_QUOTE_LENGTH = 400;
+    /** 默认上下文窗口Token数。 */
+    public static final int DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
+    /** 默认单次输入最大字符数。 */
+    public static final int DEFAULT_MAXIMUM_INPUT_CHARACTERS = 30_000;
+    /** 默认预留输出Token数。 */
+    public static final int DEFAULT_MAXIMUM_OUTPUT_TOKENS = 8_192;
+    /** 默认最大补分析次数。 */
+    public static final int DEFAULT_MAXIMUM_SUPPLEMENT_CALLS = 10;
     /** 名称归一时移除的空白与常见标点。 */
     private static final Pattern NAME_NOISE = Pattern.compile("[\\s\\u3000·•・.\\-—_'\"“”‘’「」『』()（）]");
 
     /** 禁止实例化。 */
     private StoryBibleSupport() { }
+
+    /**
+     * 返回故事知识库默认分析容量配置。
+     *
+     * @return QuickConfiguration 默认容量配置
+     */
+    public static StoryBibleDtos.QuickConfiguration defaultQuickConfiguration() {
+        return new StoryBibleDtos.QuickConfiguration(
+                DEFAULT_CONTEXT_WINDOW_TOKENS,
+                DEFAULT_MAXIMUM_INPUT_CHARACTERS,
+                DEFAULT_MAXIMUM_OUTPUT_TOKENS,
+                DEFAULT_MAXIMUM_SUPPLEMENT_CALLS);
+    }
+
+    /**
+     * 解析分析容量配置：优先采用模型Token计费配置中的容量覆盖，未配置项使用系统默认值。
+     *
+     * @param billing TextBillingConfiguration 模型文本计费配置，可为空
+     * @return QuickConfiguration 生效容量配置
+     */
+    public static StoryBibleDtos.QuickConfiguration resolveQuickConfiguration(TextBillingConfiguration billing) {
+        StoryBibleDtos.QuickConfiguration override = billing == null ? null : billing.storyBibleCapacity();
+        if (override == null) {
+            return defaultQuickConfiguration();
+        }
+        return new StoryBibleDtos.QuickConfiguration(
+                override.contextWindowTokens() != null && override.contextWindowTokens() > 0
+                        ? override.contextWindowTokens() : DEFAULT_CONTEXT_WINDOW_TOKENS,
+                override.maximumInputCharacters() != null && override.maximumInputCharacters() > 0
+                        ? override.maximumInputCharacters() : DEFAULT_MAXIMUM_INPUT_CHARACTERS,
+                override.maximumOutputTokens() != null && override.maximumOutputTokens() > 0
+                        ? override.maximumOutputTokens() : DEFAULT_MAXIMUM_OUTPUT_TOKENS,
+                override.maximumSupplementCalls() != null && override.maximumSupplementCalls() >= 0
+                        ? override.maximumSupplementCalls() : DEFAULT_MAXIMUM_SUPPLEMENT_CALLS);
+    }
 
     /**
      * 统计范围内非空白Unicode字符数，汉字、字母、数字与标点计入，空格与换行不计入。

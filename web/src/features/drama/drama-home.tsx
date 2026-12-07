@@ -7,7 +7,7 @@ import { useRouter } from "@/shared/lib/team-navigation";
 import { useTranslation } from "@/features/locale/use-translation";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
-import { creditText } from "@/shared/lib/credit-amounts";
+import { formatTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { createDramaProject, deleteDramaProject, dramaStages, listDramaProjects, updateDramaProject, type DramaProjectView, type DramaStage } from "@/services/api/drama";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
 import { DramaAspectPicker } from "./aspect-ratio";
@@ -31,7 +31,7 @@ export function DramaHome() {
     const [renameName, setRenameName] = useState("");
     const [renaming, setRenaming] = useState(false);
     const createKey = useRef("");
-    const creditCost = config.modelCosts.find((item) => item.taskType === "text" && item.model === model)?.credits;
+    const textBillingConfig = resolveModelTextBillingConfiguration(config.modelCosts, model);
 
     useEffect(() => {
         if (!model && config.textModel) setModel(config.textModel);
@@ -52,7 +52,10 @@ export function DramaHome() {
 
     useEffect(() => { void load(page); }, [load, page]);
 
-    const price = useMemo(() => creditCost === undefined ? translate("drama.priceMissing") : translate("drama.unitPrice", { value0: creditText(creditCost) }), [creditCost, translate]);
+    const price = useMemo(
+        () => model ? `费率：${formatTextBillingRate(textBillingConfig)}（按实际消耗 Token 实时结算）` : translate("drama.priceMissing"),
+        [model, textBillingConfig, translate],
+    );
 
     const create = async () => {
         if (!idea.trim() && !story.trim()) {

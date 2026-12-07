@@ -229,7 +229,7 @@ public class EpisodeBodiesRunner {
     }
 
     /**
-     * 记录失败原因并退还未完成分集的预扣积分。
+     * 记录失败原因；已发生的Token扣费已在调用完成时实时结算，不再整单或按集退款。
      *
      * @param jobId String 任务标识
      * @param error Throwable 失败原因
@@ -241,36 +241,16 @@ public class EpisodeBodiesRunner {
         return jobRepository.find(jobId).flatMap(job -> {
             if (!"running".equals(job.status())) return Mono.<Void>empty();
             String message = truncate(error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage());
-            return Mono.zip(repository.find(jobId), repository.units(jobId).collectList())
-                    .flatMap(input -> {
+            return repository.units(jobId).collectList()
+                    .flatMap(allUnits -> {
                         boolean apply = EpisodeBodiesService.MODE_APPLY.equals(job.settings().getString("mode"));
-                        List<WholeBookAdaptationRepository.Unit> units = input.getT2().stream()
-                                .filter(unit -> EpisodeBodiesService.PHASE_BODIES.equals(unit.phase())).toList();
-                        int done = (int) units.stream().filter(unit -> finished(unit, apply)).count();
-                        BigDecimal unitPrice = input.getT1().unitPrice();
-                        Set<String> charges = new HashSet<>(units.stream()
-                                .map(WholeBookAdaptationRepository.Unit::chargeId).toList());
-                        return transactionalOperator.transactional(jobRepository
-                                        .finish(jobId, "failed", message, done)
-                                        .flatMap(finished -> finished
-                                                ? Flux.fromIterable(charges).concatMap(chargeId ->
-                                                        refund(job, units, apply, chargeId, unitPrice)).then()
-                                                : Mono.<Void>empty()))
-                                .then();
+                        int done = (int) allUnits.stream()
+                                .filter(unit -> EpisodeBodiesService.PHASE_BODIES.equals(unit.phase()))
+                                .filter(unit -> finished(unit, apply))
+                                .count();
+                        return jobRepository.finish(jobId, "failed", message, done).then();
                     });
         });
-    }
-
-    /** 按单个预扣标识下未完成的分集数退回积分。 */
-    private Mono<Void> refund(NovelAdaptationJobRepository.Job job,
-                              List<WholeBookAdaptationRepository.Unit> units, boolean apply,
-                              String chargeId, BigDecimal unitPrice) {
-        if (CreditAmounts.of(unitPrice).compareTo(CreditAmounts.of(0)) <= 0) return Mono.empty();
-        int unfinished = (int) units.stream()
-                .filter(unit -> chargeId.equals(unit.chargeId()))
-                .filter(unit -> !finished(unit, apply)).count();
-        return unfinished == 0 ? Mono.empty()
-                : creditService.refundOperation(job.userId(), chargeId, "分集正文批量生成", CreditAmounts.multiply(unitPrice, unfinished));
     }
 
     /** 截断失败原因，避免超出列长度。 */

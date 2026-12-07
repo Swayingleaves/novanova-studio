@@ -62,6 +62,9 @@ public class CreditService {
     /** 失败任务再次查询成功后的补扣流水类型 */
     public static final String TRANSACTION_TASK_REQUERY_CHARGE = "task_requery_charge";
 
+    /** 文本模型/Agent按Token实时计费流水类型 */
+    public static final String TRANSACTION_TOKEN_CHARGE = "token_charge";
+
     /** 管理员调整流水类型 */
     public static final String TRANSACTION_ADMIN_ADJUSTMENT = "admin_adjustment";
 
@@ -106,6 +109,88 @@ public class CreditService {
      */
     public Mono<Void> chargeOperation(Long userId, String operationId, BigDecimal credits, String operationName, String modelConfigId) {
         return teamTaskScopeService.usingModel(modelConfigId, chargeOperation(userId, operationId, credits, operationName));
+    }
+
+    /**
+     * 校验目标钱包可用余额大于 0；余额为 0 或账户不存在/冻结时拒绝发起收费调用。
+     *
+     * @param userId Long 用户ID
+     * @param modelConfigId String 模型配置标识，用于路由平台或团队钱包
+     * @param operationName String 业务名称
+     * @return Mono<Void> 校验通过信号
+     */
+    public Mono<Void> requirePositiveBalance(Long userId, String modelConfigId, String operationName) {
+        Mono<Void> check = creditGrantService.getAvailableBalance(userId)
+                .filter(balance -> CreditAmounts.of(balance).compareTo(BigDecimal.ZERO) > 0)
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
+                        SystemMessage.of("business.insufficientCreditsFor", operationName))))
+                .then();
+        return (modelConfigId != null && !modelConfigId.isBlank())
+                ? teamTaskScopeService.usingModel(modelConfigId, check)
+                : check;
+    }
+
+    /**
+     * 判断异常（或其原因链）是否为积分/余额不足拦截异常。
+     *
+     * @param error Throwable 异常
+     * @return boolean 是否为余额不足
+     */
+    public static boolean isInsufficientCreditsError(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            if (current instanceof BusinessException be && be.getCode() == ErrorCode.BUSINESS_ERROR) {
+                String msg = be.getMessage();
+                if (msg != null && (msg.contains("积分不足") || msg.contains("余额不足")
+                        || msg.toLowerCase(java.util.Locale.ROOT).contains("insufficient"))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 按 Token 实时扣费（最多扣至余额归零，绝不扣出负余额）。
+     *
+     * @param userId Long 用户ID
+     * @param modelConfigId String 模型配置标识
+     * @param modelName String 模型名称
+     * @param generationSource String 场景来源
+     * @param reason String 流水说明
+     * @param billingReference String 唯一幂等引用
+     * @param billedCredits BigDecimal 理论应扣积分
+     * @param inputTokens long 输入 Token 数
+     * @param outputTokens long 输出 Token 数
+     * @param cachedTokens long 缓存命中输入 Token 数
+     * @param tokenEstimated boolean 是否由字符估算
+     * @return Mono<BigDecimal> 本次实际扣除积分
+     */
+    public Mono<BigDecimal> chargeTokenUsage(Long userId, String modelConfigId, String modelName,
+                                             String generationSource, String reason, String billingReference,
+                                             BigDecimal billedCredits, long inputTokens, long outputTokens,
+                                             long cachedTokens, boolean tokenEstimated) {
+        BigDecimal normalizedBilled = CreditAmounts.of(billedCredits);
+        if (normalizedBilled.compareTo(BigDecimal.ZERO) <= 0) {
+            return Mono.just(BigDecimal.ZERO);
+        }
+        Mono<BigDecimal> tx = transactionalOperator.transactional(
+                creditGrantService.consumeUpToBalance(userId, normalizedBilled)
+                        .flatMap(result -> {
+                            BigDecimal deducted = CreditAmounts.of(result.deducted());
+                            if (deducted.compareTo(BigDecimal.ZERO) <= 0) {
+                                return Mono.just(BigDecimal.ZERO);
+                            }
+                            return creditRepository.createTokenChargeTransaction(
+                                            userId, billingReference, deducted.negate(), result.balanceAfter(),
+                                            reason, generationSource, modelName, modelConfigId,
+                                            inputTokens, outputTokens, cachedTokens, tokenEstimated)
+                                    .switchIfEmpty(Mono.error(new IllegalStateException("Token 扣费流水幂等冲突: " + billingReference)))
+                                    .thenReturn(deducted);
+                        }))
+                .defaultIfEmpty(BigDecimal.ZERO);
+        return (modelConfigId != null && !modelConfigId.isBlank())
+                ? teamTaskScopeService.usingModel(modelConfigId, tx)
+                : tx;
     }
 
     /**
@@ -445,7 +530,8 @@ public class CreditService {
                                 .map(item -> new CreditDtos.UserCreditTransactionItem(item.id(), item.transactionType(), item.direction(),
                                         item.generationType(),
                                         resolveModelDisplayName(result.getT1(), item.generationType(), item.model()),
-                                        item.generationSource(), item.changeAmount(), item.reason(), item.balanceAfter(), item.invitedUserId(), item.createdAt()))
+                                        item.generationSource(), item.changeAmount(), item.reason(), item.balanceAfter(), item.invitedUserId(), item.createdAt(),
+                                        item.inputTokens(), item.outputTokens(), item.cachedTokens(), item.tokenEstimated()))
                                 .toList();
                         return new CreditDtos.UserCreditTransactionListResponse(transactions, result.getT3());
                     });
@@ -769,7 +855,7 @@ public class CreditService {
         if (startDate == null || endDate == null || startDate.isAfter(endDate)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidCreditDateFilter"));
         }
-        if (generationType != null && !List.of("image", "video").contains(generationType)) {
+        if (generationType != null && !List.of("image", "video", "text").contains(generationType)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.generationTypeFilterMustBeImageOrVideo"));
         }
         OffsetDateTime startAt = startDate.atStartOfDay(CREDIT_TIME_ZONE).toOffsetDateTime();
@@ -795,7 +881,7 @@ public class CreditService {
         if (direction != null && !List.of("all", "add", "spend").contains(direction)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.creditDirectionMustBeAllAddOrSpend"));
         }
-        if (source != null && !List.of("image", "video", "task_refund", "card_redeem", "admin_adjustment", "initial_grant", "invitation_reward", TRANSACTION_DAILY_CHECK_IN, TRANSACTION_CREDIT_EXPIRED, "storage_purchase", "storage_charge", "credit_purchase", "first_purchase_bonus").contains(source)) {
+        if (source != null && !List.of("image", "video", "text", TRANSACTION_TOKEN_CHARGE, "task_refund", "card_redeem", "admin_adjustment", "initial_grant", "invitation_reward", TRANSACTION_DAILY_CHECK_IN, TRANSACTION_CREDIT_EXPIRED, "storage_purchase", "storage_charge", "credit_purchase", "first_purchase_bonus").contains(source)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidCreditSourceFilter"));
         }
         OffsetDateTime startAt = startDate.atStartOfDay(CREDIT_TIME_ZONE).toOffsetDateTime();

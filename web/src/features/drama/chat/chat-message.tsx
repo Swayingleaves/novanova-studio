@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Button, Input } from "antd";
 import { Check, Copy, RotateCcw, Undo2 } from "lucide-react";
 import { StreamingReplyBubble } from "@/features/generation/components/streaming-reply-bubble";
+import { TokenUsageBadge } from "@/shared/components/token-usage-badge";
 import { useTranslation } from "@/features/locale/use-translation";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import type { ServerAgentSessionHistoryMessage } from "@/services/api/server";
@@ -105,6 +106,11 @@ export function DramaChatMessage({
                 ) : null}
                 {meta?.kind === "stage" ? <DramaStageCard meta={meta} workspace={workspace} onView={onView} /> : null}
                 {meta?.kind === "media" || meta?.kind === "media-done" ? <DramaMediaCard meta={meta} workspace={workspace} onView={onView} /> : null}
+                {!streaming && meta?.tokenUsage ? (
+                    <div className="mt-1.5">
+                        <TokenUsageBadge usage={meta.tokenUsage} />
+                    </div>
+                ) : null}
                 {streaming ? null : (
                     <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-[var(--studio-muted)]">
                         {meta?.kind === "stage" ? (

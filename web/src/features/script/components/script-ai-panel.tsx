@@ -21,6 +21,7 @@ import {
     X,
 } from "lucide-react";
 
+import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useModelConfigurationGuard } from "@/features/settings/hooks/use-model-configuration-guard";
 import { modelOptionLabel, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
@@ -32,10 +33,12 @@ import {
     chatScriptAgent,
     discardScriptAiDraft,
     generateScriptDraft,
-    getAiActionPricing,
     getScriptAgentHistory,
     resetScriptAgentSession,
 } from "@/services/api/script";
+import { TokenUsageBadge } from "@/shared/components/token-usage-badge";
+import { creditAmount } from "@/shared/lib/credit-amounts";
+import { formatTextBillingRate, resolveModelTextBillingConfiguration, type TokenUsageSummary } from "@/shared/lib/token-billing";
 import {
     NanaApprovalCard,
     NanaChatBubble,
@@ -53,7 +56,6 @@ import type {
     ScriptAgentActionRecommendation,
     ScriptAgentHistoryMessage,
     ScriptAgentProposedWrite,
-    ScriptAiActionPricing,
     ScriptAiDraft,
     ScriptCharacter,
     ScriptLocation,
@@ -116,6 +118,7 @@ type ParsedMessageMeta = {
     actionType?: string;
     actionLabel?: string;
     targetLabel?: string;
+    tokenUsage?: TokenUsageSummary;
 };
 
 /** 对话框内联待确认操作（替代所有确认弹窗，统一在对话流中完成确认）。 */
@@ -127,7 +130,7 @@ type PendingChatConfirmation =
           actionInstruction: string;
           target: { targetType: string; targetId?: string; label: string };
           model: string;
-          cost: string | number;
+          billingRate: string;
           durationSeconds?: number;
           clearComposerAfterStart?: boolean;
       }
@@ -415,7 +418,6 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
 
     const [preview, setPreview] = useState<ScriptAiDraft | null>(null);
     const [draftJson, setDraftJson] = useState("");
-    const [pricing, setPricing] = useState<{ model: string; items: ScriptAiActionPricing[] } | null>(null);
     const [sessionId, setSessionId] = useState("");
     const [skillOptions, setSkillOptions] = useState<SkillOption[]>([]);
     const [skillLoading, setSkillLoading] = useState(false);
@@ -480,11 +482,10 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         return picked.length ? picked : options.slice(0, 3);
     }, [aiTargetType, cardTargetType, options]);
 
-    const pricingCurrent = pricing?.model === model;
-    const getActionCreditCost = (actionType: string) => (
-        pricingCurrent ? pricing.items.find((item) => item.actionType === actionType)?.credits ?? undefined : undefined
+    const textBillingRate = useMemo(
+        () => formatTextBillingRate(resolveModelTextBillingConfiguration(config.modelCosts, model)),
+        [config.modelCosts, model],
     );
-    const selectedActionCreditCost = selectedAction ? getActionCreditCost(selectedAction) : undefined;
     const selectedActionLabel = allActions.find((item) => item.value === selectedAction)?.label || "";
 
     const directionCandidates = useMemo(() => preview?.actionType === "storyDirections" && Array.isArray(preview.draftData.candidates)
@@ -522,15 +523,6 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     const projectId = project?.id;
 
     useEffect(() => { if (!model && config.textModel) setModel(config.textModel); }, [config.textModel, model]);
-
-    useEffect(() => {
-        if (!model) { setPricing(null); return; }
-        let cancelled = false;
-        getAiActionPricing(model)
-            .then((items) => { if (!cancelled) setPricing({ model, items }); })
-            .catch(() => { if (!cancelled) setPricing({ model, items: [] }); });
-        return () => { cancelled = true; };
-    }, [model]);
 
     useEffect(() => {
         if (!projectId) return;
@@ -728,6 +720,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 kind: "scriptAgent",
                 recommendations: response.recommendations,
                 proposedWrites: response.proposedWrites || [],
+                tokenUsage: response.tokenUsage,
             });
             setAnimatingMsgId(response.messageId);
             setMessages((prev) => [
@@ -740,6 +733,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     createdAt: new Date().toISOString(),
                 },
             ]);
+            if (response.tokenUsage && creditAmount(response.tokenUsage.consumedCredits || 0).greaterThan(0)) {
+                void refreshCreditWallets().catch(() => undefined);
+            }
         } catch (error) {
             message.error(error instanceof Error ? error.message : `${assistantName}对话请求失败`);
         } finally {
@@ -766,11 +762,6 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             message.warning(translate("script.saveScriptChangesBeforeUsingAi"));
             return;
         }
-        const cost = getActionCreditCost(actionType);
-        if (cost === undefined) {
-            message.warning(translate("script.thisActionHasNoPriceAskTheAdministratorToSetItUnderCreationPricing"));
-            return;
-        }
         const target = resolveTargetForAction(actionType, overrideTarget);
         if ((actionType === "episodeDraft" || !["storyDirections", "outline", "characters", "world", "episodePlan"].includes(actionType)) && !target.targetId) {
             message.warning(translate("script.selectAnEpisodeSceneOrTextBlockAsTheAi"));
@@ -792,7 +783,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 label: target.label || contextLabel,
             },
             model,
-            cost,
+            billingRate: textBillingRate,
             durationSeconds: effectiveDuration,
             clearComposerAfterStart,
         });
@@ -852,10 +843,14 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                         actionType: confirmed.actionType,
                         actionLabel: confirmed.actionLabel,
                         targetLabel: confirmed.target.label,
+                        tokenUsage: draft.tokenUsage,
                     }),
                     createdAt: new Date().toISOString(),
                 },
             ]);
+            if (draft.tokenUsage && creditAmount(draft.tokenUsage.consumedCredits || 0).greaterThan(0)) {
+                void refreshCreditWallets().catch(() => undefined);
+            }
             message.success(translate("script.aiDraftGeneratedReviewItBeforeApplying"));
         } catch (error) {
             if (generation === requestGeneration.current && useScriptStore.getState().project?.id === latestProject.id) {
@@ -1120,7 +1115,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     const showDurationBudget = selectedAction === "episodePlan" || selectedAction === "episodeDraft";
     const isBusy = sendingChat || runningDraft;
     const canSubmitComposer = selectedAction
-        ? !selectedActionBlockedReason && pricingCurrent && !isBusy
+        ? !selectedActionBlockedReason && !isBusy
         : Boolean(inputText.trim()) && !isBusy;
 
     // 按分类估算当前剧本助手的上下文 Token 占用（32K 窗口，与服务端实际注入上下文对齐）。
@@ -1155,7 +1150,6 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     <div className="mb-1.5 text-[11px] font-semibold text-[var(--studio-muted)]">内容生成</div>
                     <div className="space-y-1">
                         {generationOptions.map((item) => {
-                            const cost = getActionCreditCost(item.value);
                             const active = selectedAction === item.value;
                             return (
                                 <button
@@ -1173,7 +1167,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                 >
                                     <span className="truncate font-medium">{item.label}</span>
                                     <span className="shrink-0 text-[11px] text-[var(--studio-muted)]">
-                                        {cost === undefined ? "未定价" : `${cost} 积分`}
+                                        按 Token 计费
                                     </span>
                                 </button>
                             );
@@ -1187,7 +1181,6 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     <div className="mb-1.5 text-[11px] font-semibold text-[var(--studio-muted)]">正文优化（14项）</div>
                     <div className="grid grid-cols-2 gap-1">
                         {optimizationOptions.map((item) => {
-                            const cost = getActionCreditCost(item.value);
                             const active = selectedAction === item.value;
                             return (
                                 <button
@@ -1204,9 +1197,6 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                     }`}
                                 >
                                     <span className="truncate">{item.label}</span>
-                                    <span className="shrink-0 text-[10px] text-[var(--studio-faint)]">
-                                        {cost === undefined ? "-" : cost}
-                                    </span>
                                 </button>
                             );
                         })}
@@ -1372,6 +1362,10 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                         onHeightChange={scrollToBottom}
                                     />
 
+                                    {meta.tokenUsage || linkedDraft?.tokenUsage ? (
+                                        <TokenUsageBadge usage={meta.tokenUsage ?? linkedDraft?.tokenUsage} />
+                                    ) : null}
+
                                     {/* 待用户确认的结构化写入卡片（已有内容时提示确认覆盖；已写入内容刷新后保持已写入态） */}
                                     {proposedWrites.map((write) => {
                                         const applied = appliedWriteIds.includes(write.id) || isProposedWriteAlreadyApplied(write, project);
@@ -1413,20 +1407,18 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
 
                                     {/* 推荐动作卡片（自动感知是否已有待审草稿或对应板块已生成完成） */}
                                     {recommendations.map((rec, index) => {
-                                        const cost = getActionCreditCost(rec.actionType);
                                         const recBlocked = getBlockedReason(rec.actionType);
                                         const pendingMatch = drafts.find(
                                             (d) => d.status === "pending" && d.actionType === rec.actionType && (!rec.targetId || d.targetId === rec.targetId),
                                         );
                                         const completed = !pendingMatch && isRecommendationAlreadyCompleted(rec, project, drafts);
-                                        const costLabel = cost === undefined ? "未定价" : `${cost} 积分`;
                                         return (
                                             <NanaApprovalCard
                                                 key={`${rec.actionType}-${index}`}
                                                 variant={completed ? "done" : "pending"}
                                                 title={rec.label}
                                                 tag={rec.targetLabel}
-                                                badge={pendingMatch ? "已有待审草稿" : completed ? "已生成" : costLabel}
+                                                badge={pendingMatch ? "已有待审草稿" : completed ? "已生成" : "按 Token 计费"}
                                                 description={rec.description}
                                                 warning={completed ? undefined : recBlocked || undefined}
                                                 actions={
@@ -1434,7 +1426,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                                         <>
                                                             <Button
                                                                 size="small"
-                                                                disabled={Boolean(recBlocked) || !pricingCurrent || runningDraft}
+                                                                disabled={Boolean(recBlocked) || runningDraft}
                                                                 onClick={() => executeAction({
                                                                     actionType: rec.actionType,
                                                                     actionInstruction: rec.instruction || "",
@@ -1467,7 +1459,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                                             <Button
                                                                 size="small"
                                                                 type={completed ? "default" : "primary"}
-                                                                disabled={Boolean(recBlocked) || !pricingCurrent || runningDraft}
+                                                                disabled={Boolean(recBlocked) || runningDraft}
                                                                 onClick={() => executeAction({
                                                                     actionType: rec.actionType,
                                                                     actionInstruction: rec.instruction || "",
@@ -1479,7 +1471,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                                                     } : undefined,
                                                                 })}
                                                             >
-                                                                {completed ? `重新生成${cost !== undefined ? ` (${cost}积分)` : ""}` : "生成草稿"}
+                                                                {completed ? "重新生成" : "生成草稿"}
                                                             </Button>
                                                         </>
                                                     )
@@ -1531,9 +1523,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                             <NanaApprovalCard
                                 title={`待确认执行 · ${pendingConfirmation.actionLabel}`}
                                 tag={pendingConfirmation.target.label}
-                                badge={`预计消耗 ${pendingConfirmation.cost} 积分`}
+                                badge="按实际消耗 Token 实时结算"
                                 description={[
-                                    `模型：${modelOptionLabel(config, pendingConfirmation.model)}`,
+                                    `模型：${modelOptionLabel(config, pendingConfirmation.model)}（${pendingConfirmation.billingRate}）`,
                                     pendingConfirmation.durationSeconds ? `单集目标时长：${pendingConfirmation.durationSeconds} 秒` : "",
                                     pendingConfirmation.actionInstruction.trim() ? `要求：${pendingConfirmation.actionInstruction.trim()}` : "",
                                     translate("script.aiResultsAreSavedAsReviewDraftsAndWillNot"),
@@ -1638,7 +1630,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                             >
                                 <Wand2 className="size-3 shrink-0" />
                                 <span className="truncate">
-                                    {selectedActionLabel} · {selectedActionCreditCost === undefined ? "未定价" : `${selectedActionCreditCost} 积分`}
+                                    {selectedActionLabel} · 按 Token 实时结算
                                 </span>
                                 <button
                                     type="button"

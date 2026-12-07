@@ -7,6 +7,7 @@ import Link, { useRouter } from "@/shared/lib/team-navigation";
 import { useTranslation } from "@/features/locale/use-translation";
 import { ThemePreferenceMenu } from "@/features/theme/components/theme-preference-menu";
 import { UserCreditMenu } from "@/features/app-shell/components/user-credit-menu";
+import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import {
     DEFAULT_IMAGE_LAST_USED_SETTINGS,
@@ -187,6 +188,7 @@ export function DramaWorkbench({ projectId }: { projectId: string }) {
         if (!sessionId) return;
         const source = agentSubscribeEvents();
         const settle = () => {
+            void refreshCreditWallets().catch(() => undefined);
             void refresh().catch(() => undefined).finally(() => setStreaming(null));
         };
         const onEvent = (event: MessageEvent) => {

@@ -7,7 +7,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
+import { formatTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 import {
     Alert,
     App,
@@ -47,14 +47,12 @@ import {
 } from "lucide-react";
 
 import { ModelPicker } from "@/features/settings/components/model-picker";
-import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { modelOptionName, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { listComicDramaAssetVersions, readComicDramaMediaUrl, type ComicDramaShotDurationLevel } from "@/services/api/comic-drama";
 import { getScriptEpisode } from "@/services/api/script";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
 import { useMediaAutoRefresh } from "../hooks/use-media-auto-refresh";
-import { useFinalPromptPricing } from "../hooks/use-final-prompt-pricing";
-import { useFinalPromptConfirmation } from "../hooks/use-final-prompt-confirmation";
 import { usePendingImpactTargets } from "../hooks/use-pending-impact-targets";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaAssetType, ComicDramaPromptVersion, ComicDramaShot, ComicDramaShotDraft, ComicDramaShotInput } from "../types";
@@ -105,7 +103,7 @@ function useEpisodeScenes(projectId: string, episodeId: string, enabled = true) 
 /** 镜头拆分与清单阶段视图。 */
 export function StageShots() {
     const translate = useTranslation();
-    const { message } = App.useApp();
+    const { message, modal } = App.useApp();
     const config = useEffectiveConfig();
     const pendingImpactTargets = usePendingImpactTargets();
     const workspace = useComicDramaStore((state) => state.workspace);
@@ -152,10 +150,10 @@ export function StageShots() {
     const [composingPromptShotId, setComposingPromptShotId] = useState<string | null>(null);
     const [batchComposeProgress, setBatchComposeProgress] = useState<{ total: number } | null>(null);
     const [selectedShotIds, setSelectedShotIds] = useState<string[]>([]);
-    const confirmFinalPrompt = useFinalPromptConfirmation(workspace?.projectId);
-
-    const pricingQuery = useFinalPromptPricing(promptModel, Boolean(workspace));
-    const { ready: pricingReady, reason: pricingReason } = pricingQuery;
+    const promptBillingRate = useMemo(
+        () => formatTextBillingRate(resolveModelTextBillingConfiguration(config.modelCosts, promptModel)),
+        [config.modelCosts, promptModel],
+    );
 
     // Edit shot form
     const [editingShot, setEditingShot] = useState<ComicDramaShot | null>(null);
@@ -462,52 +460,52 @@ export function StageShots() {
 
     // 生成后立即采用该版本，保证随后的生视频任务读取到同一份最终提示词。
     const handleGenerateFinalVideoPrompt = (shot: ComicDramaShot) => {
-        if (composingPrompts || !pricingReady) return;
+        if (composingPrompts) return;
         if (!promptModel) {
             message.warning(translate("comicDrama.selectAPromptModel"));
             return;
         }
-        const request = {
-            projectId: workspace.projectId,
-            shotId: shot.id,
-            shotNumber: shot.shotNumber,
-            model: promptModel,
-            unitPrice: pricingQuery.data!.unitPrice!,
-            revision: pricingQuery.data!.revision,
-        };
-        confirmFinalPrompt(1, request.unitPrice, async () => {
-                setComposingPromptShotId(request.shotId);
+        const projectId = workspace.projectId;
+        const model = promptModel;
+        modal.confirm({
+            title: `生成镜头 #${shot.shotNumber} 最终视频提示词`,
+            content: `使用文本模型「${modelOptionName(model)}」（${promptBillingRate}），按实际消耗 Token 实时结算。是否继续？`,
+            okText: "确认生成",
+            cancelText: "取消",
+            onOk: async () => {
+                setComposingPromptShotId(shot.id);
                 try {
-                    const prompt = await generateFinalVideoPrompt(request.projectId, request.shotId, request.model, request.revision);
-                    message.success(translate("comicDrama.finalVideoPromptForShotCountGeneratedAndAdoptedV", { value0: request.shotNumber, value1: prompt.versionNumber }));
+                    const prompt = await generateFinalVideoPrompt(projectId, shot.id, model);
+                    message.success(translate("comicDrama.finalVideoPromptForShotCountGeneratedAndAdoptedV", { value0: shot.shotNumber, value1: prompt.versionNumber }));
                 } catch (error) {
                     if (error instanceof Error) message.error(error.message);
                 } finally {
                     setComposingPromptShotId(null);
-                    void pricingQuery.refetch();
                 }
+            },
         });
     };
 
     // 一次提交勾选的镜头，由服务端并发请求模型并统一采用，失败镜头单独返回。
     const handleBatchGenerateFinalVideoPrompts = () => {
-        if (composingPrompts || selectedShots.length === 0 || !pricingReady) return;
+        if (composingPrompts || selectedShots.length === 0) return;
         if (!promptModel) {
             message.warning(translate("comicDrama.selectAPromptModel"));
             return;
         }
-        const request = {
-            projectId: workspace.projectId,
-            shotIds: selectedShots.map((shot) => shot.id),
-            total: selectedShots.length,
-            model: promptModel,
-            unitPrice: pricingQuery.data!.unitPrice!,
-            revision: pricingQuery.data!.revision,
-        };
-        confirmFinalPrompt(request.total, request.unitPrice, async () => {
-                setBatchComposeProgress({ total: request.total });
+        const projectId = workspace.projectId;
+        const shotIds = selectedShots.map((shot) => shot.id);
+        const total = selectedShots.length;
+        const model = promptModel;
+        modal.confirm({
+            title: `批量生成 ${total} 个镜头的最终视频提示词`,
+            content: `使用文本模型「${modelOptionName(model)}」（${promptBillingRate}），按实际消耗 Token 实时结算。是否继续？`,
+            okText: "确认生成",
+            cancelText: "取消",
+            onOk: async () => {
+                setBatchComposeProgress({ total });
                 try {
-                    const result = await composePromptsBatch(request.projectId, request.shotIds, request.model, request.revision);
+                    const result = await composePromptsBatch(projectId, shotIds, model);
                     const succeeded = result.succeededShotIds.length;
                     if (result.failedShotIds.length > 0) {
                         const summary = translate("comicDrama.generatedAndAdoptedFinalPromptsForCountShotsCountFailed", { value0: succeeded, value1: result.failedShotIds.length });
@@ -517,8 +515,8 @@ export function StageShots() {
                     if (error instanceof Error) message.error(error.message);
                 } finally {
                     setBatchComposeProgress(null);
-                    void pricingQuery.refetch();
                 }
+            },
         });
     };
 
@@ -615,11 +613,8 @@ export function StageShots() {
             </div>
 
             <div className="flex flex-wrap items-center gap-3 text-sm text-[var(--studio-muted)]" aria-live="polite">
-                <span>每镜头积分：{pricingReady ? creditText(pricingQuery.data!.unitPrice!) : "—"}</span>
-                <span>所选镜头预计总积分：{pricingReady ? creditText(creditAmount(pricingQuery.data!.unitPrice!).mul(selectedShots.length).toFixed()) : "—"}</span>
-                <Button size="small" loading={pricingQuery.isFetching} disabled={!promptModel || composingPrompts} onClick={() => void pricingQuery.refetch()}>刷新价格</Button>
+                <span>Token 费率：{promptBillingRate}（按实际消耗 Token 实时结算）</span>
             </div>
-            {pricingReason ? <Alert type={pricingQuery.isError ? "error" : "info"} showIcon title={pricingReason} /> : null}
 
             {/* 最终提示词批量生成操作栏 */}
             {filteredShots.length > 0 && (
@@ -641,7 +636,7 @@ export function StageShots() {
                         <Button
                             icon={<Sparkles className="size-4 text-purple-500" />}
                             loading={Boolean(batchComposeProgress)}
-                            disabled={composingPrompts || selectedShots.length === 0 || !pricingReady}
+                            disabled={composingPrompts || selectedShots.length === 0 || !promptModel}
                             onClick={() => void handleBatchGenerateFinalVideoPrompts()}
                         >
                             {batchComposeProgress
@@ -825,7 +820,7 @@ export function StageShots() {
                                                 type="text"
                                                 icon={<Sparkles className="size-3.5" />}
                                                 loading={composingPromptShotId === shot.id}
-                                                disabled={composingPrompts || !pricingReady}
+                                                disabled={composingPrompts || !promptModel}
                                                 onClick={() => void handleGenerateFinalVideoPrompt(shot)}
                                             >
                                                 {finalVideoPrompt ? translate("comicDrama.regenerate") : translate("comicDrama.generateWithAi")}

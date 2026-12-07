@@ -10,10 +10,12 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.agent.AgentScopeModelFactory;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.NovelAdaptationDtos;
 import com.novanovastudio.dto.ScriptDtos;
+import com.novanovastudio.dto.TextBillingConfiguration;
 import com.novanovastudio.repository.NovelAdaptationJobRepository;
 import com.novanovastudio.repository.NovelAdaptationRepository;
 import com.novanovastudio.repository.StoryBibleRepository;
@@ -45,6 +47,10 @@ class NovelAdaptationRetryTest {
     @Mock private NovelAdaptationRepository novelAdaptationRepository;
     /** 知识库仓储。 */
     @Mock private StoryBibleRepository storyBibleRepository;
+    /** 文本模型工厂。 */
+    @Mock private AgentScopeModelFactory modelFactory;
+    /** 文本Token计费服务。 */
+    @Mock private TextTokenBillingService textTokenBillingService;
     /** 积分服务。 */
     @Mock private CreditService creditService;
     /** 响应式事务操作器。 */
@@ -78,35 +84,41 @@ class NovelAdaptationRetryTest {
         lenient().when(novelAdaptationRepository.listCheckpoints("job-a"))
                 .thenReturn(Flux.just(new NovelAdaptationRepository.DraftCheckpoint("episode", "first", "pending", 24, source, facts)));
         lenient().when(novelAdaptationRepository.requireCurrentFacts("project-a", facts)).thenReturn(Mono.empty());
+        lenient().when(modelFactory.resolveTextModel("channel::model")).thenReturn(Mono.just(
+                new AgentScopeModelFactory.TextModelSelection(null, "model-config", "channel::model", "模型", "openai",
+                        java.math.BigDecimal.ZERO, 0L, new TextBillingConfiguration(
+                                java.math.BigDecimal.TEN, java.math.BigDecimal.valueOf(20), null, null))));
     }
 
-    /** 验证费用只包含缺失第二集，不包含已有第一集草稿。 */
+    /** 验证续跑报价仅统计剩余调用数，预扣积分为零并透传Token费率配置。 */
     @Test
     void shouldQuoteOnlyMissingCalls() {
         when(jobRepository.find("job-a")).thenReturn(Mono.just(job("failed", 0)));
         NovelAdaptationDtos.RetryQuote quote = service.quoteRetryPipeline(new NovelAdaptationDtos.JobRequest("project-a", "job-a")).block();
         assertEquals(1, quote.completedCalls());
         assertEquals(1, quote.remainingCalls());
-        assertEquals(0, java.math.BigDecimal.valueOf(10).compareTo(quote.credits()));
-        verifyNoInteractions(creditService, queue);
+        assertEquals(0, java.math.BigDecimal.ZERO.compareTo(quote.credits()));
+        verifyNoInteractions(textTokenBillingService, creditService, queue);
     }
 
-    /** 验证独立预扣费用并重新排队，保留任务与成功草稿。 */
+    /** 验证续跑前校验正余额后直接重新排队，保留任务与成功草稿且不预扣固定积分。 */
     @Test
-    void shouldChargeRemainingBudgetWithIndependentAttemptIdentifier() {
+    void shouldCheckPositiveBalanceAndRequeueOnRetry() {
         NovelAdaptationJobRepository.Job failed = job("failed", 0);
         when(jobRepository.find("job-a")).thenReturn(Mono.just(failed), Mono.just(job("queued", 1)));
-        when(jobRepository.retry(failed, 1, 1, java.math.BigDecimal.valueOf(20).setScale(6))).thenReturn(Mono.just(true));
+        when(jobRepository.retry(failed, 1, 1, java.math.BigDecimal.valueOf(20))).thenReturn(Mono.just(true));
         when(transactionalOperator.transactional(org.mockito.ArgumentMatchers.<Mono<Void>>any())).thenAnswer(invocation -> invocation.getArgument(0));
-        when(creditService.chargeOperation(1L, "job-a:retry:1", java.math.BigDecimal.valueOf(10).setScale(6), NovelAdaptationService.OPERATION_NAME, "model-config")).thenReturn(Mono.empty());
+        when(textTokenBillingService.requirePositiveBalance(any(), any(), any(), any())).thenReturn(Mono.empty());
         when(queueProvider.getObject()).thenReturn(queue);
         when(queue.enqueue("model-config", "job-a")).thenReturn(Mono.empty());
         when(novelAdaptationRepository.listJobDrafts("job-a")).thenReturn(Flux.empty());
 
-        NovelAdaptationDtos.JobView result = service.retryPipeline(request(10)).block();
+        NovelAdaptationDtos.JobView result = service.retryPipeline(new NovelAdaptationDtos.RetryJobRequest(
+                "project-a", "job-a", 24, 1, java.math.BigDecimal.ZERO, 0)).block();
 
         assertEquals("queued", result.status());
-        verify(creditService).chargeOperation(1L, "job-a:retry:1", java.math.BigDecimal.valueOf(10).setScale(6), NovelAdaptationService.OPERATION_NAME, "model-config");
+        verify(textTokenBillingService).requirePositiveBalance(any(), any(), any(), any());
+        verify(creditService, never()).chargeOperation(any(), any(), any(), any(), any());
         verify(queue).enqueue("model-config", "job-a");
         verify(novelAdaptationRepository, never()).deletePendingAdaptationDrafts(any());
     }
@@ -117,18 +129,20 @@ class NovelAdaptationRetryTest {
         when(jobRepository.find("job-a")).thenReturn(Mono.just(job("queued", 1)));
         when(novelAdaptationRepository.listJobDrafts("job-a")).thenReturn(Flux.empty());
 
-        assertEquals("queued", service.retryPipeline(request(10)).block().status());
+        assertEquals("queued", service.retryPipeline(request(0)).block().status());
 
         verifyNoInteractions(creditService, queue);
     }
 
-    /** 验证用户确认费用与重新报价不一致时不扣费。 */
+    /** 验证待续跑剩余调用次数变化时拒绝续跑且不校验余额或排队。 */
     @Test
     void shouldRejectChangedQuoteBeforeCharging() {
         when(jobRepository.find("job-a")).thenReturn(Mono.just(job("failed", 0)));
-        BusinessException exception = assertThrows(BusinessException.class, () -> service.retryPipeline(request(0)).block());
+        NovelAdaptationDtos.RetryJobRequest stale = new NovelAdaptationDtos.RetryJobRequest(
+                "project-a", "job-a", 24, 99, java.math.BigDecimal.ZERO, 0);
+        BusinessException exception = assertThrows(BusinessException.class, () -> service.retryPipeline(stale).block());
         assertEquals(ErrorCode.DATA_CONFLICT, exception.getCode());
-        verifyNoInteractions(creditService, queue);
+        verifyNoInteractions(textTokenBillingService, creditService, queue);
     }
 
     /** 验证正式目标变化后不能把旧草稿作为完成检查点继续。 */

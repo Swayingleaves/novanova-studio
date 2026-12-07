@@ -129,6 +129,21 @@ public class NovelAdaptationJobRepository {
     }
 
     /**
+     * 累加任务实际消耗积分（Token 实时结算回调使用）。
+     *
+     * @param jobId String 任务标识
+     * @param delta BigDecimal 本次实扣积分增量
+     * @return Mono&lt;Void&gt; 更新结果
+     */
+    public Mono<Void> addCredits(String jobId, BigDecimal delta) {
+        if (delta == null || delta.compareTo(BigDecimal.ZERO) <= 0) {
+            return Mono.empty();
+        }
+        return databaseClient.sql("UPDATE novel_adaptation_jobs SET credits = credits + :delta, updated_at = CURRENT_TIMESTAMP WHERE id = :id")
+                .bind("delta", delta).bind("id", jobId).fetch().rowsUpdated().then();
+    }
+
+    /**
      * 推进任务到指定阶段并重置进度，只允许从排队中或运行中转入。
      *
      * @param jobId String 任务标识

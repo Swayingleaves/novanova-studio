@@ -54,7 +54,7 @@ export const useInsufficientCreditsStore = create<InsufficientCreditsState>((set
     close: () => set({ prompt: null }),
 }));
 
-/** 后台错误统一按消息键触发，调用方仍继续原有失败处理。 */
+/** 后台错误只按明确的本站积分消息键触发购买弹窗，避免误判供应商额度错误。 */
 export function notifyInsufficientCredits(key: string | null | undefined, message?: string, eventId?: string, scope?: string) {
     if (!isInsufficientCreditsMessageKey(key)) return false;
     useInsufficientCreditsStore.getState().show(message, eventId, scope);

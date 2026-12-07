@@ -16,7 +16,6 @@ import com.novanovastudio.security.CurrentUserProvider;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -36,11 +35,6 @@ class ComicDramaPromptServiceTest {
     private StoryboardAgentService storyboardAgentService;
     /** 计费和底层任务依赖。 */
     private AiTaskService aiTaskService;
-    /** 独立提示词定价。 */
-    private ComicDramaFinalPromptPricingService pricingService;
-    /** 本次固定模型，通用价格与专项价格不同。 */
-    private final com.novanovastudio.agent.AgentScopeModelFactory.TextModelSelection model =
-            new com.novanovastudio.agent.AgentScopeModelFactory.TextModelSelection(null, "model-config", "model", "模型", "渠道", BigDecimal.TEN, 0L);
     /** 被测业务服务。 */
     private ComicDramaService service;
     /** 角色图片。 */
@@ -53,11 +47,7 @@ class ComicDramaPromptServiceTest {
     void setUp() {
         repository = mock(ComicDramaRepository.class);
         storyboardAgentService = mock(StoryboardAgentService.class);
-        when(storyboardAgentService.refundPromptComposition(anyString(), any(), anyLong())).thenReturn(Mono.empty());
         aiTaskService = mock(AiTaskService.class);
-        pricingService = mock(ComicDramaFinalPromptPricingService.class);
-        when(pricingService.prepare("model", 1L)).thenReturn(Mono.just(
-                new ComicDramaFinalPromptPricingService.PreparedPricing(model, BigDecimal.ONE, 1L)));
         CurrentUserProvider currentUserProvider = mock(CurrentUserProvider.class);
         TransactionalOperator transaction = mock(TransactionalOperator.class);
         when(currentUserProvider.currentUserId()).thenReturn(Mono.just(7L));
@@ -69,7 +59,7 @@ class ComicDramaPromptServiceTest {
         when(repository.refreshProjectProductionStatus("project")).thenReturn(Mono.empty());
         when(transaction.transactional(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
         service = new ComicDramaService(currentUserProvider, repository, mock(ScriptService.class),
-                storyboardAgentService, pricingService, aiTaskService, mock(PersistenceService.class), transaction, new NovanovaProperties(),
+                storyboardAgentService, aiTaskService, mock(PersistenceService.class), transaction, new NovanovaProperties(),
                 com.novanovastudio.MediaAccessTestSupport.echo());
     }
 
@@ -85,7 +75,7 @@ class ComicDramaPromptServiceTest {
                 new StoryboardDtos.StoryboardAsset("no-image", "prop", "无图道具", "只保留文字描述")));
         when(repository.listShotReferencesForVideo("project", "shot")).thenReturn(Mono.just(List.of(frame, actor)));
         when(repository.nextPromptVersion("project", "shot")).thenReturn(Mono.just(1));
-        when(storyboardAgentService.composePrompts(any(), eq(model), eq(BigDecimal.ONE), anyString())).thenReturn(Mono.just(new StoryboardDtos.ComposePromptsResponse(
+        when(storyboardAgentService.composePrompts(any(), anyString())).thenReturn(Mono.just(new StoryboardDtos.ComposePromptsResponse(
                 List.of(new StoryboardDtos.StoryboardPrompt("shot", "八段正文及无图道具描述")), BigDecimal.ONE)));
 
         ComicDramaDtos.PromptVersion single = service.composePrompt(
@@ -101,7 +91,7 @@ class ComicDramaPromptServiceTest {
         assertEquals("adopted", batch.status());
         assertEquals(2, batch.sourceSnapshot().getJSONArray("referenceImages").size());
         ArgumentCaptor<StoryboardDtos.ComposePromptsRequest> agent = ArgumentCaptor.forClass(StoryboardDtos.ComposePromptsRequest.class);
-        verify(storyboardAgentService, times(2)).composePrompts(agent.capture(), eq(model), eq(BigDecimal.ONE), anyString());
+        verify(storyboardAgentService, times(2)).composePrompts(agent.capture(), anyString());
         assertEquals("无图道具", agent.getValue().assets().getFirst().name());
     }
 
@@ -184,6 +174,7 @@ class ComicDramaPromptServiceTest {
                 "project", 3L, "shot", List.of("stale"), "model", settings, true)).block();
         assertNotNull(single);
         assertEquals(1, single.taskCount());
+        assertEquals(0, BigDecimal.ONE.compareTo(single.chargedCredits()));
 
         ComicDramaDtos.BatchTask batch = service.createBatchTask(new ComicDramaDtos.CreateBatchTaskRequest(
                 "project", 3L, "project", List.of("valid", "stale"), "video", "model", settings, true)).block();
@@ -227,6 +218,8 @@ class ComicDramaPromptServiceTest {
         when(repository.createMediaResult(eq("project"), any())).thenReturn(Mono.empty());
         ComicDramaDtos.GenerationTaskResult image = service.createGenerationTask(new ComicDramaDtos.CreateGenerationTaskRequest(
                 "project", 3L, "shot", List.of("shot"), "model", JSONObject.of("mediaType", "image"), true)).block();
+        assertNotNull(image);
+        assertEquals(0, BigDecimal.ONE.compareTo(image.chargedCredits()));
         service.createGenerationTask(new ComicDramaDtos.CreateGenerationTaskRequest(
                 "project", 3L, "shot", List.of("shot"), "model", JSONObject.of("mediaType", "video"), true)).block();
         ArgumentCaptor<AiTaskDtos.CreateAiTaskRequest> tasks = ArgumentCaptor.forClass(AiTaskDtos.CreateAiTaskRequest.class);
@@ -298,62 +291,39 @@ class ComicDramaPromptServiceTest {
                 .map(media -> media.inputSnapshot().getString("seconds")).toList());
     }
 
-    /** 未确认费用时，单镜头和批量入口均不得查询价格、调用模型或保存版本。 */
+    /** 未确认操作时，单镜头和批量入口均不得调用模型或保存版本。 */
     @Test
     void shouldRejectUnconfirmedPromptComposition() {
-        clearInvocations(repository, pricingService, storyboardAgentService);
+        clearInvocations(repository, storyboardAgentService);
         assertThrows(BusinessException.class, () -> service.composePrompt(
                 new ComicDramaDtos.ComposePromptRequest("project", "shot", "model", 1L, false)).block());
         assertThrows(BusinessException.class, () -> service.composePrompts(
                 new ComicDramaDtos.ComposePromptsRequest("project", 3L, List.of("shot"), "model", 1L, false)).block());
-        verifyNoInteractions(repository, pricingService, storyboardAgentService);
+        verifyNoInteractions(repository, storyboardAgentService);
     }
 
-    /** 未定价或修订过期时，单镜头和批量入口均不得调用模型或保存版本。 */
-    @Test
-    void shouldRejectPricingBeforeEveryPromptEntry() {
-        bindPromptComposition();
-        when(pricingService.prepare("model", 1L)).thenReturn(Mono.error(new BusinessException(
-                com.novanovastudio.common.ErrorCode.DATA_CONFLICT, "价格已变化")));
-        assertThrows(BusinessException.class, () -> service.composePrompt(
-                new ComicDramaDtos.ComposePromptRequest("project", "shot", "model", 1L, true)).block());
-        assertThrows(BusinessException.class, () -> service.composePrompts(
-                new ComicDramaDtos.ComposePromptsRequest("project", 3L, List.of("shot", "second"), "model", 1L, true)).block());
-        verifyNoInteractions(storyboardAgentService);
-        verify(repository, never()).createPromptVersion(anyString(), any());
-    }
-
-    /** 同一批次只准备一次价格，成功版本和汇总仅计成功镜头，全部失败为零。 */
+    /** 批量合成部分失败时保留成功版本并累加实扣积分，全部失败为零。 */
     @Test
     void shouldShareBatchSnapshotAndSummarizeOnlySuccessfulShots() {
         bindPromptComposition();
-        AtomicBoolean priceChanged = new AtomicBoolean();
-        when(pricingService.prepare("model", 1L)).thenAnswer(invocation -> priceChanged.get()
-                ? Mono.error(new IllegalStateException("后台已改价"))
-                : Mono.just(new ComicDramaFinalPromptPricingService.PreparedPricing(model, BigDecimal.ONE, 1L)));
-        when(storyboardAgentService.composePrompts(any(), eq(model), eq(BigDecimal.ONE), anyString())).thenAnswer(invocation -> {
+        doAnswer(invocation -> {
             StoryboardDtos.ComposePromptsRequest request = invocation.getArgument(0);
             String shotId = request.shots().getFirst().id();
-            // 模拟批量执行期间后台改价，已启动批次继续使用原快照。
-            priceChanged.set(true);
             return "second".equals(shotId) ? Mono.error(new IllegalStateException("模型失败")) : Mono.just(
                     new StoryboardDtos.ComposePromptsResponse(List.of(new StoryboardDtos.StoryboardPrompt(shotId, "正文")), BigDecimal.ONE));
-        });
+        }).when(storyboardAgentService).composePrompts(any(), anyString());
         var result = service.composePrompts(new ComicDramaDtos.ComposePromptsRequest(
                 "project", 3L, List.of("shot", "second"), "model", 1L, true)).block();
         assertEquals(List.of("shot"), result.succeededShotIds());
         assertEquals(List.of("second"), result.failedShotIds());
         assertEquals(0, BigDecimal.ONE.compareTo(result.chargedCredits()));
-        verify(pricingService).prepare("model", 1L);
-        verify(storyboardAgentService, times(2)).composePrompts(any(), eq(model), eq(BigDecimal.ONE), anyString());
+        verify(storyboardAgentService, times(2)).composePrompts(any(), anyString());
         ArgumentCaptor<ComicDramaDtos.PromptVersion> version = ArgumentCaptor.forClass(ComicDramaDtos.PromptVersion.class);
         verify(repository).createPromptVersion(eq("project"), version.capture());
         assertEquals(BigDecimal.ONE, version.getValue().chargedCredits());
 
-        when(pricingService.prepare("model", 1L)).thenReturn(Mono.just(
-                new ComicDramaFinalPromptPricingService.PreparedPricing(model, BigDecimal.ONE, 1L)));
-        when(storyboardAgentService.composePrompts(any(), eq(model), eq(BigDecimal.ONE), anyString()))
-                .thenReturn(Mono.error(new IllegalStateException("模型失败")));
+        doReturn(Mono.error(new IllegalStateException("模型失败")))
+                .when(storyboardAgentService).composePrompts(any(), anyString());
         var failed = service.composePrompts(new ComicDramaDtos.ComposePromptsRequest(
                 "project", 3L, List.of("shot", "second"), "model", 1L, true)).block();
         assertTrue(failed.succeededShotIds().isEmpty());
@@ -362,71 +332,20 @@ class ComicDramaPromptServiceTest {
         verify(repository, times(1)).createPromptVersion(anyString(), any());
     }
 
-    /** 明确保存的免费价格必须原样传递并记录在生成版本中。 */
+    /** 免费文本模型实扣积分为零时，版本记录中应保留零积分。 */
     @Test
     void shouldAllowFreePromptComposition() {
         bindPromptComposition();
-        when(pricingService.prepare("model", 1L)).thenReturn(Mono.just(
-                new ComicDramaFinalPromptPricingService.PreparedPricing(model, BigDecimal.ZERO, 1L)));
-        when(storyboardAgentService.composePrompts(any(), eq(model), eq(BigDecimal.ZERO), anyString())).thenReturn(Mono.just(
+        when(storyboardAgentService.composePrompts(any(), anyString())).thenReturn(Mono.just(
                 new StoryboardDtos.ComposePromptsResponse(List.of(new StoryboardDtos.StoryboardPrompt("shot", "正文")), BigDecimal.ZERO)));
         var version = service.composePrompt(new ComicDramaDtos.ComposePromptRequest("project", "shot", "model", 1L, true)).block();
         assertEquals(0, version.chargedCredits().signum());
-        verify(storyboardAgentService).composePrompts(any(), eq(model), eq(BigDecimal.ZERO), anyString());
-    }
-
-    /** 单镜头写库失败后按原扣费操作退款。 */
-    @Test
-    void shouldRefundSinglePromptWhenPersistenceFails() {
-        bindPromptComposition();
-        stubSuccessfulComposition();
-        when(repository.createPromptVersion(eq("project"), any())).thenReturn(Mono.error(new IllegalStateException("写库失败")));
-        assertThrows(IllegalStateException.class, () -> service.composePrompt(
-                new ComicDramaDtos.ComposePromptRequest("project", "shot", "model", 1L, true)).block());
-        ArgumentCaptor<String> operation = ArgumentCaptor.forClass(String.class);
-        verify(storyboardAgentService).composePrompts(any(), eq(model), eq(BigDecimal.ONE), operation.capture());
-        verify(storyboardAgentService).refundPromptComposition(operation.getValue(), BigDecimal.ONE, model.ownerTeamId());
-    }
-
-    /** 批量写库事务失败时，单次退款异常不能阻止其他已扣费镜头退款。 */
-    @Test
-    void shouldRefundEveryComposedPromptWhenBatchPersistenceFails() {
-        bindPromptComposition();
-        stubSuccessfulComposition();
-        when(repository.advanceRevision(7L, "project", 3L)).thenReturn(Mono.error(new IllegalStateException("版本冲突")));
-        when(storyboardAgentService.refundPromptComposition(anyString(), any(), anyLong()))
-                .thenReturn(Mono.error(new IllegalStateException("退款异常")), Mono.empty());
-        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> service.composePrompts(
-                new ComicDramaDtos.ComposePromptsRequest("project", 3L, List.of("shot", "second"), "model", 1L, true)).block());
-        assertEquals("版本冲突", failure.getMessage());
-        ArgumentCaptor<String> charged = ArgumentCaptor.forClass(String.class);
-        ArgumentCaptor<String> refunded = ArgumentCaptor.forClass(String.class);
-        verify(storyboardAgentService, times(2)).composePrompts(any(), eq(model), eq(BigDecimal.ONE), charged.capture());
-        verify(storyboardAgentService, times(2)).refundPromptComposition(refunded.capture(), eq(BigDecimal.ONE), eq(model.ownerTeamId()));
-        assertEquals(new java.util.HashSet<>(charged.getAllValues()), new java.util.HashSet<>(refunded.getAllValues()));
-        assertEquals(2, new java.util.HashSet<>(charged.getAllValues()).size());
-    }
-
-    /** 转换失败退原扣费；模型调用失败由底层退款，避免重复补偿。 */
-    @Test
-    void shouldRefundOnlySuccessfulModelCallsWhenConversionFails() {
-        bindPromptComposition();
-        when(storyboardAgentService.composePrompts(any(), eq(model), eq(BigDecimal.ONE), anyString()))
-                .thenReturn(Mono.just(new StoryboardDtos.ComposePromptsResponse(List.of(), BigDecimal.ONE)));
-        assertThrows(java.util.NoSuchElementException.class, () -> service.composePrompt(
-                new ComicDramaDtos.ComposePromptRequest("project", "shot", "model", 1L, true)).block());
-        verify(storyboardAgentService).refundPromptComposition(anyString(), eq(BigDecimal.ONE), eq(model.ownerTeamId()));
-        clearInvocations(storyboardAgentService);
-        when(storyboardAgentService.composePrompts(any(), eq(model), eq(BigDecimal.ONE), anyString()))
-                .thenReturn(Mono.error(new IllegalStateException("模型失败")));
-        assertThrows(IllegalStateException.class, () -> service.composePrompt(
-                new ComicDramaDtos.ComposePromptRequest("project", "shot", "model", 1L, true)).block());
-        verify(storyboardAgentService, never()).refundPromptComposition(anyString(), any(), anyLong());
+        verify(storyboardAgentService).composePrompts(any(), anyString());
     }
 
     /** 让模型按请求镜头返回成功正文。 */
     private void stubSuccessfulComposition() {
-        when(storyboardAgentService.composePrompts(any(), eq(model), eq(BigDecimal.ONE), anyString())).thenAnswer(invocation -> {
+        when(storyboardAgentService.composePrompts(any(), anyString())).thenAnswer(invocation -> {
             StoryboardDtos.ComposePromptsRequest request = invocation.getArgument(0);
             return Mono.just(new StoryboardDtos.ComposePromptsResponse(List.of(new StoryboardDtos.StoryboardPrompt(
                     request.shots().getFirst().id(), "正文")), BigDecimal.ONE));
@@ -509,7 +428,7 @@ class ComicDramaPromptServiceTest {
         when(repository.listShotStoryboardAssets("project", "shot-sub")).thenReturn(Flux.empty());
         when(repository.listShotReferencesForVideo("project", "shot-sub")).thenReturn(Mono.just(List.of()));
         when(repository.nextPromptVersion("project", "shot-sub")).thenReturn(Mono.just(1));
-        when(storyboardAgentService.composePrompts(any(), eq(model), eq(BigDecimal.ONE), anyString())).thenReturn(Mono.just(
+        when(storyboardAgentService.composePrompts(any(), anyString())).thenReturn(Mono.just(
                 new StoryboardDtos.ComposePromptsResponse(List.of(new StoryboardDtos.StoryboardPrompt(
                         "shot-sub", "镜头规格：中景，5 秒。\n画面内容：林川站在武馆门口。\n场景：林氏武馆。\n视觉风格：国风")), BigDecimal.ONE)));
 
@@ -517,7 +436,7 @@ class ComicDramaPromptServiceTest {
                 new ComicDramaDtos.ComposePromptRequest("project", "shot-sub", "model", 1L, true)).block();
 
         ArgumentCaptor<StoryboardDtos.ComposePromptsRequest> agent = ArgumentCaptor.forClass(StoryboardDtos.ComposePromptsRequest.class);
-        verify(storyboardAgentService).composePrompts(agent.capture(), eq(model), eq(BigDecimal.ONE), anyString());
+        verify(storyboardAgentService).composePrompts(agent.capture(), anyString());
         assertTrue(agent.getValue().instruction().contains("画面字幕"));
         assertTrue(agent.getValue().instruction().contains("名字划掉了，我自己挣回来。"));
         assertTrue(composed.prompt().contains("中文字幕「名字划掉了，我自己挣回来。」"));

@@ -10,6 +10,7 @@ import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.NovelAdaptationDtos;
+import com.novanovastudio.dto.TextBillingConfiguration;
 import com.novanovastudio.dto.WholeBookAdaptationDtos;
 import com.novanovastudio.dto.WholeBookAdaptationDtos.Slot;
 import com.novanovastudio.dto.WholeBookAdaptationDtos.Strategy;
@@ -80,8 +81,8 @@ public class WholeBookAdaptationService {
     /** 改编草稿归属，停点确认按任务读取本任务的待审草稿。 */
     private final NovelAdaptationRepository novelAdaptationRepository;
 
-    /** 积分服务。 */
-    private final CreditService creditService;
+    /** 文本Token实时计费服务。 */
+    private final TextTokenBillingService textTokenBillingService;
 
     /** 文本模型工厂。 */
     private final AgentScopeModelFactory modelFactory;
@@ -119,10 +120,9 @@ public class WholeBookAdaptationService {
                         .switchIfEmpty(Mono.defer(() -> prepare(userId, request.projectId(), request.expectedRevision(),
                                         request.model(), request.options())
                                 .flatMap(prepared -> {
-                                    if (CreditAmounts.of(prepared.credits()).compareTo(CreditAmounts.of(request.expectedCredits())) != 0
-                                            || !prepared.fingerprint().equals(request.expectedFingerprint())) {
+                                    if (!prepared.fingerprint().equals(request.expectedFingerprint())) {
                                         return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
-                                                "事实、模型价格或改编设置已变化，请重新报价"));
+                                                "事实或改编设置已变化，请重新确认"));
                                     }
                                     String jobId = UUID.randomUUID().toString();
                                     String chargeId = chargeId(jobId, PHASE_MATERIALS);
@@ -130,16 +130,16 @@ public class WholeBookAdaptationService {
                                             request.projectId(), userId, request.clientRequestId(), prepared.modelValue(),
                                             prepared.modelConfigId(), JSON.parseObject(JSON.toJSONString(prepared.options())),
                                             prepared.factIds(), PHASE_MATERIALS, STAGE_MATERIAL, "queued",
-                                            prepared.calls(), 0, prepared.calls(), 0, prepared.credits(), "", null, 0);
+                                            prepared.calls(), 0, prepared.calls(), 0, BigDecimal.ZERO, "", null, 0);
                                     WholeBookAdaptationRepository.Workflow workflow = new WholeBookAdaptationRepository.Workflow(
                                             jobId, prepared.revision(), prepared.facts(), prepared.links(), new JSONObject(),
-                                            null, List.<Slot>of(), List.<String>of(), prepared.unitPrice());
-                                    return transactionalOperator.transactional(jobRepository.insert(job)
+                                            null, List.<Slot>of(), List.<String>of(), BigDecimal.ZERO);
+                                    return textTokenBillingService.requirePositiveBalance(
+                                                    userId, prepared.modelConfigId(), prepared.billingConfiguration(), OPERATION_NAME)
+                                            .then(transactionalOperator.transactional(jobRepository.insert(job)
                                                     // 单元的外键指向工作流行，必须先写入快照再落单元。
                                                     .then(repository.insert(workflow))
-                                                    .then(repository.plan(jobId, PHASE_MATERIALS, prepared.units(), chargeId))
-                                                    .then(creditService.chargeOperation(userId, chargeId,
-                                                            prepared.credits(), OPERATION_NAME, prepared.modelConfigId())))
+                                                    .then(repository.plan(jobId, PHASE_MATERIALS, prepared.units(), chargeId))))
                                             .onErrorMap(DataIntegrityViolationException.class, error ->
                                                     new BusinessException(ErrorCode.BUSINESS_ERROR,
                                                             "该项目已有进行中的改编任务，请等待完成或取消后再试"))
@@ -188,10 +188,12 @@ public class WholeBookAdaptationService {
             if (job.retryCount() != request.expectedRetryCount()) {
                 return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT, "任务已变化，请刷新后重试"));
             }
-            return Mono.zip(repository.find(job.id()), repository.units(job.id()).collectList())
+            return Mono.zip(repository.find(job.id()), repository.units(job.id()).collectList(),
+                            modelFactory.resolveTextModel(job.modelValue()))
                     .flatMap(input -> {
                         WholeBookAdaptationRepository.Workflow workflow = input.getT1();
                         List<WholeBookAdaptationRepository.Unit> units = input.getT2();
+                        AgentScopeModelFactory.TextModelSelection selection = input.getT3();
                         if (workflow.revision() != request.expectedRevision()) {
                             return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT, "正式剧本已变化，请刷新后重新确认"));
                         }
@@ -199,9 +201,6 @@ public class WholeBookAdaptationService {
                         if (strategy == null) {
                             return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT, "全书策略尚未生成，无法确认集数"));
                         }
-                        // 已生成过统一规划单元时幂等返回，不重复规划或扣费。
-                        // 只锁定了集数但尚未规划的任务（例如升级前完成确认的）必须继续规划，
-                        // 否则会永久停在策略停点，且确认接口找不到任何可应用的草稿。
                         if (units.stream().anyMatch(unit -> PHASE_PLANNING.equals(unit.phase()))) {
                             return jobRepository.find(job.id()).flatMap(this::view);
                         }
@@ -209,18 +208,18 @@ public class WholeBookAdaptationService {
                         List<WholeBookAdaptationPlanner.Unit> planned = WholeBookAdaptationPlanner.planning(
                                 strategy, slots, workflow.facts(), arcFactIds(units, strategy));
                         String chargeId = chargeId(job.id(), PHASE_PLANNING);
-                        BigDecimal credits = CreditAmounts.multiply(workflow.unitPrice(), planned.size());
-                        return transactionalOperator.transactional(repository.strategy(job.id(), strategy)
+                        return textTokenBillingService.requirePositiveBalance(
+                                        job.userId(), selection.modelConfigId(), selection.billingConfiguration(), OPERATION_NAME)
+                                .then(transactionalOperator.transactional(repository.strategy(job.id(), strategy)
                                         .then(repository.configuration(job.id(), workflow.revision(), slots))
                                         .then(repository.plan(job.id(), PHASE_PLANNING, planned, chargeId))
-                                        .then(jobRepository.stage(job.id(), PHASE_PLANNING, planned.size(), credits)
+                                        .then(jobRepository.stage(job.id(), PHASE_PLANNING, planned.size(), job.credits())
                                                 .flatMap(staged -> staged ? Mono.<Void>empty()
                                                         : Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
-                                                                "任务状态已变化，请刷新后重试"))))
-                                        .then(creditService.chargeOperation(job.userId(), chargeId, credits, OPERATION_NAME, job.modelConfigId())))
+                                                                "任务状态已变化，请刷新后重试"))))))
                                 .doOnSuccess(ignored -> log.info("全书改编已确认集数并进入统一规划: jobId={}, episodeCount={}, "
-                                                + "arcs={}, units={}, credits={}", job.id(), request.episodeCount(),
-                                        strategy.arcs().size(), planned.size(), credits))
+                                                + "arcs={}, units={}", job.id(), request.episodeCount(),
+                                        strategy.arcs().size(), planned.size()))
                                 .then(enqueue(job.modelConfigId(), job.id()))
                                 .then(jobRepository.find(job.id())).flatMap(this::view);
                     });
@@ -283,26 +282,27 @@ public class WholeBookAdaptationService {
             if (!"failed".equals(job.status())) {
                 return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "只有失败任务可以从缺失单元继续"));
             }
-            return Mono.zip(repository.find(job.id()), repository.units(job.id()).collectList())
+            return Mono.zip(repository.find(job.id()), repository.units(job.id()).collectList(),
+                            modelFactory.resolveTextModel(job.modelValue()))
                     .flatMap(input -> {
-                        WholeBookAdaptationRepository.Workflow workflow = input.getT1();
                         List<WholeBookAdaptationRepository.Unit> units = input.getT2();
+                        AgentScopeModelFactory.TextModelSelection selection = input.getT3();
                         int unfinished = (int) units.stream().filter(unit -> unit.output() == null).count();
                         if (unfinished == 0) {
                             return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
                                     "所有生成单元都已成功，请直接确认应用或取消任务"));
                         }
                         int completed = units.size() - unfinished;
-                        BigDecimal credits = CreditAmounts.multiply(workflow.unitPrice(), unfinished);
                         String chargeId = chargeId(job.id(), job.phase()) + ":retry:" + (job.retryCount() + 1);
-                        return transactionalOperator.transactional(repository.reassign(job.id(), job.phase(), chargeId)
-                                        .then(jobRepository.retry(job, completed, unfinished, credits))
+                        return textTokenBillingService.requirePositiveBalance(
+                                        job.userId(), selection.modelConfigId(), selection.billingConfiguration(), OPERATION_NAME)
+                                .then(transactionalOperator.transactional(repository.reassign(job.id(), job.phase(), chargeId)
+                                        .then(jobRepository.retry(job, completed, unfinished, job.credits()))
                                         .flatMap(staged -> staged ? Mono.<Void>empty()
                                                 : Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
-                                                        "任务状态已变化，请刷新后重试")))
-                                        .then(creditService.chargeOperation(job.userId(), chargeId, credits, OPERATION_NAME, job.modelConfigId())))
-                                .doOnSuccess(ignored -> log.info("全书改编从失败单元继续: jobId={}, completed={}, "
-                                                + "unfinished={}, credits={}", job.id(), completed, unfinished, credits))
+                                                        "任务状态已变化，请刷新后重试")))))
+                                .doOnSuccess(ignored -> log.info("全书改编从失败单元继续: jobId={}, completed={}, unfinished={}",
+                                        job.id(), completed, unfinished))
                                 .then(enqueue(job.modelConfigId(), job.id()))
                                 .then(jobRepository.find(job.id())).flatMap(this::view);
                     });
@@ -339,7 +339,7 @@ public class WholeBookAdaptationService {
     }
 
     /**
-     * 取消任务并按未完成单元退回本阶段预扣积分，已完成产出保留。
+     * 取消任务，按Token实时结算后不再退还已消耗费用，已完成产出保留。
      *
      * @param request 项目与任务标识
      * @return Mono&lt;View&gt; 任务状态
@@ -347,17 +347,10 @@ public class WholeBookAdaptationService {
     public Mono<WholeBookAdaptationDtos.View> cancel(WholeBookAdaptationDtos.JobRequest request) {
         return requireJob(request.projectId(), request.jobId()).flatMap(job -> {
             if (!Set.of("queued", "running", "awaiting").contains(job.status())) return view(job);
-            return Mono.zip(repository.find(job.id()), repository.units(job.id()).collectList())
-                    .flatMap(input -> {
-                        List<WholeBookAdaptationRepository.Unit> units = input.getT2();
-                        int unfinished = (int) units.stream().filter(unit -> unit.output() == null).count();
-                        BigDecimal refund = CreditAmounts.multiply(input.getT1().unitPrice(), unfinished);
-                        return transactionalOperator.transactional(jobRepository
-                                        .finish(job.id(), "canceled", "", units.size() - unfinished)
-                                        .flatMap(finished -> finished && CreditAmounts.of(refund).compareTo(CreditAmounts.of(0)) > 0
-                                                ? creditService.refundOperation(job.userId(),
-                                                        chargeId(job.id(), job.phase()), OPERATION_NAME, refund)
-                                                : Mono.<Void>empty()))
+            return repository.units(job.id()).collectList()
+                    .flatMap(units -> {
+                        int completed = (int) units.stream().filter(unit -> unit.output() != null).count();
+                        return jobRepository.finish(job.id(), "canceled", "", completed)
                                 .then(jobRepository.find(job.id())).flatMap(this::view);
                     });
         });
@@ -376,15 +369,16 @@ public class WholeBookAdaptationService {
     private Mono<Prepared> prepare(long userId, String projectId, long expectedRevision, String model,
                                    WholeBookAdaptationDtos.Options options) {
         return scriptService.getSnapshotForUser(userId, projectId, expectedRevision)
-                .flatMap(snapshot -> Mono.zip(modelFactory.resolveTextModel(model), modelConfigId(model))
+                .flatMap(snapshot -> modelFactory.resolveTextModel(model)
                         .flatMap(selection -> Mono.zip(repository.facts(projectId).collectList(),
                                         repository.links(projectId).collectList())
                                 .map(input -> {
                                     List<StoryBibleRepository.Item> facts = input.getT1();
                                     List<WholeBookAdaptationPlanner.Unit> units =
                                             WholeBookAdaptationPlanner.materials(facts);
-                                    return new Prepared(snapshot.project().revision(), selection.getT1().modelValue(),
-                                            selection.getT2(), selection.getT1().creditCost(), facts, input.getT2(), units,
+                                    return new Prepared(snapshot.project().revision(), selection.modelValue(),
+                                            selection.modelConfigId(), selection.billingConfiguration(),
+                                            facts, input.getT2(), units,
                                             fingerprint(snapshot.project().revision(), facts, model, options), options);
                                 })));
     }
@@ -411,10 +405,7 @@ public class WholeBookAdaptationService {
                                                    List<WholeBookAdaptationRepository.Unit> units) {
         int processed = (int) units.stream().filter(unit -> unit.output() != null).count();
         List<Slot> slots = workflow == null ? List.of() : workflow.slots();
-        BigDecimal unitPrice = workflow == null || CreditAmounts.of(workflow.unitPrice()).compareTo(CreditAmounts.of(0)) <= 0
-                ? perCall(job) : workflow.unitPrice();
-        BigDecimal refunded = Set.of("canceled", "failed").contains(job.status())
-                ? CreditAmounts.multiply(unitPrice, (units.size() - processed)) : BigDecimal.ZERO;
+        BigDecimal refunded = BigDecimal.ZERO;
         return new WholeBookAdaptationDtos.View(job.id(), job.phase(), job.stage(), job.status(),
                 units.isEmpty() ? job.totalUnits() : units.size(), processed, job.credits(), refunded,
                 job.errorMessage(), workflow == null ? 0L : workflow.revision(),
@@ -478,15 +469,16 @@ public class WholeBookAdaptationService {
     }
 
     /** 一次启动的输入快照与单元规划。 */
-    private record Prepared(long revision, String modelValue, String modelConfigId, BigDecimal unitPrice,
+    private record Prepared(long revision, String modelValue, String modelConfigId,
+                            TextBillingConfiguration billingConfiguration,
                             List<StoryBibleRepository.Item> facts, List<JSONObject> links,
                             List<WholeBookAdaptationPlanner.Unit> units, String fingerprint,
                             WholeBookAdaptationDtos.Options options) {
         List<String> factIds() { return facts.stream().map(StoryBibleRepository.Item::id).toList(); }
         int calls() { return units.size(); }
-        BigDecimal credits() { return CreditAmounts.multiply(unitPrice, calls()); }
         WholeBookAdaptationDtos.Quote quote() {
-            return new WholeBookAdaptationDtos.Quote(revision, PHASE_MATERIALS, calls(), credits(), fingerprint);
+            return new WholeBookAdaptationDtos.Quote(revision, PHASE_MATERIALS, calls(), BigDecimal.ZERO,
+                    fingerprint, billingConfiguration);
         }
     }
 }

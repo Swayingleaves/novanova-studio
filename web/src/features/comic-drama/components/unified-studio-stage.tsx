@@ -36,28 +36,41 @@ import { useTranslation } from "@/features/locale/use-translation";
 import { cancelAiTasksWithRefundPolicy } from "@/features/generation/lib/cancel-provider-generation";
 import { getAiTaskInfo } from "@/services/api/server";
 import { useResizableRightPanel } from "@/shared/hooks/use-resizable-right-panel";
-import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { modelOptionName, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
+import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
+import { formatTextBillingRate, formatTokenCount, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
+import { sizeFromAspectRatio } from "@/features/generation/components/video-settings-panel";
+import { readVideoGenerationConstraintIssue } from "@/features/generation/lib/video-generation-constraints";
+import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
+import { useMediaAutoRefresh } from "../hooks/use-media-auto-refresh";
+import { usePendingImpactTargets } from "../hooks/use-pending-impact-targets";
+import { useComicDramaStore, type ComicDramaSplitDraftPayload } from "../stores/use-comic-drama-store";
+import { useVideoExportSettingsStore } from "../stores/use-video-export-settings-store";
 import {
     exportComicDramaVideo,
     listComicDramaAssetVersions,
     listComicDramaAssetVersionsByIds,
     readComicDramaMediaUrl,
+    startComicDramaPipeline,
 } from "@/services/api/comic-drama";
-import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
-import { useFinalPromptConfirmation } from "../hooks/use-final-prompt-confirmation";
-import { useFinalPromptPricing } from "../hooks/use-final-prompt-pricing";
-import { useMediaAutoRefresh } from "../hooks/use-media-auto-refresh";
-import { usePendingImpactTargets } from "../hooks/use-pending-impact-targets";
-import { useComicDramaStore, type ComicDramaSplitDraftPayload } from "../stores/use-comic-drama-store";
-import { useVideoExportSettingsStore } from "../stores/use-video-export-settings-store";
 import type {
     ComicDramaAgentActionSuggestion,
     ComicDramaAssetType,
+    ComicDramaEpisodePipeline,
     ComicDramaMediaResult,
     ComicDramaPromptVersion,
     ComicDramaShot,
 } from "../types";
-import { readAssetVersionReferenceImageUrl } from "../lib/shot-reference-images";
+import { defaultAssetGenSize } from "../lib/asset-image-options";
+import {
+    loadAssetImageLastUsedSettings,
+    loadShotGenerationLastUsedSettings,
+    resolveAssetSizeBucket,
+    type AssetImageLastUsedSettings,
+    type ShotGenerationLastUsedSettings,
+} from "../lib/shot-generation-last-used-settings";
+import { countShotReferenceImages, readAssetVersionReferenceImageUrl } from "../lib/shot-reference-images";
 import { AssetFormDrawer } from "./asset-form-drawer";
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
 import { ComicDramaAgentPanel } from "./comic-drama-agent-panel";
@@ -101,6 +114,7 @@ type UnifiedStudioStageProps = {
     episodeId: string;
     pauseAutoSave: boolean;
     onOpenOneClick: () => void;
+    onPipelineStarted?: (pipeline: ComicDramaEpisodePipeline) => void;
     externalFilter?: ShotFilter;
 };
 
@@ -109,6 +123,7 @@ export function UnifiedStudioStage({
     episodeId,
     pauseAutoSave,
     onOpenOneClick,
+    onPipelineStarted,
     externalFilter,
 }: UnifiedStudioStageProps) {
     const translate = useTranslation();
@@ -127,6 +142,7 @@ export function UnifiedStudioStage({
     const generateShotDraft = useComicDramaStore((state) => state.generateShotDraft);
     const generateFinalVideoPrompt = useComicDramaStore((state) => state.generateFinalVideoPrompt);
     const composePromptsBatch = useComicDramaStore((state) => state.composePromptsBatch);
+    const createGenerationTask = useComicDramaStore((state) => state.createGenerationTask);
     const focusAssetVersion = useComicDramaStore((state) => state.focusAssetVersion);
     const setActiveStage = useComicDramaStore((state) => state.setActiveStage);
     const fieldHighlight = useComicDramaStore((state) => state.fieldHighlight);
@@ -215,8 +231,10 @@ export function UnifiedStudioStage({
     const previewVideoRef = useRef<HTMLVideoElement>(null);
 
     const promptModel = config.textModel || "";
-    const pricingQuery = useFinalPromptPricing(promptModel, Boolean(workspace));
-    const confirmFinalPrompt = useFinalPromptConfirmation(workspace?.projectId);
+    const promptBillingRate = useMemo(
+        () => formatTextBillingRate(resolveModelTextBillingConfiguration(config.modelCosts, promptModel)),
+        [config.modelCosts, promptModel],
+    );
 
     // 同步多轨精剪模式到 store.activeStage，保证未保存时间轴离开拦截生效
     useEffect(() => {
@@ -426,11 +444,16 @@ export function UnifiedStudioStage({
                         model: payload.model,
                     });
                     const count = Array.isArray(draft.draftData?.shots) ? draft.draftData.shots.length : 0;
+                    const charged = creditAmount(draft.chargedCredits ?? 0);
+                    const costTag = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分` : undefined;
                     updateAgentEvent(eventId, {
                         kind: "info",
                         status: "done",
+                        tag: costTag,
                         title: `镜头拆分草稿已生成（共 ${count} 镜）`,
-                        description: "请在左右对比审核弹窗中检查并微调草稿，确认后写入正式分镜清单。",
+                        description: charged.greaterThan(0)
+                            ? `本次消耗 ${creditText(charged)} 积分，请在左右对比审核弹窗中检查并微调草稿，确认后写入正式分镜清单。`
+                            : "请在左右对比审核弹窗中检查并微调草稿，确认后写入正式分镜清单。",
                         confirmLabel: "审核并左右对比",
                         cancelLabel: undefined,
                         onConfirm: () => setDraftReviewOpen(true),
@@ -541,52 +564,61 @@ export function UnifiedStudioStage({
         }
     };
 
+    const resolveAssetBatchTargets = async (
+        shots: ComicDramaShot[],
+        onlyMissing = true,
+        filterType?: ComicDramaAssetType,
+    ): Promise<{ versionIds: string[]; types: ComicDramaAssetType[] } | null> => {
+        const candidateIds = new Set<string>();
+        for (const shot of shots) {
+            for (const versionId of shot.assetVersionIds) {
+                if (generatingAssetVersionIds.has(versionId)) continue;
+                if (onlyMissing && assetImageByVersionId.has(versionId)) continue;
+                candidateIds.add(versionId);
+            }
+        }
+        if (candidateIds.size === 0) {
+            message.info(filterType === "character"
+                ? "没有需要生成的人物资产图"
+                : filterType === "scene"
+                    ? "没有需要生成的场景资产图"
+                    : "没有需要补齐的资产图");
+            return null;
+        }
+        const typeByVersionId = new Map<string, ComicDramaAssetType>();
+        for (const id of candidateIds) {
+            const meta = assetVersionMetaMap.get(id);
+            if (meta) typeByVersionId.set(id, meta.assetType);
+        }
+        if ([...candidateIds].some((id) => !typeByVersionId.has(id))) {
+            await Promise.all(workspace.assets.map(async (asset) => {
+                for (const version of await listComicDramaAssetVersions(workspace.projectId, asset.id)) {
+                    if (candidateIds.has(version.id)) typeByVersionId.set(version.id, asset.assetType);
+                }
+            }));
+        }
+        const versionIds = [...candidateIds].filter((id) => {
+            const assetType = typeByVersionId.get(id);
+            if (!assetType) return false;
+            return filterType ? assetType === filterType : true;
+        });
+        if (versionIds.length === 0) {
+            message.info(filterType === "character"
+                ? "没有找到可生成的人物资产版本"
+                : filterType === "scene"
+                    ? "没有找到可生成的场景资产版本"
+                    : "没有找到可生成的资产版本");
+            return null;
+        }
+        return { versionIds, types: versionIds.map((id) => typeByVersionId.get(id)!) };
+    };
+
     const openAssetBatchForShots = async (shots: ComicDramaShot[], onlyMissing = true, filterType?: ComicDramaAssetType) => {
         const targetKey = `${shots.length === 1 ? shots[0].id : "__episode__"}:${filterType || "all"}`;
         setLoadingAssetBatchId(targetKey);
         try {
-            const candidateIds = new Set<string>();
-            for (const shot of shots) {
-                for (const versionId of shot.assetVersionIds) {
-                    if (generatingAssetVersionIds.has(versionId)) continue;
-                    if (onlyMissing && assetImageByVersionId.has(versionId)) continue;
-                    candidateIds.add(versionId);
-                }
-            }
-            if (candidateIds.size === 0) {
-                message.info(filterType === "character"
-                    ? "没有需要生成的人物资产图"
-                    : filterType === "scene"
-                        ? "没有需要生成的场景资产图"
-                        : "没有需要补齐的资产图");
-                return;
-            }
-            const typeByVersionId = new Map<string, ComicDramaAssetType>();
-            for (const id of candidateIds) {
-                const meta = assetVersionMetaMap.get(id);
-                if (meta) typeByVersionId.set(id, meta.assetType);
-            }
-            if ([...candidateIds].some((id) => !typeByVersionId.has(id))) {
-                await Promise.all(workspace.assets.map(async (asset) => {
-                    for (const version of await listComicDramaAssetVersions(workspace.projectId, asset.id)) {
-                        if (candidateIds.has(version.id)) typeByVersionId.set(version.id, asset.assetType);
-                    }
-                }));
-            }
-            const versionIds = [...candidateIds].filter((id) => {
-                const assetType = typeByVersionId.get(id);
-                if (!assetType) return false;
-                return filterType ? assetType === filterType : true;
-            });
-            if (versionIds.length === 0) {
-                message.info(filterType === "character"
-                    ? "没有找到可生成的人物资产版本"
-                    : filterType === "scene"
-                        ? "没有找到可生成的场景资产版本"
-                        : "没有找到可生成的资产版本");
-                return;
-            }
-            setAssetBatch({ versionIds, types: versionIds.map((id) => typeByVersionId.get(id)!) });
+            const resolved = await resolveAssetBatchTargets(shots, onlyMissing, filterType);
+            if (resolved) setAssetBatch(resolved);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "加载资产版本失败");
         } finally {
@@ -603,23 +635,75 @@ export function UnifiedStudioStage({
             message.warning("请先在模型设置中选择默认文本模型");
             return;
         }
-        if (!pricingQuery.ready) {
-            message.warning(pricingQuery.reason || "当前提示词模型价格尚未就绪");
-            return;
-        }
-        confirmFinalPrompt(1, pricingQuery.data!.unitPrice!, async () => {
-            setComposingShotId(shot.id);
-            try {
-                const result = await generateFinalVideoPrompt(workspace.projectId, shot.id, promptModel, pricingQuery.data!.revision);
-                message.success(`镜头 #${shot.shotNumber} 最终提示词已生成并采用 (v${result.versionNumber})`);
-            } catch (error) {
-                handleGenerationError(error, { fallbackMessage: "生成最终提示词失败", shotId: shot.id });
-                throw error;
-            } finally {
-                setComposingShotId(null);
-                void pricingQuery.refetch();
-            }
+        modal.confirm({
+            title: `生成镜头 #${shot.shotNumber} 最终提示词`,
+            content: `使用文本模型「${modelOptionName(promptModel)}」（${promptBillingRate}），按实际消耗 Token 实时结算。是否继续？`,
+            okText: "确认生成",
+            cancelText: "取消",
+            onOk: async () => {
+                setComposingShotId(shot.id);
+                try {
+                    const result = await generateFinalVideoPrompt(workspace.projectId, shot.id, promptModel);
+                    message.success(`镜头 #${shot.shotNumber} 最终提示词已生成并采用 (v${result.versionNumber})`);
+                } catch (error) {
+                    handleGenerationError(error, { fallbackMessage: "生成最终提示词失败", shotId: shot.id });
+                    throw error;
+                } finally {
+                    setComposingShotId(null);
+                }
+            },
         });
+    };
+
+    const executeBatchComposePrompts = async (
+        targets: string[],
+        options?: { showAgentCard?: boolean; rethrowOnError?: boolean },
+    ): Promise<boolean> => {
+        const showAgentCard = Boolean(options?.showAgentCard);
+        const eventId = showAgentCard
+            ? pushAgentEvent({
+                kind: "info",
+                status: "running",
+                title: `正在合成 ${targets.length} 个镜头的最终提示词`,
+                description: `使用模型「${modelOptionName(promptModel)}」，按实际消耗 Token 实时结算…`,
+            })
+            : "";
+        setBatchComposing(true);
+        let handledError = false;
+        try {
+            const res = await composePromptsBatch(workspace.projectId, targets, promptModel);
+            if (res.succeededShotIds.length === 0 && res.failureMessage) {
+                handledError = true;
+                if (eventId) removeAgentEvent(eventId);
+                handleGenerationError(res.failureMessage, { fallbackMessage: "批量合成提示词失败", shotId: targets[0] });
+                if (options?.rethrowOnError) throw new Error(res.failureMessage);
+                return false;
+            }
+            if (eventId) {
+                const charged = creditAmount(res.tokenUsage?.consumedCredits ?? res.chargedCredits ?? 0);
+                const totalTokens = res.tokenUsage?.totalTokens || 0;
+                const costTag = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分` : "免费";
+                const tokenSuffix = totalTokens > 0 ? `（${formatTokenCount(totalTokens)} tokens）` : "";
+                const costDesc = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分${tokenSuffix}` : `免费${tokenSuffix}`;
+                updateAgentEvent(eventId, {
+                    status: "done",
+                    tag: costTag,
+                    title: `已完成 ${res.succeededShotIds.length} 个镜头提示词合成`,
+                    description: `已采用最新版本提示词，文本模型「${modelOptionName(promptModel)}」本次${costDesc}。`,
+                });
+            }
+            message.success(`已为 ${res.succeededShotIds.length} 个镜头合成并采用最终提示词`);
+            return true;
+        } catch (error) {
+            if (eventId) removeAgentEvent(eventId);
+            if (!handledError) {
+                handleGenerationError(error, { fallbackMessage: "批量合成提示词失败", shotId: targets[0] });
+            }
+            if (options?.rethrowOnError) throw error;
+            return false;
+        } finally {
+            setBatchComposing(false);
+        }
     };
 
     const handleBatchComposeMissingPrompts = (shotIds?: string[]) => {
@@ -634,45 +718,34 @@ export function UnifiedStudioStage({
             message.info("当前分集所有镜头均已具备最终提示词");
             return;
         }
-        if (!promptModel || !pricingQuery.ready) {
-            message.warning(pricingQuery.reason || "请先配置可用的文本提示词模型");
+        if (!promptModel) {
+            message.warning("请先在模型设置中选择默认文本模型");
             return;
         }
-        confirmFinalPrompt(targets.length, pricingQuery.data!.unitPrice!, async () => {
-            setBatchComposing(true);
-            let handledError = false;
-            try {
-                const res = await composePromptsBatch(workspace.projectId, targets, promptModel, pricingQuery.data!.revision);
-                if (res.succeededShotIds.length === 0 && res.failureMessage) {
-                    handledError = true;
-                    handleGenerationError(res.failureMessage, { fallbackMessage: "批量合成提示词失败", shotId: targets[0] });
-                    throw new Error(res.failureMessage);
-                } else {
-                    message.success(`已为 ${res.succeededShotIds.length} 个镜头合成并采用最终提示词`);
-                }
-            } catch (error) {
-                if (!handledError) {
-                    handleGenerationError(error, { fallbackMessage: "批量合成提示词失败", shotId: targets[0] });
-                }
-                throw error;
-            } finally {
-                setBatchComposing(false);
-                void pricingQuery.refetch();
-            }
+        modal.confirm({
+            title: `批量合成 ${targets.length} 个镜头提示词`,
+            content: `使用文本模型「${modelOptionName(promptModel)}」（${promptBillingRate}），按实际消耗 Token 实时结算。是否继续？`,
+            okText: "确认生成",
+            cancelText: "取消",
+            onOk: async () => {
+                await executeBatchComposePrompts(targets, { rethrowOnError: true });
+            },
         });
     };
 
-    const handleExportCurrentEpisode = async () => {
+    const handleExportCurrentEpisode = async (): Promise<boolean> => {
         if (!videoExportEnabled) {
             message.info("当前系统未开启视频导出功能");
-            return;
+            return false;
         }
         setExporting(true);
         try {
             await exportComicDramaVideo(workspace.projectId, episodeId === "all" ? null : episodeId);
             message.success("本集 MP4 导出任务已创建，可在多轨精剪中查看进度与下载");
+            return true;
         } catch (error) {
             handleGenerationError(error, { fallbackMessage: "创建导出任务失败" });
+            return false;
         } finally {
             setExporting(false);
         }
@@ -691,40 +764,286 @@ export function UnifiedStudioStage({
         if (!splitRightMode) setRightTab("inspector");
     };
 
-    // 响应 AI 制片助手建议卡片（全部走真实预算确认流程）
-    const handleAgentSuggestion = (suggestion: ComicDramaAgentActionSuggestion) => {
+    // 响应 AI 制片助手建议卡片：在对话内确认后直接进入预扣费与生成扣费流程，不再弹出二次预算确认窗
+    const handleAgentSuggestion = async (suggestion: ComicDramaAgentActionSuggestion): Promise<boolean> => {
         switch (suggestion.actionType) {
-            case "oneClickEpisode":
-                onOpenOneClick();
-                break;
+            case "oneClickEpisode": {
+                const needsSplit = episodeShots.length === 0;
+                const readyAssetVersionIds = new Set(
+                    activeMedia
+                        .filter((item) => item.targetType === "assetVersion" && item.mediaType === "image"
+                            && (item.status === "completed" || item.status === "needsUpdate") && readComicDramaMediaUrl(item.resultData))
+                        .map((item) => item.targetId),
+                );
+                const missingAssetVersionIds = Array.from(
+                    new Set(episodeShots.flatMap((shot) => shot.assetVersionIds).filter((id) => !readyAssetVersionIds.has(id))),
+                );
+                const missingPromptShotIds = episodeShots.map((shot) => shot.id).filter((id) => !adoptedPrompts.has(id));
+                const completedVideoShotIds = new Set(
+                    activeMedia
+                        .filter((item) => item.targetType === "shot" && item.mediaType === "video"
+                            && (item.status === "completed" || item.status === "needsUpdate") && readComicDramaMediaUrl(item.resultData))
+                        .map((item) => item.targetId),
+                );
+                const missingVideoShotIds = episodeShots.map((shot) => shot.id).filter((id) => !completedVideoShotIds.has(id));
+                const includeSplit = needsSplit;
+                const includeAssets = needsSplit || missingAssetVersionIds.length > 0;
+                const includePrompts = needsSplit || missingPromptShotIds.length > 0;
+                const includeVideos = needsSplit || missingVideoShotIds.length > 0;
+                const includeExport = videoExportEnabled;
+                if (!includeSplit && !includeAssets && !includePrompts && !includeVideos && !includeExport) {
+                    message.info("当前分集所有步骤均已完成");
+                    return true;
+                }
+                if ((includeSplit || includeAssets || includePrompts) && !workspace.settings.visualStyle?.trim()) {
+                    handleGenerationError("视觉风格不能为空");
+                    return false;
+                }
+                const [lastAsset, lastVideo] = await Promise.all([
+                    loadAssetImageLastUsedSettings().catch(() => ({} as Partial<AssetImageLastUsedSettings>)),
+                    loadShotGenerationLastUsedSettings().catch(() => ({} as Partial<ShotGenerationLastUsedSettings>)),
+                ]);
+                const textModel = config.textModel || "";
+                const imageModel = lastAsset.model && config.imageModels.includes(lastAsset.model) ? lastAsset.model : config.imageModel || "";
+                const videoModel = lastVideo.model && config.videoModels.includes(lastVideo.model) ? lastVideo.model : config.videoModel || "";
+                const videoResolution = lastVideo.vquality || config.vquality || "720p";
+                const videoSize = sizeFromAspectRatio(config, workspace.settings.aspectRatio);
+                if ((includeSplit || includePrompts) && !textModel) {
+                    message.warning("请选择用于拆镜头与合成提示词的文本模型");
+                    return false;
+                }
+                if (includeAssets && !imageModel) {
+                    message.warning("请选择用于补齐资产图的生图模型");
+                    return false;
+                }
+                if (includeVideos && !videoModel) {
+                    message.warning("请选择用于生成镜头视频的视频模型");
+                    return false;
+                }
+                const eventId = pushAgentEvent({
+                    kind: "info",
+                    status: "running",
+                    title: "正在启动一键出集流水线",
+                    description: "正在校验余额并提交后台生成任务…",
+                });
+                try {
+                    const pipeline = await startComicDramaPipeline({
+                        projectId: workspace.projectId,
+                        episodeId: episodeId === "all" ? null : episodeId,
+                        executionMode: "auto",
+                        includeSplit,
+                        includeAssets,
+                        includePrompts,
+                        includeVideos,
+                        includeExport,
+                        textModel,
+                        imageModel,
+                        videoModel,
+                        shotDuration: "medium",
+                        rhythm: "紧凑利落",
+                        videoSize,
+                        videoResolution,
+                        confirmed: true,
+                    });
+                    onPipelineStarted?.(pipeline);
+                    void refreshCreditWallets().catch(() => undefined);
+                    updateAgentEvent(eventId, {
+                        status: "done",
+                        title: "一键出集流水线已启动",
+                        description: "任务已进入后台队列并按阶段预扣与结算积分，可在顶部进度条查看实时状态。",
+                    });
+                    message.success("单集一键出集流水线已启动");
+                    return true;
+                } catch (error) {
+                    removeAgentEvent(eventId);
+                    handleGenerationError(error, { fallbackMessage: "启动一键出集失败" });
+                    return false;
+                }
+            }
             case "splitEpisode":
                 openSplitModal();
-                break;
+                return true;
             case "generateAssets": {
-                const targets = suggestion.shotIds.length > 0
-                    ? episodeShots.filter((s) => suggestion.shotIds.includes(s.id))
+                if (!workspace.settings.visualStyle?.trim()) {
+                    handleGenerationError("视觉风格不能为空");
+                    return false;
+                }
+                const targetShots = suggestion.shotIds.length > 0
+                    ? workspace.shots.filter((s) => suggestion.shotIds.includes(s.id))
                     : episodeShots;
-                void openAssetBatchForShots(targets, true);
-                break;
+                if (suggestion.shotIds.length > 0 && targetShots.length === 0) {
+                    message.warning("目标镜头已不存在");
+                    return false;
+                }
+                let resolved: { versionIds: string[]; types: ComicDramaAssetType[] } | null = null;
+                try {
+                    resolved = await resolveAssetBatchTargets(targetShots, true);
+                } catch (error) {
+                    message.error(error instanceof Error ? error.message : "加载资产版本失败");
+                    return false;
+                }
+                if (!resolved) return true;
+                const lastUsed = await loadAssetImageLastUsedSettings().catch(() => ({} as Partial<AssetImageLastUsedSettings>));
+                const model = lastUsed.model && config.imageModels.includes(lastUsed.model) ? lastUsed.model : config.imageModel || "";
+                if (!model) {
+                    message.warning(translate("comicDrama.selectAGenerationModelFirst"));
+                    return false;
+                }
+                const quality = lastUsed.quality || config.quality || "medium";
+                const resolution = lastUsed.resolution || config.imageResolution || "2K";
+                const bucket = resolveAssetSizeBucket(resolved.types);
+                const size = lastUsed.sizeByCategory?.[bucket] || defaultAssetGenSize(resolved.types, workspace.settings.aspectRatio || "");
+                const eventId = pushAgentEvent({
+                    kind: "info",
+                    status: "running",
+                    title: `正在提交 ${resolved.versionIds.length} 个资产图生成任务`,
+                    description: `使用模型「${modelOptionName(model)}」，正在预扣积分并创建任务…`,
+                });
+                try {
+                    const result = await createGenerationTask({
+                        targetType: "assetVersion",
+                        targetIds: resolved.versionIds,
+                        model,
+                        settings: { mediaType: "image", quality, resolution, size },
+                    });
+                    const charged = creditAmount(result.chargedCredits ?? 0);
+                    const costTag = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分` : "免费";
+                    const costText = charged.greaterThan(0) ? `本次预扣 ${creditText(charged)} 积分` : "本次免费";
+                    updateAgentEvent(eventId, {
+                        status: "done",
+                        tag: costTag,
+                        title: `已提交 ${result.taskCount} 个资产图生成任务`,
+                        description: `模型：${modelOptionName(model)}，${costText}并进入后台生成队列（生成失败自动退还）。`,
+                    });
+                    message.success(`${translate("comicDrama.createdCountAssetImageTasksCheckProgressInTheMedia", { value0: result.taskCount })}（${costText}）`);
+                    return true;
+                } catch (error) {
+                    removeAgentEvent(eventId);
+                    handleGenerationError(error);
+                    return false;
+                }
             }
-            case "composePrompts":
-                handleBatchComposeMissingPrompts(suggestion.shotIds);
-                break;
-            case "generateVideos": {
+            case "composePrompts": {
+                if (!workspace.settings.visualStyle?.trim()) {
+                    handleGenerationError("视觉风格不能为空");
+                    return false;
+                }
+                if (!promptModel) {
+                    message.warning("请先在模型设置中选择默认文本模型");
+                    return false;
+                }
                 const targets = suggestion.shotIds.length > 0
-                    ? suggestion.shotIds
+                    ? suggestion.shotIds.filter((id) => workspace.shots.some((s) => s.id === id))
+                    : episodeShots.filter((shot) => !adoptedPrompts.has(shot.id)).map((shot) => shot.id);
+                if (suggestion.shotIds.length > 0 && targets.length === 0) {
+                    message.warning("目标镜头已不存在");
+                    return false;
+                }
+                if (targets.length === 0) {
+                    message.info("当前分集所有镜头均已具备最终提示词");
+                    return true;
+                }
+                return await executeBatchComposePrompts(targets, { showAgentCard: true });
+            }
+            case "generateVideos": {
+                const rawTargets = suggestion.shotIds.length > 0
+                    ? suggestion.shotIds.filter((id) => workspace.shots.some((s) => s.id === id))
                     : episodeShots.filter((shot) => {
                         const m = shotMediaMap.get(shot.id);
                         return !(m && m.mediaType === "video" && (m.status === "completed" || m.status === "needsUpdate") && readComicDramaMediaUrl(m.resultData));
                     }).map((shot) => shot.id);
-                setGenerationShotIds(targets.length > 0 ? targets : episodeShots.map((s) => s.id));
-                break;
+                if (suggestion.shotIds.length > 0 && rawTargets.length === 0) {
+                    message.warning("目标镜头已不存在");
+                    return false;
+                }
+                const targetIds = rawTargets.length > 0 ? rawTargets : episodeShots.map((s) => s.id);
+                if (targetIds.length === 0) {
+                    message.info("当前分集暂无可生成的镜头");
+                    return true;
+                }
+                const targetShots = targetIds
+                    .map((id) => workspace.shots.find((s) => s.id === id))
+                    .filter((s): s is ComicDramaShot => Boolean(s));
+                const missingPromptShots = targetShots.filter((shot) => !adoptedPrompts.has(shot.id));
+                if (missingPromptShots.length > 0) {
+                    message.warning(`镜头 ${missingPromptShots.map((s) => `#${s.shotNumber}`).join("、")} 尚未生成最终提示词，请先合成最终提示词`);
+                    return false;
+                }
+                const lastUsed = await loadShotGenerationLastUsedSettings().catch(() => ({} as Partial<ShotGenerationLastUsedSettings>));
+                const model = lastUsed.model && config.videoModels.includes(lastUsed.model) ? lastUsed.model : config.videoModel || "";
+                if (!model) {
+                    message.warning(translate("comicDrama.selectAGenerationModelFirst"));
+                    return false;
+                }
+                const size = lastUsed.size || sizeFromAspectRatio(config, workspace.settings.aspectRatio);
+                const resolution = lastUsed.vquality || config.vquality || "720p";
+                const isBatch = targetShots.length > 1;
+                const versionIds = [...new Set(targetShots.flatMap((shot) => shot.assetVersionIds || []))];
+                const versions = versionIds.length > 0
+                    ? await listComicDramaAssetVersionsByIds(workspace.projectId, versionIds).catch(() => [])
+                    : [];
+                const refCounts = targetShots.map((shot) => countShotReferenceImages(shot, activeMedia, versions));
+                const constraintIssue = targetShots.map((shot, idx) => {
+                    const imageCount = refCounts[idx] || 0;
+                    const seconds = isBatch ? shot.durationSeconds : String(shot.durationSeconds || config.videoSeconds || "5");
+                    const issue = readVideoGenerationConstraintIssue({
+                        config,
+                        model,
+                        mode: imageCount > 0 ? "image-to-video" : "text-to-video",
+                        size,
+                        seconds,
+                        imageCount,
+                    });
+                    return issue ? `${shot.shotNumber}：${issue}` : "";
+                }).find(Boolean) || "";
+                if (constraintIssue) {
+                    handleGenerationError(constraintIssue, { shotId: targetShots[0]?.id });
+                    return false;
+                }
+                const settings = {
+                    mediaType: "video",
+                    size,
+                    resolution,
+                    ...(isBatch
+                        ? { usePlannedShotDuration: true }
+                        : {
+                            seconds: String(targetShots[0].durationSeconds || config.videoSeconds || "5"),
+                            videoGenerationMode: (refCounts[0] || 0) > 0 ? "image-to-video" : "text-to-video",
+                        }),
+                };
+                const eventId = pushAgentEvent({
+                    kind: "info",
+                    status: "running",
+                    title: `正在提交 ${targetIds.length} 个镜头视频生成任务`,
+                    description: `使用模型「${modelOptionName(model)}」，正在预扣积分并创建任务…`,
+                });
+                try {
+                    const res = await createGenerationTask({ targetType: "shot", targetIds, model, settings });
+                    const charged = creditAmount(res.chargedCredits ?? 0);
+                    const costTag = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分` : "免费";
+                    const costText = charged.greaterThan(0) ? `本次预扣 ${creditText(charged)} 积分` : "本次免费";
+                    updateAgentEvent(eventId, {
+                        status: "done",
+                        tag: costTag,
+                        title: `已提交 ${res.taskCount} 个镜头视频生成任务`,
+                        description: `模型：${modelOptionName(model)}，${costText}并进入后台生成队列（生成失败自动退还）。`,
+                    });
+                    message.success(
+                        `${isBatch
+                            ? translate("comicDrama.createdCountVideoGenerationTasksStoryboardProgressWillUpdateAutomatically", { value0: res.taskCount })
+                            : translate("comicDrama.videoGenerationTaskCreatedStoryboardProgressWillUpdateAutomatically")}（${costText}）`,
+                    );
+                    return true;
+                } catch (error) {
+                    removeAgentEvent(eventId);
+                    handleGenerationError(error, { shotId: targetIds[0] });
+                    return false;
+                }
             }
             case "exportVideo":
-                void handleExportCurrentEpisode();
-                break;
+                return await handleExportCurrentEpisode();
             default:
-                break;
+                return true;
         }
     };
 

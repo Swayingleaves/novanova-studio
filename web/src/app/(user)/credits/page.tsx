@@ -31,7 +31,7 @@ const CreditChart = dynamic(() => import("./components/credit-chart").then((modu
     loading: () => <Skeleton active className="px-5 py-6" paragraph={{ rows: 7 }} />,
 });
 
-type GenerationTypeFilter = "all" | "image" | "video";
+type GenerationTypeFilter = "all" | "image" | "video" | "text";
 type TrendUnit = "day" | "month";
 type CreditDetailTab = "transactions" | "tasks";
 
@@ -49,7 +49,7 @@ const createCreditTransactionColumns = (translator: typeof translate = translate
         get title() { return translator("credits.details"); },
         dataIndex: "reason",
         ellipsis: true,
-        render: (_, record) => <span className="text-[var(--studio-muted)]">{creditTransactionDetail(record.transactionType, record.generationType, record.model, record.reason)}</span>,
+        render: (_, record) => <span className="text-[var(--studio-muted)]">{creditTransactionDetail(record.transactionType, record.generationType, record.model, record.reason, record)}</span>,
     },
     {
         get title() { return translator("credits.creditChange"); },
@@ -154,6 +154,7 @@ export default function CreditsPage() {
                             { label: translate("credits.all"), value: "all" },
                             { label: translate("credits.generateImage"), value: "image" },
                             { label: translate("credits.generateVideo"), value: "video" },
+                            { label: translate("credits.generateText"), value: "text" },
                         ]}
                         onChange={(value) => {
                             setGenerationType(value as GenerationTypeFilter);
@@ -267,7 +268,7 @@ export default function CreditsPage() {
                                                         <span className={`shrink-0 text-sm font-semibold tabular-nums ${creditAmount(transaction.changeAmount).greaterThan(0) ? "text-[var(--studio-primary)]" : "text-[var(--studio-ink)]"}`}>{formatCreditChange(transaction.changeAmount)}</span>
                                                     </div>
                                                     <div className="mt-2 grid gap-1 text-xs text-[var(--studio-muted)]">
-                                                        <span className="truncate">{creditTransactionDetail(transaction.transactionType, transaction.generationType, transaction.model, transaction.reason)}</span>
+                                                        <span className="truncate">{creditTransactionDetail(transaction.transactionType, transaction.generationType, transaction.model, transaction.reason, transaction)}</span>
                                                         <span className="tabular-nums">{translate("credits.balance")}{formatCredits(transaction.balanceAfter)} · {formatCreditTime(transaction.createdAt)}</span>
                                                     </div>
                                                 </article>

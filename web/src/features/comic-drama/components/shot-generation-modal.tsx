@@ -14,13 +14,13 @@ import { Coins, Maximize2, Pencil, Sparkles } from "lucide-react";
 import { VideoSettingsPanel, sizeFromAspectRatio } from "@/features/generation/components/video-settings-panel";
 import { readVideoGenerationConstraintIssue } from "@/features/generation/lib/video-generation-constraints";
 import { ModelPicker } from "@/features/settings/components/model-picker";
-import { useEffectiveConfig, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
+import { modelOptionName, useEffectiveConfig, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";
 import { estimateComicDramaGeneration, listComicDramaAssetVersionsByIds, readComicDramaMediaUrl } from "@/services/api/comic-drama";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
+import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
+import { formatTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
-import { useFinalPromptConfirmation } from "../hooks/use-final-prompt-confirmation";
-import { useFinalPromptPricing } from "../hooks/use-final-prompt-pricing";
 import { loadShotGenerationLastUsedSettings, readShotGenerationLastUsedSettingsCache, saveShotGenerationLastUsedSettings, type ShotGenerationLastUsedSettings } from "../lib/shot-generation-last-used-settings";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaAssetVersion, ComicDramaPromptVersion, ComicDramaShot } from "../types";
@@ -47,7 +47,7 @@ type ShotGenerationModalProps = {
  */
 export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationModalProps) {
     const translate = useTranslation();
-    const { message } = App.useApp();
+    const { message, modal } = App.useApp();
     const { handleGenerationError } = useComicDramaErrorGuide();
     const config = useEffectiveConfig();
     const workspace = useComicDramaStore((state) => state.workspace);
@@ -191,9 +191,6 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open]);
 
-    const promptPricing = useFinalPromptPricing(config.textModel || "", open && Boolean(projectId));
-    const confirmFinalPrompt = useFinalPromptConfirmation(projectId);
-
     const missingPromptShots = useMemo(
         () => targetShots.filter((shot) => !adoptedPrompts.has(shot.id)),
         [targetShots, adoptedPrompts],
@@ -261,36 +258,41 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
 
     const handleComposeMissingPrompts = (shotsToCompose: ComicDramaShot[]) => {
         if (shotsToCompose.length === 0) return;
-        const unitPrice = promptPricing.data?.unitPrice ?? null;
-        const pricingRevision = promptPricing.data?.revision;
-        if (!projectId || !config.textModel || !promptPricing.ready || unitPrice === null || pricingRevision === undefined) {
+        if (!projectId || !config.textModel) {
             setPreviewShotId(null);
             onClose();
             navigateToFieldHighlight({ area: "inspector", field: "finalPrompt", shotId: shotsToCompose[0].id });
             return;
         }
         const targetModel = config.textModel;
-        setPreviewShotId(null);
-        onClose();
-        confirmFinalPrompt(shotsToCompose.length, unitPrice, async () => {
-            try {
-                if (shotsToCompose.length === 1) {
-                    const shot = shotsToCompose[0];
-                    await generateFinalVideoPrompt(projectId, shot.id, targetModel, pricingRevision);
-                    message.success(`镜头 #${shot.shotNumber} 最终提示词已生成并采用`);
-                } else {
-                    const res = await composePromptsBatch(
-                        projectId,
-                        shotsToCompose.map((item) => item.id),
-                        targetModel,
-                        pricingRevision,
-                    );
-                    message.success(`已为 ${res.succeededShotIds.length} 个镜头合成并采用最终提示词`);
+        const rateText = formatTextBillingRate(resolveModelTextBillingConfiguration(config.modelCosts, targetModel));
+        modal.confirm({
+            title: shotsToCompose.length === 1 ? "生成最终视频提示词" : `批量合成 ${shotsToCompose.length} 个镜头提示词`,
+            content: `使用文本模型「${modelOptionName(targetModel)}」（${rateText}），按实际消耗 Token 实时结算。是否继续？`,
+            okText: "确认生成",
+            cancelText: "取消",
+            onOk: async () => {
+                setPreviewShotId(null);
+                onClose();
+                try {
+                    if (shotsToCompose.length === 1) {
+                        const shot = shotsToCompose[0];
+                        await generateFinalVideoPrompt(projectId, shot.id, targetModel);
+                        message.success(`镜头 #${shot.shotNumber} 最终提示词已生成并采用`);
+                    } else {
+                        const res = await composePromptsBatch(
+                            projectId,
+                            shotsToCompose.map((item) => item.id),
+                            targetModel,
+                        );
+                        message.success(`已为 ${res.succeededShotIds.length} 个镜头合成并采用最终提示词`);
+                    }
+                    void refreshCreditWallets().catch(() => undefined);
+                } catch (error) {
+                    handleGenerationError(error, { shotId: shotsToCompose[0].id });
+                    throw error;
                 }
-            } catch (error) {
-                handleGenerationError(error, { shotId: shotsToCompose[0].id });
-                throw error;
-            }
+            },
         });
     };
 

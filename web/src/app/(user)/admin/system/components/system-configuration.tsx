@@ -2,6 +2,7 @@
 
 import { creditText } from "@/shared/lib/credit-amounts";
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
+import { createTextBillingConfiguration, DEFAULT_STORY_BIBLE_CAPACITY, formatTextBillingRate, normalizeTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 import { currentLanguageTag } from "@/features/locale/translate";
@@ -9,7 +10,7 @@ import { currentLanguageTag } from "@/features/locale/translate";
 import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
-import { Alert, App, Button, Checkbox, Form, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tabs } from "antd";
+import { Alert, App, Button, Checkbox, Collapse, Form, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tabs } from "antd";
 import { nanoid } from "nanoid";
 import { AudioLines, Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, Image, Info, Monitor, Pencil, Plus, RefreshCw, Search, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi, X } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
@@ -896,6 +897,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                         customBodyParameters: normalizedConfig.customBodyParameters,
                         videoBillingConfiguration: normalizedConfig.videoBillingConfiguration,
                         imageBillingConfiguration: normalizedConfig.imageBillingConfiguration,
+                        textBillingConfiguration: normalizedConfig.textBillingConfiguration,
                         displayName: normalizedConfig.displayName,
                         modelIcon: normalizedConfig.modelIcon,
                         description: normalizedConfig.description ?? null,
@@ -930,6 +932,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                         customBodyParameters: normalizedConfig.customBodyParameters,
                         videoBillingConfiguration: normalizedConfig.videoBillingConfiguration,
                         imageBillingConfiguration: normalizedConfig.imageBillingConfiguration,
+                        textBillingConfiguration: normalizedConfig.textBillingConfiguration,
                         displayName: normalizedConfig.displayName,
                         modelIcon: normalizedConfig.modelIcon,
                         description: normalizedConfig.description ?? null,
@@ -2346,6 +2349,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                     const isVideo = editingModelConfig.modelType === "video" && editingModelIsMedia;
                     const isImage = editingModelConfig.modelType === "image";
                     const isAudio = editingModelConfig.modelType === "audio";
+                    const isText = editingModelConfig.modelType === "text";
                     const videoModes = createVideoGenerationCapabilityOptions(translate);
                     const selectedVideoMode = videoModes.find((item) => item.value === activeEditingVideoMode) || videoModes[0];
                     const selectedVideoModeIndex = videoModes.findIndex((item) => item.value === selectedVideoMode.value);
@@ -2482,6 +2486,215 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             onChange={(value) => updateEditingModelConfig({ requestConcurrency: Math.max(1, Math.floor(Number(value) || 1)) })}
                                         />
                                     </div>
+                                </section>
+                            ) : isText ? (
+                                <section className="space-y-4 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                    <div>
+                                        <div className="text-sm font-semibold">按 Token 实时计费</div>
+                                        <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
+                                            用于剧本创作、漫剧创作、画布 Agent/对话与短剧创作；单价设为 0 表示免费调用。图片生成与视频生成页面的文本对话固定免费。
+                                        </p>
+                                    </div>
+                                    <div className="grid gap-4 md:grid-cols-3">
+                                        <label className="block">
+                                            <span className="mb-1.5 block text-sm font-semibold">输入单价</span>
+                                            <InputNumber<string>
+                                                min="0"
+                                                stringMode
+                                                precision={6}
+                                                suffix="积分 / 100万 Token"
+                                                className="w-full!"
+                                                value={String(editingModelConfig.textBillingConfiguration?.inputCreditsPerMillion ?? "0")}
+                                                onChange={(value) => {
+                                                    const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                    updateEditingModelConfig({
+                                                        creditUnit: "token",
+                                                        creditCost: "0",
+                                                        textBillingConfiguration: {
+                                                            ...current,
+                                                            inputCreditsPerMillion: creditText(value || "0"),
+                                                        },
+                                                    });
+                                                }}
+                                            />
+                                        </label>
+                                        <label className="block">
+                                            <span className="mb-1.5 block text-sm font-semibold">输出单价</span>
+                                            <InputNumber<string>
+                                                min="0"
+                                                stringMode
+                                                precision={6}
+                                                suffix="积分 / 100万 Token"
+                                                className="w-full!"
+                                                value={String(editingModelConfig.textBillingConfiguration?.outputCreditsPerMillion ?? "0")}
+                                                onChange={(value) => {
+                                                    const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                    updateEditingModelConfig({
+                                                        creditUnit: "token",
+                                                        creditCost: "0",
+                                                        textBillingConfiguration: {
+                                                            ...current,
+                                                            outputCreditsPerMillion: creditText(value || "0"),
+                                                        },
+                                                    });
+                                                }}
+                                            />
+                                        </label>
+                                        <label className="block">
+                                            <span className="mb-1.5 block text-sm font-semibold">缓存命中输入单价（可选）</span>
+                                            <InputNumber<string>
+                                                min="0"
+                                                stringMode
+                                                precision={6}
+                                                suffix="积分 / 100万 Token"
+                                                placeholder="留空按输入单价计算"
+                                                className="w-full!"
+                                                value={
+                                                    editingModelConfig.textBillingConfiguration?.cachedInputCreditsPerMillion !== null &&
+                                                    editingModelConfig.textBillingConfiguration?.cachedInputCreditsPerMillion !== undefined &&
+                                                    String(editingModelConfig.textBillingConfiguration?.cachedInputCreditsPerMillion).trim() !== ""
+                                                        ? creditText(editingModelConfig.textBillingConfiguration.cachedInputCreditsPerMillion)
+                                                        : undefined
+                                                }
+                                                onChange={(value) => {
+                                                    const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                    updateEditingModelConfig({
+                                                        creditUnit: "token",
+                                                        creditCost: "0",
+                                                        textBillingConfiguration: {
+                                                            ...current,
+                                                            cachedInputCreditsPerMillion:
+                                                                value === null || value === undefined || String(value).trim() === ""
+                                                                    ? null
+                                                                    : creditText(value),
+                                                        },
+                                                    });
+                                                }}
+                                            />
+                                        </label>
+                                    </div>
+                                    <div className="grid gap-4 md:grid-cols-2">
+                                        {supportsThinkingConfiguration(editingModelConfig) ? (
+                                            <div className="grid grid-cols-[auto_minmax(0,1fr)] items-end gap-3">
+                                                <div>
+                                                    <div className="mb-1.5 text-sm font-semibold">{translate("appShell.enableThinking")}</div>
+                                                    <Switch checked={editingModelConfig.thinkingEnabled} onChange={(thinkingEnabled) => updateEditingModelConfig({ thinkingEnabled })} />
+                                                </div>
+                                                <div>
+                                                    <div className="mb-1.5 text-sm font-semibold">{translate("appShell.thinkingIntensity")}</div>
+                                                    <Select
+                                                        className="w-full!"
+                                                        value={editingModelConfig.reasoningEffort}
+                                                        disabled={isReasoningEffortDisabled(false, editingModelConfig.thinkingEnabled)}
+                                                        options={reasoningEffortOptions}
+                                                        onChange={(reasoningEffort: "high" | "max") => updateEditingModelConfig({ reasoningEffort })}
+                                                    />
+                                                </div>
+                                            </div>
+                                        ) : null}
+                                    </div>
+                                    <Collapse
+                                        ghost
+                                        size="small"
+                                        items={[
+                                            {
+                                                key: "storyBibleCapacity",
+                                                label: <span className="text-xs font-medium text-[var(--studio-muted)]">故事知识库分析容量覆盖（可选，留空使用系统默认值）</span>,
+                                                children: (
+                                                    <div className="grid gap-3 pt-1 md:grid-cols-4">
+                                                        <label className="block">
+                                                            <span className="mb-1 block text-xs text-[var(--studio-muted)]">上下文窗口 Token</span>
+                                                            <InputNumber
+                                                                min={1000}
+                                                                precision={0}
+                                                                className="w-full!"
+                                                                placeholder={String(DEFAULT_STORY_BIBLE_CAPACITY.contextWindowTokens)}
+                                                                value={editingModelConfig.textBillingConfiguration?.storyBibleCapacity?.contextWindowTokens ?? undefined}
+                                                                onChange={(value) => {
+                                                                    const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                                    updateEditingModelConfig({
+                                                                        textBillingConfiguration: {
+                                                                            ...current,
+                                                                            storyBibleCapacity: {
+                                                                                ...(current.storyBibleCapacity || {}),
+                                                                                contextWindowTokens: value === null || value === undefined ? null : Math.floor(Number(value)),
+                                                                            },
+                                                                        },
+                                                                    });
+                                                                }}
+                                                            />
+                                                        </label>
+                                                        <label className="block">
+                                                            <span className="mb-1 block text-xs text-[var(--studio-muted)]">单批最大字符数</span>
+                                                            <InputNumber
+                                                                min={1000}
+                                                                precision={0}
+                                                                className="w-full!"
+                                                                placeholder={String(DEFAULT_STORY_BIBLE_CAPACITY.maximumInputCharacters)}
+                                                                value={editingModelConfig.textBillingConfiguration?.storyBibleCapacity?.maximumInputCharacters ?? undefined}
+                                                                onChange={(value) => {
+                                                                    const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                                    updateEditingModelConfig({
+                                                                        textBillingConfiguration: {
+                                                                            ...current,
+                                                                            storyBibleCapacity: {
+                                                                                ...(current.storyBibleCapacity || {}),
+                                                                                maximumInputCharacters: value === null || value === undefined ? null : Math.floor(Number(value)),
+                                                                            },
+                                                                        },
+                                                                    });
+                                                                }}
+                                                            />
+                                                        </label>
+                                                        <label className="block">
+                                                            <span className="mb-1 block text-xs text-[var(--studio-muted)]">预留输出 Token</span>
+                                                            <InputNumber
+                                                                min={512}
+                                                                precision={0}
+                                                                className="w-full!"
+                                                                placeholder={String(DEFAULT_STORY_BIBLE_CAPACITY.maximumOutputTokens)}
+                                                                value={editingModelConfig.textBillingConfiguration?.storyBibleCapacity?.maximumOutputTokens ?? undefined}
+                                                                onChange={(value) => {
+                                                                    const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                                    updateEditingModelConfig({
+                                                                        textBillingConfiguration: {
+                                                                            ...current,
+                                                                            storyBibleCapacity: {
+                                                                                ...(current.storyBibleCapacity || {}),
+                                                                                maximumOutputTokens: value === null || value === undefined ? null : Math.floor(Number(value)),
+                                                                            },
+                                                                        },
+                                                                    });
+                                                                }}
+                                                            />
+                                                        </label>
+                                                        <label className="block">
+                                                            <span className="mb-1 block text-xs text-[var(--studio-muted)]">最大补分析次数</span>
+                                                            <InputNumber
+                                                                min={0}
+                                                                precision={0}
+                                                                className="w-full!"
+                                                                placeholder={String(DEFAULT_STORY_BIBLE_CAPACITY.maximumSupplementCalls)}
+                                                                value={editingModelConfig.textBillingConfiguration?.storyBibleCapacity?.maximumSupplementCalls ?? undefined}
+                                                                onChange={(value) => {
+                                                                    const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                                    updateEditingModelConfig({
+                                                                        textBillingConfiguration: {
+                                                                            ...current,
+                                                                            storyBibleCapacity: {
+                                                                                ...(current.storyBibleCapacity || {}),
+                                                                                maximumSupplementCalls: value === null || value === undefined ? null : Math.floor(Number(value)),
+                                                                            },
+                                                                        },
+                                                                    });
+                                                                }}
+                                                            />
+                                                        </label>
+                                                    </div>
+                                                ),
+                                            },
+                                        ]}
+                                    />
                                 </section>
                             ) : (
                                 <section className="space-y-4 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
@@ -3024,6 +3237,7 @@ function cloneModelConfig(config: ServerModelConfig): ServerModelConfig {
         imageSizeMappings: config.modelType === "image" ? cloneImageSizeMappings(config.imageSizeMappings) : null,
         videoBillingConfiguration: config.modelType === "video" ? cloneVideoBillingConfiguration(config.videoBillingConfiguration || createVideoBillingConfiguration()) : null,
         imageBillingConfiguration: config.modelType === "image" && config.imageBillingConfiguration ? { resolutionPrices: { ...(config.imageBillingConfiguration.resolutionPrices || {}) } } : null,
+        textBillingConfiguration: config.modelType === "text" ? normalizeTextBillingConfiguration(config.textBillingConfiguration) || createTextBillingConfiguration() : null,
     };
 }
 
@@ -3073,8 +3287,11 @@ function normalizeModelConfigForSave(config: ServerModelConfig): ServerModelConf
     return {
         ...config,
         capabilities,
+        creditCost: config.modelType === "text" ? "0" : config.creditCost,
+        creditUnit: config.modelType === "text" ? "token" : config.creditUnit,
         videoBillingConfiguration,
         imageBillingConfiguration: config.modelType === "image" ? normalizeImageBillingConfiguration(config.imageBillingConfiguration) : null,
+        textBillingConfiguration: config.modelType === "text" ? (normalizeTextBillingConfiguration(config.textBillingConfiguration) || createTextBillingConfiguration()) : null,
         isCustomModel: config.isCustomModel && config.modelType !== "text",
         convertImageSizeToPixels: config.modelType === "image" && Boolean(config.convertImageSizeToPixels),
         imageSizeMappings: config.modelType === "image" ? normalizeImageSizeMappings(config.imageSizeMappings) : null,
@@ -3108,7 +3325,7 @@ function createDraftModelConfig(channelId: string, modelName: string, modelType:
         enabled: true,
         sortOrder: 0,
         creditCost: 0,
-        creditUnit: "generation",
+        creditUnit: modelType === "text" ? "token" : "generation",
         thinkingEnabled: true,
         reasoningEffort: "high",
         requestConcurrency: 1,
@@ -3117,6 +3334,7 @@ function createDraftModelConfig(channelId: string, modelName: string, modelType:
         customBodyParameters: {},
         videoBillingConfiguration: modelType === "video" ? createVideoBillingConfiguration() : null,
         imageBillingConfiguration: null,
+        textBillingConfiguration: modelType === "text" ? createTextBillingConfiguration() : null,
         displayName: null,
         modelIcon: null,
         description: null,
@@ -3142,6 +3360,9 @@ function sameValue(first: unknown, second: unknown) {
 
 /** 返回模型列表行的紧凑计费摘要（如「按秒 · 3~15秒」或「1 积分/次」）。 */
 function formatModelBillingSummary(config: ServerModelConfig, translator: typeof translate) {
+    if (config.modelType === "text") {
+        return formatTextBillingRate(config.textBillingConfiguration);
+    }
     if (config.modelType === "video") {
         const billing = config.videoBillingConfiguration;
         if (!billing) return "";
@@ -3175,7 +3396,8 @@ function sameModelConfigForUpdate(first: ServerModelConfig, second: ServerModelC
         sameValue(first.customBodyParameters, second.customBodyParameters) &&
         sameValue(first.customModelConfig, second.customModelConfig) &&
         sameValue(first.videoBillingConfiguration, second.videoBillingConfiguration) &&
-        sameValue(first.imageBillingConfiguration, second.imageBillingConfiguration)
+        sameValue(first.imageBillingConfiguration, second.imageBillingConfiguration) &&
+        sameValue(first.textBillingConfiguration || null, second.textBillingConfiguration || null)
     );
 }
 

@@ -951,5 +951,7 @@
     "viewText": "查看",
     "viewTextDetails": "弹窗放大查看文本",
     "textCopied": "文本已复制",
-    "emptyTextContent": "暂无文本内容"
+    "emptyTextContent": "暂无文本内容",
+    "emptyCanvasHintTitle": "右键画布开始创作",
+    "emptyCanvasHintDescription": "或使用底部工具栏添加节点、拖拽上传与唤起 Nana 助手"
 }

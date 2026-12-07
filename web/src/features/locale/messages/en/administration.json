@@ -92,6 +92,7 @@
   "all": "All",
   "generateImage": "Generate image",
   "generateVideo": "Generate video",
+  "generateText": "Text / Agent",
   "failedToLoadCreditData": "Failed to load credit data",
   "reload": "Reload",
   "usageStatistics": "Usage statistics",

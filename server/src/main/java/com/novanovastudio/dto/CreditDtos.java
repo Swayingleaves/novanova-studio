@@ -184,7 +184,20 @@ public final class CreditDtos {
                                              String reason,
                                              @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal balanceAfter,
                                              Long invitedUserId,
-                                             String createdAt) {
+                                             String createdAt,
+                                             Long inputTokens,
+                                             Long outputTokens,
+                                             Long cachedTokens,
+                                             Boolean tokenEstimated) {
+        /** 兼容不包含 Token 明细的旧构造调用。 */
+        public AdminCreditTransactionItem(Long id, Long userId, String username, String nickname, String email,
+                                          String transactionType, String direction, String generationType, String model,
+                                          String generationSource, BigDecimal changeAmount, String reason,
+                                          BigDecimal balanceAfter, Long invitedUserId, String createdAt) {
+            this(id, userId, username, nickname, email, transactionType, direction, generationType, model,
+                    generationSource, changeAmount, reason, balanceAfter, invitedUserId, createdAt,
+                    null, null, null, null);
+        }
     }
 
     /**
@@ -221,7 +234,18 @@ public final class CreditDtos {
                                             String reason,
                                             @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal balanceAfter,
                                             Long invitedUserId,
-                                            String createdAt) {
+                                            String createdAt,
+                                            Long inputTokens,
+                                            Long outputTokens,
+                                            Long cachedTokens,
+                                            Boolean tokenEstimated) {
+        /** 兼容不包含 Token 明细的旧构造调用。 */
+        public UserCreditTransactionItem(Long id, String transactionType, String direction, String generationType,
+                                         String model, String generationSource, BigDecimal changeAmount, String reason,
+                                         BigDecimal balanceAfter, Long invitedUserId, String createdAt) {
+            this(id, transactionType, direction, generationType, model, generationSource, changeAmount, reason,
+                    balanceAfter, invitedUserId, createdAt, null, null, null, null);
+        }
     }
 
     /**

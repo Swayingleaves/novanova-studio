@@ -3,9 +3,9 @@ import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import { currentLanguageTag } from "@/features/locale/translate";
 
 import { translateMessage as translate } from "@/features/locale/translate";
-import { CalendarCheck, Coins, Gift, Image as ImageIcon, RotateCcw, ShoppingCart, Sparkles, TimerOff, UserCog, UserPlus, Video } from "lucide-react";
+import { CalendarCheck, Coins, Gift, Image as ImageIcon, MessageSquareText, RotateCcw, ShoppingCart, Sparkles, TimerOff, UserCog, UserPlus, Video } from "lucide-react";
 
-import type { ServerCreditDirection, ServerCreditDistributionItem, ServerCreditSource, ServerCreditTransactionType, ServerGenerationSource, ServerUserCreditTransaction } from "@/services/api/server";
+import type { ServerAiTaskType, ServerCreditDirection, ServerCreditDistributionItem, ServerCreditSource, ServerCreditTransactionType, ServerGenerationSource, ServerUserCreditTransaction } from "@/services/api/server";
 
 export const CREDIT_TRANSACTION_PAGE_SIZE = 20;
 
@@ -66,6 +66,12 @@ export const createCreditSourceOptions = (translator: typeof translate = transla
             return translator("credits.videoGeneration");
         },
         value: "video",
+    },
+    {
+        get label() {
+            return translator("credits.textGeneration");
+        },
+        value: "text",
     },
     {
         get label() {
@@ -136,8 +142,10 @@ type ChartDataItem = {
  * @param generationType 图片或视频任务类型
  * @return 中文任务类型文案
  */
-export function generationTypeLabel(generationType: "image" | "video") {
-    return generationType === "video" ? translate("credits.videoGeneration") : translate("credits.imageGeneration");
+export function generationTypeLabel(generationType: ServerAiTaskType) {
+    if (generationType === "video") return translate("credits.videoGeneration");
+    if (generationType === "text") return translate("credits.textGeneration");
+    return translate("credits.imageGeneration");
 }
 
 /**
@@ -147,7 +155,12 @@ export function generationTypeLabel(generationType: "image" | "video") {
  * @return 对应的 lucide 图标组件
  */
 export function creditTransactionIcon(transaction: Pick<ServerUserCreditTransaction, "transactionType" | "generationType">) {
-    if (transaction.transactionType === "task_charge") return transaction.generationType === "video" ? Video : ImageIcon;
+    if (transaction.transactionType === "token_charge") return MessageSquareText;
+    if (transaction.transactionType === "task_charge") {
+        if (transaction.generationType === "video") return Video;
+        if (transaction.generationType === "text") return MessageSquareText;
+        return ImageIcon;
+    }
     if (transaction.transactionType === "task_refund") return RotateCcw;
     if (transaction.transactionType === "card_redeem") return Coins;
     if (transaction.transactionType === "admin_adjustment") return UserCog;
@@ -169,6 +182,7 @@ export function creditTransactionTypeLabel(transactionType: ServerCreditTransact
     if (transactionType === "storage_purchase") return translate("storage.permanentExpansion");
     if (transactionType === "storage_charge") return translate("storage.historicalMonthlyStorage");
     if (transactionType === "task_charge") return translate("credits.taskCharge");
+    if (transactionType === "token_charge") return translate("credits.tokenCharge");
     if (transactionType === "task_refund") return translate("credits.taskRefund");
     if (transactionType === "admin_adjustment") return translate("credits.adminAdjustment");
     if (transactionType === "card_redeem") return translate("credits.redeemCode");
@@ -218,7 +232,29 @@ function operationReasonLabel(reason: string | null | undefined) {
  * @param reason 变动原因
  * @return 详情文案
  */
-export function creditTransactionDetail(transactionType: ServerCreditTransactionType, generationType: "image" | "video" | null, model: string | null, reason: string | null | undefined) {
+export function creditTransactionDetail(
+    transactionType: ServerCreditTransactionType,
+    generationType: ServerAiTaskType | null,
+    model: string | null,
+    reason: string | null | undefined,
+    tokenMeta?: Pick<ServerUserCreditTransaction, "inputTokens" | "outputTokens" | "cachedTokens" | "tokenEstimated" | "generationSource">,
+) {
+    if (transactionType === "token_charge") {
+        const typeLabel = generationTypeLabel(generationType ?? "text");
+        const sourcePart = tokenMeta?.generationSource ? generationSourceLabel(tokenMeta.generationSource) : "";
+        const header = [typeLabel, sourcePart, model].filter(Boolean).join(" · ");
+        const hasTokens = tokenMeta?.inputTokens != null || tokenMeta?.outputTokens != null;
+        if (!hasTokens) return header || operationReasonLabel(reason);
+        const tokenParts = [
+            `输入 ${Number(tokenMeta?.inputTokens || 0).toLocaleString("zh-CN")}`,
+            `输出 ${Number(tokenMeta?.outputTokens || 0).toLocaleString("zh-CN")}`,
+        ];
+        if ((tokenMeta?.cachedTokens ?? 0) > 0) {
+            tokenParts.push(`缓存 ${Number(tokenMeta?.cachedTokens || 0).toLocaleString("zh-CN")}`);
+        }
+        const suffix = tokenMeta?.tokenEstimated ? " · 估算" : "";
+        return `${header}（${tokenParts.join(" / ")}${suffix}）`;
+    }
     if (transactionType === "task_charge" || transactionType === "task_refund") {
         const typeLabel = generationType ? generationTypeLabel(generationType) : "";
         const detail = model ? `${typeLabel} · ${model}` : typeLabel;
@@ -238,11 +274,14 @@ export function generationSourceLabel(generationSource: ServerGenerationSource |
     if (generationSource === "videoPage") return translate("credits.videoCreation");
     if (generationSource === "canvas") return translate("credits.infiniteCanvas");
     if (generationSource === "storyboard") return translate("credits.storyboardScript");
+    if (generationSource === "script") return translate("credits.scriptCreation");
+    if (generationSource === "comicDrama") return translate("credits.comicDramaCreation");
+    if (generationSource === "drama") return translate("credits.dramaCreation");
     return translate("credits.notRecorded");
 }
 
 /**
- * 规范化图片与视频消耗分布，保证图表顺序稳定。
+ * 规范化图片、视频与文本 / Agent 消耗分布，保证图表顺序稳定。
  *
  * @param items 后端任务类型消耗分布
  * @return 可直接用于图表的非零数据
@@ -252,6 +291,7 @@ export function normalizeGenerationDistribution(items: ServerCreditDistributionI
     return [
         { name: translate("credits.imageGeneration"), value: Number(consumedCreditsByType.get("image") || 0) },
         { name: translate("credits.videoGeneration"), value: Number(consumedCreditsByType.get("video") || 0) },
+        { name: translate("credits.textGeneration"), value: Number(consumedCreditsByType.get("text") || 0) },
     ].filter((item) => creditAmount(item.value).greaterThan(0));
 }
 

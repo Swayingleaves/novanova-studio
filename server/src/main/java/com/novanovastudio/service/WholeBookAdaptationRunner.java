@@ -6,6 +6,8 @@ import com.novanovastudio.common.CreditAmounts;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.agent.TokenBillingContext;
+import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.NovelAdaptationDtos;
@@ -179,7 +181,7 @@ public class WholeBookAdaptationRunner {
                     + "不写入正式大纲或分集，不逐条复述事件，故事时间不确定时必须标注。");
             input.put("context", Map.of("facts", batch, "settings", job.settings()));
             return scriptAgentService.callWholeBookUnit(job.userId(), operationId, job.modelValue(),
-                            input, WholeBookAdaptationDtos.Material.class)
+                            input, WholeBookAdaptationDtos.Material.class, billingContext(job, operationId))
                     .map(material -> {
                         WholeBookAdaptationPlanner.require(material != null && material.summary() != null
                                 && !material.summary().isBlank(), "素材摘要不能为空");
@@ -204,7 +206,7 @@ public class WholeBookAdaptationRunner {
                     + "recommendedEpisodes 是建议集数，最终集数由用户确认。");
             input.put("context", context);
             return scriptAgentService.callWholeBookUnit(job.userId(), operationId, job.modelValue(),
-                            input, WholeBookAdaptationDtos.Strategy.class)
+                            input, WholeBookAdaptationDtos.Strategy.class, billingContext(job, operationId))
                     .map(strategy -> {
                         WholeBookAdaptationPlanner.validateStrategy(strategy, sourceKeys);
                         return JSON.parseObject(JSON.toJSONString(strategy));
@@ -216,7 +218,7 @@ public class WholeBookAdaptationRunner {
                 + "只描述主线推进、关键转折与人物变化，不新增未提供的情节。");
         input.put("context", context);
         return scriptAgentService.callWholeBookUnit(job.userId(), operationId, job.modelValue(),
-                        input, WholeBookAdaptationDtos.Material.class)
+                        input, WholeBookAdaptationDtos.Material.class, billingContext(job, operationId))
                 .map(merged -> {
                     WholeBookAdaptationPlanner.require(merged != null && merged.summary() != null
                             && !merged.summary().isBlank(), "归并摘要不能为空");
@@ -300,7 +302,7 @@ public class WholeBookAdaptationRunner {
                                                 "contentType", options.format(),
                                                 "targetEpisodeCount", totalEpisodeCount,
                                                 "targetDurationSeconds", totalDurationSeconds))),
-                                ScriptDtos.GeneratedOverviewDraft.class)
+                                ScriptDtos.GeneratedOverviewDraft.class, billingContext(job, unit.key()))
                         .flatMap(generated -> {
                             JSONObject data = JSON.parseObject(JSON.toJSONString(generated.draftData()));
                             // 改编形式、目标集数与全剧总时长由用户设置决定，模型不需要也不应该改写。
@@ -316,7 +318,7 @@ public class WholeBookAdaptationRunner {
                 return scriptAgentService.callWholeBookUnit(job.userId(), unit.key(), job.modelValue(),
                                 draftInput("outline", "outline", instruction,
                                         planningContext(job, workflow, Map.of("sources", sources))),
-                                ScriptDtos.GeneratedOutlineDraft.class)
+                                ScriptDtos.GeneratedOutlineDraft.class, billingContext(job, unit.key()))
                         .flatMap(generated -> saveDraft(job, workflow, unit, "outline", "outline", instruction,
                                 JSON.parseObject(JSON.toJSONString(assignOutlineIds(generated.draftData()))), true));
             }
@@ -328,7 +330,7 @@ public class WholeBookAdaptationRunner {
                 return scriptAgentService.callWholeBookUnit(job.userId(), unit.key(), job.modelValue(),
                                 draftInput("characters", "characters", instruction,
                                         planningContext(job, workflow, Map.of("facts", batch))),
-                                ScriptDtos.GeneratedCharacterDraft.class)
+                                ScriptDtos.GeneratedCharacterDraft.class, billingContext(job, unit.key()))
                         .flatMap(generated -> saveDraft(job, workflow, unit, "characters", "characters", instruction,
                                 JSON.parseObject(JSON.toJSONString(assignRelationIds(generated.draftData()))), true));
             }
@@ -340,7 +342,7 @@ public class WholeBookAdaptationRunner {
                 return scriptAgentService.callWholeBookUnit(job.userId(), unit.key(), job.modelValue(),
                                 draftInput("world", "world", instruction,
                                         planningContext(job, workflow, Map.of("facts", batch))),
-                                ScriptDtos.GeneratedWorldDraft.class)
+                                ScriptDtos.GeneratedWorldDraft.class, billingContext(job, unit.key()))
                         .map(generated -> {
                             ScriptDtos.WorldDraft draft = generated.draftData();
                             return JSONObject.of("worldSetting",
@@ -368,7 +370,7 @@ public class WholeBookAdaptationRunner {
                         Map.of("events", factModels(facts, factIds, WholeBookAdaptationPlanner.EVENT_PREFIX),
                                 "episodes", episodes)));
                 return scriptAgentService.callWholeBookUnit(job.userId(), unit.key(), job.modelValue(),
-                                input, WholeBookAdaptationDtos.Assignment.class)
+                                input, WholeBookAdaptationDtos.Assignment.class, billingContext(job, unit.key()))
                         .map(assignment -> {
                             // 先把批内序号还原为真实标识，再按真实范围校验遗漏与越界。
                             Assignment resolved = WholeBookAdaptationPlanner.resolveAssignment(assignment, factIds, arcSlots);
@@ -398,7 +400,7 @@ public class WholeBookAdaptationRunner {
                                 draftInput("episodePlan", "episodes", instruction, planningContext(job, workflow,
                                         Map.of("episodes", episodeSlots(arcSlots, duration),
                                                 "assignments", assignments))),
-                                ScriptDtos.GeneratedEpisodePlanDraft.class)
+                                ScriptDtos.GeneratedEpisodePlanDraft.class, billingContext(job, unit.key()))
                         .flatMap(generated -> {
                             // 分集身份、集号与时长以服务端固定槽位为准，模型只负责填写内容。
                             List<ScriptDtos.EpisodeSummary> resolved = WholeBookAdaptationPlanner
@@ -611,7 +613,21 @@ public class WholeBookAdaptationRunner {
     }
 
     /**
-     * 记录失败原因并退还本阶段未完成单元的预扣积分。
+     * 构造全书改编单步调用的按Token实时计费上下文。
+     */
+    private TokenBillingContext billingContext(NovelAdaptationJobRepository.Job job, String operationId) {
+        return new TokenBillingContext(
+                job.userId(),
+                "script",
+                WholeBookAdaptationService.OPERATION_NAME,
+                operationId,
+                new TokenUsageAccumulator(),
+                delta -> jobRepository.addCredits(job.id(), delta)
+                        .subscribe(null, error -> log.error("累计全书改编任务积分失败: jobId={}", job.id(), error)));
+    }
+
+    /**
+     * 记录失败原因；按Token实时扣费后不再退回已扣费用。
      *
      * @param jobId String 任务标识
      * @param error Throwable 失败原因
@@ -623,34 +639,12 @@ public class WholeBookAdaptationRunner {
         return jobRepository.find(jobId).flatMap(job -> {
             if (!"running".equals(job.status())) return Mono.<Void>empty();
             String message = truncate(error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage());
-            return Mono.zip(repository.find(jobId), repository.units(jobId).collectList())
-                    .flatMap(input -> {
-                        List<WholeBookAdaptationRepository.Unit> units = input.getT2();
+            return repository.units(jobId).collectList()
+                    .flatMap(units -> {
                         int completed = (int) units.stream().filter(unit -> unit.output() != null).count();
-                        // 只结算真实持久化的成功单元，草稿保存与进度更新之间的中断不会重复扣费。
-                        Set<String> charges = new HashSet<>(units.stream()
-                                .map(WholeBookAdaptationRepository.Unit::chargeId).toList());
-                        return transactionalOperator.transactional(jobRepository
-                                        .finish(jobId, "failed", message, completed)
-                                        .flatMap(finished -> finished
-                                                ? refundUnfinished(job, units, input.getT1().unitPrice(), charges)
-                                                : Mono.<Void>empty()));
+                        return jobRepository.finish(jobId, "failed", message, completed).then();
                     });
         });
-    }
-
-    /** 按每个预扣标识下未完成的单元数退回积分。 */
-    private Mono<Void> refundUnfinished(NovelAdaptationJobRepository.Job job,
-                                        List<WholeBookAdaptationRepository.Unit> units, BigDecimal unitPrice,
-                                        Set<String> charges) {
-        if (CreditAmounts.of(unitPrice).compareTo(CreditAmounts.of(0)) <= 0) return Mono.empty();
-        return Flux.fromIterable(charges).concatMap(chargeId -> {
-            int unfinished = (int) units.stream()
-                    .filter(unit -> chargeId.equals(unit.chargeId()) && unit.output() == null).count();
-            return unfinished == 0 ? Mono.empty()
-                    : creditService.refundOperation(job.userId(), chargeId,
-                            WholeBookAdaptationService.OPERATION_NAME, CreditAmounts.multiply(unitPrice, unfinished));
-        }).then();
     }
 
     /** 截断失败原因，避免超出列长度。 */

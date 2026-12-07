@@ -1,0 +1,972 @@
+package com.novanovastudio.agent;
+
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.agent.CanvasAgenticTools.ConfiguredModelOption;
+import com.novanovastudio.agent.dto.AgentAction;
+import com.novanovastudio.agent.dto.AgentChatRequest;
+import com.novanovastudio.agent.dto.AgentEvent;
+import com.novanovastudio.agent.dto.AgentMessage;
+import com.novanovastudio.agent.dto.AgentSession;
+import com.novanovastudio.agent.dto.AgentTimelineItem;
+import com.novanovastudio.agent.dto.AgentWorkspaceDoc;
+import com.novanovastudio.agent.dto.CreationSettings;
+import com.novanovastudio.ai.VideoGenerationConstraintSupport;
+import com.novanovastudio.common.SystemMessage;
+import com.novanovastudio.dto.AiTaskDtos;
+import com.novanovastudio.dto.PersistenceDtos;
+import com.novanovastudio.dto.TokenUsageSummary;
+import com.novanovastudio.dto.VideoBillingConfiguration;
+import com.novanovastudio.dto.VideoGenerationConstraints;
+import com.novanovastudio.service.PersistenceService;
+import io.agentscope.core.ReActAgent;
+import io.agentscope.core.agent.RuntimeContext;
+import io.agentscope.core.event.AgentResultEvent;
+import io.agentscope.core.event.ExceedMaxItersEvent;
+import io.agentscope.core.event.TextBlockDeltaEvent;
+import io.agentscope.core.event.ThinkingBlockDeltaEvent;
+import io.agentscope.core.event.ThinkingBlockEndEvent;
+import io.agentscope.core.event.ThinkingBlockStartEvent;
+import io.agentscope.core.event.ToolCallEndEvent;
+import io.agentscope.core.event.ToolCallStartEvent;
+import io.agentscope.core.event.ToolResultEndEvent;
+import io.agentscope.core.message.AssistantMessage;
+import io.agentscope.core.message.GenerateReason;
+import io.agentscope.core.message.Msg;
+import io.agentscope.core.message.MsgRole;
+import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.message.ToolResultState;
+import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.message.UserMessage;
+import io.agentscope.core.model.Model;
+import io.agentscope.core.model.ToolSchema;
+import io.agentscope.core.tool.Toolkit;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+import reactor.core.publisher.Mono;
+
+/**
+ * 通用多轮 ReAct Agent 执行引擎。
+ * <p>
+ * 封装 AgentScope {@link ReActAgent#streamEvents} 推理循环、思考过程推送、工具批次聚合、
+ * {@code ask_user_questions} 断点挂起与恢复、会话时间线及历史消息持久化，
+ * 供画布、图片、视频及后续创作工作台共享复用。
+ */
+@Component
+@RequiredArgsConstructor
+@Slf4j
+public class AgenticLoopRunner {
+
+    private final AgentSessionService sessionService;
+    private final AgentEventEmitter eventEmitter;
+    private final AgentExecutionRegistry executionRegistry;
+    private PersistenceService persistenceService;
+
+    /**
+     * 注入持久化服务，用于读取当前项目已启用的渠道与生成模型目录。
+     *
+     * @param persistenceService PersistenceService 持久化服务（单元测试未注入时可为空）
+     */
+    @Autowired(required = false)
+    public void setPersistenceService(PersistenceService persistenceService) {
+        this.persistenceService = persistenceService;
+    }
+
+    /**
+     * 执行单轮 ReAct 流式循环，返回完成/等待确认/已取消/失败终态。
+     *
+     * @param spec LoopSpec 执行参数规格
+     * @return Mono<TurnOutcome> 本回合终态
+     */
+    public Mono<TurnOutcome> executeLoop(LoopSpec spec) {
+        TimelineRecorder recorder = spec.recorder();
+        AtomicReference<ReActAgent> agentRef = new AtomicReference<>();
+        ReActAgent agent = ReActAgent.builder()
+                .name(spec.agentName())
+                .sysPrompt(spec.sysPrompt())
+                .model(spec.model())
+                .toolkit(spec.toolkit())
+                .stateStore(spec.stateStore())
+                .maxIters(spec.maxIters())
+                .build();
+        agentRef.set(agent);
+
+        RuntimeContext runtimeContext = RuntimeContext.builder()
+                .sessionId(spec.session().id())
+                .userId(String.valueOf(spec.userId()))
+                .build();
+
+        String assistantMessageId = UUID.randomUUID().toString();
+        AtomicReference<Msg> finalResultRef = new AtomicReference<>();
+        StringBuilder finalTextBuffer = new StringBuilder();
+        Map<String, Long> thinkingStarts = new ConcurrentHashMap<>();
+        Map<String, ToolBatchTracker> activeBatches = new ConcurrentHashMap<>();
+        Map<String, ToolBatchTracker> batchesByCallId = new ConcurrentHashMap<>();
+        Set<String> emittedToolIds = Collections.synchronizedSet(new LinkedHashSet<>());
+        Set<String> dedicatedCardTools = spec.dedicatedCardTools() == null
+                ? Set.of("ask_user_questions") : spec.dedicatedCardTools();
+
+        return agent.streamEvents(spec.inputMsgs(), runtimeContext)
+                .timeout(Duration.ofMinutes(15))
+                .doOnNext(event -> {
+                    if (executionRegistry.isCancelRequested(spec.session().id())) {
+                        agent.interrupt(runtimeContext);
+                        return;
+                    }
+                    handleAgentEvent(
+                            spec.userId(), spec.session().id(), assistantMessageId, event,
+                            dedicatedCardTools, spec.maxIters(), spec.maxItersNotice(),
+                            recorder, thinkingStarts, activeBatches, batchesByCallId, emittedToolIds,
+                            finalTextBuffer, finalResultRef);
+                })
+                .then(Mono.defer(() -> {
+                    flushUnfinishedToolBatches(spec.userId(), spec.session().id(), activeBatches, recorder);
+                    return finalizeTurn(spec, assistantMessageId, finalResultRef.get(), finalTextBuffer.toString());
+                }))
+                .onErrorResume(error -> {
+                    if (executionRegistry.isCancelRequested(spec.session().id())) {
+                        return sessionService.updateSessionTimeline(spec.userId(), spec.session().id(), recorder.snapshot())
+                                .thenReturn(TurnOutcome.canceled("已停止生成"));
+                    }
+                    log.error("ReAct Agent 执行异常: agent={}, sessionId={}, requestId={}",
+                            spec.agentName(), spec.session().id(), spec.requestId(), error);
+                    return sessionService.updateSessionTimeline(spec.userId(), spec.session().id(), recorder.snapshot())
+                            .thenReturn(TurnOutcome.failed(error.getMessage() == null ? "执行失败" : error.getMessage()));
+                })
+                .doFinally(signal -> {
+                    ReActAgent created = agentRef.get();
+                    if (created != null) {
+                        created.close();
+                    }
+                });
+    }
+
+    private void handleAgentEvent(
+            Long userId,
+            String sessionId,
+            String assistantMessageId,
+            io.agentscope.core.event.AgentEvent event,
+            Set<String> dedicatedCardTools,
+            int maxIters,
+            String maxItersNotice,
+            TimelineRecorder recorder,
+            Map<String, Long> thinkingStarts,
+            Map<String, ToolBatchTracker> activeBatches,
+            Map<String, ToolBatchTracker> batchesByCallId,
+            Set<String> emittedToolIds,
+            StringBuilder finalTextBuffer,
+            AtomicReference<Msg> finalResultRef) {
+        if (event instanceof ThinkingBlockStartEvent startEvent) {
+            String thoughtId = startEvent.getReplyId() + ":" + startEvent.getBlockId();
+            thinkingStarts.put(thoughtId, System.nanoTime());
+            recorder.ensureThinking(thoughtId);
+        } else if (event instanceof ThinkingBlockDeltaEvent deltaEvent) {
+            String thoughtId = deltaEvent.getReplyId() + ":" + deltaEvent.getBlockId();
+            String delta = deltaEvent.getDelta();
+            if (StringUtils.hasLength(delta)) {
+                recorder.appendThinking(thoughtId, delta);
+                eventEmitter.emit(userId, AgentEvent.thoughtDelta(sessionId, thoughtId, delta));
+            }
+        } else if (event instanceof ThinkingBlockEndEvent endEvent) {
+            String thoughtId = endEvent.getReplyId() + ":" + endEvent.getBlockId();
+            Long startedAt = thinkingStarts.remove(thoughtId);
+            int durationMs = startedAt == null ? 0
+                    : (int) Math.min(Integer.MAX_VALUE, TimeUnit.NANOSECONDS.toMillis(Math.max(0L, System.nanoTime() - startedAt)));
+            recorder.finishThinking(thoughtId, durationMs);
+            eventEmitter.emit(userId, AgentEvent.thoughtComplete(sessionId, thoughtId, durationMs));
+        } else if (event instanceof ToolCallStartEvent toolStart) {
+            String toolName = toolStart.getToolCallName();
+            if (!dedicatedCardTools.contains(toolName)) {
+                String callId = toolStart.getToolCallId();
+                if (emittedToolIds.add("start:" + callId)) {
+                    ToolBatchTracker batch = activeBatches.computeIfAbsent(
+                            toolStart.getReplyId(), id -> new ToolBatchTracker("batch-" + id));
+                    batchesByCallId.put(callId, batch);
+                    batch.addTool(callId, toolName);
+                    String summary = "正在执行 " + batch.size() + " 个工具";
+                    List<Map<String, Object>> snapshot = batch.snapshot();
+                    recorder.upsertToolBatch(batch.batchId(), "running", summary, snapshot);
+                    eventEmitter.emit(userId, AgentEvent.toolBatch(sessionId, batch.batchId(), "running", summary, snapshot));
+                }
+            }
+        } else if (event instanceof ToolCallEndEvent) {
+            // 工具调用参数接收完毕，等待实际执行结束再刷新状态。
+        } else if (event instanceof ToolResultEndEvent toolResult) {
+            String toolName = toolResult.getToolCallName();
+            if (!dedicatedCardTools.contains(toolName)) {
+                ToolBatchTracker batch = batchesByCallId.getOrDefault(
+                        toolResult.getToolCallId(), activeBatches.get(toolResult.getReplyId()));
+                if (batch != null) {
+                    String status = toolResult.getState() == ToolResultState.ERROR || toolResult.getState() == ToolResultState.DENIED
+                            ? "error" : "done";
+                    batch.finishTool(toolResult.getToolCallId(), status);
+                    if (batch.allFinished()) {
+                        String batchStatus = batch.hasError() ? "error" : "done";
+                        String summary = "已执行 " + batch.size() + " 个工具";
+                        List<Map<String, Object>> snapshot = batch.snapshot();
+                        recorder.upsertToolBatch(batch.batchId(), batchStatus, summary, snapshot);
+                        eventEmitter.emit(userId, AgentEvent.toolBatch(sessionId, batch.batchId(), batchStatus, summary, snapshot));
+                    }
+                }
+            }
+        } else if (event instanceof TextBlockDeltaEvent textDelta) {
+            String delta = textDelta.getDelta();
+            if (StringUtils.hasLength(delta)) {
+                finalTextBuffer.append(delta);
+                eventEmitter.emit(userId, AgentEvent.textDelta(sessionId, assistantMessageId, delta));
+            }
+        } else if (event instanceof ExceedMaxItersEvent) {
+            String notice = StringUtils.hasText(maxItersNotice)
+                    ? maxItersNotice
+                    : "已达到最大推理步数上限（" + maxIters + " 步），请查看当前成果。";
+            recorder.appendNotice(notice);
+        } else if (event instanceof AgentResultEvent resultEvent) {
+            finalResultRef.set(resultEvent.getResult());
+        }
+    }
+
+    private void flushUnfinishedToolBatches(
+            Long userId,
+            String sessionId,
+            Map<String, ToolBatchTracker> activeBatches,
+            TimelineRecorder recorder) {
+        for (ToolBatchTracker batch : activeBatches.values()) {
+            if (!batch.allFinished()) {
+                batch.finishRemaining("done");
+                String batchStatus = batch.hasError() ? "error" : "done";
+                String summary = "已执行 " + batch.size() + " 个工具";
+                List<Map<String, Object>> snapshot = batch.snapshot();
+                recorder.upsertToolBatch(batch.batchId(), batchStatus, summary, snapshot);
+                eventEmitter.emit(userId, AgentEvent.toolBatch(sessionId, batch.batchId(), batchStatus, summary, snapshot));
+            }
+        }
+    }
+
+    private Mono<TurnOutcome> finalizeTurn(
+            LoopSpec spec,
+            String assistantMessageId,
+            Msg resultMsg,
+            String streamedText) {
+        Long userId = spec.userId();
+        AgentSession session = spec.session();
+        AgentChatRequest request = spec.request();
+        String requestId = spec.requestId();
+        TimelineRecorder recorder = spec.recorder();
+        TokenUsageAccumulator accumulator = spec.accumulator();
+        TokenUsageSummary tokenUsage = accumulator == null ? TokenUsageSummary.empty() : accumulator.snapshot();
+        TokenUsageSummary billableUsage = tokenUsage.callCount() > 0 ? tokenUsage : null;
+
+        if (executionRegistry.isCancelRequested(session.id())) {
+            return sessionService.updateSessionTimeline(userId, session.id(), recorder.snapshot())
+                    .thenReturn(TurnOutcome.canceled("已停止生成"));
+        }
+
+        if (resultMsg != null && resultMsg.getGenerateReason() == GenerateReason.TOOL_SUSPENDED) {
+            ToolUseBlock askTool = resultMsg.getContentBlocks(ToolUseBlock.class).stream()
+                    .filter(block -> "ask_user_questions".equals(block.getName()))
+                    .findFirst()
+                    .orElse(null);
+            if (askTool != null) {
+                List<Map<String, Object>> questions = normalizeQuestions(askTool.getInput(), spec.catalog());
+                String agentStateJson = spec.stateStore().exportAgentStateJson(String.valueOf(userId), session.id());
+                SuspendedStateSnapshot snapshot = new SuspendedStateSnapshot(
+                        requestId, askTool.getId(), questions, agentStateJson,
+                        session.skillIds(), request.skillIds(), request.skillId(),
+                        request.creationSettings(), request.approvalMode(),
+                        spec.suspendedCanvasSnapshot(),
+                        spec.suspendedAttachments());
+                recorder.recordAskUser(askTool.getId(), questions);
+                List<AgentTimelineItem> timelineSnapshot = recorder.snapshot();
+                return sessionService.updateSuspendedState(userId, session.id(), JSON.toJSONString(snapshot))
+                        .then(sessionService.updateSessionTimeline(userId, session.id(), timelineSnapshot))
+                        .then(Mono.fromRunnable(() -> eventEmitter.emit(userId,
+                                AgentEvent.askUserQuestion(session.id(), requestId, askTool.getId(), questions)
+                                        .withTokenUsage(billableUsage))))
+                        .thenReturn(TurnOutcome.waitingUser("等待用户确认"));
+            }
+        }
+
+        String rawReply = resultMsg != null && StringUtils.hasText(resultMsg.getTextContent())
+                ? resultMsg.getTextContent()
+                : streamedText;
+        SkillPromptActions.NormalizedReply normalized = SkillPromptActions.normalizeReply(rawReply);
+        String finalText = normalized.text();
+        if (!StringUtils.hasText(finalText) && resultMsg != null && resultMsg.getGenerateReason() == GenerateReason.MAX_ITERATIONS) {
+            finalText = StringUtils.hasText(spec.maxItersReply())
+                    ? spec.maxItersReply()
+                    : "已达到本轮最大执行步数，请查看当前已生成的成果。";
+        }
+        AgentAction action = normalized.choices() != null && !normalized.choices().isEmpty()
+                ? AgentAction.choice(normalized.choices())
+                : null;
+        recorder.recordFinalText(assistantMessageId, finalText, tokenUsage);
+        List<AgentTimelineItem> timelineSnapshot = recorder.snapshot();
+        String finalReplyCopy = finalText == null ? "" : finalText;
+        String metaJson = billableUsage != null ? JSONObject.of("tokenUsage", billableUsage).toJSONString() : null;
+        return sessionService.appendAssistantMessage(session.id(), assistantMessageId, finalReplyCopy, metaJson)
+                .then(sessionService.updateSessionTimeline(userId, session.id(), timelineSnapshot))
+                .then(Mono.fromRunnable(() -> eventEmitter.emit(userId,
+                        AgentEvent.taskComplete(session.id(), assistantMessageId, finalReplyCopy, action)
+                                .withTokenUsage(billableUsage))))
+                .thenReturn(TurnOutcome.completed("success", finalReplyCopy));
+    }
+
+    /** 为任意 ReAct Agent 注册标准的 ask_user_questions 多步追问挂起 Schema。 */
+    public static void registerAskUserQuestionsSchema(Toolkit toolkit) {
+        Map<String, Object> optionSchema = schema(Map.of(
+                "label", prop("string", "选项展示标题"),
+                "value", prop("string", "用户选中时返回的值"),
+                "description", prop("string", "可选的补充说明")),
+                List.of("label", "value"));
+        Map<String, Object> questionSchema = schema(Map.of(
+                "id", prop("string", "问题唯一编号，如 video_model"),
+                "question", prop("string", "向用户提问的明确问题"),
+                "multiple", prop("boolean", "是否允许多选，默认 false"),
+                "allowCustom", prop("boolean", "是否允许用户输入自定义方案，默认 true"),
+                "options", arrayProp("建议选项列表（2~4项，推荐项放第一项）", optionSchema)),
+                List.of("id", "question", "options"));
+
+        ToolSchema externalSchema = ToolSchema.builder()
+                .name("ask_user_questions")
+                .description("向用户发起结构化多步确认卡片（最多 5 题）并立即暂停等待用户回答。"
+                        + "适用于：缺少关键模型/尺寸参数、发现预算/时长超限或方案分歧、删除/覆盖重要内容前需拍板、多方案选型。"
+                        + "调用此工具后本轮将自动挂起，待用户点击「继续」后从断点携带回答恢复执行。")
+                .parameters(schema(Map.of(
+                        "questions", arrayProp("待用户确认的问题数组（1~5 题）", questionSchema)),
+                        List.of("questions")))
+                .build();
+        toolkit.registerSchema(externalSchema);
+    }
+
+    /** 将断点回答构造为回灌给 ReActAgent 的 Tool 消息。 */
+    public static Msg buildResumeQuestionMsg(String expectedCallId, boolean skipped, Object answers) {
+        String toolResultJson = JSON.toJSONString(Map.of(
+                "ok", true,
+                "skipped", skipped,
+                "answers", answers == null ? List.of() : answers));
+        ToolResultBlock answerBlock = ToolResultBlock.of(
+                expectedCallId, "ask_user_questions", TextBlock.builder().text(toolResultJson).build());
+        return Msg.builder()
+                .role(MsgRole.TOOL)
+                .content(List.of(answerBlock))
+                .build();
+    }
+
+    /** 读取已有会话消息转换为 AgentScope Msg 历史（跳过刚入库的当前用户消息以避免重复）。 */
+    public static List<Msg> buildHistoryMessages(AgentSession session, String currentUserMessage, int maxHistoryTurns) {
+        List<Msg> msgs = new ArrayList<>();
+        List<AgentMessage> persisted = session.messages() == null ? List.of() : session.messages();
+        int start = Math.max(0, persisted.size() - maxHistoryTurns);
+        int limit = persisted.size();
+        if (limit > 0 && "user".equals(persisted.get(limit - 1).role())
+                && currentUserMessage != null && currentUserMessage.equals(persisted.get(limit - 1).text())) {
+            limit--;
+        }
+        for (int i = start; i < limit; i++) {
+            AgentMessage msg = persisted.get(i);
+            if (!StringUtils.hasText(msg.text())) continue;
+            if ("user".equals(msg.role())) {
+                msgs.add(UserMessage.builder().content(List.of(TextBlock.builder().text(msg.text()).build())).build());
+            } else if ("assistant".equals(msg.role())) {
+                msgs.add(AssistantMessage.builder().content(List.of(TextBlock.builder().text(msg.text()).build())).build());
+            }
+        }
+        return msgs;
+    }
+
+    /** 加载平台当前已启用的渠道与图片/视频生成模型目录，避免模型幻觉不存在的模型。 */
+    public Mono<ConfiguredModelCatalog> loadConfiguredModelCatalog() {
+        if (persistenceService == null) {
+            return Mono.just(ConfiguredModelCatalog.NOT_LOADED);
+        }
+        return Mono.zip(
+                        persistenceService.getPlatformAiChannels().defaultIfEmpty(List.of()),
+                        persistenceService.getPlatformModelConfigs().defaultIfEmpty(List.of()))
+                .map(tuple -> new ConfiguredModelCatalog(true, buildConfiguredModelOptions(tuple.getT1(), tuple.getT2())))
+                .onErrorResume(err -> {
+                    log.warn("加载平台可选生成模型列表失败，降级继续执行: {}", err.getMessage());
+                    return Mono.just(ConfiguredModelCatalog.NOT_LOADED);
+                });
+    }
+
+    private List<ConfiguredModelOption> buildConfiguredModelOptions(
+            List<AiTaskDtos.AiChannelConfig> channels,
+            List<PersistenceDtos.ModelConfig> configs) {
+        if (channels == null || configs == null || channels.isEmpty() || configs.isEmpty()) {
+            return List.of();
+        }
+        Map<String, AiTaskDtos.AiChannelConfig> usableChannels = new LinkedHashMap<>();
+        for (AiTaskDtos.AiChannelConfig ch : channels) {
+            if (ch != null && StringUtils.hasText(ch.id())
+                    && ch.models() != null && !ch.models().isEmpty()
+                    && StringUtils.hasText(ch.baseUrl()) && StringUtils.hasText(ch.apiKey())) {
+                usableChannels.put(ch.id(), ch);
+            }
+        }
+        record SortableOption(boolean isDefault, int sortOrder, ConfiguredModelOption option) {}
+        List<SortableOption> collected = new ArrayList<>();
+        Set<String> seenIds = new LinkedHashSet<>();
+        for (PersistenceDtos.ModelConfig cfg : configs) {
+            if (cfg == null || Boolean.FALSE.equals(cfg.enabled())) continue;
+            String type = cfg.modelType() == null ? "" : cfg.modelType().trim().toLowerCase(Locale.ROOT);
+            if (!"video".equals(type) && !"image".equals(type)) continue;
+            AiTaskDtos.AiChannelConfig ch = usableChannels.get(cfg.channelId());
+            if (ch == null || !StringUtils.hasText(cfg.modelName()) || !ch.models().contains(cfg.modelName())) {
+                continue;
+            }
+            String modelId = cfg.channelId() + "::" + cfg.modelName();
+            if (!seenIds.add(modelId)) continue;
+            String display = StringUtils.hasText(cfg.displayName()) ? cfg.displayName().trim() : cfg.modelName();
+            String label = StringUtils.hasText(ch.name()) ? display + "（" + ch.name().trim() + "）" : display;
+            DurationRange range = resolveVideoDurationRange(type, cfg);
+            ConfiguredModelOption opt = new ConfiguredModelOption(
+                    modelId,
+                    cfg.modelName(),
+                    label,
+                    type,
+                    cfg.channelId(),
+                    ch.name() == null ? "" : ch.name(),
+                    Boolean.TRUE.equals(cfg.defaultModel()),
+                    cfg.capabilities() == null ? List.of() : cfg.capabilities(),
+                    range.minSeconds(),
+                    range.maxSeconds(),
+                    cfg.description() == null ? "" : cfg.description().trim());
+            collected.add(new SortableOption(
+                    opt.isDefault(),
+                    cfg.sortOrder() == null ? Integer.MAX_VALUE : cfg.sortOrder(),
+                    opt));
+        }
+        collected.sort(Comparator
+                .comparing(SortableOption::isDefault).reversed()
+                .thenComparingInt(SortableOption::sortOrder)
+                .thenComparing(item -> item.option().label(), String.CASE_INSENSITIVE_ORDER));
+        return collected.stream().map(SortableOption::option).toList();
+    }
+
+    private DurationRange resolveVideoDurationRange(String modelType, PersistenceDtos.ModelConfig cfg) {
+        if (!"video".equals(modelType)) {
+            return new DurationRange(null, null);
+        }
+        VideoBillingConfiguration billing = cfg.videoBillingConfiguration();
+        if (billing != null && (billing.minimumDurationSeconds() != null || billing.maximumDurationSeconds() != null)) {
+            return new DurationRange(billing.minimumDurationSeconds(), billing.maximumDurationSeconds());
+        }
+        Map<String, VideoGenerationConstraints> custom = Boolean.TRUE.equals(cfg.isCustomModel())
+                ? VideoGenerationConstraintSupport.constraintsByMode(cfg.customModelConfig()) : Map.of();
+        Integer min = null;
+        Integer max = null;
+        for (VideoGenerationConstraints c : custom.values()) {
+            if (c.minimumDurationSeconds() != null && (min == null || c.minimumDurationSeconds() < min)) {
+                min = c.minimumDurationSeconds();
+            }
+            if (c.maximumDurationSeconds() != null && (max == null || c.maximumDurationSeconds() > max)) {
+                max = c.maximumDurationSeconds();
+            }
+        }
+        return new DurationRange(min, max);
+    }
+
+    /** 构造注入大模型提示词的精简模型目录。 */
+    public static Map<String, Object> buildPromptModelDirectory(List<ConfiguredModelOption> options) {
+        List<Map<String, Object>> videoModels = new ArrayList<>();
+        List<Map<String, Object>> imageModels = new ArrayList<>();
+        for (ConfiguredModelOption opt : options) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("modelId", opt.modelId());
+            entry.put("label", opt.label());
+            entry.put("channelName", opt.channelName());
+            if (opt.isDefault()) entry.put("isDefault", true);
+            if (!opt.capabilities().isEmpty()) entry.put("capabilities", opt.capabilities());
+            if (opt.minSeconds() != null) entry.put("minSeconds", opt.minSeconds());
+            if (opt.maxSeconds() != null) entry.put("maxSeconds", opt.maxSeconds());
+            if (StringUtils.hasText(opt.description())) entry.put("description", opt.description());
+            if ("video".equals(opt.modelType())) {
+                videoModels.add(entry);
+            } else if ("image".equals(opt.modelType())) {
+                imageModels.add(entry);
+            }
+        }
+        Map<String, Object> directory = new LinkedHashMap<>();
+        directory.put("videoModels", videoModels);
+        directory.put("imageModels", imageModels);
+        return directory;
+    }
+
+    public static List<Map<String, Object>> normalizeQuestions(Map<String, Object> input, ConfiguredModelCatalog catalog) {
+        Object raw = input == null ? null : input.get("questions");
+        if (!(raw instanceof List<?> list)) {
+            return List.of();
+        }
+        List<Map<String, Object>> result = new ArrayList<>();
+        int max = Math.min(5, list.size());
+        for (int i = 0; i < max; i++) {
+            Map<?, ?> q = list.get(i) instanceof Map<?, ?> m ? m : Map.of();
+            String qText = str(q.get("question"));
+            if (!StringUtils.hasText(qText)) continue;
+            Map<String, Object> item = new LinkedHashMap<>();
+            String id = str(q.get("id"));
+            String effectiveId = StringUtils.hasText(id) ? id : "q_" + (i + 1);
+            item.put("id", effectiveId);
+            item.put("question", qText);
+            item.put("multiple", Boolean.TRUE.equals(q.get("multiple")));
+            item.put("allowCustom", !Boolean.FALSE.equals(q.get("allowCustom")));
+            List<Map<String, Object>> opts = new ArrayList<>();
+            if (q.get("options") instanceof List<?> rawOpts) {
+                for (Object rawOpt : rawOpts) {
+                    if (!(rawOpt instanceof Map<?, ?> om)) continue;
+                    String label = str(om.get("label"));
+                    String value = StringUtils.hasText(str(om.get("value"))) ? str(om.get("value")) : label;
+                    if (!StringUtils.hasText(label)) continue;
+                    Map<String, Object> opt = new LinkedHashMap<>();
+                    opt.put("label", label);
+                    opt.put("value", value);
+                    if (StringUtils.hasText(str(om.get("description")))) {
+                        opt.put("description", str(om.get("description")));
+                    }
+                    opts.add(opt);
+                }
+            }
+            item.put("options", normalizeModelQuestionOptions(effectiveId, qText, opts, catalog));
+            result.add(item);
+        }
+        return result;
+    }
+
+    private static List<Map<String, Object>> normalizeModelQuestionOptions(
+            String id,
+            String question,
+            List<Map<String, Object>> rawOptions,
+            ConfiguredModelCatalog catalog) {
+        if (catalog == null || !catalog.loaded()) {
+            return rawOptions;
+        }
+        String targetModelType = detectTargetModelType(id, question);
+        if (targetModelType == null) {
+            return rawOptions;
+        }
+        List<ConfiguredModelOption> scopedCatalog = catalog.models().stream()
+                .filter(option -> targetModelType.equals(option.modelType()))
+                .toList();
+        if (scopedCatalog.isEmpty()) {
+            return rawOptions;
+        }
+        List<Map<String, Object>> normalized = new ArrayList<>();
+        Set<String> seenValues = new LinkedHashSet<>();
+        for (Map<String, Object> opt : rawOptions) {
+            String value = str(opt.get("value"));
+            String label = str(opt.get("label"));
+            ConfiguredModelOption matched = resolveQuestionOptionModel(value, label, targetModelType, scopedCatalog);
+            if (matched != null) {
+                if (!seenValues.add(matched.modelId())) {
+                    continue;
+                }
+                Map<String, Object> nextOpt = new LinkedHashMap<>(opt);
+                nextOpt.put("value", matched.modelId());
+                if (!label.contains(matched.modelName()) && !label.contains(matched.label())) {
+                    nextOpt.put("label", matched.label());
+                }
+                if (!StringUtils.hasText(str(nextOpt.get("description")))) {
+                    String desc = buildModelOptionDescription(matched);
+                    if (StringUtils.hasText(desc)) nextOpt.put("description", desc);
+                }
+                normalized.add(nextOpt);
+            }
+        }
+        if (normalized.size() < Math.min(2, scopedCatalog.size())) {
+            for (ConfiguredModelOption option : scopedCatalog) {
+                if (normalized.size() >= 6) break;
+                if (!seenValues.add(option.modelId())) continue;
+                Map<String, Object> opt = new LinkedHashMap<>();
+                opt.put("label", option.isDefault() ? option.label() + "（当前默认）" : option.label());
+                opt.put("value", option.modelId());
+                String desc = buildModelOptionDescription(option);
+                if (StringUtils.hasText(desc)) opt.put("description", desc);
+                normalized.add(opt);
+            }
+        }
+        return normalized.isEmpty() ? rawOptions : normalized;
+    }
+
+    private static String detectTargetModelType(String id, String question) {
+        String lowerId = id == null ? "" : id.toLowerCase(Locale.ROOT);
+        String q = question == null ? "" : question.toLowerCase(Locale.ROOT);
+        boolean asksModel = lowerId.contains("model")
+                || q.contains("视频模型") || q.contains("生视频模型") || q.contains("图片模型") || q.contains("生图模型")
+                || q.contains("选择模型") || q.contains("使用哪个模型") || q.contains("哪个模型") || q.contains("生成模型");
+        if (!asksModel) {
+            return null;
+        }
+        if (lowerId.contains("image") || q.contains("图片") || q.contains("生图") || q.contains("绘画")) {
+            return "image";
+        }
+        if (lowerId.contains("video") || q.contains("视频") || q.contains("分镜")) {
+            return "video";
+        }
+        return null;
+    }
+
+    private static ConfiguredModelOption resolveQuestionOptionModel(
+            String value,
+            String label,
+            String modelType,
+            List<ConfiguredModelOption> scopedCatalog) {
+        List<ConfiguredModelOption> byValue = CanvasAgenticTools.matchConfiguredModels(value, modelType, scopedCatalog);
+        if (byValue.size() == 1) {
+            return byValue.getFirst();
+        }
+        List<ConfiguredModelOption> byLabel = CanvasAgenticTools.matchConfiguredModels(label, modelType, scopedCatalog);
+        if (byLabel.size() == 1) {
+            return byLabel.getFirst();
+        }
+        return null;
+    }
+
+    private static String buildModelOptionDescription(ConfiguredModelOption opt) {
+        List<String> parts = new ArrayList<>();
+        if (opt.minSeconds() != null || opt.maxSeconds() != null) {
+            String minText = opt.minSeconds() == null ? "1" : String.valueOf(opt.minSeconds());
+            String maxText = opt.maxSeconds() == null ? "15"
+                    : (opt.maxSeconds() == VideoBillingConfiguration.UNLIMITED_MAXIMUM_DURATION_SECONDS ? "不限" : String.valueOf(opt.maxSeconds()));
+            parts.add("支持时长 " + minText + "~" + maxText + "s");
+        }
+        if (!opt.capabilities().isEmpty()) {
+            parts.add(String.join("/", opt.capabilities()));
+        }
+        if (StringUtils.hasText(opt.description())) {
+            parts.add(opt.description());
+        }
+        return String.join("；", parts);
+    }
+
+    public static boolean answersIndicatesApproval(Object answers) {
+        if (answers == null) return false;
+        String text = JSON.toJSONString(answers).toLowerCase(Locale.ROOT);
+        return !text.contains("拒绝") && !text.contains("取消") && !text.contains("reject") && !text.contains("cancel");
+    }
+
+    public static AgentChatRequest mergeSuspendedContextIntoRequest(AgentChatRequest request, SuspendedStateSnapshot suspended) {
+        CreationSettings settings = request.creationSettings() != null ? request.creationSettings() : suspended.creationSettings();
+        if (settings != null && !StringUtils.hasText(settings.textModel())
+                && suspended.creationSettings() != null && StringUtils.hasText(suspended.creationSettings().textModel())) {
+            settings = new CreationSettings(
+                    settings.model(), settings.size(), settings.resolution(), settings.quality(), settings.count(),
+                    settings.seconds(), settings.watermark(), settings.generationStyleIds(),
+                    settings.generationStyleSnapshots(), settings.generationStyleIdsByType(),
+                    settings.videoGenerationMode(), settings.videoModel(), settings.imageModel(),
+                    settings.imageSize(), settings.imageResolution(), settings.imageQuality(),
+                    suspended.creationSettings().textModel());
+        }
+        Map<String, Object> snapshot = request.canvasSnapshot() != null && !request.canvasSnapshot().isEmpty()
+                ? request.canvasSnapshot() : suspended.canvasSnapshot();
+        List<AgentChatRequest.Attachment> attachments = request.attachments() != null && !request.attachments().isEmpty()
+                ? request.attachments() : suspended.attachments();
+        List<String> skillIds = request.skillIds() != null ? request.skillIds() : suspended.requestedSkillIds();
+        String skillId = StringUtils.hasText(request.skillId()) ? request.skillId() : suspended.skillId();
+        String approvalMode = StringUtils.hasText(request.approvalMode()) ? request.approvalMode() : suspended.approvalMode();
+        return new AgentChatRequest(
+                request.sessionId(), request.entrySource(), request.message(), snapshot,
+                request.references(), attachments, request.history(), settings,
+                skillId, skillIds, request.settingGraphNodeId(), request.settingGraphSkillSnapshot(),
+                request.mode(), approvalMode, request.videoModelCapabilities(), request.resumeQuestionPayload());
+    }
+
+    public static List<AgentTimelineItem> markQuestionAnsweredInTimeline(
+            List<AgentTimelineItem> timeline,
+            String callId,
+            boolean skipped,
+            Object answers) {
+        if (timeline == null || timeline.isEmpty()) return List.of();
+        List<AgentTimelineItem> next = new ArrayList<>();
+        for (AgentTimelineItem item : timeline) {
+            if ("ask-user".equals(item.kind()) && (callId.equals(item.id()) || ("ask-" + callId).equals(item.id()))) {
+                Map<String, Object> data = item.data() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(item.data());
+                data.put("skipped", skipped);
+                data.put("answers", answers == null ? List.of() : answers);
+                next.add(new AgentTimelineItem(
+                        item.id(), item.roundId(), item.kind(), skipped ? "skipped" : "answered",
+                        item.title(), item.text(), item.durationMs(), data, item.tools(), item.createdAt()));
+            } else {
+                next.add(item);
+            }
+        }
+        return next;
+    }
+
+    public static SuspendedStateSnapshot parseSuspendedState(String json) {
+        if (!StringUtils.hasText(json)) return null;
+        try {
+            return JSON.parseObject(json, SuspendedStateSnapshot.class);
+        } catch (Exception exception) {
+            log.warn("解析 Agent 挂起断点状态失败: {}", exception.getMessage());
+            return null;
+        }
+    }
+
+    private static Map<String, Object> schema(Map<String, Object> properties, List<String> required) {
+        Map<String, Object> s = new LinkedHashMap<>();
+        s.put("type", "object");
+        s.put("properties", properties);
+        s.put("required", required);
+        s.put("additionalProperties", false);
+        return s;
+    }
+
+    private static Map<String, Object> prop(String type, String description) {
+        return Map.of("type", type, "description", description);
+    }
+
+    private static Map<String, Object> arrayProp(String description, Map<String, Object> itemsSchema) {
+        return Map.of("type", "array", "description", description, "items", itemsSchema);
+    }
+
+    private static String str(Object raw) {
+        return raw == null ? "" : String.valueOf(raw).trim();
+    }
+
+    private record DurationRange(Integer minSeconds, Integer maxSeconds) {}
+
+    /** 已启用并配置完整渠道的图片/视频模型目录。 */
+    public record ConfiguredModelCatalog(boolean loaded, List<ConfiguredModelOption> models) {
+        public static final ConfiguredModelCatalog NOT_LOADED = new ConfiguredModelCatalog(false, List.of());
+    }
+
+    /** ReAct 循环调用规格。 */
+    public record LoopSpec(
+            String agentName,
+            Long userId,
+            AgentSession session,
+            AgentChatRequest request,
+            String requestId,
+            Model model,
+            String sysPrompt,
+            Toolkit toolkit,
+            CanvasSessionStateStore stateStore,
+            List<Msg> inputMsgs,
+            int maxIters,
+            Set<String> dedicatedCardTools,
+            ConfiguredModelCatalog catalog,
+            TokenUsageAccumulator accumulator,
+            TimelineRecorder recorder,
+            String maxItersNotice,
+            String maxItersReply,
+            Map<String, Object> suspendedCanvasSnapshot,
+            List<AgentChatRequest.Attachment> suspendedAttachments
+    ) {
+    }
+
+    /** 挂起断点状态快照（持久化到 agent_session.suspended_state）。 */
+    public record SuspendedStateSnapshot(
+            String requestId,
+            String callId,
+            List<Map<String, Object>> questions,
+            String agentStateJson,
+            List<Long> sessionSkillIds,
+            List<String> requestedSkillIds,
+            String skillId,
+            CreationSettings creationSettings,
+            String approvalMode,
+            Map<String, Object> canvasSnapshot,
+            List<AgentChatRequest.Attachment> attachments
+    ) {
+        /** 保留不含附件的十参数兼容构造方式。 */
+        public SuspendedStateSnapshot(
+                String requestId,
+                String callId,
+                List<Map<String, Object>> questions,
+                String agentStateJson,
+                List<Long> sessionSkillIds,
+                List<String> requestedSkillIds,
+                String skillId,
+                CreationSettings creationSettings,
+                String approvalMode,
+                Map<String, Object> canvasSnapshot) {
+            this(requestId, callId, questions, agentStateJson, sessionSkillIds, requestedSkillIds,
+                    skillId, creationSettings, approvalMode, canvasSnapshot, null);
+        }
+    }
+
+    /** 单轮长程执行结果。 */
+    public record TurnOutcome(
+            String status,
+            String message,
+            SystemMessage systemMessage
+    ) {
+        public static TurnOutcome completed(String status, String message) {
+            return new TurnOutcome(status, message, null);
+        }
+        public static TurnOutcome waitingUser(String message) {
+            return new TurnOutcome("waiting_user", message, null);
+        }
+        public static TurnOutcome canceled(String message) {
+            return new TurnOutcome("canceled", message, SystemMessage.of("system.taskCanceled"));
+        }
+        public static TurnOutcome failed(String message) {
+            return new TurnOutcome("failed", message, SystemMessage.of("system.executionFailed", message));
+        }
+    }
+
+    /** 按工具批次聚合记录，对应前端「已执行 N 个工具」。 */
+    public static final class ToolBatchTracker {
+        private final String batchId;
+        private final LinkedHashMap<String, Map<String, Object>> toolsByCallId = new LinkedHashMap<>();
+
+        ToolBatchTracker(String batchId) {
+            this.batchId = batchId;
+        }
+
+        synchronized void addTool(String callId, String name) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("callId", callId);
+            entry.put("name", name);
+            entry.put("status", "running");
+            toolsByCallId.put(callId, entry);
+        }
+
+        synchronized void finishTool(String callId, String status) {
+            Map<String, Object> existing = toolsByCallId.get(callId);
+            if (existing != null) {
+                existing.put("status", status);
+            }
+        }
+
+        synchronized void finishRemaining(String status) {
+            for (Map<String, Object> entry : toolsByCallId.values()) {
+                if ("running".equals(entry.get("status"))) {
+                    entry.put("status", status);
+                }
+            }
+        }
+
+        String batchId() { return batchId; }
+        synchronized int size() { return toolsByCallId.size(); }
+        synchronized boolean allFinished() {
+            return toolsByCallId.values().stream().noneMatch(item -> "running".equals(item.get("status")));
+        }
+        synchronized boolean hasError() {
+            return toolsByCallId.values().stream().anyMatch(item -> "error".equals(item.get("status")));
+        }
+        synchronized List<Map<String, Object>> snapshot() {
+            return toolsByCallId.values().stream()
+                    .map(entry -> (Map<String, Object>) new LinkedHashMap<>(entry))
+                    .toList();
+        }
+    }
+
+    /** 按实际事件出现顺序记录会话时间线项。 */
+    public static final class TimelineRecorder {
+        private final String roundId;
+        private final List<AgentTimelineItem> baseItems;
+        private final LinkedHashMap<String, AgentTimelineItem> roundItems = new LinkedHashMap<>();
+
+        public TimelineRecorder(List<AgentTimelineItem> existing, String roundId) {
+            this.baseItems = existing == null ? List.of() : List.copyOf(existing);
+            this.roundId = roundId;
+        }
+
+        public synchronized void ensureThinking(String thoughtId) {
+            String key = "thinking:" + thoughtId;
+            roundItems.computeIfAbsent(key, ignored -> new AgentTimelineItem(
+                    thoughtId, roundId, "thinking", "running", "思考过程", "", 0, null, null, System.currentTimeMillis()));
+        }
+
+        public synchronized void appendThinking(String thoughtId, String delta) {
+            String key = "thinking:" + thoughtId;
+            AgentTimelineItem cur = roundItems.get(key);
+            if (cur == null) {
+                cur = new AgentTimelineItem(thoughtId, roundId, "thinking", "running", "思考过程", "", 0,
+                        null, null, System.currentTimeMillis());
+            }
+            roundItems.put(key, new AgentTimelineItem(
+                    cur.id(), roundId, "thinking", cur.status(), "思考过程", cur.text() + delta,
+                    cur.durationMs(), null, null, cur.createdAt()));
+        }
+
+        public synchronized void finishThinking(String thoughtId, int durationMs) {
+            String key = "thinking:" + thoughtId;
+            AgentTimelineItem cur = roundItems.get(key);
+            if (cur != null) {
+                roundItems.put(key, new AgentTimelineItem(
+                        cur.id(), roundId, "thinking", "done", "思考过程", cur.text(),
+                        durationMs, null, null, cur.createdAt()));
+            }
+        }
+
+        public synchronized void upsertToolBatch(String batchId, String status, String summary, List<Map<String, Object>> tools) {
+            String key = "batch:" + batchId;
+            AgentTimelineItem existing = roundItems.get(key);
+            long createdAt = existing == null ? System.currentTimeMillis() : existing.createdAt();
+            roundItems.put(key, new AgentTimelineItem(
+                    batchId, roundId, "tool-batch", status, summary, "", null, null, tools, createdAt));
+        }
+
+        public synchronized void recordDocArtifact(String callId, String action, AgentWorkspaceDoc doc) {
+            String itemId = "doc-" + doc.docKey() + "-v" + doc.version() + "-" + action + "-" + (callId == null ? "" : callId);
+            String key = "doc:" + itemId;
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("docKey", doc.docKey());
+            data.put("title", StringUtils.hasText(doc.title()) ? doc.title() : doc.docKey());
+            data.put("docType", doc.docType());
+            data.put("action", action);
+            data.put("canvasNodeId", doc.canvasNodeId());
+            data.put("byteSize", doc.byteSize());
+            data.put("lineCount", doc.lineCount());
+            data.put("version", doc.version());
+            roundItems.put(key, new AgentTimelineItem(
+                    itemId, roundId, "doc-artifact", action,
+                    StringUtils.hasText(doc.title()) ? doc.title() : doc.docKey(), "",
+                    null, data, null, System.currentTimeMillis()));
+        }
+
+        public synchronized void recordPlanCreated(String planId) {
+            roundItems.put("plan:" + planId, new AgentTimelineItem(
+                    planId, roundId, "plan", "running", "批量生产计划", "", null,
+                    Map.of("planId", planId), null, System.currentTimeMillis()));
+        }
+
+        public synchronized void recordAskUser(String callId, List<Map<String, Object>> questions) {
+            roundItems.put("ask:" + callId, new AgentTimelineItem(
+                    callId, roundId, "ask-user", "waiting_user", "提问中", "", null,
+                    Map.of("callId", callId, "questions", questions), null, System.currentTimeMillis()));
+        }
+
+        public synchronized void recordFinalText(String messageId, String text, TokenUsageSummary tokenUsage) {
+            if (!StringUtils.hasText(text)) return;
+            Map<String, Object> data = (tokenUsage != null && tokenUsage.callCount() > 0)
+                    ? Map.of("tokenUsage", tokenUsage)
+                    : null;
+            roundItems.put("text:" + messageId, new AgentTimelineItem(
+                    messageId, roundId, "text", "done", "", text, null, data, null, System.currentTimeMillis()));
+        }
+
+        public synchronized void appendNotice(String text) {
+            String id = "notice-" + UUID.randomUUID();
+            roundItems.put(id, new AgentTimelineItem(
+                    id, roundId, "text", "done", "", text, null, null, null, System.currentTimeMillis()));
+        }
+
+        public synchronized List<AgentTimelineItem> snapshot() {
+            List<AgentTimelineItem> combined = new ArrayList<>(baseItems.size() + roundItems.size());
+            combined.addAll(baseItems);
+            combined.addAll(roundItems.values());
+            return combined;
+        }
+    }
+}

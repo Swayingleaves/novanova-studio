@@ -16,6 +16,7 @@ import com.novanovastudio.ai.AiImageSizeSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.ai.VideoResolution;
 import com.novanovastudio.agent.AgentActivityService;
+import com.novanovastudio.common.CreditAmounts;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.common.ImageCompressor;
@@ -24,6 +25,8 @@ import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.ImageBillingConfiguration;
 import com.novanovastudio.dto.PersistenceDtos;
+import com.novanovastudio.dto.StoryBibleDtos;
+import com.novanovastudio.dto.TextBillingConfiguration;
 import com.novanovastudio.dto.VideoBillingConfiguration;
 import com.novanovastudio.entity.PersistenceRecords;
 import com.novanovastudio.repository.AiTaskRepository;
@@ -83,6 +86,9 @@ public class PersistenceService {
 
     /** 按秒计费单位。 */
     private static final String CREDIT_UNIT_SECOND = "second";
+
+    /** 按百万Token计费单位。 */
+    private static final String CREDIT_UNIT_TOKEN = "token";
 
     /** 生成记录标题最大长度 */
     private static final int GENERATION_LOG_TITLE_MAX_LENGTH = 100;
@@ -284,12 +290,15 @@ public class PersistenceService {
                             request.modelType(), capabilities, request.videoBillingConfiguration());
                     ImageBillingConfiguration imageBillingConfiguration = normalizeImageBillingConfiguration(
                             request.modelType(), request.imageBillingConfiguration());
+                    TextBillingConfiguration textBillingConfiguration = normalizeTextBillingConfiguration(
+                            request.modelType(), request.textBillingConfiguration());
                     record.setCapabilities(JSON.toJSONString(capabilities));
                     AudioInputSupport.validateCapability(request.modelType(), capabilities);
                     record.setDefaultModel(false);
                     record.setEnabled(request.enabled() == null || request.enabled());
                     record.setSortOrder(request.sortOrder() == null ? 0 : request.sortOrder());
-                    record.setCreditCost("video".equals(request.modelType()) ? BigDecimal.ZERO : request.creditCost() == null ? BigDecimal.ZERO : request.creditCost());
+                    record.setCreditCost(("video".equals(request.modelType()) || "text".equals(request.modelType()))
+                            ? BigDecimal.ZERO : request.creditCost() == null ? BigDecimal.ZERO : request.creditCost());
                     record.setCreditUnit(videoBillingConfiguration == null
                             ? normalizeCreditUnit(request.modelType(), request.creditUnit())
                             : videoBillingConfiguration.billingUnit());
@@ -305,6 +314,7 @@ public class PersistenceService {
                     record.setCustomBodyParameters(JSON.toJSONString(customBodyParameters));
                     record.setVideoBillingConfiguration(videoBillingConfiguration == null ? null : JSON.toJSONString(videoBillingConfiguration));
                     record.setImageBillingConfiguration(imageBillingConfiguration == null ? null : JSON.toJSONString(imageBillingConfiguration));
+                    record.setTextBillingConfiguration(textBillingConfiguration == null ? null : JSON.toJSONString(textBillingConfiguration));
                     boolean isCustomModel = Boolean.TRUE.equals(request.isCustomModel());
                     record.setIsCustomModel(isCustomModel);
                     record.setCustomModelConfig(JSON.toJSONString(normalizeCustomModelConfig(request.modelType(), isCustomModel, capabilities, request.customModelConfig(), videoBillingConfiguration)));
@@ -346,12 +356,15 @@ public class PersistenceService {
                     // 图片价目表以请求为准，null 表示清空；前端保存时始终携带该字段。
                     ImageBillingConfiguration imageBillingConfiguration = normalizeImageBillingConfiguration(
                             request.modelType(), request.imageBillingConfiguration());
+                    TextBillingConfiguration textBillingConfiguration = normalizeTextBillingConfiguration(
+                            request.modelType(), request.textBillingConfiguration());
                     AudioInputSupport.validateCapability(request.modelType(), capabilities);
                     record.setModelType(request.modelType());
                     record.setCapabilities(JSON.toJSONString(capabilities));
                     record.setSortOrder(request.sortOrder() == null ? 0 : request.sortOrder());
                     record.setEnabled(enabled);
-                    record.setCreditCost("video".equals(request.modelType()) ? BigDecimal.ZERO : request.creditCost() == null ? BigDecimal.ZERO : request.creditCost());
+                    record.setCreditCost(("video".equals(request.modelType()) || "text".equals(request.modelType()))
+                            ? BigDecimal.ZERO : request.creditCost() == null ? BigDecimal.ZERO : request.creditCost());
                     record.setCreditUnit(videoBillingConfiguration == null
                             ? normalizeCreditUnit(request.modelType(), request.creditUnit())
                             : videoBillingConfiguration.billingUnit());
@@ -368,6 +381,7 @@ public class PersistenceService {
                     record.setCustomBodyParameters(JSON.toJSONString(customBodyParameters));
                     record.setVideoBillingConfiguration(videoBillingConfiguration == null ? null : JSON.toJSONString(videoBillingConfiguration));
                     record.setImageBillingConfiguration(imageBillingConfiguration == null ? null : JSON.toJSONString(imageBillingConfiguration));
+                    record.setTextBillingConfiguration(textBillingConfiguration == null ? null : JSON.toJSONString(textBillingConfiguration));
                     boolean isCustomModel = Boolean.TRUE.equals(request.isCustomModel());
                     record.setIsCustomModel(isCustomModel);
                     record.setCustomModelConfig(JSON.toJSONString(normalizeCustomModelConfig(request.modelType(), isCustomModel, capabilities, request.customModelConfig(), videoBillingConfiguration)));
@@ -533,7 +547,8 @@ public class PersistenceService {
                 parseImageBillingConfiguration(record.getImageBillingConfiguration()),
                 record.getEnabled() == null || Boolean.TRUE.equals(record.getEnabled()),
                 record.getDescription(),
-                successRateStats);
+                successRateStats,
+                "text".equals(record.getModelType()) ? parseTextBillingConfiguration(record.getTextBillingConfiguration()) : null);
     }
 
     /**
@@ -749,6 +764,59 @@ public class PersistenceService {
     }
 
     /**
+     * 规范化文本模型按 Token 计费与故事知识库切批容量配置。
+     *
+     * @param modelType String 模型类型
+     * @param configuration TextBillingConfiguration 请求配置
+     * @return TextBillingConfiguration 规范化结果，非文本模型返回 null
+     */
+    private TextBillingConfiguration normalizeTextBillingConfiguration(String modelType, TextBillingConfiguration configuration) {
+        if (!"text".equals(modelType)) {
+            if (configuration != null) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "只有文本模型支持配置按Token计费规则");
+            }
+            return null;
+        }
+        if (configuration == null) {
+            return TextBillingConfiguration.zero();
+        }
+        BigDecimal inputRate = normalizeTokenCreditRate(configuration.inputCreditsPerMillion(), "输入Token单价");
+        BigDecimal outputRate = normalizeTokenCreditRate(configuration.outputCreditsPerMillion(), "输出Token单价");
+        BigDecimal cachedRate = configuration.cachedInputCreditsPerMillion() == null
+                ? null : normalizeTokenCreditRate(configuration.cachedInputCreditsPerMillion(), "缓存命中输入Token单价");
+        StoryBibleDtos.QuickConfiguration capacity = configuration.storyBibleCapacity() == null
+                ? null : StoryBibleSupport.validateQuickConfiguration(configuration.storyBibleCapacity());
+        return new TextBillingConfiguration(inputRate, outputRate, cachedRate, capacity);
+    }
+
+    /** 校验单个 Token 百万单价为非负且最多六位小数。 */
+    private BigDecimal normalizeTokenCreditRate(BigDecimal rate, String label) {
+        if (rate == null) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal scaled = CreditAmounts.of(rate);
+        if (scaled.compareTo(BigDecimal.ZERO) < 0) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, label + "不能小于0");
+        }
+        return scaled;
+    }
+
+    /**
+     * 解析数据库保存的文本模型 Token 计费配置。
+     *
+     * @param value String JSON配置文本
+     * @return TextBillingConfiguration 解析后的配置，未配置时返回 null
+     */
+    private TextBillingConfiguration parseTextBillingConfiguration(String value) {
+        if (!StringUtils.hasText(value) || "null".equals(value.trim())) return null;
+        try {
+            return JSON.parseObject(value, TextBillingConfiguration.class);
+        } catch (Exception exception) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "文本模型按Token计费配置格式无效");
+        }
+    }
+
+    /**
      * 解析数据库保存的自定义模型配置。
      *
      * @param value String JSON配置文本
@@ -948,6 +1016,9 @@ public class PersistenceService {
      * @throws BusinessException 计费单位不支持或非视频模型尝试按秒计费时抛出
      */
     private String normalizeCreditUnit(String modelType, String creditUnit) {
+        if ("text".equals(modelType)) {
+            return CREDIT_UNIT_TOKEN;
+        }
         String value = StringUtils.hasText(creditUnit) ? creditUnit : CREDIT_UNIT_GENERATION;
         if (!Set.of(CREDIT_UNIT_GENERATION, CREDIT_UNIT_SECOND).contains(value)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.billingUnitMustBeGenerationOrSecond"));

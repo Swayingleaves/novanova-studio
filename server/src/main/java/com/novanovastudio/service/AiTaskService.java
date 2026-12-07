@@ -615,7 +615,7 @@ public class AiTaskService {
                 task.setModelConfigId(resolvedModel.modelConfigId());
                 task.setStatus(STATUS_PENDING);
                 task.setProgress(0);
-                task.setRequestData(toTaskRequestSnapshot(preparedRequest, videoBillingQuote));
+                task.setRequestData(toTaskRequestSnapshot(preparedRequest, videoBillingQuote, creditCost));
                 task.setResultData("{}");
                 return teamTaskScopeService.usingModel(resolvedModel.modelConfigId(), repository.createTask(task)
                         .then(creditService.chargeTask(userId, taskId, creditCost, preparedRequest.taskType(), preparedRequest.generationSource()))
@@ -966,7 +966,7 @@ public class AiTaskService {
                                             StringUtils.hasText(config.displayName()) ? config.displayName() : config.modelName(), config.modelType(), channel.name(), channel.apiFormat(), config.defaultModel(),
                                             config.creditCost(), config.creditUnit(), config.capabilities(), config.videoBillingConfiguration(), config.modelIcon(), config.ownerTeamId(), config.imageBillingConfiguration(),
                                             Boolean.TRUE.equals(config.isCustomModel()), VideoGenerationConstraintSupport.constraintsByMode(config.customModelConfig()), config.description(),
-                                            statsByModelConfigId.get(config.id())))
+                                            statsByModelConfigId.get(config.id()), config.textBillingConfiguration()))
                                     .orElse(null))
                             .filter(java.util.Objects::nonNull)
                             .toList();
@@ -1919,8 +1919,11 @@ public class AiTaskService {
      * @param quote VideoBillingQuote 视频计费快照
      * @return String 任务请求快照JSON
      */
-    private String toTaskRequestSnapshot(AiTaskDtos.CreateAiTaskRequest request, VideoBillingQuote quote) {
+    private String toTaskRequestSnapshot(AiTaskDtos.CreateAiTaskRequest request, VideoBillingQuote quote, BigDecimal creditCost) {
         JSONObject snapshot = jsonObject(request);
+        if (creditCost != null) {
+            snapshot.put("chargedCredits", CreditAmounts.text(creditCost));
+        }
         if (quote != null) {
             JSONObject billing = new JSONObject();
             billing.put("videoGenerationMode", quote.mode());

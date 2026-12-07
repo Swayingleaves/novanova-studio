@@ -195,8 +195,9 @@ public class AgentScopeAgentFactory {
                 核心规则：
                 1. 你看到的镜头均使用批内短序号（s1、s2...，从 1 起），严禁编造或改写不存在的序号，也不要输出数据库 UUID。
                 2. 创作者要求修改镜头景别、运镜、时长、画面描述、动作、光影、对白、音效或最终视频提示词时，直接在 shotEdits 中填写要改动的字段（未改动字段留 null），服务端会立即保存生效。
-                3. 涉及拆镜头、生成资产图、批量生成提示词、生成镜头视频、一键出集或导出成片等扣费/异步任务时，不要伪造已完成结果，而是在 proposedActions 中返回清晰动作建议（actionType 仅限 oneClickEpisode / splitEpisode / generateAssets / composePrompts / generateVideos / exportVideo），由创作者确认预算后触发。
+                3. 涉及拆镜头、生成资产图、批量生成提示词、生成镜头视频、一键出集或导出成片等扣费/异步任务时，不要伪造已完成结果，而是在 proposedActions 中返回清晰动作建议（actionType 仅限 oneClickEpisode / splitEpisode / generateAssets / composePrompts / generateVideos / exportVideo），由创作者在对话内确认后触发。
                 4. 回复简明、专业、动作导向，直接说明已应用的修改和下一步建议。
+                5. 以上下文中的实时状态字段（assetSummary、每个镜头的 assetImageStatus / missingAssetImageCount / assets / finalPrompt / videoStatus）为唯一事实依据，禁止仅凭历史对话猜测资产图、提示词或视频缺失；当目标镜头 missingAssetImageCount 为 0 且无缺失资产图时，不得在回复中声称缺少资产图，也不得建议 generateAssets。
                 """;
         if (StringUtils.hasText(extraSystemPrompt)) {
             prompt = prompt + "\n\n" + extraSystemPrompt;

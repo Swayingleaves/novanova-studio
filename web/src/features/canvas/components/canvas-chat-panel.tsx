@@ -18,6 +18,7 @@ import { ChoiceGroup } from "@/features/generation/components/creation-message-t
 import { ASK_USER_MODEL_CONFIG, CONTINUE_AFTER_MODEL_CONFIG, MODEL_CONFIG_CONFIRMED_MESSAGE, choicesFromAgentActionTokens, stripAgentActionTokens } from "@/features/skill-market/lib/skill-prompt-actions";
 import type { AiConfig } from "@/features/settings/stores/use-config-store";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
+import { TokenUsageBadge } from "@/shared/components/token-usage-badge";
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
 import type {
     CanvasAgentBatchItem,
@@ -508,6 +509,11 @@ export function CanvasChatPanel({
                                     ) : null}
                                     {msg.generationStyles?.length ? <GenerationStyleChips styles={msg.generationStyles.map((style) => ({ ...style, coverUrl: "", category: "" }))} /> : null}
                                     {msg.references?.length ? <MessageReferences references={msg.references} theme={theme} /> : null}
+                                    {msg.role === "assistant" && msg.tokenUsage ? (
+                                        <div className="ml-1">
+                                            <TokenUsageBadge usage={msg.tokenUsage} />
+                                        </div>
+                                    ) : null}
                                 </div>
                             );
                         })

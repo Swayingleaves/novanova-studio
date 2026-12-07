@@ -55,9 +55,8 @@ import { nanoid } from "nanoid";
 import { useMediaAutoRefresh } from "../hooks/use-media-auto-refresh";
 import { usePendingImpactTargets } from "../hooks/use-pending-impact-targets";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
-import { useFinalPromptConfirmation } from "../hooks/use-final-prompt-confirmation";
-import { useFinalPromptPricing } from "../hooks/use-final-prompt-pricing";
-import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { formatTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
+import { modelOptionName, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import { useVideoExportSettingsStore } from "../stores/use-video-export-settings-store";
 import type { ComicDramaAssetVersion, ComicDramaMediaResult, ComicDramaShot, ComicDramaShotInput, ComicDramaTimelineText, ComicDramaTimelineTextInput, ComicDramaVoiceTrack, ComicDramaVoiceTrackInput, StoryboardFontFamily } from "../types";
@@ -282,10 +281,8 @@ export function StageStoryboard({
     const pendingImpactTargets = usePendingImpactTargets();
     const workspace = useComicDramaStore((state) => state.workspace);
     const composePromptsBatch = useComicDramaStore((state) => state.composePromptsBatch);
-    // 重新生成最终提示词沿用「生成并采用」链路：模型取默认文本模型，价格与确认流程和其他提示词入口一致。
+    // 重新生成最终提示词沿用「生成并采用」链路：模型取默认文本模型，按 Token 实时结算。
     const modelConfig = useEffectiveConfig();
-    const confirmFinalPrompt = useFinalPromptConfirmation(workspace?.projectId);
-    const promptPricing = useFinalPromptPricing(modelConfig.textModel, Boolean(workspace));
     const setActiveStage = useComicDramaStore((state) => state.setActiveStage);
     const saveShot = useComicDramaStore((state) => state.saveShot);
     const saveTimelineText = useComicDramaStore((state) => state.saveTimelineText);
@@ -1371,35 +1368,37 @@ export function StageStoryboard({
             message.warning(translate("comicDrama.selectAPromptModel"));
             return;
         }
-        if (!promptPricing.ready) {
-            message.warning(promptPricing.reason);
-            return;
-        }
         const shotId = activeShot.id;
-        const unitPrice = promptPricing.data!.unitPrice!;
-        const pricingRevision = promptPricing.data!.revision;
-        confirmFinalPrompt(1, unitPrice, async () => {
-            setRegeneratingFinalPrompt(true);
-            let handledError = false;
-            try {
-                const result = await composePromptsBatch(projectId, [shotId], modelConfig.textModel, pricingRevision);
-                if (result.failedShotIds.length > 0) {
-                    handledError = true;
-                    handleGenerationError(result.failureMessage || translate("comicDrama.finalPromptRegenerationFailed"), {
-                        fallbackMessage: translate("comicDrama.finalPromptRegenerationFailed"),
-                        shotId,
-                    });
-                    throw new Error(result.failureMessage || "failed");
-                } else {
-                    message.success(translate("comicDrama.finalPromptRegeneratedAndAdopted"));
+        const shotNumber = activeShot.shotNumber;
+        const targetModel = modelConfig.textModel;
+        const rateText = formatTextBillingRate(resolveModelTextBillingConfiguration(modelConfig.modelCosts, targetModel));
+        modal.confirm({
+            title: `重新生成镜头 #${shotNumber} 最终提示词`,
+            content: `使用文本模型「${modelOptionName(targetModel)}」（${rateText}），按实际消耗 Token 实时结算。是否继续？`,
+            okText: "确认生成",
+            cancelText: "取消",
+            onOk: async () => {
+                setRegeneratingFinalPrompt(true);
+                let handledError = false;
+                try {
+                    const result = await composePromptsBatch(projectId, [shotId], targetModel);
+                    if (result.failedShotIds.length > 0) {
+                        handledError = true;
+                        handleGenerationError(result.failureMessage || translate("comicDrama.finalPromptRegenerationFailed"), {
+                            fallbackMessage: translate("comicDrama.finalPromptRegenerationFailed"),
+                            shotId,
+                        });
+                        throw new Error(result.failureMessage || "failed");
+                    } else {
+                        message.success(translate("comicDrama.finalPromptRegeneratedAndAdopted"));
+                    }
+                } catch (error) {
+                    if (!handledError) handleGenerationError(error, { shotId });
+                    throw error;
+                } finally {
+                    setRegeneratingFinalPrompt(false);
                 }
-            } catch (error) {
-                if (!handledError) handleGenerationError(error, { shotId });
-                throw error;
-            } finally {
-                setRegeneratingFinalPrompt(false);
-                void promptPricing.refetch();
-            }
+            },
         });
     };
 

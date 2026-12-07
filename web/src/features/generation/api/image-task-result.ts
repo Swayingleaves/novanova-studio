@@ -13,6 +13,7 @@ export type GeneratedImageResult = {
     mimeType?: string;
     objectStorage?: ObjectStorageFile;
     generationStyleSnapshots?: GenerationStyleSnapshot[];
+    chargedCredits?: string;
 };
 
 export function normalizeImageTaskResult(resultData: unknown, createId: () => string): GeneratedImageResult[] {

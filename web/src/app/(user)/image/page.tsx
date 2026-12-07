@@ -75,7 +75,9 @@ import { clearResumedSkillConversation, skillOptionFromSnapshot, writeResumedSki
 import { clearInitialPromptFromLocation, readInitialPromptFromLocation } from "@/shared/lib/initial-prompt";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
-import { getAgentSessionSkills, updateAgentSessionSkills } from "@/features/canvas/api/agent";
+import { getAgentSessionSkills, getAgentSessionState, updateAgentSessionSkills, type SuspendedQuestionPayload } from "@/features/canvas/api/agent";
+import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
+import { AgentQuestionCard } from "@/shared/components/agent-question-card";
 import { deleteGenerationLogs, getAgentSessionHistory, getAiTaskPollingIntervalMilliseconds, listGenerationStyles, listSkills, markGenerationLogViewed, renameGenerationLogTitle, waitAiTask, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server";
 import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-button";
 
@@ -397,6 +399,8 @@ export default function ImagePage() {
     const { completedThinkings, activeThinking, onThoughtDelta, onThoughtComplete, resetThinkings } = useAgentThinking();
     const [toolCalls, setToolCalls] = useState<ToolCallState[]>([]);
     const [streamingText, setStreamingText] = useState<{ messageId: string; text: string } | null>(null);
+    const [pendingQuestion, setPendingQuestion] = useState<SuspendedQuestionPayload | null>(null);
+    const [submittingQuestion, setSubmittingQuestion] = useState(false);
     const model = effectiveConfig.imageModel || effectiveConfig.model;
     const agentCreationSettings = {
         model,
@@ -421,7 +425,7 @@ export default function ImagePage() {
         });
     }, [activeId, chatMessages.length, prompt, references, uploadingReferenceIds, userId, homepageDraft, skillHandoff]);
 
-    const { sessionId, isStreaming, isQueued, isStopping, sendMessage, cancelMessage, isSessionBusy, hasInflightWork, resetSession, restoreSession } = useAgentChatSSE({
+    const { sessionId, isStreaming, isQueued, isStopping, sendMessage, submitQuestionAnswers, cancelMessage, isSessionBusy, hasInflightWork, resetSession, restoreSession } = useAgentChatSSE({
         entrySource: "imagePage",
         creationSettings: agentCreationSettings,
         skillId: selectedSkill ? String(selectedSkill.id) : undefined,
@@ -501,6 +505,12 @@ export default function ImagePage() {
         },
         onToolResult: (callId, ok, resultMsg, data) => {
             const status: ToolCallState["status"] = data?.canceled ? "canceled" : ok ? "success" : "failed";
+            const chargedCredits = typeof data?.chargedCredits === "string" || typeof data?.chargedCredits === "number"
+                ? String(data.chargedCredits)
+                : "";
+            if (status === "success" && chargedCredits) {
+                void refreshCreditWallets();
+            }
             setToolCalls((prev) => {
                 const next = prev.map((c) => (c.callId === callId ? { ...c, status, resultMessage: resultMsg, resultData: data } : c));
                 toolCallsRef.current = next;
@@ -512,12 +522,25 @@ export default function ImagePage() {
                     const detail = m.detail as ToolCallState | undefined;
                     return m.role === "tool" && detail?.callId === callId ? { ...m, detail: { ...detail, status, resultMessage: resultMsg, resultData: data } } : m;
                 });
-                const next = updateAgentActivityMessage(messagesWithResult, `tool-${callId}`, { status, progress: status === "success" ? 100 : undefined });
+                const existingActivity = messagesWithResult.find((m) => m.id === `agent-activity-tool-${callId}`);
+                const existingDescription = existingActivity && typeof existingActivity.detail === "object" && existingActivity.detail && "description" in existingActivity.detail
+                    ? String((existingActivity.detail as AgentActivityState).description || "")
+                    : "";
+                const creditNotice = status === "success" && chargedCredits ? `已消耗 ${chargedCredits} 积分` : "";
+                const nextDescription = creditNotice
+                    ? (existingDescription && !existingDescription.includes(creditNotice) ? `${existingDescription} · ${creditNotice}` : creditNotice)
+                    : undefined;
+                const next = updateAgentActivityMessage(messagesWithResult, `tool-${callId}`, {
+                    status,
+                    progress: status === "success" ? 100 : undefined,
+                    ...(nextDescription ? { description: nextDescription } : {}),
+                });
                 chatMessagesRef.current = next;
                 return next;
             });
         },
         onTaskComplete: (messageId, text, action) => {
+            setPendingQuestion(null);
             // 将流式文本保存为持久消息；若本轮工具阶段已保存规划文本，则保留不覆写，避免完成瞬间文案跳变。
             const streamed = streamingTextRef.current;
             setChatMessages((prev) => {
@@ -547,6 +570,7 @@ export default function ImagePage() {
             void refreshConversations();
         },
         onCanceled: (stoppedMessage) => {
+            setPendingQuestion(null);
             resetThinkings();
             setStreamingText(null);
             streamingTextRef.current = null;
@@ -602,6 +626,13 @@ export default function ImagePage() {
                 chatMessagesRef.current = next;
                 return next;
             });
+        },
+        onAskUserQuestion: (payload) => {
+            resetThinkings();
+            setStreamingText(null);
+            streamingTextRef.current = null;
+            setPendingQuestion(payload.questions?.length ? payload : null);
+            void refreshConversations();
         },
         onError: (error) => {
             resetThinkings();
@@ -784,6 +815,7 @@ export default function ImagePage() {
 
         resetThinkings();
         clearModelConfigContinue();
+        setPendingQuestion(null);
 
         const isNewConversation = !activeIdRef.current && chatMessagesRef.current.length === 0;
         // Add user message to chat
@@ -830,6 +862,7 @@ export default function ImagePage() {
             updateConfig("size", text);
         }
         clearModelConfigContinue();
+        setPendingQuestion(null);
         setChatMessages((prev) => {
             const next = [...prev, { id: nanoid(), role: "user" as const, text, skill: selectedSkill }];
             chatMessagesRef.current = next;
@@ -838,6 +871,28 @@ export default function ImagePage() {
         // 携带当前参考图附件：技能引导中用户上传的产品图需随确认消息送达，作为最终生成参考
         const currentAttachments = imageReferenceAttachments(references);
         await sendMessage(text, currentAttachments.length ? currentAttachments : undefined, agentCreationSettings);
+    };
+
+    /** 提交 ask_user_questions 多步追问回答并从断点恢复当前会话。 */
+    const handleSubmitQuestionAnswers = async (
+        answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>,
+        skipped: boolean,
+    ) => {
+        const targetSessionId = sessionId || activeIdRef.current;
+        if (!pendingQuestion || !targetSessionId || submittingQuestion) return;
+        setSubmittingQuestion(true);
+        try {
+            await submitQuestionAnswers({
+                sessionId: targetSessionId,
+                callId: pendingQuestion.callId,
+                skipped,
+                answers,
+                creationSettings: agentCreationSettings,
+            });
+            setPendingQuestion(null);
+        } finally {
+            setSubmittingQuestion(false);
+        }
     };
 
     /** 技能引导中"上传图片"按钮选择文件后：上传参考图并在对话区回显，随后自动发送带附件的消息。 */
@@ -931,6 +986,8 @@ export default function ImagePage() {
         toolCallsRef.current = [];
         setStreamingText(null);
         streamingTextRef.current = null;
+        setPendingQuestion(null);
+        setSubmittingQuestion(false);
         resetSession();
     };
 
@@ -978,6 +1035,8 @@ export default function ImagePage() {
         if (skill) changeCreationMode("agent");
         else clearResumedSkillConversation("image");
         setMobileSidebarOpen(false);
+        setPendingQuestion(null);
+        setSubmittingQuestion(false);
         restoreSession(conversation.id);
         void loadConversationHistory(conversation);
         void getAgentSessionSkills(conversation.id)
@@ -985,6 +1044,12 @@ export default function ImagePage() {
                 if (activeIdRef.current !== conversation.id || !sessionSkills?.length) return;
                 setSelectedSkills(sessionSkills);
                 if (sessionSkills.some((item) => item.skillMode !== "rule")) changeCreationMode("agent");
+            })
+            .catch(() => undefined);
+        void getAgentSessionState(conversation.id)
+            .then((state) => {
+                if (activeIdRef.current !== conversation.id) return;
+                setPendingQuestion(state.suspendedQuestion?.questions?.length ? state.suspendedQuestion : null);
             })
             .catch(() => undefined);
     };
@@ -1013,6 +1078,8 @@ export default function ImagePage() {
             setSelectedSkills([]);
             setSkillMarketTaskActive(false);
             clearResumedSkillConversation("image");
+            setPendingQuestion(null);
+            setSubmittingQuestion(false);
             resetSession();
         }
         setSelectedIds([]);
@@ -1443,6 +1510,15 @@ export default function ImagePage() {
                         </div>
                     ),
                 }}
+                pendingQuestion={
+                    pendingQuestion ? (
+                        <AgentQuestionCard
+                            payload={pendingQuestion}
+                            submitting={submittingQuestion}
+                            onSubmit={(answers, skipped) => void handleSubmitQuestionAnswers(answers, skipped)}
+                        />
+                    ) : undefined
+                }
                 composer={{
                     agentLabel: "Image Agent",
                     value: prompt,

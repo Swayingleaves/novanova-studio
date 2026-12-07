@@ -1,8 +1,6 @@
 "use client";
-import { getWalletBalances } from "@/services/api/team";
-import { useTeamStore } from "@/features/team/stores/use-team-store";
-
-import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
+import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
+import { formatTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 
 import { translateMessage } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
@@ -15,7 +13,6 @@ import { nanoid } from "nanoid";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useModelConfigurationGuard } from "@/features/settings/hooks/use-model-configuration-guard";
 import { modelOptionLabel, selectableModelsByCapability, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
-import { useUserStore } from "@/features/auth/stores/use-user-store";
 import {
     cancelStoryBibleAnalysis,
     confirmAllStoryBibleItems,
@@ -271,7 +268,6 @@ function AnalysisBar({ projectId, tree, treeError, onCompleted }: { projectId: s
     const { message, modal } = App.useApp();
     const config = useEffectiveConfig();
     const ensureModelConfiguration = useModelConfigurationGuard();
-    const setCreditBalance = useUserStore((state) => state.setCreditBalance);
     const [model, setModel] = useState("");
     const [sectionIds, setSectionIds] = useState<string[]>([]);
     const [job, setJob] = useState<StoryBibleJob | null>(null);
@@ -324,7 +320,9 @@ function AnalysisBar({ projectId, tree, treeError, onCompleted }: { projectId: s
         jobUpdateVersionRef.current += 1;
         jobRef.current = next;
         setJob(next);
-        if (next.creditBalance != null) void getWalletBalances().then((wallets) => { useTeamStore.getState().setWallets(wallets); setCreditBalance(wallets.platformBalance); }).catch((error) => message.error(error instanceof Error ? error.message : "读取积分钱包失败"));
+        if (next.creditBalance != null || ["completed", "partial", "failed", "canceled"].includes(next.status)) {
+            void refreshCreditWallets().catch((error) => message.error(error instanceof Error ? error.message : "读取积分钱包失败"));
+        }
     };
 
     const start = async () => {
@@ -332,6 +330,9 @@ function AnalysisBar({ projectId, tree, treeError, onCompleted }: { projectId: s
         setBusy(true);
         try {
             const quote = await quoteStoryBibleAnalysis(projectId, model, sectionIds);
+            const rateText = formatTextBillingRate(
+                quote.billingConfiguration ?? resolveModelTextBillingConfiguration(config.modelCosts, model),
+            );
             const clientRequestId = nanoid();
             modal.confirm({
                 title: translate("script.startStoryBibleAnalysis"),
@@ -340,13 +341,12 @@ function AnalysisBar({ projectId, tree, treeError, onCompleted }: { projectId: s
                         <p>{translate("script.modelCount_d0ad77", { value0: modelOptionLabel(config, quote.model) })}</p>
                         <p>{translate("script.scopeCount_cdf959", { value0: sectionIds.length ? translate("script.countChaptersOrScenesSelected", { value0: sectionIds.length }) : translate("script.entireBook") })}</p>
                         <p>{translate("script.billableCharactersCountExcludingSpacesAndLineBreaks_b7f4a6", { value0: quote.billableChars.toLocaleString(translate.locale) })}</p>
-                        <p>{translate("script.pricingTierCountCountCharacters_2c25fa", { value0: quote.tierMinChars.toLocaleString(translate.locale), value1: quote.tierMaxChars == null ? translate("script.unlimited") : quote.tierMaxChars.toLocaleString(translate.locale) })}</p>
-                        <p className="font-semibold">{translate("script.creditsReservedCount_573516", { value0: quote.credits })}</p>
+                        <p className="font-semibold">计费费率：{rateText}</p>
                         <p>{translate("script.estimatedInitialBatchesCountUpToCountAdditionalAnalyses_30dc54", { value0: quote.estimatedBatches, value1: quote.quickConfiguration.maximumSupplementCalls })}</p>
-                        <p className="text-xs text-[var(--studio-muted)]">{translate("script.creditsAreReservedBySourceLengthCancellationChargesOnlySuccessful")}</p>
+                        <p className="text-xs text-[var(--studio-muted)]">分析过程按每批次实际消耗的 Token 数量实时结算积分，取消后未执行批次不计费。</p>
                     </div>
                 ),
-                okText: translate("script.confirmAndChargeCredits"),
+                okText: "确认并开始分析",
                 cancelText: translate("script.cancel"),
                 onOk: async () => {
                     try {
@@ -408,8 +408,7 @@ function AnalysisBar({ projectId, tree, treeError, onCompleted }: { projectId: s
                     <Tag color={job.status === "completed" ? "green" : job.status === "failed" || job.status === "canceled" ? "default" : job.status === "retryable" || job.status === "partial" ? "orange" : "blue"} className="mr-0">{cancellationPending ? translate("script.canceling") : getJobStatusLabels(translate)[job.status]}</Tag>
                     {active ? <span>{getStageLabels(translate)[job.stage] || job.stage} · {job.processedUnits} / {job.totalUnits || "?"}</span> : null}
                     {active ? <Progress percent={percent} size="small" className="w-40" showInfo={false} strokeColor="var(--studio-primary)" /> : null}
-                    <span>{translate("script.countCharactersCountCreditsReservedCount_50129a", { value0: job.billableChars.toLocaleString(translate.locale), value1: job.credits, value2: job.sectionIds.length ? translate("script.partial") : translate("script.entireBook") })}</span>
-                    {job.status === "canceled" || job.status === "failed" ? <span>{translate("script.refundedCountCreditsChargedCountCredits_83e127", { value0: job.refundedCredits, value1: creditAmount(job.credits).minus(job.refundedCredits).toFixed() })}</span> : null}
+                    <span>{job.billableChars.toLocaleString(translate.locale)} 字符 · {job.sectionIds.length ? translate("script.partial") : translate("script.entireBook")} · 按 Token 实时结算</span>
                     {job.errorMessage ? <span className="text-[var(--studio-danger)]">{job.errorMessage}</span> : null}
                     {job.status === "retryable" ? <Button size="small" type="primary" loading={busy} onClick={() => void act(() => retryStoryBibleAnalysis(projectId, job.jobId), translate("script.analysisResumed"))}>{translate("script.resume")}</Button> : null}
                     {active ? <Button size="small" danger loading={busy} onClick={() => modal.confirm({ title: translate("script.cancelAnalysis"), content: translate("script.onlySuccessfulInitialBatchesAreChargedOtherCreditsAreRefunded"), okText: translate("script.confirmCancellation"), cancelText: translate("script.continueAnalysis"), onOk: () => act(() => cancelStoryBibleAnalysis(projectId, job.jobId), translate("script.canceledCompletedContentIsRetained"), true) })}>{translate("script.cancel")}</Button> : null}

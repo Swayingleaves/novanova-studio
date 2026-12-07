@@ -23,12 +23,21 @@ public final class StoryBibleDtos {
     /** 报价请求，章节或场次标识为空表示全书。 */
     public record QuoteRequest(String projectId, String model, List<String> sectionIds) { }
 
-    /** 分析报价。 */
+    /** 分析报价（包含模型Token费率与分析容量信息，credits始终为0由按Token实时扣费）。 */
     public record Quote(String model, int billableChars, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, int tierMinChars, Integer tierMaxChars,
                         long sourceRevision, long pricingRevision, int estimatedBatches,
-                        QuickConfiguration quickConfiguration) { }
+                        QuickConfiguration quickConfiguration, TextBillingConfiguration billingConfiguration) {
 
-    /** 启动分析请求，携带报价快照用于校验。 */
+        /** 兼容旧9参构造。 */
+        public Quote(String model, int billableChars, BigDecimal credits, int tierMinChars, Integer tierMaxChars,
+                     long sourceRevision, long pricingRevision, int estimatedBatches,
+                     QuickConfiguration quickConfiguration) {
+            this(model, billableChars, credits, tierMinChars, tierMaxChars, sourceRevision, pricingRevision,
+                    estimatedBatches, quickConfiguration, TextBillingConfiguration.zero());
+        }
+    }
+
+    /** 启动分析请求，携带原文版本快照用于并发冲突校验。 */
     public record StartRequest(String projectId, String model, List<String> sectionIds, String clientRequestId,
                                @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal expectedCredits, long expectedSourceRevision, long expectedPricingRevision) { }
 

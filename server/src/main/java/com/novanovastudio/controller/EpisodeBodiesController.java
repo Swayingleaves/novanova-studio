@@ -39,20 +39,7 @@ public class EpisodeBodiesController {
     private final EpisodeBodiesService episodeBodiesService;
 
     /**
-     * 查询所选文本模型的每集积分，供界面在报价前显示单价。
-     *
-     * @param request 模型值
-     * @param httpRequest 当前HTTP请求
-     * @return 每集积分，尚未定价时为空
-     */
-    @PostMapping("/unitPrice")
-    public Mono<ApiResponse<EpisodeBodiesDtos.UnitPrice>> unitPrice(
-            @Valid @RequestBody EpisodeBodiesDtos.UnitPriceRequest request, ServerHttpRequest httpRequest) {
-        return execute("查询分集正文单价", httpRequest, request, episodeBodiesService.unitPrice(request.model()));
-    }
-
-    /**
-     * 免费报价：按目标分集与模型单价给出调用次数和预扣积分。
+     * 免费估算：给出待生成分集数量、当前修订号与所选模型 Token 计费单价。
      *
      * @param request 项目、修订、模型、模式与目标分集
      * @param httpRequest 当前HTTP请求

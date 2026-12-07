@@ -541,6 +541,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                 episodeId={effectiveEpisodeId}
                 pauseAutoSave={leavePromptOpen}
                 onOpenOneClick={() => setOneClickOpen(true)}
+                onPipelineStarted={(started) => setPipeline(started)}
                 externalFilter={shotFilterRequest}
             />
 

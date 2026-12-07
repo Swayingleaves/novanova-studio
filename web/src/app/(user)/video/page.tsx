@@ -96,7 +96,9 @@ import { formatGenerationStyleMessage } from "@/features/generation/lib/style-co
 import { availableVideoModelsForMode, quoteVideoGeneration, reconcileVideoSettingsForModel, resolveVideoModeForInput, videoGenerationReferenceIssue } from "@/features/generation/lib/video-billing";
 import { requestCreditCost } from "@/features/generation/constants/credits";
 import { cancelAiTasksWithRefundPolicy, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
-import { getAgentSessionSkills, updateAgentSessionSkills } from "@/features/canvas/api/agent";
+import { getAgentSessionSkills, getAgentSessionState, updateAgentSessionSkills, type SuspendedQuestionPayload } from "@/features/canvas/api/agent";
+import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
+import { AgentQuestionCard } from "@/shared/components/agent-question-card";
 import {
     deleteGenerationLogs,
     getAiTaskPollingIntervalMilliseconds,
@@ -572,6 +574,8 @@ export default function VideoPage() {
     const { completedThinkings, activeThinking, onThoughtDelta, onThoughtComplete, resetThinkings } = useAgentThinking();
     const [toolCalls, setToolCalls] = useState<ToolCallState[]>([]);
     const [streamingText, setStreamingText] = useState<{ messageId: string; text: string } | null>(null);
+    const [pendingQuestion, setPendingQuestion] = useState<SuspendedQuestionPayload | null>(null);
+    const [submittingQuestion, setSubmittingQuestion] = useState(false);
     const activeConversation = conversations.find((item) => item.id === activeId) || null;
     const currentTaskUsesSkill = skillMarketTaskActive || chatMessages.some((message) => Boolean(message.skill)) || Boolean(activeConversation?.rounds.some((round) => round.skill));
     skillTaskLockedRef.current = currentTaskUsesSkill;
@@ -678,7 +682,7 @@ export default function VideoPage() {
     const pendingVideoSizeRef = useRef("");
     const chatMessagesRef = useRef(chatMessages);
 
-    const { sessionId, isStreaming, isQueued, isStopping, sendMessage, cancelMessage, isSessionBusy, hasInflightWork, resetSession, restoreSession } = useAgentChatSSE({
+    const { sessionId, isStreaming, isQueued, isStopping, sendMessage, submitQuestionAnswers, cancelMessage, isSessionBusy, hasInflightWork, resetSession, restoreSession } = useAgentChatSSE({
         entrySource: "videoPage",
         skillId: selectedSkill ? String(selectedSkill.id) : undefined,
         skillIds: selectedSkills.map((item) => String(item.id)),
@@ -756,6 +760,12 @@ export default function VideoPage() {
         },
         onToolResult: (callId, ok, resultMsg, data) => {
             const status: ToolCallState["status"] = data?.canceled ? "canceled" : ok ? "success" : "failed";
+            const chargedCredits = typeof data?.chargedCredits === "string" || typeof data?.chargedCredits === "number"
+                ? String(data.chargedCredits)
+                : "";
+            if (status === "success" && chargedCredits) {
+                void refreshCreditWallets();
+            }
             setToolCalls((prev) => {
                 const next = prev.map((c) => (c.callId === callId ? { ...c, status, resultMessage: resultMsg, resultData: data } : c));
                 toolCallsRef.current = next;
@@ -766,12 +776,25 @@ export default function VideoPage() {
                     const detail = m.detail as ToolCallState | undefined;
                     return m.role === "tool" && detail?.callId === callId ? { ...m, detail: { ...detail, status, resultMessage: resultMsg, resultData: data } } : m;
                 });
-                const next = updateAgentActivityMessage(messagesWithResult, `tool-${callId}`, { status, progress: status === "success" ? 100 : undefined });
+                const existingActivity = messagesWithResult.find((m) => m.id === `agent-activity-tool-${callId}`);
+                const existingDescription = existingActivity && typeof existingActivity.detail === "object" && existingActivity.detail && "description" in existingActivity.detail
+                    ? String((existingActivity.detail as AgentActivityState).description || "")
+                    : "";
+                const creditNotice = status === "success" && chargedCredits ? `已消耗 ${chargedCredits} 积分` : "";
+                const nextDescription = creditNotice
+                    ? (existingDescription && !existingDescription.includes(creditNotice) ? `${existingDescription} · ${creditNotice}` : creditNotice)
+                    : undefined;
+                const next = updateAgentActivityMessage(messagesWithResult, `tool-${callId}`, {
+                    status,
+                    progress: status === "success" ? 100 : undefined,
+                    ...(nextDescription ? { description: nextDescription } : {}),
+                });
                 chatMessagesRef.current = next;
                 return next;
             });
         },
         onTaskComplete: (messageId, text, action) => {
+            setPendingQuestion(null);
             const streamed = streamingTextRef.current;
             setChatMessages((prev) => {
                 let next = finishRoundAgentActivities(prev, text || translate("video.completed"));
@@ -800,6 +823,7 @@ export default function VideoPage() {
             void refreshConversations();
         },
         onCanceled: (stoppedMessage) => {
+            setPendingQuestion(null);
             resetThinkings();
             setStreamingText(null);
             streamingTextRef.current = null;
@@ -862,6 +886,13 @@ export default function VideoPage() {
                 chatMessagesRef.current = next;
                 return next;
             });
+        },
+        onAskUserQuestion: (payload) => {
+            resetThinkings();
+            setStreamingText(null);
+            streamingTextRef.current = null;
+            setPendingQuestion(payload.questions?.length ? payload : null);
+            void refreshConversations();
         },
         onError: (error) => {
             resetThinkings();
@@ -1403,6 +1434,7 @@ export default function VideoPage() {
             }
         }
 
+        setPendingQuestion(null);
         setChatMessages((prev) => {
             const next = [...prev, { id: nanoid(), role: "user" as const, text, attachments, generationStyles: selectedStyles, skill: selectedSkill }];
             chatMessagesRef.current = next;
@@ -1495,6 +1527,7 @@ export default function VideoPage() {
         }
         clearDurationContinue();
         clearModelConfigContinue();
+        setPendingQuestion(null);
         setChatMessages((prev) => {
             const next = [...prev, { id: nanoid(), role: "user" as const, text, skill: selectedSkill }];
             chatMessagesRef.current = next;
@@ -1524,6 +1557,28 @@ export default function VideoPage() {
             pendingVideoSizeRef.current = workflowVideoSize;
         }
         await sendMessage(text, currentAttachments.length ? currentAttachments : undefined, settingsOverride);
+    };
+
+    /** 提交 ask_user_questions 多步追问回答并从断点恢复当前会话。 */
+    const handleSubmitQuestionAnswers = async (
+        answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>,
+        skipped: boolean,
+    ) => {
+        const targetSessionId = sessionId || activeIdRef.current;
+        if (!pendingQuestion || !targetSessionId || submittingQuestion) return;
+        setSubmittingQuestion(true);
+        try {
+            await submitQuestionAnswers({
+                sessionId: targetSessionId,
+                callId: pendingQuestion.callId,
+                skipped,
+                answers,
+                creationSettings: agentCreationSettings,
+            });
+            setPendingQuestion(null);
+        } finally {
+            setSubmittingQuestion(false);
+        }
     };
 
     const handlePromptEdit = (value: string, assistantText?: string, draftedPrompts?: Record<string, string>) => {
@@ -1819,6 +1874,8 @@ export default function VideoPage() {
         toolCallsRef.current = [];
         setStreamingText(null);
         streamingTextRef.current = null;
+        setPendingQuestion(null);
+        setSubmittingQuestion(false);
         resetSession();
     };
 
@@ -1854,12 +1911,20 @@ export default function VideoPage() {
         if (skill) changeCreationMode("agent");
         else clearResumedSkillConversation("video");
         setMobileSidebarOpen(false);
+        setPendingQuestion(null);
+        setSubmittingQuestion(false);
         restoreSession(conversation.id);
         void getAgentSessionSkills(conversation.id)
             .then((sessionSkills) => {
                 if (activeIdRef.current !== conversation.id || !sessionSkills?.length) return;
                 setSelectedSkills(sessionSkills);
                 if (sessionSkills.some((item) => item.skillMode !== "rule")) changeCreationMode("agent");
+            })
+            .catch(() => undefined);
+        void getAgentSessionState(conversation.id)
+            .then((state) => {
+                if (activeIdRef.current !== conversation.id) return;
+                setPendingQuestion(state.suspendedQuestion?.questions?.length ? state.suspendedQuestion : null);
             })
             .catch(() => undefined);
     };
@@ -1890,6 +1955,8 @@ export default function VideoPage() {
             setSelectedSkills([]);
             setSkillMarketTaskActive(false);
             clearResumedSkillConversation("video");
+            setPendingQuestion(null);
+            setSubmittingQuestion(false);
             resetSession();
         }
         setSelectedIds([]);
@@ -2549,6 +2616,15 @@ export default function VideoPage() {
                         </div>
                     ),
                 }}
+                pendingQuestion={
+                    pendingQuestion ? (
+                        <AgentQuestionCard
+                            payload={pendingQuestion}
+                            submitting={submittingQuestion}
+                            onSubmit={(answers, skipped) => void handleSubmitQuestionAnswers(answers, skipped)}
+                        />
+                    ) : undefined
+                }
                 composer={{
                     agentLabel: "Video Agent",
                     value: prompt,

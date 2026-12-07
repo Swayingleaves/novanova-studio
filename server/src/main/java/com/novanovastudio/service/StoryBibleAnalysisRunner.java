@@ -6,6 +6,8 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentScopeAgentFactory;
 import com.novanovastudio.agent.AgentScopeModelFactory;
+import com.novanovastudio.agent.TokenBillingContext;
+import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
@@ -65,8 +67,6 @@ public class StoryBibleAnalysisRunner {
     private final AgentScopeModelFactory modelFactory;
     /** Agent工厂。 */
     private final AgentScopeAgentFactory agentFactory;
-    /** 积分服务。 */
-    private final CreditService creditService;
     /** 服务配置。 */
     private final NovanovaProperties properties;
     /** 响应式事务。 */
@@ -110,8 +110,17 @@ public class StoryBibleAnalysisRunner {
      */
     private Mono<Void> run(StoryBibleRepository.Job job) {
         log.info("故事知识库分析开始: jobId={}, attempt={}", job.id(), job.attemptCount());
-        Mono<AgentScopeModelFactory.TextModelSelection> model = modelFactory.resolveTextModel(job.modelValue())
-                .onErrorMap(error -> new FatalException("所选文本模型已不可用：" + error.getMessage()));
+        TokenBillingContext billingContext = new TokenBillingContext(
+                job.userId(),
+                "script",
+                StoryBibleService.OPERATION_NAME,
+                job.id(),
+                new TokenUsageAccumulator(),
+                delta -> repository.addJobCredits(job.id(), delta)
+                        .subscribe(null, error -> log.error("累计故事知识库任务消耗积分失败: jobId={}", job.id(), error)));
+        Mono<AgentScopeModelFactory.TextModelSelection> model = modelFactory.resolveBillableTextModel(job.modelValue(), billingContext)
+                .onErrorMap(error -> error instanceof BusinessException ? error
+                        : new FatalException("所选文本模型已不可用：" + error.getMessage()));
         Mono<String> text = sourceRepository.normalizedText(job.documentId())
                 .switchIfEmpty(Mono.error(new FatalException("原文正文缺失")));
         return Mono.zip(model, text, sourceRepository.listSections(job.documentId())
@@ -494,13 +503,9 @@ public class StoryBibleAnalysisRunner {
      */
     private Mono<Void> handleFailure(StoryBibleRepository.Job job, Throwable error, String message) {
         String jobId = job.id();
-        if (error instanceof FatalException || job.attemptCount() >= QUICK_JOB_ATTEMPTS) {
+        if (error instanceof FatalException || CreditService.isInsufficientCreditsError(error) || job.attemptCount() >= QUICK_JOB_ATTEMPTS) {
             log.error("故事知识库分析最终失败: jobId={}", jobId, error);
-            return transactionalOperator.transactional(
-                    repository.transitJob(jobId, List.of("running"), "failed", message)
-                            .flatMap(updated -> updated && CreditAmounts.of(job.credits()).compareTo(CreditAmounts.of(0)) > 0
-                                    ? creditService.refundOperation(job.userId(), jobId, StoryBibleService.OPERATION_NAME)
-                                    : Mono.<Void>empty()));
+            return repository.transitJob(jobId, List.of("running"), "failed", message).then();
         }
         log.error("故事知识库分析中断，可重试: jobId={}", jobId, error);
         return repository.transitJob(jobId, List.of("running"), "retryable", message).then();

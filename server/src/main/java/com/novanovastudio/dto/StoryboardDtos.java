@@ -209,19 +209,35 @@ public final class StoryboardDtos {
     /**
      * 首次生成分镜脚本响应。
      *
-     * @param shots List<StoryboardShot> 带稳定标识的镜头列表
-     * @param assets List<StoryboardAsset> 带稳定标识的资产列表
-     * @param chargedCredits int 本次实际扣除积分
+     * @param shots List&lt;StoryboardShot&gt; 带稳定标识的镜头列表
+     * @param assets List&lt;StoryboardAsset&gt; 带稳定标识的资产列表
+     * @param chargedCredits BigDecimal 本次实际扣除积分
+     * @param tokenUsage TokenUsageSummary 本次实际消耗Token统计
      */
-    public record GenerateStoryboardResponse(List<StoryboardShot> shots, List<StoryboardAsset> assets, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits) {
+    public record GenerateStoryboardResponse(List<StoryboardShot> shots, List<StoryboardAsset> assets,
+                                             @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits,
+                                             TokenUsageSummary tokenUsage) {
+
+        /** 兼容旧3参构造。 */
+        public GenerateStoryboardResponse(List<StoryboardShot> shots, List<StoryboardAsset> assets, BigDecimal chargedCredits) {
+            this(shots, assets, chargedCredits, TokenUsageSummary.empty());
+        }
     }
 
     /**
      * 合成全部提示词响应。
      *
-     * @param prompts List<StoryboardPrompt> 按稳定镜头标识返回的提示词映射
-     * @param chargedCredits int 本次实际扣除积分
+     * @param prompts List&lt;StoryboardPrompt&gt; 按稳定镜头标识返回的提示词映射
+     * @param chargedCredits BigDecimal 本次实际扣除积分
+     * @param tokenUsage TokenUsageSummary 本次实际消耗Token统计
      */
-    public record ComposePromptsResponse(List<StoryboardPrompt> prompts, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits) {
+    public record ComposePromptsResponse(List<StoryboardPrompt> prompts,
+                                         @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits,
+                                         TokenUsageSummary tokenUsage) {
+
+        /** 兼容旧2参构造。 */
+        public ComposePromptsResponse(List<StoryboardPrompt> prompts, BigDecimal chargedCredits) {
+            this(prompts, chargedCredits, TokenUsageSummary.empty());
+        }
     }
 }

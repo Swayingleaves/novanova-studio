@@ -7,6 +7,7 @@ import { getWalletBalances } from "@/services/api/team";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
 
 import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
+import { hasPositiveTextBillingRate, type TokenUsageSummary } from "@/shared/lib/token-billing";
 import { requestCreditCost } from "@/features/generation/constants/credits";
 
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
@@ -156,6 +157,7 @@ import { useCanvasViewportGeometry } from "../hooks/canvas-viewport-geometry";
 import { useCanvasGenerationRequests } from "../hooks/use-canvas-generation-requests";
 import {
     buildAgentChatHistory,
+    CanvasEmptyHint,
     CanvasLoadingShell,
     type CanvasClipboard,
     type CanvasHistoryEntry,
@@ -246,6 +248,7 @@ type CanvasNodeGenerationFailure = {
 
 type CanvasNodeGenerationOutcome = {
     nodeId: string;
+    chargedCredits?: string;
     error?: AiTaskErrorDetails;
     canceled?: boolean;
 };
@@ -3332,9 +3335,10 @@ function CanvasWorkspacePage() {
             if (!currentNode || currentNode.execution.phase === "running") return;
             const request = resolveStoryboardRequest(currentNode);
             if (!request) return;
+            const textBilling = effectiveConfig.modelCosts?.find((item) => item.model === request.model)?.textBillingConfiguration;
             const creditBalance = modelCreditBalance(request.model);
-            if (creditBalance !== null && creditBalance !== undefined && creditAmount(request.modelCost).greaterThan(creditBalance)) {
-                showInsufficientCredits(translate("canvas.insufficientCreditsInitialGenerationNeedsAvailable", { value0: request.modelCost, value1: creditBalance }));
+            if (hasPositiveTextBillingRate(textBilling) && creditBalance !== null && creditBalance !== undefined && creditAmount(creditBalance).lte(0)) {
+                showInsufficientCredits("积分不足，无法执行分镜生成");
                 return;
             }
 
@@ -3382,6 +3386,7 @@ function CanvasWorkspacePage() {
             }
             const request = resolveStoryboardRequest(currentNode, selectedModel);
             if (!request) return;
+            const textBilling = effectiveConfig.modelCosts?.find((item) => item.model === request.model)?.textBillingConfiguration;
             const creditBalance = modelCreditBalance(request.model);
             const compositionAssets = collectStoryboardCompositionAssets(selectedShots, currentNode.storyboard.assets);
             const validationError = validateStoryboardComposition(selectedShots, compositionAssets);
@@ -3389,9 +3394,8 @@ function CanvasWorkspacePage() {
                 message.error(validationError);
                 return;
             }
-            const totalCredits = creditText(creditAmount(request.modelCost).times(selectedShots.length));
-            if (creditBalance !== null && creditBalance !== undefined && creditAmount(totalCredits).greaterThan(creditBalance)) {
-                showInsufficientCredits(translate("canvas.insufficientCreditsShotsNeedAvailable", { value0: selectedShots.length, value1: totalCredits, value2: creditBalance }));
+            if (hasPositiveTextBillingRate(textBilling) && creditBalance !== null && creditBalance !== undefined && creditAmount(creditBalance).lte(0)) {
+                showInsufficientCredits("积分不足，无法合成提示词");
                 return;
             }
 
@@ -3446,6 +3450,7 @@ function CanvasWorkspacePage() {
             }
             const request = resolveStoryboardRequest(currentNode);
             if (!request) return;
+            const textBilling = effectiveConfig.modelCosts?.find((item) => item.model === request.model)?.textBillingConfiguration;
             const creditBalance = modelCreditBalance(request.model);
             const compositionAssets = collectStoryboardCompositionAssets([shot], currentNode.storyboard.assets);
             const validationError = validateStoryboardComposition([shot], compositionAssets);
@@ -3453,8 +3458,8 @@ function CanvasWorkspacePage() {
                 message.error(validationError);
                 return;
             }
-            if (creditBalance !== null && creditBalance !== undefined && creditAmount(request.modelCost).greaterThan(creditBalance)) {
-                showInsufficientCredits(translate("canvas.insufficientCreditsShotNeedsAvailable", { value0: shot.shotNumber, value1: request.modelCost, value2: creditBalance }));
+            if (hasPositiveTextBillingRate(textBilling) && creditBalance !== null && creditBalance !== undefined && creditAmount(creditBalance).lte(0)) {
+                showInsufficientCredits("积分不足，无法合成提示词");
                 return;
             }
 
@@ -4148,7 +4153,10 @@ function CanvasWorkspacePage() {
             ];
             activeAgentStepsRef.current = nextSteps;
             setActiveAgentSteps(nextSteps);
-            const isGenerationCall = call.name === "canvas_generate_image" || call.name === "canvas_generate_video" || call.name === "canvas_run_generation";
+            const isGenerationCall = call.name === "canvas_generate_image"
+                || call.name === "canvas_generate_video"
+                || call.name === "canvas_run_generation"
+                || (call.name === "canvas_create_generation_flow" && call.arguments?.autoRun === true);
             // 计划模式下生成步骤已经由时间线逐条呈现，不再往正文重复追加一行工具调用。
             if (lines[0] && !(isGenerationCall && activePlanMessageIdRef.current)) {
                 appendCanvasDialogueLine(sessionId, lines[0]);
@@ -4176,6 +4184,11 @@ function CanvasWorkspacePage() {
             const sessionId = activeAgentSessionIdRef.current;
             if (!sessionId) return;
             const createdNodeId = typeof data?.nodeId === "string" ? data.nodeId : undefined;
+            const chargedCredits = typeof data?.chargedCredits === "string"
+                ? data.chargedCredits
+                : typeof data?.chargedCredits === "number"
+                  ? String(data.chargedCredits)
+                  : undefined;
             const extractedTaskId = extractPlanTaskIdFromCallId(callId);
             updateMessagePlan(
                 sessionId,
@@ -4186,7 +4199,12 @@ function CanvasWorkspacePage() {
                     ...plan,
                     items: plan.items.map((item) =>
                         item.callId === callId || item.taskId === callId || (extractedTaskId && item.taskId === extractedTaskId)
-                            ? { ...item, status: ok ? "done" : "failed", ...(createdNodeId ? { nodeId: createdNodeId } : {}) }
+                            ? {
+                                  ...item,
+                                  status: ok ? "done" : "failed",
+                                  ...(createdNodeId ? { nodeId: createdNodeId } : {}),
+                                  ...(ok && chargedCredits ? { chargedCredits } : {}),
+                              }
                             : item,
                     ),
                 }),
@@ -4265,6 +4283,9 @@ function CanvasWorkspacePage() {
             setQuestionSubmitting(false);
             setAgentRunning(false);
             setAgentQueued(false);
+            if (payload.tokenUsage && creditAmount(payload.tokenUsage.consumedCredits || 0).gt(0)) {
+                applyStoryboardCreditCharge(payload.tokenUsage.consumedCredits, setCreditBalance);
+            }
             const sessionId = activeAgentSessionIdRef.current;
             if (sessionId && capturedTimeline.length > 0) {
                 const targetId = activeAgentAssistantMessageIdRef.current || nanoid();
@@ -4274,15 +4295,28 @@ function CanvasWorkspacePage() {
                     const nextMessages = exists
                         ? session.messages.map((item) =>
                               item.id === targetId
-                                  ? { ...item, timeline: [...(item.timeline || []), ...capturedTimeline] }
+                                  ? {
+                                        ...item,
+                                        timeline: [...(item.timeline || []), ...capturedTimeline],
+                                        ...(payload.tokenUsage ? { tokenUsage: payload.tokenUsage } : {}),
+                                    }
                                   : item,
                           )
-                        : [...session.messages, { id: targetId, role: "assistant" as const, text: "", timeline: capturedTimeline }];
+                        : [
+                              ...session.messages,
+                              {
+                                  id: targetId,
+                                  role: "assistant" as const,
+                                  text: "",
+                                  timeline: capturedTimeline,
+                                  ...(payload.tokenUsage ? { tokenUsage: payload.tokenUsage } : {}),
+                              },
+                          ];
                     return { ...session, messages: nextMessages, updatedAt: new Date().toISOString() };
                 });
             }
         },
-        onTaskComplete: (_messageId, text, action) => {
+        onTaskComplete: (_messageId, text, action, tokenUsage) => {
             const capturedTimeline = liveTimelineRef.current.length > 0 ? [...liveTimelineRef.current] : undefined;
             resetLiveTimeline();
             setPendingQuestion(null);
@@ -4313,6 +4347,9 @@ function CanvasWorkspacePage() {
             if (action?.type === "choice" && action.options?.length) {
                 assistantActionsRef.current.set(displayMessageId, { type: action.type, options: action.options });
             }
+            if (tokenUsage && creditAmount(tokenUsage.consumedCredits || 0).gt(0)) {
+                applyStoryboardCreditCharge(tokenUsage.consumedCredits, setCreditBalance);
+            }
             const trimmedText = (text || "").trim();
             const isGenericPlanSummary = /^(?:生成计划已完成|画布计划已执行)[：:]|^generation\s+plan\s+completed/i.test(trimmedText);
             if (isGenericPlanSummary) {
@@ -4341,6 +4378,7 @@ function CanvasWorkspacePage() {
                                 ...(action?.type === "choice" && action.options?.length
                                     ? { action: { type: action.type, options: action.options } }
                                     : {}),
+                                ...(tokenUsage ? { tokenUsage } : {}),
                             };
                         }),
                         updatedAt: new Date().toISOString(),
@@ -4352,7 +4390,7 @@ function CanvasWorkspacePage() {
                 return;
             }
             completeTextMessage(sessionId, displayMessageId, text);
-            if (capturedTrace || capturedTimeline) {
+            if (capturedTrace || capturedTimeline || tokenUsage) {
                 updateAssistantSession(sessionId, (session) => {
                     const hasDisplayMsg = session.messages.some((item) => item.id === displayMessageId);
                     const targetId = hasDisplayMsg
@@ -4368,6 +4406,7 @@ function CanvasWorkspacePage() {
                                       ...(capturedTimeline
                                           ? { timeline: [...(item.timeline || []), ...capturedTimeline] }
                                           : {}),
+                                      ...(tokenUsage ? { tokenUsage } : {}),
                                   }
                                 : item,
                         ),
@@ -4629,14 +4668,21 @@ function CanvasWorkspacePage() {
                     const lastAssistantIdx = activeSession.messages.map((m) => m.role).lastIndexOf("assistant");
                     if (lastAssistantIdx >= 0) {
                         const restored = serverTimeline.filter((item) => item.kind !== "text");
-                        if (restored.length > 0) {
+                        const lastTextUsage = [...serverTimeline].reverse().find((item) => item.kind === "text")?.data?.tokenUsage as TokenUsageSummary | undefined;
+                        if (restored.length > 0 || lastTextUsage) {
                             handleAssistantSessionsChange(
                                 chatSessions.map((session) =>
                                     session.id === activeChatId
                                         ? {
                                               ...session,
                                               messages: session.messages.map((msg, idx) =>
-                                                  idx === lastAssistantIdx ? { ...msg, timeline: restored } : msg,
+                                                  idx === lastAssistantIdx
+                                                      ? {
+                                                            ...msg,
+                                                            ...(restored.length > 0 ? { timeline: restored } : {}),
+                                                            ...(lastTextUsage && !msg.tokenUsage ? { tokenUsage: lastTextUsage } : {}),
+                                                        }
+                                                      : msg,
                                               ),
                                           }
                                         : session,
@@ -4926,6 +4972,7 @@ function CanvasWorkspacePage() {
                         imageResolution: config.imageResolution || "2K",
                         imageQuality: config.quality || "medium",
                         videoModel: resolvedCanvasVideoModel || undefined,
+                        textModel: canvasEffectiveConfig.agentModel || resolvedCanvasTextModel || undefined,
                     },
                     effectiveWorkflowId,
                     "agent",
@@ -5000,6 +5047,7 @@ function CanvasWorkspacePage() {
                         imageResolution: config.imageResolution || "2K",
                         imageQuality: config.quality || "medium",
                         videoModel: resolvedCanvasVideoModel || undefined,
+                        textModel: canvasEffectiveConfig.agentModel || resolvedCanvasTextModel || undefined,
                     },
                     skillId: workflowSelected ? String(workflowSelected.id) : undefined,
                     skillIds: selectedAgentSkills.map((item) => String(item.id)),
@@ -5445,7 +5493,7 @@ function CanvasWorkspacePage() {
                                         ...imageSize,
                                     }),
                                 );
-                                return { nodeId: targetId };
+                                return { nodeId: targetId, chargedCredits: image.chargedCredits };
                             } catch (error) {
                                 if (isGenerationCanceled(error)) {
                                     setNodes((prev) =>
@@ -5473,10 +5521,20 @@ function CanvasWorkspacePage() {
                     if (controller.signal.aborted) {
                         return canceledCanvasGenerationResult();
                     }
-                    const successfulNodeIds = outcomes.filter((outcome) => !outcome.error && !outcome.canceled).map((outcome) => outcome.nodeId);
+                    const successfulOutcomes = outcomes.filter((outcome) => !outcome.error && !outcome.canceled);
+                    const successfulNodeIds = successfulOutcomes.map((outcome) => outcome.nodeId);
+                    const totalCharged = successfulOutcomes.reduce(
+                        (sum, outcome) => (outcome.chargedCredits ? sum.add(creditAmount(outcome.chargedCredits)) : sum),
+                        creditAmount(0),
+                    );
                     const failures = outcomes.filter((outcome): outcome is CanvasNodeGenerationFailure => Boolean(outcome.error));
                     if (failures.some((failure) => !isInsufficientCreditsError(failure.error))) message.error(successfulNodeIds.length ? translate("canvas.someImagesFailed") : translate("canvas.allImagesFailed"));
-                    return canvasGenerationResult(successfulNodeIds, failures, actualToolArguments);
+                    return canvasGenerationResult(
+                        successfulNodeIds,
+                        failures,
+                        actualToolArguments,
+                        totalCharged.gt(0) ? creditText(totalCharged) : undefined,
+                    );
                 }
 
                 if (mode === "video") {
@@ -5588,7 +5646,7 @@ function CanvasWorkspacePage() {
                                         return updateCanvasNodeFrame(completed, { position: { x: center.x - completedSize.width / 2, y: center.y - completedSize.height / 2 }, ...completedSize });
                                     }),
                                 );
-                                return { nodeId: videoId };
+                                return { nodeId: videoId, chargedCredits: generatedVideo.chargedCredits };
                             } catch (error) {
                                 if (isGenerationCanceled(error)) {
                                     setNodes((prev) => prev.map((node) => (node.id === videoId ? updateCanvasNodeExecution(node, { phase: "idle", errorMessage: "" }) : node)));
@@ -5603,10 +5661,20 @@ function CanvasWorkspacePage() {
                         }),
                     );
                     if (runController.signal.aborted) return canceledCanvasGenerationResult();
-                    const successfulNodeIds = outcomes.filter((outcome) => !outcome.error && !outcome.canceled).map((outcome) => outcome.nodeId);
+                    const successfulOutcomes = outcomes.filter((outcome) => !outcome.error && !outcome.canceled);
+                    const successfulNodeIds = successfulOutcomes.map((outcome) => outcome.nodeId);
+                    const totalCharged = successfulOutcomes.reduce(
+                        (sum, outcome) => (outcome.chargedCredits ? sum.add(creditAmount(outcome.chargedCredits)) : sum),
+                        creditAmount(0),
+                    );
                     const failures = outcomes.filter((outcome): outcome is CanvasNodeGenerationFailure => Boolean(outcome.error));
                     if (failures.some((failure) => !isInsufficientCreditsError(failure.error))) message.error(successfulNodeIds.length ? translate("canvas.someVideosFailed") : translate("canvas.allVideosFailed"));
-                    return canvasGenerationResult(successfulNodeIds, failures, actualToolArguments);
+                    return canvasGenerationResult(
+                        successfulNodeIds,
+                        failures,
+                        actualToolArguments,
+                        totalCharged.gt(0) ? creditText(totalCharged) : undefined,
+                    );
                 }
 
                 let streamed = "";
@@ -6918,6 +6986,8 @@ function CanvasWorkspacePage() {
                     />
                 </NodeActionProvider>
 
+                {!nodes.length ? <CanvasEmptyHint /> : null}
+
                 {selectedSourceBounds ? (
                     <div
                         className="pointer-events-none absolute inset-0 z-[115]"
@@ -8013,12 +8083,23 @@ function canvasError(category: string, errorMessage: string, parameter?: string)
     };
 }
 
-function canvasGenerationResult(successfulNodeIds: string[], failures: CanvasNodeGenerationFailure[], actualToolArguments?: Record<string, unknown>): CanvasAgentToolResult {
+function canvasGenerationResult(
+    successfulNodeIds: string[],
+    failures: CanvasNodeGenerationFailure[],
+    actualToolArguments?: Record<string, unknown>,
+    chargedCredits?: string,
+): CanvasAgentToolResult {
     const successful = Array.from(new Set(successfulNodeIds));
+    const hasCharged = Boolean(chargedCredits && creditAmount(chargedCredits).gt(0));
     return {
         ok: failures.length === 0,
         message: failures.length ? (successful.length ? translate("canvas.someCanvasNodesFailed") : translate("canvas.canvasNodeGenerationFailed")) : translate("canvas.canvasGenerationCompletedNodes", { value0: successful.length }),
-        data: { successfulNodeIds: successful, failures, ...(actualToolArguments ? { actualToolArguments } : {}) },
+        data: {
+            successfulNodeIds: successful,
+            failures,
+            ...(actualToolArguments ? { actualToolArguments } : {}),
+            ...(hasCharged ? { chargedCredits } : {}),
+        },
     };
 }
 
@@ -8038,12 +8119,24 @@ function mergeCanvasGenerationResults(results: CanvasAgentToolResult[]): CanvasA
             ? result.data.failures.filter((value): value is CanvasNodeGenerationFailure => Boolean(value && typeof value === "object" && typeof (value as CanvasNodeGenerationFailure).nodeId === "string" && (value as CanvasNodeGenerationFailure).error))
             : [],
     );
+    const totalCharged = results.reduce((sum, result) => {
+        const raw = result.data?.chargedCredits;
+        if (typeof raw === "string" || typeof raw === "number") {
+            return sum.add(creditAmount(raw));
+        }
+        return sum;
+    }, creditAmount(0));
     const actualToolArguments = results.reduce<Record<string, unknown>>((combined, result) => {
         const value = result.data?.actualToolArguments;
         if (value && typeof value === "object" && !Array.isArray(value)) Object.assign(combined, value);
         return combined;
     }, {});
-    return canvasGenerationResult(successfulNodeIds, failures, Object.keys(actualToolArguments).length ? actualToolArguments : undefined);
+    return canvasGenerationResult(
+        successfulNodeIds,
+        failures,
+        Object.keys(actualToolArguments).length ? actualToolArguments : undefined,
+        totalCharged.gt(0) ? creditText(totalCharged) : undefined,
+    );
 }
 
 function withCanvasArgumentSources(result: CanvasAgentToolResult, generationOps: CanvasAgentOp[], stateOps: CanvasAgentOp[]): CanvasAgentToolResult {

@@ -80,23 +80,19 @@ class NovelAdaptationRunnerTest {
         verify(creditService, never()).refundOperation(any(), any(), any(), org.mockito.ArgumentMatchers.any(java.math.BigDecimal.class));
     }
 
-    /** 验证保存后进度尚未更新就失败时，仍只退未完成部分并使用本次续跑的计费标识。 */
+    /** 验证中断失败时写入最新完成进度与失败状态，且不再对预扣积分做按件退款。 */
     @Test
-    void shouldSettlePersistedDraftWhenProgressIsStale() {
+    void shouldRecordFailureWithoutRefundingWhenInterrupted() {
         when(jobRepository.claim("job-a", NovelAdaptationRunner.LEASE_SECONDS)).thenReturn(Mono.just(true));
         when(jobRepository.find("job-a")).thenReturn(Mono.error(new IllegalStateException("模拟执行中断")),
                 Mono.just(job("running", 0)), Mono.just(job("failed", 1)));
         when(novelAdaptationRepository.listCheckpoints("job-a")).thenReturn(Flux.just(checkpoint()));
         when(jobRepository.finish("job-a", "failed", "模拟执行中断", 1)).thenReturn(Mono.just(true));
-        when(creditService.refundOperation(1L, "job-a:retry:1", NovelAdaptationService.OPERATION_NAME, java.math.BigDecimal.valueOf(10).setScale(6))).thenReturn(Mono.empty());
-        when(transactionalOperator.transactional(org.mockito.ArgumentMatchers.<Mono<Void>>any()))
-                .thenAnswer(invocation -> invocation.getArgument(0));
 
         runner.process("job-a").block();
 
         verify(jobRepository).finish("job-a", "failed", "模拟执行中断", 1);
-        verify(creditService).refundOperation(1L, "job-a:retry:1", NovelAdaptationService.OPERATION_NAME, java.math.BigDecimal.valueOf(10).setScale(6));
-        verify(transactionalOperator).transactional(org.mockito.ArgumentMatchers.<Mono<Void>>any());
+        verify(creditService, never()).refundOperation(any(), any(), any(), org.mockito.ArgumentMatchers.any(java.math.BigDecimal.class));
     }
 
     /**

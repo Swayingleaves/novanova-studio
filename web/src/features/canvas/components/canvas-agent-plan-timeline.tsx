@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Check, CheckCircle2, ChevronDown, CircleAlert, LoaderCircle, MapPin, RotateCcw, X } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, CircleAlert, Coins, LoaderCircle, MapPin, RotateCcw, X } from "lucide-react";
+import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import type { CanvasAgentBatchItem, CanvasAgentBatchItemStatus, CanvasAgentBatchState } from "../types";
 import { useCanvasTheme } from "./canvas-theme-provider";
 
@@ -23,6 +24,10 @@ export function CanvasAgentPlanTimeline({ plan, onFocusNode, onRetryItem }: Canv
     const failedCount = plan.items.filter((item) => item.status === "failed").length;
     const expanded = manualExpanded ?? (running || failedCount > 0);
     const elapsed = plan.startedAt && plan.finishedAt ? formatElapsed(plan.finishedAt - plan.startedAt) : null;
+    const totalCredits = plan.items.reduce(
+        (sum, item) => (item.status === "done" && item.chargedCredits ? sum.add(creditAmount(item.chargedCredits)) : sum),
+        creditAmount(0),
+    );
     const surface = `color-mix(in srgb, ${theme.node.text} 3%, ${theme.node.panel})`;
     const title = running
         ? "执行计划"
@@ -67,6 +72,15 @@ export function CanvasAgentPlanTimeline({ plan, onFocusNode, onRetryItem }: Canv
             >
                 <span className="grid size-3.5 shrink-0 place-items-center">{headerIcon}</span>
                 <span className="min-w-0 flex-1 truncate font-medium">{title}</span>
+                {totalCredits.gt(0) ? (
+                    <span
+                        className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium tabular-nums"
+                        style={{ color: theme.node.muted }}
+                    >
+                        <Coins className="size-3 shrink-0" />
+                        <span>消耗 {creditText(totalCredits)} 积分</span>
+                    </span>
+                ) : null}
                 <span className="shrink-0 text-[11px]" style={{ color: theme.node.muted }}>
                     {running ? `${doneCount}/${plan.items.length}` : elapsed}
                 </span>
@@ -107,6 +121,11 @@ export function CanvasAgentPlanTimeline({ plan, onFocusNode, onRetryItem }: Canv
                                     {name}
                                     {meta ? <span style={{ color: theme.node.muted }}> · {meta}</span> : null}
                                 </span>
+                                {item.status === "done" && item.chargedCredits && creditAmount(item.chargedCredits).gt(0) ? (
+                                    <span className="shrink-0 text-[11px] tabular-nums" style={{ color: theme.node.muted }}>
+                                        {creditText(item.chargedCredits)} 积分
+                                    </span>
+                                ) : null}
                                 <span className="w-9 shrink-0 text-right text-[11px]" style={{ color: statusColor(item.status) }}>
                                     {statusLabel(item.status)}
                                 </span>

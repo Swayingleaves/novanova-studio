@@ -8,11 +8,14 @@ import com.novanovastudio.agent.AgentScopeAgentFactory;
 import com.novanovastudio.agent.AgentScopeModelFactory;
 import com.novanovastudio.agent.AgentSessionService;
 import com.novanovastudio.agent.DramaReplyStreamMiddleware;
+import com.novanovastudio.agent.TokenBillingContext;
+import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.agent.dto.AgentEvent;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.DramaContracts;
+import com.novanovastudio.dto.TokenUsageSummary;
 import com.novanovastudio.entity.CreationAgentRequest;
 import com.novanovastudio.repository.CreationAgentRequestRepository;
 import com.novanovastudio.repository.DramaRepository;
@@ -95,31 +98,36 @@ public class DramaAgentService {
         }
         String projectId = payload.getString("projectId");
         String assistantId = UUID.randomUUID().toString();
+        TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
         return TeamScope.current().flatMap(scope -> dramaRepository.findProject(request.getUserId(), scope.teamId(), projectId)
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "短剧项目不存在")))
-                .flatMap(project -> modelFactory.resolveTextModel(project.textModel()).flatMap(model -> runtime.charge(
-                                request.getUserId(), project.id(), request.getId(), model.creditCost(), model.modelConfigId())
-                        .then(Mono.fromCallable(() -> runtime.withCharge(request.getRequestData(), model.modelConfigId(), model.creditCost())))
-                        .flatMap(updated -> {
-                            request.setRequestData(updated);
-                            return requestRepository.saveRequestData(request.getId(), updated);
-                        })
-                        .then(dramaRepository.listVersions(project.id(), scope.teamId()).collectList())
-                        .flatMap(versions -> dramaRepository.listMedia(project.id(), scope.teamId()).collectList()
-                                .flatMap(media -> callModel(request, project, payload, versions, media, model, scope.teamId(), assistantId)))
-                        .flatMap(raw -> requestRepository.findStatusById(request.getId()).flatMap(status -> {
-                            if (!"running".equals(status)) {
-                                settled.set(true);
-                                return runtime.release(request);
-                            }
-                            return apply(request, project, payload, raw, settled, scope.teamId(), assistantId);
-                        })))))
+                .flatMap(project -> {
+                    TokenBillingContext billingContext = new TokenBillingContext(
+                            request.getUserId(),
+                            "drama",
+                            DramaStageRules.OPERATION,
+                            request.getId(),
+                            accumulator,
+                            delta -> runtime.recordChargedCredits(project.id(), delta)
+                                    .subscribe(null, error -> log.error("累计短剧项目积分失败: projectId={}", project.id(), error)));
+                    return modelFactory.resolveBillableTextModel(project.textModel(), billingContext)
+                            .flatMap(model -> dramaRepository.listVersions(project.id(), scope.teamId()).collectList()
+                                    .flatMap(versions -> dramaRepository.listMedia(project.id(), scope.teamId()).collectList()
+                                            .flatMap(media -> callModel(request, project, payload, versions, media, model, scope.teamId(), assistantId)))
+                                    .flatMap(raw -> requestRepository.findStatusById(request.getId()).flatMap(status -> {
+                                        if (!"running".equals(status)) {
+                                            settled.set(true);
+                                            return runtime.release(request);
+                                        }
+                                        return apply(request, project, payload, raw, settled, scope.teamId(), assistantId, accumulator.snapshot());
+                                    })));
+                }))
                 .doOnSubscribe(ignored -> eventEmitter.emit(request.getUserId(), AgentEvent.queueStatus(
                         request.getSessionId(), request.getId(), "running", "生成中")));
     }
 
     private Mono<Void> apply(CreationAgentRequest request, DramaRepository.ProjectRow project, JSONObject payload, JSONObject raw,
-                             AtomicBoolean settled, long teamId, String assistantId) {
+                             AtomicBoolean settled, long teamId, String assistantId, TokenUsageSummary tokenUsage) {
         String kind = payload.getString("kind");
         String intent = raw.getString("intent");
         if (!"generate".equals(kind) && !INTENTS.contains(intent)) {
@@ -137,12 +145,12 @@ public class DramaAgentService {
                     : simpleMeta("confirm", StringUtils.hasText(nextStage) ? nextStage : project.currentStage());
             return runtime.release(request)
                     .then(workspaceService.confirmFromAgent(request.getUserId(), teamId, project.id(), request.getId()))
-                    .then(complete(request, teamId, assistantId, confirmReply, confirmMeta))
+                    .then(complete(request, teamId, assistantId, confirmReply, confirmMeta, tokenUsage))
                     .then(finish(request, "success", ""));
         }
         if ("converse".equals(kind) && "answer".equals(intent)) {
             settled.set(true);
-            return complete(request, teamId, assistantId, reply, answerMeta(viewedStage, raw))
+            return complete(request, teamId, assistantId, reply, answerMeta(viewedStage, raw), tokenUsage)
                     .then(dramaRepository.clearActive(project.id(), request.getId()))
                     .then(finish(request, "success", ""));
         }
@@ -150,14 +158,14 @@ public class DramaAgentService {
             settled.set(true);
             // 先把这轮回复落库并发给前端，用户立刻能看到「开始生成…」；
             // 真正的提交要等上一镜尾帧，可能花上几分钟，不能压在这条回复前面。
-            return complete(request, teamId, assistantId, reply, mediaMeta(viewedStage, raw))
+            return complete(request, teamId, assistantId, reply, mediaMeta(viewedStage, raw), tokenUsage)
                     .then(workspaceService.executeMediaPlan(request.getUserId(), teamId, project, request.getId(), raw, payload))
                     .then(dramaRepository.clearActive(project.id(), request.getId()))
                     .then(finish(request, "success", ""));
         }
         String stage = "generate".equals(kind) ? payload.getString("stage") : targetStage(payload, raw, project.currentStage());
         return workspaceService.applyGeneratedVersion(request.getUserId(), teamId, project.id(), request.getId(), stage, raw, payload.getString("message"))
-                .flatMap(version -> complete(request, teamId, assistantId, reply, stageMeta(stage, version)))
+                .flatMap(version -> complete(request, teamId, assistantId, reply, stageMeta(stage, version), tokenUsage))
                 .then(Mono.fromRunnable(() -> eventEmitter.emit(request.getUserId(), AgentEvent.dramaStage(request.getSessionId(), project.id(), stage)
                         .withRequestId(request.getId()))))
                 .then(finish(request, "success", ""))
@@ -165,19 +173,23 @@ public class DramaAgentService {
     }
 
     /**
-     * 保存本轮助手消息并补发终态事件，前端据此收尾流式气泡。
-     *
-     * @param request 主Agent请求
-     * @param teamId 团队空间
-     * @param assistantId 本轮助手消息编号
-     * @param reply 回复正文
-     * @param meta 卡片附加信息
-     * @return 完成信号
+     * 保存本轮助手消息并补发终态事件，前端据此收尾流式气泡与Token消耗。
      */
-    private Mono<Void> complete(CreationAgentRequest request, long teamId, String assistantId, String reply, String meta) {
-        return sessionService.appendAssistantMessage(request.getSessionId(), assistantId, reply, meta)
+    private Mono<Void> complete(CreationAgentRequest request, long teamId, String assistantId,
+                                String reply, String metaJson, TokenUsageSummary tokenUsage) {
+        String effectiveMeta = metaJson;
+        if (tokenUsage != null && tokenUsage.callCount() > 0) {
+            JSONObject obj = StringUtils.hasText(metaJson) ? JSON.parseObject(metaJson) : new JSONObject();
+            if (obj == null) {
+                obj = new JSONObject();
+            }
+            obj.put("tokenUsage", tokenUsage);
+            effectiveMeta = obj.toJSONString();
+        }
+        return sessionService.appendAssistantMessage(request.getSessionId(), assistantId, reply, effectiveMeta)
                 .then(Mono.fromRunnable(() -> eventEmitter.emit(request.getUserId(), teamId,
-                        AgentEvent.taskComplete(request.getSessionId(), assistantId, reply))));
+                        AgentEvent.taskComplete(request.getSessionId(), assistantId, reply)
+                                .withTokenUsage(tokenUsage != null && tokenUsage.callCount() > 0 ? tokenUsage : null))));
     }
 
     /**

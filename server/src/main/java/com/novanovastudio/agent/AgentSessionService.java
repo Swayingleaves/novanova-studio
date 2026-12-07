@@ -36,6 +36,20 @@ public class AgentSessionService {
     private final AgentSessionRepository repository;
 
     /**
+     * 按会话标识查询当前用户与团队空间内既有会话（不存在时返回空，不自动新建）。
+     *
+     * @param userId    Long 用户 ID
+     * @param sessionId String 会话 ID
+     * @return Mono<AgentSession> 既有会话
+     */
+    public Mono<AgentSession> findSession(Long userId, String sessionId) {
+        if (!StringUtils.hasText(sessionId)) {
+            return Mono.empty();
+        }
+        return repository.findById(userId, sessionId);
+    }
+
+    /**
      * 获取或创建会话，有 sessionId 则加载，无则新建（默认 canvas profile）
      *
      * @param userId    Long 用户ID

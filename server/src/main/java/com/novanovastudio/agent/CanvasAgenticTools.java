@@ -12,7 +12,9 @@ import com.novanovastudio.agent.dto.CreationPlan;
 import com.novanovastudio.agent.dto.CreationSettings;
 import com.novanovastudio.agent.dto.CreationTask;
 import com.novanovastudio.ai.VideoGenerationMode;
+import com.novanovastudio.common.CreditAmounts;
 import com.novanovastudio.repository.AgentPlanRepository;
+import com.novanovastudio.service.CreditService;
 import io.agentscope.core.ReActAgent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.TextBlock;
@@ -23,6 +25,7 @@ import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.core.tool.ToolkitConfig;
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -418,6 +421,7 @@ public class CanvasAgenticTools {
                     out.put("status", execSummary.status());
                     out.put("message", execSummary.message());
                     List<Map<String, Object>> taskOutcomes = new ArrayList<>();
+                    BigDecimal totalCharged = BigDecimal.ZERO;
                     if (execSummary.tasks() != null) {
                         for (CreationPlanExecutor.TaskExecutionResult r : execSummary.tasks()) {
                             Map<String, Object> row = new LinkedHashMap<>();
@@ -427,8 +431,20 @@ public class CanvasAgenticTools {
                             if (r.data() != null && r.data().get("nodeId") != null) {
                                 row.put("nodeId", r.data().get("nodeId"));
                             }
+                            if (r.data() != null && "success".equals(r.status()) && r.data().get("chargedCredits") != null) {
+                                String chargedStr = String.valueOf(r.data().get("chargedCredits"));
+                                row.put("chargedCredits", chargedStr);
+                                try {
+                                    totalCharged = CreditAmounts.of(totalCharged.add(CreditAmounts.of(chargedStr)));
+                                } catch (RuntimeException ignored) {
+                                    // 忽略非法金额格式，保留原文由前端/日志观察
+                                }
+                            }
                             taskOutcomes.add(row);
                         }
+                    }
+                    if (totalCharged.compareTo(BigDecimal.ZERO) > 0) {
+                        out.put("totalChargedCredits", CreditAmounts.text(totalCharged));
                     }
                     out.put("tasks", taskOutcomes);
                     return okResult(callId, "dispatch_creation_batch", out);
@@ -495,7 +511,12 @@ public class CanvasAgenticTools {
                                     "summary", msg == null || msg.getTextContent() == null ? "" : msg.getTextContent())))
                             .doFinally(signal -> subAgent.close());
                 })
-                .onErrorResume(err -> Mono.just(errResult(callId, "run_subtask", "子任务执行失败: " + err.getMessage())));
+                .onErrorResume(err -> {
+                    if (CreditService.isInsufficientCreditsError(err)) {
+                        return Mono.error(err);
+                    }
+                    return Mono.just(errResult(callId, "run_subtask", "子任务执行失败: " + err.getMessage()));
+                });
     }
 
     private Map<String, Object> applyCanvasConstraints(String toolName, Map<String, Object> rawArgs, RunContext context) {

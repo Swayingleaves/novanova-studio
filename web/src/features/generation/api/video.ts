@@ -26,6 +26,7 @@ export type VideoGenerationResult = {
     mimeType?: string;
     uploadedFile?: UploadedFile;
     generationStyleSnapshots?: GenerationStyleSnapshot[];
+    chargedCredits?: string;
 };
 
 export type VideoGenerationTask = {
@@ -141,6 +142,7 @@ function videoResultFromTask(task: ServerAiTask): VideoGenerationResult {
         sourceUrl: item.sourceUrl,
         mimeType: item.mimeType || "video/mp4",
         generationStyleSnapshots: readGenerationStyleSnapshots(task.requestData),
+        chargedCredits: readTaskChargedCredits(task.requestData),
         uploadedFile: {
             url: item.url,
             sourceUrl: item.sourceUrl,
@@ -159,6 +161,14 @@ function readGenerationStyleSnapshots(value: unknown): GenerationStyleSnapshot[]
     if (!value || typeof value !== "object") return [];
     const snapshots = (value as { generationStyleSnapshots?: unknown }).generationStyleSnapshots;
     return Array.isArray(snapshots) ? (snapshots as GenerationStyleSnapshot[]) : [];
+}
+
+function readTaskChargedCredits(value: unknown): string | undefined {
+    if (!value || typeof value !== "object") return undefined;
+    const record = value as { chargedCredits?: unknown; videoBilling?: { chargedCredits?: unknown } };
+    const raw = record.chargedCredits ?? record.videoBilling?.chargedCredits;
+    if (typeof raw === "number" && Number.isFinite(raw)) return String(raw);
+    return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
 }
 
 function toServerImageReference(image: ReferenceImage): ServerAiTaskMediaReference {

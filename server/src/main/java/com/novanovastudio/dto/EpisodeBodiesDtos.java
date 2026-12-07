@@ -46,24 +46,17 @@ public final class EpisodeBodiesDtos {
     /** 只按项目查询的请求。 */
     public record ProjectRequest(@NotBlank String projectId) { }
 
-    /** 报价：本次要生成的分集、调用次数与预扣积分。 */
-    public record Quote(long revision, int episodes, int calls, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, String fingerprint, List<String> episodeIds) { }
+    /** 报价：本次要生成的分集、调用次数与Token费率信息（credits始终为0由按Token实时扣费）。 */
+    public record Quote(long revision, int episodes, int calls, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, String fingerprint, List<String> episodeIds, TextBillingConfiguration billingConfiguration) {
+
+        /** 兼容旧6参构造。 */
+        public Quote(long revision, int episodes, int calls, BigDecimal credits, String fingerprint, List<String> episodeIds) {
+            this(revision, episodes, calls, credits, fingerprint, episodeIds, TextBillingConfiguration.zero());
+        }
+    }
 
     /** 任务进度：分集级进度、当前阶段与结算情况。 */
     public record Job(String jobId, String phase, String status, String mode, int totalEpisodes, int processedEpisodes,
                       @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal refundedCredits, String errorMessage, long revision, int retryCount,
                       List<String> failedEpisodeIds) { }
-
-    /** 管理员维护的分集正文定价：文本模型及其每集积分。 */
-    public record ModelPricing(String modelConfigId, String model, String displayName, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, long revision) { }
-
-    /** 保存分集正文定价请求。 */
-    public record SavePricingRequest(@NotBlank String modelConfigId, @Min(0) @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits,
-                                     @Min(0) long expectedRevision) { }
-
-    /** 查询所选模型单价的请求。 */
-    public record UnitPriceRequest(@NotBlank String model) { }
-
-    /** 所选模型的每集积分，未配置时为空，供界面在报价前显示单价。 */
-    public record UnitPrice(@jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal unitPrice) { }
 }

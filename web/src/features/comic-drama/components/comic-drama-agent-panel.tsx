@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Input, InputNumber, Popover, Select, Spin, Tooltip } from "antd";
 import { AtSign, Clapperboard, MessageSquarePlus, Sparkles, X } from "lucide-react";
 
@@ -19,6 +19,10 @@ import {
     NanaTaskTimeline,
     NanaThinkingRow,
 } from "@/shared/components/nana-agent-ui";
+import { TokenUsageBadge } from "@/shared/components/token-usage-badge";
+import { creditAmount } from "@/shared/lib/credit-amounts";
+import type { TokenUsageSummary } from "@/shared/lib/token-billing";
+import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import {
     useComicDramaStore,
     type ComicDramaAgentEvent,
@@ -34,6 +38,7 @@ import type {
 type ParsedMessageMeta = {
     appliedEdits?: ComicDramaAgentAppliedEdit[];
     suggestions?: ComicDramaAgentActionSuggestion[];
+    tokenUsage?: TokenUsageSummary;
 };
 
 function parseMeta(raw?: string | null): ParsedMessageMeta {
@@ -61,8 +66,8 @@ type ComicDramaAgentPanelProps = {
     onClearMentions: () => void;
     /** 引用当前选中镜头。 */
     onAttachCurrentShot: () => void;
-    /** 点击助手建议的动作卡片（打开对应确认弹窗或直接执行）。 */
-    onExecuteSuggestion: (suggestion: ComicDramaAgentActionSuggestion) => void;
+    /** 点击助手建议的动作卡片（直接在对话内确认并执行）。 */
+    onExecuteSuggestion: (suggestion: ComicDramaAgentActionSuggestion) => Promise<boolean | void> | boolean | void;
 };
 
 /** 漫剧工作台右侧 Nana助手对话面板（与画布 Nana助手保持一致的视觉、任务卡片与弹簧对话动效）。 */
@@ -98,6 +103,7 @@ export function ComicDramaAgentPanel({
     const [skillLoading, setSkillLoading] = useState(false);
     const [persistedSkillIds, setPersistedSkillIds] = useState<number[]>([]);
     const [selectedSkills, setSelectedSkills] = useState<SkillOption[]>([]);
+    const [suggestionStates, setSuggestionStates] = useState<Record<string, "running" | "done">>({});
     const scrollRef = useRef<HTMLDivElement>(null);
 
     const projectId = workspace?.projectId;
@@ -135,6 +141,7 @@ export function ComicDramaAgentPanel({
         let cancelled = false;
         setLoadingHistory(true);
         setAnimatingMsgId(null);
+        setSuggestionStates({});
         getComicDramaAgentHistory(projectId)
             .then((res) => {
                 if (cancelled) return;
@@ -170,6 +177,54 @@ export function ComicDramaAgentPanel({
         [agentEvents],
     );
     const hasRunningEvent = visibleEvents.some((item) => item.status === "running" || item.kind === "running");
+
+    // 历史加载完成后，把尚未锚定的内联卡片绑定到当前末尾消息，避免后续新发消息反而排到旧卡片前面
+    useEffect(() => {
+        if (loadingHistory) return;
+        const unanchored = agentEvents.filter((item) => item.afterMessageId === undefined);
+        if (unanchored.length === 0) return;
+        const anchorId = messages.length > 0 ? messages[messages.length - 1].id : null;
+        for (const item of unanchored) {
+            updateAgentEvent(item.id, { afterMessageId: anchorId });
+        }
+    }, [loadingHistory, agentEvents, messages, updateAgentEvent]);
+
+    const groupedEvents = useMemo(() => {
+        const leading: ComicDramaAgentEvent[] = [];
+        const byMessageId = new Map<string, ComicDramaAgentEvent[]>();
+        const trailing: ComicDramaAgentEvent[] = [];
+        const messageIds = new Set(messages.map((item) => item.id));
+        const attachAfter = (messageId: string, event: ComicDramaAgentEvent) => {
+            const list = byMessageId.get(messageId);
+            if (list) list.push(event);
+            else byMessageId.set(messageId, [event]);
+        };
+        for (const event of visibleEvents) {
+            if (event.afterMessageId === null) {
+                leading.push(event);
+                continue;
+            }
+            if (event.afterMessageId && messageIds.has(event.afterMessageId)) {
+                attachAfter(event.afterMessageId, event);
+                continue;
+            }
+            if (event.afterMessageId && messages.length > 0) {
+                let matchedId: string | null = null;
+                for (const msg of messages) {
+                    const ts = msg.createdAt ? Date.parse(msg.createdAt) : Number.NaN;
+                    if (Number.isFinite(ts) && ts <= event.createdAt) {
+                        matchedId = msg.id;
+                    }
+                }
+                if (matchedId) {
+                    attachAfter(matchedId, event);
+                    continue;
+                }
+            }
+            trailing.push(event);
+        }
+        return { leading, byMessageId, trailing };
+    }, [messages, visibleEvents]);
 
     useEffect(() => {
         scrollToBottom();
@@ -250,6 +305,7 @@ export function ComicDramaAgentPanel({
             const meta = JSON.stringify({
                 appliedEdits: response.appliedEdits,
                 suggestions: response.suggestions,
+                tokenUsage: response.tokenUsage,
             });
             setAnimatingMsgId(response.messageId);
             setMessages((prev) => [
@@ -262,6 +318,9 @@ export function ComicDramaAgentPanel({
                     createdAt: new Date().toISOString(),
                 },
             ]);
+            if (response.tokenUsage && creditAmount(response.tokenUsage.consumedCredits || 0).greaterThan(0)) {
+                void refreshCreditWallets().catch(() => undefined);
+            }
             if (response.workspaceChanged) {
                 await reloadWorkspace();
                 message.success(`已自动应用 ${response.appliedEdits.length} 个镜头的修改`);
@@ -282,11 +341,34 @@ export function ComicDramaAgentPanel({
             setSelectedSkills([]);
             setPersistedSkillIds([]);
             setAnimatingMsgId(null);
+            setSuggestionStates({});
             clearAgentEvents();
             onClearMentions();
             message.success(`已开启新的${assistantName}对话`);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "重置会话失败");
+        }
+    };
+
+    const handleConfirmSuggestion = async (key: string, suggestion: ComicDramaAgentActionSuggestion) => {
+        if (suggestionStates[key] === "running" || suggestionStates[key] === "done") return;
+        setSuggestionStates((prev) => ({ ...prev, [key]: "running" }));
+        try {
+            const result = await onExecuteSuggestion(suggestion);
+            setSuggestionStates((prev) => {
+                if (result === false) {
+                    const next = { ...prev };
+                    delete next[key];
+                    return next;
+                }
+                return { ...prev, [key]: "done" };
+            });
+        } catch {
+            setSuggestionStates((prev) => {
+                const next = { ...prev };
+                delete next[key];
+                return next;
+            });
         }
     };
 
@@ -350,71 +432,107 @@ export function ComicDramaAgentPanel({
                         </div>
                     ) : (
                         <>
+                        {groupedEvents.leading.map((event) => (
+                            <AgentInlineEventCard
+                                key={event.id}
+                                event={event}
+                                onUpdate={(patch) => updateAgentEvent(event.id, patch)}
+                            />
+                        ))}
                         {messages.map((item) => {
+                            const attachedEvents = groupedEvents.byMessageId.get(item.id) || [];
+                            const renderAttached = () => attachedEvents.map((event) => (
+                                <AgentInlineEventCard
+                                    key={event.id}
+                                    event={event}
+                                    onUpdate={(patch) => updateAgentEvent(event.id, patch)}
+                                />
+                            ));
                             if (item.role === "user") {
-                                return <NanaChatBubble key={item.id} role="user" text={item.text} />;
+                                return (
+                                    <Fragment key={item.id}>
+                                        <NanaChatBubble role="user" text={item.text} />
+                                        {renderAttached()}
+                                    </Fragment>
+                                );
                             }
                             const meta = parseMeta(item.meta);
                             const edits = meta.appliedEdits || [];
                             const suggestions = meta.suggestions || [];
                             return (
-                                <div key={item.id} className="space-y-2">
-                                    {edits.length > 0 ? (
-                                        <NanaThinkingRow
-                                            title="执行步骤"
-                                            preview={`已修订 ${edits.length} 个镜头`}
-                                            steps={edits.map((edit) => ({
-                                                id: `${edit.shotId}-${edit.shotNumber}`,
-                                                label: `更新镜头 #${edit.shotNumber}：${edit.updatedFields.join("、")}`,
-                                                status: "done",
-                                            }))}
-                                        />
-                                    ) : null}
+                                <Fragment key={item.id}>
+                                    <div className="space-y-2">
+                                        {edits.length > 0 ? (
+                                            <NanaThinkingRow
+                                                title="执行步骤"
+                                                preview={`已修订 ${edits.length} 个镜头`}
+                                                steps={edits.map((edit) => ({
+                                                    id: `${edit.shotId}-${edit.shotNumber}`,
+                                                    label: `更新镜头 #${edit.shotNumber}：${edit.updatedFields.join("、")}`,
+                                                    status: "done",
+                                                }))}
+                                            />
+                                        ) : null}
 
-                                    <NanaChatBubble
-                                        role="assistant"
-                                        text={item.text}
-                                        animated={item.id === animatingMsgId}
-                                        onHeightChange={scrollToBottom}
-                                    />
-
-                                    {edits.length > 0 ? (
-                                        <NanaTaskTimeline
-                                            title={`已自动生效 ${edits.length} 项镜头修订`}
-                                            status="done"
-                                            summary="已落库"
-                                            defaultExpanded={item.id === animatingMsgId}
-                                            items={edits.map((edit) => ({
-                                                id: `${edit.shotId}-${edit.shotNumber}`,
-                                                name: `镜头 #${edit.shotNumber}`,
-                                                meta: edit.updatedFields.join("、"),
-                                                status: "done",
-                                                statusText: "已生效",
-                                            }))}
+                                        <NanaChatBubble
+                                            role="assistant"
+                                            text={item.text}
+                                            animated={item.id === animatingMsgId}
+                                            onHeightChange={scrollToBottom}
                                         />
-                                    ) : null}
 
-                                    {suggestions.map((suggestion, index) => (
-                                        <NanaApprovalCard
-                                            key={`${suggestion.actionType}-${index}`}
-                                            title={`待确认操作 · ${suggestion.label}`}
-                                            description={suggestion.description}
-                                            actions={
-                                                <Button
-                                                    size="small"
-                                                    type={suggestion.actionType === "oneClickEpisode" ? "primary" : "default"}
-                                                    onClick={() => onExecuteSuggestion(suggestion)}
-                                                >
-                                                    批准并确认预算
-                                                </Button>
-                                            }
-                                        />
-                                    ))}
-                                </div>
+                                        {meta.tokenUsage ? <TokenUsageBadge usage={meta.tokenUsage} /> : null}
+
+                                        {edits.length > 0 ? (
+                                            <NanaTaskTimeline
+                                                title={`已自动生效 ${edits.length} 项镜头修订`}
+                                                status="done"
+                                                summary="已落库"
+                                                defaultExpanded={item.id === animatingMsgId}
+                                                items={edits.map((edit) => ({
+                                                    id: `${edit.shotId}-${edit.shotNumber}`,
+                                                    name: `镜头 #${edit.shotNumber}`,
+                                                    meta: edit.updatedFields.join("、"),
+                                                    status: "done",
+                                                    statusText: "已生效",
+                                                }))}
+                                            />
+                                        ) : null}
+
+                                        {suggestions.map((suggestion, index) => {
+                                            const key = `${item.id}:${index}`;
+                                            const status = suggestionStates[key];
+                                            const confirmLabel = suggestion.actionType === "exportVideo" ? "确认导出" : "确认生成";
+                                            return (
+                                                <NanaApprovalCard
+                                                    key={`${suggestion.actionType}-${index}`}
+                                                    title={`待确认操作 · ${suggestion.label}`}
+                                                    description={suggestion.description}
+                                                    variant={status === "done" ? "done" : "pending"}
+                                                    badge={status === "done" ? "已确认" : status === "running" ? "执行中" : undefined}
+                                                    actions={
+                                                        status === "done" ? undefined : (
+                                                            <Button
+                                                                size="small"
+                                                                type="primary"
+                                                                loading={status === "running"}
+                                                                disabled={status === "running"}
+                                                                onClick={() => void handleConfirmSuggestion(key, suggestion)}
+                                                            >
+                                                                {confirmLabel}
+                                                            </Button>
+                                                        )
+                                                    }
+                                                />
+                                            );
+                                        })}
+                                    </div>
+                                    {renderAttached()}
+                                </Fragment>
                             );
                         })}
 
-                        {visibleEvents.map((event) => (
+                        {groupedEvents.trailing.map((event) => (
                             <AgentInlineEventCard
                                 key={event.id}
                                 event={event}
@@ -700,6 +818,7 @@ function AgentInlineEventCard({
     return (
         <NanaApprovalCard
             title={event.title}
+            tag={event.tag}
             description={event.description}
             variant={isDone ? "done" : "pending"}
             badge={isDone ? "已处理" : isError ? "未完成" : event.kind === "missing" ? "待补充" : "待确认"}

@@ -41,8 +41,14 @@ public final class WholeBookAdaptationDtos {
     public record AdvanceRequest(@NotBlank String projectId, @NotBlank String jobId,
                                  @Min(0) long expectedRevision, @Min(0) int expectedRetryCount,
                                  @Min(0) @Max(1000) int episodeCount) { }
-    /** 生成单元及其价格的不可变报价。 */
-    public record Quote(long revision, String phase, int calls, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, String fingerprint) { }
+    /** 生成单元及其Token计费率信息（credits始终为0由按Token实时扣费）。 */
+    public record Quote(long revision, String phase, int calls, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, String fingerprint, TextBillingConfiguration billingConfiguration) {
+
+        /** 兼容旧5参构造。 */
+        public Quote(long revision, String phase, int calls, BigDecimal credits, String fingerprint) {
+            this(revision, phase, calls, credits, fingerprint, TextBillingConfiguration.zero());
+        }
+    }
     /** 一个输入批次的归纳，只允许简明摘要，不复制全部事件正文。 */
     public record Material(String summary) { }
     /** 全局故事阶段，通过根汇总单元保留完整来源范围。 */

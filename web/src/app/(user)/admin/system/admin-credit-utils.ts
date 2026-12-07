@@ -9,7 +9,7 @@ type AdminCreditFilters = {
     userId?: number;
     startDate: string;
     endDate: string;
-    generationType?: "image" | "video";
+    generationType?: "image" | "video" | "text";
 };
 
 /**

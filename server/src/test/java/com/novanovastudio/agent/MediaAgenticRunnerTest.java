@@ -1,0 +1,316 @@
+package com.novanovastudio.agent;
+
+import com.alibaba.fastjson2.JSON;
+import com.novanovastudio.agent.dto.AgentChatRequest;
+import com.novanovastudio.agent.dto.AgentEvent;
+import com.novanovastudio.agent.dto.AgentSession;
+import com.novanovastudio.agent.dto.AgentTimelineItem;
+import com.novanovastudio.agent.dto.AgentTool;
+import com.novanovastudio.agent.dto.AgentToolResult.ToolResult;
+import com.novanovastudio.agent.dto.CreationSettings;
+import com.novanovastudio.service.SkillPromptAssembler;
+import com.novanovastudio.service.SystemPromptTemplateService;
+import io.agentscope.core.message.Msg;
+import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.model.ChatResponse;
+import io.agentscope.core.model.GenerateOptions;
+import io.agentscope.core.model.Model;
+import io.agentscope.core.model.ToolSchema;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+
+/**
+ * 验证图片/视频页统一 ReAct 执行引擎：
+ * 1. 文本对话/规划保持完全免费（只走 defaultTextModel，不触发 resolveBillableTextModel）；
+ * 2. 生图工具执行后向前端发射带 chargedCredits 的 tool-result 并回传模型；
+ * 3. ask_user_questions 挂起时保留请求附件，回答恢复后按断点续跑并透传原附件。
+ */
+class MediaAgenticRunnerTest {
+
+    @Test
+    void shouldRunImageGenerationWithFreeTextModelAndEmitChargedCredits() {
+        AtomicInteger turnCounter = new AtomicInteger(0);
+        Model fakeModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                int turn = turnCounter.incrementAndGet();
+                if (turn == 1) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("media-resp-1")
+                            .content(List.of(toolUse("call-gen-1", "generate_image",
+                                    Map.of("prompt", "赛博朋克雨夜霓虹街道"))))
+                            .build());
+                }
+                boolean hasCreditsInContext = messages.stream()
+                        .flatMap(msg -> msg.getContent().stream())
+                        .anyMatch(block -> block instanceof ToolResultBlock trb
+                                && trb.getOutput().stream().anyMatch(out ->
+                                        out instanceof TextBlock tb
+                                                && tb.getText().contains("chargedCredits")
+                                                && tb.getText().contains("12")));
+                Assertions.assertTrue(hasCreditsInContext, "工具返回结果必须把 chargedCredits 传回给模型上下文");
+                return Flux.just(ChatResponse.builder()
+                        .id("media-resp-2")
+                        .content(List.of(TextBlock.builder().text("已完成图片生成，本次消耗 12 积分。").build()))
+                        .build());
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-free-media-model";
+            }
+        };
+
+        Harness harness = newHarness(fakeModel);
+        Mockito.when(harness.imageProfile.tools()).thenReturn(List.of(
+                new AgentTool(
+                        "generate_image",
+                        "生成图片",
+                        JSON.parseObject("{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"}}}"),
+                        false)));
+        Mockito.when(harness.imageProfile.executeTool(
+                        Mockito.eq(1L),
+                        Mockito.eq("generate_image"),
+                        Mockito.anyMap(),
+                        Mockito.anyString(),
+                        Mockito.anyList(),
+                        Mockito.any(),
+                        Mockito.eq("image-sess-1"),
+                        Mockito.anyString()))
+                .thenReturn(Mono.just(new ToolResult(true, "生成完成", Map.of(
+                        "taskId", "task-img-1",
+                        "taskType", "image",
+                        "chargedCredits", "12",
+                        "urls", List.of("https://cdn.example.com/a.png")))));
+
+        AgentChatRequest request = new AgentChatRequest(
+                "image-sess-1",
+                CreationEntrySource.IMAGE_PAGE,
+                "帮我画一张赛博朋克雨夜霓虹街道",
+                null,
+                List.of(),
+                List.of(),
+                List.of(),
+                new CreationSettings("img-model-1", "16:9", "2K", "high", 1, null, null),
+                null);
+
+        CanvasAgenticRunner.TurnOutcome outcome = harness.runner
+                .runTurn(1L, defaultSession("image-sess-1", CreationEntrySource.IMAGE_PAGE), request, "req-img-1")
+                .block();
+
+        Assertions.assertNotNull(outcome);
+        Assertions.assertEquals("success", outcome.status());
+        Assertions.assertTrue(outcome.message().contains("12 积分"));
+
+        Mockito.verify(harness.modelFactory, Mockito.never())
+                .resolveBillableTextModel(Mockito.any(), Mockito.any());
+        Mockito.verify(harness.modelFactory).defaultTextModel();
+
+        Assertions.assertTrue(harness.emittedEvents.stream().anyMatch(e ->
+                "tool-result".equals(e.type())
+                        && Boolean.TRUE.equals(e.resultOk())
+                        && e.resultData() != null
+                        && "12".equals(String.valueOf(e.resultData().get("chargedCredits")))));
+        Assertions.assertTrue(harness.emittedEvents.stream().anyMatch(e -> "task-complete".equals(e.type())));
+    }
+
+    @Test
+    void shouldSuspendOnAskUserQuestionsWithAttachmentsAndResumeTurn() {
+        AtomicInteger turnCounter = new AtomicInteger(0);
+        Model fakeModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                int turn = turnCounter.incrementAndGet();
+                if (turn == 1) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("media-q-1")
+                            .content(List.of(toolUse("call-ask-1", "ask_user_questions", Map.of(
+                                    "questions", List.of(Map.of(
+                                            "id", "style",
+                                            "question", "请选择偏好氛围？",
+                                            "multiple", false,
+                                            "allowCustom", true,
+                                            "options", List.of(
+                                                    Map.of("label", "赛博霓虹", "value", "neon"),
+                                                    Map.of("label", "电影写实", "value", "realistic"))))))))
+                            .build());
+                }
+                if (turn == 2) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("media-q-2")
+                            .content(List.of(toolUse("call-gen-2", "generate_image",
+                                    Map.of("prompt", "赛博霓虹氛围主角海报"))))
+                            .build());
+                }
+                return Flux.just(ChatResponse.builder()
+                        .id("media-q-3")
+                        .content(List.of(TextBlock.builder().text("已按赛博霓虹氛围生成完毕，本次消耗 12 积分。").build()))
+                        .build());
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-free-question-model";
+            }
+        };
+
+        Harness harness = newHarness(fakeModel);
+        Mockito.when(harness.imageProfile.tools()).thenReturn(List.of(
+                new AgentTool(
+                        "generate_image",
+                        "生成图片",
+                        JSON.parseObject("{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"}}}"),
+                        false)));
+
+        AgentChatRequest.Attachment refAttachment = new AgentChatRequest.Attachment(
+                "https://cdn.example.com/ref.png", "image", "ref.png", "k1", null);
+        AgentChatRequest initialRequest = new AgentChatRequest(
+                "image-sess-q",
+                CreationEntrySource.IMAGE_PAGE,
+                "帮我做一张海报，风格你帮我问下再定",
+                null,
+                List.of(),
+                List.of(refAttachment),
+                List.of(),
+                null,
+                null);
+
+        CanvasAgenticRunner.TurnOutcome waitOutcome = harness.runner
+                .runTurn(1L, defaultSession("image-sess-q", CreationEntrySource.IMAGE_PAGE), initialRequest, "req-q-1")
+                .block();
+
+        Assertions.assertNotNull(waitOutcome);
+        Assertions.assertEquals("waiting_user", waitOutcome.status(),
+                "ask_user_questions 应挂起等待用户回答，实际消息: " + waitOutcome.message());
+        String savedSuspendedJson = harness.suspendedStateRef.get();
+        Assertions.assertNotNull(savedSuspendedJson);
+        Assertions.assertTrue(savedSuspendedJson.contains("ref.png"), "挂起快照必须保存用户附件以便恢复后使用");
+        Assertions.assertTrue(harness.emittedEvents.stream().anyMatch(e -> "ask-user-question".equals(e.type())));
+
+        Mockito.when(harness.imageProfile.executeTool(
+                        Mockito.eq(1L),
+                        Mockito.eq("generate_image"),
+                        Mockito.anyMap(),
+                        Mockito.anyString(),
+                        Mockito.argThat(list -> list != null && list.size() == 1 && "ref.png".equals(list.getFirst().name())),
+                        Mockito.any(),
+                        Mockito.eq("image-sess-q"),
+                        Mockito.anyString()))
+                .thenReturn(Mono.just(new ToolResult(true, "生成完成", Map.of(
+                        "taskId", "task-img-2",
+                        "taskType", "image",
+                        "chargedCredits", "12",
+                        "urls", List.of("https://cdn.example.com/b.png")))));
+
+        AgentSession suspendedSession = new AgentSession(
+                "image-sess-q", 1L, "海报", CreationEntrySource.IMAGE_PAGE,
+                List.of(), List.of(), harness.timelineRef.get(), savedSuspendedJson,
+                OffsetDateTime.now(), OffsetDateTime.now());
+
+        AgentChatRequest resumeRequest = new AgentChatRequest(
+                "image-sess-q",
+                CreationEntrySource.IMAGE_PAGE,
+                "",
+                null,
+                List.of(),
+                List.of(),
+                List.of(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                "agent",
+                null,
+                null,
+                Map.of(
+                        "callId", "call-ask-1",
+                        "skipped", false,
+                        "answers", List.of(Map.of("questionId", "style", "selectedValues", List.of("neon")))));
+
+        CanvasAgenticRunner.TurnOutcome resumeOutcome = harness.runner
+                .resumeTurn(1L, suspendedSession, resumeRequest, "req-q-2")
+                .block();
+
+        Assertions.assertNotNull(resumeOutcome);
+        Assertions.assertEquals("success", resumeOutcome.status());
+        Assertions.assertTrue(resumeOutcome.message().contains("赛博霓虹"));
+    }
+
+    private Harness newHarness(Model fakeModel) {
+        AgentScopeModelFactory modelFactory = Mockito.mock(AgentScopeModelFactory.class);
+        SystemPromptTemplateService promptService = Mockito.mock(SystemPromptTemplateService.class);
+        SkillPromptAssembler skillPromptAssembler = Mockito.mock(SkillPromptAssembler.class);
+        AgentSessionService sessionService = Mockito.mock(AgentSessionService.class);
+        AgentEventEmitter eventEmitter = Mockito.mock(AgentEventEmitter.class);
+        AgentExecutionRegistry executionRegistry = new AgentExecutionRegistry();
+        ImageProfile imageProfile = Mockito.mock(ImageProfile.class);
+        VideoProfile videoProfile = Mockito.mock(VideoProfile.class);
+
+        Mockito.when(modelFactory.defaultTextModel()).thenReturn(Mono.just(fakeModel));
+        Mockito.when(promptService.get(Mockito.any())).thenReturn("基础系统提示词");
+        Mockito.when(skillPromptAssembler.parseRequestedSkillIds(Mockito.any(), Mockito.any())).thenReturn(List.of());
+        Mockito.when(skillPromptAssembler.resolveEffectiveSkillIds(Mockito.anyList(), Mockito.anyList())).thenReturn(List.of());
+
+        List<AgentEvent> emittedEvents = new CopyOnWriteArrayList<>();
+        Mockito.doAnswer(inv -> {
+            emittedEvents.add(inv.getArgument(1));
+            return null;
+        }).when(eventEmitter).emit(Mockito.anyLong(), Mockito.any());
+
+        AtomicReference<String> suspendedStateRef = new AtomicReference<>();
+        AtomicReference<List<AgentTimelineItem>> timelineRef = new AtomicReference<>(List.of());
+
+        Mockito.when(sessionService.updateSuspendedState(Mockito.anyLong(), Mockito.anyString(), Mockito.any()))
+                .thenAnswer(inv -> {
+                    suspendedStateRef.set(inv.getArgument(2));
+                    return Mono.empty();
+                });
+        Mockito.when(sessionService.updateSessionTimeline(Mockito.anyLong(), Mockito.anyString(), Mockito.anyList()))
+                .thenAnswer(inv -> {
+                    timelineRef.set(inv.getArgument(2));
+                    return Mono.empty();
+                });
+        Mockito.when(sessionService.appendAssistantMessage(Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.any()))
+                .thenReturn(Mono.empty());
+
+        AgenticLoopRunner loopRunner = new AgenticLoopRunner(sessionService, eventEmitter, executionRegistry);
+        MediaAgenticRunner runner = new MediaAgenticRunner(
+                modelFactory, promptService, skillPromptAssembler,
+                sessionService, eventEmitter, loopRunner,
+                imageProfile, videoProfile);
+
+        return new Harness(
+                runner, modelFactory, imageProfile, videoProfile,
+                sessionService, emittedEvents, suspendedStateRef, timelineRef);
+    }
+
+    private AgentSession defaultSession(String sessionId, String profile) {
+        return new AgentSession(sessionId, 1L, "新对话", profile, List.of(), List.of(), List.of(), null, OffsetDateTime.now(), OffsetDateTime.now());
+    }
+
+    private static ToolUseBlock toolUse(String id, String name, Map<String, Object> args) {
+        return new ToolUseBlock(id, name, args, JSON.toJSONString(args), null);
+    }
+
+    private record Harness(
+            MediaAgenticRunner runner,
+            AgentScopeModelFactory modelFactory,
+            ImageProfile imageProfile,
+            VideoProfile videoProfile,
+            AgentSessionService sessionService,
+            List<AgentEvent> emittedEvents,
+            AtomicReference<String> suspendedStateRef,
+            AtomicReference<List<AgentTimelineItem>> timelineRef) {}
+}

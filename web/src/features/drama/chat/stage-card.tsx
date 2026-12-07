@@ -6,6 +6,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 import { ResultDetailDialog, type ResultDetail } from "@/features/generation/components/result-detail-dialog";
 import { downloadMedia } from "@/features/storage/services/media-download";
 import type { DramaMedia, DramaStage, DramaVersion, DramaWorkspace } from "@/services/api/drama";
+import type { TokenUsageSummary } from "@/shared/lib/token-billing";
 import { dramaStageMeta } from "../stage-meta";
 
 /** 助手消息中的结构化选项，默认按竖向单选框展示。 */
@@ -29,6 +30,7 @@ export type DramaMessageMeta = {
     counts?: Record<string, number | string | undefined>;
     mediaKeys?: string[];
     mediaCount?: number;
+    tokenUsage?: TokenUsageSummary;
 };
 
 /** 解析服务端写入的消息 meta，解析失败按没有卡片处理。 */

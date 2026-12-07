@@ -13,7 +13,7 @@ import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
 /**
- * 短剧文本请求的扣费、退款和活动请求释放。
+ * 短剧文本请求的实时消耗记录与活动请求释放。
  *
  * @author   zhenglin.cn.cq@gmail.com
  * @date     2026-11-14 00:40
@@ -33,22 +33,21 @@ public class DramaRuntime {
     private final CreationAgentRequestRepository requestRepository;
 
     /**
-     * 按模型单价扣除本次文本请求，并把积分记到项目上。
+     * 累加本次短剧文本请求实时扣除的积分到项目总额上。
      *
-     * @param userId 用户ID
      * @param projectId 项目ID
-     * @param requestId 请求ID，同时作为扣费号
-     * @param credits 模型单价
-     * @param modelConfigId 模型配置ID
+     * @param delta 本次实扣积分
      * @return 完成信号
      */
-    public Mono<Void> charge(long userId, String projectId, String requestId, BigDecimal credits, String modelConfigId) {
-        return creditService.chargeOperation(userId, requestId, credits, DramaStageRules.OPERATION, modelConfigId)
-                .then(dramaRepository.addCredits(projectId, credits));
+    public Mono<Void> recordChargedCredits(String projectId, BigDecimal delta) {
+        if (!StringUtils.hasText(projectId) || delta == null || delta.compareTo(BigDecimal.ZERO) <= 0) {
+            return Mono.empty();
+        }
+        return dramaRepository.addCredits(projectId, delta);
     }
 
     /**
-     * 退回本次请求已扣积分，并在活动请求仍是它时清空。
+     * 释放短剧活动请求占用标记；按Token实时扣费后不再执行整单退款。
      *
      * @param request 主Agent请求
      * @return 完成信号
@@ -59,42 +58,17 @@ public class DramaRuntime {
         }
         JSONObject payload = payload(request.getRequestData());
         String projectId = payload.getString("projectId");
-        BigDecimal credits = payload.getBigDecimal("chargedCredits") == null ? BigDecimal.ZERO : payload.getBigDecimal("chargedCredits");
-        Mono<Void> refund = creditService.refundOperation(request.getUserId(), request.getId(), DramaStageRules.OPERATION)
-                .then(requestRepository.markDramaRefunded(request.getId()))
-                .flatMap(first -> Boolean.TRUE.equals(first) && StringUtils.hasText(projectId)
-                        ? dramaRepository.addCredits(projectId, credits.negate()) : Mono.empty())
-                .onErrorResume(exception -> {
-                    log.error("短剧请求退款失败: requestId={}", request.getId(), exception);
-                    return Mono.empty();
-                });
-        Mono<Void> clear = StringUtils.hasText(projectId) ? dramaRepository.clearActive(projectId, request.getId()) : Mono.empty();
-        return refund.then(clear);
+        return StringUtils.hasText(projectId) ? dramaRepository.clearActive(projectId, request.getId()) : Mono.empty();
     }
 
     /**
-     * 服务中断后按账本退款。没有扣费记录时直接结束。
+     * 服务中断后清理活动请求占位，按Token实时扣费已落账的流水保持不变。
      *
      * @param request 已中断请求
      * @return 完成信号
      */
     public Mono<Void> releaseInterrupted(CreationAgentRequest request) {
         return requestRepository.findById(request.getId()).defaultIfEmpty(request).flatMap(this::release);
-    }
-
-    /**
-     * 把本次扣费金额写入请求快照，供退款时减回项目积分。
-     *
-     * @param requestData 原快照
-     * @param modelConfigId 模型配置
-     * @param credits 本次积分
-     * @return 新快照
-     */
-    public String withCharge(String requestData, String modelConfigId, BigDecimal credits) {
-        JSONObject payload = payload(requestData);
-        payload.put("modelConfigId", modelConfigId);
-        payload.put("chargedCredits", credits);
-        return payload.toJSONString();
     }
 
     private JSONObject payload(String requestData) {

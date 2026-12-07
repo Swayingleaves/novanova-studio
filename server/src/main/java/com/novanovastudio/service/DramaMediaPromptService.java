@@ -4,6 +4,8 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentScopeAgentFactory;
 import com.novanovastudio.agent.AgentScopeModelFactory;
+import com.novanovastudio.agent.TokenBillingContext;
+import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
@@ -69,7 +71,9 @@ public class DramaMediaPromptService {
      */
     public Mono<DramaContracts.MediaItem> write(Request request) {
         JSONObject input = input(request);
-        return modelFactory.resolveTextModel(request.textModel())
+        TokenBillingContext billingContext = new TokenBillingContext(
+                request.userId(), "drama", "短剧媒体提示词生成", request.targetKey(), new TokenUsageAccumulator());
+        return modelFactory.resolveBillableTextModel(request.textModel(), billingContext)
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "没有可用的文本模型")))
                 .flatMap(model -> Mono.defer(() -> {
                     ReActAgent agent = agentFactory.dramaMediaAgent(model.agentModel());

@@ -142,7 +142,22 @@ public final class PersistenceDtos {
                               String modelIcon, Boolean isCustomModel, Map<String, CustomModelGroupConfig> customModelConfig, Long ownerTeamId,
                               Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
                               ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description,
-                              ModelStatsDtos.ModelSuccessRateStats successRateStats) {
+                              ModelStatsDtos.ModelSuccessRateStats successRateStats,
+                              TextBillingConfiguration textBillingConfiguration) {
+        /** 保持旧调用方不携带文本按Token计费配置。 */
+        public ModelConfig(String id, String channelId, String modelName, String modelType,
+                           List<String> capabilities, Boolean defaultModel, Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost,
+                           Boolean thinkingEnabled, String reasoningEffort, String creditUnit, Integer requestConcurrency,
+                           JSONObject customBodyParameters, VideoBillingConfiguration videoBillingConfiguration, String displayName,
+                           String modelIcon, Boolean isCustomModel, Map<String, CustomModelGroupConfig> customModelConfig, Long ownerTeamId,
+                           Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                           ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description,
+                           ModelStatsDtos.ModelSuccessRateStats successRateStats) {
+            this(id, channelId, modelName, modelType, capabilities, defaultModel, sortOrder, creditCost, thinkingEnabled,
+                    reasoningEffort, creditUnit, requestConcurrency, customBodyParameters, videoBillingConfiguration, displayName,
+                    modelIcon, isCustomModel, customModelConfig, ownerTeamId, convertImageSizeToPixels, imageSizeMappings,
+                    imageBillingConfiguration, enabled, description, successRateStats, null);
+        }
         /** 保持旧调用方不携带成功率统计。 */
         public ModelConfig(String id, String channelId, String modelName, String modelType,
                            List<String> capabilities, Boolean defaultModel, Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost,
@@ -154,7 +169,7 @@ public final class PersistenceDtos {
             this(id, channelId, modelName, modelType, capabilities, defaultModel, sortOrder, creditCost, thinkingEnabled,
                     reasoningEffort, creditUnit, requestConcurrency, customBodyParameters, videoBillingConfiguration, displayName,
                     modelIcon, isCustomModel, customModelConfig, ownerTeamId, convertImageSizeToPixels, imageSizeMappings,
-                    imageBillingConfiguration, enabled, description, null);
+                    imageBillingConfiguration, enabled, description, null, null);
         }
         /** 保持旧调用方不配置模型说明。 */
         public ModelConfig(String id, String channelId, String modelName, String modelType,
@@ -260,7 +275,7 @@ public final class PersistenceDtos {
                                            @Min(value = 0, message = "business.modelCreditsMustNotBeNegative") @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal creditCost,
                                            Boolean thinkingEnabled,
                                            @Pattern(regexp = "high|max", message = "business.thinkingIntensityMustBeHighOrMax") String reasoningEffort,
-                                           @Pattern(regexp = "generation|second", message = "business.billingUnitMustBeGenerationOrSecond") String creditUnit,
+                                           @Pattern(regexp = "generation|second|token", message = "business.billingUnitMustBeGenerationOrSecond") String creditUnit,
                                            @Min(value = 1, message = "business.modelConcurrencyMustBeAtLeast1") Integer requestConcurrency,
                                            JSONObject customBodyParameters,
                                            VideoBillingConfiguration videoBillingConfiguration,
@@ -269,7 +284,20 @@ public final class PersistenceDtos {
                                            Boolean isCustomModel,
                                            Map<String, CustomModelGroupConfig> customModelConfig,
                                            Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
-                                           ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description) {
+                                           ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description,
+                                           TextBillingConfiguration textBillingConfiguration) {
+        /** 保持旧调用方不配置文本按Token计费。 */
+        public CreateModelConfigRequest(String channelId, String modelName, String modelType, List<String> capabilities,
+                                        Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost, Boolean thinkingEnabled, String reasoningEffort,
+                                        String creditUnit, Integer requestConcurrency, JSONObject customBodyParameters,
+                                        VideoBillingConfiguration videoBillingConfiguration, String displayName, String modelIcon,
+                                        Boolean isCustomModel, Map<String, CustomModelGroupConfig> customModelConfig,
+                                        Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                                        ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description) {
+            this(channelId, modelName, modelType, capabilities, sortOrder, creditCost, thinkingEnabled, reasoningEffort,
+                    creditUnit, requestConcurrency, customBodyParameters, videoBillingConfiguration, displayName, modelIcon,
+                    isCustomModel, customModelConfig, convertImageSizeToPixels, imageSizeMappings, imageBillingConfiguration, enabled, description, null);
+        }
         /** 保持旧调用方不配置模型说明。 */
         public CreateModelConfigRequest(String channelId, String modelName, String modelType, List<String> capabilities,
                                         Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost, Boolean thinkingEnabled, String reasoningEffort,
@@ -338,7 +366,7 @@ public final class PersistenceDtos {
                                            @Min(value = 0, message = "business.modelCreditsMustNotBeNegative") @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal creditCost,
                                            Boolean thinkingEnabled,
                                            @Pattern(regexp = "high|max", message = "business.thinkingIntensityMustBeHighOrMax") String reasoningEffort,
-                                           @Pattern(regexp = "generation|second", message = "business.billingUnitMustBeGenerationOrSecond") String creditUnit,
+                                           @Pattern(regexp = "generation|second|token", message = "business.billingUnitMustBeGenerationOrSecond") String creditUnit,
                                            @Min(value = 1, message = "business.modelConcurrencyMustBeAtLeast1") Integer requestConcurrency,
                                            JSONObject customBodyParameters,
                                            VideoBillingConfiguration videoBillingConfiguration,
@@ -347,7 +375,19 @@ public final class PersistenceDtos {
                                            Boolean isCustomModel,
                                            Map<String, CustomModelGroupConfig> customModelConfig,
                                            Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
-                                           ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description) {
+                                           ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description,
+                                           TextBillingConfiguration textBillingConfiguration) {
+        /** 保持旧调用方不配置文本按Token计费。 */
+        public UpdateModelConfigRequest(String id, String modelType, List<String> capabilities, Integer sortOrder,
+                                        @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost, Boolean thinkingEnabled, String reasoningEffort, String creditUnit,
+                                        Integer requestConcurrency, JSONObject customBodyParameters, VideoBillingConfiguration videoBillingConfiguration,
+                                        String displayName, String modelIcon, Boolean isCustomModel, Map<String, CustomModelGroupConfig> customModelConfig,
+                                        Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                                        ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description) {
+            this(id, modelType, capabilities, sortOrder, creditCost, thinkingEnabled, reasoningEffort, creditUnit,
+                    requestConcurrency, customBodyParameters, videoBillingConfiguration, displayName, modelIcon, isCustomModel,
+                    customModelConfig, convertImageSizeToPixels, imageSizeMappings, imageBillingConfiguration, enabled, description, null);
+        }
         /** 保持旧调用方不配置模型说明。 */
         public UpdateModelConfigRequest(String id, String modelType, List<String> capabilities, Integer sortOrder,
                                         @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost, Boolean thinkingEnabled, String reasoningEffort, String creditUnit,

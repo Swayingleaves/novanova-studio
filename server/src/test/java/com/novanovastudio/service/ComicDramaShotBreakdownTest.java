@@ -113,7 +113,7 @@ class ComicDramaShotBreakdownTest {
         when(persistenceService.deleteMediaForUser(any(), any())).thenReturn(Mono.empty());
         when(repository.listMediaPayloads(eq("proj-1"), any())).thenReturn(Flux.empty());
         ComicDramaService service = new ComicDramaService(currentUserProvider, repository, scriptService,
-                storyboardAgentService, mock(ComicDramaFinalPromptPricingService.class), mock(AiTaskService.class),
+                storyboardAgentService, mock(AiTaskService.class),
                 persistenceService, transaction, new NovanovaProperties(), MediaAccessTestSupport.echo());
 
         ComicDramaDtos.ShotDraft draft = service.generateShotDraft(new ComicDramaDtos.GenerateShotDraftRequest(

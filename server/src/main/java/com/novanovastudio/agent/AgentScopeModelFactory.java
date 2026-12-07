@@ -13,9 +13,12 @@ import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.PersistenceDtos;
+import com.novanovastudio.dto.TextBillingConfiguration;
 import com.novanovastudio.service.PersistenceService;
+import com.novanovastudio.service.TextTokenBillingService;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.model.ChatResponse;
+import io.agentscope.core.model.ChatUsage;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ToolSchema;
@@ -24,7 +27,10 @@ import io.agentscope.extensions.model.gemini.GeminiChatModel;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
@@ -38,6 +44,7 @@ import reactor.core.publisher.Mono;
  */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class AgentScopeModelFactory {
 
     /** 平台配置服务 */
@@ -53,13 +60,27 @@ public class AgentScopeModelFactory {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.novanovastudio.service.ModelSuccessRateService modelSuccessRateService;
 
+    /** 文本模型按 Token 实时计费服务。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private TextTokenBillingService textTokenBillingService;
+
     /**
-     * 读取平台配置的默认文本模型并创建AgentScope模型。
+     * 设置 Token 计费服务，供单元测试直接注入。
      *
-     * @return Mono<Model> AgentScope模型
+     * @param textTokenBillingService TextTokenBillingService 计费服务
      */
-    public Mono<Model> defaultTextModel() {
-        return Mono.deferContextual(modelContext -> teamTaskScopeService.requireCurrentActive().then(Mono.zip(persistenceService.getPlatformAiChannels(), persistenceService.getPlatformModelConfigs())
+    public void setTextTokenBillingService(TextTokenBillingService textTokenBillingService) {
+        this.textTokenBillingService = textTokenBillingService;
+    }
+
+    /**
+     * 读取平台默认文本模型的完整解析结果（无计费装饰，供生图/生视频页与内部辅助调用）。
+     *
+     * @return Mono<TextModelSelection> 默认文本模型配置
+     */
+    public Mono<TextModelSelection> defaultTextModelSelection() {
+        return Mono.deferContextual(modelContext -> teamTaskScopeService.requireCurrentActive()
+                .then(Mono.zip(persistenceService.getPlatformAiChannels(), persistenceService.getPlatformModelConfigs()))
                 .flatMap(tuple -> {
                     List<AiTaskDtos.AiChannelConfig> channels = tuple.getT1();
                     java.util.Optional<ResolvedTextModel> selectedModel = tuple.getT2().stream()
@@ -77,15 +98,48 @@ public class AgentScopeModelFactory {
                                             config)))
                             .flatMap(java.util.Optional::stream)
                             .findFirst();
-                    return selectedModel.<Mono<Model>>map(model -> Mono.just(guardModel(createModel(model.channel(),
-                                    thinkingEnabled(model.config().thinkingEnabled()), reasoningEffort(model.config().reasoningEffort()),
-                                    model.config().customBodyParameters()), model.config().id(), modelContext)))
+                    return selectedModel.map(model -> toTextModelSelection(model.channel(), model.config(), modelContext))
                             .orElseGet(() -> Mono.error(new IllegalStateException("未配置可用的默认文本模型")));
-                })));
+                }));
     }
 
     /**
-     * 解析用户明确选择的文本模型，供独立业务Agent调用并读取模型单价。
+     * 读取平台配置的默认文本模型并创建AgentScope模型（免费路径，不计费）。
+     *
+     * @return Mono<Model> AgentScope模型
+     */
+    public Mono<Model> defaultTextModel() {
+        return defaultTextModelSelection().map(TextModelSelection::agentModel);
+    }
+
+    /**
+     * 解析或回退到默认文本模型，并绑定按 Token 实时计费装饰器。
+     *
+     * @param selectedModel  String 可选模型编码（channelId::modelName），为空时回退平台默认文本模型
+     * @param billingContext TokenBillingContext 本次调用链路的账务归属上下文
+     * @return Mono<TextModelSelection> 带实时 Token 计费能力的模型选择
+     */
+    public Mono<TextModelSelection> resolveBillableTextModel(String selectedModel, TokenBillingContext billingContext) {
+        return Mono.deferContextual(modelContext -> {
+            Mono<TextModelSelection> base = StringUtils.hasText(selectedModel)
+                    ? resolveTextModel(selectedModel)
+                    : defaultTextModelSelection();
+            return base.map(selection -> wrapSelectionWithBilling(selection, billingContext, modelContext));
+        });
+    }
+
+    /**
+     * 读取平台默认文本模型并绑定按 Token 实时计费装饰器。
+     *
+     * @param billingContext TokenBillingContext 本次调用链路的账务归属上下文
+     * @return Mono<TextModelSelection> 带实时 Token 计费能力的默认文本模型
+     */
+    public Mono<TextModelSelection> defaultBillableTextModel(TokenBillingContext billingContext) {
+        return resolveBillableTextModel(null, billingContext);
+    }
+
+    /**
+     * 解析用户明确选择的文本模型，供独立业务Agent调用并读取模型配置。
      *
      * @param selectedModel String 前端传入的channelId::model编码
      * @return Mono<TextModelSelection> 已校验的AgentScope模型与计费配置
@@ -124,21 +178,167 @@ public class AgentScopeModelFactory {
                     if (channel == null) {
                         return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.textModelChannelUnavailableAskTheAdministratorToCheckIt")));
                     }
-                    BigDecimal creditCost = modelConfig.creditCost();
-                    if (creditCost == null || CreditAmounts.of(creditCost).compareTo(CreditAmounts.of(0)) < 0) {
+                    BigDecimal creditCost = modelConfig.creditCost() == null ? BigDecimal.ZERO : modelConfig.creditCost();
+                    if (CreditAmounts.of(creditCost).compareTo(CreditAmounts.of(0)) < 0) {
                         return Mono.error(new BusinessException(ErrorCode.SYSTEM_ERROR, SystemMessage.of("business.invalidTextModelCreditConfiguration")));
                     }
                     AiTaskDtos.AiChannelConfig scopedChannel = new AiTaskDtos.AiChannelConfig(
                             channel.id(), channel.name(), channel.baseUrl(), channel.apiKey(), channel.apiFormat(), List.of(modelName));
-                    return teamRepository.findResource("model", modelConfig.id()).map(resource -> new TextModelSelection(
-                            guardModel(createModel(scopedChannel, thinkingEnabled(modelConfig.thinkingEnabled()), reasoningEffort(modelConfig.reasoningEffort()),
-                                    modelConfig.customBodyParameters()), modelConfig.id(), modelContext),
-                            modelConfig.id(),
-                            normalizedModel,
-                            modelName,
-                            channel.name(),
-                            creditCost, resource.getLongValue("teamId")));
+                    return toTextModelSelection(scopedChannel, modelConfig, modelContext);
                 })));
+    }
+
+    private Mono<TextModelSelection> toTextModelSelection(AiTaskDtos.AiChannelConfig channel,
+                                                          PersistenceDtos.ModelConfig modelConfig,
+                                                          reactor.util.context.ContextView modelContext) {
+        BigDecimal creditCost = modelConfig.creditCost() == null ? BigDecimal.ZERO : modelConfig.creditCost();
+        TextBillingConfiguration billingConfig = modelConfig.textBillingConfiguration() == null
+                ? TextBillingConfiguration.zero() : modelConfig.textBillingConfiguration();
+        String normalizedValue = modelConfig.channelId() + "::" + modelConfig.modelName();
+        return teamRepository.findResource("model", modelConfig.id()).map(resource -> new TextModelSelection(
+                guardModel(createModel(channel, thinkingEnabled(modelConfig.thinkingEnabled()), reasoningEffort(modelConfig.reasoningEffort()),
+                        modelConfig.customBodyParameters()), modelConfig.id(), modelContext),
+                modelConfig.id(),
+                normalizedValue,
+                modelConfig.modelName(),
+                channel.name(),
+                creditCost,
+                resource.getLongValue("teamId"),
+                billingConfig));
+    }
+
+    private TextModelSelection wrapSelectionWithBilling(TextModelSelection selection,
+                                                        TokenBillingContext billingContext,
+                                                        reactor.util.context.ContextView modelContext) {
+        if (billingContext == null) {
+            return selection;
+        }
+        reactor.util.context.ContextView billingReactorContext = selection.ownerTeamId() > 0
+                ? reactor.util.context.Context.of(modelContext)
+                        .put(com.novanovastudio.security.TeamScope.WALLET_KEY, selection.ownerTeamId())
+                : modelContext;
+        Model billableModel = wrapWithTokenBilling(
+                selection.agentModel(),
+                selection.modelConfigId(),
+                selection.modelName(),
+                selection.billingConfiguration(),
+                billingContext,
+                billingReactorContext);
+        return new TextModelSelection(
+                billableModel,
+                selection.modelConfigId(),
+                selection.modelValue(),
+                selection.modelName(),
+                selection.provider(),
+                selection.creditCost(),
+                selection.ownerTeamId(),
+                selection.billingConfiguration());
+    }
+
+    private Model wrapWithTokenBilling(Model delegate,
+                                       String modelConfigId,
+                                       String modelName,
+                                       TextBillingConfiguration billingConfig,
+                                       TokenBillingContext billingContext,
+                                       reactor.util.context.ContextView modelContext) {
+        TextBillingConfiguration billing = billingConfig == null ? TextBillingConfiguration.zero() : billingConfig;
+        return new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                Mono<Void> balanceCheck = (textTokenBillingService != null && billing.hasPositiveRate())
+                        ? textTokenBillingService.requirePositiveBalance(
+                                billingContext.userId(), modelConfigId, billing, billingContext.operationName())
+                        : Mono.empty();
+                return balanceCheck.thenMany(Flux.defer(() -> {
+                    AtomicReference<ChatUsage> latestUsage = new AtomicReference<>();
+                    StringBuilder outputChars = new StringBuilder();
+                    AtomicBoolean settled = new AtomicBoolean(false);
+                    AtomicBoolean errored = new AtomicBoolean(false);
+
+                    Flux<ChatResponse> upstream = delegate.stream(messages, tools, options)
+                            .doOnNext(response -> {
+                                if (response == null) {
+                                    return;
+                                }
+                                ChatUsage usage = response.getUsage();
+                                if (usage != null && (usage.getInputTokens() > 0
+                                        || usage.getOutputTokens() > 0 || usage.getCachedTokens() > 0)) {
+                                    latestUsage.set(usage);
+                                }
+                                synchronized (outputChars) {
+                                    TokenEstimator.appendOutputBlocks(response.getContent(), outputChars);
+                                }
+                            })
+                            .doOnError(error -> errored.set(true))
+                            .doOnCancel(() -> {
+                                if (errored.get() || !settled.compareAndSet(false, true)) {
+                                    return;
+                                }
+                                ChatUsage usage = latestUsage.get();
+                                String capturedOutput;
+                                synchronized (outputChars) {
+                                    capturedOutput = outputChars.toString();
+                                }
+                                if (usage == null && capturedOutput.isEmpty()) {
+                                    return;
+                                }
+                                settleStreamUsage(billingContext, modelConfigId, modelName, billing,
+                                        messages, tools, usage, capturedOutput)
+                                        .contextWrite(context -> context.putAll(modelContext))
+                                        .subscribe(ignored -> { },
+                                                err -> log.error("取消后Token扣费结算失败: modelConfigId={}, operation={}",
+                                                        modelConfigId, billingContext.operationName(), err));
+                            });
+
+                    return upstream.concatWith(Flux.defer(() -> {
+                        if (errored.get() || !settled.compareAndSet(false, true)) {
+                            return Flux.empty();
+                        }
+                        ChatUsage usage = latestUsage.get();
+                        String capturedOutput;
+                        synchronized (outputChars) {
+                            capturedOutput = outputChars.toString();
+                        }
+                        return settleStreamUsage(billingContext, modelConfigId, modelName, billing,
+                                messages, tools, usage, capturedOutput)
+                                .contextWrite(context -> context.putAll(modelContext))
+                                .thenMany(Flux.empty());
+                    }));
+                })).contextWrite(context -> context.putAll(modelContext));
+            }
+
+            @Override public String getModelName() { return delegate.getModelName(); }
+            @Override public boolean supportsNativeStructuredOutput() { return delegate.supportsNativeStructuredOutput(); }
+            @Override public boolean supportsNativeStructuredOutputWithTools() { return delegate.supportsNativeStructuredOutputWithTools(); }
+            @Override public int getContextWindowSize() { return delegate.getContextWindowSize(); }
+        };
+    }
+
+    private Mono<BigDecimal> settleStreamUsage(TokenBillingContext billingContext,
+                                               String modelConfigId,
+                                               String modelName,
+                                               TextBillingConfiguration billing,
+                                               List<Msg> messages,
+                                               List<ToolSchema> tools,
+                                               ChatUsage usage,
+                                               String capturedOutput) {
+        if (textTokenBillingService == null) {
+            return Mono.just(BigDecimal.ZERO);
+        }
+        boolean estimated = usage == null;
+        if (estimated && (capturedOutput == null || capturedOutput.isEmpty())) {
+            return Mono.just(BigDecimal.ZERO);
+        }
+        long inputTokens = estimated
+                ? TokenEstimator.estimateInputTokens(messages, tools)
+                : Math.max(0L, usage.getInputTokens());
+        long outputTokens = estimated
+                ? TokenEstimator.estimateTextTokens(capturedOutput)
+                : Math.max(0L, usage.getOutputTokens());
+        long cachedTokens = estimated ? 0L : Math.max(0L, usage.getCachedTokens());
+        return textTokenBillingService.settleCall(
+                billingContext, modelConfigId, modelName, billing,
+                inputTokens, outputTokens, cachedTokens, estimated);
     }
 
     /**
@@ -363,16 +563,26 @@ public class AgentScopeModelFactory {
     }
 
     /**
-     * 已解析的文本模型与积分配置。
+     * 已解析的文本模型与计费配置。
      *
-     * @param agentModel Model AgentScope模型实例
-     * @param modelConfigId String 模型配置标识，用于查询该模型的专项定价
-     * @param modelValue String 渠道模型编码
-     * @param modelName String 模型名称
-     * @param provider String 渠道名称
-     * @param creditCost int 单次积分价格
+     * @param agentModel           Model AgentScope模型实例
+     * @param modelConfigId        String 模型配置标识
+     * @param modelValue           String 渠道模型编码
+     * @param modelName            String 模型名称
+     * @param provider             String 渠道名称
+     * @param creditCost           BigDecimal 兼容字段
+     * @param ownerTeamId          long 所属团队空间标识
+     * @param billingConfiguration TextBillingConfiguration Token 计费与知识库容量配置
      */
-    public record TextModelSelection(Model agentModel, String modelConfigId, String modelValue, String modelName, String provider, BigDecimal creditCost, long ownerTeamId) {
+    public record TextModelSelection(Model agentModel, String modelConfigId, String modelValue, String modelName,
+                                     String provider, BigDecimal creditCost, long ownerTeamId,
+                                     TextBillingConfiguration billingConfiguration) {
+        /** 兼容不包含 TextBillingConfiguration 的旧构造调用。 */
+        public TextModelSelection(Model agentModel, String modelConfigId, String modelValue, String modelName,
+                                  String provider, BigDecimal creditCost, long ownerTeamId) {
+            this(agentModel, modelConfigId, modelValue, modelName, provider, creditCost, ownerTeamId,
+                    TextBillingConfiguration.zero());
+        }
     }
 
     /**

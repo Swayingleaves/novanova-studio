@@ -4,6 +4,8 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentScopeAgentFactory;
 import com.novanovastudio.agent.AgentScopeModelFactory;
+import com.novanovastudio.agent.TokenBillingContext;
+import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.ScriptSourceDtos;
@@ -343,7 +345,10 @@ public class ScriptSourceService {
                                 .map(line -> JSONObject.of("id", line.index(), "text", line.text()))
                                 .toList();
                         JSONObject input = JSONObject.of("candidates", payloadCandidates);
-                        return modelFactory.resolveTextModel(request.model())
+                        TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+                        TokenBillingContext billingContext = new TokenBillingContext(
+                                document.userId(), "script", "原文AI章节识别", document.id(), accumulator);
+                        return modelFactory.resolveBillableTextModel(request.model(), billingContext)
                                 .flatMap(selection -> callChapterDetectAgent(document, selection.agentModel(), input))
                                 .flatMap(detected -> {
                                     List<Integer> ids = detected == null || detected.candidateIds() == null
@@ -354,7 +359,10 @@ public class ScriptSourceService {
                                     }
                                     ScriptSourceParser.ParsedSource parsed =
                                             parser.splitByCandidateIndexes(text, document.sourceType(), candidates, ids);
-                                    return rebuildDetectedSections(document.id(), request.expectedRevision(), text, parsed);
+                                    return rebuildDetectedSections(document.id(), request.expectedRevision(), text, parsed)
+                                            .map(res -> new ScriptSourceDtos.DetectChaptersResult(
+                                                    res.revision(), res.confirmedRevision(), res.chapterCount(), res.warning(),
+                                                    accumulator.snapshot()));
                                 });
                     });
         });

@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef } from "react";
 
 import { agentChat, agentRequestStatus, agentReplayPendingTools, agentSubscribeEvents, agentSubmitToolResult, cancelAgentChat, submitAgentQuestionAnswers, type AgentAction, type AgentChatHistoryMessage, type AgentEvent, type AgentQuestionItem, type AgentTimelineItem, type CreationSettings, type SuspendedQuestionPayload } from "@/features/canvas/api/agent";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
+import type { TokenUsageSummary } from "@/shared/lib/token-billing";
 import { isTerminalAgentRequestStatus, matchesAgentRequest, shouldApplyAgentQueueStatus, type AgentQueueStatus } from "@/features/chat/agent-event-match";
 import { readAiTaskError } from "@/services/api/server";
 import type { CanvasAgentOp, CanvasAgentSnapshot } from "../utils/canvas-agent-ops";
@@ -36,7 +37,7 @@ interface UseAgentSSEProps {
   onDocArtifact?: (item: AgentTimelineItem) => void;
   onToolBatch?: (item: AgentTimelineItem) => void;
   onAskUserQuestion?: (payload: SuspendedQuestionPayload) => void;
-  onTaskComplete: (messageId: string, text: string, action?: AgentAction) => void;
+  onTaskComplete: (messageId: string, text: string, action?: AgentAction, tokenUsage?: TokenUsageSummary | null) => void;
   onCanceled?: (message: string) => void;
   onPlanCreated?: (planId: string, summary: string, taskCount: number) => void;
   onPlanTaskStatus?: (planId: string, taskId: string, status: string, message: string) => void;
@@ -260,6 +261,7 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
         requestId: data.requestId,
         callId: data.callId || "",
         questions,
+        tokenUsage: data.tokenUsage ?? null,
       });
     });
 
@@ -355,7 +357,7 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
       activeRequestRef.current = false;
       queueStatusRef.current = null;
       markRequestTerminal(data.requestId);
-      onTaskCompleteRef.current(data.messageId || "", data.text || "", data.action);
+      onTaskCompleteRef.current(data.messageId || "", data.text || "", data.action, data.tokenUsage ?? null);
     });
 
     es.addEventListener("canceled", (e: MessageEvent) => {

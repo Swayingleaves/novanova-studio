@@ -20,8 +20,6 @@ import type {
     ScriptAgentChatResponse,
     ScriptAgentHistoryResponse,
     ScriptAiDraft,
-    ScriptAiActionModelPricing,
-    ScriptAiActionPricing,
     ScriptCharacter,
     ScriptContentType,
     ScriptLocation,
@@ -30,7 +28,6 @@ import type {
     ScriptProjectList,
     ScriptSourceFileEncoding,
     ScriptSourceImportStatus,
-    EpisodeBodiesModelPricing,
     ScriptSourceSectionDetail,
     ScriptSourceTree,
     ScriptSourceType,
@@ -40,9 +37,6 @@ import type {
     StoryBibleItemStatus,
     StoryBibleItemType,
     StoryBibleJob,
-    StoryBibleModelPricing,
-    StoryBiblePricingTier,
-    StoryBibleQuickConfiguration,
     StoryBibleQuote,
     StoryBibleSaveItemInput,
     ScriptTemplate,
@@ -106,11 +100,6 @@ export function cancelWholeBookAdaptation(projectId: string, jobId: string) {
 
 /** 批量生成输入：分集范围、文本模型与生成模式，报价与启动必须完全一致。 */
 type EpisodeBodiesInput = { projectId: string; expectedRevision: number; model: string; mode: EpisodeBodiesMode; episodeIds: string[] };
-
-/** 所选文本模型的每集积分，尚未在后台定价时 unitPrice 为空。 */
-export function episodeBodiesUnitPrice(model: string) {
-    return serverPost<{ unitPrice: number | null }>(`${EPISODE_BODIES_PATH}/unitPrice`, { model });
-}
 
 export function quoteEpisodeBodies(input: EpisodeBodiesInput) {
     return serverPost<EpisodeBodiesQuote>(`${EPISODE_BODIES_PATH}/quote`, input);
@@ -362,35 +351,6 @@ export function mergeStoryBibleEntities(input: { projectId: string; targetItemId
 
 export function splitStoryBibleEntity(input: { projectId: string; itemId: string; expectedRevision: number; name: string; aliasIds: string[]; evidenceIds: string[] }) {
     return serverPost<StoryBibleItemDetail>(`${STORY_BIBLE_PATH}/splitEntity`, input);
-}
-
-export function getStoryBiblePricing() {
-    return serverGet<StoryBibleModelPricing[]>("/admin/storyBible/getPricing");
-}
-
-export function saveStoryBiblePricing(modelConfigId: string, expectedRevision: number, tiers: StoryBiblePricingTier[], quickConfiguration: StoryBibleQuickConfiguration | null) {
-    return serverPost<StoryBibleModelPricing>("/admin/storyBible/savePricing", { modelConfigId, expectedRevision, tiers, quickConfiguration });
-}
-
-export function getEpisodeBodiesPricing() {
-    return serverGet<EpisodeBodiesModelPricing[]>("/admin/episodeBodies/getPricing");
-}
-
-export function saveEpisodeBodiesPricing(modelConfigId: string, expectedRevision: number, credits: CreditAmount) {
-    return serverPost<EpisodeBodiesModelPricing>("/admin/episodeBodies/savePricing", { modelConfigId, expectedRevision, credits });
-}
-
-/** 剧本AI助手：查询所选文本模型下各动作的单价，未定价的动作为空。 */
-export function getAiActionPricing(model: string) {
-    return serverGet<ScriptAiActionPricing[]>(`${SCRIPT_PATH}/getAiActionPricing?model=${encodeURIComponent(model)}`);
-}
-
-export function getScriptAiActionPricing() {
-    return serverGet<ScriptAiActionModelPricing[]>("/admin/scriptAiAction/getPricing");
-}
-
-export function saveScriptAiActionPricing(modelConfigId: string, expectedRevision: number, actions: Array<{ actionType: string; credits: CreditAmount }>) {
-    return serverPost<ScriptAiActionModelPricing>("/admin/scriptAiAction/savePricing", { modelConfigId, expectedRevision, actions });
 }
 
 // ---- 对话式 AI 剧本助手 ----

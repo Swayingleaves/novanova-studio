@@ -2,7 +2,7 @@
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Drawer, Grid } from "antd";
 import { PanelLeft } from "lucide-react";
 
@@ -15,11 +15,12 @@ import type { CreationComposerProps, CreationMessageThreadProps, CreationWorkspa
 type CreationWorkspaceProps = {
     sidebar: CreationWorkspaceSidebarProps;
     thread: CreationMessageThreadProps;
+    pendingQuestion?: ReactNode;
     composer: CreationComposerProps;
     settings: CreationWorkspaceSettingsProps;
 };
 
-export function CreationWorkspace({ sidebar, thread, composer, settings }: CreationWorkspaceProps) {
+export function CreationWorkspace({ sidebar, thread, pendingQuestion, composer, settings }: CreationWorkspaceProps) {
     const translate = useTranslation();
     const screens = Grid.useBreakpoint();
     const isMobile = !screens.lg;
@@ -61,6 +62,7 @@ export function CreationWorkspace({ sidebar, thread, composer, settings }: Creat
 
                 <section className="relative flex min-h-0 min-w-0 flex-col overflow-hidden">
                     <CreationMessageThread {...thread} onAtBottomChange={setThreadAtBottom} />
+                    {pendingQuestion ? <div className="mx-auto w-full max-w-3xl px-4 pb-2 sm:px-6">{pendingQuestion}</div> : null}
                     <CreationComposer {...composer} compact={!threadAtBottom} />
                 </section>
             </main>

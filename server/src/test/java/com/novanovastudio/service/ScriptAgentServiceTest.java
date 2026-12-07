@@ -63,8 +63,6 @@ class ScriptAgentServiceTest {
     @Mock private CreditService creditService;
     /** 剧本领域服务。 */
     @Mock private ScriptService scriptService;
-    /** 剧本AI动作定价服务。 */
-    @Mock private ScriptAiActionPricingService pricingService;
     /** 小说改编来源仓储。 */
     @Mock private NovelAdaptationRepository novelAdaptationRepository;
     /** 草稿来源保存事务。 */
@@ -81,7 +79,7 @@ class ScriptAgentServiceTest {
     void setUp() {
         validator = Validation.buildDefaultValidatorFactory().getValidator();
         service = new ScriptAgentService(currentUserProvider, modelFactory, agentFactory,
-                new NovanovaProperties(), creditService, scriptService, pricingService, validator,
+                new NovanovaProperties(), creditService, scriptService, validator,
                 novelAdaptationRepository, transactionalOperator);
     }
 
@@ -343,7 +341,7 @@ class ScriptAgentServiceTest {
                 null, "model-config", "text-model", "测试模型", "openai", java.math.BigDecimal.ZERO, 0L);
         ReActAgent agent = mock(ReActAgent.class);
         Msg message = mock(Msg.class);
-        when(modelFactory.resolveTextModel("text-model")).thenReturn(Mono.just(model));
+        when(modelFactory.resolveBillableTextModel(eq("text-model"), any())).thenReturn(Mono.just(model));
         when(agentFactory.scriptAgent(null)).thenReturn(agent);
         when(agent.call(anyString(), eq(WholeBookAdaptationDtos.Material.class), any(RuntimeContext.class))).thenReturn(Mono.just(message));
         when(message.getTextContent()).thenReturn("素材摘要正文");

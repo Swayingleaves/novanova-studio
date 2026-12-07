@@ -7,10 +7,12 @@ import { useEffect, useState } from "react";
 import { App, Alert, Button, InputNumber, Progress, Select, Steps, Tag } from "antd";
 import { nanoid } from "nanoid";
 
+import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useModelConfigurationGuard } from "@/features/settings/hooks/use-model-configuration-guard";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { advanceWholeBookAdaptation, cancelWholeBookAdaptation, confirmWholeBookAdaptation, listActiveWholeBookAdaptation, listStoryBibleItems, quoteWholeBookAdaptation, retryWholeBookAdaptation, startWholeBookAdaptation, wholeBookAdaptationStatus } from "@/services/api/script";
+import { formatTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { useScriptStore } from "../stores/use-script-store";
 import type { EpisodeBodiesJob, WholeBookAdaptationJob, WholeBookAdaptationOptions } from "../types";
 import { EpisodeBodiesPanel } from "./episode-bodies-panel";
@@ -144,7 +146,12 @@ export function NovelAdaptationPanel({ onOpenStoryBible }: { onOpenStoryBible?: 
     useEffect(() => {
         if (!jobRunning || !jobId) return;
         const timer = window.setInterval(() => {
-            void wholeBookAdaptationStatus(projectId, jobId).then(setJob).catch(() => undefined);
+            void wholeBookAdaptationStatus(projectId, jobId).then((next) => {
+                setJob(next);
+                if (["awaiting", "completed", "failed", "canceled"].includes(next.status)) {
+                    void refreshCreditWallets().catch(() => undefined);
+                }
+            }).catch(() => undefined);
         }, JOB_POLL_INTERVAL_MILLISECONDS);
         return () => window.clearInterval(timer);
     }, [jobId, jobRunning, projectId]);
@@ -161,6 +168,9 @@ export function NovelAdaptationPanel({ onOpenStoryBible }: { onOpenStoryBible?: 
         try {
             const clientRequestId = nanoid();
             const quote = await quoteWholeBookAdaptation({ projectId, expectedRevision: project.revision, model, options: settings });
+            const rateText = formatTextBillingRate(
+                quote.billingConfiguration ?? resolveModelTextBillingConfiguration(config.modelCosts, model),
+            );
             modal.confirm({
                 title: translate("script.confirmCount", { value0: startLabel }),
                 content: (
@@ -168,12 +178,12 @@ export function NovelAdaptationPanel({ onOpenStoryBible }: { onOpenStoryBible?: 
                         <p>{translate("script.inputAllConfirmedStoryFactsIncludingTheMainPlotCharacter")}</p>
                         <p>{translate("script.thisRunSourceSynthesisBookStrategyThenPauseForEpisode")}</p>
                         <p>{translate("script.estimatedCallsCount_21cb78", { value0: quote.calls })}</p>
-                        <p className="font-semibold">{translate("script.creditsReservedForThisStageCount_824b16", { value0: quote.credits })}</p>
+                        <p className="font-semibold">计费费率：{rateText}</p>
                         {job ? <p>{translate("script.thisIsANewAdaptationRunItCreatesANew")}</p> : null}
-                        <p className="text-xs text-[var(--studio-muted)]">{translate("script.episodeCountIsConfirmedAfterStrategyGenerationTheServerThen")}</p>
+                        <p className="text-xs text-[var(--studio-muted)]">全书改编各阶段均按模型实际消耗 Token 实时结算，不在启动时预扣固定积分。</p>
                     </div>
                 ),
-                okText: translate("script.confirmAndChargeCountCredits", { value0: quote.credits }),
+                okText: "确认并开始改编",
                 cancelText: translate("script.cancel"),
                 onOk: async () => {
                     const latest = useScriptStore.getState().project;
