@@ -375,6 +375,44 @@ export function chatScriptAgent(input: {
     return serverPost<ScriptAgentChatResponse>(`${AGENT_PATH}/chat`, input);
 }
 
+/** 启动剧本编剧助手流式 ReAct 对话。 */
+export function chatScriptAgentStream(input: {
+    projectId: string;
+    section?: string;
+    selectedEpisodeId?: string;
+    targetType?: string;
+    targetId?: string;
+    targetLabel?: string;
+    message: string;
+    model?: string;
+    skillIds?: number[];
+}) {
+    return serverPost<{ sessionId: string; requestId: string; status: string }>(`${AGENT_PATH}/chatStream`, input);
+}
+
+/** 提交剧本编剧助手 ask_user_questions 回答，从断点恢复继续。 */
+export function submitScriptQuestionAnswers(input: {
+    projectId: string;
+    sessionId: string;
+    callId: string;
+    skipped?: boolean;
+    answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>;
+    section?: string;
+    selectedEpisodeId?: string;
+    targetType?: string;
+    targetId?: string;
+    targetLabel?: string;
+    model?: string;
+    skillIds?: number[];
+}) {
+    return serverPost<{ sessionId: string; requestId: string; status: string }>(`${AGENT_PATH}/submitQuestionAnswers`, input);
+}
+
+/** 取消正在执行的剧本编剧助手流式对话。 */
+export function cancelScriptAgentChat(projectId: string, sessionId: string) {
+    return serverPost<void>(`${AGENT_PATH}/cancelChat`, { projectId, sessionId });
+}
+
 export function resetScriptAgentSession(projectId: string) {
     return serverPost<ScriptAgentHistoryResponse>(`${AGENT_PATH}/resetSession`, { projectId });
 }

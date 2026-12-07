@@ -7,10 +7,21 @@ import { AtSign, Clapperboard, MessageSquarePlus, Sparkles, X } from "lucide-rea
 import { useTranslation } from "@/features/locale/use-translation";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
-import { updateAgentSessionSkills } from "@/features/canvas/api/agent";
+import { updateAgentSessionSkills, type AgentTimelineItem } from "@/features/canvas/api/agent";
 import { AgentSkillChips, AgentSkillSelector, resolveSelectedSkillsByIds } from "@/features/skill-market/components/agent-skill-selector";
-import { chatComicDramaAgent, getComicDramaAgentHistory, resetComicDramaAgentSession, type ComicDramaShotDurationLevel } from "@/services/api/comic-drama";
+import {
+    cancelComicDramaAgentChat,
+    chatComicDramaAgentStream,
+    getComicDramaAgentHistory,
+    resetComicDramaAgentSession,
+    submitComicDramaQuestionAnswers,
+    type ComicDramaShotDurationLevel,
+} from "@/services/api/comic-drama";
 import { listSkills, type SkillOption } from "@/services/api/server";
+import { AgentQuestionCard } from "@/shared/components/agent-question-card";
+import { partitionTimelineByAssistantMessage, StudioAgentTimeline } from "@/shared/components/studio-agent-timeline";
+import { useProjectAgentSSE } from "@/shared/hooks/use-project-agent-sse";
+import { StreamingReplyBubble } from "@/features/generation/components/streaming-reply-bubble";
 import {
     NanaApprovalCard,
     NanaChatBubble,
@@ -39,6 +50,7 @@ type ParsedMessageMeta = {
     appliedEdits?: ComicDramaAgentAppliedEdit[];
     suggestions?: ComicDramaAgentActionSuggestion[];
     tokenUsage?: TokenUsageSummary;
+    timeline?: AgentTimelineItem[];
 };
 
 function parseMeta(raw?: string | null): ParsedMessageMeta {
@@ -103,10 +115,83 @@ export function ComicDramaAgentPanel({
     const [skillLoading, setSkillLoading] = useState(false);
     const [persistedSkillIds, setPersistedSkillIds] = useState<number[]>([]);
     const [selectedSkills, setSelectedSkills] = useState<SkillOption[]>([]);
+    const [historyTimeline, setHistoryTimeline] = useState<AgentTimelineItem[]>([]);
+    const [submittingQuestion, setSubmittingQuestion] = useState(false);
     const [suggestionStates, setSuggestionStates] = useState<Record<string, "running" | "done">>({});
     const scrollRef = useRef<HTMLDivElement>(null);
+    const workspaceDirtyRef = useRef(false);
 
     const projectId = workspace?.projectId;
+
+    const {
+        isRunning: streamingRunning,
+        streamingText,
+        liveTimeline,
+        pendingQuestion,
+        setPendingQuestion,
+        bindSession,
+        runTurn,
+        resumeQuestion,
+        cancelTurn,
+    } = useProjectAgentSSE({
+        onToolResult: (_callId, ok, _msg, data) => {
+            if (ok && data?.workspaceChanged) {
+                workspaceDirtyRef.current = true;
+                void reloadWorkspace();
+            }
+            const charged = data?.chargedCredits !== undefined ? String(data.chargedCredits) : "";
+            if (ok && charged && creditAmount(charged).greaterThan(0)) {
+                void refreshCreditWallets().catch(() => undefined);
+                message.info(`本次任务已消耗 ${charged} 积分`);
+            }
+        },
+        onTaskComplete: ({ messageId, text, tokenUsage, timeline }) => {
+            const assistantId = messageId || `local_a_${Date.now()}`;
+            const meta = JSON.stringify({
+                tokenUsage: tokenUsage ?? undefined,
+                timeline,
+            });
+            setAnimatingMsgId(assistantId);
+            setMessages((prev) => [
+                ...prev,
+                {
+                    id: assistantId,
+                    role: "assistant",
+                    text: text || "已完成处理。",
+                    meta,
+                    createdAt: new Date().toISOString(),
+                },
+            ]);
+            if (tokenUsage && creditAmount(tokenUsage.consumedCredits || 0).greaterThan(0)) {
+                void refreshCreditWallets().catch(() => undefined);
+            }
+            if (workspaceDirtyRef.current) {
+                workspaceDirtyRef.current = false;
+                void reloadWorkspace();
+            }
+        },
+        onCanceled: (stoppedMsg, timeline) => {
+            setMessages((prev) => [
+                ...prev,
+                {
+                    id: `local_cancel_${Date.now()}`,
+                    role: "assistant",
+                    text: stoppedMsg || "已停止生成。",
+                    meta: JSON.stringify({ timeline }),
+                    createdAt: new Date().toISOString(),
+                },
+            ]);
+        },
+        onError: (err) => {
+            message.error(err || `${assistantName}执行失败`);
+        },
+    });
+
+    const isBusy = sending || streamingRunning;
+    const historyTimelineGroups = useMemo(
+        () => partitionTimelineByAssistantMessage(historyTimeline),
+        [historyTimeline],
+    );
 
     const refreshSkills = useCallback(async () => {
         setSkillLoading(true);
@@ -145,15 +230,21 @@ export function ComicDramaAgentPanel({
         getComicDramaAgentHistory(projectId)
             .then((res) => {
                 if (cancelled) return;
-                setSessionId(res.sessionId || "");
+                const sid = res.sessionId || "";
+                setSessionId(sid);
+                bindSession(sid);
                 setMessages(res.messages || []);
+                setHistoryTimeline(res.timeline || []);
+                setPendingQuestion(res.suspendedQuestion?.questions?.length ? res.suspendedQuestion : null);
                 setPersistedSkillIds(res.skillIds || []);
                 if (!(res.skillIds || []).length) setSelectedSkills([]);
             })
             .catch(() => {
                 if (!cancelled) {
                     setSessionId("");
+                    bindSession("");
                     setMessages([]);
+                    setHistoryTimeline([]);
                     setSelectedSkills([]);
                 }
             })
@@ -163,7 +254,7 @@ export function ComicDramaAgentPanel({
         return () => {
             cancelled = true;
         };
-    }, [projectId]);
+    }, [projectId, bindSession, setPendingQuestion]);
 
     const scrollToBottom = useCallback(() => {
         const container = scrollRef.current;
@@ -228,7 +319,7 @@ export function ComicDramaAgentPanel({
 
     useEffect(() => {
         scrollToBottom();
-    }, [messages, visibleEvents, sending, scrollToBottom]);
+    }, [messages, visibleEvents, isBusy, streamingText, liveTimeline, pendingQuestion, scrollToBottom]);
 
     const selectedShot = useMemo(
         () => episodeShots.find((shot) => shot.id === selectedShotId) || null,
@@ -275,11 +366,13 @@ export function ComicDramaAgentPanel({
     }, [episodeShots.length, mentionedShotIds.length, messages]);
 
     const handleSend = async (overrideText?: string) => {
-        if (!projectId || sending) return;
+        if (!projectId || isBusy) return;
         const text = (typeof overrideText === "string" ? overrideText : draft).trim();
         if (!text) return;
         if (typeof overrideText !== "string") setDraft("");
         setQuickMenuOpen(false);
+        setPendingQuestion(null);
+        workspaceDirtyRef.current = false;
 
         const optimisticUser: ComicDramaAgentHistoryMessage = {
             id: `local_u_${Date.now()}`,
@@ -292,38 +385,19 @@ export function ComicDramaAgentPanel({
         onClearMentions();
         setSending(true);
         try {
-            const response = await chatComicDramaAgent({
-                projectId,
-                episodeId: episodeId === "all" ? undefined : episodeId,
-                selectedShotId: selectedShotId || undefined,
-                mentionedShotIds: currentMentions.length > 0 ? currentMentions : undefined,
-                message: text,
-                model: model || config.textModel || undefined,
-                skillIds: selectedSkills.map((item) => item.id),
-            });
-            setSessionId(response.sessionId || sessionId);
-            const meta = JSON.stringify({
-                appliedEdits: response.appliedEdits,
-                suggestions: response.suggestions,
-                tokenUsage: response.tokenUsage,
-            });
-            setAnimatingMsgId(response.messageId);
-            setMessages((prev) => [
-                ...prev,
-                {
-                    id: response.messageId,
-                    role: "assistant",
-                    text: response.reply,
-                    meta,
-                    createdAt: new Date().toISOString(),
-                },
-            ]);
-            if (response.tokenUsage && creditAmount(response.tokenUsage.consumedCredits || 0).greaterThan(0)) {
-                void refreshCreditWallets().catch(() => undefined);
-            }
-            if (response.workspaceChanged) {
-                await reloadWorkspace();
-                message.success(`已自动应用 ${response.appliedEdits.length} 个镜头的修改`);
+            const started = await runTurn(() =>
+                chatComicDramaAgentStream({
+                    projectId,
+                    episodeId: episodeId === "all" ? undefined : episodeId,
+                    selectedShotId: selectedShotId || undefined,
+                    mentionedShotIds: currentMentions.length > 0 ? currentMentions : undefined,
+                    message: text,
+                    model: model || config.textModel || undefined,
+                    skillIds: selectedSkills.map((item) => item.id),
+                }),
+            );
+            if (started?.sessionId) {
+                setSessionId(started.sessionId);
             }
         } catch (error) {
             message.error(error instanceof Error ? error.message : `${assistantName}请求失败`);
@@ -332,12 +406,43 @@ export function ComicDramaAgentPanel({
         }
     };
 
+    const handleSubmitQuestionAnswers = async (
+        answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>,
+        skipped: boolean,
+    ) => {
+        if (!projectId || !sessionId || !pendingQuestion || submittingQuestion) return;
+        setSubmittingQuestion(true);
+        try {
+            await resumeQuestion(() =>
+                submitComicDramaQuestionAnswers({
+                    projectId,
+                    sessionId,
+                    callId: pendingQuestion.callId,
+                    skipped,
+                    answers,
+                    episodeId: episodeId === "all" ? undefined : episodeId,
+                    selectedShotId: selectedShotId || undefined,
+                    mentionedShotIds: mentionedShotIds.length > 0 ? mentionedShotIds : undefined,
+                    model: model || config.textModel || undefined,
+                    skillIds: selectedSkills.map((item) => item.id),
+                }),
+            );
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : `${assistantName}恢复执行失败`);
+        } finally {
+            setSubmittingQuestion(false);
+        }
+    };
+
     const handleReset = async () => {
-        if (!projectId || sending) return;
+        if (!projectId || isBusy) return;
         try {
             const reset = await resetComicDramaAgentSession(projectId);
-            setSessionId(reset.sessionId || "");
+            const sid = reset.sessionId || "";
+            setSessionId(sid);
+            bindSession(sid);
             setMessages([]);
+            setHistoryTimeline([]);
             setSelectedSkills([]);
             setPersistedSkillIds([]);
             setAnimatingMsgId(null);
@@ -386,12 +491,12 @@ export function ComicDramaAgentPanel({
                     ) : null}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                    <NanaHeaderStatus active={sending || hasRunningEvent} />
+                    <NanaHeaderStatus active={isBusy || hasRunningEvent} />
                     <Tooltip title={translate("canvas.newConversation")}>
                         <button
                             type="button"
                             onClick={() => void handleReset()}
-                            disabled={sending}
+                            disabled={isBusy}
                             className="grid size-7 cursor-pointer place-items-center rounded-lg text-[var(--studio-muted)]! opacity-70 transition hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]! hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
                             aria-label={translate("canvas.newConversation")}
                         >
@@ -408,7 +513,7 @@ export function ComicDramaAgentPanel({
                         <div className="flex items-center justify-center py-12">
                             <Spin size="small" />
                         </div>
-                    ) : messages.length === 0 && visibleEvents.length === 0 && !sending ? (
+                    ) : messages.length === 0 && visibleEvents.length === 0 && !isBusy && !pendingQuestion ? (
                         <div className="space-y-4 py-6">
                             <div className="text-center">
                                 <div className="text-sm font-medium text-[var(--studio-ink)]">{assistantName}已就绪</div>
@@ -421,7 +526,7 @@ export function ComicDramaAgentPanel({
                                     <button
                                         key={prompt}
                                         type="button"
-                                        disabled={sending}
+                                        disabled={isBusy}
                                         onClick={() => void handleSend(prompt)}
                                         className="block w-full cursor-pointer rounded-xl border border-[var(--studio-line)] bg-[color-mix(in_srgb,var(--studio-ink)_3%,var(--studio-panel-solid))] px-3 py-2 text-left text-xs! leading-5 text-[var(--studio-text)]! transition-colors hover:border-[var(--studio-primary-line)] hover:text-[var(--studio-ink)]! disabled:opacity-50"
                                     >
@@ -459,9 +564,11 @@ export function ComicDramaAgentPanel({
                             const meta = parseMeta(item.meta);
                             const edits = meta.appliedEdits || [];
                             const suggestions = meta.suggestions || [];
+                            const roundTimeline = meta.timeline || historyTimelineGroups.byMessageId.get(item.id) || [];
                             return (
                                 <Fragment key={item.id}>
                                     <div className="space-y-2">
+                                        {roundTimeline.length > 0 ? <StudioAgentTimeline items={roundTimeline} /> : null}
                                         {edits.length > 0 ? (
                                             <NanaThinkingRow
                                                 title="执行步骤"
@@ -539,15 +646,37 @@ export function ComicDramaAgentPanel({
                                 onUpdate={(patch) => updateAgentEvent(event.id, patch)}
                             />
                         ))}
+                        {historyTimelineGroups.trailing.length > 0 && liveTimeline.length === 0 ? (
+                            <StudioAgentTimeline items={historyTimelineGroups.trailing} />
+                        ) : null}
                         </>
                     )}
 
-                    {sending ? (
+                    {liveTimeline.length > 0 ? <StudioAgentTimeline items={liveTimeline} active={streamingRunning} /> : null}
+
+                    {streamingText ? (
+                        <StreamingReplyBubble
+                            animated
+                            text={streamingText}
+                            thinking={false}
+                            onHeightChange={scrollToBottom}
+                        />
+                    ) : isBusy && liveTimeline.length === 0 ? (
                         <NanaThinkingRow
                             active
                             showBubble
                             preview={`分析 ${episodeTitle}${selectedShot ? ` · 镜头 #${selectedShot.shotNumber}` : ""} 上下文…`}
                             thinkingLabel={translate("chat.thinking")}
+                        />
+                    ) : isBusy ? (
+                        <StreamingReplyBubble animated thinking text="" thinkingLabel={translate("chat.thinking")} />
+                    ) : null}
+
+                    {pendingQuestion ? (
+                        <AgentQuestionCard
+                            payload={pendingQuestion}
+                            submitting={submittingQuestion}
+                            onSubmit={(answers, skipped) => void handleSubmitQuestionAnswers(answers, skipped)}
                         />
                     ) : null}
                 </div>
@@ -556,12 +685,13 @@ export function ComicDramaAgentPanel({
             {/* 底部圆角输入卡片（与画布 AgentChatComposer 结构一致） */}
             <NanaComposerShell
                 value={draft}
-                disabled={sending}
-                sending={sending}
+                disabled={isBusy}
+                sending={isBusy}
                 canSubmit={Boolean(draft.trim())}
                 placeholder={`告诉${assistantName}如何修改镜头、重写提示词或规划本集出片…（Enter 发送）`}
                 onChange={setDraft}
                 onSubmit={() => void handleSend()}
+                onStop={projectId && sessionId ? () => void cancelTurn((sid) => cancelComicDramaAgentChat(projectId, sid)) : undefined}
                 topBar={
                     <>
                         <span className="inline-flex max-w-[175px] items-center gap-1 rounded-md border border-[var(--studio-line)] bg-[color-mix(in_srgb,var(--studio-ink)_6%,transparent)] px-2 py-0.5 text-[11px] text-[var(--studio-ink)]">
@@ -620,7 +750,7 @@ export function ComicDramaAgentPanel({
                             skillOptions={skillOptions}
                             selectedSkills={selectedSkills}
                             loading={skillLoading}
-                            disabled={sending}
+                            disabled={isBusy}
                             defaultImportTargetType="general"
                             onChange={(next) => {
                                 setSelectedSkills(next);

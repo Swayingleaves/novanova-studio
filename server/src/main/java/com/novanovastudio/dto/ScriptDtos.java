@@ -15,6 +15,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 剧本创作项目、结构化正文、版本与AI草稿数据结构。
@@ -529,11 +530,46 @@ public final class ScriptDtos {
     public record AgentHistoryResponse(
             String sessionId,
             List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages,
-            List<Long> skillIds) {
+            List<Long> skillIds,
+            List<com.novanovastudio.agent.dto.AgentTimelineItem> timeline,
+            Map<String, Object> suspendedQuestion) {
         /** 保留两参数构造方式。 */
         public AgentHistoryResponse(String sessionId,
                                     List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages) {
-            this(sessionId, messages, List.of());
+            this(sessionId, messages, List.of(), List.of(), null);
         }
+
+        /** 保留三参数构造方式。 */
+        public AgentHistoryResponse(String sessionId,
+                                    List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages,
+                                    List<Long> skillIds) {
+            this(sessionId, messages, skillIds, List.of(), null);
+        }
+    }
+
+    /** 剧本对话助手流式回合受理响应。 */
+    public record AgentStreamStartResponse(String sessionId, String requestId, String status) {
+    }
+
+    /** 提交剧本助手 ask_user_questions 追问回答以断点恢复请求。 */
+    public record SubmitQuestionAnswersRequest(
+            @NotBlank @Size(max = 64) String projectId,
+            @NotBlank @Size(max = 64) String sessionId,
+            String callId,
+            Boolean skipped,
+            List<Map<String, Object>> answers,
+            @Size(max = 32) String section,
+            @Size(max = 64) String selectedEpisodeId,
+            @Size(max = 32) String targetType,
+            @Size(max = 64) String targetId,
+            @Size(max = 200) String targetLabel,
+            @Size(max = 256) String model,
+            List<Long> skillIds) {
+    }
+
+    /** 取消正在执行的剧本助手流式请求。 */
+    public record CancelAgentChatRequest(
+            @NotBlank @Size(max = 64) String projectId,
+            @NotBlank @Size(max = 64) String sessionId) {
     }
 }

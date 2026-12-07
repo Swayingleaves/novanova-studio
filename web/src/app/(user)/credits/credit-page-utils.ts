@@ -276,7 +276,6 @@ export function generationSourceLabel(generationSource: ServerGenerationSource |
     if (generationSource === "storyboard") return translate("credits.storyboardScript");
     if (generationSource === "script") return translate("credits.scriptCreation");
     if (generationSource === "comicDrama") return translate("credits.comicDramaCreation");
-    if (generationSource === "drama") return translate("credits.dramaCreation");
     return translate("credits.notRecorded");
 }
 

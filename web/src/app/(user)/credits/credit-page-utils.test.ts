@@ -83,7 +83,6 @@ test("Token扣费流水支持文本类型、来源与Token估算明细", () => {
     assert.equal(creditTransactionTypeLabel("token_charge"), "Token 消耗");
     assert.equal(generationSourceLabel("script"), "剧本创作");
     assert.equal(generationSourceLabel("comicDrama"), "漫剧创作");
-    assert.equal(generationSourceLabel("drama"), "智能短剧");
     assert.deepEqual(normalizeGenerationDistribution([
         { name: "text", consumedCredits: 3 },
         { name: "image", consumedCredits: 6 },

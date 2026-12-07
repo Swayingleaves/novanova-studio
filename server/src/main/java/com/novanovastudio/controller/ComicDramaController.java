@@ -433,6 +433,27 @@ public class ComicDramaController {
         return execute("漫剧制片助手对话", httpRequest, request, agentService.chat(request));
     }
 
+    /** 启动漫剧制片助手统一流式 ReAct 对话。 */
+    @PostMapping("/agent/chatStream")
+    public Mono<ApiResponse<ComicDramaDtos.AgentStreamStartResponse>> agentChatStream(
+            @Valid @RequestBody ComicDramaDtos.AgentChatRequest request, ServerHttpRequest httpRequest) {
+        return execute("漫剧制片助手流式对话", httpRequest, request, agentService.chatStream(request));
+    }
+
+    /** 提交漫剧制片助手多步提问回答，从挂起断点恢复继续。 */
+    @PostMapping("/agent/submitQuestionAnswers")
+    public Mono<ApiResponse<ComicDramaDtos.AgentStreamStartResponse>> submitAgentQuestionAnswers(
+            @Valid @RequestBody ComicDramaDtos.SubmitQuestionAnswersRequest request, ServerHttpRequest httpRequest) {
+        return execute("漫剧制片助手提问恢复", httpRequest, request, agentService.submitQuestionAnswers(request));
+    }
+
+    /** 取消正在运行的漫剧制片助手流式回合。 */
+    @PostMapping("/agent/cancelChat")
+    public Mono<ApiResponse<Void>> cancelAgentChat(
+            @Valid @RequestBody ComicDramaDtos.CancelAgentChatRequest request, ServerHttpRequest httpRequest) {
+        return execute("取消漫剧制片助手对话", httpRequest, request, agentService.cancelChat(request));
+    }
+
     /** 重置当前项目的制片助手会话。 */
     @PostMapping("/agent/resetSession")
     public Mono<ApiResponse<ComicDramaDtos.AgentHistoryResponse>> resetAgentSession(

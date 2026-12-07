@@ -40,7 +40,6 @@ import com.novanovastudio.dto.PersistenceDtos;
 import com.novanovastudio.dto.VideoBillingConfiguration;
 import com.novanovastudio.entity.AiGenerationTask;
 import com.novanovastudio.repository.AiTaskRepository;
-import com.novanovastudio.repository.DramaRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.storage.MediaAccessService;
 import com.novanovastudio.task.AiTaskEventPublisher;
@@ -143,9 +142,6 @@ public class AiTaskService {
 
     /** 业务持久化服务 */
     private final PersistenceService persistenceService;
-
-    /** 短剧媒体记录，用于判断项目删除后迟到的生成结果是否还该保留。 */
-    private final DramaRepository dramaRepository;
 
     /** 对象存储实际删除。 */
     private final StorageBillingService storageBillingService;
@@ -1143,43 +1139,11 @@ public class AiTaskService {
                                 Mono<Void> recordStats = (modelSuccessRateService != null && (STATUS_SUCCESS.equals(status) || STATUS_FAILED.equals(status)))
                                         ? modelSuccessRateService.recordCallResult(task.getModelConfigId(), STATUS_SUCCESS.equals(status))
                                         : Mono.empty();
-                                Mono<Void> orphan = STATUS_SUCCESS.equals(status) ? discardOrphanDramaMedia(task, resultData) : Mono.empty();
-                                return recordStats.then(orphan).then(getTaskResponse(taskId, task.getUserId())
+                                return recordStats.then(getTaskResponse(taskId, task.getUserId())
                                         .flatMap(response -> eventPublisher.publish(task.getUserId(), new AiTaskDtos.AiTaskEvent(EVENT_TASK, response))));
                             });
                 })
                 .then();
-    }
-
-    /**
-     * 短剧项目已经删除时，丢掉这个任务刚生成的图片或视频。
-     *
-     * @param task 刚完成的任务
-     * @param resultData 结果JSON
-     * @return 完成信号。不是短剧任务或项目仍在时什么都不做
-     */
-    private Mono<Void> discardOrphanDramaMedia(AiGenerationTask task, String resultData) {
-        JSONObject request = parseJson(task.getRequestData());
-        if (!AiTaskSources.DRAMA.equals(request.getString("generationSource"))) {
-            return Mono.empty();
-        }
-        List<String> keys = resultStorageKeys(resultData);
-        if (keys.isEmpty()) {
-            return Mono.empty();
-        }
-        return dramaRepository.hasMediaTask(task.getId())
-                .flatMap(exists -> {
-                    if (Boolean.TRUE.equals(exists)) {
-                        return Mono.empty();
-                    }
-                    log.info("短剧项目已删除，清理迟到的生成结果: taskId={}, count={}", task.getId(), keys.size());
-                    return persistenceService.deleteMediaForUser(task.getUserId(), keys)
-                            .then(storageBillingService.deletePendingObjects());
-                })
-                .onErrorResume(error -> {
-                    log.warn("清理已删除短剧的生成结果失败: taskId={}, message={}", task.getId(), error.getMessage());
-                    return Mono.empty();
-                });
     }
 
     private List<String> resultStorageKeys(String resultData) {

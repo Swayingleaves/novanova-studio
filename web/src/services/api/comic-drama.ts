@@ -260,6 +260,40 @@ export function chatComicDramaAgent(input: {
     return serverPost<ComicDramaAgentChatResponse>(`${COMIC_DRAMA_PATH}/agent/chat`, input);
 }
 
+/** 启动漫剧制片助手流式 ReAct 对话。 */
+export function chatComicDramaAgentStream(input: {
+    projectId: string;
+    episodeId?: string;
+    selectedShotId?: string;
+    mentionedShotIds?: string[];
+    message: string;
+    model?: string;
+    skillIds?: number[];
+}) {
+    return serverPost<{ sessionId: string; requestId: string; status: string }>(`${COMIC_DRAMA_PATH}/agent/chatStream`, input);
+}
+
+/** 提交漫剧制片助手 ask_user_questions 回答，从断点恢复继续。 */
+export function submitComicDramaQuestionAnswers(input: {
+    projectId: string;
+    sessionId: string;
+    callId: string;
+    skipped?: boolean;
+    answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>;
+    episodeId?: string;
+    selectedShotId?: string;
+    mentionedShotIds?: string[];
+    model?: string;
+    skillIds?: number[];
+}) {
+    return serverPost<{ sessionId: string; requestId: string; status: string }>(`${COMIC_DRAMA_PATH}/agent/submitQuestionAnswers`, input);
+}
+
+/** 取消正在执行的漫剧制片助手流式对话。 */
+export function cancelComicDramaAgentChat(projectId: string, sessionId: string) {
+    return serverPost<void>(`${COMIC_DRAMA_PATH}/agent/cancelChat`, { projectId, sessionId });
+}
+
 /** 重置当前项目的制片助手会话。 */
 export function resetComicDramaAgentSession(projectId: string) {
     return serverPost<ComicDramaAgentHistoryResponse>(`${COMIC_DRAMA_PATH}/agent/resetSession`, { projectId });

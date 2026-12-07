@@ -25,17 +25,23 @@ import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useModelConfigurationGuard } from "@/features/settings/hooks/use-model-configuration-guard";
 import { modelOptionLabel, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
-import { updateAgentSessionSkills } from "@/features/canvas/api/agent";
+import { updateAgentSessionSkills, type AgentTimelineItem } from "@/features/canvas/api/agent";
 import { AgentSkillChips, AgentSkillSelector, resolveSelectedSkillsByIds } from "@/features/skill-market/components/agent-skill-selector";
 import { listSkills, type SkillOption } from "@/services/api/server";
 import {
     applyScriptAiDraft,
-    chatScriptAgent,
+    cancelScriptAgentChat,
+    chatScriptAgentStream,
     discardScriptAiDraft,
     generateScriptDraft,
     getScriptAgentHistory,
     resetScriptAgentSession,
+    submitScriptQuestionAnswers,
 } from "@/services/api/script";
+import { AgentQuestionCard } from "@/shared/components/agent-question-card";
+import { partitionTimelineByAssistantMessage, StudioAgentTimeline } from "@/shared/components/studio-agent-timeline";
+import { useProjectAgentSSE } from "@/shared/hooks/use-project-agent-sse";
+import { StreamingReplyBubble } from "@/features/generation/components/streaming-reply-bubble";
 import { TokenUsageBadge } from "@/shared/components/token-usage-badge";
 import { creditAmount } from "@/shared/lib/credit-amounts";
 import { formatTextBillingRate, resolveModelTextBillingConfiguration, type TokenUsageSummary } from "@/shared/lib/token-billing";
@@ -119,6 +125,7 @@ type ParsedMessageMeta = {
     actionLabel?: string;
     targetLabel?: string;
     tokenUsage?: TokenUsageSummary;
+    timeline?: AgentTimelineItem[];
 };
 
 /** 对话框内联待确认操作（替代所有确认弹窗，统一在对话流中完成确认）。 */
@@ -423,6 +430,77 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     const [skillLoading, setSkillLoading] = useState(false);
     const [persistedSkillIds, setPersistedSkillIds] = useState<number[]>([]);
     const [selectedSkills, setSelectedSkills] = useState<SkillOption[]>([]);
+    const [historyTimeline, setHistoryTimeline] = useState<AgentTimelineItem[]>([]);
+    const [submittingQuestion, setSubmittingQuestion] = useState(false);
+
+    const projectDirtyRef = useRef(false);
+    const {
+        isRunning: streamingRunning,
+        streamingText,
+        liveTimeline,
+        pendingQuestion,
+        setPendingQuestion,
+        bindSession,
+        runTurn,
+        resumeQuestion,
+        cancelTurn,
+    } = useProjectAgentSSE({
+        onToolResult: (_callId, ok, _msg, data) => {
+            if (ok && (data?.workspaceChanged || data?.draftGenerated)) {
+                projectDirtyRef.current = true;
+                void reloadProject();
+            }
+            const charged = data?.chargedCredits !== undefined ? String(data.chargedCredits) : "";
+            if (ok && charged && creditAmount(charged).greaterThan(0)) {
+                void refreshCreditWallets().catch(() => undefined);
+                message.info(`本次草稿生成已消耗 ${charged} 积分`);
+            }
+        },
+        onTaskComplete: ({ messageId, text, tokenUsage, timeline }) => {
+            const assistantId = messageId || `local_a_${Date.now()}`;
+            setAnimatingMsgId(assistantId);
+            setMessages((prev) => [
+                ...prev,
+                {
+                    id: assistantId,
+                    role: "assistant",
+                    text: text || "已完成处理。",
+                    meta: JSON.stringify({
+                        kind: "scriptAgent",
+                        tokenUsage: tokenUsage ?? undefined,
+                        timeline,
+                    }),
+                    createdAt: new Date().toISOString(),
+                },
+            ]);
+            if (tokenUsage && creditAmount(tokenUsage.consumedCredits || 0).greaterThan(0)) {
+                void refreshCreditWallets().catch(() => undefined);
+            }
+            if (projectDirtyRef.current) {
+                projectDirtyRef.current = false;
+                void reloadProject();
+            }
+        },
+        onCanceled: (stoppedMsg, timeline) => {
+            setMessages((prev) => [
+                ...prev,
+                {
+                    id: `local_cancel_${Date.now()}`,
+                    role: "assistant",
+                    text: stoppedMsg || "已停止生成。",
+                    meta: JSON.stringify({ kind: "scriptAgent", timeline }),
+                    createdAt: new Date().toISOString(),
+                },
+            ]);
+        },
+        onError: (err) => {
+            message.error(err || `${assistantName}执行失败`);
+        },
+    });
+    const historyTimelineGroups = useMemo(
+        () => partitionTimelineByAssistantMessage(historyTimeline),
+        [historyTimeline],
+    );
 
     const refreshSkills = useCallback(async () => {
         setSkillLoading(true);
@@ -532,21 +610,27 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         getScriptAgentHistory(projectId)
             .then((res) => {
                 if (cancelled) return;
-                setSessionId(res.sessionId || "");
+                const sid = res.sessionId || "";
+                setSessionId(sid);
+                bindSession(sid);
                 setMessages(res.messages || []);
+                setHistoryTimeline(res.timeline || []);
+                setPendingQuestion(res.suspendedQuestion?.questions?.length ? res.suspendedQuestion : null);
                 setPersistedSkillIds(res.skillIds || []);
                 if (!(res.skillIds || []).length) setSelectedSkills([]);
             })
             .catch(() => {
                 if (!cancelled) {
                     setSessionId("");
+                    bindSession("");
                     setMessages([]);
+                    setHistoryTimeline([]);
                     setSelectedSkills([]);
                 }
             })
             .finally(() => { if (!cancelled) setLoadingHistory(false); });
         return () => { cancelled = true; };
-    }, [projectId]);
+    }, [projectId, bindSession, setPendingQuestion]);
 
     useEffect(() => {
         if (cardTargetType === "scene") {
@@ -600,7 +684,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
 
     useEffect(() => {
         scrollToBottom();
-    }, [messages, sendingChat, runningDraft, pendingConfirmation, scrollToBottom]);
+    }, [messages, sendingChat, streamingRunning, streamingText, liveTimeline, pendingQuestion, runningDraft, pendingConfirmation, scrollToBottom]);
 
     if (!project) return null;
 
@@ -688,11 +772,13 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     })();
 
     const handleSendChat = async (overrideText?: string) => {
-        if (!project || sendingChat || runningDraft) return;
+        if (!project || sendingChat || streamingRunning || runningDraft) return;
         const text = (typeof overrideText === "string" ? overrideText : inputText).trim();
         if (!text) return;
         if (!ensureModelConfiguration("text", model || config.textModel)) return;
         if (typeof overrideText !== "string") setInputText("");
+        setPendingQuestion(null);
+        projectDirtyRef.current = false;
 
         const optimisticUser: ScriptAgentHistoryMessage = {
             id: `local_u_${Date.now()}`,
@@ -704,42 +790,57 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         setSendingChat(true);
         const target = cardTarget || aiTarget;
         try {
-            const response = await chatScriptAgent({
-                projectId: project.id,
-                section,
-                selectedEpisodeId: selectedEpisodeId || undefined,
-                targetType: target?.targetType,
-                targetId: target?.targetId,
-                targetLabel: target?.label || contextLabel,
-                message: text,
-                model: model || config.textModel || undefined,
-                skillIds: selectedSkills.map((item) => item.id),
-            });
-            setSessionId(response.sessionId || sessionId);
-            const meta = JSON.stringify({
-                kind: "scriptAgent",
-                recommendations: response.recommendations,
-                proposedWrites: response.proposedWrites || [],
-                tokenUsage: response.tokenUsage,
-            });
-            setAnimatingMsgId(response.messageId);
-            setMessages((prev) => [
-                ...prev,
-                {
-                    id: response.messageId,
-                    role: "assistant",
-                    text: response.reply,
-                    meta,
-                    createdAt: new Date().toISOString(),
-                },
-            ]);
-            if (response.tokenUsage && creditAmount(response.tokenUsage.consumedCredits || 0).greaterThan(0)) {
-                void refreshCreditWallets().catch(() => undefined);
+            const started = await runTurn(() =>
+                chatScriptAgentStream({
+                    projectId: project.id,
+                    section,
+                    selectedEpisodeId: selectedEpisodeId || undefined,
+                    targetType: target?.targetType,
+                    targetId: target?.targetId,
+                    targetLabel: target?.label || contextLabel,
+                    message: text,
+                    model: model || config.textModel || undefined,
+                    skillIds: selectedSkills.map((item) => item.id),
+                }),
+            );
+            if (started?.sessionId) {
+                setSessionId(started.sessionId);
             }
         } catch (error) {
             message.error(error instanceof Error ? error.message : `${assistantName}对话请求失败`);
         } finally {
             setSendingChat(false);
+        }
+    };
+
+    const handleSubmitQuestionAnswers = async (
+        answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>,
+        skipped: boolean,
+    ) => {
+        if (!project || !sessionId || !pendingQuestion || submittingQuestion) return;
+        const target = cardTarget || aiTarget;
+        setSubmittingQuestion(true);
+        try {
+            await resumeQuestion(() =>
+                submitScriptQuestionAnswers({
+                    projectId: project.id,
+                    sessionId,
+                    callId: pendingQuestion.callId,
+                    skipped,
+                    answers,
+                    section,
+                    selectedEpisodeId: selectedEpisodeId || undefined,
+                    targetType: target?.targetType,
+                    targetId: target?.targetId,
+                    targetLabel: target?.label || contextLabel,
+                    model: model || config.textModel || undefined,
+                    skillIds: selectedSkills.map((item) => item.id),
+                }),
+            );
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : `${assistantName}恢复执行失败`);
+        } finally {
+            setSubmittingQuestion(false);
         }
     };
 
@@ -890,11 +991,14 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     };
 
     const handleResetSession = async () => {
-        if (!project || sendingChat || runningDraft) return;
+        if (!project || sendingChat || streamingRunning || runningDraft) return;
         try {
             const reset = await resetScriptAgentSession(project.id);
-            setSessionId(reset.sessionId || "");
+            const sid = reset.sessionId || "";
+            setSessionId(sid);
+            bindSession(sid);
             setMessages([]);
+            setHistoryTimeline([]);
             setSelectedSkills([]);
             setPersistedSkillIds([]);
             setAnimatingMsgId(null);
@@ -1113,7 +1217,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     };
 
     const showDurationBudget = selectedAction === "episodePlan" || selectedAction === "episodeDraft";
-    const isBusy = sendingChat || runningDraft;
+    const isBusy = sendingChat || streamingRunning || runningDraft;
     const canSubmitComposer = selectedAction
         ? !selectedActionBlockedReason && !isBusy
         : Boolean(inputText.trim()) && !isBusy;
@@ -1305,7 +1409,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                         <div className="flex items-center justify-center py-12">
                             <Spin size="small" />
                         </div>
-                    ) : messages.length === 0 && !isBusy && !pendingConfirmation ? (
+                    ) : messages.length === 0 && !isBusy && !pendingConfirmation && !pendingQuestion ? (
                         <div className="space-y-4 py-6">
                             <div className="text-center">
                                 <div className="text-sm font-medium text-[var(--studio-ink)]">{assistantName}已就绪</div>
@@ -1340,9 +1444,11 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                             );
                             const linkedDraft = meta.draftId ? drafts.find((d) => d.id === meta.draftId && d.status === "pending") : undefined;
                             const draftStale = linkedDraft ? isScriptAiDraftStale(linkedDraft, project.revision) : false;
+                            const roundTimeline = meta.timeline || historyTimelineGroups.byMessageId.get(item.id) || [];
 
                             return (
                                 <div key={item.id} className="space-y-2">
+                                    {roundTimeline.length > 0 ? <StudioAgentTimeline items={roundTimeline} /> : null}
                                     {meta.draftId ? (
                                         <NanaThinkingRow
                                             title="执行步骤"
@@ -1577,7 +1683,28 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                         )
                     ) : null}
 
-                    {isBusy ? (
+                    {historyTimelineGroups.trailing.length > 0 && liveTimeline.length === 0 ? (
+                        <StudioAgentTimeline items={historyTimelineGroups.trailing} />
+                    ) : null}
+
+                    {liveTimeline.length > 0 ? <StudioAgentTimeline items={liveTimeline} active={streamingRunning} /> : null}
+
+                    {pendingQuestion ? (
+                        <AgentQuestionCard
+                            payload={pendingQuestion}
+                            submitting={submittingQuestion}
+                            onSubmit={(answers, skipped) => void handleSubmitQuestionAnswers(answers, skipped)}
+                        />
+                    ) : null}
+
+                    {streamingText ? (
+                        <StreamingReplyBubble
+                            animated
+                            text={streamingText}
+                            thinking={false}
+                            onHeightChange={scrollToBottom}
+                        />
+                    ) : isBusy && liveTimeline.length === 0 ? (
                         <NanaThinkingRow
                             active
                             showBubble
@@ -1585,6 +1712,8 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                             preview={runningDraft ? `执行「${runningActionLabel || selectedActionLabel}」· ${contextLabel}` : `阅读「${contextLabel}」上下文…`}
                             thinkingLabel={runningDraft ? "生成草稿中" : translate("chat.thinking")}
                         />
+                    ) : isBusy ? (
+                        <StreamingReplyBubble animated thinking text="" thinkingLabel={translate("chat.thinking")} />
                     ) : null}
                 </div>
             </div>
@@ -1604,6 +1733,11 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 }
                 onChange={setInputText}
                 onSubmit={handleComposerSubmit}
+                onStop={
+                    streamingRunning && project?.id && sessionId
+                        ? () => void cancelTurn((sid) => cancelScriptAgentChat(project.id, sid))
+                        : undefined
+                }
                 topBar={
                     <>
                         <span className="inline-flex max-w-[160px] items-center gap-1 rounded-md border border-[var(--studio-line)] bg-[color-mix(in_srgb,var(--studio-ink)_6%,transparent)] px-2 py-0.5 text-[11px] text-[var(--studio-ink)]">

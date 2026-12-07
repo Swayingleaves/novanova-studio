@@ -102,22 +102,10 @@ public class CreationAgentOrchestrator {
     private final Map<String, ActiveRequestExecution> activeRequests = new ConcurrentHashMap<>();
     /** 已领取请求的可取消订阅，用于及时中断前端工具等待 */
     private final Map<String, Disposable> claimedRequestSubscriptions = new ConcurrentHashMap<>();
-    /** 短剧处理器，执行时再取，避免和调度器形成构造循环。 */
-    private ObjectProvider<com.novanovastudio.service.DramaAgentService> dramaAgentServices;
     /** 画布长程 ReAct 执行引擎（替换画布旧 CreationPlan 主规划环）。 */
     private ObjectProvider<CanvasAgenticRunner> canvasAgenticRunnerProvider;
     /** 图片/视频页长程 ReAct 执行引擎。 */
     private ObjectProvider<MediaAgenticRunner> mediaAgenticRunnerProvider;
-
-    /**
-     * 注入短剧处理器。
-     *
-     * @param dramaAgentServices 短剧处理器提供者
-     */
-    @Autowired
-    void setDramaAgentServices(ObjectProvider<com.novanovastudio.service.DramaAgentService> dramaAgentServices) {
-        this.dramaAgentServices = dramaAgentServices;
-    }
 
     /**
      * 注入画布长程 ReAct 执行引擎。
@@ -546,8 +534,7 @@ public class CreationAgentOrchestrator {
         Mono<Void> execution = requestRepository.findById(requestId)
                 .flatMap(request -> requestRepository.markRunningIfQueued(requestId)
                         .filter(Boolean::booleanValue)
-                        .flatMap(ignored -> com.novanovastudio.service.DramaStageRules.ENTRY.equals(request.getEntrySource())
-                                ? executeDramaRequest(request) : executeRunningRequest(request)));
+                        .flatMap(ignored -> executeRunningRequest(request)));
         // 通过完成信号终止外层订阅，确保调用方拿到的Disposable也同步进入已释放状态。
         return Mono.firstWithSignal(execution, stopSignal.asMono())
                 .doOnSubscribe(subscription -> claimedRequestSubscriptions.put(requestId, new Disposable() {
@@ -2577,21 +2564,6 @@ public class CreationAgentOrchestrator {
                 && !"imagePage".equals(request.entrySource()) && !"videoPage".equals(request.entrySource())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.chatModeOnlySupportsCreationPages"));
         }
-    }
-
-    /**
-     * 把短剧请求交给专用处理器，图片、视频和画布仍走原编排。
-     *
-     * @param request 已领取的短剧请求
-     * @return 执行完成信号
-     */
-    private Mono<Void> executeDramaRequest(CreationAgentRequest request) {
-        com.novanovastudio.service.DramaAgentService dramaAgentService = dramaAgentServices == null ? null : dramaAgentServices.getIfAvailable();
-        if (dramaAgentService == null) {
-            return finishClaimedRequest(request, "failed", "短剧处理器未就绪", null,
-                    SystemMessage.of("system.executionFailed", "短剧处理器未就绪"));
-        }
-        return dramaAgentService.executeRunning(request);
     }
 
     /**

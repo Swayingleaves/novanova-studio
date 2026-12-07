@@ -42,8 +42,6 @@ public class StorageReferenceRepository {
             reference_values AS (
                 SELECT item.value #>> '{}' AS value
                 FROM snapshots CROSS JOIN LATERAL jsonb_path_query(data, 'strict $.** ? (@.type() == "string")') item(value)
-                UNION ALL SELECT storage_key FROM drama_media WHERE team_id = :teamId AND user_id = :userId
-                UNION ALL SELECT result_url FROM drama_media WHERE team_id = :teamId AND user_id = :userId
                 UNION ALL SELECT voice.audio_storage_key FROM comic_drama_voice_tracks voice
                     JOIN comic_drama_projects project USING (script_project_id)
                     WHERE project.team_id = :teamId AND project.user_id = :userId

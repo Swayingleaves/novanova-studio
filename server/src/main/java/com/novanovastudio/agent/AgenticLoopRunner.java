@@ -292,7 +292,8 @@ public class AgenticLoopRunner {
                         session.skillIds(), request.skillIds(), request.skillId(),
                         request.creationSettings(), request.approvalMode(),
                         spec.suspendedCanvasSnapshot(),
-                        spec.suspendedAttachments());
+                        spec.suspendedAttachments(),
+                        spec.suspendedExtraContext());
                 recorder.recordAskUser(askTool.getId(), questions);
                 List<AgentTimelineItem> timelineSnapshot = recorder.snapshot();
                 return sessionService.updateSuspendedState(userId, session.id(), JSON.toJSONString(snapshot))
@@ -720,6 +721,19 @@ public class AgenticLoopRunner {
         }
     }
 
+    /** 解析挂起状态中的多步提问卡片供前端还原展示；无有效问题时返回 null。 */
+    public static Map<String, Object> parseSuspendedQuestion(String suspendedJson) {
+        SuspendedStateSnapshot snapshot = parseSuspendedState(suspendedJson);
+        if (snapshot == null || snapshot.questions() == null || snapshot.questions().isEmpty()) {
+            return null;
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("requestId", snapshot.requestId());
+        result.put("callId", snapshot.callId());
+        result.put("questions", snapshot.questions());
+        return result;
+    }
+
     private static Map<String, Object> schema(Map<String, Object> properties, List<String> required) {
         Map<String, Object> s = new LinkedHashMap<>();
         s.put("type", "object");
@@ -768,8 +782,34 @@ public class AgenticLoopRunner {
             String maxItersNotice,
             String maxItersReply,
             Map<String, Object> suspendedCanvasSnapshot,
-            List<AgentChatRequest.Attachment> suspendedAttachments
+            List<AgentChatRequest.Attachment> suspendedAttachments,
+            Map<String, Object> suspendedExtraContext
     ) {
+        /** 保留十九参数兼容构造方式，默认无额外挂起上下文。 */
+        public LoopSpec(
+                String agentName,
+                Long userId,
+                AgentSession session,
+                AgentChatRequest request,
+                String requestId,
+                Model model,
+                String sysPrompt,
+                Toolkit toolkit,
+                CanvasSessionStateStore stateStore,
+                List<Msg> inputMsgs,
+                int maxIters,
+                Set<String> dedicatedCardTools,
+                ConfiguredModelCatalog catalog,
+                TokenUsageAccumulator accumulator,
+                TimelineRecorder recorder,
+                String maxItersNotice,
+                String maxItersReply,
+                Map<String, Object> suspendedCanvasSnapshot,
+                List<AgentChatRequest.Attachment> suspendedAttachments) {
+            this(agentName, userId, session, request, requestId, model, sysPrompt, toolkit, stateStore, inputMsgs,
+                    maxIters, dedicatedCardTools, catalog, accumulator, recorder, maxItersNotice, maxItersReply,
+                    suspendedCanvasSnapshot, suspendedAttachments, null);
+        }
     }
 
     /** 挂起断点状态快照（持久化到 agent_session.suspended_state）。 */
@@ -784,9 +824,10 @@ public class AgenticLoopRunner {
             CreationSettings creationSettings,
             String approvalMode,
             Map<String, Object> canvasSnapshot,
-            List<AgentChatRequest.Attachment> attachments
+            List<AgentChatRequest.Attachment> attachments,
+            Map<String, Object> extraContext
     ) {
-        /** 保留不含附件的十参数兼容构造方式。 */
+        /** 保留不含附件及额外上下文的十参数兼容构造方式。 */
         public SuspendedStateSnapshot(
                 String requestId,
                 String callId,
@@ -799,7 +840,24 @@ public class AgenticLoopRunner {
                 String approvalMode,
                 Map<String, Object> canvasSnapshot) {
             this(requestId, callId, questions, agentStateJson, sessionSkillIds, requestedSkillIds,
-                    skillId, creationSettings, approvalMode, canvasSnapshot, null);
+                    skillId, creationSettings, approvalMode, canvasSnapshot, null, null);
+        }
+
+        /** 保留不含额外上下文的十一参数兼容构造方式。 */
+        public SuspendedStateSnapshot(
+                String requestId,
+                String callId,
+                List<Map<String, Object>> questions,
+                String agentStateJson,
+                List<Long> sessionSkillIds,
+                List<String> requestedSkillIds,
+                String skillId,
+                CreationSettings creationSettings,
+                String approvalMode,
+                Map<String, Object> canvasSnapshot,
+                List<AgentChatRequest.Attachment> attachments) {
+            this(requestId, callId, questions, agentStateJson, sessionSkillIds, requestedSkillIds,
+                    skillId, creationSettings, approvalMode, canvasSnapshot, attachments, null);
         }
     }
 

@@ -24,8 +24,6 @@ public class AgentScopeAgentFactory {
     private final SystemPromptTemplateService promptService;
     /** 主Agent思考事件中间件 */
     private final AgentThinkingEventMiddleware thinkingEventMiddleware;
-    /** 短剧回复流中间件 */
-    private final DramaReplyStreamMiddleware dramaReplyStreamMiddleware;
     /** 创作对话回复流中间件 */
     private final CreationReplyStreamMiddleware creationReplyStreamMiddleware;
 
@@ -97,28 +95,6 @@ public class AgentScopeAgentFactory {
     public ReActAgent storyboardAgent(Model model) {
         return build("storyboard-agent", promptService.get(PromptTemplateType.AGENT_STORYBOARD), model,
                 "只能通过框架要求的结构化输出提交当前请求对应的分镜结果；除该机制外不得调用业务工具、不得解释或输出额外文本。", false);
-    }
-
-    /**
-     * 创建智能短剧导演Agent。
-     *
-     * @param model Model 用户选择的文本模型
-     * @return ReActAgent 短剧导演Agent
-     */
-    public ReActAgent dramaAgent(Model model) {
-        return build("drama-agent", promptService.get(PromptTemplateType.AGENT_DRAMA), model,
-                "只能返回当前请求对应的短剧结构化结果，不得调用工具、解释或输出额外文本。", false, dramaReplyStreamMiddleware);
-    }
-
-    /**
-     * 创建智能短剧提示词Agent，只负责把一个生成目标写成图片或视频提示词。
-     *
-     * @param model Model 用户选择的文本模型
-     * @return ReActAgent 短剧提示词Agent
-     */
-    public ReActAgent dramaMediaAgent(Model model) {
-        return build("drama-media-agent", promptService.get(PromptTemplateType.AGENT_DRAMA_MEDIA), model,
-                "只能返回 MediaPrompt 结构化结果，不得调用工具、解释或输出额外文本。", false);
     }
 
     /**

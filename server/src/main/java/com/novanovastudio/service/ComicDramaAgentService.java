@@ -2,13 +2,16 @@ package com.novanovastudio.service;
 
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.agent.AgenticLoopRunner;
 import com.novanovastudio.agent.AgentScopeAgentFactory;
 import com.novanovastudio.agent.AgentScopeModelFactory;
 import com.novanovastudio.agent.AgentSessionService;
+import com.novanovastudio.agent.ComicDramaAgenticRunner;
 import com.novanovastudio.agent.TokenBillingContext;
 import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.agent.dto.AgentSession;
 import com.novanovastudio.agent.dto.AgentSessionHistoryMessage;
+import com.novanovastudio.agent.dto.AgentTimelineItem;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
@@ -28,11 +31,13 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
@@ -80,22 +85,81 @@ public class ComicDramaAgentService {
     /** 技能装配服务。 */
     private final SkillPromptAssembler skillPromptAssembler;
 
+    /** 多步 ReAct 流式执行器（兼容保留原有 8 参构造）。 */
+    private ComicDramaAgenticRunner agenticRunner;
+
+    @Autowired(required = false)
+    void setAgenticRunner(ComicDramaAgenticRunner agenticRunner) {
+        this.agenticRunner = agenticRunner;
+    }
+
     /**
-     * 查询漫剧项目绑定的制片助手历史对话。
+     * 查询漫剧项目绑定的制片助手历史对话与时间线状态。
      *
      * @param projectId 项目ID
-     * @return 会话标识及历史消息列表
+     * @return 会话标识、历史消息、技能、时间线及挂起提问卡片
      */
     public Mono<ComicDramaDtos.AgentHistoryResponse> getHistory(String projectId) {
         return currentUserProvider.currentUserId().flatMap(userId -> repository.getProject(userId, projectId)
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "漫剧项目不存在")))
                 .then(repository.getAgentSessionId(userId, projectId))
-                .flatMap(sessionId -> Mono.zip(
-                        sessionService.getSessionHistory(userId, sessionId),
-                        sessionService.getSessionSkillIds(userId, sessionId))
-                        .map(tuple -> new ComicDramaDtos.AgentHistoryResponse(sessionId, tuple.getT1(), tuple.getT2()))
-                        .onErrorResume(error -> Mono.just(new ComicDramaDtos.AgentHistoryResponse("", List.of(), List.of()))))
+                .flatMap(sessionId -> {
+                    Mono<AgentSession> rawSessionMono = sessionService.findSession(userId, sessionId);
+                    Mono<Optional<AgentSession>> sessionOptMono = rawSessionMono == null
+                            ? Mono.just(Optional.empty())
+                            : rawSessionMono.onErrorResume(err -> Mono.empty())
+                                    .map(Optional::of)
+                                    .defaultIfEmpty(Optional.empty());
+                    return Mono.zip(
+                            sessionService.getSessionHistory(userId, sessionId),
+                            sessionService.getSessionSkillIds(userId, sessionId),
+                            sessionOptMono)
+                            .map(tuple -> {
+                                Optional<AgentSession> sessionOpt = tuple.getT3();
+                                List<AgentTimelineItem> timeline = sessionOpt.map(AgentSession::timeline)
+                                        .filter(t -> t != null).orElse(List.of());
+                                Map<String, Object> suspendedQuestion = sessionOpt
+                                        .map(s -> AgenticLoopRunner.parseSuspendedQuestion(s.suspendedState()))
+                                        .orElse(null);
+                                return new ComicDramaDtos.AgentHistoryResponse(
+                                        sessionId, tuple.getT1(), tuple.getT2(), timeline, suspendedQuestion);
+                            })
+                            .onErrorResume(error -> Mono.just(new ComicDramaDtos.AgentHistoryResponse("", List.of(), List.of())));
+                })
                 .defaultIfEmpty(new ComicDramaDtos.AgentHistoryResponse("", List.of(), List.of())));
+    }
+
+    /** 启动漫剧制片助手统一多步 ReAct 流式回合。 */
+    public Mono<ComicDramaDtos.AgentStreamStartResponse> chatStream(ComicDramaDtos.AgentChatRequest request) {
+        if (agenticRunner == null) {
+            return Mono.error(new IllegalStateException("漫剧流式 ReAct 引擎不可用"));
+        }
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> ensureSessionId(userId, request.projectId())
+                        .flatMap(sessionId -> agenticRunner.startTurn(userId, sessionId, request)));
+    }
+
+    /** 提交漫剧助手 ask_user_questions 追问回答并从断点恢复继续。 */
+    public Mono<ComicDramaDtos.AgentStreamStartResponse> submitQuestionAnswers(
+            ComicDramaDtos.SubmitQuestionAnswersRequest request) {
+        if (agenticRunner == null) {
+            return Mono.error(new IllegalStateException("漫剧流式 ReAct 引擎不可用"));
+        }
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> repository.getProject(userId, request.projectId())
+                        .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "漫剧项目不存在")))
+                        .then(agenticRunner.startResume(userId, request)));
+    }
+
+    /** 取消正在执行的漫剧流式对话回合。 */
+    public Mono<Void> cancelChat(ComicDramaDtos.CancelAgentChatRequest request) {
+        if (agenticRunner == null) {
+            return Mono.empty();
+        }
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> repository.getProject(userId, request.projectId())
+                        .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "漫剧项目不存在")))
+                        .then(agenticRunner.cancelTurn(userId, request.sessionId())));
     }
 
     /**

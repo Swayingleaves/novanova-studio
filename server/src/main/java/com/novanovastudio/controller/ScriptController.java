@@ -403,6 +403,33 @@ public class ScriptController {
     }
 
     /**
+     * 启动剧本编剧助手统一流式 ReAct 对话。
+     */
+    @PostMapping("/agent/chatStream")
+    public Mono<ApiResponse<ScriptDtos.AgentStreamStartResponse>> chatWithAgentStream(
+            @Valid @RequestBody ScriptDtos.AgentChatRequest request, ServerHttpRequest httpRequest) {
+        return execute("剧本编剧助手流式对话", httpRequest, request, scriptChatAgentService.chatStream(request));
+    }
+
+    /**
+     * 提交剧本编剧助手多步提问回答，从挂起断点恢复继续。
+     */
+    @PostMapping("/agent/submitQuestionAnswers")
+    public Mono<ApiResponse<ScriptDtos.AgentStreamStartResponse>> submitAgentQuestionAnswers(
+            @Valid @RequestBody ScriptDtos.SubmitQuestionAnswersRequest request, ServerHttpRequest httpRequest) {
+        return execute("剧本编剧助手提问恢复", httpRequest, request, scriptChatAgentService.submitQuestionAnswers(request));
+    }
+
+    /**
+     * 取消正在执行的剧本编剧助手流式对话。
+     */
+    @PostMapping("/agent/cancelChat")
+    public Mono<ApiResponse<Void>> cancelAgentChat(
+            @Valid @RequestBody ScriptDtos.CancelAgentChatRequest request, ServerHttpRequest httpRequest) {
+        return execute("取消剧本编剧助手对话", httpRequest, request, scriptChatAgentService.cancelChat(request));
+    }
+
+    /**
      * 重置当前剧本项目的编剧助手对话会话。
      *
      * @param request 项目标识请求

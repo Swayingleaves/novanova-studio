@@ -13,6 +13,7 @@ import {
     Copy,
     LoaderCircle,
     Sparkles,
+    Square,
     X,
 } from "lucide-react";
 
@@ -568,6 +569,7 @@ export function NanaComposerShell({
     submitLabel,
     onChange,
     onSubmit,
+    onStop,
 }: {
     topBar?: ReactNode;
     extraBar?: ReactNode;
@@ -583,6 +585,7 @@ export function NanaComposerShell({
     submitLabel?: string;
     onChange: (value: string) => void;
     onSubmit: () => void;
+    onStop?: () => void;
 }) {
     const translate = useTranslation();
     return (
@@ -611,17 +614,30 @@ export function NanaComposerShell({
                     <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-1">
                         {rightControls}
                         {contextUsage ? <NanaContextUsagePopover usage={contextUsage} /> : null}
-                        <Button
-                            type="primary"
-                            shape="circle"
-                            size="small"
-                            loading={sending}
-                            disabled={!canSubmit}
-                            icon={submitIcon ?? <ArrowUp className="size-4" />}
-                            onClick={onSubmit}
-                            aria-label={submitLabel || translate("canvas.send")}
-                            title={submitLabel || translate("canvas.send")}
-                        />
+                        {sending && onStop ? (
+                            <Button
+                                type="default"
+                                shape="circle"
+                                size="small"
+                                danger
+                                icon={<Square className="size-3 fill-current" />}
+                                onClick={onStop}
+                                aria-label="停止生成"
+                                title="停止生成"
+                            />
+                        ) : (
+                            <Button
+                                type="primary"
+                                shape="circle"
+                                size="small"
+                                loading={sending}
+                                disabled={!canSubmit}
+                                icon={submitIcon ?? <ArrowUp className="size-4" />}
+                                onClick={onSubmit}
+                                aria-label={submitLabel || translate("canvas.send")}
+                                title={submitLabel || translate("canvas.send")}
+                            />
+                        )}
                     </div>
                 </div>
             </div>

@@ -1,0 +1,1113 @@
+package com.novanovastudio.agent;
+
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.agent.AgenticLoopRunner.ConfiguredModelCatalog;
+import com.novanovastudio.agent.AgenticLoopRunner.LoopSpec;
+import com.novanovastudio.agent.AgenticLoopRunner.SuspendedStateSnapshot;
+import com.novanovastudio.agent.AgenticLoopRunner.TurnOutcome;
+import com.novanovastudio.agent.dto.AgentChatRequest;
+import com.novanovastudio.agent.dto.AgentEvent;
+import com.novanovastudio.agent.dto.AgentSession;
+import com.novanovastudio.agent.dto.AgentTimelineItem;
+import com.novanovastudio.common.BusinessException;
+import com.novanovastudio.common.CreditAmounts;
+import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.dto.ScriptDtos;
+import com.novanovastudio.repository.ScriptRepository;
+import com.novanovastudio.service.ScriptAgentService;
+import com.novanovastudio.service.ScriptAiActions;
+import com.novanovastudio.service.ScriptService;
+import com.novanovastudio.service.SkillPromptAssembler;
+import io.agentscope.core.message.Msg;
+import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.message.UserMessage;
+import io.agentscope.core.model.Model;
+import io.agentscope.core.tool.AgentTool;
+import io.agentscope.core.tool.ToolCallParam;
+import io.agentscope.core.tool.Toolkit;
+import io.agentscope.core.tool.ToolkitConfig;
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.BiFunction;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+import reactor.core.Disposable;
+import reactor.core.publisher.Mono;
+
+/**
+ * 剧本创作工作台（Nana 编剧助手）多步 ReAct 执行引擎。
+ * <p>
+ * 复用统一 {@link AgenticLoopRunner}，支持流式思考、工具批次折叠、
+ * {@code ask_user_questions} 交互挂起恢复及剧本各板块读写与草稿生成工具。
+ */
+@Component
+@RequiredArgsConstructor
+@Slf4j
+public class ScriptAgenticRunner {
+
+    private static final int MAX_ITERS = 14;
+    private static final int MAX_HISTORY_TURNS = 14;
+    private static final Set<String> DEDICATED_CARD_TOOLS = Set.of("ask_user_questions");
+    private static final Set<String> VALID_SECTION_TYPES = Set.of("act", "mainPlot", "subplot", "characterArc");
+    private static final Set<String> VALID_WORLD_ITEM_TYPES = Set.of(
+            "rule", "organization", "faction", "hierarchy", "restriction", "history");
+
+    private static final String SYSTEM_PROMPT = """
+            你是 Novanova Studio 的 Nana 助手（Nana Agent），担任资深剧本编剧搭档，正在与创作者并肩打磨剧本。
+
+            核心工作规范：
+            1. 先读后写：通过 script_get_project_summary（以及必要时的 script_read_episode）获取最新剧本内容与前置进度。上下文中的分集和场次一律使用批内短序号（ep1、ep2...；sc1、sc2...），严禁编造或输出数据库 UUID。
+            2. 直接协助落稿，绝不推诿：当创作者明确要求「填进去 / 写进概览 / 更新大纲 / 写入人物 / 写入世界观」，或在讨论确定方案后表示可以写入时，调用对应的结构化写入工具（script_save_overview、script_save_outline、script_save_characters、script_save_world），不要拒绝说没有写入权限。
+            3. 破坏性覆盖与消耗积分草稿先确认：
+               - 若待写入的目标板块已有非空正式内容（且创作者尚未明确同意覆盖），或将调用 script_generate_draft 触发扣费草稿生成但用户尚未拍板，请先调用 ask_user_questions 发起 1~3 题确认卡片（可给出关键方向选项与覆盖确认），待用户点击「继续」后再调用写入或生成工具；
+               - 目标板块为空或用户已明确授权覆盖/确认生成时，可直接调用工具完成落稿或生成草稿，并在完成后结合返回的真实状态与 chargedCredits 向创作者反馈结果。
+            4. 严格遵守正式 AI 动作前置条件：仅当 availableActions 中包含对应动作时，才能调用 script_generate_draft（概览未就绪先帮用户完善概览，大纲未就绪先引导或生成大纲）。
+            """;
+
+    private final AgentScopeModelFactory modelFactory;
+    private final SkillPromptAssembler skillPromptAssembler;
+    private final AgentSessionService sessionService;
+    private final AgentEventEmitter eventEmitter;
+    private final AgentExecutionRegistry executionRegistry;
+    private final AgenticLoopRunner loopRunner;
+    private final ScriptRepository repository;
+    private final ScriptService scriptService;
+    private final ScriptAgentService scriptAgentService;
+
+    /**
+     * 受理一轮剧本流式对话并在后台异步执行，立即返回会话与请求标识供前端订阅 SSE。
+     */
+    public Mono<ScriptDtos.AgentStreamStartResponse> startTurn(
+            Long userId,
+            String sessionId,
+            ScriptDtos.AgentChatRequest request) {
+        String requestId = UUID.randomUUID().toString();
+        executionRegistry.open(userId, sessionId);
+        eventEmitter.bindRequest(sessionId, requestId);
+        return Mono.deferContextual(ctx -> {
+            Disposable subscription = sessionService.findSession(userId, sessionId)
+                    .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "剧本助手会话不存在")))
+                    .flatMap(session -> executeTurn(userId, session, request, requestId))
+                    .contextWrite(ctx)
+                    .onErrorResume(error -> emitFailure(userId, sessionId, requestId, error))
+                    .doFinally(signal -> {
+                        executionRegistry.complete(sessionId);
+                        eventEmitter.unbindRequest(sessionId, requestId);
+                    })
+                    .subscribe();
+            executionRegistry.attachSubscription(sessionId, subscription);
+            return Mono.just(new ScriptDtos.AgentStreamStartResponse(sessionId, requestId, "running"));
+        });
+    }
+
+    /**
+     * 受理 ask_user_questions 断点恢复回答并在后台异步续跑。
+     */
+    public Mono<ScriptDtos.AgentStreamStartResponse> startResume(
+            Long userId,
+            ScriptDtos.SubmitQuestionAnswersRequest request) {
+        String sessionId = request.sessionId();
+        String requestId = UUID.randomUUID().toString();
+        executionRegistry.open(userId, sessionId);
+        eventEmitter.bindRequest(sessionId, requestId);
+        return Mono.deferContextual(ctx -> {
+            Disposable subscription = sessionService.findSession(userId, sessionId)
+                    .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "剧本助手会话不存在")))
+                    .flatMap(session -> executeResume(userId, session, request, requestId))
+                    .contextWrite(ctx)
+                    .onErrorResume(error -> emitFailure(userId, sessionId, requestId, error))
+                    .doFinally(signal -> {
+                        executionRegistry.complete(sessionId);
+                        eventEmitter.unbindRequest(sessionId, requestId);
+                    })
+                    .subscribe();
+            executionRegistry.attachSubscription(sessionId, subscription);
+            return Mono.just(new ScriptDtos.AgentStreamStartResponse(sessionId, requestId, "running"));
+        });
+    }
+
+    /** 请求停止当前正在执行的剧本流式回合。 */
+    public Mono<Void> cancelTurn(Long userId, String sessionId) {
+        if (StringUtils.hasText(sessionId)) {
+            executionRegistry.requestCancellation(userId, sessionId);
+            executionRegistry.dispose(sessionId);
+        }
+        return Mono.empty();
+    }
+
+    /** 执行一轮完整剧本 ReAct 对话（可被单元测试直接调用）。 */
+    public Mono<TurnOutcome> executeTurn(
+            Long userId,
+            AgentSession session,
+            ScriptDtos.AgentChatRequest request,
+            String requestId) {
+        String userMsgId = UUID.randomUUID().toString();
+        TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+        TokenBillingContext billingContext = new TokenBillingContext(
+                userId, "script", "剧本编剧助手对话", requestId, accumulator);
+        List<Long> explicitSkillIds = skillPromptAssembler.normalizeNumericIds(request.skillIds());
+        List<Long> effectiveSkillIds = skillPromptAssembler.resolveEffectiveSkillIds(explicitSkillIds, session.skillIds());
+        Mono<Void> persistSkills = explicitSkillIds != null
+                ? sessionService.updateSessionSkillIds(userId, session.id(), effectiveSkillIds)
+                : Mono.empty();
+        Mono<Optional<ScriptDtos.EpisodeDetail>> episodeMono = StringUtils.hasText(request.selectedEpisodeId())
+                ? scriptService.getEpisode(request.projectId(), request.selectedEpisodeId())
+                        .map(Optional::of).onErrorReturn(Optional.empty())
+                : Mono.just(Optional.empty());
+
+        return persistSkills
+                .then(sessionService.appendUserMessage(session.id(), userMsgId, request.message().trim()))
+                .then(Mono.zip(
+                        scriptService.getProject(request.projectId()),
+                        episodeMono,
+                        skillPromptAssembler.resolve(userId, "script", effectiveSkillIds, false)
+                                .onErrorReturn(SkillPromptAssembler.ResolvedSkills.empty()),
+                        modelFactory.resolveBillableTextModel(request.model(), billingContext)))
+                .flatMap(tuple -> {
+                    ScriptDtos.ProjectDetail project = tuple.getT1();
+                    Optional<ScriptDtos.EpisodeDetail> selectedEpisode = tuple.getT2();
+                    SkillPromptAssembler.ResolvedSkills resolvedSkills = tuple.getT3();
+                    AgentScopeModelFactory.TextModelSelection selection = tuple.getT4();
+                    Model model = selection.agentModel();
+                    String effectiveModel = StringUtils.hasText(request.model()) ? request.model() : selection.modelValue();
+
+                    RefMapping mapping = buildRefMapping(project, selectedEpisode.orElse(null));
+                    List<Msg> inputMsgs = buildFreshMessages(
+                            session, project, selectedEpisode.orElse(null), request, mapping);
+                    CanvasSessionStateStore stateStore = new CanvasSessionStateStore(
+                            String.valueOf(userId), session.id(), null);
+                    Map<String, Object> extraContext = buildExtraContext(
+                            request.projectId(), request.section(), request.selectedEpisodeId(),
+                            request.targetType(), request.targetId(), request.targetLabel(), effectiveModel);
+                    AgentChatRequest loopRequest = new AgentChatRequest(
+                            session.id(), AgentSession.PROFILE_SCRIPT, request.message(),
+                            null, List.of(), List.of(), List.of(), null,
+                            null, toStringIds(effectiveSkillIds), null, null, null, null, null);
+                    return executeLoop(userId, session, loopRequest, requestId, model,
+                            resolvedSkills.combinedSystemPrompt(), stateStore, inputMsgs, accumulator,
+                            request.projectId(), request.selectedEpisodeId(), request.targetType(),
+                            request.targetId(), request.targetLabel(), effectiveModel, extraContext);
+                });
+    }
+
+    /** 从 ask_user_questions 挂起断点恢复剧本 ReAct 对话。 */
+    public Mono<TurnOutcome> executeResume(
+            Long userId,
+            AgentSession session,
+            ScriptDtos.SubmitQuestionAnswersRequest request,
+            String requestId) {
+        SuspendedStateSnapshot suspended = AgenticLoopRunner.parseSuspendedState(session.suspendedState());
+        String expectedCallId = suspended == null ? "" : str(suspended.callId());
+        String submittedCallId = str(request.callId());
+        if (suspended == null || !StringUtils.hasText(suspended.agentStateJson())
+                || (StringUtils.hasText(submittedCallId) && !submittedCallId.equals(expectedCallId))) {
+            return Mono.just(TurnOutcome.failed("当前没有可恢复的提问断点或提问已过期，请直接发送消息继续。"));
+        }
+
+        Map<String, Object> savedExtra = suspended.extraContext() == null ? Map.of() : suspended.extraContext();
+        String projectId = StringUtils.hasText(request.projectId()) ? request.projectId() : str(savedExtra.get("projectId"));
+        String section = StringUtils.hasText(request.section()) ? request.section() : str(savedExtra.get("section"));
+        String selectedEpisodeId = StringUtils.hasText(request.selectedEpisodeId()) ? request.selectedEpisodeId() : emptyToNull(str(savedExtra.get("selectedEpisodeId")));
+        String targetType = StringUtils.hasText(request.targetType()) ? request.targetType() : emptyToNull(str(savedExtra.get("targetType")));
+        String targetId = StringUtils.hasText(request.targetId()) ? request.targetId() : emptyToNull(str(savedExtra.get("targetId")));
+        String targetLabel = StringUtils.hasText(request.targetLabel()) ? request.targetLabel() : emptyToNull(str(savedExtra.get("targetLabel")));
+        String selectedModel = StringUtils.hasText(request.model()) ? request.model() : emptyToNull(str(savedExtra.get("model")));
+
+        boolean skipped = Boolean.TRUE.equals(request.skipped());
+        List<AgentTimelineItem> updatedTimeline = AgenticLoopRunner.markQuestionAnsweredInTimeline(
+                session.timeline(), expectedCallId, skipped, request.answers());
+        AgentSession updatedSession = new AgentSession(
+                session.id(), session.userId(), session.title(), session.profile(),
+                session.messages(), session.skillIds(), updatedTimeline, null,
+                session.createdAt(), session.updatedAt());
+
+        TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+        TokenBillingContext billingContext = new TokenBillingContext(
+                userId, "script", "剧本编剧助手对话", requestId, accumulator);
+        List<Long> explicitSkillIds = skillPromptAssembler.normalizeNumericIds(request.skillIds());
+        List<Long> effectiveSkillIds = skillPromptAssembler.resolveEffectiveSkillIds(
+                explicitSkillIds, suspended.sessionSkillIds());
+        Msg resumeMsg = AgenticLoopRunner.buildResumeQuestionMsg(expectedCallId, skipped, request.answers());
+
+        return sessionService.updateSuspendedState(userId, session.id(), null)
+                .then(sessionService.updateSessionTimeline(userId, session.id(), updatedTimeline))
+                .then(Mono.zip(
+                        skillPromptAssembler.resolve(userId, "script", effectiveSkillIds, false)
+                                .onErrorReturn(SkillPromptAssembler.ResolvedSkills.empty()),
+                        modelFactory.resolveBillableTextModel(selectedModel, billingContext)))
+                .flatMap(tuple -> {
+                    SkillPromptAssembler.ResolvedSkills resolvedSkills = tuple.getT1();
+                    AgentScopeModelFactory.TextModelSelection selection = tuple.getT2();
+                    Model model = selection.agentModel();
+                    String effectiveModel = StringUtils.hasText(selectedModel) ? selectedModel : selection.modelValue();
+                    CanvasSessionStateStore stateStore = new CanvasSessionStateStore(
+                            String.valueOf(userId), session.id(), suspended.agentStateJson());
+                    Map<String, Object> extraContext = buildExtraContext(
+                            projectId, section, selectedEpisodeId, targetType, targetId, targetLabel, effectiveModel);
+                    AgentChatRequest loopRequest = new AgentChatRequest(
+                            session.id(), AgentSession.PROFILE_SCRIPT, "",
+                            null, List.of(), List.of(), List.of(), null,
+                            null, toStringIds(effectiveSkillIds), null, null, null, null, null);
+                    return executeLoop(userId, updatedSession, loopRequest, requestId, model,
+                            resolvedSkills.combinedSystemPrompt(), stateStore, List.of(resumeMsg), accumulator,
+                            projectId, selectedEpisodeId, targetType, targetId, targetLabel, effectiveModel, extraContext);
+                });
+    }
+
+    private Mono<TurnOutcome> executeLoop(
+            Long userId,
+            AgentSession session,
+            AgentChatRequest loopRequest,
+            String requestId,
+            Model model,
+            String extraSkillPrompt,
+            CanvasSessionStateStore stateStore,
+            List<Msg> inputMsgs,
+            TokenUsageAccumulator accumulator,
+            String projectId,
+            String defaultEpisodeId,
+            String defaultTargetType,
+            String defaultTargetId,
+            String defaultTargetLabel,
+            String textModel,
+            Map<String, Object> extraContext) {
+        AgenticLoopRunner.TimelineRecorder recorder = new AgenticLoopRunner.TimelineRecorder(
+                session.timeline() == null ? List.of() : session.timeline(), requestId);
+        Toolkit toolkit = buildToolkit(
+                userId, session.id(), projectId, defaultEpisodeId, defaultTargetType,
+                defaultTargetId, defaultTargetLabel, textModel);
+        String sysPrompt = StringUtils.hasText(extraSkillPrompt)
+                ? SYSTEM_PROMPT + "\n\n【当前加载技能规范与流程指南】\n" + extraSkillPrompt
+                : SYSTEM_PROMPT;
+        LoopSpec spec = new LoopSpec(
+                "script-chat-agent",
+                userId,
+                session,
+                loopRequest,
+                requestId,
+                model,
+                sysPrompt,
+                toolkit,
+                stateStore,
+                inputMsgs,
+                MAX_ITERS,
+                DEDICATED_CARD_TOOLS,
+                ConfiguredModelCatalog.NOT_LOADED,
+                accumulator,
+                recorder,
+                "已达到最大推理步数上限（" + MAX_ITERS + " 步），请查看当前处理结果。",
+                "已达到本轮最大执行步数，请查看当前剧本状态。",
+                null,
+                null,
+                extraContext);
+        return loopRunner.executeLoop(spec);
+    }
+
+    private Mono<TurnOutcome> emitFailure(Long userId, String sessionId, String requestId, Throwable error) {
+        String message = error instanceof BusinessException ? error.getMessage()
+                : (error.getMessage() != null ? error.getMessage() : "Nana 编剧助手执行失败");
+        log.error("剧本流式助手执行失败: sessionId={}, requestId={}, message={}", sessionId, requestId, message, error);
+        if (executionRegistry.isCancelRequested(sessionId)) {
+            eventEmitter.emit(userId, AgentEvent.canceled(sessionId, "已停止生成"));
+            return Mono.just(TurnOutcome.canceled("已停止生成"));
+        }
+        eventEmitter.emit(userId, AgentEvent.error(sessionId, message));
+        return Mono.just(TurnOutcome.failed(message));
+    }
+
+    private Toolkit buildToolkit(
+            Long userId,
+            String sessionId,
+            String projectId,
+            String defaultEpisodeId,
+            String defaultTargetType,
+            String defaultTargetId,
+            String defaultTargetLabel,
+            String textModel) {
+        Toolkit toolkit = new Toolkit(ToolkitConfig.builder().parallel(true).build());
+        AgenticLoopRunner.registerAskUserQuestionsSchema(toolkit);
+
+        // 1. 读取项目实时概览、大纲、人物、世界观及前置条件
+        toolkit.registerAgentTool(agentTool("script_get_project_summary",
+                "读取剧本项目最新故事概览、大纲、人物、世界观、分集短序号（ep1、ep2...）与前置解锁动作清单。",
+                schema(Map.of(), List.of()), (callId, args) -> scriptService.getProject(projectId)
+                        .map(project -> okResult(callId, "script_get_project_summary",
+                                buildProjectSummaryPayload(project, buildRefMapping(project, null), defaultEpisodeId)))
+                        .onErrorResume(err -> Mono.just(errResult(callId, "script_get_project_summary", err.getMessage())))));
+
+        // 2. 读取单集完整场次和正文
+        Map<String, Object> readEpParams = schema(Map.of(
+                "episodeRef", prop("string", "分集短序号（如 ep1），留空则读取当前选定分集")), List.of());
+        toolkit.registerAgentTool(agentTool("script_read_episode",
+                "读取指定分集的全部场次（短序号 sc1、sc2...）及结构化正文内容。",
+                readEpParams, (callId, args) -> scriptService.getProject(projectId).flatMap(project -> {
+                    RefMapping mapping = buildRefMapping(project, null);
+                    String ref = str(args.get("episodeRef"));
+                    String epId = StringUtils.hasText(ref) && mapping.refToEpisode().containsKey(ref)
+                            ? mapping.refToEpisode().get(ref).id()
+                            : (StringUtils.hasText(defaultEpisodeId) ? defaultEpisodeId
+                                    : (project.episodes() != null && !project.episodes().isEmpty()
+                                            ? project.episodes().getFirst().id() : ""));
+                    if (!StringUtils.hasText(epId)) {
+                        return Mono.just(errResult(callId, "script_read_episode", "当前项目尚无分集"));
+                    }
+                    return scriptService.getEpisode(projectId, epId)
+                            .map(epDetail -> okResult(callId, "script_read_episode",
+                                    buildEpisodeDetailPayload(epDetail, buildRefMapping(project, epDetail))));
+                }).onErrorResume(err -> Mono.just(errResult(callId, "script_read_episode", err.getMessage())))));
+
+        // 3. 写入故事概览
+        Map<String, Object> overviewParams = schema(Map.ofEntries(
+                Map.entry("title", prop("string", "项目名称")),
+                Map.entry("genre", prop("string", "题材")),
+                Map.entry("logline", prop("string", "一句话创意")),
+                Map.entry("synopsis", prop("string", "故事梗概")),
+                Map.entry("targetEpisodeCount", Map.of("type", "integer", "description", "目标集数（1~1000）")),
+                Map.entry("targetDurationSeconds", Map.of("type", "integer", "description", "目标总时长（秒）")),
+                Map.entry("narrativeStyle", prop("string", "叙事风格")),
+                Map.entry("theme", prop("string", "故事主题")),
+                Map.entry("mainPlot", prop("string", "主线剧情")),
+                Map.entry("mainConflict", prop("string", "主要冲突")),
+                Map.entry("endingDirection", prop("string", "结局方向"))), List.of());
+        toolkit.registerAgentTool(agentTool("script_save_overview",
+                "合并更新并保存剧本故事概览字段（未传字段保持原值）。",
+                overviewParams, (callId, args) -> executeSaveOverview(userId, sessionId, callId, projectId, args)
+                        .onErrorResume(err -> Mono.just(errResult(callId, "script_save_overview", err.getMessage())))));
+
+        // 4. 写入故事大纲结构段
+        Map<String, Object> outlineParams = schema(Map.of(
+                "sections", arrayProp("大纲结构段列表", schema(Map.of(
+                        "sectionType", prop("string", "类型：act / mainPlot / subplot / characterArc"),
+                        "title", prop("string", "结构段标题"),
+                        "content", prop("string", "结构段正文")), List.of("title", "content")))),
+                List.of("sections"));
+        toolkit.registerAgentTool(agentTool("script_save_outline",
+                "保存剧本故事大纲结构段，保留已有关键事件。",
+                outlineParams, (callId, args) -> executeSaveOutline(userId, sessionId, callId, projectId, args)
+                        .onErrorResume(err -> Mono.just(errResult(callId, "script_save_outline", err.getMessage())))));
+
+        // 5. 写入/更新人物设定
+        Map<String, Object> charParams = schema(Map.of(
+                "characters", arrayProp("人物列表（按人物名更新或追加，不会删除已有引用人物）", schema(Map.ofEntries(
+                        Map.entry("name", prop("string", "人物姓名")),
+                        Map.entry("roleType", prop("string", "定位，如 主角 / 反派 / 关键配角")),
+                        Map.entry("identity", prop("string", "身份定位")),
+                        Map.entry("age", prop("string", "年龄")),
+                        Map.entry("occupation", prop("string", "职业")),
+                        Map.entry("personality", prop("string", "性格特征")),
+                        Map.entry("goal", prop("string", "核心目标")),
+                        Map.entry("desire", prop("string", "核心欲望")),
+                        Map.entry("fear", prop("string", "核心恐惧")),
+                        Map.entry("motivation", prop("string", "内在动机")),
+                        Map.entry("appearanceDescription", prop("string", "外貌形象描述")),
+                        Map.entry("speechStyle", prop("string", "说话风格")),
+                        Map.entry("backgroundStory", prop("string", "人物背景")),
+                        Map.entry("characterArc", prop("string", "人物弧光"))), List.of("name")))),
+                List.of("characters"));
+        toolkit.registerAgentTool(agentTool("script_save_characters",
+                "按人物名新增或更新人物设定并保存，自动保留现有人物关系与已被引用人物。",
+                charParams, (callId, args) -> executeSaveCharacters(userId, sessionId, callId, projectId, args)
+                        .onErrorResume(err -> Mono.just(errResult(callId, "script_save_characters", err.getMessage())))));
+
+        // 6. 写入/更新世界观与场景地点
+        Map<String, Object> worldParams = schema(Map.of(
+                "era", prop("string", "时代背景"),
+                "region", prop("string", "地域空间"),
+                "socialBackground", prop("string", "社会背景"),
+                "overallTone", prop("string", "整体基调"),
+                "worldItems", arrayProp("世界观条目列表", schema(Map.of(
+                        "itemType", prop("string", "条目类型：rule / organization / faction / hierarchy / restriction / history"),
+                        "name", prop("string", "条目名称"),
+                        "description", prop("string", "条目详细说明")), List.of("name"))),
+                "locations", arrayProp("场景地点列表", schema(Map.of(
+                        "name", prop("string", "地点名称"),
+                        "spacePurpose", prop("string", "空间功能"),
+                        "narrativeRole", prop("string", "叙事作用"),
+                        "defaultTime", prop("string", "常用时段"),
+                        "weather", prop("string", "天气"),
+                        "atmosphere", prop("string", "氛围气质"),
+                        "keyObjects", prop("string", "关键陈设物件")), List.of("name")))), List.of());
+        toolkit.registerAgentTool(agentTool("script_save_world",
+                "更新并保存世界观基础设定、规则条目与关键场景地点（自动保留已被场次引用的地点）。",
+                worldParams, (callId, args) -> executeSaveWorld(userId, sessionId, callId, projectId, args)
+                        .onErrorResume(err -> Mono.just(errResult(callId, "script_save_world", err.getMessage())))));
+
+        // 7. 生成正式 AI 审核草稿（消耗积分）
+        Map<String, Object> draftParams = schema(Map.of(
+                "actionType", prop("string", "正式 AI 动作编码，必须来自 availableActions（如 outline / characters / world / episodePlan / episodeDraft / polish 等）"),
+                "targetRef", prop("string", "目标短序号（ep1 或 sc1；整块动作可留空）"),
+                "instruction", prop("string", "给草稿生成模型的新增创作要求"),
+                "episodeDurationSeconds", Map.of("type", "integer", "description", "单集目标时长秒数（仅 episodePlan/episodeDraft 适用，30~600）")),
+                List.of("actionType"));
+        toolkit.registerAgentTool(agentTool("script_generate_draft",
+                "调用正式剧本 AI 草稿流水线生成待审核草稿（按文本模型实时计费），返回 draftId 与实际消耗积分。",
+                draftParams, (callId, args) -> executeGenerateDraft(
+                        userId, sessionId, callId, projectId, defaultEpisodeId, defaultTargetType,
+                        defaultTargetId, defaultTargetLabel, textModel, args)
+                        .onErrorResume(err -> Mono.just(errResult(callId, "script_generate_draft", err.getMessage())))));
+
+        return toolkit;
+    }
+
+    private Mono<ToolResultBlock> executeSaveOverview(
+            Long userId,
+            String sessionId,
+            String callId,
+            String projectId,
+            Map<String, Object> args) {
+        return scriptService.getProject(projectId).flatMap(project -> {
+            ScriptDtos.ProjectOverview cur = project.overview();
+            String title = pickText(str(args.get("title")), cur.title(), 120);
+            String genre = pickText(str(args.get("genre")), cur.genre(), 80);
+            String logline = pickText(str(args.get("logline")), cur.logline(), 2000);
+            String synopsis = pickText(str(args.get("synopsis")), cur.synopsis(), 20000);
+            int episodes = args.get("targetEpisodeCount") instanceof Number n && n.intValue() >= 1
+                    ? Math.min(1000, n.intValue()) : cur.targetEpisodeCount();
+            int duration = args.get("targetDurationSeconds") instanceof Number n && n.intValue() >= 0
+                    ? Math.min(864000, n.intValue()) : cur.targetDurationSeconds();
+            String narrativeStyle = pickText(str(args.get("narrativeStyle")), cur.narrativeStyle(), 8000);
+            String theme = pickText(str(args.get("theme")), cur.theme(), 8000);
+            String mainPlot = pickText(str(args.get("mainPlot")), cur.mainPlot(), 30000);
+            String mainConflict = pickText(str(args.get("mainConflict")), cur.mainConflict(), 12000);
+            String endingDirection = pickText(str(args.get("endingDirection")), cur.endingDirection(), 12000);
+
+            ScriptDtos.ProjectOverview nextOverview = new ScriptDtos.ProjectOverview(
+                    title, cur.contentType(), genre, logline, synopsis, duration, episodes,
+                    narrativeStyle, theme, mainPlot, mainConflict, endingDirection);
+            return scriptService.saveOverview(new ScriptDtos.SaveOverviewRequest(projectId, project.revision(), nextOverview))
+                    .map(mut -> {
+                        Map<String, Object> out = new LinkedHashMap<>();
+                        out.put("ok", true);
+                        out.put("workspaceChanged", true);
+                        out.put("section", "overview");
+                        out.put("revision", mut.revision());
+                        eventEmitter.emit(userId, AgentEvent.toolResult(
+                                sessionId, callId, true, "已保存故事概览", out));
+                        return okResult(callId, "script_save_overview", out);
+                    });
+        });
+    }
+
+    private Mono<ToolResultBlock> executeSaveOutline(
+            Long userId,
+            String sessionId,
+            String callId,
+            String projectId,
+            Map<String, Object> args) {
+        Object raw = args == null ? null : args.get("sections");
+        if (!(raw instanceof List<?> list) || list.isEmpty()) {
+            return Mono.just(errResult(callId, "script_save_outline", "sections 不能为空"));
+        }
+        return scriptService.getProject(projectId).flatMap(project -> {
+            List<ScriptDtos.OutlineSection> sections = new ArrayList<>();
+            int sortOrder = 0;
+            for (Object item : list) {
+                if (!(item instanceof Map<?, ?> row)) continue;
+                @SuppressWarnings("unchecked")
+                Map<String, Object> map = (Map<String, Object>) row;
+                String title = clip(str(map.get("title")), 120);
+                if (!StringUtils.hasText(title)) continue;
+                String rawType = str(map.get("sectionType"));
+                String sectionType = VALID_SECTION_TYPES.contains(rawType) ? rawType : "act";
+                String content = clip(str(map.get("content")), 30000);
+                sections.add(new ScriptDtos.OutlineSection(
+                        UUID.randomUUID().toString(), sectionType, title, content, sortOrder++));
+            }
+            if (sections.isEmpty()) {
+                return Mono.just(errResult(callId, "script_save_outline", "没有有效的大纲结构段"));
+            }
+            List<ScriptDtos.StoryEvent> existingEvents = project.storyEvents() == null ? List.of() : project.storyEvents();
+            return scriptService.saveOutline(new ScriptDtos.SaveOutlineRequest(
+                    projectId, project.revision(), sections, existingEvents))
+                    .map(mut -> {
+                        Map<String, Object> out = new LinkedHashMap<>();
+                        out.put("ok", true);
+                        out.put("workspaceChanged", true);
+                        out.put("section", "outline");
+                        out.put("sectionCount", sections.size());
+                        out.put("revision", mut.revision());
+                        eventEmitter.emit(userId, AgentEvent.toolResult(
+                                sessionId, callId, true, "已保存故事大纲（" + sections.size() + " 段）", out));
+                        return okResult(callId, "script_save_outline", out);
+                    });
+        });
+    }
+
+    private Mono<ToolResultBlock> executeSaveCharacters(
+            Long userId,
+            String sessionId,
+            String callId,
+            String projectId,
+            Map<String, Object> args) {
+        Object raw = args == null ? null : args.get("characters");
+        if (!(raw instanceof List<?> list) || list.isEmpty()) {
+            return Mono.just(errResult(callId, "script_save_characters", "characters 不能为空"));
+        }
+        return scriptService.getProject(projectId).flatMap(project -> {
+            Map<String, ScriptDtos.Character> mergedByName = new LinkedHashMap<>();
+            if (project.characters() != null) {
+                for (ScriptDtos.Character existing : project.characters()) {
+                    mergedByName.put(safe(existing.name()), existing);
+                }
+            }
+            for (Object item : list) {
+                if (!(item instanceof Map<?, ?> row)) continue;
+                @SuppressWarnings("unchecked")
+                Map<String, Object> m = (Map<String, Object>) row;
+                String name = clip(str(m.get("name")), 120);
+                if (!StringUtils.hasText(name)) continue;
+                ScriptDtos.Character base = mergedByName.get(name);
+                String id = base != null ? base.id() : UUID.randomUUID().toString();
+                ScriptDtos.Character next = new ScriptDtos.Character(
+                        id,
+                        name,
+                        pickText(str(m.get("identity")), base == null ? "" : base.identity(), 4000),
+                        pickText(str(m.get("age")), base == null ? "" : base.age(), 40),
+                        pickText(str(m.get("occupation")), base == null ? "" : base.occupation(), 120),
+                        pickText(str(m.get("roleType")), base == null ? "" : base.roleType(), 80),
+                        pickText(str(m.get("personality")), base == null ? "" : base.personality(), 8000),
+                        base == null ? "" : safe(base.valuesDescription()),
+                        pickText(str(m.get("goal")), base == null ? "" : base.goal(), 8000),
+                        pickText(str(m.get("desire")), base == null ? "" : base.desire(), 8000),
+                        pickText(str(m.get("fear")), base == null ? "" : base.fear(), 8000),
+                        pickText(str(m.get("motivation")), base == null ? "" : base.motivation(), 8000),
+                        pickText(str(m.get("appearanceDescription")), base == null ? "" : base.appearanceDescription(), 12000),
+                        base == null ? "" : safe(base.habits()),
+                        pickText(str(m.get("speechStyle")), base == null ? "" : base.speechStyle(), 8000),
+                        pickText(str(m.get("backgroundStory")), base == null ? "" : base.backgroundStory(), 16000),
+                        pickText(str(m.get("characterArc")), base == null ? "" : base.characterArc(), 16000),
+                        0);
+                mergedByName.put(name, next);
+            }
+            List<ScriptDtos.Character> ordered = new ArrayList<>();
+            int idx = 0;
+            for (ScriptDtos.Character c : mergedByName.values()) {
+                ordered.add(new ScriptDtos.Character(
+                        c.id(), c.name(), c.identity(), c.age(), c.occupation(), c.roleType(),
+                        c.personality(), c.valuesDescription(), c.goal(), c.desire(), c.fear(), c.motivation(),
+                        c.appearanceDescription(), c.habits(), c.speechStyle(), c.backgroundStory(),
+                        c.characterArc(), idx++));
+            }
+            List<ScriptDtos.CharacterRelation> relations = project.characterRelations() == null
+                    ? List.of() : project.characterRelations();
+            return scriptService.saveCharacters(new ScriptDtos.SaveCharactersRequest(
+                    projectId, project.revision(), ordered, relations))
+                    .map(mut -> {
+                        Map<String, Object> out = new LinkedHashMap<>();
+                        out.put("ok", true);
+                        out.put("workspaceChanged", true);
+                        out.put("section", "characters");
+                        out.put("characterCount", ordered.size());
+                        out.put("revision", mut.revision());
+                        eventEmitter.emit(userId, AgentEvent.toolResult(
+                                sessionId, callId, true, "已保存人物设定（共 " + ordered.size() + " 位）", out));
+                        return okResult(callId, "script_save_characters", out);
+                    });
+        });
+    }
+
+    private Mono<ToolResultBlock> executeSaveWorld(
+            Long userId,
+            String sessionId,
+            String callId,
+            String projectId,
+            Map<String, Object> args) {
+        return scriptService.getProject(projectId).flatMap(project -> {
+            ScriptDtos.WorldSetting curSetting = project.worldSetting();
+            ScriptDtos.WorldSetting nextSetting = new ScriptDtos.WorldSetting(
+                    pickText(str(args.get("era")), curSetting == null ? "" : curSetting.era(), 160),
+                    pickText(str(args.get("region")), curSetting == null ? "" : curSetting.region(), 240),
+                    pickText(str(args.get("socialBackground")), curSetting == null ? "" : curSetting.socialBackground(), 12000),
+                    pickText(str(args.get("overallTone")), curSetting == null ? "" : curSetting.overallTone(), 8000));
+
+            Map<String, ScriptDtos.WorldItem> itemsByName = new LinkedHashMap<>();
+            if (project.worldItems() != null) {
+                for (ScriptDtos.WorldItem w : project.worldItems()) {
+                    itemsByName.put(safe(w.name()), w);
+                }
+            }
+            if (args.get("worldItems") instanceof List<?> rawItems) {
+                for (Object item : rawItems) {
+                    if (!(item instanceof Map<?, ?> row)) continue;
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> m = (Map<String, Object>) row;
+                    String name = clip(str(m.get("name")), 160);
+                    if (!StringUtils.hasText(name)) continue;
+                    ScriptDtos.WorldItem base = itemsByName.get(name);
+                    String rawType = str(m.get("itemType"));
+                    String type = VALID_WORLD_ITEM_TYPES.contains(rawType)
+                            ? rawType : (base != null ? base.itemType() : "rule");
+                    itemsByName.put(name, new ScriptDtos.WorldItem(
+                            base != null ? base.id() : UUID.randomUUID().toString(),
+                            type, name, pickText(str(m.get("description")), base == null ? "" : base.description(), 12000), 0));
+                }
+            }
+            List<ScriptDtos.WorldItem> orderedItems = new ArrayList<>();
+            int wIdx = 0;
+            for (ScriptDtos.WorldItem w : itemsByName.values()) {
+                orderedItems.add(new ScriptDtos.WorldItem(w.id(), w.itemType(), w.name(), w.description(), wIdx++));
+            }
+
+            Map<String, ScriptDtos.Location> locsByName = new LinkedHashMap<>();
+            if (project.locations() != null) {
+                for (ScriptDtos.Location loc : project.locations()) {
+                    locsByName.put(safe(loc.name()), loc);
+                }
+            }
+            if (args.get("locations") instanceof List<?> rawLocs) {
+                for (Object item : rawLocs) {
+                    if (!(item instanceof Map<?, ?> row)) continue;
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> m = (Map<String, Object>) row;
+                    String name = clip(str(m.get("name")), 160);
+                    if (!StringUtils.hasText(name)) continue;
+                    ScriptDtos.Location base = locsByName.get(name);
+                    locsByName.put(name, new ScriptDtos.Location(
+                            base != null ? base.id() : UUID.randomUUID().toString(),
+                            name,
+                            pickText(str(m.get("spacePurpose")), base == null ? "" : base.spacePurpose(), 8000),
+                            pickText(str(m.get("narrativeRole")), base == null ? "" : base.narrativeRole(), 8000),
+                            pickText(str(m.get("defaultTime")), base == null ? "" : base.defaultTime(), 120),
+                            pickText(str(m.get("weather")), base == null ? "" : base.weather(), 120),
+                            pickText(str(m.get("atmosphere")), base == null ? "" : base.atmosphere(), 8000),
+                            pickText(str(m.get("keyObjects")), base == null ? "" : base.keyObjects(), 8000),
+                            base == null ? "" : safe(base.mainEvents()),
+                            0));
+                }
+            }
+            List<ScriptDtos.Location> orderedLocs = new ArrayList<>();
+            int lIdx = 0;
+            for (ScriptDtos.Location loc : locsByName.values()) {
+                orderedLocs.add(new ScriptDtos.Location(
+                        loc.id(), loc.name(), loc.spacePurpose(), loc.narrativeRole(),
+                        loc.defaultTime(), loc.weather(), loc.atmosphere(), loc.keyObjects(),
+                        loc.mainEvents(), lIdx++));
+            }
+
+            return scriptService.saveWorld(new ScriptDtos.SaveWorldRequest(
+                    projectId, project.revision(), nextSetting, orderedItems, orderedLocs))
+                    .map(mut -> {
+                        Map<String, Object> out = new LinkedHashMap<>();
+                        out.put("ok", true);
+                        out.put("workspaceChanged", true);
+                        out.put("section", "world");
+                        out.put("worldItemCount", orderedItems.size());
+                        out.put("locationCount", orderedLocs.size());
+                        out.put("revision", mut.revision());
+                        eventEmitter.emit(userId, AgentEvent.toolResult(
+                                sessionId, callId, true, "已保存世界观与地点设定", out));
+                        return okResult(callId, "script_save_world", out);
+                    });
+        });
+    }
+
+    private Mono<ToolResultBlock> executeGenerateDraft(
+            Long userId,
+            String sessionId,
+            String callId,
+            String projectId,
+            String defaultEpisodeId,
+            String defaultTargetType,
+            String defaultTargetId,
+            String defaultTargetLabel,
+            String textModel,
+            Map<String, Object> args) {
+        String actionType = str(args.get("actionType"));
+        if (!ScriptAiActions.ALL_SET.contains(actionType)) {
+            return Mono.just(errResult(callId, "script_generate_draft", "不支持的剧本 AI 动作：" + actionType));
+        }
+        if (!StringUtils.hasText(textModel)) {
+            return Mono.just(errResult(callId, "script_generate_draft", "未配置文本模型"));
+        }
+        Integer durationSeconds = args.get("episodeDurationSeconds") instanceof Number n
+                ? Math.min(600, Math.max(30, n.intValue())) : null;
+        String instruction = str(args.get("instruction"));
+        String targetRef = str(args.get("targetRef"));
+
+        Mono<Optional<ScriptDtos.EpisodeDetail>> episodeMono = StringUtils.hasText(defaultEpisodeId)
+                ? scriptService.getEpisode(projectId, defaultEpisodeId).map(Optional::of).onErrorReturn(Optional.empty())
+                : Mono.just(Optional.empty());
+
+        return Mono.zip(scriptService.getProject(projectId), episodeMono).flatMap(tuple -> {
+            ScriptDtos.ProjectDetail project = tuple.getT1();
+            RefMapping mapping = buildRefMapping(project, tuple.getT2().orElse(null));
+            ResolvedTarget target = resolveActionTarget(
+                    actionType, targetRef, project, mapping, defaultEpisodeId,
+                    defaultTargetType, defaultTargetId, defaultTargetLabel);
+            ScriptDtos.GenerateDraftRequest draftReq = new ScriptDtos.GenerateDraftRequest(
+                    projectId, project.revision(), actionType, target.targetType(),
+                    emptyToNull(target.targetId()), instruction, textModel, durationSeconds);
+            return scriptAgentService.generateDraft(draftReq).map(draft -> {
+                String charged = CreditAmounts.text(draft.chargedCredits() == null ? BigDecimal.ZERO : draft.chargedCredits());
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("ok", true);
+                out.put("workspaceChanged", true);
+                out.put("draftGenerated", true);
+                out.put("draftId", draft.id());
+                out.put("actionType", draft.actionType());
+                out.put("targetType", draft.targetType());
+                out.put("targetLabel", target.targetLabel());
+                out.put("chargedCredits", charged);
+                eventEmitter.emit(userId, AgentEvent.toolResult(
+                        sessionId, callId, true, "已生成「" + target.targetLabel() + "」审核草稿", out));
+                return okResult(callId, "script_generate_draft", out);
+            });
+        });
+    }
+
+    // ===== 上下文与映射辅助方法 =====
+
+    private List<Msg> buildFreshMessages(
+            AgentSession session,
+            ScriptDtos.ProjectDetail project,
+            ScriptDtos.EpisodeDetail selectedEpisode,
+            ScriptDtos.AgentChatRequest request,
+            RefMapping mapping) {
+        List<Msg> msgs = AgenticLoopRunner.buildHistoryMessages(session, request.message(), MAX_HISTORY_TURNS);
+        JSONObject ctx = buildProjectSummaryPayload(project, mapping, request.selectedEpisodeId());
+        ctx.put("currentSection", StringUtils.hasText(request.section()) ? request.section().trim() : "overview");
+        if (StringUtils.hasText(request.targetType())) {
+            JSONObject targetObj = new JSONObject();
+            targetObj.put("targetType", request.targetType().trim());
+            if ("scene".equals(request.targetType()) && StringUtils.hasText(request.targetId())) {
+                targetObj.put("targetRef", mapping.sceneIdToRef().getOrDefault(request.targetId(), ""));
+            } else if ("episode".equals(request.targetType()) && StringUtils.hasText(request.targetId())) {
+                targetObj.put("targetRef", mapping.episodeIdToRef().getOrDefault(request.targetId(), ""));
+            }
+            if (StringUtils.hasText(request.targetLabel())) {
+                targetObj.put("label", request.targetLabel().trim());
+            }
+            ctx.put("currentTarget", targetObj);
+        }
+        if (selectedEpisode != null) {
+            ctx.put("selectedEpisodeDetail", buildEpisodeDetailPayload(selectedEpisode, mapping));
+        }
+        String content = request.message().trim() + "\n\n【当前剧本实时上下文】\n" + ctx.toJSONString();
+        msgs.add(UserMessage.builder().content(List.of(TextBlock.builder().text(content).build())).build());
+        return msgs;
+    }
+
+    private JSONObject buildProjectSummaryPayload(
+            ScriptDtos.ProjectDetail project,
+            RefMapping mapping,
+            String selectedEpisodeId) {
+        JSONObject root = new JSONObject();
+        if (StringUtils.hasText(selectedEpisodeId) && mapping.episodeIdToRef().containsKey(selectedEpisodeId)) {
+            root.put("selectedEpisodeRef", mapping.episodeIdToRef().get(selectedEpisodeId));
+        }
+        ScriptDtos.ProjectOverview ov = project.overview();
+        JSONObject overviewObj = new JSONObject();
+        overviewObj.put("title", safe(ov.title()));
+        overviewObj.put("contentType", safe(ov.contentType()));
+        overviewObj.put("genre", safe(ov.genre()));
+        overviewObj.put("logline", clip(ov.logline(), 600));
+        overviewObj.put("synopsis", clip(ov.synopsis(), 1200));
+        overviewObj.put("theme", clip(ov.theme(), 400));
+        overviewObj.put("mainPlot", clip(ov.mainPlot(), 1000));
+        overviewObj.put("mainConflict", clip(ov.mainConflict(), 600));
+        overviewObj.put("endingDirection", clip(ov.endingDirection(), 500));
+        overviewObj.put("targetEpisodeCount", ov.targetEpisodeCount());
+        overviewObj.put("targetDurationSeconds", ov.targetDurationSeconds());
+        root.put("overview", overviewObj);
+
+        JSONArray outlineArr = new JSONArray();
+        if (project.outlineSections() != null) {
+            for (ScriptDtos.OutlineSection sec : project.outlineSections()) {
+                JSONObject item = new JSONObject();
+                item.put("sectionType", safe(sec.sectionType()));
+                item.put("title", safe(sec.title()));
+                item.put("content", clip(sec.content(), 450));
+                outlineArr.add(item);
+            }
+        }
+        root.put("outlineSections", outlineArr);
+
+        JSONArray charArr = new JSONArray();
+        if (project.characters() != null) {
+            int limit = Math.min(project.characters().size(), 20);
+            for (int i = 0; i < limit; i++) {
+                ScriptDtos.Character ch = project.characters().get(i);
+                JSONObject item = new JSONObject();
+                item.put("name", safe(ch.name()));
+                item.put("roleType", safe(ch.roleType()));
+                item.put("identity", clip(ch.identity(), 160));
+                item.put("goal", clip(ch.goal(), 160));
+                charArr.add(item);
+            }
+        }
+        root.put("characters", charArr);
+
+        if (project.worldSetting() != null) {
+            JSONObject worldObj = new JSONObject();
+            worldObj.put("era", safe(project.worldSetting().era()));
+            worldObj.put("region", safe(project.worldSetting().region()));
+            worldObj.put("overallTone", clip(project.worldSetting().overallTone(), 300));
+            worldObj.put("worldItemCount", project.worldItems() == null ? 0 : project.worldItems().size());
+            if (project.locations() != null && !project.locations().isEmpty()) {
+                worldObj.put("locations", project.locations().stream().limit(15).map(ScriptDtos.Location::name).toList());
+            }
+            root.put("world", worldObj);
+        }
+
+        JSONArray episodesArr = new JSONArray();
+        mapping.refToEpisode().forEach((ref, ep) -> {
+            JSONObject item = new JSONObject();
+            item.put("ref", ref);
+            item.put("episodeNumber", ep.episodeNumber());
+            item.put("title", safe(ep.title()));
+            item.put("summary", clip(ep.summary(), 260));
+            item.put("targetDurationSeconds", ep.targetDurationSeconds());
+            item.put("completionStatus", safe(ep.completionStatus()));
+            episodesArr.add(item);
+        });
+        root.put("episodes", episodesArr);
+
+        boolean overviewReady = StringUtils.hasText(ov.logline()) || StringUtils.hasText(ov.synopsis());
+        boolean outlineReady = project.outlineSections() != null && !project.outlineSections().isEmpty()
+                && project.outlineSections().stream().allMatch(sec -> StringUtils.hasText(sec.content()));
+        boolean hasEpisodes = project.episodes() != null && !project.episodes().isEmpty();
+
+        JSONObject prereq = new JSONObject();
+        prereq.put("overviewReady", overviewReady);
+        prereq.put("outlineReady", outlineReady);
+        prereq.put("hasEpisodes", hasEpisodes);
+        root.put("prerequisiteState", prereq);
+
+        List<String> availableActions = new ArrayList<>();
+        for (String action : ScriptAiActions.ALL) {
+            if (isActionUnlocked(action, overviewReady, outlineReady, hasEpisodes)) {
+                availableActions.add(action);
+            }
+        }
+        root.put("availableActions", availableActions);
+        return root;
+    }
+
+    private JSONObject buildEpisodeDetailPayload(ScriptDtos.EpisodeDetail ep, RefMapping mapping) {
+        JSONObject out = new JSONObject();
+        out.put("episodeNumber", ep.episode().episodeNumber());
+        out.put("title", safe(ep.episode().title()));
+        out.put("summary", clip(ep.episode().summary(), 400));
+        JSONArray scenesArr = new JSONArray();
+        mapping.refToScene().forEach((ref, scene) -> {
+            JSONObject s = new JSONObject();
+            s.put("ref", ref);
+            s.put("sceneNumber", scene.sceneNumber());
+            s.put("title", safe(scene.title()));
+            s.put("sceneGoal", clip(scene.sceneGoal(), 240));
+            s.put("excerpt", buildSceneExcerpt(scene));
+            scenesArr.add(s);
+        });
+        out.put("scenes", scenesArr);
+        return out;
+    }
+
+    private String buildSceneExcerpt(ScriptDtos.Scene scene) {
+        if (scene.blocks() == null || scene.blocks().isEmpty()) {
+            return clip(scene.actionSummary(), 320);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (ScriptDtos.ScriptBlock block : scene.blocks()) {
+            if (!StringUtils.hasText(block.content())) continue;
+            if (!sb.isEmpty()) sb.append(" / ");
+            sb.append(block.content().trim());
+            if (sb.length() >= 360) break;
+        }
+        return clip(sb.toString(), 360);
+    }
+
+    private boolean isActionUnlocked(String actionType, boolean overviewReady, boolean outlineReady, boolean hasEpisodes) {
+        if ("storyDirections".equals(actionType) || "outline".equals(actionType)) return overviewReady;
+        if ("characters".equals(actionType) || "world".equals(actionType) || "episodePlan".equals(actionType)) return outlineReady;
+        if ("episodeDraft".equals(actionType)) return outlineReady && hasEpisodes;
+        return hasEpisodes;
+    }
+
+    private RefMapping buildRefMapping(ScriptDtos.ProjectDetail project, ScriptDtos.EpisodeDetail selectedEpisode) {
+        Map<String, ScriptDtos.EpisodeSummary> refToEpisode = new LinkedHashMap<>();
+        Map<String, String> episodeIdToRef = new LinkedHashMap<>();
+        if (project.episodes() != null) {
+            for (int i = 0; i < project.episodes().size(); i++) {
+                String ref = "ep" + (i + 1);
+                ScriptDtos.EpisodeSummary ep = project.episodes().get(i);
+                refToEpisode.put(ref, ep);
+                episodeIdToRef.put(ep.id(), ref);
+            }
+        }
+        Map<String, ScriptDtos.Scene> refToScene = new LinkedHashMap<>();
+        Map<String, String> sceneIdToRef = new LinkedHashMap<>();
+        if (selectedEpisode != null && selectedEpisode.scenes() != null) {
+            for (int i = 0; i < selectedEpisode.scenes().size(); i++) {
+                String ref = "sc" + (i + 1);
+                ScriptDtos.Scene scene = selectedEpisode.scenes().get(i);
+                refToScene.put(ref, scene);
+                sceneIdToRef.put(scene.id(), ref);
+            }
+        }
+        return new RefMapping(refToEpisode, episodeIdToRef, refToScene, sceneIdToRef);
+    }
+
+    private ResolvedTarget resolveActionTarget(
+            String actionType,
+            String targetRef,
+            ScriptDtos.ProjectDetail project,
+            RefMapping mapping,
+            String selectedEpisodeId,
+            String defaultTargetType,
+            String defaultTargetId,
+            String defaultTargetLabel) {
+        if ("storyDirections".equals(actionType)) return new ResolvedTarget("overview", "", "故事概览");
+        if ("outline".equals(actionType)) return new ResolvedTarget("outline", "", "故事大纲");
+        if ("characters".equals(actionType)) return new ResolvedTarget("characters", "", "人物设定");
+        if ("world".equals(actionType)) return new ResolvedTarget("world", "", "世界观与地点");
+        if ("episodePlan".equals(actionType)) return new ResolvedTarget("episodes", "", "分集规划");
+
+        if ("episodeDraft".equals(actionType)) {
+            ScriptDtos.EpisodeSummary refEp = mapping.refToEpisode().get(targetRef);
+            if (refEp != null) return new ResolvedTarget("episode", refEp.id(), episodeLabel(refEp));
+            ScriptDtos.EpisodeSummary sel = findEpisode(project, selectedEpisodeId);
+            if (sel != null) return new ResolvedTarget("episode", sel.id(), episodeLabel(sel));
+            if (project.episodes() != null && !project.episodes().isEmpty()) {
+                ScriptDtos.EpisodeSummary first = project.episodes().getFirst();
+                return new ResolvedTarget("episode", first.id(), episodeLabel(first));
+            }
+            return new ResolvedTarget("episode", "", "当前分集");
+        }
+        ScriptDtos.Scene refScene = mapping.refToScene().get(targetRef);
+        if (refScene != null) return new ResolvedTarget("scene", refScene.id(), sceneLabel(refScene));
+        ScriptDtos.EpisodeSummary refEp = mapping.refToEpisode().get(targetRef);
+        if (refEp != null) return new ResolvedTarget("episode", refEp.id(), episodeLabel(refEp));
+        if (StringUtils.hasText(defaultTargetType) && StringUtils.hasText(defaultTargetId)) {
+            return new ResolvedTarget(defaultTargetType, defaultTargetId,
+                    StringUtils.hasText(defaultTargetLabel) ? defaultTargetLabel : "当前目标");
+        }
+        ScriptDtos.EpisodeSummary sel = findEpisode(project, selectedEpisodeId);
+        if (sel != null) return new ResolvedTarget("episode", sel.id(), episodeLabel(sel));
+        return new ResolvedTarget("episode", "", "当前分集");
+    }
+
+    private ScriptDtos.EpisodeSummary findEpisode(ScriptDtos.ProjectDetail project, String episodeId) {
+        if (!StringUtils.hasText(episodeId) || project.episodes() == null) return null;
+        return project.episodes().stream().filter(ep -> episodeId.equals(ep.id())).findFirst().orElse(null);
+    }
+
+    private Map<String, Object> buildExtraContext(
+            String projectId,
+            String section,
+            String selectedEpisodeId,
+            String targetType,
+            String targetId,
+            String targetLabel,
+            String model) {
+        Map<String, Object> ctx = new LinkedHashMap<>();
+        ctx.put("projectId", projectId);
+        if (StringUtils.hasText(section)) ctx.put("section", section);
+        if (StringUtils.hasText(selectedEpisodeId)) ctx.put("selectedEpisodeId", selectedEpisodeId);
+        if (StringUtils.hasText(targetType)) ctx.put("targetType", targetType);
+        if (StringUtils.hasText(targetId)) ctx.put("targetId", targetId);
+        if (StringUtils.hasText(targetLabel)) ctx.put("targetLabel", targetLabel);
+        if (StringUtils.hasText(model)) ctx.put("model", model);
+        return ctx;
+    }
+
+    private List<String> toStringIds(List<Long> ids) {
+        return ids == null ? List.of() : ids.stream().map(String::valueOf).toList();
+    }
+
+    private AgentTool agentTool(
+            String name,
+            String description,
+            Map<String, Object> parameters,
+            BiFunction<String, Map<String, Object>, Mono<ToolResultBlock>> handler) {
+        return new AgentTool() {
+            @Override public String getName() { return name; }
+            @Override public String getDescription() { return description; }
+            @Override public Map<String, Object> getParameters() { return parameters; }
+            @Override
+            public Mono<ToolResultBlock> callAsync(ToolCallParam param) {
+                String callId = param.getToolUseBlock() != null && StringUtils.hasText(param.getToolUseBlock().getId())
+                        ? param.getToolUseBlock().getId() : UUID.randomUUID().toString();
+                Map<String, Object> input = param.getInput() == null ? Map.of() : param.getInput();
+                return handler.apply(callId, input);
+            }
+        };
+    }
+
+    private ToolResultBlock okResult(String callId, String name, Map<String, Object> data) {
+        return ToolResultBlock.of(callId, name, TextBlock.builder().text(JSON.toJSONString(data)).build());
+    }
+
+    private ToolResultBlock errResult(String callId, String name, String message) {
+        return ToolResultBlock.of(callId, name,
+                TextBlock.builder().text(JSON.toJSONString(Map.of(
+                        "ok", false,
+                        "error", message == null ? "执行失败" : message))).build(),
+                Map.of())
+                .withState(io.agentscope.core.message.ToolResultState.ERROR);
+    }
+
+    private static Map<String, Object> schema(Map<String, Object> properties, List<String> required) {
+        Map<String, Object> s = new LinkedHashMap<>();
+        s.put("type", "object");
+        s.put("properties", properties);
+        s.put("required", required);
+        s.put("additionalProperties", false);
+        return s;
+    }
+
+    private static Map<String, Object> prop(String type, String description) {
+        return Map.of("type", type, "description", description);
+    }
+
+    private static Map<String, Object> arrayProp(String description, Map<String, Object> itemsSchema) {
+        return Map.of("type", "array", "description", description, "items", itemsSchema);
+    }
+
+    private static String pickText(String incoming, String fallback, int maxLen) {
+        return StringUtils.hasText(incoming) ? clip(incoming, maxLen) : safe(fallback);
+    }
+
+    private static String safe(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    private static String clip(String value, int maxLen) {
+        String text = safe(value);
+        return text.length() <= maxLen ? text : text.substring(0, maxLen);
+    }
+
+    private static String str(Object raw) {
+        return raw == null ? "" : String.valueOf(raw).trim();
+    }
+
+    private static String emptyToNull(String value) {
+        return StringUtils.hasText(value) ? value : null;
+    }
+
+    private static String episodeLabel(ScriptDtos.EpisodeSummary ep) {
+        return "第" + ep.episodeNumber() + "集" + (StringUtils.hasText(ep.title()) ? " · " + ep.title().trim() : "");
+    }
+
+    private static String sceneLabel(ScriptDtos.Scene scene) {
+        return "第" + scene.sceneNumber() + "场" + (StringUtils.hasText(scene.title()) ? " · " + scene.title().trim() : "");
+    }
+
+    private record RefMapping(
+            Map<String, ScriptDtos.EpisodeSummary> refToEpisode,
+            Map<String, String> episodeIdToRef,
+            Map<String, ScriptDtos.Scene> refToScene,
+            Map<String, String> sceneIdToRef) {}
+
+    private record ResolvedTarget(String targetType, String targetId, String targetLabel) {}
+}

@@ -681,18 +681,6 @@ CREATE INDEX idx_creation_agent_request_session_created
     ON creation_agent_request(session_id, created_at DESC);
 ```
 
-### `drama_project` / `drama_stage_version` / `drama_client_request`
-
-智能短剧原型独立保存项目和阶段版本，不写入剧本或漫剧项目。对话和运行请求仍复用 `agent_session`、`creation_agent_request`。
-
-| 表 | 关键字段 | 说明 |
-| --- | --- | --- |
-| `drama_project` | `team_id`、`user_id`、`idea_text`、`story_text`、`text_model`、`session_id`、`current_stage`、`status`、`revision`、`active_request_id`、`duration_seconds`、`text_credits` | 当前用户和空间的单集项目。`revision` 用于确认和编辑，`text_credits` 是已发生的文本积分。 |
-| `drama_stage_version` | `stage`、`version_number`、`baseline_json`、`content_json`、`confirmation_status`、`freshness`、`source_request_id` | 某一阶段的一个版本。确认记录留在原版本上；上游改动后，下游最新版本的 `freshness` 为 `needs_update`。 |
-| `drama_client_request` | `client_request_id`、`operation`、`result_data` | 创建和确认的稳定请求号，重复提交返回同一结果。 |
-
-阶段取值：`plan`、`script`、`cast`、`storyboard`、`shot`、`audio`、`preview`。项目状态：`active`、`completed`。版本确认：`pending`、`confirmed`。新鲜度：`current`、`needs_update`。
-
 ### `api_logs`
 
 | 字段 | 类型 | 说明 |

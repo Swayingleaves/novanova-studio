@@ -98,7 +98,7 @@ class CreditServiceTokenChargeTest {
                 .thenReturn(Mono.just(new CreditGrantService.ConsumeResult(BigDecimal.ZERO, BigDecimal.ZERO)));
 
         StepVerifier.create(creditService.chargeTokenUsage(
-                        5L, null, "deepseek-chat", "drama", "短剧导演", "token:ref-2",
+                        5L, null, "deepseek-chat", "script", "剧本编剧", "token:ref-2",
                         BigDecimal.ONE, 100L, 50L, 0L, true))
                 .expectNextMatches(actual -> actual.compareTo(BigDecimal.ZERO) == 0)
                 .verifyComplete();

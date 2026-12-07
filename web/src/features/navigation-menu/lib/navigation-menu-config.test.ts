@@ -25,14 +25,13 @@ test("默认配置下按内置顺序返回全部普通菜单，管理员视图�
 test("隐藏部分菜单并重排顺序后只展示启用菜单且严格遵循 sortOrder", () => {
     const configs = [
         { menuKey: "assets", enabled: true, sortOrder: 0 },
-        { menuKey: "drama", enabled: false, sortOrder: 1 },
-        { menuKey: "prompts", enabled: true, sortOrder: 2 },
-        { menuKey: "image", enabled: true, sortOrder: 3 },
-        { menuKey: "video", enabled: false, sortOrder: 4 },
-        { menuKey: "canvas", enabled: true, sortOrder: 5 },
-        { menuKey: "script", enabled: true, sortOrder: 6 },
-        { menuKey: "comic-drama", enabled: false, sortOrder: 7 },
-        { menuKey: "skill-market", enabled: true, sortOrder: 8 },
+        { menuKey: "prompts", enabled: true, sortOrder: 1 },
+        { menuKey: "image", enabled: true, sortOrder: 2 },
+        { menuKey: "video", enabled: false, sortOrder: 3 },
+        { menuKey: "canvas", enabled: true, sortOrder: 4 },
+        { menuKey: "script", enabled: true, sortOrder: 5 },
+        { menuKey: "comic-drama", enabled: false, sortOrder: 6 },
+        { menuKey: "skill-market", enabled: true, sortOrder: 7 },
     ];
 
     const userTools = resolveVisibleNavigationTools(configs, false);
@@ -66,7 +65,7 @@ test("服务端返回缺项或未知标识时自动过滤未知项并将缺失�
 
 test("草稿签名能准确感知顺序变化、显隐切换和外观字段修改", () => {
     const base = defaultNavigationMenuDrafts();
-    const toggled = base.map((item) => (item.menuKey === "drama" ? { ...item, enabled: false } : item));
+    const toggled = base.map((item) => (item.menuKey === "script" ? { ...item, enabled: false } : item));
     const reordered = [base[1], base[0], ...base.slice(2)];
     const renamed = base.map((item) => (item.menuKey === "image" ? { ...item, displayName: "AI生图" } : item));
     const badged = base.map((item) => (item.menuKey === "image" ? { ...item, badgeText: "HOT", badgeColor: "#ef4444" } : item));
@@ -91,7 +90,7 @@ test("自定义名称、图标、角标及关闭默认角标均能正确解析",
                 badgeColor: "#ef4444",
             },
             {
-                menuKey: "drama",
+                menuKey: "script",
                 enabled: true,
                 sortOrder: 1,
                 displayName: null,
@@ -104,11 +103,11 @@ test("自定义名称、图标、角标及关闭默认角标均能正确解析",
     );
 
     const imageTool = tools.find((tool) => tool.slug === "image");
-    const dramaTool = tools.find((tool) => tool.slug === "drama");
+    const scriptTool = tools.find((tool) => tool.slug === "script");
     assert.equal(imageTool?.displayName, "AI 生图");
     assert.equal(imageTool?.iconKey, "sparkles");
     assert.equal(imageTool?.badgeText, "HOT");
     assert.equal(imageTool?.badgeColor, "#ef4444");
     // 显式传 null 表示关闭内置 NEW 角标
-    assert.equal(dramaTool?.badgeText, null);
+    assert.equal(scriptTool?.badgeText, null);
 });
