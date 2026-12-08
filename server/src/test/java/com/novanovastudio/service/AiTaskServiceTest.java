@@ -646,4 +646,41 @@ class AiTaskServiceTest {
                 null, null, true, Map.of("text-to-video", textGroup, "reference-to-video", referenceGroup)))));
     }
 
+    /** 超分模式允许无提示词并仅接收 1 个视频，按秒计费，不校验宽高比。 */
+    @Test
+    void shouldQuoteAndValidateCustomVideoUpscaleTask() {
+        var upscaleConstraints = new VideoGenerationConstraints(2, 10, null, null, null, null, null);
+        var upscaleGroup = new PersistenceDtos.CustomModelGroupConfig("/video/upscale", "POST", "upscale-model", "{}",
+                null, null, "url", null, null, null, null, null, null, upscaleConstraints, null);
+        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
+                "model-config-upscale", "channel-1", "model-1", "video", List.of("video-upscale"), true, 0, java.math.BigDecimal.ZERO,
+                false, "high", "second", 1, new JSONObject(), new VideoBillingConfiguration("second", 2, 15,
+                Map.of("video-upscale", Map.of("1080p", java.math.BigDecimal.valueOf(3)))),
+                null, null, true, Map.of("video-upscale", upscaleGroup)))));
+        var videoRef = List.of(new AiTaskDtos.AiTaskMediaReference("v1", "input.mp4", "video/mp4", "video:v1", "https://example.com/v1.mp4"));
+        var imageRef = List.of(new AiTaskDtos.AiTaskMediaReference("i1", "img.png", "image/png", "image:i1", "https://example.com/i1.png"));
+
+        var validRequest = new AiTaskDtos.CreateAiTaskRequest("video", "", "channel-1::model-1",
+                Map.of("seconds", 5, "resolution", "1080p"), List.of(), videoRef, "videoPage", null, null, "video-upscale");
+        Assertions.assertEquals(15, service.quoteTaskCredits(validRequest).block().intValue());
+
+        var noVideoRequest = new AiTaskDtos.CreateAiTaskRequest("video", "", "channel-1::model-1",
+                Map.of("seconds", 5, "resolution", "1080p"), List.of(), List.of(), "videoPage", null, null, "video-upscale");
+        Assertions.assertThrows(BusinessException.class, () -> service.quoteTaskCredits(noVideoRequest).block());
+
+        var twoVideoRequest = new AiTaskDtos.CreateAiTaskRequest("video", "", "channel-1::model-1",
+                Map.of("seconds", 5, "resolution", "1080p"), List.of(),
+                List.of(videoRef.getFirst(), new AiTaskDtos.AiTaskMediaReference("v2", "v2.mp4", "video/mp4", "video:v2", "https://example.com/v2.mp4")),
+                "videoPage", null, null, "video-upscale");
+        Assertions.assertThrows(BusinessException.class, () -> service.quoteTaskCredits(twoVideoRequest).block());
+
+        var withImageRequest = new AiTaskDtos.CreateAiTaskRequest("video", "", "channel-1::model-1",
+                Map.of("seconds", 5, "resolution", "1080p"), imageRef, videoRef, "videoPage", null, null, "video-upscale");
+        Assertions.assertThrows(BusinessException.class, () -> service.quoteTaskCredits(withImageRequest).block());
+
+        var overDurationRequest = new AiTaskDtos.CreateAiTaskRequest("video", "", "channel-1::model-1",
+                Map.of("seconds", 12, "resolution", "1080p"), List.of(), videoRef, "videoPage", null, null, "video-upscale");
+        Assertions.assertThrows(BusinessException.class, () -> service.quoteTaskCredits(overDurationRequest).block());
+    }
+
 }

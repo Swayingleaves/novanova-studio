@@ -61,6 +61,7 @@
     "addBackground": "Add background",
     "templateMenu": "Templates",
     "firstLastFrameVideoTemplate": "First and last frame video",
+    "oneClickUpscale": "One-click upscale",
     "firstFrame": "First frame",
     "lastFrame": "Last frame",
     "useFirstAndLastFramesToGenerateVideo": "Generate a video from the first and last frames",

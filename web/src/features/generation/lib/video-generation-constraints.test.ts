@@ -102,3 +102,22 @@ test("工作流报价按预计生成的两张图片提前检查", () => {
     assert.equal(quote.available, false);
     if (!quote.available) assert.match(quote.reason, /0–1 张图片.*2/);
 });
+
+test("超分模式仅校验最短和最长时长，并强制且仅允许输入 1 个视频", () => {
+    const config = customConfig();
+    const billing = config.videoModelBillingConfigurations[0];
+    billing.capabilities.push("video-upscale");
+    billing.videoBillingConfiguration!.modePrices["video-upscale"] = { "1080p": 3 };
+    billing.videoGenerationConstraints!["video-upscale"] = { minimumDurationSeconds: 2, maximumDurationSeconds: 10 };
+
+    assert.deepEqual(videoConstraintConfigurationIssues("video-upscale", { minimumDurationSeconds: 2, maximumDurationSeconds: 10 }, false, 3), []);
+    assert.ok(videoConstraintConfigurationIssues("video-upscale", { minimumDurationSeconds: 10, maximumDurationSeconds: 5 }, false, 3).length);
+    assert.equal(readVideoGenerationConstraintIssue({ config, mode: "video-upscale", seconds: 5, videoCount: 1 }), "");
+    assert.match(readVideoGenerationConstraintIssue({ config, mode: "video-upscale", seconds: 5, videoCount: 0 }), /1 个待超分视频/);
+    assert.match(readVideoGenerationConstraintIssue({ config, mode: "video-upscale", seconds: 5, videoCount: 2 }), /1 个待超分视频/);
+    assert.match(readVideoGenerationConstraintIssue({ config, mode: "video-upscale", seconds: 5, imageCount: 1, videoCount: 1 }), /1 个待超分视频/);
+    assert.match(readVideoGenerationConstraintIssue({ config, mode: "video-upscale", seconds: 11, videoCount: 1 }), /3.*10/);
+    const quote = quoteVideoGeneration({ config, model: "custom", mode: "video-upscale", resolution: "1080p", seconds: 5, videoReferenceCount: 1 });
+    assert.equal(quote.available, true);
+    if (quote.available) assert.equal(quote.credits, "15");
+});

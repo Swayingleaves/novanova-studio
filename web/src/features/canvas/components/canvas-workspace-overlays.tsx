@@ -40,6 +40,7 @@ type CanvasWorkspaceOverlaysProps = {
     onCreateNode: (kind: CanvasNodeKind, position: CanvasPoint) => void;
     onCreateAssetCard: (library: AssetLibrary, position: CanvasPoint) => void;
     onCreateFirstLastFrameVideoTemplate: (position: CanvasPoint) => void;
+    onUpscaleVideoNode: (nodeId: string) => void;
     onDuplicateNode: (nodeId: string) => void;
     onAddToBackground: (nodeIds: string[]) => void;
     onDeleteNodes: (nodeIds: Set<string>) => void;
@@ -121,6 +122,10 @@ export function CanvasWorkspaceOverlays(props: CanvasWorkspaceOverlaysProps) {
                     }}
                     onCreateFirstLastFrameVideoTemplate={() => {
                         if (props.contextMenu?.type === "canvas") props.onCreateFirstLastFrameVideoTemplate(props.contextMenu.position);
+                        props.onCloseContextMenu();
+                    }}
+                    onUpscaleVideo={() => {
+                        if (props.contextMenu?.type === "node") props.onUpscaleVideoNode(props.contextMenu.nodeId);
                         props.onCloseContextMenu();
                     }}
                     onDuplicate={() => {

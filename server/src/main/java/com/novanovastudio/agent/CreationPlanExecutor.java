@@ -182,12 +182,13 @@ public class CreationPlanExecutor {
         String taskType = video ? "video" : "image";
         String toolName = video ? "generate_video" : "generate_image";
         String callId = UUID.randomUUID().toString();
+        String message = request.message() == null ? "" : request.message();
         Map<String, Object> arguments = directGenerationArguments(request.creationSettings(), entrySource, video);
-        arguments.put("prompt", request.message());
+        arguments.put("prompt", message);
         emit(userId, AgentEvent.toolExecute(sessionId, callId, toolName, arguments));
         List<AgentChatRequest.Attachment> attachments = request.attachments() == null ? List.of() : request.attachments();
         return resolveProfile(taskType)
-                .executeTool(userId, toolName, arguments, request.message(), attachments, eventEmitter, sessionId, callId)
+                .executeTool(userId, toolName, arguments, message, attachments, eventEmitter, sessionId, callId)
                 .map(result -> {
                     Map<String, Object> data = result.data() == null ? Map.of() : new LinkedHashMap<>(result.data());
                     emit(userId, AgentEvent.toolResult(sessionId, callId, result.ok(), result.message(), data));

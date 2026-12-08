@@ -15,6 +15,7 @@ export function VideoGenerationConstraintsEditor({ mode, constraints, audioEnabl
     onChange: (constraints: VideoGenerationConstraints) => void;
 }) {
     const translate = useTranslation();
+    const upscale = mode === "video-upscale";
     const fixedImages = mode === "text-to-video" ? 0 : mode === "first-last-frame-to-video" ? 2 : undefined;
     const current = {
         ...constraints,
@@ -23,12 +24,15 @@ export function VideoGenerationConstraintsEditor({ mode, constraints, audioEnabl
     };
     const issues = videoConstraintConfigurationIssues(mode, constraints, audioEnabled, billingMinimum, billingMaximum);
     const ratioIssue = issues.find((item) => item.field === "supportedAspectRatios");
-    const fields: Array<{ field: VideoConstraintField; minimum: number; maximum?: number }> = [
-        { field: "minimumDurationSeconds", minimum: 1 }, { field: "maximumDurationSeconds", minimum: 1 },
-        { field: "minimumImageCount", minimum: fixedImages ?? (mode === "image-to-video" ? 1 : 0), maximum: fixedImages },
-        { field: "maximumImageCount", minimum: fixedImages ?? 0, maximum: fixedImages },
-        ...(mode === "reference-to-video" ? [{ field: "maximumVideoCount" as const, minimum: 0 }, { field: "maximumAudioCount" as const, minimum: audioEnabled ? 1 : 0, maximum: audioEnabled ? undefined : 0 }] : []),
-    ];
+    const fields: Array<{ field: VideoConstraintField; minimum: number; maximum?: number }> = upscale
+        ? [{ field: "minimumDurationSeconds", minimum: 1 }, { field: "maximumDurationSeconds", minimum: 1 }]
+        : [
+              { field: "minimumDurationSeconds", minimum: 1 },
+              { field: "maximumDurationSeconds", minimum: 1 },
+              { field: "minimumImageCount", minimum: fixedImages ?? (mode === "image-to-video" ? 1 : 0), maximum: fixedImages },
+              { field: "maximumImageCount", minimum: fixedImages ?? 0, maximum: fixedImages },
+              ...(mode === "reference-to-video" ? [{ field: "maximumVideoCount" as const, minimum: 0 }, { field: "maximumAudioCount" as const, minimum: audioEnabled ? 1 : 0, maximum: audioEnabled ? undefined : 0 }] : []),
+          ];
     const updateConstraints = (patch: Partial<VideoGenerationConstraints>) => onChange({ ...current, ...patch });
     return (
         <section className="mt-3 border-t border-[var(--studio-line)] pt-3" data-video-constraints={mode}>
@@ -40,25 +44,29 @@ export function VideoGenerationConstraintsEditor({ mode, constraints, audioEnabl
                     </Form.Item>;
                 })}
             </div>
-            <Form.Item className="mb-0" label={videoConstraintFieldLabel("supportedAspectRatios")} htmlFor={`${mode}-supportedAspectRatios`} layout="vertical" required validateStatus={ratioIssue ? "error" : undefined} help={ratioIssue?.message}>
-                <div id={`${mode}-supportedAspectRatios`} tabIndex={-1}>
-                    <Checkbox.Group aria-label={videoConstraintFieldLabel("supportedAspectRatios")} className="flex flex-wrap gap-2" value={current.supportedAspectRatios} options={VIDEO_ASPECT_RATIOS.map((ratio) => ({ value: ratio, label: ratio === "auto" ? translate("generation.videoConstraintAutomatic") : ratio }))} onChange={(values) => updateConstraints({ supportedAspectRatios: values.map(String) })} />
-                </div>
-            </Form.Item>
-            {/* 生成音频：可开关时请求示例或 AI 构造提示词要写 {{generateAudio}}（保存时服务端校验） */}
-            <Form.Item className="mb-0 mt-3" label={videoConstraintFieldLabel("audioOutput")} htmlFor={`${mode}-audioOutput`} layout="vertical">
-                <Select
-                    id={`${mode}-audioOutput`}
-                    value={current.audioOutput ?? ""}
-                    options={[
-                        { value: "", label: translate("generation.videoConstraintAudioOutputDefault") },
-                        { value: "switchable", label: translate("generation.videoConstraintAudioOutputSwitchable", { value0: "{{generateAudio}}" }) },
-                        { value: "always", label: translate("generation.videoConstraintAudioOutputAlways") },
-                        { value: "none", label: translate("generation.videoConstraintAudioOutputNone") },
-                    ]}
-                    onChange={(value: string) => updateConstraints({ audioOutput: value === "switchable" || value === "always" || value === "none" ? value : null })}
-                />
-            </Form.Item>
+            {!upscale ? (
+                <>
+                    <Form.Item className="mb-0" label={videoConstraintFieldLabel("supportedAspectRatios")} htmlFor={`${mode}-supportedAspectRatios`} layout="vertical" required validateStatus={ratioIssue ? "error" : undefined} help={ratioIssue?.message}>
+                        <div id={`${mode}-supportedAspectRatios`} tabIndex={-1}>
+                            <Checkbox.Group aria-label={videoConstraintFieldLabel("supportedAspectRatios")} className="flex flex-wrap gap-2" value={current.supportedAspectRatios} options={VIDEO_ASPECT_RATIOS.map((ratio) => ({ value: ratio, label: ratio === "auto" ? translate("generation.videoConstraintAutomatic") : ratio }))} onChange={(values) => updateConstraints({ supportedAspectRatios: values.map(String) })} />
+                        </div>
+                    </Form.Item>
+                    {/* 生成音频：可开关时请求示例或 AI 构造提示词要写 {{generateAudio}}（保存时服务端校验） */}
+                    <Form.Item className="mb-0 mt-3" label={videoConstraintFieldLabel("audioOutput")} htmlFor={`${mode}-audioOutput`} layout="vertical">
+                        <Select
+                            id={`${mode}-audioOutput`}
+                            value={current.audioOutput ?? ""}
+                            options={[
+                                { value: "", label: translate("generation.videoConstraintAudioOutputDefault") },
+                                { value: "switchable", label: translate("generation.videoConstraintAudioOutputSwitchable", { value0: "{{generateAudio}}" }) },
+                                { value: "always", label: translate("generation.videoConstraintAudioOutputAlways") },
+                                { value: "none", label: translate("generation.videoConstraintAudioOutputNone") },
+                            ]}
+                            onChange={(value: string) => updateConstraints({ audioOutput: value === "switchable" || value === "always" || value === "none" ? value : null })}
+                        />
+                    </Form.Item>
+                </>
+            ) : null}
         </section>
     );
 }

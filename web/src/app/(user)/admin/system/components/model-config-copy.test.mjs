@@ -174,7 +174,7 @@ test("自动填充计划排除当前模式，并跳过来源为空或目标已�
     } });
 
     const rows = planCustomConfigAutoFill(target, source, "image-to-video");
-    assert.deepEqual(rows.map((row) => row.mode), ["text-to-video", "reference-to-video", "first-last-frame-to-video"]);
+    assert.deepEqual(rows.map((row) => row.mode), ["text-to-video", "reference-to-video", "first-last-frame-to-video", "video-upscale"]);
     assert.deepEqual(rows.find((row) => row.mode === "text-to-video").fillableFields, []);
     assert.deepEqual(rows.find((row) => row.mode === "reference-to-video").sourceFilledFields, []);
 });
@@ -266,4 +266,17 @@ test("复制图片异步配置时保留异步开关", () => {
     assert.deepEqual(copiedModes, ["text-to-image"]);
     assert.equal(next.customModelConfig["text-to-image"].asyncQuery, true);
     assert.equal(next.customModelConfig["text-to-image"].queryPath, "/v1/tasks/{{taskId}}");
+});
+
+test("复制与自动填充同步处理 resultUrlPrefix 字段", () => {
+    const source = config({
+        modelName: "video-a",
+        modelType: "video",
+        capabilities: ["video-upscale"],
+        customModelConfig: {
+            "video-upscale": group({ requestPath: "/hd/tasks", resultUrlPrefix: "https://api.ll2.cn" }),
+        },
+    });
+    const rows = planCustomConfigAutoFill(config({}), source, "text-to-video");
+    assert.deepEqual(rows.find((row) => row.mode === "video-upscale").fillableFields, ["requestPath", "resultUrlPrefix"]);
 });

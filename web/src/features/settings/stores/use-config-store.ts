@@ -25,7 +25,7 @@ export type { OffPeakPricingConfiguration, PeakTimeWindow, StoryBibleCapacityCon
 export type ApiCallFormat = "openai" | "openrouter" | "nana" | "newapi" | "evolink" | "gemini" | "agnes" | "anthropic" | "seedance" | "minimax" | "custom";
 export type ModelCapability = "image" | "video" | "text" | "audio";
 export type ModelCreditUnit = "generation" | "second" | "token";
-export type VideoGenerationMode = "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video";
+export type VideoGenerationMode = "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale";
 export type VideoResolution = "auto" | "480p" | "720p" | "768p" | "1080p" | "1088p" | "1440p" | "2k" | "4k";
 export type VideoBillingConfiguration = {
     billingUnit: ModelCreditUnit;
@@ -66,12 +66,14 @@ export type CustomModelGroupConfig = {
     aiQueryPrompt: string;
     queryResponseExample: string;
     queryResultPath: string;
-    /** 图片和音频能力使用：true为异步（提交响应取出任务ID后轮询查询接口），缺省或false为同步；视频沿用查询字段非空即异步的判断。 */
+    /** true 为异步（提交响应取出任务 ID 后轮询查询接口），缺省或 false 为同步。 */
     asyncQuery?: boolean | null;
     /** 音频返回格式。 */
     audioResponseFormat?: "mp3" | "pcm" | "wav" | null;
     /** 音频结果交付：binary 为响应体直接是音频，json 为按结果路径解析。 */
     audioResultDelivery?: "binary" | "json" | null;
+    /** 可选结果地址前缀：当接口返回相对路径而非 http(s):// 地址时，自动拼接此域名前缀。 */
+    resultUrlPrefix?: string | null;
     videoGenerationConstraints?: VideoGenerationConstraints | null;
 };
 export type VideoModelBillingConfiguration = {
@@ -99,6 +101,7 @@ export const createModelCapabilityOptions = (translator: typeof translate = tran
         { value: "image-to-video", get label() { return translator("settings.imageToVideo"); } },
         { value: "reference-to-video", get label() { return translator("settings.universalReference"); } },
         { value: "first-last-frame-to-video", get label() { return translator("settings.nativeFirstAndLastFrames"); } },
+        { value: "video-upscale", get label() { return translator("settings.videoUpscale"); } },
     ],
     audio: [
         { value: "text-to-speech", get label() { return translator("settings.textToSpeech"); } },
@@ -617,7 +620,7 @@ function normalizeConfig(config: Partial<AiConfig> = {}): AiConfig {
     next.apiKey = next.apiKey || channels[0]?.apiKey || "";
     next.apiFormat = normalizeApiFormat(next.apiFormat || channels[0]?.apiFormat);
     next.channelMode = next.channelMode === "local" ? "local" : "remote";
-    next.videoGenerationMode = ["text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video"].includes(next.videoGenerationMode)
+    next.videoGenerationMode = ["text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video", "video-upscale"].includes(next.videoGenerationMode)
         ? next.videoGenerationMode : "text-to-video";
     return next;
 }

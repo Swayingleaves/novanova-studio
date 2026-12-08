@@ -7,6 +7,7 @@ import java.math.BigDecimal;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSONObject;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotBlank;
 import java.util.List;
 import java.util.Map;
@@ -73,7 +74,7 @@ public final class AiTaskDtos {
      * @param videoGenerationMode String 视频生成模式
      */
     public record CreateAiTaskRequest(@NotBlank(message = "business.taskTypeIsRequired") String taskType,
-                                      @NotBlank(message = "business.promptIsRequired") String prompt,
+                                      String prompt,
                                       String model,
                                       Map<String, Object> parameters,
                                       List<AiTaskMediaReference> references,
@@ -121,6 +122,20 @@ public final class AiTaskDtos {
                                    List<AiTaskMediaReference> references, List<AiTaskMediaReference> videoReferences,
                                    String generationSource, String videoGenerationMode) {
             this(taskType, prompt, model, parameters, references, videoReferences, generationSource, null, null, videoGenerationMode, null);
+        }
+
+        /**
+         * 校验提示词是否必填；视频超分模式允许不填提示词。
+         *
+         * @return boolean 提示词是否有效
+         */
+        @JSONField(serialize = false)
+        @AssertTrue(message = "business.promptIsRequired")
+        public boolean isPromptProvidedWhenRequired() {
+            if ("video".equals(taskType) && "video-upscale".equals(videoGenerationMode)) {
+                return true;
+            }
+            return prompt != null && !prompt.isBlank();
         }
     }
 

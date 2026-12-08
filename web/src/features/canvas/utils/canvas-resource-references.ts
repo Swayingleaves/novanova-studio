@@ -87,6 +87,7 @@ export function buildNodeGenerationReferences(node: CanvasNode): CanvasResourceR
                 label,
                 title: label,
                 previewUrl,
+                storageKey: objectStorage?.key,
                 active: true,
             },
         ];
@@ -244,11 +245,11 @@ function mapReferences(
             label,
             title: node.title || label,
             previewUrl: readPreviewUrl(node, options?.assets),
-            storageKey: isAudioNode(node) ? node.content.storageKey : undefined,
-            objectStorage: isAudioNode(node) ? node.content.objectStorage : undefined,
+            storageKey: isAudioNode(node) || isVideoNode(node) ? node.content.storageKey : undefined,
+            objectStorage: isAudioNode(node) || isVideoNode(node) ? node.content.objectStorage : undefined,
             trimStartMs: isAudioNode(node) && audioNodeTrimRange(node.content).startMs > 0 ? audioNodeTrimRange(node.content).startMs : undefined,
             trimEndMs: isAudioNode(node) && audioNodeTrimRange(node.content).endMs < audioNodeTrimRange(node.content).originalDurationMs ? audioNodeTrimRange(node.content).endMs : undefined,
-            durationMs: isAudioNode(node) ? audioNodeTrimRange(node.content).durationMs : undefined,
+            durationMs: isAudioNode(node) ? audioNodeTrimRange(node.content).durationMs : isVideoNode(node) ? node.content.durationMilliseconds : undefined,
             text: kind === "text" ? readTextContent(node, options?.assets) : undefined,
             active: isActive,
         });

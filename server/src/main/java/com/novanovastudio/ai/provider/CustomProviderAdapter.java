@@ -202,7 +202,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.customModelRequestPathIsMissing")));
         }
         String method = normalizeMethod(group.requestMethod());
-        String url = AiHttpClient.buildAiUrl(context.channel().baseUrl(), renderUrlPath(group.requestPath(), null));
+        String url = resolveCustomUrl(context.channel().baseUrl(), group.requestPath(), null);
         String mimeType = mimeForSpeechFormat(format);
         return resolveSubmitBody(context, group, List.of(), List.of(), List.of())
                 .flatMap(body -> sendBinaryAudio(context, method, url, body, mimeType, "text-to-speech"))
@@ -231,7 +231,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                                                   String taskId, String format) {
         Duration interval = AiTaskPollingSupport.pollingInterval(properties);
         String method = normalizeMethod(group.queryMethod());
-        String queryUrl = AiHttpClient.buildAiUrl(context.channel().baseUrl(), renderUrlPath(group.queryPath(), taskId));
+        String queryUrl = resolveCustomUrl(context.channel().baseUrl(), group.queryPath(), taskId);
         Mono<JSONObject> bodyMono = resolveQueryBody(context, group, taskId).cache();
         String mimeType = mimeForSpeechFormat(format);
         int maxAttempts = AiTaskPollingSupport.maxPollingAttempts(properties, AiTaskTypes.AUDIO);
@@ -285,7 +285,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                     SystemMessage.of("business.cannotParseMediaURLCheckAPIExamplesAndResultPath", "音频")));
         }
         if (StringUtils.hasText(content.url())) {
-            return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.AUDIO, content.url(), mimeForSpeechFormat(content.format()), null, null, content.durationMs())
+            return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.AUDIO, content.url(), mimeForSpeechFormat(content.format()), null, null, content.durationMs(), context.channel().apiKey())
                     .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
         }
         return storeAudioBytes(context, new GeneratedBinary(content.data(), mimeForSpeechFormat(content.format())), content.format(), content.durationMs());
@@ -469,8 +469,8 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                                              String mode, String taskKind, List<String> referenceUrls, List<String> videoReferenceUrls,
                                              List<String> audioReferenceUrls, AtomicReference<JSONObject> speechResponse) {
         boolean inlineContent = AiTaskTypes.IMAGE.equals(taskKind) || AiTaskTypes.AUDIO.equals(taskKind);
-        // 视频配置了查询即异步；图片和音频只看能力上的异步开关。
-        boolean asyncEnabled = !inlineContent || Boolean.TRUE.equals(group.asyncQuery());
+        // 统一按能力/模式级的异步开关判定是否走轮询。
+        boolean asyncEnabled = Boolean.TRUE.equals(group.asyncQuery());
         String existingProviderTaskId = context.existingProviderTaskId();
         if (asyncEnabled && StringUtils.hasText(group.queryPath()) && StringUtils.hasText(existingProviderTaskId)) {
             log.info("自定义模型恢复轮询上游任务: taskId={}, taskKind={}, mode={}, providerTaskId={}",
@@ -481,7 +481,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.customModelRequestPathIsMissing")));
         }
         String method = normalizeMethod(group.requestMethod());
-        String url = AiHttpClient.buildAiUrl(context.channel().baseUrl(), renderUrlPath(group.requestPath(), null));
+        String url = resolveCustomUrl(context.channel().baseUrl(), group.requestPath(), null);
         Mono<JSONObject> bodyMono = resolveSubmitBody(context, group, referenceUrls, videoReferenceUrls, audioReferenceUrls);
         return bodyMono.flatMap(body -> {
                     log.info("自定义模型提交请求: taskId={}, taskType={}, mode={}, method={}, url={}, body={}", context.task().getId(), taskKind,
@@ -506,12 +506,16 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                     if (!StringUtils.hasText(extracted) && AiTaskTypes.AUDIO.equals(taskKind)) {
                         extracted = AiTaskParameterReader.firstNonEmpty(extractByPath(response, "data.audio"), extractByPath(response, "audio"));
                     }
+                    // 异步模式下提交阶段的提取值通常是任务 ID，不能拼接结果前缀，避免把任务 ID 误判为最终地址
+                    if (!asyncEnabled) {
+                        extracted = applyResultUrlPrefix(extracted, group.resultUrlPrefix());
+                    }
                     // 提交响应直接给出媒体地址时无需轮询
                     if (isHttpUrl(extracted)) {
                         rememberSpeechResponse(speechResponse, response);
                         return Mono.just(extracted);
                     }
-                    // 视频沿用"配置查询路径即异步"的隐式判定；图片只看能力级异步开关
+                    // 仅当开启异步查询且配置了查询路径时按任务 ID 轮询
                     if (asyncEnabled && StringUtils.hasText(group.queryPath()) && StringUtils.hasText(extracted)) {
                         log.info("自定义模型提交响应返回任务ID，开始轮询: taskId={}, taskKind={}, mode={}, providerTaskId={}",
                                 context.task().getId(), taskKind, mode, extracted);
@@ -571,7 +575,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         Duration interval = AiTaskPollingSupport.pollingInterval(properties);
         boolean inlineContent = AiTaskTypes.IMAGE.equals(taskKind) || AiTaskTypes.AUDIO.equals(taskKind);
         String method = normalizeMethod(group.queryMethod());
-        String queryUrl = AiHttpClient.buildAiUrl(context.channel().baseUrl(), renderUrlPath(group.queryPath(), taskId));
+        String queryUrl = resolveCustomUrl(context.channel().baseUrl(), group.queryPath(), taskId);
         // 查询请求体只构造一次：AI构造模式避免每轮重复调用LLM，模板模式渲染结果幂等。
         Mono<JSONObject> bodyMono = resolveQueryBody(context, group, taskId).cache();
         AtomicReference<JSONObject> lastResponse = new AtomicReference<>();
@@ -613,6 +617,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                     if (!StringUtils.hasText(value) && AiTaskTypes.AUDIO.equals(taskKind)) {
                         value = AiTaskParameterReader.firstNonEmpty(extractByPath(response, "data.audio"), extractByPath(response, "audio"));
                     }
+                    value = applyResultUrlPrefix(value, group.resultUrlPrefix());
                     if (isHttpUrl(value) || (inlineContent && StringUtils.hasText(value))) {
                         rememberSpeechResponse(speechResponse, response);
                     }
@@ -831,7 +836,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                                              List<String> referenceUrls, List<String> videoReferenceUrls,
                                              List<String> audioReferenceUrls, String taskId) {
         StringBuilder builder = new StringBuilder();
-        builder.append("- 用户提示词: ").append(context.request().prompt()).append('\n');
+        builder.append("- 用户提示词: ").append(context.request().prompt() == null ? "" : context.request().prompt()).append('\n');
         if (StringUtils.hasText(group.requestModelName())) {
             builder.append("- 请求模型名称: ").append(group.requestModelName()).append('\n');
         }
@@ -936,7 +941,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                     .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
         }
         String mimeType = AiTaskTypes.VIDEO.equals(taskKind) ? "video/mp4" : null;
-        return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), taskKind, value, mimeType, null, null, null)
+        return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), taskKind, value, mimeType, null, null, null, context.channel().apiKey())
                 .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
     }
 
@@ -1010,13 +1015,14 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                                                   List<String> referenceUrls, List<String> videoReferenceUrls,
                                                   List<String> audioReferenceUrls, String taskId) {
         Map<String, Object> placeholders = new LinkedHashMap<>();
-        placeholders.put("prompt", context.request().prompt());
+        placeholders.put("prompt", context.request().prompt() == null ? "" : context.request().prompt());
         placeholders.put("model", group.requestModelName());
         if (referenceUrls != null && !referenceUrls.isEmpty()) {
             placeholders.put("references", referenceUrls);
         }
         if (videoReferenceUrls != null && !videoReferenceUrls.isEmpty()) {
             placeholders.put("videoReferences", videoReferenceUrls);
+            placeholders.put("videoUrl", videoReferenceUrls.get(0));
         }
         if (audioReferenceUrls != null && !audioReferenceUrls.isEmpty()) {
             placeholders.put("audioReferences", audioReferenceUrls);
@@ -1066,6 +1072,24 @@ public class CustomProviderAdapter implements AiProviderAdapter {
     private static String normalizeMethod(String method) {
         String normalized = StringUtils.hasText(method) ? method.trim().toUpperCase() : "POST";
         return "GET".equals(normalized) ? "GET" : "POST";
+    }
+
+    /**
+     * 解析自定义模型接口地址。
+     * <p>
+     * 以 http:// 或 https:// 开头的完整地址直接返回；以 / 开头的相对路径与渠道 baseUrl 拼接。
+     *
+     * @param baseUrl String 渠道基础地址
+     * @param path    String 配置的请求路径或完整地址
+     * @param taskId  String 轮询任务ID，提交阶段为null
+     * @return String 解析后的完整请求地址
+     */
+    static String resolveCustomUrl(String baseUrl, String path, String taskId) {
+        String rendered = renderUrlPath(path, taskId).trim();
+        if (isHttpUrl(rendered)) {
+            return rendered;
+        }
+        return AiHttpClient.buildAiUrl(baseUrl, rendered);
     }
 
     /**
@@ -1316,8 +1340,36 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         if (speechResponse != null && response != null) speechResponse.set(response);
     }
 
+    /**
+     * 为非完整 http(s)/data 地址的返回结果拼接可选前缀（如将 /v1/tasks/... 拼成 https://api.example.com/v1/tasks/...）。
+     *
+     * @param value  String 提取到的原始结果
+     * @param prefix String 配置的结果地址前缀，可为空
+     * @return String 处理后的结果地址
+     */
+    static String applyResultUrlPrefix(String value, String prefix) {
+        if (!StringUtils.hasText(value) || !StringUtils.hasText(prefix)) {
+            return value;
+        }
+        String trimmedValue = value.trim();
+        if (isHttpUrl(trimmedValue) || trimmedValue.regionMatches(true, 0, "data:", 0, 5)) {
+            return trimmedValue;
+        }
+        String normalizedPrefix = prefix.trim().replaceAll("/+$", "");
+        String normalizedPath = trimmedValue.startsWith("/") ? trimmedValue : "/" + trimmedValue;
+        return normalizedPrefix + normalizedPath;
+    }
+
+    /**
+     * 判断提取结果是否为可访问的http(s)地址（大小写不敏感）。
+     *
+     * @param value String 提取值
+     * @return boolean 是否为http(s)地址
+     */
     private static boolean isHttpUrl(String value) {
-        return StringUtils.hasText(value) && (value.startsWith("http://") || value.startsWith("https://"));
+        return StringUtils.hasText(value)
+                && (value.regionMatches(true, 0, "http://", 0, 7)
+                || value.regionMatches(true, 0, "https://", 0, 8));
     }
 
     /**

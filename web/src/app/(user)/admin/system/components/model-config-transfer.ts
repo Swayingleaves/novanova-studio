@@ -16,7 +16,7 @@ export const CUSTOM_MODEL_TRANSFER_KIND = "novanova-custom-model";
 export const CUSTOM_MODEL_TRANSFER_VERSION = 1;
 
 const IMAGE_MODES = ["text-to-image", "image-to-image"] as const;
-const VIDEO_MODES: readonly VideoGenerationMode[] = ["text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video"];
+const VIDEO_MODES: readonly VideoGenerationMode[] = ["text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video", "video-upscale"];
 const VIDEO_AUDIO_CAPABILITY = "audio-input";
 const DURATION_FIELDS = ["minimumDurationSeconds", "maximumDurationSeconds"] as const;
 const COUNT_FIELDS = ["minimumImageCount", "maximumImageCount", "maximumVideoCount", "maximumAudioCount"] as const;
@@ -205,6 +205,8 @@ function parseGroup(raw: Record<string, unknown>, video: boolean): CustomModelGr
         queryResponseExample: readText(raw.queryResponseExample),
         queryResultPath: readText(raw.queryResultPath),
     };
+    const resultUrlPrefix = readText(raw.resultUrlPrefix);
+    if (resultUrlPrefix) group.resultUrlPrefix = resultUrlPrefix;
     if (typeof raw.asyncQuery === "boolean") group.asyncQuery = raw.asyncQuery;
     if (video) group.videoGenerationConstraints = parseConstraints(raw.videoGenerationConstraints);
     return group;

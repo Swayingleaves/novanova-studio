@@ -154,7 +154,7 @@ export type ServerAiTaskCreateInput = {
     generationSource?: ServerGenerationSource;
     generationStyleIds?: number[];
     generationStyleSnapshots?: GenerationStyleSnapshot[];
-    videoGenerationMode?: "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video";
+    videoGenerationMode?: "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale";
 };
 
 export type ServerVideoWorkflowStageQuote = {
@@ -165,7 +165,7 @@ export type ServerVideoWorkflowStageQuote = {
     taskCount: number;
     /** 阶段定价失败（报价整体不可用）时为 null，仅保留阶段骨架供前端识别工作流构成。 */
     credits?: CreditAmount | null;
-    videoGenerationMode?: "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | string | null;
+    videoGenerationMode?: "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale" | string | null;
 };
 
 export type ServerVideoWorkflowQuote = {

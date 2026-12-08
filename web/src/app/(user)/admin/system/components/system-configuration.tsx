@@ -2702,7 +2702,6 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                     const isText = editingModelConfig.modelType === "text";
                     const videoModes = createVideoGenerationCapabilityOptions(translate);
                     const selectedVideoMode = videoModes.find((item) => item.value === activeEditingVideoMode) || videoModes[0];
-                    const selectedVideoModeIndex = videoModes.findIndex((item) => item.value === selectedVideoMode.value);
                     const imageModes = createModelCapabilityOptions(translate).image;
                     const audioModes = createModelCapabilityOptions(translate).audio;
                     const selectedImageMode = imageModes.find((item) => item.value === activeEditingImageMode) || imageModes[0];
@@ -3244,7 +3243,16 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                 const referenceVideoInputPrices = editingModelConfig.videoBillingConfiguration?.referenceVideoInputPrices || {};
                                 const isReferenceMode = mode.value === "reference-to-video";
                                 const modeEnabled = editingModelConfig.capabilities.includes(mode.value);
-                                const description = selectedVideoModeIndex === 0 ? translate("appShell.generateVideoFromText") : selectedVideoModeIndex === 1 ? translate("appShell.generateVideoFromImage") : translate("appShell.generateVideoFromTextImagesAndMultimodalReferences");
+                                const description =
+                                    mode.value === "text-to-video"
+                                        ? translate("appShell.generateVideoFromText")
+                                        : mode.value === "image-to-video"
+                                          ? translate("appShell.generateVideoFromImage")
+                                          : mode.value === "first-last-frame-to-video"
+                                            ? translate("appShell.generateVideoFromFirstLastFrame")
+                                            : mode.value === "video-upscale"
+                                              ? translate("appShell.upscaleVideoDescription")
+                                              : translate("appShell.generateVideoFromTextImagesAndMultimodalReferences");
                                 return (
                                     <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
                                         <div className="flex items-center justify-between gap-3 border-b border-[var(--studio-line)] pb-3">
@@ -4014,6 +4022,7 @@ const customTemplatePlaceholderOptions = [
     { label: "{{model}}", value: "{{model}}" },
     { label: "{{references}}", value: "{{references}}" },
     { label: "{{videoReferences}}", value: "{{videoReferences}}" },
+    { label: "{{videoUrl}}", value: "{{videoUrl}}" },
     { label: "{{audioReferences}}", value: "{{audioReferences}}" },
     { label: "{{size}}", value: "{{size}}" },
     { label: "{{resolution}}", value: "{{resolution}}" },
@@ -4041,9 +4050,11 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
     const update = (patch: Partial<CustomModelGroupConfig>) => onChange({ ...current, ...patch });
     const requestIsPost = current.requestMethod !== "GET";
     const queryIsPost = current.queryMethod !== "GET";
-    // 图片和音频按开关决定是否走异步查询；视频一直是「配了查询字段即异步」
-    const imageAsync = !isVideo && !isAudio && current.asyncQuery === true;
-    const audioAsync = isAudio && current.asyncQuery === true;
+    // 统一按同步/异步开关决定是否走异步查询；同步态下保留残留查询字段但不显示或执行查询。
+    const asyncEnabled = current.asyncQuery === true;
+    const videoAsync = isVideo && asyncEnabled;
+    const imageAsync = !isVideo && !isAudio && asyncEnabled;
+    const audioAsync = isAudio && asyncEnabled;
     const audioFormat = current.audioResponseFormat === "pcm" || current.audioResponseFormat === "wav" ? current.audioResponseFormat : "mp3";
     const binaryAudio = isAudio && current.audioResultDelivery === "binary";
     const showResultPath = !(binaryAudio && !audioAsync);
@@ -4057,22 +4068,21 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                     {label}）
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                    {!isVideo ? (
-                        <Segmented
-                            size="small"
-                            value={current.asyncQuery === true ? "async" : "sync"}
-                            aria-label={translate("appShell.callMode")}
-                            options={[
-                                { value: "sync", label: translate("appShell.syncMode") },
-                                { value: "async", label: translate("appShell.asyncMode") },
-                            ]}
-                            // 同步态写 undefined：服务端不落该键，写 false 会让草稿与基线永久判定为有改动
-                            onChange={(value) => update({ asyncQuery: value === "async" ? true : undefined })}
-                        />
-                    ) : null}
+                    <Segmented
+                        size="small"
+                        value={asyncEnabled ? "async" : "sync"}
+                        aria-label={translate("appShell.callMode")}
+                        options={[
+                            { value: "sync", label: translate("appShell.syncMode") },
+                            { value: "async", label: translate("appShell.asyncMode") },
+                        ]}
+                        // 同步态写 undefined：服务端不落该键，写 false 会让草稿与基线永久判定为有改动
+                        onChange={(value) => update({ asyncQuery: value === "async" ? true : undefined })}
+                    />
                     {onAutoFill ? <AutoFillButton onClick={onAutoFill} /> : null}
                 </div>
             </div>
+            {videoAsync ? <p className="text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.asyncVideoQueryHint")}</p> : null}
             {imageAsync ? <p className="text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.asyncImageQueryHint")}</p> : null}
             {audioAsync ? (
                 <p className="text-xs leading-5 text-[var(--studio-muted)]">
@@ -4083,6 +4093,7 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                 <div>
                     <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.requestPath")}</div>
                     <Input value={current.requestPath} placeholder={translate("appShell.apiV1RequiredAppendedToBaseURL")} onChange={(event) => update({ requestPath: event.target.value })} />
+                    <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.customEndpointPathHint")}</p>
                 </div>
                 <div>
                     <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.requestMethod")}</div>
@@ -4125,8 +4136,8 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                 </div>
                 {showResultPath ? (
                     <div>
-                        <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate(imageAsync || audioAsync ? "appShell.resultPathTaskId" : "appShell.resultPath")}</div>
-                        <Input value={current.resultPath} placeholder={translate(imageAsync || audioAsync ? "appShell.eGDataTaskId" : isAudio ? "appShell.eGDataAudioUrl" : "appShell.eGDataImageUrl")} onChange={(event) => update({ resultPath: event.target.value })} />
+                        <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate(asyncEnabled ? "appShell.resultPathTaskId" : "appShell.resultPath")}</div>
+                        <Input value={current.resultPath} placeholder={translate(asyncEnabled ? "appShell.eGDataTaskId" : isVideo ? "appShell.eGDataVideoUrl" : isAudio ? "appShell.eGDataAudioUrl" : "appShell.eGDataImageUrl")} onChange={(event) => update({ resultPath: event.target.value })} />
                         {isAudio && !binaryAudio && !audioAsync ? <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.audioJsonAdaptiveHint")}</p> : null}
                     </div>
                 ) : null}
@@ -4179,7 +4190,7 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                 />
             </div>
             )}
-            {isVideo || imageAsync || audioAsync ? (
+            {asyncEnabled ? (
                 <>
                     <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_112px]">
                         <div>
@@ -4188,7 +4199,8 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                                 {"{{taskId}}"}
                                 {translate("appShell.placeholders")}
                             </div>
-                            <Input value={current.queryPath} placeholder="/api/v1/.../result/{{taskId}}" onChange={(event) => update({ queryPath: event.target.value })} />
+                            <Input value={current.queryPath} placeholder={translate("appShell.queryPathPlaceholder")} onChange={(event) => update({ queryPath: event.target.value })} />
+                            <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.customEndpointPathHint")}</p>
                         </div>
                         <div>
                             <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.queryMethod")}</div>
@@ -4250,6 +4262,17 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                     )}
                 </>
             ) : null}
+            {binaryAudio ? null : (
+                <div>
+                    <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.resultUrlPrefix")}</div>
+                    <Input
+                        value={current.resultUrlPrefix ?? ""}
+                        placeholder={translate("appShell.resultUrlPrefixPlaceholder")}
+                        onChange={(event) => update({ resultUrlPrefix: event.target.value ? event.target.value : undefined })}
+                    />
+                    <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.resultUrlPrefixHint")}</p>
+                </div>
+            )}
         </div>
     );
 }

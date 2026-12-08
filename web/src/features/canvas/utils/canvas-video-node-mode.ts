@@ -75,7 +75,7 @@ export type CanvasVideoReferenceKindCounts = { image: number; video: number; aud
  * 按图片、视频和音频数量推导视频生成模式。
  * <p>
  * 文本参考只合并进提示词，因此没有媒体参考时保持当前模式；接入图片判定为图生视频；接入视频或音频只能使用全能参考。
- * 首尾帧模式由用户显式选择，不参与自动切换。
+ * 首尾帧与超分模式由用户显式选择，不参与自动切换。
  *
  * @param currentMode 当前生成模式
  * @param counts 各类型参考素材数量
@@ -83,7 +83,7 @@ export type CanvasVideoReferenceKindCounts = { image: number; video: number; aud
  * @return 推导后的生成模式
  */
 export function resolveVideoGenerationMode(currentMode: VideoGenerationMode, counts: CanvasVideoReferenceKindCounts, revertEmpty = false): VideoGenerationMode {
-    if (currentMode === "first-last-frame-to-video") return currentMode;
+    if (currentMode === "first-last-frame-to-video" || currentMode === "video-upscale") return currentMode;
     if (counts.video || counts.audio) return "reference-to-video";
     if (counts.image) return currentMode === "text-to-video" ? "image-to-video" : currentMode;
     return revertEmpty && currentMode !== "text-to-video" ? "text-to-video" : currentMode;

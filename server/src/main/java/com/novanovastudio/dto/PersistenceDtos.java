@@ -62,31 +62,46 @@ public final class PersistenceDtos {
     /**
      * 自定义模型单能力/模式分组配置。
      *
-     * @param requestPath String 请求路径，以/开头，与渠道baseUrl拼接，支持{{taskId}}占位符
+     * @param requestPath String 请求路径或完整地址：以/开头时与渠道baseUrl拼接，以http://或https://开头时直接使用，支持{{taskId}}占位符
      * @param requestMethod String 请求方法，GET或POST，默认POST
      * @param requestModelName String 该模式请求体{{model}}占位符使用的模型名称
      * @param requestTemplate String 请求体JSON模板，支持{{prompt}}等占位符，POST且未配置AI构造提示词时必填
      * @param aiRequestPrompt String AI构造请求体提示词，配置后由Agent按提示词与本次参数生成请求体，替代模板拼接
      * @param responseExample String 响应示例JSON，展示用
      * @param resultPath String 提交响应中媒体地址的点分路径，如data.image.url
-     * @param queryPath String 异步查询路径，以/开头，支持{{taskId}}或{{task_id}}占位符，视频异步轮询时使用
+     * @param queryPath String 异步查询路径或完整地址：以/开头时与渠道baseUrl拼接，以http://或https://开头时直接使用，支持{{taskId}}或{{task_id}}占位符
      * @param queryMethod String 异步查询方法，GET或POST，默认POST
      * @param queryRequestTemplate String 查询请求体JSON模板，支持{{taskId}}，POST查询且未配置AI构造提示词时必填
      * @param aiQueryPrompt String AI构造查询请求体提示词，配置后由Agent生成查询请求体
      * @param queryResponseExample String 查询响应示例JSON，展示用
      * @param queryResultPath String 查询响应中媒体地址的点分路径
      * @param videoGenerationConstraints VideoGenerationConstraints 自定义视频模式的必填生成限制
-     * @param asyncQuery Boolean 图片或音频能力是否执行异步查询：true时提交响应按结果路径取出任务ID后轮询查询接口，
-     *                   null或false为同步（残留的查询字段原样保留但不生效）；视频沿用查询字段非空即异步的判断，恒为null
+     * @param asyncQuery Boolean 是否执行异步查询：true时提交响应按结果路径取出任务ID后轮询查询接口，
+     *                   null或false为同步（残留的查询字段原样保留但不生效）
      * @param audioResponseFormat String 音频返回格式，mp3、pcm或wav；非音频模型为null
      * @param audioResultDelivery String 音频结果交付方式：binary为响应体直接是音频，json为按结果路径从JSON取出地址或内容；非音频模型为null
+     * @param resultUrlPrefix String 可选结果地址前缀：当接口返回相对路径（如/v1/tasks/...）而非http(s)://完整地址时自动拼接，默认为空
      */
     public record CustomModelGroupConfig(String requestPath, String requestMethod, String requestModelName,
                                          String requestTemplate, String aiRequestPrompt, String responseExample,
                                          String resultPath, String queryPath, String queryMethod,
                                          String queryRequestTemplate, String aiQueryPrompt, String queryResponseExample,
                                          String queryResultPath, VideoGenerationConstraints videoGenerationConstraints,
-                                         Boolean asyncQuery, String audioResponseFormat, String audioResultDelivery) {
+                                         Boolean asyncQuery, String audioResponseFormat, String audioResultDelivery,
+                                         String resultUrlPrefix) {
+        /**
+         * 兼容尚未配置结果地址前缀的调用配置。
+         */
+        public CustomModelGroupConfig(String requestPath, String requestMethod, String requestModelName,
+                String requestTemplate, String aiRequestPrompt, String responseExample, String resultPath,
+                String queryPath, String queryMethod, String queryRequestTemplate, String aiQueryPrompt,
+                String queryResponseExample, String queryResultPath, VideoGenerationConstraints videoGenerationConstraints,
+                Boolean asyncQuery, String audioResponseFormat, String audioResultDelivery) {
+            this(requestPath, requestMethod, requestModelName, requestTemplate, aiRequestPrompt, responseExample,
+                    resultPath, queryPath, queryMethod, queryRequestTemplate, aiQueryPrompt, queryResponseExample,
+                    queryResultPath, videoGenerationConstraints, asyncQuery, audioResponseFormat, audioResultDelivery, null);
+        }
+
         /**
          * 兼容尚未声明音频返回方式的调用配置。
          */
@@ -97,7 +112,7 @@ public final class PersistenceDtos {
                 Boolean asyncQuery) {
             this(requestPath, requestMethod, requestModelName, requestTemplate, aiRequestPrompt, responseExample,
                     resultPath, queryPath, queryMethod, queryRequestTemplate, aiQueryPrompt, queryResponseExample,
-                    queryResultPath, videoGenerationConstraints, asyncQuery, null, null);
+                    queryResultPath, videoGenerationConstraints, asyncQuery, null, null, null);
         }
 
         /**

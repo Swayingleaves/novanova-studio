@@ -40,6 +40,7 @@ import com.novanovastudio.storage.ObjectStorageService;
 import com.novanovastudio.storage.VideoCoverExtractor;
 import com.novanovastudio.task.ModelTaskExecutionDispatcher;
 import java.io.InputStream;
+import java.net.URI;
 import java.net.URLConnection;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -646,7 +647,8 @@ public class PersistenceService {
         }
         Map<String, Map<String, BigDecimal>> normalizedPrices = new LinkedHashMap<>();
         for (String mode : List.of(VideoGenerationMode.TEXT_TO_VIDEO, VideoGenerationMode.IMAGE_TO_VIDEO,
-                VideoGenerationMode.REFERENCE_TO_VIDEO, VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO)) {
+                VideoGenerationMode.REFERENCE_TO_VIDEO, VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO,
+                VideoGenerationMode.VIDEO_UPSCALE)) {
             Map<String, BigDecimal> prices = inputPrices.get(mode);
             Map<String, BigDecimal> normalizedModePrices = new LinkedHashMap<>();
             if (prices != null) {
@@ -930,7 +932,8 @@ public class PersistenceService {
                     group.getObject("videoGenerationConstraints", com.novanovastudio.dto.VideoGenerationConstraints.class),
                     group.containsKey("asyncQuery") ? group.getBoolean("asyncQuery") : null,
                     group.getString("audioResponseFormat"),
-                    group.getString("audioResultDelivery")));
+                    group.getString("audioResultDelivery"),
+                    group.getString("resultUrlPrefix")));
         }
         return Map.copyOf(result);
     }
@@ -966,7 +969,7 @@ public class PersistenceService {
         boolean audioModel = "audio".equals(modelType);
         Set<String> allowedKeys = videoModel
                 ? Set.of(VideoGenerationMode.TEXT_TO_VIDEO, VideoGenerationMode.IMAGE_TO_VIDEO, VideoGenerationMode.REFERENCE_TO_VIDEO,
-                VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO)
+                VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO, VideoGenerationMode.VIDEO_UPSCALE)
                 : audioModel ? Set.of("text-to-speech") : Set.of("text-to-image", "image-to-image");
         Map<String, PersistenceDtos.CustomModelGroupConfig> normalized = new LinkedHashMap<>();
         for (Map.Entry<String, PersistenceDtos.CustomModelGroupConfig> entry : input.entrySet()) {
@@ -982,7 +985,7 @@ public class PersistenceService {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.customConfigurationForIsRequired", key));
             }
             String requestPath = group.requestPath() == null ? "" : group.requestPath().trim();
-            if (!StringUtils.hasText(requestPath) || !requestPath.startsWith("/")) {
+            if (!isValidCustomEndpointPath(requestPath)) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.requestPathForIsRequiredAndMustStartWith", key));
             }
             String requestMethod = normalizeCustomRequestMethod(group.requestMethod());
@@ -992,18 +995,15 @@ public class PersistenceService {
             String audioResponseFormat = audioModel ? normalizeAudioResponseFormat(group.audioResponseFormat()) : null;
             String audioResultDelivery = audioModel ? normalizeAudioResultDelivery(group.audioResultDelivery()) : null;
             boolean binaryAudio = audioModel && "binary".equals(audioResultDelivery);
-            // 视频沿用"配置了查询字段即异步"的隐式判定，保证已有视频配置不受影响；
-            // 图片和音频只看能力级开关，切回同步后残留的查询字段原样保存但不触发必填校验。
-            boolean asyncEnabled = videoModel
-                    ? StringUtils.hasText(group.queryPath())
-                    || StringUtils.hasText(group.queryRequestTemplate()) || StringUtils.hasText(group.aiQueryPrompt())
-                    : Boolean.TRUE.equals(group.asyncQuery());
+            // 统一按能力/模式级 asyncQuery 开关决定是否异步；切回同步后残留的查询字段原样保存但不触发必填校验。
+            boolean asyncEnabled = Boolean.TRUE.equals(group.asyncQuery());
             // 同步且响应体本身就是音频时，没有JSON结果路径。异步仍要从提交响应里取出任务ID。
             if (!(binaryAudio && !asyncEnabled) && !StringUtils.hasText(group.resultPath())) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.resultPathForIsRequired", key));
             }
+            String queryPath = group.queryPath() == null ? null : group.queryPath().trim();
             if (asyncEnabled) {
-                if (!StringUtils.hasText(group.queryPath())) {
+                if (!isValidCustomEndpointPath(queryPath)) {
                     throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.asyncRequiresAQueryPath", key));
                 }
                 if (!binaryAudio && !StringUtils.hasText(group.queryResultPath())) {
@@ -1015,15 +1015,19 @@ public class PersistenceService {
                     && !StringUtils.hasText(group.aiQueryPrompt())) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.pOSTQueryRequiresAnExampleOrAIPrompt", key));
             }
+            String resultUrlPrefix = StringUtils.hasText(group.resultUrlPrefix()) ? group.resultUrlPrefix().trim() : null;
+            if (resultUrlPrefix != null && !isHttpEndpointUrl(resultUrlPrefix)) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.resultUrlPrefixMustBeHttpUrl", key));
+            }
             normalized.put(key, new PersistenceDtos.CustomModelGroupConfig(
                     requestPath, requestMethod, group.requestModelName(), group.requestTemplate(), group.aiRequestPrompt(),
                     group.responseExample(), group.resultPath(),
-                    group.queryPath() == null ? null : group.queryPath().trim(), queryMethod,
+                    queryPath, queryMethod,
                     group.queryRequestTemplate(), group.aiQueryPrompt(),
                     group.queryResponseExample(), group.queryResultPath(), videoModel ? group.videoGenerationConstraints() : null,
                     // 同步态不落键，避免前端草稿与服务端回包在 null/false 之间反复判定为脏配置
-                    !videoModel && asyncEnabled ? Boolean.TRUE : null,
-                    audioResponseFormat, audioResultDelivery));
+                    asyncEnabled ? Boolean.TRUE : null,
+                    audioResponseFormat, audioResultDelivery, resultUrlPrefix));
         }
         // 启用的每个视频模式都必须配置，不能只遍历已提交的分组而遗漏整组缺失。
         if (videoModel) {
@@ -1032,14 +1036,49 @@ public class PersistenceService {
                 PersistenceDtos.CustomModelGroupConfig group = normalized.get(mode);
                 VideoGenerationConstraintSupport.validateConfiguration(mode,
                         group == null ? null : group.videoGenerationConstraints(), capabilities, billing);
-                // 设为可开关声音却没把 {{generateAudio}} 写进请求，开关就发不出去
-                if (group != null && VideoAudioSupport.SWITCHABLE.equals(group.videoGenerationConstraints().audioOutput())
+                // 设为可开关声音却没把 {{generateAudio}} 写进请求，开关就发不出去（超分模式无声音开关配置）
+                if (group != null && !VideoGenerationMode.VIDEO_UPSCALE.equals(mode)
+                        && VideoAudioSupport.SWITCHABLE.equals(group.videoGenerationConstraints().audioOutput())
                         && !mentionsGenerateAudio(group.requestTemplate()) && !mentionsGenerateAudio(group.aiRequestPrompt())) {
                     throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoConstraintAudioPlaceholderMissing", mode));
                 }
             }
         }
         return Map.copyOf(normalized);
+    }
+
+    /**
+     * 校验自定义模型的请求或查询路径是否合法：允许以 / 开头的相对路径（拼接渠道 URL），或合法的 http(s) 完整地址。
+     *
+     * @param value String 路径或地址
+     * @return boolean 合法时为 true
+     */
+    private static boolean isValidCustomEndpointPath(String value) {
+        if (!StringUtils.hasText(value)) {
+            return false;
+        }
+        return value.startsWith("/") || isHttpEndpointUrl(value);
+    }
+
+    /**
+     * 判断是否为合法的 http(s) 完整地址（允许路径中包含 {{taskId}} / {{task_id}} 占位符）。
+     *
+     * @param value String 待校验地址
+     * @return boolean 为包含有效主机名的 http/https 地址时返回 true
+     */
+    private static boolean isHttpEndpointUrl(String value) {
+        if (!value.regionMatches(true, 0, "http://", 0, 7)
+                && !value.regionMatches(true, 0, "https://", 0, 8)) {
+            return false;
+        }
+        // 替换路径中的任务ID占位符后再做URI语法与主机名校验
+        String candidate = value.replace("{{taskId}}", "task").replace("{{task_id}}", "task");
+        try {
+            URI uri = URI.create(candidate);
+            return StringUtils.hasText(uri.getHost());
+        } catch (IllegalArgumentException exception) {
+            return false;
+        }
     }
 
     /**

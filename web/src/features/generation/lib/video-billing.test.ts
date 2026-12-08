@@ -268,4 +268,19 @@ test("根据输入内容自动切换视频生成模式", () => {
         resolveVideoModeForInput({ currentMode: "image-to-video", imageCount: 0, videoCount: 0, audioCount: 0, hasText: true, manualModeLocked: true }),
         "text-to-video",
     );
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "video-upscale", imageCount: 0, videoCount: 1, audioCount: 0, hasText: false }),
+        "video-upscale",
+    );
+});
+
+test("超分模式素材校验与按秒报价", () => {
+    const config = configFor("second");
+    config.videoModelBillingConfigurations[0].capabilities.push("video-upscale");
+    config.videoModelBillingConfigurations[0].videoBillingConfiguration!.modePrices["video-upscale"] = { "1080p": 5 };
+    assert.equal(videoGenerationReferenceIssue("video-upscale", 0, 1, 0), "");
+    assert.match(videoGenerationReferenceIssue("video-upscale", 0, 0, 0), /1 个待超分视频/);
+    assert.match(videoGenerationReferenceIssue("video-upscale", 1, 1, 0), /1 个待超分视频/);
+    const quote = quoteVideoGeneration({ config, model: "video-model", mode: "video-upscale", resolution: "1080p", seconds: 6, videoReferenceCount: 1 });
+    assertQuoteCredits(quote, 30);
 });

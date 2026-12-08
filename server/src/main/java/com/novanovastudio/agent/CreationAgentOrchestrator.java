@@ -9,6 +9,7 @@ import com.novanovastudio.agent.workflow.VideoWorkflowContext;
 import com.novanovastudio.agent.workflow.VideoWorkflowConversationTurn;
 import com.novanovastudio.agent.workflow.VideoWorkflowDefinition;
 import com.novanovastudio.agent.workflow.VideoWorkflowRegistry;
+import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.*;
@@ -664,7 +665,7 @@ public class CreationAgentOrchestrator {
                                     if (shouldUseCanvasAgenticRunner(session, request)) {
                                         return executeCanvasAgenticTurn(userId, session, request, active);
                                     }
-                                    return request.chatMode()
+                                    return (request.chatMode() || isPromptlessVideoUpscaleRequest(request))
                                             ? executeChatGeneration(userId, session, request, active)
                                             : createAndExecutePlan(userId, session, request, active);
                                 }));
@@ -675,6 +676,19 @@ public class CreationAgentOrchestrator {
                 && CreationEntrySource.supported(request.entrySource())
                 && request.resumeQuestionPayload() != null
                 && !request.resumeQuestionPayload().isEmpty();
+    }
+
+    /** 视频页超分模式允许不填提示词直接提交。 */
+    private boolean isVideoUpscalePageRequest(AgentChatRequest request) {
+        return request != null
+                && CreationEntrySource.VIDEO_PAGE.equals(request.entrySource())
+                && request.creationSettings() != null
+                && VideoGenerationMode.VIDEO_UPSCALE.equals(request.creationSettings().videoGenerationMode());
+    }
+
+    /** 未填写提示词的视频页超分请求直接走无规划执行通道。 */
+    private boolean isPromptlessVideoUpscaleRequest(AgentChatRequest request) {
+        return isVideoUpscalePageRequest(request) && !StringUtils.hasText(request.message());
     }
 
     private boolean shouldUseMediaAgenticRunner(AgentChatRequest request) {
@@ -2548,7 +2562,7 @@ public class CreationAgentOrchestrator {
         if (request == null || !supports(request.entrySource())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidAgentEntry"));
         }
-        if (!isQuestionResume(request) && !StringUtils.hasText(request.message())) {
+        if (!isQuestionResume(request) && !isVideoUpscalePageRequest(request) && !StringUtils.hasText(request.message())) {
             throw new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.userMessageIsRequired"));
         }
         boolean hasSkillPayload = StringUtils.hasText(request.skillId())

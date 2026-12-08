@@ -27,5 +27,14 @@ test("服务端没有浏览器对象时，显示选项也能使用请求语言�
     assert.deepEqual(english.map((option) => option.value), chinese.map((option) => option.value));
     assert.equal(english[0].label, "Text to video");
     assert.equal(chinese[0].label, "文生视频");
+    assert.equal(english.at(-1)?.value, "video-upscale");
+    assert.equal(english.at(-1)?.label, "Video upscale");
+    assert.equal(chinese.at(-1)?.label, "超分");
     assert.equal(translateMessage(navigationTools[0].labelKey, undefined, "en"), "Image");
+    assert.equal(translateMessage("appShell.queryPathPlaceholder", undefined, "zh-cn"), "/api/v1/.../result/{{taskId}} 或 https://.../result/{{taskId}}");
+    assert.equal(translateMessage("appShell.queryPathPlaceholder", undefined, "en"), "/api/v1/.../result/{{taskId}} or https://.../result/{{taskId}}");
+    assert.match(translateMessage("appShell.customEndpointPathHint", undefined, "zh-cn"), /https:\/\/.*拼接渠道 URL/);
+    assert.match(translateMessage("appShell.customEndpointPathHint", undefined, "en"), /https:\/\/.*appended to the channel URL/);
+    assert.match(translateMessage("appShell.resultUrlPrefixHint", undefined, "zh-cn"), /默认留空.*https:\/\//);
+    assert.match(translateMessage("appShell.resultUrlPrefixHint", undefined, "en"), /blank by default.*https:\/\//);
 });

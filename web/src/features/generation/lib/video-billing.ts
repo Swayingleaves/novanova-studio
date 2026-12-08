@@ -11,6 +11,7 @@ export const createVideoGenerationModeOptions = (translator: typeof translate = 
     { value: "image-to-video", get label() { return translator("generation.imageToVideo"); } },
     { value: "reference-to-video", get label() { return translator("generation.universalReference"); } },
     { value: "first-last-frame-to-video", get label() { return translator("generation.nativeFirstAndLastFrames"); } },
+    { value: "video-upscale", get label() { return translator("generation.videoUpscale"); } },
 ]);
 
 export const VIDEO_GENERATION_MODE_OPTIONS = createVideoGenerationModeOptions();
@@ -192,7 +193,7 @@ export function reconcileVideoSettingsForModel(
     // 1. 生成模式：新模型不支持当前模式时，回退到该模型支持的首个模式
     const currentMode = nextMode || config.videoGenerationMode;
     let effectiveMode = currentMode;
-    const allModes: VideoGenerationMode[] = ["text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video"];
+    const allModes: VideoGenerationMode[] = ["text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video", "video-upscale"];
     if (!videoModelSupportsMode(config, trimmedModel, currentMode)) {
         const fallbackMode = allModes.find((mode) => videoModelSupportsMode(config, trimmedModel, mode));
         if (fallbackMode && fallbackMode !== currentMode) {
@@ -254,6 +255,7 @@ export function createVideoBillingConfiguration(): VideoBillingConfiguration {
             "image-to-video": {},
             "reference-to-video": {},
             "first-last-frame-to-video": {},
+            "video-upscale": {},
         },
         referenceVideoInputPrices: {},
     };
@@ -284,6 +286,9 @@ export type VideoModeAutoSwitchInput = {
  * 3. 仅有文字且无会话历史参考素材：自动回落到「文生视频」。
  */
 export function resolveVideoModeForInput(input: VideoModeAutoSwitchInput): VideoGenerationMode {
+    if (input.currentMode === "video-upscale") {
+        return input.currentMode;
+    }
     const imageCount = Math.max(0, input.imageCount);
     const videoCount = Math.max(0, input.videoCount);
     const audioCount = Math.max(0, input.audioCount ?? 0);
@@ -313,6 +318,7 @@ export function videoGenerationReferenceIssue(mode: VideoGenerationMode, imageRe
     if (mode === "image-to-video" && videoReferenceCount) return translate("generation.imageToVideoCannotIncludeVideoReferences");
     if (mode === "first-last-frame-to-video" && (imageReferenceCount !== 2 || videoReferenceCount)) return translate("generation.videoConstraintImageModeConflict");
     if (mode === "reference-to-video" && imageReferenceCount + videoReferenceCount + audioReferenceCount < 1) return translate("generation.universalReferenceNeedsAtLeastOneAsset");
+    if (mode === "video-upscale" && (imageReferenceCount > 0 || audioReferenceCount > 0 || videoReferenceCount !== 1)) return translate("generation.videoUpscaleRequiresExactlyOneVideo");
     return "";
 }
 

@@ -31,7 +31,8 @@ import { cancelCompositionTask, composeVideo, waitVideoCompositionTask, type Vid
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
 import { normalizeVideoGenerationCount } from "@/features/generation/components/video-settings-panel";
-import { quoteVideoGeneration, reconcileVideoSettingsForModel, resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
+import { availableVideoModelsForMode, availableVideoResolutions, quoteVideoGeneration, reconcileVideoSettingsForModel, resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
+import { normalizeUpscaleVideoSeconds, probeVideoDurationSeconds } from "@/features/generation/lib/video-duration";
 import { defaultConfig, normalizeModelOptionValue, type AiConfig, useConfigStore, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { getImageBlob, resolveImageUrl, reuseOrUploadImage, uploadImage, type UploadedImage } from "@/features/storage/services/image-storage";
 import { stopCanvasAudio } from "../services/canvas-audio-playback";
@@ -1494,9 +1495,13 @@ function CanvasWorkspacePage() {
     }, [repaintImageNode, viewport.k, viewport.x, viewport.y]);
     const promptPanelNode = dialogNode && dialogNode.id !== angleImageNode?.id && !selectionBox && !isStoryboardNode(dialogNode) && !isVideoCompositionNode(dialogNode) && !isDirectorDeskNode(dialogNode) ? dialogNode : null;
     const promptPanelCanGenerateWithoutPrompt = useMemo(() => {
-        if (!promptPanelNode || !isImageNode(promptPanelNode) || !promptPanelNode.generation.settingGraph) return false;
+        if (!promptPanelNode) return false;
+        if (isVideoNode(promptPanelNode)) {
+            return (promptPanelNode.generation.videoGenerationMode || canvasEffectiveConfig.videoGenerationMode) === "video-upscale";
+        }
+        if (!isImageNode(promptPanelNode) || !promptPanelNode.generation.settingGraph) return false;
         return hasNodeGenerationInputs(promptPanelNode.id, nodes, connections, { assets });
-    }, [assets, connections, nodes, promptPanelNode, translate.locale]);
+    }, [assets, canvasEffectiveConfig.videoGenerationMode, connections, nodes, promptPanelNode, translate.locale]);
     const floatingPanelStyle = useMemo(() => {
         if (!promptPanelNode) return null;
         const canvasRect = containerRef.current?.getBoundingClientRect();
@@ -1798,6 +1803,37 @@ function CanvasWorkspacePage() {
         setSelectedConnectionId(null);
         setDialogNodeId(null);
     }, [requestFocusNodes]);
+
+    const createUpscaleVideoNodeFromSource = useCallback(
+        (sourceNode: CanvasDomainNode) => {
+            if (!isVideoNode(sourceNode) || !sourceNode.content.source) return;
+            const spec = getCanvasNodeTemplate("video");
+            const preferredPosition = {
+                x: sourceNode.frame.position.x + sourceNode.frame.width + CONNECTED_NODE_GAP,
+                y: sourceNode.frame.position.y,
+            };
+            const safePosition = findNonOverlappingCanvasNodePosition(nodesRef.current, preferredPosition, spec.width, spec.height);
+            const upscaleModels = availableVideoModelsForMode(canvasEffectiveConfig, "video-upscale");
+            const targetModel = upscaleModels[0] || resolvedCanvasVideoModel;
+            const targetResolution = (targetModel ? availableVideoResolutions(canvasEffectiveConfig, targetModel, "video-upscale")[0] : undefined) || canvasEffectiveConfig.vquality;
+            const initialSeconds = normalizeUpscaleVideoSeconds(sourceNode.content.durationMilliseconds);
+            const newNode = createCanvasNode("video", safePosition, {
+                videoGenerationMode: "video-upscale",
+                ...(targetModel ? { model: normalizeModelOptionValue(targetModel, canvasEffectiveConfig.channels) } : {}),
+                ...(targetResolution ? { vquality: targetResolution } : {}),
+                ...(initialSeconds !== null ? { seconds: String(initialSeconds) } : {}),
+            });
+            const connection = createRightToLeftConnection(sourceNode.id, newNode.id);
+            setNodes((prev) => [...prev, newNode]);
+            setConnections((prev) => [...prev, connection]);
+            requestFocusNodes([newNode.id]);
+            setSelectedNodeIds(new Set([newNode.id]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(newNode.id);
+            setToolbarNodeId(null);
+        },
+        [canvasEffectiveConfig, requestFocusNodes, resolvedCanvasVideoModel],
+    );
 
     const addToBackgroundBoard = useCallback(
         (nodeIds: string[]) => {
@@ -5348,6 +5384,12 @@ function CanvasWorkspacePage() {
                     audio: generationContext.referenceAudios.length,
                 });
                 if (referenceMode !== generationConfig.videoGenerationMode) generationConfig = { ...generationConfig, videoGenerationMode: referenceMode };
+                if (generationConfig.videoGenerationMode === "video-upscale" && generationContext.referenceVideos.length === 1) {
+                    const detectedSeconds = await probeVideoDurationSeconds(generationContext.referenceVideos[0]);
+                    if (detectedSeconds !== null) {
+                        generationConfig = { ...generationConfig, videoSeconds: String(detectedSeconds) };
+                    }
+                }
                 const videoQuote = quoteVideoGeneration({
                     config: generationConfig,
                     model: generationConfig.model,
@@ -6917,7 +6959,7 @@ function CanvasWorkspacePage() {
         setContextMenu(
             selectedNodeIds.size > 1 && selectedNodeIds.has(nodeId)
                 ? { type: "selection", x: event.clientX, y: event.clientY, nodeIds: [...selectedNodeIds] }
-                : { type: "node", x: event.clientX, y: event.clientY, nodeId, nodeKind: targetNode?.kind || "text" },
+                : { type: "node", x: event.clientX, y: event.clientY, nodeId, nodeKind: targetNode?.kind || "text", canUpscale: Boolean(targetNode && isVideoNode(targetNode) && targetNode.content.source) },
         );
     }, []);
     const handleSelectionContextMenu = useCallback((event: ReactMouseEvent, nodeIds: string[]) => {
@@ -7306,6 +7348,7 @@ function CanvasWorkspacePage() {
                         setToolbarNodeId(null);
                     }}
                     onOpenAssetCard={(node) => setOpenedAssetCardNodeId(node.id)}
+                    onUpscaleVideo={(node) => createUpscaleVideoNodeFromSource(node)}
                     onDelete={(node) => confirmDeleteNodes(new Set([node.id]))}
                 />
 
@@ -7368,6 +7411,10 @@ function CanvasWorkspacePage() {
                     onCreateNode={createNode}
                     onCreateAssetCard={createAssetCard}
                     onCreateFirstLastFrameVideoTemplate={createFirstLastFrameVideoTemplateNodes}
+                    onUpscaleVideoNode={(nodeId) => {
+                        const target = nodesRef.current.find((item) => item.id === nodeId);
+                        if (target) createUpscaleVideoNodeFromSource(target);
+                    }}
                     onDuplicateNode={duplicateNode}
                     onAddToBackground={addToBackgroundBoard}
                     onDeleteNodes={confirmDeleteNodes}

@@ -5,7 +5,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Dropdown, Modal, Segmented, Tooltip } from "antd";
-import { ChevronDown, ChevronRight, Ellipsis, Eye, Maximize2, SkipBack, SkipForward, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Orbit, Paintbrush, Plus, RefreshCw, Scissors, Trash2, Upload, Video } from "lucide-react";
+import { ChevronDown, ChevronRight, Ellipsis, Eye, Maximize2, SkipBack, SkipForward, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Orbit, Paintbrush, Plus, RefreshCw, Scissors, Sparkles, Trash2, Upload, Video } from "lucide-react";
 
 import { canvasAssetCardLabelKey } from "@/features/assets/lib/asset-library";
 import { formatAudioTime } from "@/features/storage/utils/audio-waveform";
@@ -80,6 +80,7 @@ type CanvasNodeHoverToolbarProps = {
     onOpenAngle: (node: CanvasNode) => void;
     onOpenRepaint: (node: CanvasNode) => void;
     onOpenAssetCard?: (node: CanvasAssetCardNode) => void;
+    onUpscaleVideo?: (node: CanvasVideoNode) => void;
 };
 
 export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
@@ -186,6 +187,16 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
         });
     }
     if (isVideoNode(node) && hasVideo) {
+        if (props.onUpscaleVideo) {
+            const label = translate("canvas.oneClickUpscale");
+            allActions.push({
+                id: "upscale",
+                title: label,
+                label,
+                icon: <Sparkles className="size-4" />,
+                onClick: () => props.onUpscaleVideo?.(node),
+            });
+        }
         for (const frame of ["first", "last"] as const) {
             const label = translate(frame === "first" ? "canvas.captureFirstFrame" : "canvas.captureLastFrame");
             const captureKey = `${node.id}:${frame}`;

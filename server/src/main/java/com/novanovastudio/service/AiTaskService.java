@@ -577,6 +577,10 @@ public class AiTaskService {
             Function<AiTaskDtos.AiGenerationTaskResponse, Mono<Void>> beforeEnqueue) {
         if (!TYPE_VIDEO.equals(request.taskType()) && request.audioReferences() != null && !request.audioReferences().isEmpty()) return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioInputIsSupportedForVideoTasksOnly")));
         AiTaskDtos.CreateAiTaskRequest normalizedRequest = normalizeVideoGenerationMode(request);
+        if (!(TYPE_VIDEO.equals(normalizedRequest.taskType()) && VideoGenerationMode.VIDEO_UPSCALE.equals(normalizedRequest.videoGenerationMode()))
+                && !StringUtils.hasText(normalizedRequest.prompt())) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.promptIsRequired")));
+        }
         Mono<Void> videoPreflight = TYPE_VIDEO.equals(normalizedRequest.taskType())
                 ? resolveModel(normalizedRequest.taskType(), normalizedRequest.model())
                 .flatMap(resolvedModel -> {
@@ -671,6 +675,10 @@ public class AiTaskService {
      * @return Mono<CreateAiTaskRequest> 已替换为优化提示词并携带快照的任务请求
      */
     private Mono<AiTaskDtos.CreateAiTaskRequest> prepareStyledRequest(Long userId, AiTaskDtos.CreateAiTaskRequest request) {
+        if (TYPE_VIDEO.equals(request.taskType()) && VideoGenerationMode.VIDEO_UPSCALE.equals(request.videoGenerationMode())
+                && !StringUtils.hasText(request.prompt())) {
+            return Mono.just(request);
+        }
         List<Long> ids = request.generationStyleIds() == null ? List.of() : request.generationStyleIds();
         List<GenerationStyleDtos.GenerationStyleSnapshot> snapshots = request.generationStyleSnapshots() == null ? List.of() : request.generationStyleSnapshots();
         if (ids.isEmpty() && snapshots.isEmpty()) return Mono.just(request);
@@ -1700,6 +1708,11 @@ public class AiTaskService {
                     throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.imageRolesMustBeFirstFrameFollowedByLastFrame"));
                 }
             }
+            case VideoGenerationMode.VIDEO_UPSCALE -> {
+                if (!imageReferences.isEmpty() || !audioReferences.isEmpty() || videoReferences.size() != 1) {
+                    throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoUpscaleRequiresExactlyOneVideo"));
+                }
+            }
             default -> throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.unsupportedVideoGenerationMode"));
         }
         if (resolvedModel.capabilities() == null || !resolvedModel.capabilities().contains(mode)) {
@@ -1952,6 +1965,7 @@ public class AiTaskService {
             case VideoGenerationMode.IMAGE_TO_VIDEO -> SystemMessage.of("business.imageToVideo");
             case VideoGenerationMode.REFERENCE_TO_VIDEO -> SystemMessage.of("business.universalReference");
             case VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO -> SystemMessage.of("business.nativeFirstAndLastFrames");
+            case VideoGenerationMode.VIDEO_UPSCALE -> SystemMessage.of("business.videoUpscale");
             default -> SystemMessage.of("business.video");
         };
     }

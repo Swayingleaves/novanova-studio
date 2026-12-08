@@ -22,6 +22,7 @@
     "imageToVideo": "图生视频",
     "universalReference": "全能参考",
     "nativeFirstAndLastFrames": "首尾帧",
+    "videoUpscale": "超分",
     "defaultObjectStorage": "默认对象存储",
     "objectStorage": "对象存储 {value0}",
     "unnamedObjectStorage": "未命名对象存储",

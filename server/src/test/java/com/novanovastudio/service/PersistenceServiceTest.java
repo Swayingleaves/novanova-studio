@@ -909,6 +909,76 @@ class PersistenceServiceTest {
         Assertions.assertEquals(updated.customModelConfig(), service.listModelConfigs().block().getFirst().customModelConfig());
     }
 
+    /** 超分模式仅需配置最短和最长时长，不校验图片/视频/音频数量、宽高比和生成音频。 */
+    @Test
+    void shouldRoundTripCustomVideoUpscaleConstraintsWithoutImageOrRatioLimits() {
+        PersistenceRecords.UserAiChannelRecord channel = new PersistenceRecords.UserAiChannelRecord();
+        channel.setModels("[\"video-model\"]");
+        when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
+        when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
+        var upscaleConstraints = new VideoGenerationConstraints(2, 10, null, null, null, null, null);
+        var upscaleGroup = new PersistenceDtos.CustomModelGroupConfig("/video/upscale", "POST", "upscale-model",
+                "{\"model\":\"{{model}}\",\"video_url\":\"{{videoUrl}}\",\"resolution\":\"{{resolution}}\"}",
+                null, null, "data.url", null, "POST", null, null, null, null, upscaleConstraints, null);
+        var groups = java.util.Map.of("video-upscale", upscaleGroup);
+        var prices = java.util.Map.of("video-upscale", java.util.Map.of("1080p", java.math.BigDecimal.valueOf(3)));
+        JSONObject data = JSONObject.of("channelId", "channel-1", "modelName", "video-model", "modelType", "video",
+                "capabilities", List.of("video-upscale"), "isCustomModel", true, "customModelConfig", groups,
+                "creditCost", 0, "videoBillingConfiguration", new VideoBillingConfiguration("second", 2, 15, prices));
+
+        var created = service.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block();
+        Assertions.assertNotNull(created);
+        Assertions.assertEquals(upscaleConstraints, created.customModelConfig().get("video-upscale").videoGenerationConstraints());
+
+        var invalidRange = JSONObject.of("channelId", "channel-1", "modelName", "video-model", "modelType", "video",
+                "capabilities", List.of("video-upscale"), "isCustomModel", true,
+                "customModelConfig", java.util.Map.of("video-upscale", new PersistenceDtos.CustomModelGroupConfig("/video/upscale", "POST", "upscale-model", "{}",
+                        null, null, "data.url", null, "POST", null, null, null, null,
+                        new VideoGenerationConstraints(10, 5, null, null, null, null, null), null)),
+                "creditCost", 0, "videoBillingConfiguration", new VideoBillingConfiguration("second", 2, 15, prices));
+        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(invalidRange.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
+    }
+
+    /** 超分模式支持显式同步/异步切换：同步保留残留查询路径不报错，异步校验查询路径并持久化 asyncQuery=true。 */
+    @Test
+    void shouldSupportSyncAndAsyncVideoUpscaleConfig() {
+        PersistenceRecords.UserAiChannelRecord channel = new PersistenceRecords.UserAiChannelRecord();
+        channel.setModels("[\"video-model\"]");
+        when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
+        when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
+        var constraints = new VideoGenerationConstraints(2, 10, null, null, null, null, null);
+        var prices = java.util.Map.of("video-upscale", java.util.Map.of("1080p", java.math.BigDecimal.valueOf(3)));
+
+        var syncWithResidualQuery = new PersistenceDtos.CustomModelGroupConfig("/video/upscale", "POST", "upscale-model", "{}",
+                null, null, "data.url", "/video/tasks/{{taskId}}", "GET", null, null, null, null, constraints, null);
+        var syncCreated = service.createModelConfig(JSONObject.of("channelId", "channel-1", "modelName", "video-model", "modelType", "video",
+                "capabilities", List.of("video-upscale"), "isCustomModel", true,
+                "customModelConfig", java.util.Map.of("video-upscale", syncWithResidualQuery),
+                "creditCost", 0, "videoBillingConfiguration", new VideoBillingConfiguration("second", 2, 15, prices))
+                .to(PersistenceDtos.CreateModelConfigRequest.class)).block();
+        Assertions.assertNotNull(syncCreated);
+        Assertions.assertNull(syncCreated.customModelConfig().get("video-upscale").asyncQuery());
+        Assertions.assertEquals("/video/tasks/{{taskId}}", syncCreated.customModelConfig().get("video-upscale").queryPath());
+
+        var asyncMissingQuery = new PersistenceDtos.CustomModelGroupConfig("/video/upscale", "POST", "upscale-model", "{}",
+                null, null, "data.task_id", null, "GET", null, null, null, "data.url", constraints, Boolean.TRUE);
+        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(JSONObject.of("channelId", "channel-1", "modelName", "video-model", "modelType", "video",
+                "capabilities", List.of("video-upscale"), "isCustomModel", true,
+                "customModelConfig", java.util.Map.of("video-upscale", asyncMissingQuery),
+                "creditCost", 0, "videoBillingConfiguration", new VideoBillingConfiguration("second", 2, 15, prices))
+                .to(PersistenceDtos.CreateModelConfigRequest.class)).block());
+
+        var asyncValid = new PersistenceDtos.CustomModelGroupConfig("/video/upscale", "POST", "upscale-model", "{}",
+                null, null, "data.task_id", "/video/tasks/{{taskId}}", "GET", null, null, null, "data.url", constraints, Boolean.TRUE);
+        var asyncCreated = service.createModelConfig(JSONObject.of("channelId", "channel-1", "modelName", "video-model", "modelType", "video",
+                "capabilities", List.of("video-upscale"), "isCustomModel", true,
+                "customModelConfig", java.util.Map.of("video-upscale", asyncValid),
+                "creditCost", 0, "videoBillingConfiguration", new VideoBillingConfiguration("second", 2, 15, prices))
+                .to(PersistenceDtos.CreateModelConfigRequest.class)).block();
+        Assertions.assertNotNull(asyncCreated);
+        Assertions.assertEquals(Boolean.TRUE, asyncCreated.customModelConfig().get("video-upscale").asyncQuery());
+    }
+
     /** 启用了视频模式但缺少整组限制时，必须在写数据库之前拒绝。 */
     @Test
     void shouldRejectMissingEnabledVideoModeConstraints() {
@@ -973,6 +1043,67 @@ class PersistenceServiceTest {
                 .getJSONObject("text-to-image").getBooleanValue("asyncQuery"));
         when(repository.listPlatformAiModelConfigs()).thenReturn(Flux.just(captor.getValue()));
         Assertions.assertEquals(Boolean.TRUE, service.listModelConfigs().block().getFirst().customModelConfig().get("text-to-image").asyncQuery());
+    }
+
+    /** 自定义模型请求路径与查询路径支持完整 http(s) URL 与相对路径，非法格式应被拒绝。 */
+    @Test
+    void shouldAcceptFullHttpUrlsAndRejectInvalidPathsInCustomModelConfig() {
+        when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
+
+        var validHttpGroup = new PersistenceDtos.CustomModelGroupConfig(
+                "https://api.ll2.cn/hd/tasks", "POST", "image-model", "{}", null, null, "data.task_id",
+                "http://api.ll2.cn/hd/tasks/{{taskId}}", "GET", null, null, null, "data.url", null, Boolean.TRUE);
+        PersistenceDtos.ModelConfig created = service.createModelConfig(imageCustomModelRequest(validHttpGroup)
+                .to(PersistenceDtos.CreateModelConfigRequest.class)).block();
+        Assertions.assertNotNull(created);
+        PersistenceDtos.CustomModelGroupConfig saved = created.customModelConfig().get("text-to-image");
+        Assertions.assertEquals("https://api.ll2.cn/hd/tasks", saved.requestPath());
+        Assertions.assertEquals("http://api.ll2.cn/hd/tasks/{{taskId}}", saved.queryPath());
+
+        var missingSlashRequest = new PersistenceDtos.CustomModelGroupConfig(
+                "hd/tasks", "POST", "image-model", "{}", null, null, "data.url",
+                null, "GET", null, null, null, null, null, null);
+        JSONObject badRequestData = imageCustomModelRequest(missingSlashRequest);
+        BusinessException badRequestEx = Assertions.assertThrows(BusinessException.class,
+                () -> service.createModelConfig(badRequestData.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
+        Assertions.assertEquals(com.novanovastudio.common.ErrorCode.PARAM_INVALID, badRequestEx.getCode());
+
+        var invalidHostQuery = asyncImageGroup("https:///hd/tasks/{{taskId}}", "data.url");
+        JSONObject badQueryData = imageCustomModelRequest(invalidHostQuery);
+        BusinessException badQueryEx = Assertions.assertThrows(BusinessException.class,
+                () -> service.createModelConfig(badQueryData.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
+        Assertions.assertEquals(com.novanovastudio.common.ErrorCode.PARAM_INVALID, badQueryEx.getCode());
+        verify(repository, org.mockito.Mockito.times(1)).createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any());
+    }
+
+    /** 自定义模型 resultUrlPrefix 默认可为空，填写时保存回读并拒绝非 http(s) 前缀。 */
+    @Test
+    void shouldSaveAndValidateResultUrlPrefix() {
+        when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
+
+        var withPrefix = new PersistenceDtos.CustomModelGroupConfig(
+                "/images/generations", "POST", "image-model", "{}", null, null, "url",
+                null, "GET", null, null, null, null, null, null, null, null, "  https://api.ll2.cn  ");
+        PersistenceDtos.ModelConfig created = service.createModelConfig(imageCustomModelRequest(withPrefix)
+                .to(PersistenceDtos.CreateModelConfigRequest.class)).block();
+        Assertions.assertNotNull(created);
+        Assertions.assertEquals("https://api.ll2.cn", created.customModelConfig().get("text-to-image").resultUrlPrefix());
+
+        var blankPrefix = new PersistenceDtos.CustomModelGroupConfig(
+                "/images/generations", "POST", "image-model", "{}", null, null, "url",
+                null, "GET", null, null, null, null, null, null, null, null, "   ");
+        PersistenceDtos.ModelConfig blankCreated = service.createModelConfig(imageCustomModelRequest(blankPrefix)
+                .to(PersistenceDtos.CreateModelConfigRequest.class)).block();
+        Assertions.assertNotNull(blankCreated);
+        Assertions.assertNull(blankCreated.customModelConfig().get("text-to-image").resultUrlPrefix());
+
+        var invalidPrefix = new PersistenceDtos.CustomModelGroupConfig(
+                "/images/generations", "POST", "image-model", "{}", null, null, "url",
+                null, "GET", null, null, null, null, null, null, null, null, "api.ll2.cn");
+        BusinessException ex = Assertions.assertThrows(BusinessException.class,
+                () -> service.createModelConfig(imageCustomModelRequest(invalidPrefix)
+                        .to(PersistenceDtos.CreateModelConfigRequest.class)).block());
+        Assertions.assertEquals(com.novanovastudio.common.ErrorCode.PARAM_INVALID, ex.getCode());
     }
 
     /** 构造带异步查询配置的图片分组，参数留空用于验证必填校验。 */

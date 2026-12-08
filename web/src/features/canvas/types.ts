@@ -177,6 +177,7 @@ type NodeContextMenuState = {
     y: number;
     nodeId: string;
     nodeKind: CanvasNodeKind;
+    canUpscale?: boolean;
 };
 
 type ConnectionContextMenuState = {
