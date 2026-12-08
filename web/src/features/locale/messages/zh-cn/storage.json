@@ -115,5 +115,6 @@
     "fileSort_smallest": "文件大小：最小",
     "enterCloudflareR2Endpoint": "请填写 Cloudflare R2 S3 API Endpoint",
     "enterCloudflareR2PublicURL": "请填写绑定到 R2 Bucket 的公开访问域名",
-    "cloudflareR2RequiresAPublicURL": "Cloudflare R2 需要配置公开访问域名"
+    "cloudflareR2RequiresAPublicURL": "Cloudflare R2 需要配置公开访问域名",
+    "enterValidLocalStoragePublicURL": "请填写合法的 http:// 或 https:// 公开访问基础地址（或留空使用服务端默认域名）"
 }

@@ -289,6 +289,12 @@ const createObjectStorageProviderOptions = (translator: typeof translate = trans
         },
         value: "cloudflareR2",
     },
+    {
+        get label() {
+            return translator("appShell.localStorage");
+        },
+        value: "localStorage",
+    },
 ];
 
 const createQiniuRegionOptions = (translator: typeof translate = translate) => [
@@ -378,6 +384,16 @@ const createObjectStorageProviderFields = (
         endpointPlaceholder: "https://<ACCOUNT_ID>.r2.cloudflarestorage.com",
         get publicBaseUrlExtra() {
             return translator("appShell.enterACloudflareR2PublicURL");
+        },
+    },
+    localStorage: {
+        accessKeyLabel: "",
+        secretKeyLabel: "",
+        bucketPlaceholder: "",
+        regionLabel: "",
+        regionPlaceholder: "",
+        get publicBaseUrlExtra() {
+            return translator("appShell.localStoragePublicUrlExtra");
         },
     },
 });
@@ -2077,7 +2093,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                         <div className="min-w-0 flex-1">
                                             <div className="flex items-center gap-2 text-sm font-semibold">
                                                 <CloudUpload className="size-4" />
-                                                {translate("appShell.cloudStorage")}
+                                                {translate("appShell.objectStorage_2caed1")}
                                             </div>
                                             <div className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.keysAreEncryptedOnTheServerDefaultStorageIs")}</div>
                                         </div>
@@ -2141,36 +2157,44 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                     }
                                                                 />
                                                             </Form.Item>
-                                                            <Form.Item label={translate("appShell.storageDirectory")} extra={translate("appShell.uploadKeyDirectoryImagesOrVideosDateFilename")} className="mb-0">
+                                                            <Form.Item
+                                                                label={translate("appShell.storageDirectory")}
+                                                                extra={translate(storage.provider === "localStorage" ? "appShell.localStorageDirectoryExtra" : "appShell.uploadKeyDirectoryImagesOrVideosDateFilename")}
+                                                                className={storage.provider === "localStorage" ? "mb-0 md:col-span-2" : "mb-0"}
+                                                            >
                                                                 <Input value={storage.directory} placeholder="novanova-studio" disabled={isSaving} onChange={(event) => updateDraftObjectStorage(storage.id, { directory: event.target.value })} />
                                                             </Form.Item>
-                                                            <Form.Item label={providerFields.accessKeyLabel} className="mb-0">
-                                                                <Input value={storage.accessKey} autoComplete="off" disabled={isSaving} onChange={(event) => updateDraftObjectStorage(storage.id, { accessKey: event.target.value })} />
-                                                            </Form.Item>
-                                                            <Form.Item label={providerFields.secretKeyLabel} className="mb-0">
-                                                                <Input.Password value={storage.secretKey} autoComplete="new-password" disabled={isSaving} onChange={(event) => updateDraftObjectStorage(storage.id, { secretKey: event.target.value })} />
-                                                            </Form.Item>
-                                                            <Form.Item label="Bucket" className="mb-0">
-                                                                <Input value={storage.bucket} placeholder={providerFields.bucketPlaceholder} disabled={isSaving} onChange={(event) => updateDraftObjectStorage(storage.id, { bucket: event.target.value })} />
-                                                            </Form.Item>
-                                                            <Form.Item label={providerFields.regionLabel} className="mb-0">
-                                                                {storage.provider === "qiniuKodo" ? (
-                                                                    <Select
-                                                                        value={storage.region || undefined}
-                                                                        options={createQiniuRegionOptions(translate)}
-                                                                        placeholder={providerFields.regionPlaceholder}
-                                                                        disabled={isSaving}
-                                                                        onChange={(region) => updateDraftObjectStorage(storage.id, { region })}
-                                                                    />
-                                                                ) : (
-                                                                    <Input
-                                                                        value={storage.region}
-                                                                        placeholder={providerFields.regionPlaceholder}
-                                                                        disabled={isSaving}
-                                                                        onChange={(event) => updateDraftObjectStorage(storage.id, { region: event.target.value })}
-                                                                    />
-                                                                )}
-                                                            </Form.Item>
+                                                            {storage.provider === "localStorage" ? null : (
+                                                                <>
+                                                                    <Form.Item label={providerFields.accessKeyLabel} className="mb-0">
+                                                                        <Input value={storage.accessKey} autoComplete="off" disabled={isSaving} onChange={(event) => updateDraftObjectStorage(storage.id, { accessKey: event.target.value })} />
+                                                                    </Form.Item>
+                                                                    <Form.Item label={providerFields.secretKeyLabel} className="mb-0">
+                                                                        <Input.Password value={storage.secretKey} autoComplete="new-password" disabled={isSaving} onChange={(event) => updateDraftObjectStorage(storage.id, { secretKey: event.target.value })} />
+                                                                    </Form.Item>
+                                                                    <Form.Item label="Bucket" className="mb-0">
+                                                                        <Input value={storage.bucket} placeholder={providerFields.bucketPlaceholder} disabled={isSaving} onChange={(event) => updateDraftObjectStorage(storage.id, { bucket: event.target.value })} />
+                                                                    </Form.Item>
+                                                                    <Form.Item label={providerFields.regionLabel} className="mb-0">
+                                                                        {storage.provider === "qiniuKodo" ? (
+                                                                            <Select
+                                                                                value={storage.region || undefined}
+                                                                                options={createQiniuRegionOptions(translate)}
+                                                                                placeholder={providerFields.regionPlaceholder}
+                                                                                disabled={isSaving}
+                                                                                onChange={(region) => updateDraftObjectStorage(storage.id, { region })}
+                                                                            />
+                                                                        ) : (
+                                                                            <Input
+                                                                                value={storage.region}
+                                                                                placeholder={providerFields.regionPlaceholder}
+                                                                                disabled={isSaving}
+                                                                                onChange={(event) => updateDraftObjectStorage(storage.id, { region: event.target.value })}
+                                                                            />
+                                                                        )}
+                                                                    </Form.Item>
+                                                                </>
+                                                            )}
                                                             {storage.provider === "aliyunOss" || storage.provider === "cloudflareR2" ? (
                                                                 <Form.Item label="Endpoint" extra={translate(storage.provider === "cloudflareR2" ? "appShell.enterACloudflareR2Endpoint" : "appShell.enterAnOSSEndpointIncludingHttpOrHttps")} className="mb-0 md:col-span-2">
                                                                     <Input
@@ -2184,7 +2208,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                             <Form.Item label={translate("appShell.publicURL")} required={storage.provider === "qiniuKodo" || storage.provider === "cloudflareR2"} extra={providerFields.publicBaseUrlExtra} className="mb-0 md:col-span-2">
                                                                 <Input
                                                                     value={storage.publicBaseUrl}
-                                                                    placeholder="https://cdn.example.com"
+                                                                    placeholder={storage.provider === "localStorage" ? "https://your-domain.com" : "https://cdn.example.com"}
                                                                     disabled={isSaving}
                                                                     onChange={(event) => updateDraftObjectStorage(storage.id, { publicBaseUrl: event.target.value })}
                                                                 />

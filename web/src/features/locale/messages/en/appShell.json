@@ -362,5 +362,8 @@
     "autoFilledFields": "Filled {value0} setting(s)",
     "cloudflareR2": "Cloudflare R2",
     "enterACloudflareR2Endpoint": "Enter the S3 API endpoint from R2, without a bucket path, for example https://ACCOUNT_ID.r2.cloudflarestorage.com. Region: auto.",
-    "enterACloudflareR2PublicURL": "Enter the bucket's custom domain or enabled r2.dev URL, not its S3 API endpoint. R2 currently supports public media storage; private source and shared-work uploads are not supported."
+    "enterACloudflareR2PublicURL": "Enter the bucket's custom domain or enabled r2.dev URL, not its S3 API endpoint. R2 currently supports public media storage; private source and shared-work uploads are not supported.",
+    "localStorage": "Local storage",
+    "localStorageDirectoryExtra": "Relative subdirectory prefix only. Files are persisted under the fixed server root directory (LOCAL_STORAGE_ROOT_DIR, defaulting to /app/storage in Docker).",
+    "localStoragePublicUrlExtra": "Public base URL (for example https://your-domain.com). Leave blank to fall back to FRONTEND_BASE_URL. All files are served via HMAC-signed /api/ URLs with no extra Nginx static route required; mount a host volume to /app/storage and ensure public access so AI models can fetch media."
 }

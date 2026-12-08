@@ -1,6 +1,10 @@
 package com.novanovastudio.ai;
 
 import com.novanovastudio.common.SystemMessage;
+import com.novanovastudio.storage.LocalFileObjectStorageProviderAdapter;
+import java.nio.file.StandardCopyOption;
+import java.util.Optional;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
@@ -77,6 +81,10 @@ public class AiHttpClient {
             .connectTimeout(Duration.ofSeconds(30))
             .followRedirects(HttpClient.Redirect.ALWAYS)
             .build();
+
+    /** 本地对象存储适配器，命中本机签名读地址时直接读盘避免 HTTP 回环 */
+    @Autowired(required = false)
+    private LocalFileObjectStorageProviderAdapter localStorageAdapter;
 
     /**
      * Anthropic流式SSE事件
@@ -712,6 +720,15 @@ public class AiHttpClient {
      */
     private Mono<GeneratedBinary> downloadRemoteBinary(String url, String defaultMimeType, Duration requestTimeout, Duration readBudget) {
         return callBlocking(() -> {
+            Optional<LocalFileObjectStorageProviderAdapter.LocalReadableMedia> localMedia = resolveLocalMedia(url);
+            if (localMedia.isPresent()) {
+                Path file = localMedia.get().file();
+                long size = Files.size(file);
+                if (size > MAXIMUM_REMOTE_MEDIA_BYTES) {
+                    throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.remoteMediaExceeds100MB"));
+                }
+                return new GeneratedBinary(Files.readAllBytes(file), AiTaskParameterReader.firstNonEmpty(localMedia.get().mimeType(), defaultMimeType));
+            }
             URI uri = validateRemoteMediaUri(url);
             HttpRequest request = HttpRequest.newBuilder(uri).timeout(requestTimeout).GET().build();
             long readDeadlineNanos = readBudget == null ? Long.MAX_VALUE : System.nanoTime() + readBudget.toNanos();
@@ -745,6 +762,17 @@ public class AiHttpClient {
         return callBlocking(() -> {
             if (maximumBytes < 1) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.maximumRemoteMediaBytesMustBePositive"));
+            }
+            Optional<LocalFileObjectStorageProviderAdapter.LocalReadableMedia> localMedia = resolveLocalMedia(url);
+            if (localMedia.isPresent()) {
+                Path source = localMedia.get().file();
+                long size = Files.size(source);
+                if (size > maximumBytes) {
+                    throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.remoteMediaExceedsLimit"));
+                }
+                Files.createDirectories(target.toAbsolutePath().getParent());
+                Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+                return new RemoteMediaFile(size, AiTaskParameterReader.firstNonEmpty(localMedia.get().mimeType(), defaultMimeType));
             }
             URI uri = validateRemoteMediaUri(url);
             Files.createDirectories(target.toAbsolutePath().getParent());
@@ -850,6 +878,14 @@ public class AiHttpClient {
      */
     public Flux<DataBuffer> streamRemoteMedia(String url) {
         return Flux.using(() -> {
+            Optional<LocalFileObjectStorageProviderAdapter.LocalReadableMedia> localMedia = resolveLocalMedia(url);
+            if (localMedia.isPresent()) {
+                try {
+                    return Files.newInputStream(localMedia.get().file());
+                } catch (java.io.IOException exception) {
+                    throw new BusinessException(ErrorCode.BUSINESS_ERROR, "导出视频读取本地文件失败");
+                }
+            }
             URI uri = validateRemoteMediaUri(url);
             HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofMinutes(15)).GET().build();
             try {
@@ -871,6 +907,10 @@ public class AiHttpClient {
                 });
     }
 
+    private Optional<LocalFileObjectStorageProviderAdapter.LocalReadableMedia> resolveLocalMedia(String url) {
+        return localStorageAdapter == null ? Optional.empty() : localStorageAdapter.resolveSignedReadUrl(url);
+    }
+
     /**
      * 校验远程媒体地址格式。
      *
@@ -889,6 +929,11 @@ public class AiHttpClient {
      */
     public Mono<RemoteMediaHeaders> readRemoteMediaHeaders(String url) {
         return callBlocking(() -> {
+            Optional<LocalFileObjectStorageProviderAdapter.LocalReadableMedia> localMedia = resolveLocalMedia(url);
+            if (localMedia.isPresent()) {
+                Path file = localMedia.get().file();
+                return new RemoteMediaHeaders(Files.size(file), AiTaskParameterReader.firstNonEmpty(localMedia.get().mimeType(), "application/octet-stream"));
+            }
             URI uri = validateRemoteMediaUri(url);
             HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(15)).method("HEAD", HttpRequest.BodyPublishers.noBody()).build();
             HttpResponse<Void> response = remoteMediaHttpClient.send(request, HttpResponse.BodyHandlers.discarding());

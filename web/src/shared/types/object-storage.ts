@@ -1,4 +1,4 @@
-export type ObjectStorageProvider = "tencentCos" | "aliyunOss" | "qiniuKodo" | "cloudflareR2";
+export type ObjectStorageProvider = "tencentCos" | "aliyunOss" | "qiniuKodo" | "cloudflareR2" | "localStorage";
 
 export type ObjectStorageConfig = {
     id: string;

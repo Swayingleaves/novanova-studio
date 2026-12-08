@@ -199,12 +199,14 @@ services:
       STORAGE_SIGN_DOWNLOAD_SECONDS: ${STORAGE_SIGN_DOWNLOAD_SECONDS:-300}
       STORAGE_SIGN_THIRD_PARTY_SECONDS: ${STORAGE_SIGN_THIRD_PARTY_SECONDS:-7200}
       STORAGE_SIGN_PUBLIC_PAGE_SECONDS: ${STORAGE_SIGN_PUBLIC_PAGE_SECONDS:-1800}
+      LOCAL_STORAGE_ROOT_DIR: /app/storage
     ports:
       - "127.0.0.1:${SERVER_PORT:-8080}:8080"
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - ./server/config/prompts:/app/config/prompts:ro
       - ./logs/server:/app/logs
+      - ${LOCAL_STORAGE_HOST_DIR:-./volume/storage}:/app/storage
     depends_on:
       postgres:
         condition: service_healthy

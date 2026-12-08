@@ -1827,7 +1827,10 @@ public class PersistenceService {
         String mimeType = "text/plain;charset=utf-8";
         OffsetDateTime testedAt = OffsetDateTime.now(ZoneOffset.UTC);
         byte[] data = ("Novanova Studio 对象存储测试 " + testedAt).getBytes(StandardCharsets.UTF_8);
-        String key = buildObjectKey(config, "file", "object-storage-test.txt", mimeType);
+        boolean localStorage = com.novanovastudio.storage.LocalFileObjectStorageProviderAdapter.PROVIDER.equals(config.provider());
+        String key = localStorage
+                ? firstNonEmpty(config.directory(), "novanova-studio").replace("\\", "/").replaceAll("^/+|/+$", "") + "/_connectivity-test/object-storage-test.txt"
+                : buildObjectKey(config, "file", "object-storage-test.txt", mimeType);
         return Mono.fromCallable(() -> {
                     String publicUrl = objectStorageService.putObject(config, key, new java.io.ByteArrayInputStream(data), data.length, mimeType);
                     String signedUrl = null;
@@ -1836,6 +1839,10 @@ public class PersistenceService {
                                 java.time.Instant.now().plusSeconds(300));
                     } catch (RuntimeException exception) {
                         log.warn("对象存储测试上传成功但预签名失败: provider={}, bucket={}", config.provider(), config.bucket(), exception);
+                    }
+                    if (localStorage) {
+                        // 本地存储测试不做容器公网回环探测，保留覆盖写的测试文件供管理员直接点击链接验证。
+                        return StringUtils.hasText(signedUrl) ? signedUrl : publicUrl;
                     }
                     try {
                         if (StringUtils.hasText(signedUrl)) {

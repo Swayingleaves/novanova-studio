@@ -408,13 +408,21 @@ public class MediaAgenticRunner {
     }
 
     private String buildSystemPrompt(boolean isVideo, String skillPrompt) {
-        PromptTemplateType baseType = isVideo ? PromptTemplateType.AGENT_VIDEO : PromptTemplateType.AGENT_IMAGE;
+        // AGENT_IMAGE / AGENT_VIDEO 是给旧版子 Agent 返回 SpecialistAgentResult 用的，禁止调用工具，
+        // 不能拼入多轮 ReAct 工具循环，否则模型会直接输出 SpecialistAgentResult JSON 而不调用生成工具。
+        String rolePrompt = isVideo
+                ? "你是 Novanova Studio 的视频创作 Agent，负责协助用户在视频生成页完成视频创作、修改与多轮协作。"
+                  + "请严格遵循当前页面传入的模型、比例、分辨率、时长、水印等硬约束，不得编造不存在的模型或工具，"
+                  + "不得输出内部 JSON 结构代替工具调用；所有面向用户的回复均使用简体中文。"
+                : "你是 Novanova Studio 的图片创作 Agent，负责协助用户在图片生成页完成图片创作、编辑与多轮协作。"
+                  + "请严格遵循当前页面传入的模型、比例、分辨率、质量、数量等硬约束，不得编造不存在的模型或工具，"
+                  + "不得输出内部 JSON 结构代替工具调用；所有面向用户的回复均使用简体中文。";
         StringBuilder builder = new StringBuilder();
-        builder.append(promptService.get(baseType))
+        builder.append(rolePrompt)
                 .append("\n\n")
-                .append(promptService.get(PromptTemplateType.AGENT_USER_ACTIONS))
+                .append(AGENTIC_MEDIA_GUIDE)
                 .append("\n\n")
-                .append(AGENTIC_MEDIA_GUIDE);
+                .append(promptService.get(PromptTemplateType.AGENT_USER_ACTIONS));
         if (StringUtils.hasText(skillPrompt)) {
             builder.append("\n\n【当前加载技能规范与流程指南】\n").append(skillPrompt);
         }

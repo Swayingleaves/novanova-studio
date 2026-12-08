@@ -577,6 +577,10 @@ public class NovanovaProperties {
         @Valid
         private TencentCos tencentCos = new TencentCos();
 
+        /** 本地文件存储配置 */
+        @Valid
+        private LocalStorage localStorage = new LocalStorage();
+
         /**
          * 获取预签名读地址有效期配置。
          *
@@ -602,6 +606,51 @@ public class NovanovaProperties {
          */
         public TencentCos getTencentCos() {
             return tencentCos;
+        }
+
+        /**
+         * 获取本地文件存储配置。
+         *
+         * @return LocalStorage 本地文件存储配置
+         */
+        public LocalStorage getLocalStorage() {
+            return localStorage;
+        }
+
+        /**
+         * 设置本地文件存储配置。
+         *
+         * @param localStorage LocalStorage 本地文件存储配置
+         */
+        public void setLocalStorage(LocalStorage localStorage) {
+            this.localStorage = localStorage;
+        }
+
+        /**
+         * 本地文件存储配置。
+         */
+        public static class LocalStorage {
+
+            /** 本地存储根目录路径，所有上传对象和缩略图缓存均限制在该目录下 */
+            private String rootDir = "./volume/storage";
+
+            /**
+             * 获取本地存储根目录路径。
+             *
+             * @return String 本地存储根目录路径
+             */
+            public String getRootDir() {
+                return rootDir;
+            }
+
+            /**
+             * 设置本地存储根目录路径。
+             *
+             * @param rootDir String 本地存储根目录路径
+             */
+            public void setRootDir(String rootDir) {
+                this.rootDir = rootDir;
+            }
         }
 
         /**

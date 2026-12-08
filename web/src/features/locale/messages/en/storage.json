@@ -115,5 +115,6 @@
     "fileSort_smallest": "Size: smallest",
     "enterCloudflareR2Endpoint": "Enter the Cloudflare R2 S3 API endpoint",
     "enterCloudflareR2PublicURL": "Enter a public domain bound to the R2 bucket",
-    "cloudflareR2RequiresAPublicURL": "Cloudflare R2 requires a public base URL"
+    "cloudflareR2RequiresAPublicURL": "Cloudflare R2 requires a public base URL",
+    "enterValidLocalStoragePublicURL": "Enter a valid http:// or https:// public base URL, or leave blank to use the server default domain"
 }

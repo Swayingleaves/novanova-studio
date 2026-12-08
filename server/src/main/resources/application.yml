@@ -197,6 +197,9 @@ novanova:
       # 单个请求失败后的最大额外重试次数，SDK总尝试次数为该值加1
       max-error-retry: ${TENCENT_COS_MAX_ERROR_RETRY:3}
       # 读取超时在管理后台「超时设置」中配置，不再使用环境变量
+    local-storage:
+      # 本地存储根目录路径，容器部署时需将该目录映射到宿主机持久卷
+      root-dir: ${LOCAL_STORAGE_ROOT_DIR:./volume/storage}
 
   # ----------------------------------------------------------
   # AI 相关配置
