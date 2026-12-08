@@ -260,6 +260,46 @@ class WholeBookAdaptationPlannerTest {
                 List.of(episode("ep1", "第一集", 180), episode("ep5", "第五集", 180)), arcSlots, 180));
     }
 
+    /** 验证统一规划对事件取舍按 40 条装批，而素材归纳仍保持 60 条装批上限。 */
+    @Test
+    void shouldSplitAssignmentWith40LimitWhileKeeping60ForMaterials() {
+        List<StoryBibleRepository.Item> facts = events(60);
+        Strategy oneArcStrategy = strategy(List.of(new Arc("全书", "主线", List.of("material:0"), 6)));
+        List<Slot> slots = WholeBookAdaptationPlanner.slots("job-split", oneArcStrategy, 6);
+
+        List<WholeBookAdaptationPlanner.Unit> materialUnits = WholeBookAdaptationPlanner.materials(facts);
+        assertEquals(1, materialUnits.stream().filter(unit -> "material".equals(unit.stage())).count());
+
+        List<WholeBookAdaptationPlanner.Unit> planningUnits = WholeBookAdaptationPlanner.planning(
+                oneArcStrategy, slots, facts,
+                Map.of(0, facts.stream().map(StoryBibleRepository.Item::id).toList()));
+        List<WholeBookAdaptationPlanner.Unit> assignmentUnits = planningUnits.stream()
+                .filter(unit -> "assignment".equals(unit.stage())).toList();
+        assertEquals(2, assignmentUnits.size());
+        assertEquals(40, assignmentUnits.get(0).input().getJSONArray("factIds").size());
+        assertEquals(20, assignmentUnits.get(1).input().getJSONArray("factIds").size());
+    }
+
+    /** 验证部分缺失查找与补采按原批次顺序合并的逻辑。 */
+    @Test
+    void shouldFindMissingAndMergeSupplementAssignmentsInOrder() {
+        List<String> factIds = List.of("fact-a", "fact-b", "fact-c");
+        Assignment primary = new Assignment(List.of(
+                new Disposition("fact-a", "retain", "", "保留A"),
+                new Disposition("fact-c", "omit", "", "省略C")));
+        List<String> missing = WholeBookAdaptationPlanner.validatePartialAndFindMissing(
+                primary, factIds, Set.of("slot-1"));
+        assertEquals(List.of("fact-b"), missing);
+
+        Assignment supplement = new Assignment(List.of(
+                new Disposition("fact-b", "merge", "slot-1", "合并B")));
+        Assignment merged = WholeBookAdaptationPlanner.mergeAssignments(factIds, primary, supplement);
+        assertEquals(List.of("fact-a", "fact-b", "fact-c"),
+                merged.events().stream().map(Disposition::factId).toList());
+        assertDoesNotThrow(() -> WholeBookAdaptationPlanner.validateAssignment(
+                merged, Set.copyOf(factIds), Set.of("slot-1")));
+    }
+
     /** 构造一条内容完整、时长可被覆盖的分集。 */
     private ScriptDtos.EpisodeSummary episode(String id, String title, int duration) {
         return new ScriptDtos.EpisodeSummary(id, 1, title, "剧情摘要", "关键事件", "主要冲突",

@@ -13,17 +13,24 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.alibaba.fastjson2.JSON;
 import com.novanovastudio.agent.TokenBillingContext;
 import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.common.CreditAmounts;
 import com.novanovastudio.dto.TextBillingConfiguration;
 import com.novanovastudio.dto.TokenUsageSummary;
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * 文本模型按 Token 实时计费服务单元测试。
@@ -203,5 +210,182 @@ class TextTokenBillingServiceTest {
         assertEquals(0, CreditAmounts.of("0.03").compareTo(jobAcc.snapshot().consumedCredits()));
         assertTrue(reasonCaptor.getAllValues().get(1).contains("共 2 次调用"));
         assertTrue(reasonCaptor.getAllValues().get(1).contains("输入 2000"));
+    }
+
+    @Test
+    void shouldResolveDeepSeekPeakAndOffPeakRatesAcrossBoundaries() {
+        TextBillingConfiguration deepseekFlash = new TextBillingConfiguration(
+                new BigDecimal("2"),
+                new BigDecimal("8"),
+                new BigDecimal("0.04"),
+                null,
+                new TextBillingConfiguration.OffPeakPricing(
+                        true,
+                        "Asia/Shanghai",
+                        List.of(1, 2, 3, 4, 5),
+                        List.of(
+                                new TextBillingConfiguration.PeakWindow("09:00", "12:00"),
+                                new TextBillingConfiguration.PeakWindow("14:00", "18:00")
+                        ),
+                        new BigDecimal("1"),
+                        new BigDecimal("4"),
+                        new BigDecimal("0.02")));
+
+        // 2026-12-07 为周一：08:59 空闲、09:00 高峰、11:59 高峰、12:00 空闲、14:00 高峰、17:59 高峰、18:00 空闲
+        assertEquals(TextBillingConfiguration.BillingPeriod.OFF_PEAK,
+                deepseekFlash.resolveRatesAt(Instant.parse("2026-12-07T00:59:00Z")).period()); // 08:59 CST
+        assertEquals(TextBillingConfiguration.BillingPeriod.PEAK,
+                deepseekFlash.resolveRatesAt(Instant.parse("2026-12-07T01:00:00Z")).period()); // 09:00 CST
+        assertEquals(TextBillingConfiguration.BillingPeriod.PEAK,
+                deepseekFlash.resolveRatesAt(Instant.parse("2026-12-07T03:59:00Z")).period()); // 11:59 CST
+        assertEquals(TextBillingConfiguration.BillingPeriod.OFF_PEAK,
+                deepseekFlash.resolveRatesAt(Instant.parse("2026-12-07T04:00:00Z")).period()); // 12:00 CST
+        assertEquals(TextBillingConfiguration.BillingPeriod.PEAK,
+                deepseekFlash.resolveRatesAt(Instant.parse("2026-12-07T06:00:00Z")).period()); // 14:00 CST
+        assertEquals(TextBillingConfiguration.BillingPeriod.PEAK,
+                deepseekFlash.resolveRatesAt(Instant.parse("2026-12-07T09:59:00Z")).period()); // 17:59 CST
+        assertEquals(TextBillingConfiguration.BillingPeriod.OFF_PEAK,
+                deepseekFlash.resolveRatesAt(Instant.parse("2026-12-07T10:00:00Z")).period()); // 18:00 CST
+        // 周六 10:00 与 周日 15:00 全天空闲
+        assertEquals(TextBillingConfiguration.BillingPeriod.OFF_PEAK,
+                deepseekFlash.resolveRatesAt(Instant.parse("2026-12-05T02:00:00Z")).period()); // 周六 10:00 CST
+        assertEquals(TextBillingConfiguration.BillingPeriod.OFF_PEAK,
+                deepseekFlash.resolveRatesAt(Instant.parse("2026-12-06T07:00:00Z")).period()); // 周日 15:00 CST
+
+        // 验证实际计算：600k 非缓存 + 400k 缓存 + 500k 输出
+        // 高峰: (600_000*2 + 400_000*0.04 + 500_000*8)/1_000_000 = 1.2 + 0.016 + 4.0 = 5.216
+        assertEquals(0, CreditAmounts.of("5.216").compareTo(
+                billingService.calculateCredits(1_000_000L, 500_000L, 400_000L, deepseekFlash,
+                        Instant.parse("2026-12-07T02:00:00Z")))); // 周一 10:00 CST
+        // 空闲: (600_000*1 + 400_000*0.02 + 500_000*4)/1_000_000 = 0.6 + 0.008 + 2.0 = 2.608
+        assertEquals(0, CreditAmounts.of("2.608").compareTo(
+                billingService.calculateCredits(1_000_000L, 500_000L, 400_000L, deepseekFlash,
+                        Instant.parse("2026-12-07T12:00:00Z")))); // 周一 20:00 CST
+    }
+
+    @Test
+    void shouldSupportCustomWeekendDays24EndAndOffPeakCachedFallback() {
+        TextBillingConfiguration weekendPeak = new TextBillingConfiguration(
+                new BigDecimal("10"),
+                new BigDecimal("20"),
+                new BigDecimal("2"),
+                null,
+                new TextBillingConfiguration.OffPeakPricing(
+                        true,
+                        "Asia/Shanghai",
+                        List.of(6, 7),
+                        List.of(new TextBillingConfiguration.PeakWindow("22:00", "24:00")),
+                        new BigDecimal("3"),
+                        new BigDecimal("6"),
+                        null)); // 空闲缓存单价为空时回退使用空闲输入单价 3，而非高峰输入 10
+
+        // 周六 23:59 CST -> 命中 22:00-24:00 高峰
+        assertEquals(TextBillingConfiguration.BillingPeriod.PEAK,
+                weekendPeak.resolveRatesAt(Instant.parse("2026-12-05T15:59:00Z")).period());
+        // 周一 10:00 CST -> 空闲，缓存单价回退到空闲输入单价 3
+        TextBillingConfiguration.ResolvedRates offPeakRates =
+                weekendPeak.resolveRatesAt(Instant.parse("2026-12-07T02:00:00Z"));
+        assertEquals(TextBillingConfiguration.BillingPeriod.OFF_PEAK, offPeakRates.period());
+        assertEquals(0, CreditAmounts.of("3").compareTo(offPeakRates.cachedInputRate()));
+    }
+
+    @Test
+    void shouldUseInjectedClockForSettleEstimateBalanceAndFastjsonRoundTrip() {
+        TextBillingConfiguration config = new TextBillingConfiguration(
+                new BigDecimal("2"),
+                new BigDecimal("8"),
+                new BigDecimal("0.04"),
+                null,
+                new TextBillingConfiguration.OffPeakPricing(
+                        true,
+                        "Asia/Shanghai",
+                        List.of(1, 2, 3, 4, 5),
+                        List.of(new TextBillingConfiguration.PeakWindow("09:00", "12:00")),
+                        BigDecimal.ZERO,
+                        BigDecimal.ZERO,
+                        null));
+
+        // 1. 高峰时段（周一 10:00 CST）：按高峰计费且流水携带「高峰时段」
+        Clock peakClock = Clock.fixed(Instant.parse("2026-12-07T02:00:00Z"), ZoneId.of("Asia/Shanghai"));
+        TextTokenBillingService peakBillingService = new TextTokenBillingService(creditService, peakClock);
+        org.mockito.ArgumentCaptor<String> peakReason = org.mockito.ArgumentCaptor.forClass(String.class);
+        when(creditService.chargeTokenUsage(
+                eq(11L), eq("cfg-1"), eq("deepseek-flash"), eq("script"),
+                peakReason.capture(), anyString(), any(),
+                anyLong(), anyLong(), anyLong(), anyBoolean()))
+                .thenReturn(Mono.just(CreditAmounts.of("0.01")));
+        when(creditService.requirePositiveBalance(11L, "cfg-1", "剧本对话")).thenReturn(Mono.empty());
+
+        StepVerifier.create(peakBillingService.requirePositiveBalance(11L, "cfg-1", config, "剧本对话"))
+                .verifyComplete();
+        verify(creditService).requirePositiveBalance(11L, "cfg-1", "剧本对话");
+
+        var peakEstimate = peakBillingService.estimateRange(100_000L, 100_000L, 25_000L, 25_000L, config);
+        // 100k * 2 + 25k * 8 = 0.40
+        assertEquals(0, CreditAmounts.of("0.4").compareTo(peakEstimate.estimatedMaxCredits()));
+
+        TokenBillingContext peakCtx = new TokenBillingContext(11L, "script", "剧本对话", "req-peak", new TokenUsageAccumulator());
+        peakBillingService.settleCall(peakCtx, "cfg-1", "deepseek-flash", config, 1000L, 200L, 0L, false).block();
+        assertTrue(peakReason.getValue().contains("高峰时段"));
+
+        // 2. 空闲时段（周一 13:00 CST）且空闲单价全为 0：跳过余额校验、估算为 0
+        Clock offPeakClock = Clock.fixed(Instant.parse("2026-12-07T05:00:00Z"), ZoneId.of("Asia/Shanghai"));
+        TextTokenBillingService offPeakService = new TextTokenBillingService(creditService, offPeakClock);
+        StepVerifier.create(offPeakService.requirePositiveBalance(12L, "cfg-1", config, "剧本对话"))
+                .verifyComplete();
+        verify(creditService, never()).requirePositiveBalance(12L, "cfg-1", "剧本对话");
+        assertEquals(0, BigDecimal.ZERO.compareTo(
+                offPeakService.estimateRange(100_000L, 100_000L, 25_000L, 25_000L, config).estimatedMaxCredits()));
+
+        // 3. 当空闲单价 > 0 时，settleCall 流水携带「空闲时段」
+        TextBillingConfiguration paidOffPeak = new TextBillingConfiguration(
+                new BigDecimal("2"),
+                new BigDecimal("8"),
+                new BigDecimal("0.04"),
+                null,
+                new TextBillingConfiguration.OffPeakPricing(
+                        true,
+                        "Asia/Shanghai",
+                        List.of(1, 2, 3, 4, 5),
+                        List.of(new TextBillingConfiguration.PeakWindow("09:00", "12:00")),
+                        new BigDecimal("1"),
+                        new BigDecimal("4"),
+                        new BigDecimal("0.02")));
+        org.mockito.ArgumentCaptor<String> offPeakReason = org.mockito.ArgumentCaptor.forClass(String.class);
+        when(creditService.chargeTokenUsage(
+                eq(13L), eq("cfg-1"), eq("deepseek-flash"), eq("script"),
+                offPeakReason.capture(), anyString(), any(),
+                anyLong(), anyLong(), anyLong(), anyBoolean()))
+                .thenReturn(Mono.just(CreditAmounts.of("0.005")));
+        TokenBillingContext offPeakCtx = new TokenBillingContext(13L, "script", "剧本对话", "req-offpeak", new TokenUsageAccumulator());
+        offPeakService.settleCall(offPeakCtx, "cfg-1", "deepseek-flash", paidOffPeak, 1000L, 200L, 0L, false).block();
+        assertTrue(offPeakReason.getValue().contains("空闲时段"));
+
+        // 4. Fastjson2 往返序列化/反序列化
+        String json = JSON.toJSONString(paidOffPeak);
+        TextBillingConfiguration parsed = JSON.parseObject(json, TextBillingConfiguration.class);
+        assertTrue(parsed.offPeakPricing() != null && parsed.offPeakPricing().isEnabled());
+        assertEquals("Asia/Shanghai", parsed.offPeakPricing().timezone());
+        assertEquals(List.of(1, 2, 3, 4, 5), parsed.offPeakPricing().peakDaysOfWeek());
+        assertEquals(0, CreditAmounts.of("1").compareTo(parsed.offPeakPricing().effectiveInputRate()));
+        assertEquals(0, CreditAmounts.of("4").compareTo(parsed.offPeakPricing().effectiveOutputRate()));
+        assertEquals(0, CreditAmounts.of("0.02").compareTo(parsed.offPeakPricing().effectiveCachedInputRate()));
+
+        String zeroJson = JSON.toJSONString(TextBillingConfiguration.zero());
+        assertNull(JSON.parseObject(zeroJson, TextBillingConfiguration.class).offPeakPricing());
+    }
+
+    @Test
+    void shouldValidatePeakWindowTimeFormatStrictly() {
+        assertEquals(0, TextBillingConfiguration.PeakWindow.parseMinutes("00:00", false));
+        assertEquals(1440, TextBillingConfiguration.PeakWindow.parseMinutes("24:00", true));
+        assertThrows(IllegalArgumentException.class,
+                () -> TextBillingConfiguration.PeakWindow.parseMinutes("24:00", false));
+        assertThrows(IllegalArgumentException.class,
+                () -> TextBillingConfiguration.PeakWindow.parseMinutes("25:00", true));
+        assertThrows(IllegalArgumentException.class,
+                () -> TextBillingConfiguration.PeakWindow.parseMinutes("09:60", true));
+        assertThrows(IllegalArgumentException.class,
+                () -> TextBillingConfiguration.PeakWindow.parseMinutes("9:00", false));
     }
 }

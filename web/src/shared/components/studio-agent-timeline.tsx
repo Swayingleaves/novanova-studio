@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { CheckCircle2, ChevronRight, LoaderCircle, Sparkles, Wrench, XCircle } from "lucide-react";
 import type { AgentQuestionItem, AgentTimelineItem } from "@/features/canvas/api/agent";
+export { mergeTimelineItems, partitionTimelineByAssistantMessage, stripTrailingTimeline } from "@/shared/lib/agent-timeline";
 
 const TOOL_LABELS: Record<string, string> = {
     comic_get_workspace_summary: "读取分集与资产状态",
@@ -26,28 +27,6 @@ type StudioAgentTimelineProps = {
     items: AgentTimelineItem[];
     active?: boolean;
 };
-
-/** 按 kind="text" 的助手消息边界拆分持久化时间线，便于历史消息与挂起断点精确回显对应步骤。 */
-export function partitionTimelineByAssistantMessage(timeline: AgentTimelineItem[] | undefined) {
-    const byMessageId = new Map<string, AgentTimelineItem[]>();
-    const trailing: AgentTimelineItem[] = [];
-    if (!timeline?.length) {
-        return { byMessageId, trailing };
-    }
-    let buffer: AgentTimelineItem[] = [];
-    for (const item of timeline) {
-        if (item.kind === "text") {
-            if (item.id && buffer.length > 0) {
-                byMessageId.set(item.id, buffer);
-            }
-            buffer = [];
-            continue;
-        }
-        buffer.push(item);
-    }
-    trailing.push(...buffer);
-    return { byMessageId, trailing };
-}
 
 /** 面向漫剧与剧本工作室的主题化交错时间线（思考过程、工具批次与已确认决策摘要）。 */
 export function StudioAgentTimeline({ items, active = false }: StudioAgentTimelineProps) {

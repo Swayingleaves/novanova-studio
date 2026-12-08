@@ -8,12 +8,42 @@ export type StoryBibleCapacityConfiguration = {
     maximumSupplementCalls?: number | null;
 };
 
+/** 单日高峰时间段（左闭右开 [start, end)，24 小时制 HH:mm）。 */
+export type PeakTimeWindow = {
+    start: string;
+    end: string;
+};
+
+/** 高级分时段计费配置（默认关闭；开启后命中高峰星期与时段按基准单价，其余按空闲单价）。 */
+export type OffPeakPricingConfiguration = {
+    enabled: boolean;
+    timezone: string;
+    /** 高峰星期列表（ISO-8601：1=周一 .. 7=周日）。 */
+    peakDaysOfWeek: number[];
+    peakWindows: PeakTimeWindow[];
+    inputCreditsPerMillion: CreditAmount;
+    outputCreditsPerMillion: CreditAmount;
+    cachedInputCreditsPerMillion?: CreditAmount | null;
+};
+
+/** 当前计费时段类型。 */
+export type TextBillingPeriod = "standard" | "peak" | "off_peak";
+
+/** 按时刻解析后的生效计费单价。 */
+export type ResolvedTextBillingRate = {
+    period: TextBillingPeriod;
+    inputCreditsPerMillion: CreditAmount;
+    outputCreditsPerMillion: CreditAmount;
+    cachedInputCreditsPerMillion: CreditAmount | null;
+};
+
 /** 文本模型按 Token 实时计费配置（单位：积分 / 100 万 Token）。 */
 export type TextBillingConfiguration = {
     inputCreditsPerMillion: CreditAmount;
     outputCreditsPerMillion: CreditAmount;
     cachedInputCreditsPerMillion?: CreditAmount | null;
     storyBibleCapacity?: StoryBibleCapacityConfiguration | null;
+    offPeakPricing?: OffPeakPricingConfiguration | null;
 };
 
 /** 单次对话、草稿或任务返回的 Token 与积分消耗汇总。 */
@@ -45,6 +75,15 @@ export const DEFAULT_STORY_BIBLE_CAPACITY: Required<StoryBibleCapacityConfigurat
     maximumSupplementCalls: 10,
 };
 
+/** DeepSeek 官方默认高峰星期（北京时间周一至周五，不含法定节假日判断）。 */
+export const DEEPSEEK_PEAK_DAYS: number[] = [1, 2, 3, 4, 5];
+
+/** DeepSeek 官方默认高峰时间段（09:00-12:00、14:00-18:00）。 */
+export const DEEPSEEK_PEAK_WINDOWS: PeakTimeWindow[] = [
+    { start: "09:00", end: "12:00" },
+    { start: "14:00", end: "18:00" },
+];
+
 /** 创建空文本模型 Token 计费配置（免费）。 */
 export function createTextBillingConfiguration(): TextBillingConfiguration {
     return {
@@ -52,6 +91,117 @@ export function createTextBillingConfiguration(): TextBillingConfiguration {
         outputCreditsPerMillion: "0",
         cachedInputCreditsPerMillion: null,
         storyBibleCapacity: null,
+        offPeakPricing: null,
+    };
+}
+
+/** 构造默认 DeepSeek 峰谷规则（空闲单价按当前高峰基准单价的 50% 预填）。 */
+export function createDeepSeekOffPeakPricing(
+    base?: TextBillingConfiguration | null,
+): OffPeakPricingConfiguration {
+    const baseInput = creditAmount(base?.inputCreditsPerMillion ?? 0);
+    const baseOutput = creditAmount(base?.outputCreditsPerMillion ?? 0);
+    const hasBaseCached =
+        base?.cachedInputCreditsPerMillion !== null &&
+        base?.cachedInputCreditsPerMillion !== undefined &&
+        String(base.cachedInputCreditsPerMillion).trim() !== "";
+    return {
+        enabled: true,
+        timezone: "Asia/Shanghai",
+        peakDaysOfWeek: [...DEEPSEEK_PEAK_DAYS],
+        peakWindows: DEEPSEEK_PEAK_WINDOWS.map((window) => ({ ...window })),
+        inputCreditsPerMillion: baseInput.gt(0) ? creditText(baseInput.div(2)) : "0",
+        outputCreditsPerMillion: baseOutput.gt(0) ? creditText(baseOutput.div(2)) : "0",
+        cachedInputCreditsPerMillion: hasBaseCached
+            ? creditText(creditAmount(base!.cachedInputCreditsPerMillion!).div(2))
+            : null,
+    };
+}
+
+/** 解析严格 HH:mm 格式的时间为当日分钟数；allowEndOfDay 为 true 时支持 24:00。 */
+export function parsePeakTimeMinutes(value: string | null | undefined, allowEndOfDay = false): number | null {
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim();
+    const match = /^(\d{2}):(\d{2})$/.exec(trimmed);
+    if (!match) return null;
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    if (!Number.isInteger(hour) || !Number.isInteger(minute) || minute < 0 || minute > 59) {
+        return null;
+    }
+    if (hour === 24) {
+        return allowEndOfDay && minute === 0 ? 24 * 60 : null;
+    }
+    if (hour < 0 || hour > 23) return null;
+    const total = hour * 60 + minute;
+    if (allowEndOfDay && total <= 0) return null;
+    return total;
+}
+
+function formatMinutesAsHHmm(totalMinutes: number): string {
+    const hour = Math.floor(totalMinutes / 60);
+    const minute = totalMinutes % 60;
+    return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
+
+function normalizeOffPeakPricingConfiguration(
+    raw: OffPeakPricingConfiguration | null | undefined,
+): OffPeakPricingConfiguration | null {
+    if (!raw || !raw.enabled) {
+        return null;
+    }
+    const timezone = typeof raw.timezone === "string" && raw.timezone.trim()
+        ? raw.timezone.trim()
+        : "Asia/Shanghai";
+
+    const daySet = new Set<number>();
+    for (const day of raw.peakDaysOfWeek || []) {
+        const numericDay = Number(day);
+        if (Number.isInteger(numericDay) && numericDay >= 1 && numericDay <= 7) {
+            daySet.add(numericDay);
+        }
+    }
+    const peakDaysOfWeek = Array.from(daySet).sort((a, b) => a - b);
+
+    const parsedWindows: Array<{ startMin: number; endMin: number; window: PeakTimeWindow }> = [];
+    for (const window of raw.peakWindows || []) {
+        const startMin = parsePeakTimeMinutes(window?.start, false);
+        const endMin = parsePeakTimeMinutes(window?.end, true);
+        if (startMin !== null && endMin !== null && endMin > startMin) {
+            parsedWindows.push({
+                startMin,
+                endMin,
+                window: {
+                    start: formatMinutesAsHHmm(startMin),
+                    end: formatMinutesAsHHmm(endMin),
+                },
+            });
+        }
+    }
+    parsedWindows.sort((a, b) => (a.startMin - b.startMin) || (a.endMin - b.endMin));
+    const seenWindows = new Set<string>();
+    const peakWindows: PeakTimeWindow[] = [];
+    for (const item of parsedWindows) {
+        const key = `${item.window.start}-${item.window.end}`;
+        if (!seenWindows.has(key)) {
+            seenWindows.add(key);
+            peakWindows.push(item.window);
+        }
+    }
+
+    return {
+        enabled: true,
+        timezone,
+        peakDaysOfWeek,
+        peakWindows,
+        inputCreditsPerMillion: creditText(raw.inputCreditsPerMillion ?? 0),
+        outputCreditsPerMillion: creditText(raw.outputCreditsPerMillion ?? 0),
+        cachedInputCreditsPerMillion:
+            raw.cachedInputCreditsPerMillion !== null &&
+            raw.cachedInputCreditsPerMillion !== undefined &&
+            String(raw.cachedInputCreditsPerMillion).trim() !== ""
+                ? creditText(raw.cachedInputCreditsPerMillion)
+                : null,
     };
 }
 
@@ -90,21 +240,129 @@ export function normalizeTextBillingConfiguration(
                 ? creditText(configuration.cachedInputCreditsPerMillion)
                 : null,
         storyBibleCapacity: normalizedCapacity,
+        offPeakPricing: normalizeOffPeakPricingConfiguration(configuration.offPeakPricing),
     };
 }
 
-/** 判断文本模型是否配置了任何正数 Token 单价。 */
+const WEEKDAY_TO_ISO: Record<string, number> = {
+    Mon: 1,
+    Tue: 2,
+    Wed: 3,
+    Thu: 4,
+    Fri: 5,
+    Sat: 6,
+    Sun: 7,
+};
+
+function resolveZonedDayAndMinute(now: Date, timeZone: string): { dayOfWeek: number; minuteOfDay: number } {
+    const safeZone = timeZone?.trim() || "Asia/Shanghai";
+    let formatter: Intl.DateTimeFormat;
+    try {
+        formatter = new Intl.DateTimeFormat("en-US", {
+            timeZone: safeZone,
+            weekday: "short",
+            hour: "2-digit",
+            minute: "2-digit",
+            hourCycle: "h23",
+        });
+    } catch {
+        formatter = new Intl.DateTimeFormat("en-US", {
+            timeZone: "Asia/Shanghai",
+            weekday: "short",
+            hour: "2-digit",
+            minute: "2-digit",
+            hourCycle: "h23",
+        });
+    }
+    const parts = formatter.formatToParts(now);
+    const weekdayPart = parts.find((part) => part.type === "weekday")?.value || "Mon";
+    const rawHour = Number(parts.find((part) => part.type === "hour")?.value || 0);
+    const hour = rawHour === 24 ? 0 : rawHour;
+    const minute = Number(parts.find((part) => part.type === "minute")?.value || 0);
+    return {
+        dayOfWeek: WEEKDAY_TO_ISO[weekdayPart] ?? 1,
+        minuteOfDay: hour * 60 + minute,
+    };
+}
+
+function isPeakAtDate(offPeak: OffPeakPricingConfiguration, now: Date): boolean {
+    if (!offPeak.enabled || !offPeak.peakDaysOfWeek?.length || !offPeak.peakWindows?.length) {
+        return false;
+    }
+    const { dayOfWeek, minuteOfDay } = resolveZonedDayAndMinute(now, offPeak.timezone);
+    if (!offPeak.peakDaysOfWeek.includes(dayOfWeek)) {
+        return false;
+    }
+    return offPeak.peakWindows.some((window) => {
+        const startMin = parsePeakTimeMinutes(window?.start, false);
+        const endMin = parsePeakTimeMinutes(window?.end, true);
+        return startMin !== null && endMin !== null && endMin > startMin
+            && minuteOfDay >= startMin && minuteOfDay < endMin;
+    });
+}
+
+function normalizeNullableRate(value: CreditAmount | null | undefined): CreditAmount | null {
+    if (value === null || value === undefined || String(value).trim() === "") {
+        return null;
+    }
+    return creditText(value);
+}
+
+/** 按给定时刻解析文本模型当前生效的计费时段与三项单价。 */
+export function resolveActiveTextBillingRate(
+    billing: TextBillingConfiguration | null | undefined,
+    now: Date = new Date(),
+): ResolvedTextBillingRate {
+    const baseInput = creditText(billing?.inputCreditsPerMillion ?? 0);
+    const baseOutput = creditText(billing?.outputCreditsPerMillion ?? 0);
+    const baseCached = normalizeNullableRate(billing?.cachedInputCreditsPerMillion);
+    const offPeak = billing?.offPeakPricing;
+    if (!offPeak?.enabled) {
+        return {
+            period: "standard",
+            inputCreditsPerMillion: baseInput,
+            outputCreditsPerMillion: baseOutput,
+            cachedInputCreditsPerMillion: baseCached,
+        };
+    }
+    if (isPeakAtDate(offPeak, now)) {
+        return {
+            period: "peak",
+            inputCreditsPerMillion: baseInput,
+            outputCreditsPerMillion: baseOutput,
+            cachedInputCreditsPerMillion: baseCached,
+        };
+    }
+    return {
+        period: "off_peak",
+        inputCreditsPerMillion: creditText(offPeak.inputCreditsPerMillion ?? 0),
+        outputCreditsPerMillion: creditText(offPeak.outputCreditsPerMillion ?? 0),
+        cachedInputCreditsPerMillion: normalizeNullableRate(offPeak.cachedInputCreditsPerMillion),
+    };
+}
+
+function hasPositiveRateValues(rate: {
+    inputCreditsPerMillion: CreditAmount;
+    outputCreditsPerMillion: CreditAmount;
+    cachedInputCreditsPerMillion?: CreditAmount | null;
+}): boolean {
+    return (
+        creditAmount(rate.inputCreditsPerMillion || 0).greaterThan(0) ||
+        creditAmount(rate.outputCreditsPerMillion || 0).greaterThan(0) ||
+        (rate.cachedInputCreditsPerMillion !== null &&
+            rate.cachedInputCreditsPerMillion !== undefined &&
+            String(rate.cachedInputCreditsPerMillion).trim() !== "" &&
+            creditAmount(rate.cachedInputCreditsPerMillion).greaterThan(0))
+    );
+}
+
+/** 判断文本模型是否配置了任何正数 Token 单价（含启用中的空闲时段单价）。 */
 export function hasPositiveTextBillingRate(
     billing: TextBillingConfiguration | null | undefined,
 ): boolean {
     if (!billing) return false;
-    return (
-        creditAmount(billing.inputCreditsPerMillion).greaterThan(0) ||
-        creditAmount(billing.outputCreditsPerMillion).greaterThan(0) ||
-        (billing.cachedInputCreditsPerMillion !== null &&
-            billing.cachedInputCreditsPerMillion !== undefined &&
-            creditAmount(billing.cachedInputCreditsPerMillion).greaterThan(0))
-    );
+    if (hasPositiveRateValues(billing)) return true;
+    return Boolean(billing.offPeakPricing?.enabled && hasPositiveRateValues(billing.offPeakPricing));
 }
 
 /** 从 modelCosts 列表中查找指定模型的文本 Token 计费配置。 */
@@ -117,22 +375,54 @@ export function resolveModelTextBillingConfiguration(
     return entry?.textBillingConfiguration ?? null;
 }
 
-/** 格式化每百万 Token 积分单价展示文案。 */
+/** 格式化分时段规则摘要（供模型选择器提示与后台实时预览使用）。 */
+export function formatOffPeakScheduleSummary(
+    offPeak: OffPeakPricingConfiguration | null | undefined,
+): string {
+    if (!offPeak?.enabled) return "";
+    const tzLabel = offPeak.timezone === "Asia/Shanghai" ? "北京时间" : (offPeak.timezone || "Asia/Shanghai");
+    const dayNames = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+    const days = [...new Set((offPeak.peakDaysOfWeek || []).filter((d) => d >= 1 && d <= 7))].sort((a, b) => a - b);
+    let daysText = "无高峰日";
+    if (days.length === 7) {
+        daysText = "每天";
+    } else if (days.length === 5 && days.every((d, i) => d === i + 1)) {
+        daysText = "周一至周五";
+    } else if (days.length > 0) {
+        daysText = days.map((d) => dayNames[d - 1]).join("、");
+    }
+    const windowsText = (offPeak.peakWindows || [])
+        .filter((w) => w?.start && w?.end)
+        .map((w) => `${w.start}-${w.end}`)
+        .join("、");
+    if (!days.length || !windowsText) {
+        return `${tzLabel} 全天空闲`;
+    }
+    return `${tzLabel} ${daysText} ${windowsText} 高峰，其余空闲`;
+}
+
+/** 格式化每百万 Token 积分单价展示文案（支持高峰/空闲分时段前缀）。 */
 export function formatTextBillingRate(
     billing: TextBillingConfiguration | null | undefined,
+    now: Date = new Date(),
 ): string {
-    if (!hasPositiveTextBillingRate(billing) || !billing) {
+    if (!billing) {
         return "免费";
     }
-    const inputText = creditText(billing.inputCreditsPerMillion || 0);
-    const outputText = creditText(billing.outputCreditsPerMillion || 0);
+    const resolved = resolveActiveTextBillingRate(billing, now);
+    const prefix = resolved.period === "peak" ? "高峰 · " : resolved.period === "off_peak" ? "空闲 · " : "";
+    if (!hasPositiveRateValues(resolved)) {
+        return `${prefix}免费`;
+    }
+    const inputText = creditText(resolved.inputCreditsPerMillion || 0);
+    const outputText = creditText(resolved.outputCreditsPerMillion || 0);
     const cachedText =
-        billing.cachedInputCreditsPerMillion !== null &&
-        billing.cachedInputCreditsPerMillion !== undefined &&
-        String(billing.cachedInputCreditsPerMillion).trim() !== ""
-            ? ` · 缓存 ${creditText(billing.cachedInputCreditsPerMillion)}`
+        resolved.cachedInputCreditsPerMillion !== null &&
+        resolved.cachedInputCreditsPerMillion !== undefined &&
+        String(resolved.cachedInputCreditsPerMillion).trim() !== ""
+            ? ` · 缓存 ${creditText(resolved.cachedInputCreditsPerMillion)}`
             : "";
-    return `输入 ${inputText} / 输出 ${outputText}${cachedText} 积分 / 100万 Token`;
+    return `${prefix}输入 ${inputText} / 输出 ${outputText}${cachedText} 积分 / 100万 Token`;
 }
 
 /** 格式化 Token 数量（例如 1,250 或 12.5k）。 */

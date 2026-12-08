@@ -19,7 +19,12 @@ import {
 } from "@/services/api/comic-drama";
 import { listSkills, type SkillOption } from "@/services/api/server";
 import { AgentQuestionCard } from "@/shared/components/agent-question-card";
-import { partitionTimelineByAssistantMessage, StudioAgentTimeline } from "@/shared/components/studio-agent-timeline";
+import {
+    mergeTimelineItems,
+    partitionTimelineByAssistantMessage,
+    stripTrailingTimeline,
+    StudioAgentTimeline,
+} from "@/shared/components/studio-agent-timeline";
 import { useProjectAgentSSE } from "@/shared/hooks/use-project-agent-sse";
 import { StreamingReplyBubble } from "@/features/generation/components/streaming-reply-bubble";
 import {
@@ -120,6 +125,8 @@ export function ComicDramaAgentPanel({
     const [suggestionStates, setSuggestionStates] = useState<Record<string, "running" | "done">>({});
     const scrollRef = useRef<HTMLDivElement>(null);
     const workspaceDirtyRef = useRef(false);
+    const trailingHistoryTimelineRef = useRef<AgentTimelineItem[]>([]);
+    const resumingHistoryTurnRef = useRef(false);
 
     const projectId = workspace?.projectId;
 
@@ -146,10 +153,15 @@ export function ComicDramaAgentPanel({
             }
         },
         onTaskComplete: ({ messageId, text, tokenUsage, timeline }) => {
+            const mergedTimeline = resumingHistoryTurnRef.current
+                ? mergeTimelineItems(trailingHistoryTimelineRef.current, timeline)
+                : timeline;
+            resumingHistoryTurnRef.current = false;
+            setHistoryTimeline((prev) => stripTrailingTimeline(prev));
             const assistantId = messageId || `local_a_${Date.now()}`;
             const meta = JSON.stringify({
                 tokenUsage: tokenUsage ?? undefined,
-                timeline,
+                timeline: mergedTimeline,
             });
             setAnimatingMsgId(assistantId);
             setMessages((prev) => [
@@ -171,18 +183,24 @@ export function ComicDramaAgentPanel({
             }
         },
         onCanceled: (stoppedMsg, timeline) => {
+            const mergedTimeline = resumingHistoryTurnRef.current
+                ? mergeTimelineItems(trailingHistoryTimelineRef.current, timeline)
+                : timeline;
+            resumingHistoryTurnRef.current = false;
+            setHistoryTimeline((prev) => stripTrailingTimeline(prev));
             setMessages((prev) => [
                 ...prev,
                 {
                     id: `local_cancel_${Date.now()}`,
                     role: "assistant",
                     text: stoppedMsg || "已停止生成。",
-                    meta: JSON.stringify({ timeline }),
+                    meta: JSON.stringify({ timeline: mergedTimeline }),
                     createdAt: new Date().toISOString(),
                 },
             ]);
         },
         onError: (err) => {
+            resumingHistoryTurnRef.current = false;
             message.error(err || `${assistantName}执行失败`);
         },
     });
@@ -192,6 +210,7 @@ export function ComicDramaAgentPanel({
         () => partitionTimelineByAssistantMessage(historyTimeline),
         [historyTimeline],
     );
+    trailingHistoryTimelineRef.current = historyTimelineGroups.trailing;
 
     const refreshSkills = useCallback(async () => {
         setSkillLoading(true);
@@ -373,6 +392,8 @@ export function ComicDramaAgentPanel({
         setQuickMenuOpen(false);
         setPendingQuestion(null);
         workspaceDirtyRef.current = false;
+        resumingHistoryTurnRef.current = false;
+        setHistoryTimeline((prev) => stripTrailingTimeline(prev));
 
         const optimisticUser: ComicDramaAgentHistoryMessage = {
             id: `local_u_${Date.now()}`,
@@ -411,6 +432,7 @@ export function ComicDramaAgentPanel({
         skipped: boolean,
     ) => {
         if (!projectId || !sessionId || !pendingQuestion || submittingQuestion) return;
+        resumingHistoryTurnRef.current = trailingHistoryTimelineRef.current.length > 0;
         setSubmittingQuestion(true);
         try {
             await resumeQuestion(() =>
@@ -428,6 +450,7 @@ export function ComicDramaAgentPanel({
                 }),
             );
         } catch (error) {
+            resumingHistoryTurnRef.current = false;
             message.error(error instanceof Error ? error.message : `${assistantName}恢复执行失败`);
         } finally {
             setSubmittingQuestion(false);
@@ -442,6 +465,7 @@ export function ComicDramaAgentPanel({
             setSessionId(sid);
             bindSession(sid);
             setMessages([]);
+            resumingHistoryTurnRef.current = false;
             setHistoryTimeline([]);
             setSelectedSkills([]);
             setPersistedSkillIds([]);

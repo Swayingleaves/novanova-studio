@@ -23,6 +23,7 @@ import com.novanovastudio.ai.AiTaskExecutionContext;
 import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskSources;
 import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.ai.ThinkingEffortSupport;
 import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.ai.VideoGenerationConstraintSupport;
@@ -2127,10 +2128,10 @@ public class AiTaskService {
      * 规范化思考强度。
      *
      * @param effort String 模型配置中的强度
-     * @return String high或max
+     * @return String default/low/medium/high/max
      */
     private String reasoningEffort(String effort) {
-        return "max".equals(effort) ? "max" : "high";
+        return ThinkingEffortSupport.normalizeOrDefault(effort);
     }
 
     /**

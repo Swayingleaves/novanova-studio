@@ -95,6 +95,19 @@ public class EpisodeBodiesController {
     }
 
     /**
+     * 列出项目最近的分集正文批量任务（最新在前），用于在助手中回显历史任务卡片。
+     *
+     * @param request 项目标识
+     * @param httpRequest 当前HTTP请求
+     * @return 任务列表
+     */
+    @PostMapping("/list")
+    public Mono<ApiResponse<List<EpisodeBodiesDtos.Job>>> list(@Valid @RequestBody EpisodeBodiesDtos.ProjectRequest request,
+                                                                ServerHttpRequest httpRequest) {
+        return execute("查询分集正文批量列表", httpRequest, request, episodeBodiesService.list(request.projectId()));
+    }
+
+    /**
      * 从失败或取消处继续，只重做未完成的分集。
      *
      * @param request 项目与任务标识

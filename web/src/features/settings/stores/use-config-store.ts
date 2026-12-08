@@ -20,7 +20,7 @@ import { refreshModelConfigurationSnapshot } from "../lib/model-configuration-re
 
 import type { TextBillingConfiguration } from "@/shared/lib/token-billing";
 
-export type { StoryBibleCapacityConfiguration, TextBillingConfiguration } from "@/shared/lib/token-billing";
+export type { OffPeakPricingConfiguration, PeakTimeWindow, StoryBibleCapacityConfiguration, TextBillingConfiguration } from "@/shared/lib/token-billing";
 
 export type ApiCallFormat = "openai" | "openrouter" | "nana" | "newapi" | "evolink" | "gemini" | "agnes" | "anthropic" | "seedance" | "minimax" | "custom";
 export type ModelCapability = "image" | "video" | "text" | "audio";

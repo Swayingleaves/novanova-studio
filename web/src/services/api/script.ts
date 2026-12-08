@@ -120,6 +120,11 @@ export function latestEpisodeBodies(projectId: string) {
     return serverPost<EpisodeBodiesJob | undefined>(`${EPISODE_BODIES_PATH}/latest`, { projectId }, { allowEmpty: true });
 }
 
+/** 列出项目最近的正文批量任务（最新在前），用于助手保留历史进度卡片。 */
+export function listEpisodeBodies(projectId: string) {
+    return serverPost<EpisodeBodiesJob[]>(`${EPISODE_BODIES_PATH}/list`, { projectId });
+}
+
 /** 从失败或取消处继续，已完成分集保留，只重做未完成分集且不重复扣费。 */
 export function retryEpisodeBodies(projectId: string, jobId: string) {
     return serverPost<EpisodeBodiesJob>(`${EPISODE_BODIES_PATH}/retry`, { projectId, jobId });

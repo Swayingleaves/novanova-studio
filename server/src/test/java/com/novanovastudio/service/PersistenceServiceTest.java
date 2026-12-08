@@ -832,7 +832,17 @@ class PersistenceServiceTest {
 
         Assertions.assertNotNull(created);
         Assertions.assertTrue(created.thinkingEnabled());
-        Assertions.assertEquals("high", created.reasoningEffort());
+        Assertions.assertEquals("default", created.reasoningEffort());
+
+        for (String effort : List.of("default", "low", "medium", "high", "max")) {
+            PersistenceDtos.ModelConfig accepted = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+                    "channel-1", "deepseek-chat", "text", java.util.List.of(), 0, java.math.BigDecimal.valueOf(0), true, effort)).block();
+            Assertions.assertNotNull(accepted);
+            Assertions.assertEquals(effort, accepted.reasoningEffort());
+        }
+
+        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+                "channel-1", "deepseek-chat", "text", java.util.List.of(), 0, java.math.BigDecimal.valueOf(0), true, "ultra")).block());
     }
 
     /** 视频模型的按秒计费单位应在创建、更新和查询间完整往返。 */

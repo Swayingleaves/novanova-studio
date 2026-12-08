@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import com.novanovastudio.common.CreditAmounts;
 
 import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentScopeModelFactory;
 import com.novanovastudio.agent.TokenEstimator;
@@ -23,6 +24,7 @@ import com.novanovastudio.repository.WholeBookAdaptationRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.task.NovelAdaptationQueue;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -97,6 +99,9 @@ public class WholeBookAdaptationService {
 
     /** 流水线队列，延迟获取避免与执行器形成循环依赖。 */
     private final ObjectProvider<NovelAdaptationQueue> queueProvider;
+
+    /** 执行器，延迟获取用于读取并行执行中的单元状态。 */
+    private final ObjectProvider<WholeBookAdaptationRunner> runnerProvider;
 
     /**
      * 免费报价：锁定全部已确认事实后规划素材与策略单元，给出调用次数与预扣积分。
@@ -248,9 +253,16 @@ public class WholeBookAdaptationService {
                             "统一规划尚未生成，请先确认集数并等待规划完成"));
                 }
                 return novelAdaptationRepository.listJobDrafts(job.id()).collectList().flatMap(drafts -> {
+                    Map<String, Integer> unitOrder = new LinkedHashMap<>();
+                    for (WholeBookAdaptationRepository.Unit unit : units) {
+                        if (unit.draftId() != null) {
+                            unitOrder.put(unit.draftId(), unit.sequence());
+                        }
+                    }
                     List<String> draftIds = drafts.stream()
                             .filter(draft -> "pending".equals(draft.status()))
                             .filter(draft -> !MATERIAL_STAGES.contains(draft.stage()))
+                            .sorted(Comparator.comparingInt(draft -> unitOrder.getOrDefault(draft.draftId(), Integer.MAX_VALUE)))
                             .map(NovelAdaptationDtos.JobDraft::draftId).toList();
                     if (draftIds.isEmpty()) {
                         return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
@@ -388,11 +400,20 @@ public class WholeBookAdaptationService {
                                 })));
     }
 
-    /** 读取属于当前用户可访问项目的任务。 */
+    private Set<String> runningUnitKeys(String jobId) {
+        if (runnerProvider == null || jobId == null || jobId.isBlank()) {
+            return Set.of();
+        }
+        WholeBookAdaptationRunner runner = runnerProvider.getIfAvailable();
+        return runner == null ? Set.of() : runner.runningUnitKeys(jobId);
+    }
+
+    /** 读取属于当前用户可访问项目的全书改编任务（排除逐集正文阶段）。 */
     private Mono<NovelAdaptationJobRepository.Job> requireJob(String projectId, String jobId) {
         return scriptService.getProject(projectId)
                 .then(jobRepository.find(jobId))
-                .filter(job -> projectId.equals(job.projectId()))
+                .filter(job -> projectId.equals(job.projectId())
+                        && !EpisodeBodiesService.PHASE_BODIES.equals(job.phase()))
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "改编任务不存在")));
     }
 
@@ -411,11 +432,135 @@ public class WholeBookAdaptationService {
         int processed = (int) units.stream().filter(unit -> unit.output() != null).count();
         List<Slot> slots = workflow == null ? List.of() : workflow.slots();
         BigDecimal refunded = BigDecimal.ZERO;
+        List<WholeBookAdaptationDtos.UnitProgress> unitProgresses = buildUnitProgresses(job, slots, units);
         return new WholeBookAdaptationDtos.View(job.id(), job.phase(), job.stage(), job.status(),
                 units.isEmpty() ? job.totalUnits() : units.size(), processed, job.credits(), refunded,
                 job.errorMessage(), workflow == null ? 0L : workflow.revision(),
                 job.retryCount(), job.settings().toJavaObject(WholeBookAdaptationDtos.Options.class),
-                strategyOf(units), slots.size(), slots, workflow == null);
+                strategyOf(units), slots.size(), slots, workflow == null,
+                Objects.toString(job.createdAt(), null), unitProgresses);
+    }
+
+    /** 构造全书改编每个工作单元的实时进度与 Token/积分消耗明细。 */
+    private List<WholeBookAdaptationDtos.UnitProgress> buildUnitProgresses(
+            NovelAdaptationJobRepository.Job job,
+            List<Slot> slots,
+            List<WholeBookAdaptationRepository.Unit> units) {
+        if (units == null || units.isEmpty()) {
+            return List.of();
+        }
+        List<WholeBookAdaptationDtos.UnitProgress> result = new ArrayList<>(units.size());
+        Map<String, Integer> stageOrdinals = new LinkedHashMap<>();
+        Map<String, Long> stageTotals = new LinkedHashMap<>();
+        for (WholeBookAdaptationRepository.Unit u : units) {
+            stageTotals.merge(u.phase() + ":" + u.stage(), 1L, Long::sum);
+        }
+        Set<String> runningKeys = "running".equals(job.status()) ? runningUnitKeys(job.id()) : Set.of();
+        boolean markedCurrentIncomplete = false;
+        for (WholeBookAdaptationRepository.Unit unit : units) {
+            String stageKey = unit.phase() + ":" + unit.stage();
+            int ordinal = stageOrdinals.merge(stageKey, 1, Integer::sum);
+            long stageTotal = stageTotals.getOrDefault(stageKey, 1L);
+
+            String status;
+            if (unit.output() != null) {
+                status = "completed";
+            } else if ("running".equals(job.status())) {
+                if (!runningKeys.isEmpty()) {
+                    status = runningKeys.contains(unit.key()) ? "running" : "pending";
+                } else if (!markedCurrentIncomplete) {
+                    status = "running";
+                    markedCurrentIncomplete = true;
+                } else {
+                    status = "pending";
+                }
+            } else if (!markedCurrentIncomplete && "failed".equals(job.status())) {
+                status = "failed";
+                markedCurrentIncomplete = true;
+            } else {
+                status = "pending";
+            }
+
+            String label = formatWholeBookUnitLabel(unit, ordinal, stageTotal, slots);
+            String detail = formatWholeBookUnitDetail(unit, status);
+
+            JSONObject usage = unit.output() == null ? null : unit.output().getJSONObject("_usage");
+            BigDecimal consumedCredits = BigDecimal.ZERO;
+            long inputTokens = 0L;
+            long outputTokens = 0L;
+            long totalTokens = 0L;
+            if (usage != null) {
+                BigDecimal rawCredits = usage.getBigDecimal("consumedCredits");
+                if (rawCredits != null) {
+                    consumedCredits = CreditAmounts.of(rawCredits);
+                }
+                inputTokens = Math.max(0L, usage.getLongValue("inputTokens"));
+                outputTokens = Math.max(0L, usage.getLongValue("outputTokens"));
+                totalTokens = Math.max(inputTokens + outputTokens, usage.getLongValue("totalTokens"));
+            }
+            result.add(new WholeBookAdaptationDtos.UnitProgress(
+                    unit.key(), unit.phase(), unit.stage(), label, status,
+                    consumedCredits, inputTokens, outputTokens, totalTokens, detail));
+        }
+        return result;
+    }
+
+    private String formatWholeBookUnitLabel(WholeBookAdaptationRepository.Unit unit,
+                                            int ordinal,
+                                            long stageTotal,
+                                            List<Slot> slots) {
+        String stage = unit.stage() == null ? "" : unit.stage();
+        JSONObject input = unit.input();
+        return switch (stage) {
+            case STAGE_MATERIAL -> {
+                JSONArray factIds = input == null ? null : input.getJSONArray("factIds");
+                int factCount = factIds == null ? 0 : factIds.size();
+                yield factCount > 0 ? ("素材提炼 " + ordinal + "（" + factCount + " 条事实）") : ("素材提炼 " + ordinal);
+            }
+            case "summary" -> stageTotal > 1 ? ("素材归纳 " + ordinal) : "素材归纳";
+            case STAGE_STRATEGY -> "全书策略归纳";
+            case "overview" -> "故事概览草稿";
+            case "outline" -> "故事大纲草稿";
+            case "characters" -> stageTotal > 1 ? ("人物设定批次 " + ordinal) : "人物设定草稿";
+            case "locations" -> stageTotal > 1 ? ("世界观与地点批次 " + ordinal) : "世界观与地点草稿";
+            case "assignment" -> {
+                int arcIndex = input == null ? 0 : input.getIntValue("arcIndex", 0);
+                JSONArray factIds = input == null ? null : input.getJSONArray("factIds");
+                int factCount = factIds == null ? 0 : factIds.size();
+                yield "事件取舍 · 阶段 " + (arcIndex + 1) + (factCount > 0 ? ("（" + factCount + " 条）") : "");
+            }
+            case STAGE_EPISODE_PLAN -> {
+                int arcIndex = input == null ? 0 : input.getIntValue("arcIndex", 0);
+                List<Slot> arcSlots = slots == null ? List.of() : slots.stream()
+                        .filter(slot -> slot.arcIndex() == arcIndex).toList();
+                if (!arcSlots.isEmpty()) {
+                    int firstEp = arcSlots.getFirst().episodeNumber();
+                    int lastEp = arcSlots.getLast().episodeNumber();
+                    String range = firstEp == lastEp ? ("第 " + firstEp + " 集") : ("第 " + firstEp + "~" + lastEp + " 集");
+                    yield "逐集规划 · 阶段 " + (arcIndex + 1) + "（" + range + "）";
+                }
+                yield "逐集规划 · 阶段 " + (arcIndex + 1);
+            }
+            case "relations" -> "人物关系";
+            default -> stage;
+        };
+    }
+
+    private String formatWholeBookUnitDetail(WholeBookAdaptationRepository.Unit unit, String status) {
+        return switch (status) {
+            case "completed" -> {
+                if (STAGE_STRATEGY.equals(unit.stage()) && unit.output() != null) {
+                    JSONArray arcs = unit.output().getJSONArray("arcs");
+                    if (arcs != null && !arcs.isEmpty()) {
+                        yield "划分 " + arcs.size() + " 个故事阶段";
+                    }
+                }
+                yield unit.draftId() != null ? "草稿已生成" : "已完成";
+            }
+            case "running" -> "正在生成";
+            case "failed" -> "执行失败";
+            default -> "等待执行";
+        };
     }
 
     /** 提取已成功保存的全书策略。 */

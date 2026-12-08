@@ -26,6 +26,7 @@ import com.novanovastudio.ai.AiProviderAdapterRegistry;
 import com.novanovastudio.ai.AiRequestBodySupport;
 import com.novanovastudio.ai.AiTaskSources;
 import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.ai.ThinkingEffortSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -1256,7 +1257,8 @@ public class AgentTaskOrchestrator {
         }
         body.put("thinking", Map.of("type", configuration.enabled() ? "enabled" : "disabled"));
         if (configuration.enabled()) {
-            body.put("reasoning_effort", configuration.reasoningEffort());
+            ThinkingEffortSupport.openAiReasoningEffort(configuration.reasoningEffort())
+                    .ifPresent(effort -> body.put("reasoning_effort", effort));
         }
     }
 
@@ -1790,8 +1792,14 @@ public class AgentTaskOrchestrator {
      * @param effort String 模型配置中的强度
      * @return String high或max
      */
+    /**
+     * 规范化模型思考强度配置，非法或空值回退为 default。
+     *
+     * @param effort String 原始思考强度
+     * @return String default/low/medium/high/max
+     */
     private String reasoningEffort(String effort) {
-        return "max".equals(effort) ? "max" : "high";
+        return ThinkingEffortSupport.normalizeOrDefault(effort);
     }
 
     /**

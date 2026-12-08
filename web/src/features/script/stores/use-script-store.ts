@@ -25,6 +25,7 @@ import {
 import { createScriptSaveScheduler } from "../services/script-save-scheduler";
 import type {
     CharacterRelation,
+    EpisodeBodiesJob,
     EpisodeDetail,
     MutationResult,
     OutlineSection,
@@ -39,6 +40,7 @@ import type {
     ScriptVersionSummary,
     StoryBibleJob,
     StoryEvent,
+    WholeBookAdaptationJob,
     WorldItem,
     WorldSetting,
 } from "../types";
@@ -61,6 +63,12 @@ type ScriptStore = {
     pendingNovelAction: PendingNovelAction | null;
     /** 当前项目的故事知识库实时分析任务进度（供中间面板与右侧 Nana 助手共享，新建对话可重新展示）。 */
     storyBibleJob: StoryBibleJob | null;
+    /** 当前项目的全书改编实时任务进度（供中间面板与右侧 Nana 助手共享）。 */
+    wholeBookJob: WholeBookAdaptationJob | null;
+    /** 当前项目的分集正文批量实时任务进度（供中间面板与右侧 Nana 助手共享）。 */
+    episodeBodiesJob: EpisodeBodiesJob | null;
+    /** 当前项目最近的分集正文批量历史任务列表（最新在前，用于在 Nana 助手中保留多条历史卡片）。 */
+    episodeBodiesJobs: EpisodeBodiesJob[];
     /** 小说三大板块（原文 / 世界知识库 / 小说拆解）的自动刷新信号，由 Nana 工具执行完成后触发。 */
     novelRefreshKeys: Record<NovelRefreshDomain, number>;
     /** AI 剧本助手抽屉是否展开。分集卡片、大纲工作区和人物设定都从这里唤起同一个助手。 */
@@ -93,6 +101,9 @@ type ScriptStore = {
     setAssistantModel: (model: string) => void;
     setPendingNovelAction: (action: PendingNovelAction | null) => void;
     setStoryBibleJob: (job: StoryBibleJob | null) => void;
+    setWholeBookJob: (job: WholeBookAdaptationJob | null) => void;
+    setEpisodeBodiesJob: (job: EpisodeBodiesJob | null) => void;
+    setEpisodeBodiesJobs: (jobs: EpisodeBodiesJob[]) => void;
     bumpNovelRefresh: (domain: NovelRefreshDomain) => void;
     setAssistantOpen: (open: boolean) => void;
     replaceDrafts: (drafts: ScriptAiDraft[]) => void;
@@ -146,6 +157,9 @@ export const useScriptStore = create<ScriptStore>()((set, get) => ({
     assistantModel: "",
     pendingNovelAction: null,
     storyBibleJob: null,
+    wholeBookJob: null,
+    episodeBodiesJob: null,
+    episodeBodiesJobs: [],
     novelRefreshKeys: { source: 0, storyBible: 0, adaptation: 0 },
     assistantOpen: false,
     loading: false,
@@ -171,7 +185,7 @@ export const useScriptStore = create<ScriptStore>()((set, get) => ({
         const loadGeneration = ++projectLoadGeneration;
         saveScheduler.reset();
         localOnlyEpisodeIds.clear();
-        set({ project: null, loading: true, error: "", saveStatus: "idle", saveError: "", hasUnsaved: false, episodes: {}, drafts: [], versions: [], aiTarget: null, pendingNovelAction: null, storyBibleJob: null, novelRefreshKeys: { source: 0, storyBible: 0, adaptation: 0 } });
+        set({ project: null, loading: true, error: "", saveStatus: "idle", saveError: "", hasUnsaved: false, episodes: {}, drafts: [], versions: [], aiTarget: null, pendingNovelAction: null, storyBibleJob: null, wholeBookJob: null, episodeBodiesJob: null, episodeBodiesJobs: [], novelRefreshKeys: { source: 0, storyBible: 0, adaptation: 0 } });
         try {
             const project = await getScriptProject(projectId);
             if (loadGeneration === projectLoadGeneration) set({ project, loading: false });
@@ -407,6 +421,21 @@ export const useScriptStore = create<ScriptStore>()((set, get) => ({
     setAssistantModel: (assistantModel) => set({ assistantModel }),
     setPendingNovelAction: (pendingNovelAction) => set({ pendingNovelAction }),
     setStoryBibleJob: (storyBibleJob) => set({ storyBibleJob }),
+    setWholeBookJob: (wholeBookJob) => set({ wholeBookJob }),
+    setEpisodeBodiesJob: (episodeBodiesJob) => set((state) => {
+        if (!episodeBodiesJob) {
+            return { episodeBodiesJob: null };
+        }
+        const exists = state.episodeBodiesJobs.some((item) => item.jobId === episodeBodiesJob.jobId);
+        const episodeBodiesJobs = exists
+            ? state.episodeBodiesJobs.map((item) => (item.jobId === episodeBodiesJob.jobId ? episodeBodiesJob : item))
+            : [episodeBodiesJob, ...state.episodeBodiesJobs];
+        return { episodeBodiesJob, episodeBodiesJobs };
+    }),
+    setEpisodeBodiesJobs: (episodeBodiesJobs) => set({
+        episodeBodiesJobs,
+        episodeBodiesJob: episodeBodiesJobs[0] || null,
+    }),
     bumpNovelRefresh: (domain) => set((state) => ({
         novelRefreshKeys: {
             ...state.novelRefreshKeys,
@@ -433,7 +462,7 @@ export const useScriptStore = create<ScriptStore>()((set, get) => ({
         projectListLoadGeneration += 1;
         saveScheduler.reset();
         localOnlyEpisodeIds.clear();
-        set({ projects: [], projectTotal: 0, project: null, episodes: {}, drafts: [], versions: [], aiTarget: null, pendingNovelAction: null, storyBibleJob: null, novelRefreshKeys: { source: 0, storyBible: 0, adaptation: 0 }, assistantOpen: false, loading: false, error: "", saveStatus: "idle", saveError: "", hasUnsaved: false });
+        set({ projects: [], projectTotal: 0, project: null, episodes: {}, drafts: [], versions: [], aiTarget: null, pendingNovelAction: null, storyBibleJob: null, wholeBookJob: null, episodeBodiesJob: null, episodeBodiesJobs: [], novelRefreshKeys: { source: 0, storyBible: 0, adaptation: 0 }, assistantOpen: false, loading: false, error: "", saveStatus: "idle", saveError: "", hasUnsaved: false });
     },
 }));
 

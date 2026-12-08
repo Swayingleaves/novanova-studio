@@ -13,6 +13,7 @@ import { currentWebsiteLocale, currentLanguageTag } from "@/features/locale/tran
 import { useLanguageStore } from "@/features/locale/language-store";
 import type { ObjectStorageConfig, ObjectStorageFile } from "@/shared/types/object-storage";
 import { getAuthToken, useUserStore, type ServerUserProfile } from "@/features/auth/stores/use-user-store";
+import type { ReasoningEffort } from "@/features/settings/lib/model-thinking-configuration";
 import type { ApiCallFormat, CustomModelGroupConfig, ImageBillingConfiguration, ModelCreditUnit, TextBillingConfiguration, VideoBillingConfiguration, VideoGenerationConstraints, VideoGenerationMode } from "@/features/settings/stores/use-config-store";
 
 type ApiResponse<T> = {
@@ -488,7 +489,7 @@ export type ServerModelConfig = {
     ownerTeamId?: number;
     creditUnit: ModelCreditUnit;
     thinkingEnabled: boolean;
-    reasoningEffort: "high" | "max";
+    reasoningEffort: ReasoningEffort;
     requestConcurrency: number;
     convertImageSizeToPixels: boolean;
     imageSizeMappings: ImageSizeMappings | null;

@@ -3,9 +3,9 @@
 import { translateMessage } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { nanoid } from "nanoid";
-import { App, Alert, Button, Collapse, Input, InputNumber, Modal, Popover, Progress, Spin, Tag, Tooltip } from "antd";
+import { App, Alert, Button, Collapse, Input, InputNumber, Modal, Popover, Spin, Tag, Tooltip } from "antd";
 import {
     ArrowUp,
     BookOpenText,
@@ -14,7 +14,6 @@ import {
     ChevronUp,
     FileCheck2,
     MessageSquarePlus,
-    RefreshCw,
     SlidersHorizontal,
     Sparkles,
     Trash2,
@@ -39,17 +38,26 @@ import {
     chatScriptAgentStream,
     detectScriptSourceChapters,
     discardScriptAiDraft,
+    episodeBodiesStatus,
     generateScriptDraft,
     getScriptAgentHistory,
     getStoryBibleAnalysisStatus,
+    listActiveWholeBookAdaptation,
+    listEpisodeBodies,
     resetScriptAgentSession,
     startEpisodeBodies,
     startStoryBibleAnalysis,
     startWholeBookAdaptation,
     submitScriptQuestionAnswers,
+    wholeBookAdaptationStatus,
 } from "@/services/api/script";
 import { AgentQuestionCard } from "@/shared/components/agent-question-card";
-import { partitionTimelineByAssistantMessage, StudioAgentTimeline } from "@/shared/components/studio-agent-timeline";
+import {
+    mergeTimelineItems,
+    partitionTimelineByAssistantMessage,
+    stripTrailingTimeline,
+    StudioAgentTimeline,
+} from "@/shared/components/studio-agent-timeline";
 import { useProjectAgentSSE } from "@/shared/hooks/use-project-agent-sse";
 import { StreamingReplyBubble } from "@/features/generation/components/streaming-reply-bubble";
 import { TokenUsageBadge } from "@/shared/components/token-usage-badge";
@@ -57,7 +65,6 @@ import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import {
     formatEstimatedCreditRange,
     formatTextBillingRate,
-    formatTokenCount,
     formatTokenRange,
     resolveModelTextBillingConfiguration,
     type TokenUsageSummary,
@@ -72,6 +79,12 @@ import {
 } from "@/shared/components/nana-agent-ui";
 import { isScriptAiDraftStale } from "../lib/script-episode-editing";
 import { SCRIPT_AI_ACTIONS } from "../lib/script-ai-actions";
+import { findNovelJobCardInsertIndex, parseStoryBibleTimestampMs } from "../lib/story-bible-progress-placement";
+import {
+    EpisodeBodiesLiveProgressCard,
+    StoryBibleLiveProgressCard,
+    WholeBookLiveProgressCard,
+} from "./novel-job-progress-cards";
 import { ScriptDraftDiffView } from "./script-draft-diff-view";
 import { useScriptStore } from "../stores/use-script-store";
 import type {
@@ -87,7 +100,6 @@ import type {
     ScriptProjectDetail,
     ScriptWorkspaceSection,
     StoryBibleJob,
-    StoryBibleUnitProgress,
     WorldItem,
     WorldSetting,
 } from "../types";
@@ -440,7 +452,14 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     const setPendingNovelAction = useScriptStore((state) => state.setPendingNovelAction);
     const storyBibleJob = useScriptStore((state) => state.storyBibleJob);
     const setStoryBibleJob = useScriptStore((state) => state.setStoryBibleJob);
+    const wholeBookJob = useScriptStore((state) => state.wholeBookJob);
+    const setWholeBookJob = useScriptStore((state) => state.setWholeBookJob);
+    const episodeBodiesJob = useScriptStore((state) => state.episodeBodiesJob);
+    const setEpisodeBodiesJob = useScriptStore((state) => state.setEpisodeBodiesJob);
+    const episodeBodiesJobs = useScriptStore((state) => state.episodeBodiesJobs);
+    const setEpisodeBodiesJobs = useScriptStore((state) => state.setEpisodeBodiesJobs);
     const storyBibleRefreshKey = useScriptStore((state) => state.novelRefreshKeys.storyBible);
+    const adaptationRefreshKey = useScriptStore((state) => state.novelRefreshKeys.adaptation);
     const setAssistantModel = useScriptStore((state) => state.setAssistantModel);
     const replaceDrafts = useScriptStore((state) => state.replaceDrafts);
     const reloadProject = useScriptStore((state) => state.reloadProject);
@@ -473,6 +492,8 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     const [runningDraft, setRunningDraft] = useState(false);
     const [runningNovelAction, setRunningNovelAction] = useState(false);
     const [refreshingStoryBibleJob, setRefreshingStoryBibleJob] = useState(false);
+    const [refreshingWholeBookJob, setRefreshingWholeBookJob] = useState(false);
+    const [refreshingEpisodeBodiesJob, setRefreshingEpisodeBodiesJob] = useState(false);
     const [runningActionLabel, setRunningActionLabel] = useState("");
     const [animatingMsgId, setAnimatingMsgId] = useState<string | null>(null);
     const [discardingId, setDiscardingId] = useState("");
@@ -488,6 +509,8 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     const [submittingQuestion, setSubmittingQuestion] = useState(false);
 
     const projectDirtyRef = useRef(false);
+    const trailingHistoryTimelineRef = useRef<AgentTimelineItem[]>([]);
+    const resumingHistoryTurnRef = useRef(false);
     const {
         isRunning: streamingRunning,
         streamingText,
@@ -514,6 +537,11 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             }
         },
         onTaskComplete: ({ messageId, text, tokenUsage, timeline }) => {
+            const mergedTimeline = resumingHistoryTurnRef.current
+                ? mergeTimelineItems(trailingHistoryTimelineRef.current, timeline)
+                : timeline;
+            resumingHistoryTurnRef.current = false;
+            setHistoryTimeline((prev) => stripTrailingTimeline(prev));
             const assistantId = messageId || `local_a_${Date.now()}`;
             setAnimatingMsgId(assistantId);
             setMessages((prev) => [
@@ -525,7 +553,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     meta: JSON.stringify({
                         kind: "scriptAgent",
                         tokenUsage: tokenUsage ?? undefined,
-                        timeline,
+                        timeline: mergedTimeline,
                     }),
                     createdAt: new Date().toISOString(),
                 },
@@ -539,18 +567,24 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             }
         },
         onCanceled: (stoppedMsg, timeline) => {
+            const mergedTimeline = resumingHistoryTurnRef.current
+                ? mergeTimelineItems(trailingHistoryTimelineRef.current, timeline)
+                : timeline;
+            resumingHistoryTurnRef.current = false;
+            setHistoryTimeline((prev) => stripTrailingTimeline(prev));
             setMessages((prev) => [
                 ...prev,
                 {
                     id: `local_cancel_${Date.now()}`,
                     role: "assistant",
                     text: stoppedMsg || "已停止生成。",
-                    meta: JSON.stringify({ kind: "scriptAgent", timeline }),
+                    meta: JSON.stringify({ kind: "scriptAgent", timeline: mergedTimeline }),
                     createdAt: new Date().toISOString(),
                 },
             ]);
         },
         onError: (err) => {
+            resumingHistoryTurnRef.current = false;
             message.error(err || `${assistantName}执行失败`);
         },
     });
@@ -558,6 +592,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         () => partitionTimelineByAssistantMessage(historyTimeline),
         [historyTimeline],
     );
+    trailingHistoryTimelineRef.current = historyTimelineGroups.trailing;
 
     const refreshSkills = useCallback(async () => {
         setSkillLoading(true);
@@ -742,7 +777,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
 
     useEffect(() => {
         scrollToBottom();
-    }, [messages, sendingChat, streamingRunning, streamingText, liveTimeline, pendingQuestion, runningDraft, runningNovelAction, pendingConfirmation, pendingNovelAction, storyBibleJob?.processedUnits, storyBibleJob?.status, scrollToBottom]);
+    }, [messages, sendingChat, streamingRunning, streamingText, liveTimeline, pendingQuestion, runningDraft, runningNovelAction, pendingConfirmation, pendingNovelAction, storyBibleJob?.processedUnits, storyBibleJob?.status, wholeBookJob?.processedUnits, wholeBookJob?.status, episodeBodiesJob?.processedEpisodes, episodeBodiesJob?.status, episodeBodiesJobs.length, scrollToBottom]);
 
     const hasSource = Boolean(project?.sourceType);
     const refreshStoryBibleJob = useCallback(async () => {
@@ -757,10 +792,40 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         }
     }, [hasSource, projectId, setStoryBibleJob]);
 
+    const refreshWholeBookJob = useCallback(async () => {
+        if (!projectId || !hasSource) return;
+        try {
+            const jobs = await listActiveWholeBookAdaptation(projectId);
+            if (useScriptStore.getState().project?.id === projectId) {
+                setWholeBookJob(jobs[0] || null);
+            }
+        } catch {
+            // 忽略瞬时轮询失败，等待下一次刷新
+        }
+    }, [hasSource, projectId, setWholeBookJob]);
+
+    const refreshEpisodeBodiesJob = useCallback(async () => {
+        if (!projectId || !hasSource) return;
+        try {
+            const next = await listEpisodeBodies(projectId);
+            if (useScriptStore.getState().project?.id === projectId) {
+                setEpisodeBodiesJobs(next || []);
+            }
+        } catch {
+            // 忽略瞬时轮询失败，等待下一次刷新
+        }
+    }, [hasSource, projectId, setEpisodeBodiesJobs]);
+
     useEffect(() => {
         if (!projectId || !hasSource) return;
         void refreshStoryBibleJob();
     }, [hasSource, projectId, refreshStoryBibleJob, storyBibleRefreshKey]);
+
+    useEffect(() => {
+        if (!projectId || !hasSource) return;
+        void refreshWholeBookJob();
+        void refreshEpisodeBodiesJob();
+    }, [adaptationRefreshKey, hasSource, projectId, refreshEpisodeBodiesJob, refreshWholeBookJob]);
 
     // 离开「故事知识库」页签后，若分析仍在运行则由右侧 Nana 助手接管轮询并在结束时刷新钱包
     const storyBibleJobActive = Boolean(storyBibleJob && ["queued", "running"].includes(storyBibleJob.status));
@@ -777,6 +842,40 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         }, 2500);
         return () => window.clearInterval(timer);
     }, [hasSource, projectId, section, setStoryBibleJob, storyBibleJobActive]);
+
+    // 离开「小说改编」页签后，若全书拆解或逐集正文仍在运行则由右侧 Nana 助手接管轮询
+    const wholeBookJobActive = Boolean(wholeBookJob && ["queued", "running"].includes(wholeBookJob.status));
+    const activeWholeBookJobId = wholeBookJob?.jobId || "";
+    useEffect(() => {
+        if (!projectId || !hasSource || !wholeBookJobActive || !activeWholeBookJobId || section === "adaptation") return;
+        const timer = window.setInterval(() => {
+            void wholeBookAdaptationStatus(projectId, activeWholeBookJobId).then((next) => {
+                if (useScriptStore.getState().project?.id !== projectId) return;
+                setWholeBookJob(next);
+                if (["awaiting", "completed", "failed", "canceled"].includes(next.status)) {
+                    void refreshCreditWallets().catch(() => undefined);
+                }
+            }).catch(() => undefined);
+        }, 3000);
+        return () => window.clearInterval(timer);
+    }, [activeWholeBookJobId, hasSource, projectId, section, setWholeBookJob, wholeBookJobActive]);
+
+    const episodeBodiesJobActive = Boolean(episodeBodiesJob && ["queued", "running"].includes(episodeBodiesJob.status));
+    const activeEpisodeBodiesJobId = episodeBodiesJob?.jobId || "";
+    useEffect(() => {
+        if (!projectId || !hasSource || !episodeBodiesJobActive || !activeEpisodeBodiesJobId || section === "adaptation") return;
+        const timer = window.setInterval(() => {
+            void episodeBodiesStatus(projectId, activeEpisodeBodiesJobId).then((next) => {
+                if (useScriptStore.getState().project?.id !== projectId) return;
+                setEpisodeBodiesJob(next);
+                if (next.status !== "queued" && next.status !== "running") {
+                    void refreshCreditWallets().catch(() => undefined);
+                    if (next.status === "completed") void reloadProject();
+                }
+            }).catch(() => undefined);
+        }, 3000);
+        return () => window.clearInterval(timer);
+    }, [activeEpisodeBodiesJobId, episodeBodiesJobActive, hasSource, projectId, reloadProject, section, setEpisodeBodiesJob]);
 
     if (!project) return null;
 
@@ -904,6 +1003,8 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         if (typeof overrideText !== "string") setInputText("");
         setPendingQuestion(null);
         projectDirtyRef.current = false;
+        resumingHistoryTurnRef.current = false;
+        setHistoryTimeline((prev) => stripTrailingTimeline(prev));
 
         const optimisticUser: ScriptAgentHistoryMessage = {
             id: `local_u_${Date.now()}`,
@@ -944,6 +1045,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     ) => {
         if (!project || !sessionId || !pendingQuestion || submittingQuestion) return;
         const target = cardTarget || aiTarget;
+        resumingHistoryTurnRef.current = trailingHistoryTimelineRef.current.length > 0;
         setSubmittingQuestion(true);
         try {
             await resumeQuestion(() =>
@@ -963,6 +1065,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 }),
             );
         } catch (error) {
+            resumingHistoryTurnRef.current = false;
             message.error(error instanceof Error ? error.message : `${assistantName}恢复执行失败`);
         } finally {
             setSubmittingQuestion(false);
@@ -1064,7 +1167,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                         id: msgId,
                         role: "assistant",
                         text: `已提交世界知识库后台分析任务（范围：${action.scopeLabel}，预计 ${action.quote.estimatedBatches} 批，${formatEstimatedCreditRange(action.quote.costEstimate)}）。请查看中间面板的实时进度条。`,
-                        meta: JSON.stringify({ kind: "scriptAgent" }),
+                        meta: JSON.stringify({ kind: "scriptAgent", storyBibleJobId: job?.jobId }),
                         createdAt: new Date().toISOString(),
                     },
                 ]);
@@ -1074,7 +1177,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 if (!latest || latest.id !== project.id) {
                     throw new Error(translate("script.theCurrentProjectHasChangedStartAgain"));
                 }
-                await startWholeBookAdaptation({
+                const startedJob = await startWholeBookAdaptation({
                     projectId: project.id,
                     expectedRevision: latest.revision,
                     clientRequestId: action.clientRequestId,
@@ -1083,6 +1186,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     expectedCredits: action.quote.credits,
                     expectedFingerprint: action.quote.fingerprint,
                 });
+                setWholeBookJob(startedJob || null);
                 bumpNovelRefresh("adaptation");
                 void refreshCreditWallets().catch(() => undefined);
                 const msgId = `local_novel_${Date.now()}`;
@@ -1092,8 +1196,8 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     {
                         id: msgId,
                         role: "assistant",
-                        text: `已提交全书拆解后台任务（素材归纳与策略阶段，预计 ${action.quote.calls} 次调用，${formatEstimatedCreditRange(action.quote.costEstimate)}）。请查看中间面板进度条。`,
-                        meta: JSON.stringify({ kind: "scriptAgent" }),
+                        text: `已提交全书拆解后台任务（素材归纳与策略阶段，预计 ${action.quote.calls} 次调用，${formatEstimatedCreditRange(action.quote.costEstimate)}）。请查看实时任务进度与积分消耗。`,
+                        meta: JSON.stringify({ kind: "scriptAgent", wholeBookJobId: startedJob?.jobId }),
                         createdAt: new Date().toISOString(),
                     },
                 ]);
@@ -1103,7 +1207,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 if (!latest || latest.id !== project.id) {
                     throw new Error(translate("script.theCurrentProjectHasChangedStartAgain"));
                 }
-                await startEpisodeBodies({
+                const startedBodiesJob = await startEpisodeBodies({
                     projectId: project.id,
                     expectedRevision: latest.revision,
                     clientRequestId: action.clientRequestId,
@@ -1113,6 +1217,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     expectedCredits: action.quote.credits,
                     expectedFingerprint: action.quote.fingerprint,
                 });
+                setEpisodeBodiesJob(startedBodiesJob || null);
                 bumpNovelRefresh("adaptation");
                 void refreshCreditWallets().catch(() => undefined);
                 const msgId = `local_novel_${Date.now()}`;
@@ -1122,8 +1227,8 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     {
                         id: msgId,
                         role: "assistant",
-                        text: `已提交逐集正文批量生成任务（共 ${action.quote.episodes} 集，${formatEstimatedCreditRange(action.quote.costEstimate)}）。请查看中间面板进度条。`,
-                        meta: JSON.stringify({ kind: "scriptAgent" }),
+                        text: `已提交逐集正文批量生成任务（共 ${action.quote.episodes} 集，${formatEstimatedCreditRange(action.quote.costEstimate)}）。请查看实时任务进度与积分消耗。`,
+                        meta: JSON.stringify({ kind: "scriptAgent", episodeBodiesJobId: startedBodiesJob?.jobId }),
                         createdAt: new Date().toISOString(),
                     },
                 ]);
@@ -1343,6 +1448,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             setSessionId(sid);
             bindSession(sid);
             setMessages([]);
+            resumingHistoryTurnRef.current = false;
             setHistoryTimeline([]);
             setSelectedSkills([]);
             setPersistedSkillIds([]);
@@ -1350,6 +1456,8 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             setPendingConfirmation(null);
             message.success(`已开启新的${assistantName}对话`);
             void refreshStoryBibleJob();
+            void refreshWholeBookJob();
+            void refreshEpisodeBodiesJob();
         } catch (error) {
             message.error(error instanceof Error ? error.message : "重置会话失败");
         }
@@ -1656,6 +1764,78 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         </div>
     );
 
+    const novelJobEntries: Array<{ key: string; insertIndex: number; sortMs: number; node: ReactNode }> = [];
+    if (storyBibleJob && (section === "storyBible" || ["queued", "running", "retryable"].includes(storyBibleJob.status))) {
+        const insertIndex = findNovelJobCardInsertIndex(messages, storyBibleJob, "storyBibleJobId");
+        const defaultExpanded = ["queued", "running"].includes(storyBibleJob.status) || insertIndex >= messages.length;
+        novelJobEntries.push({
+            key: `sb:${storyBibleJob.jobId}`,
+            insertIndex,
+            sortMs: parseStoryBibleTimestampMs(storyBibleJob.createdAt) ?? 0,
+            node: (
+                <StoryBibleLiveProgressCard
+                    key={`sb:${storyBibleJob.jobId}:${defaultExpanded ? "1" : "0"}`}
+                    job={storyBibleJob}
+                    defaultExpanded={defaultExpanded}
+                    refreshing={refreshingStoryBibleJob}
+                    onRefresh={() => {
+                        setRefreshingStoryBibleJob(true);
+                        void refreshStoryBibleJob().finally(() => setRefreshingStoryBibleJob(false));
+                    }}
+                />
+            ),
+        });
+    }
+    if (wholeBookJob && !wholeBookJob.historical && (section === "adaptation" || ["queued", "running", "awaiting"].includes(wholeBookJob.status))) {
+        const insertIndex = findNovelJobCardInsertIndex(messages, wholeBookJob, "wholeBookJobId");
+        const defaultExpanded = ["queued", "running", "awaiting"].includes(wholeBookJob.status) || insertIndex >= messages.length;
+        novelJobEntries.push({
+            key: `wb:${wholeBookJob.jobId}`,
+            insertIndex,
+            sortMs: parseStoryBibleTimestampMs(wholeBookJob.createdAt) ?? 0,
+            node: (
+                <WholeBookLiveProgressCard
+                    key={`wb:${wholeBookJob.jobId}:${defaultExpanded ? "1" : "0"}`}
+                    job={wholeBookJob}
+                    defaultExpanded={defaultExpanded}
+                    refreshing={refreshingWholeBookJob}
+                    onRefresh={() => {
+                        setRefreshingWholeBookJob(true);
+                        void refreshWholeBookJob().finally(() => setRefreshingWholeBookJob(false));
+                    }}
+                />
+            ),
+        });
+    }
+    for (const ebJob of episodeBodiesJobs) {
+        if (section !== "adaptation" && !["queued", "running"].includes(ebJob.status)) continue;
+        const insertIndex = findNovelJobCardInsertIndex(messages, ebJob, "episodeBodiesJobId");
+        const isActive = ["queued", "running"].includes(ebJob.status);
+        const isLatestFailed = ebJob.jobId === episodeBodiesJob?.jobId && ebJob.status === "failed";
+        const defaultExpanded = isActive || isLatestFailed;
+        novelJobEntries.push({
+            key: `eb:${ebJob.jobId}`,
+            insertIndex,
+            sortMs: parseStoryBibleTimestampMs(ebJob.createdAt) ?? 0,
+            node: (
+                <EpisodeBodiesLiveProgressCard
+                    key={`eb:${ebJob.jobId}`}
+                    job={ebJob}
+                    defaultExpanded={defaultExpanded}
+                    refreshing={refreshingEpisodeBodiesJob}
+                    onRefresh={() => {
+                        setRefreshingEpisodeBodiesJob(true);
+                        void refreshEpisodeBodiesJob().finally(() => setRefreshingEpisodeBodiesJob(false));
+                    }}
+                />
+            ),
+        });
+    }
+    novelJobEntries.sort((a, b) => a.sortMs - b.sortMs);
+    const trailingNovelJobNodes = novelJobEntries
+        .filter((entry) => messages.length === 0 || entry.insertIndex >= messages.length)
+        .map((entry) => entry.node);
+
     return (
         <aside className={`${cardTarget ? "h-[70vh]" : "h-full"} flex min-h-0 flex-col overflow-hidden bg-[var(--studio-panel-solid)]`}>
             {/* 顶部标题栏（与画布 Nana助手标题栏样式对齐） */}
@@ -1778,9 +1958,17 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                             </div>
                         </div>
                     ) : (
-                        messages.map((item) => {
+                        messages.map((item, index) => {
+                            const insertedCards = novelJobEntries
+                                .filter((entry) => entry.insertIndex === index)
+                                .map((entry) => entry.node);
                             if (item.role === "user") {
-                                return <NanaChatBubble key={item.id} role="user" text={item.text} />;
+                                return (
+                                    <Fragment key={item.id}>
+                                        {insertedCards}
+                                        <NanaChatBubble role="user" text={item.text} />
+                                    </Fragment>
+                                );
                             }
                             const meta = parseMessageMeta(item.meta);
                             const proposedWrites = meta.proposedWrites || [];
@@ -1793,7 +1981,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                             const roundTimeline = meta.timeline || historyTimelineGroups.byMessageId.get(item.id) || [];
 
                             return (
-                                <div key={item.id} className="space-y-2">
+                                <Fragment key={item.id}>
+                                    {insertedCards}
+                                    <div className="space-y-2">
                                     {roundTimeline.length > 0 ? <StudioAgentTimeline items={roundTimeline} /> : null}
                                     {meta.draftId ? (
                                         <NanaThinkingRow
@@ -1966,9 +2156,45 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                         />
                                     ) : null}
                                 </div>
+                                </Fragment>
                             );
                         })
                     )}
+
+                    {historyTimelineGroups.trailing.length > 0 && liveTimeline.length === 0 ? (
+                        <StudioAgentTimeline items={historyTimelineGroups.trailing} />
+                    ) : null}
+
+                    {trailingNovelJobNodes}
+
+                    {liveTimeline.length > 0 ? <StudioAgentTimeline items={liveTimeline} active={streamingRunning} /> : null}
+
+                    {streamingText ? (
+                        <StreamingReplyBubble
+                            animated
+                            text={streamingText}
+                            thinking={false}
+                            onHeightChange={scrollToBottom}
+                        />
+                    ) : isBusy && liveTimeline.length === 0 ? (
+                        <NanaThinkingRow
+                            active
+                            showBubble
+                            title={runningDraft ? "正在生成草稿" : "正在思考"}
+                            preview={runningDraft ? `执行「${runningActionLabel || selectedActionLabel}」· ${contextLabel}` : `阅读「${contextLabel}」上下文…`}
+                            thinkingLabel={runningDraft ? "生成草稿中" : translate("chat.thinking")}
+                        />
+                    ) : isBusy ? (
+                        <StreamingReplyBubble animated thinking text="" thinkingLabel={translate("chat.thinking")} />
+                    ) : null}
+
+                    {pendingQuestion ? (
+                        <AgentQuestionCard
+                            payload={pendingQuestion}
+                            submitting={submittingQuestion}
+                            onSubmit={(answers, skipped) => void handleSubmitQuestionAnswers(answers, skipped)}
+                        />
+                    ) : null}
 
                     {pendingConfirmation ? (
                         pendingConfirmation.kind === "generateDraft" ? (
@@ -2030,50 +2256,6 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     ) : null}
 
                     {pendingNovelAction ? renderNovelApprovalCard(pendingNovelAction) : null}
-
-                    {storyBibleJob && (section === "storyBible" || ["queued", "running", "retryable"].includes(storyBibleJob.status)) ? (
-                        <StoryBibleLiveProgressCard
-                            job={storyBibleJob}
-                            refreshing={refreshingStoryBibleJob}
-                            onRefresh={() => {
-                                setRefreshingStoryBibleJob(true);
-                                void refreshStoryBibleJob().finally(() => setRefreshingStoryBibleJob(false));
-                            }}
-                        />
-                    ) : null}
-
-                    {historyTimelineGroups.trailing.length > 0 && liveTimeline.length === 0 ? (
-                        <StudioAgentTimeline items={historyTimelineGroups.trailing} />
-                    ) : null}
-
-                    {liveTimeline.length > 0 ? <StudioAgentTimeline items={liveTimeline} active={streamingRunning} /> : null}
-
-                    {pendingQuestion ? (
-                        <AgentQuestionCard
-                            payload={pendingQuestion}
-                            submitting={submittingQuestion}
-                            onSubmit={(answers, skipped) => void handleSubmitQuestionAnswers(answers, skipped)}
-                        />
-                    ) : null}
-
-                    {streamingText ? (
-                        <StreamingReplyBubble
-                            animated
-                            text={streamingText}
-                            thinking={false}
-                            onHeightChange={scrollToBottom}
-                        />
-                    ) : isBusy && liveTimeline.length === 0 ? (
-                        <NanaThinkingRow
-                            active
-                            showBubble
-                            title={runningDraft ? "正在生成草稿" : "正在思考"}
-                            preview={runningDraft ? `执行「${runningActionLabel || selectedActionLabel}」· ${contextLabel}` : `阅读「${contextLabel}」上下文…`}
-                            thinkingLabel={runningDraft ? "生成草稿中" : translate("chat.thinking")}
-                        />
-                    ) : isBusy ? (
-                        <StreamingReplyBubble animated thinking text="" thinkingLabel={translate("chat.thinking")} />
-                    ) : null}
                 </div>
             </div>
 
@@ -2349,132 +2531,5 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 ) : null}
             </Modal>
         </aside>
-    );
-}
-
-const STORY_BIBLE_JOB_STATUS_LABELS: Record<StoryBibleJob["status"], string> = {
-    queued: "排队中",
-    running: "分析中",
-    retryable: "已中断可续跑",
-    completed: "已完成",
-    partial: "部分完成",
-    failed: "已失败",
-    canceled: "已取消",
-};
-
-const STORY_BIBLE_STAGE_LABELS: Record<string, string> = {
-    extract: "分批提取",
-    book: "故事线归纳",
-    done: "已完成",
-};
-
-function mapUnitItemStatus(unit: StoryBibleUnitProgress): "pending" | "running" | "done" | "failed" | "warning" {
-    if (unit.status === "completed") return "done";
-    if (unit.status === "running") return "running";
-    if (unit.status === "split" || unit.status === "gap") return "warning";
-    return "pending";
-}
-
-function formatUnitStatusText(unit: StoryBibleUnitProgress): string {
-    const credits = creditAmount(unit.consumedCredits || 0);
-    if (unit.status === "completed") {
-        if (credits.greaterThan(0)) return `-${creditText(credits)} 积分`;
-        return (unit.totalTokens || 0) > 0 ? "免费" : "已完成";
-    }
-    if (unit.status === "split") {
-        return credits.greaterThan(0) ? `已拆批 · -${creditText(credits)} 积分` : "已拆批";
-    }
-    if (unit.status === "gap") return "未覆盖";
-    if (unit.status === "running") return "分析中…";
-    return "排队中";
-}
-
-/**
- * 右侧 Nana 对话流内的世界知识库实时分析进度卡片：
- * 展示分批/归纳各步骤的实时状态、Token 用量与每步消费积分，并支持新建对话后自动重载恢复展示。
- */
-function StoryBibleLiveProgressCard({
-    job,
-    refreshing,
-    onRefresh,
-}: {
-    job: StoryBibleJob;
-    refreshing: boolean;
-    onRefresh: () => void;
-}) {
-    const active = ["queued", "running"].includes(job.status);
-    const totalCredits = creditAmount(job.credits || 0);
-    const percent = job.totalUnits > 0 ? Math.min(99, Math.round((job.processedUnits / job.totalUnits) * 100)) : 0;
-    const timelineStatus: "running" | "done" | "failed" | "warning" = active
-        ? "running"
-        : job.status === "completed"
-            ? "done"
-            : job.status === "retryable" || job.status === "partial"
-                ? "warning"
-                : "failed";
-
-    const items = (job.units && job.units.length > 0)
-        ? job.units.map((unit) => {
-            const metaParts = [
-                unit.detail,
-                unit.totalTokens > 0 ? `${formatTokenCount(unit.totalTokens)} tokens` : "",
-            ].filter(Boolean);
-            return {
-                id: unit.id,
-                name: unit.label,
-                meta: metaParts.join(" · ") || undefined,
-                status: mapUnitItemStatus(unit),
-                statusText: formatUnitStatusText(unit),
-            };
-        })
-        : [{
-            id: `${job.jobId}:summary`,
-            name: `${STORY_BIBLE_STAGE_LABELS[job.stage] || job.stage}（${job.processedUnits} / ${job.totalUnits || "?"}）`,
-            meta: `${job.billableChars.toLocaleString("zh-CN")} 字符`,
-            status: (active ? "running" : job.status === "completed" ? "done" : "warning") as "running" | "done" | "warning",
-            statusText: totalCredits.greaterThan(0) ? `-${creditText(totalCredits)} 积分` : (STORY_BIBLE_JOB_STATUS_LABELS[job.status] || job.status),
-        }];
-
-    const creditSummary = totalCredits.greaterThan(0) ? `累计 ${creditText(totalCredits)} 积分` : "累计 0 积分";
-    const summaryText = job.totalUnits > 0
-        ? `${job.processedUnits}/${job.totalUnits} · ${creditSummary}`
-        : creditSummary;
-
-    return (
-        <NanaTaskTimeline
-            title={`世界知识库分析 · ${STORY_BIBLE_JOB_STATUS_LABELS[job.status] || job.status}`}
-            status={timelineStatus}
-            summary={summaryText}
-            defaultExpanded={true}
-            maxBodyHeight={240}
-            items={items}
-            footer={
-                <div className="flex w-full flex-wrap items-center gap-2 text-[11px] text-[var(--studio-muted)]">
-                    <span className="font-medium text-[var(--studio-ink)]">
-                        {totalCredits.greaterThan(0) ? `累计实扣 ${creditText(totalCredits)} 积分` : "按 Token 实时结算"}
-                    </span>
-                    {active ? (
-                        <Progress
-                            percent={percent}
-                            size="small"
-                            showInfo={false}
-                            className="min-w-16 flex-1"
-                            strokeColor="var(--studio-primary)"
-                        />
-                    ) : (
-                        <span className="flex-1" />
-                    )}
-                    <button
-                        type="button"
-                        disabled={refreshing}
-                        onClick={onRefresh}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--studio-line)] px-2 py-0.5 text-[11px]! text-[var(--studio-muted)]! transition-colors hover:border-[var(--studio-primary-line)] hover:text-[var(--studio-ink)]! disabled:opacity-50"
-                    >
-                        <RefreshCw className={`size-3 ${refreshing ? "animate-spin" : ""}`} />
-                        <span>刷新进度</span>
-                    </button>
-                </div>
-            }
-        />
     );
 }

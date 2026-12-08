@@ -49,6 +49,10 @@ import reactor.core.publisher.Mono;
 @RequiredArgsConstructor
 public class StoryBibleAnalysisRunner {
 
+    /** 默认模型调用并发数。 */
+    public static final int DEFAULT_CONCURRENCY = 3;
+    /** 故事知识库分析最大允许并发数。 */
+    private static final int MAX_CONCURRENCY = 6;
     /** 持久化任务的团队作用域恢复。 */
     private final TeamTaskScopeService teamTaskScopeService;
     /** 当前正在运行的工作单元标识集合（按 jobId 索引，仅内存跟踪以保持数据库 CHECK 约束不变）。 */
@@ -151,7 +155,17 @@ public class StoryBibleAnalysisRunner {
     }
 
     /**
-     * 按已验证容量规划批次；同模型最多两批并行，提交时串行锁定任务行。
+     * 解析故事知识库与故事线归纳的有效并发数：未配置或为 1 时使用默认并发 3，否则限制在允许上限内。
+     */
+    static int resolveConcurrency(Integer configured) {
+        if (configured == null || configured <= 1) {
+            return DEFAULT_CONCURRENCY;
+        }
+        return Math.min(MAX_CONCURRENCY, configured);
+    }
+
+    /**
+     * 按已验证容量规划批次；同模型按并发上限并行提取与归纳故事线，提交时串行锁定任务行。
      * @param context Context 执行上下文
      * @return Mono&lt;Void&gt; 任务完成信号
      */
@@ -165,15 +179,17 @@ public class StoryBibleAnalysisRunner {
                 .then()
                 .then(repository.updateProgress(job.id(), "extract"))
                 .then(persistenceRepository.getPlatformModelRequestConcurrency(job.modelConfigId()).defaultIfEmpty(1))
-                .flatMap(concurrency -> processQuickPending(context, Math.min(2, Math.max(1, concurrency))))
-                .then(repository.listUnits(job.id(), "batch").collectList())
-                .flatMap(units -> {
-                    List<StoryBibleDtos.Candidate> all = units.stream().filter(unit -> unit.result() != null)
-                            .flatMap(unit -> candidates(unit.result()).stream()).toList();
-                    List<StoryBibleDtos.Candidate> finals = StoryBibleMerger.unionByAlias(all);
-                    return storylines(context, finals).flatMap(lines -> repository.listGaps(job.id()).hasElements()
-                            .flatMap(partial -> finishQuick(context, finals, lines, partial)));
-                })
+                .map(StoryBibleAnalysisRunner::resolveConcurrency)
+                .flatMap(concurrency -> processQuickPending(context, concurrency)
+                        .then(repository.listUnits(job.id(), "batch").collectList())
+                        .flatMap(units -> {
+                            List<StoryBibleDtos.Candidate> all = units.stream().filter(unit -> unit.result() != null)
+                                    .flatMap(unit -> candidates(unit.result()).stream()).toList();
+                            List<StoryBibleDtos.Candidate> finals = StoryBibleMerger.unionByAlias(all);
+                            return storylines(context, finals, concurrency)
+                                    .flatMap(lines -> repository.listGaps(job.id()).hasElements()
+                                            .flatMap(partial -> finishQuick(context, finals, lines, partial)));
+                        }))
                 .doOnSuccess(ignored -> log.info("故事知识库快速分析结束: jobId={}", job.id()));
     }
 
@@ -367,13 +383,15 @@ public class StoryBibleAnalysisRunner {
     }
 
     /**
-     * 按事件分批归纳故事线。
+     * 按事件分批并发归纳故事线并保持批次输出顺序。
      *
      * @param context Context 执行上下文
      * @param finals List&lt;Candidate&gt; 最终候选
+     * @param concurrency int 并发上限
      * @return Mono&lt;List&lt;Candidate&gt;&gt; 故事线候选
      */
-    private Mono<List<StoryBibleDtos.Candidate>> storylines(Context context, List<StoryBibleDtos.Candidate> finals) {
+    private Mono<List<StoryBibleDtos.Candidate>> storylines(Context context, List<StoryBibleDtos.Candidate> finals,
+                                                            int concurrency) {
         List<StoryBibleDtos.Candidate> events = finals.stream().filter(candidate -> "event".equals(candidate.itemType()))
                 .sorted((left, right) -> Integer.compare(firstOffset(left), firstOffset(right))).toList();
         if (events.size() < 2) {
@@ -391,7 +409,7 @@ public class StoryBibleAnalysisRunner {
         return Flux.concat(plans).then(repository.updateProgress(context.job().id(), "book"))
                 .thenMany(repository.listUnits(context.job().id(), "book"))
                 .filter(unit -> unit.unitKey().startsWith("storyline:"))
-                .concatMap(unit -> {
+                .flatMapSequential(unit -> {
                     if ("completed".equals(unit.status())) {
                         return Mono.just(unit.result());
                     }
@@ -412,7 +430,7 @@ public class StoryBibleAnalysisRunner {
                                 return repository.completeUnit(unit.id(), result)
                                         .then(repository.updateProgress(context.job().id(), "book")).thenReturn(result);
                             });
-                })
+                }, concurrency)
                 .collectList()
                 .map(results -> results.stream().flatMap(result -> candidates(result).stream()).toList());
     }

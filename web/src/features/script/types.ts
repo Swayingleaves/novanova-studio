@@ -224,7 +224,20 @@ export type WholeBookAdaptationStrategy = { mainPlot: string; ending: string; re
 /** 服务端固定生成的分集身份，模型只能填写内容。 */
 export type WholeBookAdaptationSlot = { id: string; episodeNumber: number; sortOrder: number; arcIndex: number };
 export type WholeBookAdaptationQuote = { revision: number; phase: string; calls: number; credits: CreditAmount; fingerprint: string; billingConfiguration?: TextBillingConfiguration; costEstimate?: TokenCostEstimate };
-/** 全书改编任务视图，素材与策略阶段的进度、策略与锁定集数都在这里。 */
+/** 全书改编单个工作单元的实时进度与消耗明细。 */
+export type WholeBookAdaptationUnitProgress = {
+    key: string;
+    phase: string;
+    stage: string;
+    label: string;
+    status: "pending" | "running" | "completed" | "failed" | string;
+    consumedCredits: CreditAmount;
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    detail: string;
+};
+/** 全书改编任务视图，素材与策略阶段的进度、策略、创建时间与单元消耗明细都在这里。 */
 export type WholeBookAdaptationJob = {
     jobId: string;
     phase: "materials" | "planning" | "drafts";
@@ -243,13 +256,28 @@ export type WholeBookAdaptationJob = {
     slots: WholeBookAdaptationSlot[];
     /** 升级前遗留的分阶段任务，不承接新的确认操作。 */
     historical: boolean;
+    createdAt?: string | null;
+    units?: WholeBookAdaptationUnitProgress[];
 };
 
 /** 逐集正文生成模式：只出草稿先审阅，或生成后立即写入正式剧本。 */
 export type EpisodeBodiesMode = "draft" | "apply";
 /** 逐集正文批量报价：本次要生成的分集、调用次数与Token费率信息。 */
 export type EpisodeBodiesQuote = { revision: number; episodes: number; calls: number; credits: CreditAmount; fingerprint: string; episodeIds: string[]; billingConfiguration?: TextBillingConfiguration; costEstimate?: TokenCostEstimate };
-/** 逐集正文批量任务进度，分集身份由全书改编固定，这里只反映生成到第几集。 */
+/** 逐集正文单集生成单元的实时进度与消耗明细。 */
+export type EpisodeBodiesUnitProgress = {
+    key: string;
+    episodeId: string;
+    episodeNumber: number;
+    label: string;
+    status: "pending" | "running" | "completed" | "failed" | string;
+    consumedCredits: CreditAmount;
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    detail: string;
+};
+/** 逐集正文批量任务进度，分集身份由全书改编固定，这里只反映生成到第几集及各集消耗。 */
 export type EpisodeBodiesJob = {
     jobId: string;
     phase: string;
@@ -265,6 +293,8 @@ export type EpisodeBodiesJob = {
     retryCount: number;
     /** 失败或取消后仍未完成的分集，续跑只重做这些分集。 */
     failedEpisodeIds: string[];
+    createdAt?: string | null;
+    units?: EpisodeBodiesUnitProgress[];
 };
 
 export type ScriptSourceType = "novel" | "script";

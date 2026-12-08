@@ -7,6 +7,7 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.ai.AudioInputSupport;
+import com.novanovastudio.ai.ThinkingEffortSupport;
 import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationConstraintSupport;
 import com.alibaba.fastjson2.TypeReference;
@@ -45,16 +46,20 @@ import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -786,7 +791,85 @@ public class PersistenceService {
                 ? null : normalizeTokenCreditRate(configuration.cachedInputCreditsPerMillion(), "缓存命中输入Token单价");
         StoryBibleDtos.QuickConfiguration capacity = configuration.storyBibleCapacity() == null
                 ? null : StoryBibleSupport.validateQuickConfiguration(configuration.storyBibleCapacity());
-        return new TextBillingConfiguration(inputRate, outputRate, cachedRate, capacity);
+        TextBillingConfiguration.OffPeakPricing offPeakPricing =
+                normalizeOffPeakPricing(configuration.offPeakPricing());
+        return new TextBillingConfiguration(inputRate, outputRate, cachedRate, capacity, offPeakPricing);
+    }
+
+    /** 校验并规范化高级分时段计费配置；未启用时统一返回 null 保持存储整洁。 */
+    private TextBillingConfiguration.OffPeakPricing normalizeOffPeakPricing(
+            TextBillingConfiguration.OffPeakPricing raw) {
+        if (raw == null || !Boolean.TRUE.equals(raw.enabled())) {
+            return null;
+        }
+        String timezone = StringUtils.hasText(raw.timezone())
+                ? raw.timezone().trim()
+                : TextBillingConfiguration.OffPeakPricing.DEFAULT_TIMEZONE;
+        try {
+            ZoneId.of(timezone);
+        } catch (Exception exception) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "分时段计费时区无效: " + timezone);
+        }
+
+        Set<Integer> daySet = new TreeSet<>();
+        if (raw.peakDaysOfWeek() != null) {
+            for (Integer day : raw.peakDaysOfWeek()) {
+                if (day == null || day < 1 || day > 7) {
+                    throw new BusinessException(ErrorCode.PARAM_INVALID, "高峰星期配置仅支持 1(周一) 至 7(周日)");
+                }
+                daySet.add(day);
+            }
+        }
+
+        record ParsedWindow(int startMin, int endMin, TextBillingConfiguration.PeakWindow canonical) {}
+        List<ParsedWindow> parsedWindows = new ArrayList<>();
+        if (raw.peakWindows() != null) {
+            for (TextBillingConfiguration.PeakWindow window : raw.peakWindows()) {
+                if (window == null) {
+                    throw new BusinessException(ErrorCode.PARAM_INVALID, "高峰时间段格式无效，需满足 HH:mm 且结束时间晚于开始时间");
+                }
+                int startMin;
+                int endMin;
+                try {
+                    startMin = TextBillingConfiguration.PeakWindow.parseMinutes(window.start(), false);
+                    endMin = TextBillingConfiguration.PeakWindow.parseMinutes(window.end(), true);
+                } catch (IllegalArgumentException exception) {
+                    throw new BusinessException(
+                            ErrorCode.PARAM_INVALID,
+                            "高峰时间段格式无效，需满足 HH:mm 且结束时间晚于开始时间");
+                }
+                if (endMin <= startMin) {
+                    throw new BusinessException(
+                            ErrorCode.PARAM_INVALID,
+                            "高峰时间段格式无效，需满足 HH:mm 且结束时间晚于开始时间");
+                }
+                parsedWindows.add(new ParsedWindow(
+                        startMin,
+                        endMin,
+                        new TextBillingConfiguration.PeakWindow(
+                                TextBillingConfiguration.PeakWindow.formatMinutes(startMin),
+                                TextBillingConfiguration.PeakWindow.formatMinutes(endMin))));
+            }
+        }
+        parsedWindows.sort(Comparator.comparingInt(ParsedWindow::startMin).thenComparingInt(ParsedWindow::endMin));
+        Set<TextBillingConfiguration.PeakWindow> dedupedWindows = new LinkedHashSet<>();
+        for (ParsedWindow pw : parsedWindows) {
+            dedupedWindows.add(pw.canonical());
+        }
+
+        BigDecimal offPeakInput = normalizeTokenCreditRate(raw.inputCreditsPerMillion(), "空闲时段输入Token单价");
+        BigDecimal offPeakOutput = normalizeTokenCreditRate(raw.outputCreditsPerMillion(), "空闲时段输出Token单价");
+        BigDecimal offPeakCached = raw.cachedInputCreditsPerMillion() == null
+                ? null
+                : normalizeTokenCreditRate(raw.cachedInputCreditsPerMillion(), "空闲时段缓存命中输入Token单价");
+        return new TextBillingConfiguration.OffPeakPricing(
+                true,
+                timezone,
+                List.copyOf(daySet),
+                List.copyOf(dedupedWindows),
+                offPeakInput,
+                offPeakOutput,
+                offPeakCached);
     }
 
     /** 校验单个 Token 百万单价为非负且最多六位小数。 */
@@ -1064,17 +1147,13 @@ public class PersistenceService {
     }
 
     /**
-     * 规范化思考强度。
+     * 规范化思考强度，空值默认回退为 default。
      *
      * @param effort String 请求中的思考强度
-     * @return String high或max
+     * @return String default、low、medium、high或max
      */
     private String reasoningEffort(String effort) {
-        String value = StringUtils.hasText(effort) ? effort : "high";
-        if (!Set.of("high", "max").contains(value)) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.thinkingIntensityMustBeHighOrMax"));
-        }
-        return value;
+        return ThinkingEffortSupport.validateAndNormalize(effort);
     }
 
     /** 校验模型类型。 */

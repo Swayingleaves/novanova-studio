@@ -7,9 +7,11 @@ import com.novanovastudio.dto.TokenCostEstimate;
 import com.novanovastudio.dto.TokenUsageSummary;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.UUID;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 
@@ -20,7 +22,6 @@ import reactor.core.publisher.Mono;
  * @date     2026-12-07 09:59
  */
 @Service
-@RequiredArgsConstructor
 @Slf4j
 public class TextTokenBillingService {
 
@@ -30,8 +31,32 @@ public class TextTokenBillingService {
     /** 积分账本服务。 */
     private final CreditService creditService;
 
+    /** 用于判定高峰/空闲时段的时钟（测试可注入固定时钟）。 */
+    private final Clock clock;
+
     /**
-     * 若模型存在正数计费单价，则校验发起方钱包可用余额大于 0。
+     * Spring 注入默认系统时钟的构造器。
+     *
+     * @param creditService CreditService 积分账本服务
+     */
+    @Autowired
+    public TextTokenBillingService(CreditService creditService) {
+        this(creditService, Clock.systemDefaultZone());
+    }
+
+    /**
+     * 支持注入指定时钟的构造器（主要用于单元测试）。
+     *
+     * @param creditService CreditService 积分账本服务
+     * @param clock         Clock 时钟
+     */
+    TextTokenBillingService(CreditService creditService, Clock clock) {
+        this.creditService = creditService;
+        this.clock = clock == null ? Clock.systemDefaultZone() : clock;
+    }
+
+    /**
+     * 若模型在当前时段存在正数计费单价，则校验发起方钱包可用余额大于 0。
      *
      * @param userId        Long 用户 ID
      * @param modelConfigId String 模型配置 ID
@@ -41,14 +66,14 @@ public class TextTokenBillingService {
      */
     public Mono<Void> requirePositiveBalance(Long userId, String modelConfigId,
                                              TextBillingConfiguration billing, String operationName) {
-        if (billing == null || !billing.hasPositiveRate()) {
+        if (billing == null || !billing.resolveRatesAt(clock.instant()).hasPositiveRate()) {
             return Mono.empty();
         }
         return creditService.requirePositiveBalance(userId, modelConfigId, operationName);
     }
 
     /**
-     * 按输入（非缓存）、缓存命中输入与输出 Token 分别乘以每百万单价，保留 6 位小数。
+     * 按当前时刻生效时段的输入（非缓存）、缓存命中输入与输出 Token 分别乘以每百万单价，保留 6 位小数。
      *
      * @param inputTokens  long 总输入 Token 数（含缓存命中）
      * @param outputTokens long 输出 Token 数
@@ -58,7 +83,26 @@ public class TextTokenBillingService {
      */
     public BigDecimal calculateCredits(long inputTokens, long outputTokens, long cachedTokens,
                                        TextBillingConfiguration billing) {
-        if (billing == null || !billing.hasPositiveRate()) {
+        return calculateCredits(inputTokens, outputTokens, cachedTokens, billing, clock.instant());
+    }
+
+    /**
+     * 按指定时刻生效时段的输入（非缓存）、缓存命中输入与输出 Token 分别乘以每百万单价，保留 6 位小数。
+     *
+     * @param inputTokens  long 总输入 Token 数（含缓存命中）
+     * @param outputTokens long 输出 Token 数
+     * @param cachedTokens long 缓存命中输入 Token 数
+     * @param billing      TextBillingConfiguration 模型计费配置
+     * @param at           Instant 计费时刻
+     * @return BigDecimal 理论应扣积分
+     */
+    public BigDecimal calculateCredits(long inputTokens, long outputTokens, long cachedTokens,
+                                       TextBillingConfiguration billing, Instant at) {
+        if (billing == null) {
+            return CreditAmounts.of(0);
+        }
+        TextBillingConfiguration.ResolvedRates rates = billing.resolveRatesAt(at);
+        if (!rates.hasPositiveRate()) {
             return CreditAmounts.of(0);
         }
         long safeInput = Math.max(0L, inputTokens);
@@ -66,16 +110,16 @@ public class TextTokenBillingService {
         long safeCached = Math.min(safeInput, Math.max(0L, cachedTokens));
         long nonCachedInput = safeInput - safeCached;
 
-        BigDecimal inputCost = billing.effectiveInputRate().multiply(BigDecimal.valueOf(nonCachedInput));
-        BigDecimal cachedCost = billing.effectiveCachedInputRate().multiply(BigDecimal.valueOf(safeCached));
-        BigDecimal outputCost = billing.effectiveOutputRate().multiply(BigDecimal.valueOf(safeOutput));
+        BigDecimal inputCost = rates.inputRate().multiply(BigDecimal.valueOf(nonCachedInput));
+        BigDecimal cachedCost = rates.cachedInputRate().multiply(BigDecimal.valueOf(safeCached));
+        BigDecimal outputCost = rates.outputRate().multiply(BigDecimal.valueOf(safeOutput));
         BigDecimal total = inputCost.add(cachedCost).add(outputCost)
                 .divide(ONE_MILLION, CreditAmounts.SCALE, RoundingMode.HALF_UP);
         return CreditAmounts.of(total);
     }
 
     /**
-     * 基于预估输入/输出 Token 上下限与模型单价计算预估积分消耗区间（假定无缓存命中，给出稳健上限）。
+     * 基于预估输入/输出 Token 上下限与当前生效模型单价计算预估积分消耗区间（假定无缓存命中，给出稳健上限）。
      *
      * @param minInputTokens  long 最小预估输入 Token 数
      * @param maxInputTokens  long 最大预估输入 Token 数
@@ -91,13 +135,14 @@ public class TextTokenBillingService {
         long maxIn = Math.max(minIn, maxInputTokens);
         long minOut = Math.max(0L, minOutputTokens);
         long maxOut = Math.max(minOut, maxOutputTokens);
-        BigDecimal minCredits = calculateCredits(minIn, minOut, 0L, billing);
-        BigDecimal maxCredits = calculateCredits(maxIn, maxOut, 0L, billing);
+        Instant now = clock.instant();
+        BigDecimal minCredits = calculateCredits(minIn, minOut, 0L, billing, now);
+        BigDecimal maxCredits = calculateCredits(maxIn, maxOut, 0L, billing, now);
         return new TokenCostEstimate(minIn, maxIn, minOut, maxOut, minCredits, maxCredits);
     }
 
     /**
-     * 结算单次底层 LLM 调用消耗：实时扣费（最多扣至 0），并更新累加器与业务回调。
+     * 结算单次底层 LLM 调用消耗：按调用时刻生效时段实时扣费（最多扣至 0），并更新累加器与业务回调。
      *
      * @param context       TokenBillingContext 计费上下文
      * @param modelConfigId String 模型配置 ID
@@ -118,11 +163,15 @@ public class TextTokenBillingService {
         long safeInput = Math.max(0L, inputTokens);
         long safeOutput = Math.max(0L, outputTokens);
         long safeCached = Math.min(safeInput, Math.max(0L, cachedTokens));
-        BigDecimal billedCredits = calculateCredits(safeInput, safeOutput, safeCached, billing);
+        Instant now = clock.instant();
+        TextBillingConfiguration.ResolvedRates rates = billing == null ? null : billing.resolveRatesAt(now);
+        TextBillingConfiguration.BillingPeriod period =
+                rates == null ? TextBillingConfiguration.BillingPeriod.STANDARD : rates.period();
+        BigDecimal billedCredits = calculateCredits(safeInput, safeOutput, safeCached, billing, now);
         if (billedCredits.compareTo(BigDecimal.ZERO) <= 0) {
             recordMetrics(context, safeInput, safeOutput, safeCached, estimated, BigDecimal.ZERO);
-            log.info("文本模型Token统计(免费或零金额): userId={}, source={}, operation={}, model={}, input={}, output={}, cached={}, estimated={}",
-                    context.userId(), context.generationSource(), context.operationName(), modelName,
+            log.info("文本模型Token统计(免费或零金额): userId={}, source={}, operation={}, model={}, period={}, input={}, output={}, cached={}, estimated={}",
+                    context.userId(), context.generationSource(), context.operationName(), modelName, period,
                     safeInput, safeOutput, safeCached, estimated);
             return Mono.just(CreditAmounts.of(0));
         }
@@ -133,7 +182,7 @@ public class TextTokenBillingService {
         long totalCalls = (prev == null ? 0L : prev.callCount()) + 1L;
         boolean anyEstimated = (prev != null && prev.estimated()) || estimated;
         String reason = buildTransactionReason(
-                context.operationName(), totalInput, totalOutput, totalCached, anyEstimated, totalCalls);
+                context.operationName(), totalInput, totalOutput, totalCached, anyEstimated, totalCalls, period);
         String billingReference = (context.billingReference() != null && !context.billingReference().isBlank())
                 ? context.billingReference()
                 : ("token:" + UUID.randomUUID());
@@ -147,9 +196,9 @@ public class TextTokenBillingService {
                     if (safeCharged.compareTo(BigDecimal.ZERO) > 0 && context.onCharged() != null) {
                         context.onCharged().accept(safeCharged);
                     }
-                    log.info("文本模型Token扣费完成: userId={}, source={}, operation={}, operationId={}, model={}, input={}, output={}, cached={}, estimated={}, billedCredits={}, actualCharged={}",
+                    log.info("文本模型Token扣费完成: userId={}, source={}, operation={}, operationId={}, model={}, period={}, input={}, output={}, cached={}, estimated={}, billedCredits={}, actualCharged={}",
                             context.userId(), context.generationSource(), context.operationName(), context.operationId(),
-                            modelName, safeInput, safeOutput, safeCached, estimated,
+                            modelName, period, safeInput, safeOutput, safeCached, estimated,
                             CreditAmounts.text(billedCredits), CreditAmounts.text(safeCharged));
                 });
     }
@@ -162,7 +211,8 @@ public class TextTokenBillingService {
     }
 
     private String buildTransactionReason(String operationName, long inputTokens, long outputTokens,
-                                          long cachedTokens, boolean estimated, long callCount) {
+                                          long cachedTokens, boolean estimated, long callCount,
+                                          TextBillingConfiguration.BillingPeriod period) {
         String name = (operationName == null || operationName.isBlank()) ? "文本模型调用" : operationName.trim();
         StringBuilder sb = new StringBuilder(name).append("（");
         if (callCount > 1) {
@@ -178,6 +228,11 @@ public class TextTokenBillingService {
         }
         if (estimated) {
             sb.append("，估算");
+        }
+        if (period == TextBillingConfiguration.BillingPeriod.PEAK) {
+            sb.append("，高峰时段");
+        } else if (period == TextBillingConfiguration.BillingPeriod.OFF_PEAK) {
+            sb.append("，空闲时段");
         }
         sb.append("）");
         return sb.toString();

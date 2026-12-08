@@ -67,6 +67,9 @@ const BODIES_STEP_INDEX = getAdaptationFlowSteps(translate).length - 1;
 function adaptationStepIndex(job: WholeBookAdaptationJob | null, bodiesJob: EpisodeBodiesJob | null, translate = translateMessage) {
     // 旧流程创建的任务没有工作流快照，阶段取值与当前流程不对应，不做步骤高亮。
     if (!job || job.historical) return -1;
+    if (job.phase !== "materials" && job.phase !== "planning" && job.phase !== "drafts") {
+        return bodiesJob ? BODIES_STEP_INDEX : -1;
+    }
     if (job.status === "completed") return bodiesJob?.status === "completed"
             ? getAdaptationFlowSteps(translate).length : BODIES_STEP_INDEX;
     if (job.phase === "materials") return job.stage === "strategy" ? 2 : 1;
@@ -99,7 +102,8 @@ export function NovelAdaptationPanel({ onOpenStoryBible }: { onOpenStoryBible?: 
     /* 项目详情已带回原文类型：空值说明这个项目不是从原文导入创建的，无需再请求改编任务接口。 */
     const hasSource = Boolean(project?.sourceType);
     const activeModel = assistantModel || config.textModel;
-    const [job, setJob] = useState<WholeBookAdaptationJob | null>(null);
+    const job = useScriptStore((state) => state.wholeBookJob);
+    const setJob = useScriptStore((state) => state.setWholeBookJob);
     const [jobBusy, setJobBusy] = useState(false);
     // 第八步「分集正文」由内嵌的分集正文面板执行，这里只接收它的任务状态，用于步骤条的进度与状态。
     const [bodiesJob, setBodiesJob] = useState<EpisodeBodiesJob | null>(null);
@@ -126,10 +130,14 @@ export function NovelAdaptationPanel({ onOpenStoryBible }: { onOpenStoryBible?: 
     useEffect(() => {
         if (!projectId || !hasSource) return;
         let active = true;
-        setJob(null);
         setLoadError("");
         void listActiveWholeBookAdaptation(projectId)
-            .then((jobs) => { if (active) setJob(jobs[0] || null); })
+            .then((jobs) => {
+                if (active && useScriptStore.getState().project?.id === projectId) {
+                    const wholeBook = jobs.find((item) => item.phase === "materials" || item.phase === "planning" || item.phase === "drafts") || null;
+                    setJob(wholeBook);
+                }
+            })
             .catch((error: unknown) => { if (active) setLoadError(error instanceof Error ? error.message : translate("script.couldNotLoadAdaptationTasks")); });
         setConfirmedCoreFactCount(null);
         void Promise.all([

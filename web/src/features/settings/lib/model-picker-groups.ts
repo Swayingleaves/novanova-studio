@@ -2,7 +2,7 @@ import { modelOptionChannel, type AiConfig, type ModelCapability, type VideoGene
 import { SEEDANCE_REFERENCE_LIMITS } from "@/features/generation/lib/seedance-video";
 import { resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
 import { creditAmount, creditText, type CreditAmount } from "@/shared/lib/credit-amounts";
-import { formatTextBillingRate, hasPositiveTextBillingRate } from "@/shared/lib/token-billing";
+import { formatOffPeakScheduleSummary, formatTextBillingRate, hasPositiveTextBillingRate, resolveActiveTextBillingRate } from "@/shared/lib/token-billing";
 
 export type ModelChannelGroup = {
     channelId: string;
@@ -141,17 +141,22 @@ export function resolveModelOptionPrice(
         }
     }
 
-    // 3. 文本模型：按每百万 Token 费率展示，未配置或单价全为 0 时显示免费。
+    // 3. 文本模型：按每百万 Token 费率展示，未配置或单价全为 0 时显示免费；开启分时段计费时展示当前时段单价。
     if (effectiveType === "text") {
         const textBilling = costEntry?.textBillingConfiguration;
         if (!hasPositiveTextBillingRate(textBilling) || !textBilling) {
             return { label: "免费", title: "免费使用（0 积分）", isFree: true };
         }
-        const inText = creditText(textBilling.inputCreditsPerMillion || 0);
-        const outText = creditText(textBilling.outputCreditsPerMillion || 0);
+        const activeRate = resolveActiveTextBillingRate(textBilling);
+        const inText = creditText(activeRate.inputCreditsPerMillion || 0);
+        const outText = creditText(activeRate.outputCreditsPerMillion || 0);
+        const periodLabel = activeRate.period === "peak" ? "高峰 " : activeRate.period === "off_peak" ? "空闲 " : "";
+        const scheduleSummary = textBilling.offPeakPricing?.enabled
+            ? ` · ${formatOffPeakScheduleSummary(textBilling.offPeakPricing)}`
+            : "";
         return {
-            label: `${inText}/${outText} · 1M Token`,
-            title: `${formatTextBillingRate(textBilling)}（按实际消耗实时结算）`,
+            label: `${periodLabel}${inText}/${outText} · 1M${periodLabel ? "" : " Token"}`,
+            title: `${formatTextBillingRate(textBilling)}（按实际消耗实时结算${scheduleSummary}）`,
             isFree: false,
         };
     }

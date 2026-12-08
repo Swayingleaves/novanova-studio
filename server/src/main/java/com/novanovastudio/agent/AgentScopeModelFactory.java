@@ -9,6 +9,7 @@ import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.ai.AiProviderAdapterRegistry;
 import com.novanovastudio.ai.AiHttpClient;
 import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.ai.ThinkingEffortSupport;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.AiTaskDtos;
@@ -495,7 +496,7 @@ public class AgentScopeModelFactory {
         GenerateOptions.Builder builder = GenerateOptions.builder()
                 .additionalBodyParams(customBodyParameters == null ? Map.of() : customBodyParameters);
         if (thinkingEnabled) {
-            builder.thinkingBudget("max".equals(reasoningEffort(reasoningEffort)) ? 24576 : 8192);
+            ThinkingEffortSupport.geminiThinkingBudget(reasoningEffort).ifPresent(builder::thinkingBudget);
         }
         return builder.build();
     }
@@ -514,7 +515,7 @@ public class AgentScopeModelFactory {
         GenerateOptions.Builder builder = GenerateOptions.builder()
                 .additionalBodyParams(customBodyParameters == null ? Map.of() : customBodyParameters);
         if (thinkingEnabled) {
-            int budgetTokens = "max".equals(reasoningEffort(reasoningEffort)) ? 16384 : 8192;
+            int budgetTokens = ThinkingEffortSupport.anthropicThinkingBudget(reasoningEffort);
             builder.additionalBodyParam("thinking", Map.of("type", "enabled", "budget_tokens", budgetTokens));
         }
         return builder.build();
@@ -527,12 +528,12 @@ public class AgentScopeModelFactory {
      * @param reasoningEffort String 思考强度
      * @return GenerateOptions AgentScope生成参数
      */
-    /** OpenRouter 使用 Chat Completions。开启思考时写 reasoning.effort，关闭时不附带思考字段。 */
+    /** OpenRouter 使用 Chat Completions。开启思考时写 reasoning，关闭时不附带思考字段。 */
     private GenerateOptions openRouterGenerateOptions(boolean thinkingEnabled, String reasoningEffort, JSONObject customBodyParameters) {
         GenerateOptions.Builder builder = GenerateOptions.builder()
                 .additionalBodyParams(customBodyParameters == null ? Map.of() : customBodyParameters);
         if (thinkingEnabled) {
-            builder.additionalBodyParam("reasoning", Map.of("effort", "max".equals(reasoningEffort(reasoningEffort)) ? "high" : reasoningEffort(reasoningEffort)));
+            builder.additionalBodyParam("reasoning", ThinkingEffortSupport.openRouterReasoningParam(reasoningEffort));
         }
         return builder.build();
     }
@@ -542,7 +543,7 @@ public class AgentScopeModelFactory {
                 .additionalBodyParams(customBodyParameters == null ? Map.of() : customBodyParameters)
                 .additionalBodyParam("thinking", Map.of("type", thinkingEnabled ? "enabled" : "disabled"));
         if (thinkingEnabled) {
-            builder.reasoningEffort(reasoningEffort(reasoningEffort));
+            ThinkingEffortSupport.openAiReasoningEffort(reasoningEffort).ifPresent(builder::reasoningEffort);
         }
         return builder.build();
     }
@@ -561,10 +562,10 @@ public class AgentScopeModelFactory {
      * 获取合法的思考强度。
      *
      * @param effort String 配置的强度
-     * @return String high或max
+     * @return String default/low/medium/high/max
      */
     private String reasoningEffort(String effort) {
-        return "max".equals(effort) ? "max" : "high";
+        return ThinkingEffortSupport.normalizeOrDefault(effort);
     }
 
     /**

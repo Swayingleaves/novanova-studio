@@ -10,7 +10,7 @@ test("所有文本模型均显示思考配置，非文本模型不显示", () =>
 });
 
 test("关闭思考模式时保留强度但禁止编辑", () => {
-    assert.deepEqual(reasoningEffortOptions.map((option) => option.value), ["high", "max"]);
+    assert.deepEqual(reasoningEffortOptions.map((option) => option.value), ["default", "low", "medium", "high", "max"]);
     assert.equal(isReasoningEffortDisabled(false, false), true);
     assert.equal(isReasoningEffortDisabled(false, true), false);
     assert.equal(isReasoningEffortDisabled(true, true), true);

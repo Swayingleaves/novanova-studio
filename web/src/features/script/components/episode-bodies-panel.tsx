@@ -47,7 +47,8 @@ export function EpisodeBodiesPanel({ onJobChange }: { onJobChange?: (job: Episod
     const ensureModelConfiguration = useModelConfigurationGuard();
     const [mode, setMode] = useState<EpisodeBodiesMode>("apply");
     const [episodeIds, setEpisodeIds] = useState<string[]>([]);
-    const [job, setJob] = useState<EpisodeBodiesJob | null>(null);
+    const job = useScriptStore((state) => state.episodeBodiesJob);
+    const setJob = useScriptStore((state) => state.setEpisodeBodiesJob);
     const [jobBusy, setJobBusy] = useState(false);
     const projectId = project?.id || "";
     const activeModel = assistantModel || config.textModel;
@@ -62,12 +63,15 @@ export function EpisodeBodiesPanel({ onJobChange }: { onJobChange?: (job: Episod
     useEffect(() => {
         if (!projectId) return;
         let active = true;
-        if (!adaptationRefreshKey) setJob(null);
         void latestEpisodeBodies(projectId)
-            .then((latest) => { if (active) setJob(latest || null); })
+            .then((latest) => {
+                if (active && useScriptStore.getState().project?.id === projectId) {
+                    setJob(latest || null);
+                }
+            })
             .catch((error: unknown) => { if (active) message.error(error instanceof Error ? error.message : translate("script.couldNotLoadGenerationProgress")); });
         return () => { active = false; };
-    }, [adaptationRefreshKey, projectId]);
+    }, [adaptationRefreshKey, projectId, setJob]);
 
     const jobId = job?.jobId || "";
     const jobRunning = job != null && (job.status === "queued" || job.status === "running");

@@ -3,6 +3,7 @@
 import { creditText } from "@/shared/lib/credit-amounts";
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import { createTextBillingConfiguration, DEFAULT_STORY_BIBLE_CAPACITY, formatTextBillingRate, normalizeTextBillingConfiguration } from "@/shared/lib/token-billing";
+import { findOffPeakPricingIssue, TextOffPeakPricingEditor } from "./text-off-peak-pricing-editor";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 import { currentLanguageTag } from "@/features/locale/translate";
@@ -42,7 +43,7 @@ import {
 } from "@/features/settings/stores/use-config-store";
 import { createVideoGenerationCapabilityOptions, DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS, resolveBillingMaximumDurationSeconds, UNLIMITED_VIDEO_DURATION_SECONDS, VIDEO_GENERATION_CAPABILITY_OPTIONS, VIDEO_RESOLUTION_OPTIONS, createVideoBillingConfiguration } from "@/features/generation/lib/video-billing";
 import { isObjectStorageReady, objectStorageReadyMessage, testObjectStorageUpload } from "@/features/storage/services/object-storage";
-import { isReasoningEffortDisabled, reasoningEffortOptions, supportsThinkingConfiguration } from "@/features/settings/lib/model-thinking-configuration";
+import { DEFAULT_REASONING_EFFORT, isReasoningEffortDisabled, reasoningEffortOptions, supportsThinkingConfiguration, type ReasoningEffort } from "@/features/settings/lib/model-thinking-configuration";
 import {
     createChannel,
     createModelConfig,
@@ -909,6 +910,15 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             openModelConfigEditor(invalid);
             message.error(customVideoConfigurationIssue(invalid)!.message);
             return;
+        }
+        for (const configuration of draftModelConfigs) {
+            if (configuration.modelType !== "text") continue;
+            const issue = findOffPeakPricingIssue(configuration.textBillingConfiguration);
+            if (issue) {
+                openModelConfigEditor(configuration);
+                message.error(issue);
+                return;
+            }
         }
         const baselineById = new Map(modelConfigBaseline.map((configItem) => [configItem.id, configItem]));
         // 未修改的旧失效配置不阻塞其他模型，新增、修改或设置默认时仍必须校验依赖。
@@ -2763,7 +2773,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                     </div>
                                     <div className="grid gap-4 md:grid-cols-3">
                                         <label className="block">
-                                            <span className="mb-1.5 block text-sm font-semibold">输入单价</span>
+                                            <span className="mb-1.5 block text-sm font-semibold">
+                                                {editingModelConfig.textBillingConfiguration?.offPeakPricing?.enabled ? "高峰输入单价" : "输入单价"}
+                                            </span>
                                             <InputNumber<string>
                                                 min="0"
                                                 stringMode
@@ -2785,7 +2797,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             />
                                         </label>
                                         <label className="block">
-                                            <span className="mb-1.5 block text-sm font-semibold">输出单价</span>
+                                            <span className="mb-1.5 block text-sm font-semibold">
+                                                {editingModelConfig.textBillingConfiguration?.offPeakPricing?.enabled ? "高峰输出单价" : "输出单价"}
+                                            </span>
                                             <InputNumber<string>
                                                 min="0"
                                                 stringMode
@@ -2807,7 +2821,11 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             />
                                         </label>
                                         <label className="block">
-                                            <span className="mb-1.5 block text-sm font-semibold">缓存命中输入单价（可选）</span>
+                                            <span className="mb-1.5 block text-sm font-semibold">
+                                                {editingModelConfig.textBillingConfiguration?.offPeakPricing?.enabled
+                                                    ? "高峰缓存命中输入单价（可选）"
+                                                    : "缓存命中输入单价（可选）"}
+                                            </span>
                                             <InputNumber<string>
                                                 min="0"
                                                 stringMode
@@ -2839,6 +2857,16 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             />
                                         </label>
                                     </div>
+                                    <TextOffPeakPricingEditor
+                                        value={editingModelConfig.textBillingConfiguration || createTextBillingConfiguration()}
+                                        onChange={(next) =>
+                                            updateEditingModelConfig({
+                                                creditUnit: "token",
+                                                creditCost: "0",
+                                                textBillingConfiguration: next,
+                                            })
+                                        }
+                                    />
                                     <div className="grid gap-4 md:grid-cols-2">
                                         {supportsThinkingConfiguration(editingModelConfig) ? (
                                             <div className="grid grid-cols-[auto_minmax(0,1fr)] items-end gap-3">
@@ -2853,7 +2881,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                         value={editingModelConfig.reasoningEffort}
                                                         disabled={isReasoningEffortDisabled(false, editingModelConfig.thinkingEnabled)}
                                                         options={reasoningEffortOptions}
-                                                        onChange={(reasoningEffort: "high" | "max") => updateEditingModelConfig({ reasoningEffort })}
+                                                        onChange={(reasoningEffort: ReasoningEffort) => updateEditingModelConfig({ reasoningEffort })}
                                                     />
                                                 </div>
                                             </div>
@@ -2994,11 +3022,11 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                 <div>
                                                     <div className="mb-1.5 text-sm font-semibold">{translate("appShell.thinkingIntensity")}</div>
                                                     <Select
-                                                        className="w-full"
+                                                        className="w-full!"
                                                         value={editingModelConfig.reasoningEffort}
                                                         disabled={isReasoningEffortDisabled(false, editingModelConfig.thinkingEnabled)}
                                                         options={reasoningEffortOptions}
-                                                        onChange={(reasoningEffort: "high" | "max") => updateEditingModelConfig({ reasoningEffort })}
+                                                        onChange={(reasoningEffort: ReasoningEffort) => updateEditingModelConfig({ reasoningEffort })}
                                                     />
                                                 </div>
                                             </div>
@@ -3593,7 +3621,7 @@ function createDraftModelConfig(channelId: string, modelName: string, modelType:
         creditCost: 0,
         creditUnit: modelType === "text" ? "token" : "generation",
         thinkingEnabled: true,
-        reasoningEffort: "high",
+        reasoningEffort: DEFAULT_REASONING_EFFORT,
         requestConcurrency: 1,
         convertImageSizeToPixels: false,
         imageSizeMappings: modelType === "image" ? cloneImageSizeMappings() : null,

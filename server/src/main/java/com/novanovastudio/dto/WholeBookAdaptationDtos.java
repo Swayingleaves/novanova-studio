@@ -79,9 +79,38 @@ public final class WholeBookAdaptationDtos {
     public record Review(ScriptDtos.ProjectOverview overview, ScriptDtos.OutlineDraft outline,
                           List<ScriptDtos.EpisodeSummary> episodes, List<Disposition> dispositions,
                           List<ScriptDtos.EpisodeDetail> bodies, int oldEpisodeCount, int oldSceneCount) { }
+    /**
+     * 单个全书改编工作单元的实时进度与 Token/积分消耗明细。
+     *
+     * @param key             String 单元唯一标识
+     * @param phase           String 所属阶段（materials/planning）
+     * @param stage           String 单元子阶段（material/summary/strategy/overview/outline/characters/locations/assignment/episodePlan）
+     * @param label           String 中文步骤标题
+     * @param status          String 状态（pending/running/completed/failed）
+     * @param consumedCredits BigDecimal 该步实扣积分
+     * @param inputTokens     long 输入 Token 数
+     * @param outputTokens    long 输出 Token 数
+     * @param totalTokens     long 总 Token 数
+     * @param detail          String 可选补充说明
+     */
+    public record UnitProgress(String key, String phase, String stage, String label, String status,
+                               @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal consumedCredits,
+                               long inputTokens, long outputTokens, long totalTokens, String detail) { }
+
     /** 返回当前阶段预算和策略，历史工作流不会自动升级。 */
     public record View(String jobId, String phase, String stage, String status, int totalUnits,
                        int processedUnits, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal refundedCredits, String errorMessage,
                        long revision, int retryCount, Options options, Strategy strategy,
-                       int lockedEpisodeCount, List<Slot> slots, boolean historical) { }
+                       int lockedEpisodeCount, List<Slot> slots, boolean historical,
+                       String createdAt, List<UnitProgress> units) {
+
+        /** 兼容旧16参构造（无创建时间与单元明细）。 */
+        public View(String jobId, String phase, String stage, String status, int totalUnits,
+                    int processedUnits, BigDecimal credits, BigDecimal refundedCredits, String errorMessage,
+                    long revision, int retryCount, Options options, Strategy strategy,
+                    int lockedEpisodeCount, List<Slot> slots, boolean historical) {
+            this(jobId, phase, stage, status, totalUnits, processedUnits, credits, refundedCredits, errorMessage,
+                    revision, retryCount, options, strategy, lockedEpisodeCount, slots, historical, null, List.of());
+        }
+    }
 }

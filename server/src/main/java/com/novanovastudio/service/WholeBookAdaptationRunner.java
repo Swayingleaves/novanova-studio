@@ -12,6 +12,7 @@ import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.NovelAdaptationDtos;
 import com.novanovastudio.dto.ScriptDtos;
+import com.novanovastudio.dto.TokenUsageSummary;
 import com.novanovastudio.dto.WholeBookAdaptationDtos;
 import com.novanovastudio.dto.WholeBookAdaptationDtos.Assignment;
 import com.novanovastudio.repository.NovelAdaptationJobRepository;
@@ -24,14 +25,18 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.Disposable;
+import reactor.core.Exceptions;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -52,11 +57,17 @@ public class WholeBookAdaptationRunner {
     /** 持久化任务的团队作用域恢复。 */
     private final TeamTaskScopeService teamTaskScopeService;
 
+    /** 默认同层单元并发上限。 */
+    public static final int DEFAULT_CONCURRENCY = 3;
+
     /** 执行租约秒数。 */
     public static final int LEASE_SECONDS = 300;
 
     /** 失败原因最大长度。 */
     private static final int MAX_ERROR_LENGTH = 500;
+
+    /** 当前正在运行的工作单元标识集合（按 jobId 索引，用于多并发状态展示）。 */
+    private final Map<String, Set<String>> runningUnitsByJob = new ConcurrentHashMap<>();
 
     /** 任务仓储。 */
     private final NovelAdaptationJobRepository jobRepository;
@@ -90,6 +101,36 @@ public class WholeBookAdaptationRunner {
     }
 
     /**
+     * 读取指定任务当前正在执行中的单元标识集合。
+     *
+     * @param jobId String 任务标识
+     * @return Set&lt;String&gt; 正在运行中的单元标识只读快照
+     */
+    public Set<String> runningUnitKeys(String jobId) {
+        if (jobId == null || jobId.isBlank()) {
+            return Set.of();
+        }
+        Set<String> active = runningUnitsByJob.get(jobId);
+        return active == null || active.isEmpty() ? Set.of() : Set.copyOf(active);
+    }
+
+    private void markRunningUnit(String jobId, String unitKey) {
+        if (jobId != null && unitKey != null) {
+            runningUnitsByJob.computeIfAbsent(jobId, ignored -> ConcurrentHashMap.newKeySet()).add(unitKey);
+        }
+    }
+
+    private void unmarkRunningUnit(String jobId, String unitKey) {
+        if (jobId == null || unitKey == null) {
+            return;
+        }
+        Set<String> active = runningUnitsByJob.get(jobId);
+        if (active != null) {
+            active.remove(unitKey);
+        }
+    }
+
+    /**
      * 在原任务空间内执行业务，保留现有错误收尾与退款。
      * @param jobId 任务标识
      * @return 执行完成信号
@@ -101,7 +142,10 @@ public class WholeBookAdaptationRunner {
                     .concatMap(ignored -> jobRepository.renewLease(jobId, LEASE_SECONDS))
                     .subscribe(ignored -> { }, error -> log.warn("全书改编租约续期失败: jobId={}", jobId, error));
             return run(jobId)
-                    .doFinally(signal -> renewal.dispose())
+                    .doFinally(signal -> {
+                        runningUnitsByJob.remove(jobId);
+                        renewal.dispose();
+                    })
                     .onErrorResume(error -> handleFailure(jobId, error));
         });
     }
@@ -117,7 +161,7 @@ public class WholeBookAdaptationRunner {
     }
 
     /**
-     * 顺序执行素材与策略的全部未完成单元，成功后停在集数确认停点。
+     * 按依赖分层并发执行素材与策略的未完成单元，成功后停在集数确认停点。
      *
      * @param job Job 当前任务
      * @return Mono&lt;Void&gt; 执行结果
@@ -128,28 +172,95 @@ public class WholeBookAdaptationRunner {
                     Map<String, StoryBibleRepository.Item> facts = new LinkedHashMap<>();
                     workflow.facts().forEach(fact -> facts.put(fact.id(), fact));
                     // 已完成单元的输出必须参与后序输入，续跑时不能因为跳过而丢依赖。
-                    Map<String, JSONObject> outputs = new LinkedHashMap<>();
+                    Map<String, JSONObject> outputs = new ConcurrentHashMap<>();
                     units.stream().filter(unit -> unit.output() != null)
                             .forEach(unit -> outputs.put(unit.key(), unit.output()));
                     AtomicInteger processed = new AtomicInteger(outputs.size());
                     List<WholeBookAdaptationRepository.Unit> pending = units.stream()
                             .filter(unit -> unit.output() == null).toList();
-                    return Flux.fromIterable(pending)
-                            .concatMap(unit -> ensureRunning(job.id())
-                                    .then(Mono.defer(() -> executeUnit(job, unit, facts, outputs)))
-                                    .flatMap(output -> Mono.defer(() -> repository
-                                            .complete(job.id(), unit, output, null))
-                                            .doOnNext(saved -> {
-                                                if (saved) outputs.put(unit.key(), output);
-                                            })
-                                            .then(Mono.defer(() -> jobRepository.updateProgress(job.id(),
-                                                    WholeBookAdaptationService.PHASE_MATERIALS, unit.stage(),
-                                                    processed.incrementAndGet(), units.size())))))
+                    TokenUsageAccumulator phaseAccumulator = new TokenUsageAccumulator();
+                    AtomicBoolean phaseFailed = new AtomicBoolean(false);
+                    return Flux.fromIterable(materialLayers(pending))
+                            .concatMap(layer -> Flux.fromIterable(layer)
+                                    .flatMapDelayError(unit -> {
+                                        if (phaseFailed.get()) {
+                                            return Mono.empty();
+                                        }
+                                        TokenUsageAccumulator unitAccumulator = new TokenUsageAccumulator(phaseAccumulator);
+                                        return ensureRunning(job.id())
+                                                .then(Mono.defer(() -> {
+                                                    if (phaseFailed.get()) {
+                                                        return Mono.empty();
+                                                    }
+                                                    markRunningUnit(job.id(), unit.key());
+                                                    return executeUnit(job, unit, facts, outputs, unitAccumulator)
+                                                            .map(output -> attachUsage(output, unitAccumulator.snapshot()))
+                                                            .flatMap(output -> Mono.defer(() -> repository
+                                                                    .complete(job.id(), unit, output, null))
+                                                                    .doOnNext(saved -> {
+                                                                        if (saved) outputs.put(unit.key(), output);
+                                                                    })
+                                                                    .then(Mono.defer(() -> jobRepository.updateProgress(job.id(),
+                                                                            WholeBookAdaptationService.PHASE_MATERIALS, unit.stage(),
+                                                                            processed.incrementAndGet(), units.size()))))
+                                                            .doFinally(signal -> unmarkRunningUnit(job.id(), unit.key()));
+                                                }))
+                                                .doOnError(ignored -> phaseFailed.set(true));
+                                    }, DEFAULT_CONCURRENCY, DEFAULT_CONCURRENCY))
                             .then(Mono.defer(() -> jobRepository.await(job.id(),
                                     WholeBookAdaptationService.PHASE_PLANNING,
                                     WholeBookAdaptationService.STAGE_STRATEGY, processed.get())))
                             .then();
                 }));
+    }
+
+    /**
+     * 把素材与策略阶段的待执行单元按依赖关系分层：
+     * 所有 {@code material} 同层并行；各层 {@code summary:<level>:<idx>} 按 level 依次分层；{@code strategy} 独自作为末层。
+     */
+    static List<List<WholeBookAdaptationRepository.Unit>> materialLayers(
+            List<WholeBookAdaptationRepository.Unit> pending) {
+        Map<String, List<WholeBookAdaptationRepository.Unit>> layers = new LinkedHashMap<>();
+        for (WholeBookAdaptationRepository.Unit unit : pending) {
+            String layerKey;
+            if (WholeBookAdaptationService.STAGE_MATERIAL.equals(unit.stage())) {
+                layerKey = WholeBookAdaptationService.STAGE_MATERIAL;
+            } else if ("summary".equals(unit.stage())) {
+                String key = unit.key() == null ? "" : unit.key();
+                int secondColon = key.startsWith("summary:") ? key.indexOf(':', "summary:".length()) : -1;
+                layerKey = secondColon > 0 ? key.substring(0, secondColon) : ("summary:" + unit.sequence());
+            } else {
+                layerKey = "seq:" + unit.sequence();
+            }
+            layers.computeIfAbsent(layerKey, ignored -> new ArrayList<>()).add(unit);
+        }
+        return List.copyOf(layers.values());
+    }
+
+    /**
+     * 把统一规划阶段的待执行单元按依赖分层：
+     * 第 1 波（overview/outline/characters/locations/assignment/relations）并行，第 2 波（episodePlan）按阶段并行。
+     */
+    static List<List<WholeBookAdaptationRepository.Unit>> planningLayers(
+            List<WholeBookAdaptationRepository.Unit> pending) {
+        Set<String> firstWaveStages = Set.of("overview", "outline", "characters", "locations", "assignment", "relations");
+        List<WholeBookAdaptationRepository.Unit> wave1 = new ArrayList<>();
+        List<WholeBookAdaptationRepository.Unit> wave2 = new ArrayList<>();
+        List<List<WholeBookAdaptationRepository.Unit>> others = new ArrayList<>();
+        for (WholeBookAdaptationRepository.Unit unit : pending) {
+            if (firstWaveStages.contains(unit.stage())) {
+                wave1.add(unit);
+            } else if (WholeBookAdaptationService.STAGE_EPISODE_PLAN.equals(unit.stage())) {
+                wave2.add(unit);
+            } else {
+                others.add(List.of(unit));
+            }
+        }
+        List<List<WholeBookAdaptationRepository.Unit>> layers = new ArrayList<>();
+        if (!wave1.isEmpty()) layers.add(List.copyOf(wave1));
+        if (!wave2.isEmpty()) layers.add(List.copyOf(wave2));
+        layers.addAll(others);
+        return List.copyOf(layers);
     }
 
     /**
@@ -159,12 +270,14 @@ public class WholeBookAdaptationRunner {
      * @param unit Unit 当前单元
      * @param facts Map&lt;String, Item&gt; 任务内事实索引
      * @param outputs Map&lt;String, JSONObject&gt; 已成功单元输出
+     * @param unitAccumulator TokenUsageAccumulator 单步 Token 与积分累加器
      * @return Mono&lt;JSONObject&gt; 已校验输出
      */
     private Mono<JSONObject> executeUnit(NovelAdaptationJobRepository.Job job,
                                          WholeBookAdaptationRepository.Unit unit,
                                          Map<String, StoryBibleRepository.Item> facts,
-                                         Map<String, JSONObject> outputs) {
+                                         Map<String, JSONObject> outputs,
+                                         TokenUsageAccumulator unitAccumulator) {
         String operationId = job.id() + ":" + unit.key();
         if (WholeBookAdaptationService.STAGE_MATERIAL.equals(unit.stage())) {
             List<String> factIds = unit.input().getJSONArray("factIds").toJavaList(String.class);
@@ -181,7 +294,7 @@ public class WholeBookAdaptationRunner {
                     + "不写入正式大纲或分集，不逐条复述事件，故事时间不确定时必须标注。");
             input.put("context", Map.of("facts", batch, "settings", job.settings()));
             return scriptAgentService.callWholeBookUnit(job.userId(), operationId, job.modelValue(),
-                            input, WholeBookAdaptationDtos.Material.class, billingContext(job, operationId))
+                            input, WholeBookAdaptationDtos.Material.class, billingContext(job, operationId, unitAccumulator))
                     .map(material -> {
                         WholeBookAdaptationPlanner.require(material != null && material.summary() != null
                                 && !material.summary().isBlank(), "素材摘要不能为空");
@@ -206,7 +319,7 @@ public class WholeBookAdaptationRunner {
                     + "recommendedEpisodes 是建议集数，最终集数由用户确认。");
             input.put("context", context);
             return scriptAgentService.callWholeBookUnit(job.userId(), operationId, job.modelValue(),
-                            input, WholeBookAdaptationDtos.Strategy.class, billingContext(job, operationId))
+                            input, WholeBookAdaptationDtos.Strategy.class, billingContext(job, operationId, unitAccumulator))
                     .map(strategy -> {
                         WholeBookAdaptationPlanner.validateStrategy(strategy, sourceKeys);
                         return JSON.parseObject(JSON.toJSONString(strategy));
@@ -218,7 +331,7 @@ public class WholeBookAdaptationRunner {
                 + "只描述主线推进、关键转折与人物变化，不新增未提供的情节。");
         input.put("context", context);
         return scriptAgentService.callWholeBookUnit(job.userId(), operationId, job.modelValue(),
-                        input, WholeBookAdaptationDtos.Material.class, billingContext(job, operationId))
+                        input, WholeBookAdaptationDtos.Material.class, billingContext(job, operationId, unitAccumulator))
                 .map(merged -> {
                     WholeBookAdaptationPlanner.require(merged != null && merged.summary() != null
                             && !merged.summary().isBlank(), "归并摘要不能为空");
@@ -227,7 +340,7 @@ public class WholeBookAdaptationRunner {
     }
 
     /**
-     * 顺序执行统一规划的未完成单元，完成后停在替换确认停点。
+     * 按依赖分层并发执行统一规划的未完成单元，完成后停在替换确认停点。
      * <p>
      * 概览与大纲只生成一次并由全书素材摘要归纳，不再由多批完整对象轮流覆盖；
      * 人物与地点按容量分批，分集标识由服务端固定，因此分批产出的草稿不会互相覆盖。
@@ -245,24 +358,48 @@ public class WholeBookAdaptationRunner {
                             .filter(unit -> unit.output() == null).toList();
                     Map<String, StoryBibleRepository.Item> facts = new LinkedHashMap<>();
                     workflow.facts().forEach(fact -> facts.put(fact.id(), fact));
-                    Map<String, JSONObject> outputs = new LinkedHashMap<>();
+                    Map<String, JSONObject> outputs = new ConcurrentHashMap<>();
                     all.stream().filter(unit -> unit.output() != null)
                             .forEach(unit -> outputs.put(unit.key(), unit.output()));
                     List<JSONObject> sources = rootSources(all, outputs);
                     AtomicInteger processed = new AtomicInteger((int) all.stream()
                             .filter(unit -> WholeBookAdaptationService.PHASE_PLANNING.equals(unit.phase()))
                             .filter(unit -> unit.output() != null).count());
-                    return Flux.fromIterable(pending)
-                            .concatMap(unit -> ensureRunning(job.id())
-                                    .then(Mono.defer(() -> executePlanningUnit(job, workflow, unit, facts, outputs, sources)))
-                                    .flatMap(result -> Mono.defer(() -> repository.complete(job.id(), unit,
-                                                    result.output(), result.draftId()))
-                                            .doOnNext(saved -> {
-                                                if (saved) outputs.put(unit.key(), result.output());
-                                            })
-                                            .then(Mono.defer(() -> jobRepository.updateProgress(job.id(),
-                                                    WholeBookAdaptationService.PHASE_PLANNING, unit.stage(),
-                                                    processed.incrementAndGet(), all.size())))))
+                    TokenUsageAccumulator phaseAccumulator = new TokenUsageAccumulator();
+                    AtomicBoolean phaseFailed = new AtomicBoolean(false);
+                    return Flux.fromIterable(planningLayers(pending))
+                            .concatMap(layer -> Flux.fromIterable(layer)
+                                    .flatMapDelayError(unit -> {
+                                        if (phaseFailed.get()) {
+                                            return Mono.empty();
+                                        }
+                                        TokenUsageAccumulator unitAccumulator = new TokenUsageAccumulator(phaseAccumulator);
+                                        return ensureRunning(job.id())
+                                                .then(Mono.defer(() -> {
+                                                    if (phaseFailed.get()) {
+                                                        return Mono.empty();
+                                                    }
+                                                    markRunningUnit(job.id(), unit.key());
+                                                    return executePlanningUnit(job, workflow, unit, all, facts, outputs,
+                                                            sources, unitAccumulator)
+                                                            .flatMap(result -> {
+                                                                JSONObject outputWithUsage = attachUsage(result.output(),
+                                                                        unitAccumulator.snapshot());
+                                                                return Mono.defer(() -> repository.complete(job.id(), unit,
+                                                                                outputWithUsage, result.draftId()))
+                                                                        .doOnNext(saved -> {
+                                                                            if (saved) outputs.put(unit.key(), outputWithUsage);
+                                                                        })
+                                                                        .then(Mono.defer(() -> jobRepository.updateProgress(
+                                                                                job.id(),
+                                                                                WholeBookAdaptationService.PHASE_PLANNING,
+                                                                                unit.stage(),
+                                                                                processed.incrementAndGet(), all.size())));
+                                                            })
+                                                            .doFinally(signal -> unmarkRunningUnit(job.id(), unit.key()));
+                                                }))
+                                                .doOnError(ignored -> phaseFailed.set(true));
+                                    }, DEFAULT_CONCURRENCY, DEFAULT_CONCURRENCY))
                             .then(Mono.defer(() -> jobRepository.await(job.id(),
                                     WholeBookAdaptationService.PHASE_PLANNING,
                                     WholeBookAdaptationService.STAGE_EPISODE_PLAN, all.size())))
@@ -276,17 +413,21 @@ public class WholeBookAdaptationRunner {
      * @param job Job 当前任务
      * @param workflow Workflow 输入快照与固定分集
      * @param unit Unit 当前单元
+     * @param all List&lt;Unit&gt; 任务全量单元（按 sequence 排序）
      * @param facts Map&lt;String, Item&gt; 任务内事实索引
      * @param outputs Map&lt;String, JSONObject&gt; 已成功单元输出
      * @param sources List&lt;JSONObject&gt; 按全书策略顺序排列的素材摘要
+     * @param unitAccumulator TokenUsageAccumulator 单步 Token 与积分累加器
      * @return Mono&lt;PlanningResult&gt; 单元产出与可选草稿
      */
     private Mono<PlanningResult> executePlanningUnit(NovelAdaptationJobRepository.Job job,
                                                      WholeBookAdaptationRepository.Workflow workflow,
                                                      WholeBookAdaptationRepository.Unit unit,
+                                                     List<WholeBookAdaptationRepository.Unit> all,
                                                      Map<String, StoryBibleRepository.Item> facts,
                                                      Map<String, JSONObject> outputs,
-                                                     List<JSONObject> sources) {
+                                                     List<JSONObject> sources,
+                                                     TokenUsageAccumulator unitAccumulator) {
         int duration = job.settings().getIntValue("episodeDurationSeconds");
         switch (unit.stage()) {
             case "overview" -> {
@@ -302,7 +443,7 @@ public class WholeBookAdaptationRunner {
                                                 "contentType", options.format(),
                                                 "targetEpisodeCount", totalEpisodeCount,
                                                 "targetDurationSeconds", totalDurationSeconds))),
-                                ScriptDtos.GeneratedOverviewDraft.class, billingContext(job, unit.key()))
+                                ScriptDtos.GeneratedOverviewDraft.class, billingContext(job, unit.key(), unitAccumulator))
                         .flatMap(generated -> {
                             JSONObject data = JSON.parseObject(JSON.toJSONString(generated.draftData()));
                             // 改编形式、目标集数与全剧总时长由用户设置决定，模型不需要也不应该改写。
@@ -318,7 +459,7 @@ public class WholeBookAdaptationRunner {
                 return scriptAgentService.callWholeBookUnit(job.userId(), unit.key(), job.modelValue(),
                                 draftInput("outline", "outline", instruction,
                                         planningContext(job, workflow, Map.of("sources", sources))),
-                                ScriptDtos.GeneratedOutlineDraft.class, billingContext(job, unit.key()))
+                                ScriptDtos.GeneratedOutlineDraft.class, billingContext(job, unit.key(), unitAccumulator))
                         .flatMap(generated -> saveDraft(job, workflow, unit, "outline", "outline", instruction,
                                 JSON.parseObject(JSON.toJSONString(assignOutlineIds(generated.draftData()))), true));
             }
@@ -330,7 +471,7 @@ public class WholeBookAdaptationRunner {
                 return scriptAgentService.callWholeBookUnit(job.userId(), unit.key(), job.modelValue(),
                                 draftInput("characters", "characters", instruction,
                                         planningContext(job, workflow, Map.of("facts", batch))),
-                                ScriptDtos.GeneratedCharacterDraft.class, billingContext(job, unit.key()))
+                                ScriptDtos.GeneratedCharacterDraft.class, billingContext(job, unit.key(), unitAccumulator))
                         .flatMap(generated -> saveDraft(job, workflow, unit, "characters", "characters", instruction,
                                 JSON.parseObject(JSON.toJSONString(assignRelationIds(generated.draftData()))), true));
             }
@@ -342,7 +483,7 @@ public class WholeBookAdaptationRunner {
                 return scriptAgentService.callWholeBookUnit(job.userId(), unit.key(), job.modelValue(),
                                 draftInput("world", "world", instruction,
                                         planningContext(job, workflow, Map.of("facts", batch))),
-                                ScriptDtos.GeneratedWorldDraft.class, billingContext(job, unit.key()))
+                                ScriptDtos.GeneratedWorldDraft.class, billingContext(job, unit.key(), unitAccumulator))
                         .map(generated -> {
                             ScriptDtos.WorldDraft draft = generated.draftData();
                             return JSONObject.of("worldSetting",
@@ -356,27 +497,39 @@ public class WholeBookAdaptationRunner {
                 int arcIndex = unit.input().getIntValue("arcIndex", 0);
                 List<String> factIds = unit.input().getJSONArray("factIds").toJavaList(String.class);
                 List<WholeBookAdaptationDtos.Slot> arcSlots = arcSlots(workflow.slots(), arcIndex);
-                // 事件与分集都以批内序号标识模型，避免它转抄 36 位 UUID 时失手导致整批作废。
-                List<JSONObject> episodes = episodeSlots(arcSlots, duration);
-                String instruction = "为每个事件指定唯一处理方式：retain 保留、merge 合并、omit 省略。"
-                        + "factId 必须逐字复制 events[].id 的批内序号（如 e1、e17），不得使用真实标识或其他编号；"
-                        + "merge 必须填写 episodeId，且必须逐字复制 episodes[].id 的批内序号（如 ep1、ep2），不得使用集号或自行编号；"
-                        + "retain 可以留空 episodeId，或指向本阶段中的某一集；omit 必须说明理由且 episodeId 留空；"
-                        + "每个事件恰好出现一次，不得遗漏或重复。";
-                Map<String, Object> input = new LinkedHashMap<>();
-                input.put("requestType", "assignment");
-                input.put("instruction", instruction);
-                input.put("context", planningContext(job, workflow,
-                        Map.of("events", factModels(facts, factIds, WholeBookAdaptationPlanner.EVENT_PREFIX),
-                                "episodes", episodes)));
-                return scriptAgentService.callWholeBookUnit(job.userId(), unit.key(), job.modelValue(),
-                                input, WholeBookAdaptationDtos.Assignment.class, billingContext(job, unit.key()))
-                        .map(assignment -> {
-                            // 先把批内序号还原为真实标识，再按真实范围校验遗漏与越界。
+                Set<String> allowedSlots = Set.copyOf(arcSlots.stream().map(WholeBookAdaptationDtos.Slot::id).toList());
+                return callAssignment(job, unit.key(), workflow, facts, factIds, arcSlots, duration, unitAccumulator)
+                        .flatMap(assignment -> {
+                            // 先把批内序号还原为真实标识，再按真实范围校验遗漏与越界；若仅部分漏项则自动补采一次并合并。
                             Assignment resolved = WholeBookAdaptationPlanner.resolveAssignment(assignment, factIds, arcSlots);
-                            WholeBookAdaptationPlanner.validateAssignment(resolved, Set.copyOf(factIds),
-                                    Set.copyOf(arcSlots.stream().map(WholeBookAdaptationDtos.Slot::id).toList()));
-                            return new PlanningResult(JSON.parseObject(JSON.toJSONString(resolved)), null);
+                            List<String> missing = WholeBookAdaptationPlanner
+                                    .validatePartialAndFindMissing(resolved, factIds, allowedSlots);
+                            if (missing.isEmpty()) {
+                                WholeBookAdaptationPlanner.validateAssignment(resolved, Set.copyOf(factIds), allowedSlots);
+                                return Mono.just(new PlanningResult(JSON.parseObject(JSON.toJSONString(resolved)), null));
+                            }
+                            if (missing.size() >= factIds.size()) {
+                                WholeBookAdaptationPlanner.validateAssignment(resolved, Set.copyOf(factIds), allowedSlots);
+                            }
+                            List<String> missingOrdinals = missing.stream()
+                                    .map(id -> WholeBookAdaptationPlanner.EVENT_PREFIX + (factIds.indexOf(id) + 1))
+                                    .toList();
+                            log.warn("事件取舍批次存在遗漏，自动补采缺失事件: jobId={}, unit={}, expected={}, returned={}, "
+                                            + "missingCount={}, missingOrdinals={}",
+                                    job.id(), unit.key(), factIds.size(), resolved.events().size(),
+                                    missing.size(), missingOrdinals);
+                            return ensureRunning(job.id())
+                                    .then(Mono.defer(() -> callAssignment(job, unit.key() + ":supplement",
+                                            workflow, facts, missing, arcSlots, duration, unitAccumulator)))
+                                    .map(supplement -> {
+                                        Assignment supplementResolved = WholeBookAdaptationPlanner
+                                                .resolveAssignment(supplement, missing, arcSlots);
+                                        Assignment merged = WholeBookAdaptationPlanner
+                                                .mergeAssignments(factIds, resolved, supplementResolved);
+                                        WholeBookAdaptationPlanner.validateAssignment(
+                                                merged, Set.copyOf(factIds), allowedSlots);
+                                        return new PlanningResult(JSON.parseObject(JSON.toJSONString(merged)), null);
+                                    });
                         });
             }
             case "relations" -> {
@@ -389,9 +542,7 @@ public class WholeBookAdaptationRunner {
                 int arcIndex = unit.input().getIntValue("arcIndex", 0);
                 List<WholeBookAdaptationDtos.Slot> arcSlots = arcSlots(workflow.slots(), arcIndex);
                 List<JSONObject> assignments = WholeBookAdaptationPlanner.modelAssignments(
-                        outputs.entrySet().stream()
-                                .filter(entry -> entry.getKey().startsWith("assignment:" + arcIndex + ":"))
-                                .map(Map.Entry::getValue).toList(),
+                        arcAssignmentOutputs(all, outputs, arcIndex),
                         arcSlots);
                 String instruction = "为每一集填写核心事件、主要冲突、高潮与结尾悬念；"
                         + "id 必须逐字复制 episodes[].id 的批内序号（如 ep1、ep2），不得使用真实标识或集号；"
@@ -400,7 +551,7 @@ public class WholeBookAdaptationRunner {
                                 draftInput("episodePlan", "episodes", instruction, planningContext(job, workflow,
                                         Map.of("episodes", episodeSlots(arcSlots, duration),
                                                 "assignments", assignments))),
-                                ScriptDtos.GeneratedEpisodePlanDraft.class, billingContext(job, unit.key()))
+                                ScriptDtos.GeneratedEpisodePlanDraft.class, billingContext(job, unit.key(), unitAccumulator))
                         .flatMap(generated -> {
                             // 分集身份、集号与时长以服务端固定槽位为准，模型只负责填写内容。
                             List<ScriptDtos.EpisodeSummary> resolved = WholeBookAdaptationPlanner
@@ -416,6 +567,43 @@ public class WholeBookAdaptationRunner {
                         "统一规划阶段不受支持的单元类型：" + unit.stage()));
             }
         }
+    }
+
+    /** 调用一次事件取舍模型，事件与分集均采用批内序号标识。 */
+    private Mono<Assignment> callAssignment(NovelAdaptationJobRepository.Job job,
+                                            String operationId,
+                                            WholeBookAdaptationRepository.Workflow workflow,
+                                            Map<String, StoryBibleRepository.Item> facts,
+                                            List<String> targetFactIds,
+                                            List<WholeBookAdaptationDtos.Slot> arcSlots,
+                                            int duration,
+                                            TokenUsageAccumulator unitAccumulator) {
+        List<JSONObject> episodes = episodeSlots(arcSlots, duration);
+        String instruction = "为每个事件指定唯一处理方式：retain 保留、merge 合并、omit 省略。"
+                + "factId 必须逐字复制 events[].id 的批内序号（如 e1、e17），不得使用真实标识或其他编号；"
+                + "merge 必须填写 episodeId，且必须逐字复制 episodes[].id 的批内序号（如 ep1、ep2），不得使用集号或自行编号；"
+                + "retain 可以留空 episodeId，或指向本阶段中的某一集；omit 必须说明理由且 episodeId 留空；"
+                + "每个事件恰好出现一次，不得遗漏或重复。";
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("requestType", "assignment");
+        input.put("instruction", instruction);
+        input.put("context", planningContext(job, workflow,
+                Map.of("events", factModels(facts, targetFactIds, WholeBookAdaptationPlanner.EVENT_PREFIX),
+                        "episodes", episodes)));
+        return scriptAgentService.callWholeBookUnit(job.userId(), operationId, job.modelValue(),
+                input, WholeBookAdaptationDtos.Assignment.class, billingContext(job, operationId, unitAccumulator));
+    }
+
+    /** 按全书单元的顺序（sequence）提取指定阶段的事件取舍输出，保证并发完成后输入顺序仍确定。 */
+    static List<JSONObject> arcAssignmentOutputs(List<WholeBookAdaptationRepository.Unit> all,
+                                                  Map<String, JSONObject> outputs,
+                                                  int arcIndex) {
+        String prefix = "assignment:" + arcIndex + ":";
+        return all.stream()
+                .filter(candidate -> candidate.key().startsWith(prefix))
+                .map(candidate -> outputs.get(candidate.key()))
+                .filter(Objects::nonNull)
+                .toList();
     }
 
     /** 按全书策略的来源顺序汇总素材摘要，供概览与大纲一次归纳全书。 */
@@ -613,17 +801,41 @@ public class WholeBookAdaptationRunner {
     }
 
     /**
-     * 构造全书改编单步调用的按Token实时计费上下文。
+     * 构造全书改编单步调用的按Token实时计费上下文（同一阶段复用稳定 billingReference 合并记账）。
      */
-    private TokenBillingContext billingContext(NovelAdaptationJobRepository.Job job, String operationId) {
+    private TokenBillingContext billingContext(NovelAdaptationJobRepository.Job job,
+                                               String operationId,
+                                               TokenUsageAccumulator unitAccumulator) {
+        String billingReference = "token:whole_book:" + job.id() + ":" + job.phase() + ":" + job.retryCount();
         return new TokenBillingContext(
                 job.userId(),
                 "script",
                 WholeBookAdaptationService.OPERATION_NAME,
                 operationId,
-                new TokenUsageAccumulator(),
+                unitAccumulator,
                 delta -> jobRepository.addCredits(job.id(), delta)
-                        .subscribe(null, error -> log.error("累计全书改编任务积分失败: jobId={}", job.id(), error)));
+                        .subscribe(null, error -> log.error("累计全书改编任务积分失败: jobId={}", job.id(), error)),
+                billingReference);
+    }
+
+    /** 把单步消耗快照附加到单元输出快照 `_usage` 字段，供重进页面或新建对话回显每步积分与 Token。 */
+    private JSONObject attachUsage(JSONObject output, TokenUsageSummary usage) {
+        if (output == null || usage == null) {
+            return output;
+        }
+        boolean hasUsage = usage.totalTokens() > 0
+                || (usage.consumedCredits() != null && usage.consumedCredits().compareTo(BigDecimal.ZERO) > 0);
+        if (!hasUsage) {
+            return output;
+        }
+        JSONObject enriched = new JSONObject(output);
+        enriched.put("_usage", JSONObject.of(
+                "consumedCredits", CreditAmounts.of(usage.consumedCredits()),
+                "inputTokens", usage.inputTokens(),
+                "outputTokens", usage.outputTokens(),
+                "totalTokens", usage.totalTokens(),
+                "callCount", usage.callCount()));
+        return enriched;
     }
 
     /**
@@ -634,17 +846,33 @@ public class WholeBookAdaptationRunner {
      * @return Mono&lt;Void&gt; 处理结果
      */
     private Mono<Void> handleFailure(String jobId, Throwable error) {
-        if (error instanceof CanceledException) return Mono.empty();
-        log.error("全书改编任务执行失败: jobId={}", jobId, error);
+        Throwable primary = unwrapPrimaryError(error);
+        if (primary instanceof CanceledException) return Mono.empty();
+        log.error("全书改编任务执行失败: jobId={}", jobId, primary);
         return jobRepository.find(jobId).flatMap(job -> {
             if (!"running".equals(job.status())) return Mono.<Void>empty();
-            String message = truncate(error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage());
+            String message = truncate(primary.getMessage() == null
+                    ? primary.getClass().getSimpleName() : primary.getMessage());
             return repository.units(jobId).collectList()
                     .flatMap(units -> {
                         int completed = (int) units.stream().filter(unit -> unit.output() != null).count();
                         return jobRepository.finish(jobId, "failed", message, completed).then();
                     });
         });
+    }
+
+    /** 从并发 delayError 汇总异常中提取真实主异常。 */
+    private Throwable unwrapPrimaryError(Throwable error) {
+        if (error == null || !Exceptions.isMultiple(error)) {
+            return error;
+        }
+        List<Throwable> suppressed = Exceptions.unwrapMultiple(error);
+        for (Throwable item : suppressed) {
+            if (!(item instanceof CanceledException)) {
+                return item;
+            }
+        }
+        return suppressed.isEmpty() ? error : suppressed.getFirst();
     }
 
     /** 截断失败原因，避免超出列长度。 */

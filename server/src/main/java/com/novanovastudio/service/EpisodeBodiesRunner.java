@@ -4,8 +4,11 @@ import com.novanovastudio.service.TeamTaskScopeService;
 import java.math.BigDecimal;
 import com.novanovastudio.common.CreditAmounts;
 
+import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.dto.TokenUsageSummary;
 import com.novanovastudio.repository.NovelAdaptationJobRepository;
 import com.novanovastudio.repository.StoryBibleRepository;
 import com.novanovastudio.repository.WholeBookAdaptationRepository;
@@ -17,12 +20,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.Disposable;
+import reactor.core.Exceptions;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -40,12 +46,16 @@ import reactor.core.publisher.Mono;
 @Slf4j
 public class EpisodeBodiesRunner {
 
+    /** 默认并发调用上限：LLM 生成并发、数据库落库串行。 */
+    public static final int DEFAULT_CONCURRENCY = 3;
     /** 持久化任务的团队作用域恢复。 */
     private final TeamTaskScopeService teamTaskScopeService;
     /** 执行租约秒数。 */
     public static final int LEASE_SECONDS = 300;
     /** 失败原因最大长度。 */
     private static final int MAX_ERROR_LENGTH = 500;
+    /** 当前正在运行的分集单元标识集合（按 jobId 索引）。 */
+    private final Map<String, Set<String>> runningUnitsByJob = new ConcurrentHashMap<>();
 
     /** 任务仓储。 */
     private final NovelAdaptationJobRepository jobRepository;
@@ -79,6 +89,36 @@ public class EpisodeBodiesRunner {
     }
 
     /**
+     * 读取指定任务当前正在执行中的分集单元标识集合。
+     *
+     * @param jobId String 任务标识
+     * @return Set&lt;String&gt; 正在运行中的单元标识只读快照
+     */
+    public Set<String> runningUnitKeys(String jobId) {
+        if (jobId == null || jobId.isBlank()) {
+            return Set.of();
+        }
+        Set<String> active = runningUnitsByJob.get(jobId);
+        return active == null || active.isEmpty() ? Set.of() : Set.copyOf(active);
+    }
+
+    private void markRunningUnit(String jobId, String unitKey) {
+        if (jobId != null && unitKey != null) {
+            runningUnitsByJob.computeIfAbsent(jobId, ignored -> ConcurrentHashMap.newKeySet()).add(unitKey);
+        }
+    }
+
+    private void unmarkRunningUnit(String jobId, String unitKey) {
+        if (jobId == null || unitKey == null) {
+            return;
+        }
+        Set<String> active = runningUnitsByJob.get(jobId);
+        if (active != null) {
+            active.remove(unitKey);
+        }
+    }
+
+    /**
      * 在原任务空间内执行业务，保留现有错误收尾与退款。
      * @param jobId 任务标识
      * @return 执行完成信号
@@ -90,7 +130,10 @@ public class EpisodeBodiesRunner {
                     .concatMap(ignored -> jobRepository.renewLease(jobId, LEASE_SECONDS))
                     .subscribe(ignored -> { }, error -> log.warn("分集正文批量租约续期失败: jobId={}", jobId, error));
             return run(jobId)
-                    .doFinally(signal -> renewal.dispose())
+                    .doFinally(signal -> {
+                        runningUnitsByJob.remove(jobId);
+                        renewal.dispose();
+                    })
                     .onErrorResume(error -> handleFailure(jobId, error));
         });
     }
@@ -138,16 +181,25 @@ public class EpisodeBodiesRunner {
                                 Set<String> known = factIndex.keySet();
                                 // 事件取舍结果属于已应用的规划任务：正文批量是独立任务，
                                 // 按自己的 jobId 查规划单元永远为空，必须按项目回溯最近一次已应用的任务。
+                                String billingReference = "token:episode_bodies:" + jobId + ":" + job.retryCount();
+                                TokenUsageAccumulator jobAccumulator = new TokenUsageAccumulator();
+                                AtomicBoolean batchFailed = new AtomicBoolean(false);
                                 return repository.latestCompletedOutputs(job.projectId(),
                                                 WholeBookAdaptationService.PHASE_PLANNING, "assignment")
                                         .collectList()
                                         .map(EpisodeBodiesPlanner::episodeFacts)
                                         .flatMap(assignments -> Flux
                                                 .fromIterable(pending)
-                                                .concatMap(unit -> ensureRunning(jobId)
-                                                        .then(Mono.defer(() -> processUnit(job, unit,
-                                                                factIndex, assignments, known)))
-                                                        .flatMap(draftId -> finishUnit(job, unit, draftId))
+                                                .flatMapDelayError(unit -> {
+                                                    if (batchFailed.get()) {
+                                                        return Mono.empty();
+                                                    }
+                                                    return prepareUnit(job, unit, factIndex, assignments, known,
+                                                                    jobAccumulator, billingReference)
+                                                            .doOnError(ignored -> batchFailed.set(true));
+                                                }, DEFAULT_CONCURRENCY, DEFAULT_CONCURRENCY)
+                                                .concatMap(prepared -> commitUnit(job, prepared, apply)
+                                                        .doOnError(ignored -> batchFailed.set(true))
                                                         .then(Mono.defer(() -> jobRepository.progress(jobId,
                                                                 processed.incrementAndGet(), bodies.size()))))
                                                 .then(Mono.defer(() -> completeJob(job, bodies.size()))));
@@ -156,57 +208,106 @@ public class EpisodeBodiesRunner {
     }
 
     /**
-     * 生成一集的正文并返回草稿标识；草稿已存在时直接复用，模型调用只发生一次。
-     * <p>
-     * 快照与草稿基线一律取<b>当前</b>项目修订号，不能用整批开始时的固定基线：立即写入模式下
-     * 每应用一集就递增一次项目修订号，沿用固定基线会让第二集起在取快照时就报「剧本已在其他页面更新」，
-     * 而草稿的基线修订号也要与写入时的修订号一致，否则批量应用会以「基于旧修订生成」拒绝。
-     *
-     * @param job Job 当前任务
-     * @param unit Unit 当前分集单元
-     * @param factIndex Map&lt;String, Item&gt; 事实索引
-     * @param assignments Map&lt;String, List&lt;String&gt;&gt; 分集事实范围
-     * @param known Set&lt;String&gt; 全书已确认事实标识
-     * @return Mono&lt;String&gt; 草稿标识
+     * 并发准备单集生成数据：若已有草稿直接复用，否则抓取目标快照并发起模型调用（不写入数据库）。
      */
-    private Mono<String> processUnit(NovelAdaptationJobRepository.Job job,
-                                     WholeBookAdaptationRepository.Unit unit,
-                                     Map<String, StoryBibleRepository.Item> factIndex,
-                                     Map<String, List<String>> assignments, Set<String> known) {
-        String draftId = unit.output() == null ? null : unit.output().getString("draftId");
-        if (draftId != null) return Mono.just(draftId);
+    private Mono<PreparedUnit> prepareUnit(NovelAdaptationJobRepository.Job job,
+                                           WholeBookAdaptationRepository.Unit unit,
+                                           Map<String, StoryBibleRepository.Item> factIndex,
+                                           Map<String, List<String>> assignments, Set<String> known,
+                                           TokenUsageAccumulator jobAccumulator,
+                                           String billingReference) {
+        String existingDraftId = unit.output() == null ? null : unit.output().getString("draftId");
         String episodeId = unit.input().getString("episodeId");
+        if (existingDraftId != null) {
+            return ensureRunning(job.id())
+                    .then(Mono.defer(() -> {
+                        markRunningUnit(job.id(), unit.key());
+                        return Mono.just(new PreparedUnit(unit, episodeId, existingDraftId, null, null, null));
+                    }))
+                    .doOnError(ignored -> unmarkRunningUnit(job.id(), unit.key()))
+                    .doOnCancel(() -> unmarkRunningUnit(job.id(), unit.key()));
+        }
         if (episodeId == null || episodeId.isBlank()) {
             return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT, "生成单元缺少目标分集，请重新发起"));
         }
-        return scriptService.getProject(job.projectId())
-                .flatMap(project -> scriptService
-                        .getSnapshotForUser(job.userId(), job.projectId(), project.revision())
-                        .flatMap(snapshot -> service.generateDraft(job, project.revision(), episodeId,
-                                service.bodyInput(job, snapshot, episodeId,
-                                        service.factScope(assignments, known, episodeId), factIndex))));
+        TokenUsageAccumulator unitAccumulator = new TokenUsageAccumulator(jobAccumulator);
+        return ensureRunning(job.id())
+                .then(Mono.defer(() -> {
+                    markRunningUnit(job.id(), unit.key());
+                    return scriptService.getProject(job.projectId())
+                            .flatMap(project -> scriptService.getSnapshotForUser(
+                                    job.userId(), job.projectId(), project.revision()))
+                            .flatMap(snapshot -> {
+                                JSONObject sourceSnapshot = scriptService.targetSnapshot(snapshot, "episode", episodeId);
+                                Map<String, Object> bodyInput = service.bodyInput(job, snapshot, episodeId,
+                                        service.factScope(assignments, known, episodeId), factIndex);
+                                return service.generateBodyData(job, episodeId, bodyInput,
+                                                unitAccumulator, billingReference)
+                                        .map(data -> new PreparedUnit(unit, episodeId, null, data,
+                                                sourceSnapshot, unitAccumulator));
+                            })
+                            .doOnError(ignored -> unmarkRunningUnit(job.id(), unit.key()))
+                            .doOnCancel(() -> unmarkRunningUnit(job.id(), unit.key()));
+                }));
     }
 
     /**
-     * 按模式处理生成结果：先保存生成产出，再按模式写入正式剧本，最后才标记完成。
+     * 串行提交单集草稿与正式剧本写回，避免多集并发递增项目修订号引起冲突。
+     */
+    private Mono<Void> commitUnit(NovelAdaptationJobRepository.Job job, PreparedUnit prepared, boolean apply) {
+        return ensureRunning(job.id())
+                .then(Mono.defer(() -> {
+                    if (prepared.existingDraftId() != null) {
+                        return (apply ? service.applyDraft(job, prepared.existingDraftId()) : Mono.<Void>empty())
+                                .then(Mono.defer(() -> repository.markApplied(job.id(), prepared.unit())))
+                                .then();
+                    }
+                    return service.saveBodyDraft(job, prepared.episodeId(), prepared.draftData(),
+                                    prepared.sourceSnapshot())
+                            .flatMap(draftId -> finishUnit(job, prepared.unit(), draftId,
+                                    toUsageJson(prepared.unitAccumulator().snapshot())));
+                }))
+                .doFinally(signal -> unmarkRunningUnit(job.id(), prepared.unit().key()));
+    }
+
+    private record PreparedUnit(WholeBookAdaptationRepository.Unit unit, String episodeId, String existingDraftId,
+                                JSONObject draftData, JSONObject sourceSnapshot,
+                                TokenUsageAccumulator unitAccumulator) { }
+
+    /**
+     * 按模式处理生成结果：先保存生成产出与单集消耗快照，再按模式写入正式剧本，最后才标记完成。
      * <p>
      * 标记完成必须放在写入之后：完成标记是续跑的唯一依据，先标记会让中断在两步之间时，
      * 该集被当成已完成而永远不会写回正式剧本。只出草稿模式没有写入步骤，生成成功即完成。
      *
-     * @param job Job 当前任务
-     * @param unit Unit 当前分集单元
+     * @param job     Job 当前任务
+     * @param unit    Unit 当前分集单元
      * @param draftId String 草稿标识
+     * @param usage   JSONObject 单集 Token/积分消耗快照
      * @return Mono&lt;Void&gt; 处理结果
      */
     private Mono<Void> finishUnit(NovelAdaptationJobRepository.Job job,
-                                  WholeBookAdaptationRepository.Unit unit, String draftId) {
-        return repository.generate(job.id(), unit, draftId)
+                                  WholeBookAdaptationRepository.Unit unit, String draftId, JSONObject usage) {
+        return repository.generate(job.id(), unit, draftId, usage)
                 .flatMap(saved -> saved ? Mono.just(draftId)
                         : Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT, "任务已结束，本次生成结果未结算")))
                 .then(Mono.defer(() -> EpisodeBodiesService.MODE_APPLY.equals(job.settings().getString("mode"))
                         ? service.applyDraft(job, draftId) : Mono.<Void>empty()))
                 .then(Mono.defer(() -> repository.markApplied(job.id(), unit)))
                 .then();
+    }
+
+    private JSONObject toUsageJson(TokenUsageSummary usage) {
+        if (usage == null) return null;
+        boolean hasUsage = usage.totalTokens() > 0
+                || (usage.consumedCredits() != null && usage.consumedCredits().compareTo(BigDecimal.ZERO) > 0);
+        if (!hasUsage) return null;
+        return JSONObject.of(
+                "consumedCredits", CreditAmounts.of(usage.consumedCredits()),
+                "inputTokens", usage.inputTokens(),
+                "outputTokens", usage.outputTokens(),
+                "totalTokens", usage.totalTokens(),
+                "callCount", usage.callCount());
     }
 
     /** 全部单元成功后结束任务。 */
@@ -236,11 +337,13 @@ public class EpisodeBodiesRunner {
      * @return Mono&lt;Void&gt; 处理结果
      */
     private Mono<Void> handleFailure(String jobId, Throwable error) {
-        if (error instanceof CanceledException) return Mono.empty();
-        log.error("分集正文批量执行失败: jobId={}", jobId, error);
+        Throwable primary = unwrapPrimaryError(error);
+        if (primary instanceof CanceledException) return Mono.empty();
+        log.error("分集正文批量执行失败: jobId={}", jobId, primary);
         return jobRepository.find(jobId).flatMap(job -> {
             if (!"running".equals(job.status())) return Mono.<Void>empty();
-            String message = truncate(error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage());
+            String message = truncate(primary.getMessage() == null
+                    ? primary.getClass().getSimpleName() : primary.getMessage());
             return repository.units(jobId).collectList()
                     .flatMap(allUnits -> {
                         boolean apply = EpisodeBodiesService.MODE_APPLY.equals(job.settings().getString("mode"));
@@ -251,6 +354,20 @@ public class EpisodeBodiesRunner {
                         return jobRepository.finish(jobId, "failed", message, done).then();
                     });
         });
+    }
+
+    /** 从并发 delayError 汇总异常中提取真实主异常。 */
+    private Throwable unwrapPrimaryError(Throwable error) {
+        if (error == null || !Exceptions.isMultiple(error)) {
+            return error;
+        }
+        List<Throwable> suppressed = Exceptions.unwrapMultiple(error);
+        for (Throwable item : suppressed) {
+            if (!(item instanceof CanceledException)) {
+                return item;
+            }
+        }
+        return suppressed.isEmpty() ? error : suppressed.getFirst();
     }
 
     /** 截断失败原因，避免超出列长度。 */

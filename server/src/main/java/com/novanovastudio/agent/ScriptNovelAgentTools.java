@@ -24,6 +24,7 @@ import io.agentscope.core.tool.AgentTool;
 import io.agentscope.core.tool.ToolCallParam;
 import io.agentscope.core.tool.Toolkit;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -1251,16 +1252,27 @@ public class ScriptNovelAgentTools {
     }
 
     private String formatBillingRate(TextBillingConfiguration cfg) {
-        if (cfg == null || !cfg.hasPositiveRate()) {
+        if (cfg == null) {
             return "免费（0 积分）";
         }
-        StringBuilder sb = new StringBuilder();
-        if (cfg.effectiveInputRate().compareTo(BigDecimal.ZERO) > 0) {
-            sb.append("输入 ").append(CreditAmounts.text(cfg.effectiveInputRate())).append(" 积分/1M tokens");
+        TextBillingConfiguration.ResolvedRates rates = cfg.resolveRatesAt(Instant.now());
+        String periodPrefix = switch (rates.period()) {
+            case PEAK -> "高峰时段：";
+            case OFF_PEAK -> "空闲时段：";
+            case STANDARD -> "";
+        };
+        if (!rates.hasPositiveRate()) {
+            return periodPrefix + "免费（0 积分）";
         }
-        if (cfg.effectiveOutputRate().compareTo(BigDecimal.ZERO) > 0) {
-            if (!sb.isEmpty()) sb.append("，");
-            sb.append("输出 ").append(CreditAmounts.text(cfg.effectiveOutputRate())).append(" 积分/1M tokens");
+        StringBuilder sb = new StringBuilder(periodPrefix);
+        boolean hasSegment = false;
+        if (rates.inputRate().compareTo(BigDecimal.ZERO) > 0) {
+            sb.append("输入 ").append(CreditAmounts.text(rates.inputRate())).append(" 积分/1M tokens");
+            hasSegment = true;
+        }
+        if (rates.outputRate().compareTo(BigDecimal.ZERO) > 0) {
+            if (hasSegment) sb.append("，");
+            sb.append("输出 ").append(CreditAmounts.text(rates.outputRate())).append(" 积分/1M tokens");
         }
         return sb.toString();
     }
