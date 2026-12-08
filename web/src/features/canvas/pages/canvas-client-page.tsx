@@ -3747,6 +3747,7 @@ function CanvasWorkspacePage() {
             try {
                 const pieces = await withNodeImageObjectUrl(node, (sourceUrl) => splitDataUrl(sourceUrl, params));
                 const gap = 16;
+                const rowGap = 56;
                 const cellWidth = node.frame.width / params.columns;
                 const cellHeight = node.frame.height / params.rows;
                 const startX = node.frame.position.x + node.frame.width + 96;
@@ -3756,16 +3757,15 @@ function CanvasWorkspacePage() {
                         const image = await uploadImage(piece.dataUrl);
                         const id = nanoid();
                         return updateCanvasNodeFrame(
-                            { ...createCanvasNode("image", { x: 0, y: 0 }, { ...imageAttributes(image), prompt: node.generation.prompt }), id, title: `${node.title || translate("canvas.image")} ${piece.row + 1}-${piece.column + 1}` },
-                            { position: { x: startX + piece.column * (cellWidth + gap), y: startY + piece.row * (cellHeight + gap) }, width: cellWidth, height: cellHeight },
+                            { ...createCanvasNode("image", { x: 0, y: 0 }, { ...imageAttributes(image), prompt: node.generation.prompt }), id, title: `${piece.row + 1}-${piece.column + 1}` },
+                            { position: { x: startX + piece.column * (cellWidth + gap), y: startY + piece.row * (cellHeight + rowGap) }, width: cellWidth, height: cellHeight },
                         );
                     }),
                 );
-                const placedChildNodes: CanvasDomainNode[] = [];
-                childNodes.forEach((child) => {
-                    const position = findNonOverlappingCanvasNodePosition([...nodesRef.current, ...placedChildNodes], child.frame.position, child.frame.width, child.frame.height);
-                    placedChildNodes.push(updateCanvasNodeFrame(child, { position }));
-                });
+                const blockWidth = params.columns * cellWidth + (params.columns - 1) * gap;
+                const blockHeight = params.rows * cellHeight + (params.rows - 1) * rowGap;
+                const blockPosition = findNonOverlappingCanvasNodePosition(nodesRef.current, { x: startX, y: startY }, blockWidth, blockHeight);
+                const placedChildNodes = childNodes.map((child) => updateCanvasNodeFrame(child, { position: { x: child.frame.position.x + blockPosition.x - startX, y: child.frame.position.y + blockPosition.y - startY } }));
                 setNodes((prev) => [...prev, ...placedChildNodes]);
                 requestFocusNodes(placedChildNodes.map((child) => child.id));
                 setConnections((prev) => [...prev, ...placedChildNodes.map((child) => createRightToLeftConnection(node.id, child.id))]);
