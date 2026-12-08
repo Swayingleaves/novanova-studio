@@ -16,8 +16,8 @@ import java.util.regex.Pattern;
  */
 public final class MediaStorageKeys {
 
-    /** 业务媒体键形如 image:xxx，不把网址或对象键算进去。 */
-    private static final Pattern STORAGE_KEY = Pattern.compile("^(image|video|audio|file|media):[A-Za-z0-9_-]{1,128}$");
+    /** 业务媒体键形如 image:xxx 或 audio-clip:xxx，不把网址或对象键算进去。 */
+    private static final Pattern STORAGE_KEY = Pattern.compile("^(image|video|audio|audio-clip|file|media):[A-Za-z0-9_-]{1,128}$");
 
     private MediaStorageKeys() {
     }

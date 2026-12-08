@@ -333,6 +333,7 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
                 setImages((current) => [...current, { id: nanoid(), name: payload.title, type: payload.mimeType, dataUrl: payload.dataUrl, storageKey: payload.storageKey, objectStorage: payload.objectStorage }]);
             }
         } else if (target === "image") message.warning(translate("image.imageWorkspaceAcceptsTextOrImageReferences"));
+        else if (payload.kind !== "video") message.warning(translate("image.imageWorkspaceAcceptsTextOrImageReferences"));
         else if (!hasPlayableVideoUrl(payload.url)) message.error(translate("video.videoAssetURLIsEmpty"));
         else {
             const mode = resolveModeForReferences(0, 1);

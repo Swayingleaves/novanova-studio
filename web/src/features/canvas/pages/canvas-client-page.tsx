@@ -26,7 +26,7 @@ import { requestEdit, requestGeneration, requestImageQuestion } from "@/features
 import { requestVideoGeneration, storeGeneratedVideo } from "@/features/generation/api/video";
 import { composeStoryboardPrompts, createStoryboardAssetImageTask, generateStoryboard, readStoryboardAssetImage } from "@/services/api/storyboard";
 import { cancelAiTasksWithRefundPolicy, isSubmittedMediaTask, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
-import { cancelAiTask, createAiTask, getAiTaskInfo, listSkills, markGenerationCancelForfeit, readAiTaskError, subscribeAiTaskDeltas, waitAiTask, type AiTaskErrorDetails, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server";
+import { cancelAiTask, clipAudioMedia, createAiTask, getAiTaskInfo, listSkills, markGenerationCancelForfeit, readAiTaskError, subscribeAiTaskDeltas, waitAiTask, type AiTaskErrorDetails, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server";
 import { cancelCompositionTask, composeVideo, waitVideoCompositionTask, type VideoCompositionTask } from "@/services/api/video-composition";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
@@ -39,7 +39,7 @@ import { captureCanvasVideoFrame } from "../services/canvas-video-frame";
 import { mergeAudioReferences } from "../utils/audio-references";
 import { downloadMedia } from "@/features/storage/services/media-download";
 import { createMediaDownloadFileName } from "@/features/storage/services/media-download-name";
-import { isAudioFile, uploadAudioFile } from "@/features/storage/services/audio-storage";
+import { isAudioFile, readAudioMetadata, uploadAudioFile } from "@/features/storage/services/audio-storage";
 import { getMediaBlob, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/features/storage/services/file-storage";
 import { uploadObjectToStorage, uploadRemoteObjectToStorage } from "@/features/storage/services/object-storage";
 import { findMissingReferenceObjectStorageAudios, findMissingReferenceObjectStorageImages, uploadMissingReferenceAudiosToObjectStorage, uploadMissingReferenceImagesToObjectStorage } from "@/features/storage/services/reference-object-storage";
@@ -145,7 +145,7 @@ import { CanvasImageRepaintEditor, type CanvasImageRepaintHandle } from "../comp
 import { CanvasToolbar } from "../components/canvas-toolbar";
 import { CanvasTopBar } from "../components/canvas-top-bar";
 import { CanvasWorkspaceOverlays } from "../components/canvas-workspace-overlays";
-import { normalizeAudioTrimRange } from "../utils/audio-trim";
+import { audioNodeTrimRange, normalizeAudioTrimRange } from "../utils/audio-trim";
 import type { InsertAssetPayload } from "@/features/assets/components/asset-picker-modal";
 import { useAgentSSE } from "../hooks/use-agent-sse";
 import { agentActiveRequest, agentReplayPendingTools } from "../api/agent";
@@ -3573,6 +3573,78 @@ function CanvasWorkspacePage() {
                 message.success(translate("canvas.addedToMyAssets"));
                 return;
             }
+            if (isAudioNode(node)) {
+                if (!node.content.source) return message.error(translate("canvas.noAudioToSave"));
+                const title = node.title.trim() || node.content.prompt?.trim().slice(0, 24) || translate("canvas.canvasAudio");
+                const range = audioNodeTrimRange(node.content);
+                const isTrimmed = range.originalDurationMs > 0 && range.durationMs > 0 && (range.startMs > 0 || range.endMs < range.originalDurationMs);
+                if (isTrimmed) {
+                    if (!node.content.storageKey) {
+                        message.error(translate("canvas.failedToSaveAudioAsset"));
+                        return;
+                    }
+                    const hideLoading = message.loading(translate("canvas.clippingAudioForAsset"), 0);
+                    try {
+                        const clipped = await clipAudioMedia({
+                            storageKey: node.content.storageKey,
+                            trimStartMs: range.startMs,
+                            trimEndMs: range.endMs,
+                        });
+                        let waveformPeaks = sliceWaveformPeaks(node.content.waveformPeaks, range.startMs, range.endMs, range.originalDurationMs);
+                        try {
+                            const clippedBlob = await getMediaBlob(clipped.storageKey);
+                            if (clippedBlob) {
+                                const metadata = await readAudioMetadata(clippedBlob);
+                                if (metadata.waveformPeaks.length) waveformPeaks = metadata.waveformPeaks;
+                            }
+                        } catch {
+                            // 浏览器解码失败时保留按裁剪区间切分出的波形预览。
+                        }
+                        addAsset({
+                            kind: "audio",
+                            title,
+                            coverUrl: "",
+                            tags: [],
+                            source: "Canvas",
+                            data: {
+                                url: clipped.url,
+                                storageKey: clipped.storageKey,
+                                bytes: clipped.bytes || 0,
+                                mimeType: clipped.mimeType || node.content.mimeType || "audio/mpeg",
+                                durationMs: clipped.durationMs || range.durationMs,
+                                waveformPeaks,
+                                objectStorage: clipped.objectStorage,
+                            },
+                            metadata: { source: "canvas", nodeId: node.id, prompt: node.content.prompt },
+                        });
+                        message.success(translate("canvas.addedToMyAssets"));
+                    } catch (error) {
+                        message.error(error instanceof Error ? error.message : translate("canvas.failedToSaveAudioAsset"));
+                    } finally {
+                        hideLoading();
+                    }
+                    return;
+                }
+                addAsset({
+                    kind: "audio",
+                    title,
+                    coverUrl: "",
+                    tags: [],
+                    source: "Canvas",
+                    data: {
+                        url: node.content.source,
+                        storageKey: node.content.storageKey,
+                        bytes: node.content.bytes || 0,
+                        mimeType: node.content.mimeType || "audio/mpeg",
+                        durationMs: node.content.durationMilliseconds || range.durationMs || undefined,
+                        waveformPeaks: node.content.waveformPeaks,
+                        objectStorage: node.content.objectStorage,
+                    },
+                    metadata: { source: "canvas", nodeId: node.id, prompt: node.content.prompt },
+                });
+                message.success(translate("canvas.addedToMyAssets"));
+                return;
+            }
             if (!isImageNode(node)) return;
             if (!node.content.source) return message.error(translate("canvas.noImageToSave"));
             const dataUrl = node.content.storageKey ? "" : node.content.source;
@@ -6197,6 +6269,28 @@ function CanvasWorkspacePage() {
                 setNodes((prev) => [...prev, node]);
                 requestFocusNodes([node.id]);
                 setSelectedNodeIds(new Set([id]));
+            } else if (payload.kind === "audio") {
+                const spec = getCanvasNodeTemplate("audio");
+                const center = screenToCanvas((containerRef.current?.getBoundingClientRect().left || 0) + size.width / 2, (containerRef.current?.getBoundingClientRect().top || 0) + size.height / 2);
+                const id = `audio-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                const position = findNonOverlappingCanvasNodePosition(nodesRef.current, { x: center.x - spec.width / 2, y: center.y - spec.height / 2 }, spec.width, spec.height);
+                const node = {
+                    ...createCanvasNode("audio", position, {
+                        content: payload.url,
+                        storageKey: payload.storageKey,
+                        mimeType: payload.mimeType,
+                        bytes: payload.bytes,
+                        durationMs: payload.durationMs,
+                        waveformPeaks: payload.waveformPeaks,
+                        objectStorage: payload.objectStorage,
+                        status: NODE_STATUS_SUCCESS,
+                    }),
+                    id,
+                    title: payload.title,
+                };
+                setNodes((prev) => [...prev, node]);
+                requestFocusNodes([node.id]);
+                setSelectedNodeIds(new Set([id]));
             } else {
                 insertAssistantImage({ id: `asset-${Date.now()}`, prompt: payload.title, dataUrl: payload.dataUrl, storageKey: payload.storageKey, objectStorage: payload.objectStorage });
             }
@@ -7648,6 +7742,14 @@ function imageAttributes(image: UploadedImage): CanvasNodeAttributes {
 
 function audioAttributes(audio: Awaited<ReturnType<typeof uploadAudioFile>>): CanvasNodeAttributes {
     return { content: audio.url, storageKey: audio.storageKey, mimeType: audio.mimeType, bytes: audio.bytes, durationMs: audio.durationMs, waveformPeaks: audio.waveformPeaks, objectStorage: audio.objectStorage, status: "success" };
+}
+
+/** 从原音频波形中按裁剪起止比例切分出新片段的近似波形预览。 */
+function sliceWaveformPeaks(peaks: number[], startMs: number, endMs: number, originalDurationMs: number): number[] {
+    if (!peaks.length || originalDurationMs <= 0 || endMs <= startMs) return peaks;
+    const startIndex = Math.max(0, Math.floor((startMs / originalDurationMs) * peaks.length));
+    const endIndex = Math.min(peaks.length, Math.max(startIndex + 1, Math.ceil((endMs / originalDurationMs) * peaks.length)));
+    return peaks.slice(startIndex, endIndex);
 }
 
 /** 使用现有存储服务读取媒体元数据，节点位置由整批布局统一确定。 */

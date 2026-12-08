@@ -3,7 +3,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { Button, Modal, Tag } from "antd";
-import { Copy, Download } from "lucide-react";
+import { AudioLines, Copy, Download } from "lucide-react";
 
 import { characterGenderLabelKey, characterStageLabelKey, filledCharacterStages } from "../lib/character-profile";
 import { filledSceneStages, sceneSpaceTypeLabelKey, sceneStageLabelKey } from "../lib/setting-profiles";
@@ -17,10 +17,11 @@ export function AssetPreviewDialog({ asset, onClose, onCopy, onDownload }: { ass
     const translate = useTranslation();
     const image = asset?.kind === "image" ? asset.data : undefined;
     const video = asset?.kind === "video" ? asset.data : undefined;
+    const audio = asset?.kind === "audio" ? asset.data : undefined;
     const media = useMediaUrl({
-        storageKey: image?.storageKey || video?.storageKey,
-        objectStorage: image?.objectStorage || video?.objectStorage,
-        url: image ? image.dataUrl || asset?.coverUrl : video?.url,
+        storageKey: image?.storageKey || video?.storageKey || audio?.storageKey,
+        objectStorage: image?.objectStorage || video?.objectStorage || audio?.objectStorage,
+        url: image ? image.dataUrl || asset?.coverUrl : video ? video.url : audio?.url,
         kind: image ? "image" : "media",
     });
     const poster = useAssetCoverSource(video ? asset : null, Boolean(video));
@@ -30,6 +31,13 @@ export function AssetPreviewDialog({ asset, onClose, onCopy, onDownload }: { ass
         Boolean(asset.itemProfile) ||
         filledSceneStages(asset.sceneProfile).length > 0;
     const cover = image ? media.url : asset.kind === "text" ? asset.coverUrl : "";
+    const kindLabel = asset.kind === "image"
+        ? translate("assets.image")
+        : asset.kind === "video"
+          ? translate("assets.video")
+          : asset.kind === "audio"
+            ? translate("assets.audio")
+            : translate("assets.text");
     return (
         <Modal title={asset.title} open centered footer={null} width={showProfile ? 1040 : 820} mask={{ closable: true }} onCancel={onClose} destroyOnHidden>
             <div className="grid gap-5 pt-1">
@@ -40,9 +48,38 @@ export function AssetPreviewDialog({ asset, onClose, onCopy, onDownload }: { ass
                     </div>
                 ) : null}
                 {!showProfile && video ? <video src={media.url || undefined} poster={poster} controls playsInline preload="none" className="aspect-video w-full rounded-lg bg-black" onError={media.onError} /> : null}
+                {!showProfile && audio ? (
+                    <div className="studio-panel-solid flex flex-col gap-4 p-4">
+                        <div className="flex h-32 items-center justify-center rounded-lg bg-[var(--studio-surface-raised)] px-4">
+                            {audio.waveformPeaks?.length ? (
+                                <svg className="h-full w-full" viewBox="0 0 512 100" preserveAspectRatio="none" aria-hidden="true">
+                                    {audio.waveformPeaks.map((peak, index) => {
+                                        const step = 512 / audio.waveformPeaks!.length;
+                                        const x = index * step + step / 2;
+                                        return (
+                                            <line
+                                                key={index}
+                                                x1={x}
+                                                x2={x}
+                                                y1={50 - Math.max(2, peak * 42)}
+                                                y2={50 + Math.max(2, peak * 42)}
+                                                stroke="var(--studio-primary)"
+                                                strokeWidth={2.2}
+                                                strokeLinecap="round"
+                                            />
+                                        );
+                                    })}
+                                </svg>
+                            ) : (
+                                <AudioLines className="size-10 text-[var(--studio-faint)]" aria-hidden="true" />
+                            )}
+                        </div>
+                        <audio src={media.url || undefined} controls preload="metadata" className="w-full" onError={media.onError} />
+                    </div>
+                ) : null}
                 {!showProfile && asset.kind === "text" ? <div className="studio-panel-solid whitespace-pre-wrap p-4 text-sm leading-6">{asset.data.content}</div> : null}
-                {!showProfile && asset.kind === "image" ? <p className="studio-subtitle text-sm">{formatAssetSummary(asset, " · ")}</p> : null}
-                <div className="flex flex-wrap gap-2"><Tag>{asset.kind === "image" ? translate("assets.image") : asset.kind === "video" ? translate("assets.video") : translate("assets.text")}</Tag>{asset.tags.map((tag) => <Tag key={tag}>{tag}</Tag>)}</div>
+                {!showProfile && (asset.kind === "image" || asset.kind === "audio") ? <p className="studio-subtitle text-sm">{formatAssetSummary(asset, " · ")}</p> : null}
+                <div className="flex flex-wrap gap-2"><Tag>{kindLabel}</Tag>{asset.tags.map((tag) => <Tag key={tag}>{tag}</Tag>)}</div>
                 {asset.characterProfile ? (
                     <CharacterProfileView asset={asset} />
                 ) : asset.itemProfile ? (
@@ -52,7 +89,7 @@ export function AssetPreviewDialog({ asset, onClose, onCopy, onDownload }: { ass
                 ) : asset.note ? (
                     <p className="studio-subtitle text-sm">{translate("assets.notes_732267")}{asset.note}</p>
                 ) : null}
-                <div>{asset.kind === "text" ? <Button type="primary" icon={<Copy className="size-4" />} onClick={onCopy}>{translate("assets.copyText")}</Button> : <Button type="primary" icon={<Download className="size-4" />} onClick={onDownload}>{translate("assets.download")}{asset.kind === "video" ? translate("assets.video") : translate("assets.image")}</Button>}</div>
+                <div>{asset.kind === "text" ? <Button type="primary" icon={<Copy className="size-4" />} onClick={onCopy}>{translate("assets.copyText")}</Button> : <Button type="primary" icon={<Download className="size-4" />} onClick={onDownload}>{translate("assets.download")}{kindLabel}</Button>}</div>
             </div>
         </Modal>
     );

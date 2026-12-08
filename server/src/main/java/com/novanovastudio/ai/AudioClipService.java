@@ -48,7 +48,7 @@ public class AudioClipService {
     private final PersistenceService persistenceService;
     private final NovanovaProperties properties;
     /** 同一用户和裁剪区间的并发生成共享一个任务，避免重复转码。 */
-    private final ConcurrentMap<String, Mono<String>> inFlightClips = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Mono<PersistenceDtos.UploadedMediaResponse>> inFlightClips = new ConcurrentHashMap<>();
 
     /**
      * 解析音频引用地址，必要时返回裁剪后的派生媒体地址。
@@ -65,19 +65,51 @@ public class AudioClipService {
         if (reference.trimStartMs() == null && reference.trimEndMs() == null) {
             return requireReferenceUrl(media.url(), "原始参考音频");
         }
+        Long trimStartMs = reference.trimStartMs() == null ? null : reference.trimStartMs().longValue();
+        Long trimEndMs = reference.trimEndMs() == null ? null : reference.trimEndMs().longValue();
+        return resolveClippedMedia(userId, media, trimStartMs, trimEndMs,
+                com.novanovastudio.storage.MediaAccessService.Purpose.THIRD_PARTY)
+                .flatMap(stored -> requireReferenceUrl(stored.url(), "裁剪后的参考音频"));
+    }
+
+    /**
+     * 按裁剪区间生成或复用独立音频媒体记录，返回供前端预览使用的媒体信息。
+     *
+     * @param userId Long 当前用户ID
+     * @param storageKey String 原始音频存储键
+     * @param trimStartMs Long 裁剪起始位置（毫秒）
+     * @param trimEndMs Long 裁剪结束位置（毫秒）
+     * @return Mono&lt;UploadedMediaResponse&gt; 裁剪后的媒体记录
+     */
+    public Mono<PersistenceDtos.UploadedMediaResponse> clipAudio(Long userId, String storageKey,
+                                                                 Long trimStartMs, Long trimEndMs) {
+        // 用 THIRD_PARTY 用途拿取原始音频地址，保证服务端或本地适配器可读。
+        return persistenceService.getMediaInfoForUser(userId, storageKey,
+                        com.novanovastudio.storage.MediaAccessService.Purpose.THIRD_PARTY)
+                .flatMap(media -> resolveClippedMedia(userId, media, trimStartMs, trimEndMs,
+                        com.novanovastudio.storage.MediaAccessService.Purpose.PREVIEW));
+    }
+
+    /** 校验区间并复用或创建裁剪后的派生音频，按目标用途返回媒体响应。 */
+    private Mono<PersistenceDtos.UploadedMediaResponse> resolveClippedMedia(
+            Long userId,
+            PersistenceDtos.UploadedMediaResponse media,
+            Long trimStartMs,
+            Long trimEndMs,
+            com.novanovastudio.storage.MediaAccessService.Purpose purpose) {
         if (!AudioInputSupport.isAudioMimeType(media.mimeType())) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.trimmedReferencesMustBeMP3OrWAV")));
         }
         long originalDuration = media.durationMs() == null ? 0 : media.durationMs();
-        long startMs = reference.trimStartMs() == null ? 0 : reference.trimStartMs();
-        long endMs = reference.trimEndMs() == null ? originalDuration : reference.trimEndMs();
+        long startMs = trimStartMs == null ? 0 : trimStartMs;
+        long endMs = trimEndMs == null ? originalDuration : trimEndMs;
         log.info("解析音频裁剪引用: userId={}, storageKey={}, sourceDurationMs={}, startMs={}, endMs={}, sourceUrlPresent={}",
                 userId, media.storageKey(), originalDuration, startMs, endMs, StringUtils.hasText(media.url()));
         if (originalDuration < 1 || startMs < 0 || endMs > originalDuration || endMs <= startMs) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidReferenceAudioTrimRange")));
         }
         if (startMs == 0 && endMs == originalDuration) {
-            return requireReferenceUrl(media.url(), "原始参考音频");
+            return persistenceService.getMediaInfoForUser(userId, media.storageKey(), purpose);
         }
         if (!StringUtils.hasText(media.url()) || !isHttpUrl(media.url())) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.referenceAudioHasNoDownloadURL")));
@@ -85,30 +117,30 @@ public class AudioClipService {
         String storageKey = derivedStorageKey(media.storageKey(), startMs, endMs);
         log.info("准备解析音频派生媒体: userId={}, derivedStorageKey={}, startMs={}, endMs={}",
                 userId, storageKey, startMs, endMs);
-        return persistenceService.getMediaInfoForUser(userId, storageKey, com.novanovastudio.storage.MediaAccessService.Purpose.THIRD_PARTY)
+        return persistenceService.getMediaInfoForUser(userId, storageKey, purpose)
                 .flatMap(existing -> {
                     if (!StringUtils.hasText(existing.url()) || !isHttpUrl(existing.url())) {
                         log.info("已存在的音频派生媒体地址无效，重新生成: userId={}, storageKey={}", userId, storageKey);
                         return Mono.empty();
                     }
-                    String url = existing.url().trim();
-                    log.info("复用已存在的音频派生媒体: userId={}, storageKey={}, url={}", userId, storageKey, url);
-                    return Mono.just(url);
+                    log.info("复用已存在的音频派生媒体: userId={}, storageKey={}", userId, storageKey);
+                    return Mono.just(existing);
                 })
                 .onErrorResume(BusinessException.class,
                         exception -> exception.getCode() == ErrorCode.RESOURCE_NOT_FOUND ? Mono.empty() : Mono.error(exception))
                 .switchIfEmpty(Mono.defer(() -> {
                     String requestKey = userId + ":" + storageKey;
-                    Mono<String> generation = inFlightClips.computeIfAbsent(requestKey,
+                    Mono<PersistenceDtos.UploadedMediaResponse> generation = inFlightClips.computeIfAbsent(requestKey,
                             ignored -> createAndStore(userId, media, storageKey, startMs, endMs).cache());
-                    return generation.doFinally(signal -> inFlightClips.remove(requestKey, generation));
+                    return generation.doFinally(signal -> inFlightClips.remove(requestKey, generation))
+                            .flatMap(ignored -> persistenceService.getMediaInfoForUser(userId, storageKey, purpose));
                 }))
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.trimmedAudioHasNoAccessibleURL"))));
     }
 
     /** 创建并保存派生音频，usingWhen保证临时目录在所有终止信号下清理。 */
-    private Mono<String> createAndStore(Long userId, PersistenceDtos.UploadedMediaResponse media,
-                                        String storageKey, long startMs, long endMs) {
+    private Mono<PersistenceDtos.UploadedMediaResponse> createAndStore(Long userId, PersistenceDtos.UploadedMediaResponse media,
+                                                                       String storageKey, long startMs, long endMs) {
         log.info("开始创建音频派生媒体: userId={}, sourceStorageKey={}, derivedStorageKey={}, startMs={}, endMs={}",
                 userId, media.storageKey(), storageKey, startMs, endMs);
         return Mono.usingWhen(
@@ -131,9 +163,8 @@ public class AudioClipService {
                                     userId, storageKey, "audio", "audio-clip" + extension(media.mimeType()),
                                     media.mimeType(), outputFile, (int) (endMs - startMs)))
                             .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.trimmedAudioUploadReturnedNoMediaRecord"))))
-                            .flatMap(stored -> requireReferenceUrl(stored.url(), "裁剪后的参考音频")
-                                    .doOnSuccess(url -> log.info("音频派生媒体保存成功: userId={}, storageKey={}, bytes={}, url={}",
-                                            userId, storageKey, stored.bytes(), url)));
+                            .doOnSuccess(stored -> log.info("音频派生媒体保存成功: userId={}, storageKey={}, bytes={}",
+                                    userId, storageKey, stored.bytes()));
                 },
                 directory -> Mono.fromRunnable(() -> deleteDirectory(directory)).subscribeOn(Schedulers.boundedElastic()),
                 (directory, exception) -> Mono.fromRunnable(() -> deleteDirectory(directory)).subscribeOn(Schedulers.boundedElastic()),

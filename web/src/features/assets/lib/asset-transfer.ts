@@ -34,7 +34,7 @@ interface AssetExportEntry {
 /**
  * 把素材集合导出为 ZIP 并触发下载。
  * <p>
- * 仅处理 image/video 类型素材，按 storageKey 取回 Blob，连同 assets.json 清单打包。
+ * 仅处理 image/video/audio 类型素材，按 storageKey 取回 Blob，连同 assets.json 清单打包。
  *
  * @param assets 待导出素材
  */
@@ -44,7 +44,7 @@ export async function exportAssets(assets: Asset[]): Promise<void> {
 
     await Promise.all(
         assets.map(async (asset) => {
-            if (asset.kind !== "image" && asset.kind !== "video") return;
+            if (asset.kind !== "image" && asset.kind !== "video" && asset.kind !== "audio") return;
             const storageKey = asset.data.storageKey;
             if (!storageKey) return;
             const blob = asset.kind === "image" ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
@@ -118,5 +118,7 @@ function extensionFromMime(mimeType: string, kind: Asset["kind"]): string {
     if (mimeType.includes("gif")) return "gif";
     if (mimeType.includes("mp4")) return "mp4";
     if (mimeType.includes("webm")) return "webm";
-    return kind === "image" ? "png" : "bin";
+    if (mimeType.includes("wav")) return "wav";
+    if (mimeType.includes("mpeg") || mimeType.includes("mp3")) return "mp3";
+    return kind === "image" ? "png" : kind === "audio" ? "mp3" : "bin";
 }

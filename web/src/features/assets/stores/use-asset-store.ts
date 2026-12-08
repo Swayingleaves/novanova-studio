@@ -9,7 +9,7 @@ import { cleanupUnusedMedia, resolveMediaUrl, uploadMediaFile } from "@/features
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
 import { isOwnImageCover } from "../lib/asset-cover-request";
 
-export type AssetKind = "text" | "image" | "video";
+export type AssetKind = "text" | "image" | "video" | "audio";
 /** 我的资产下的自建库：人物、物品、场景。未设置时表示普通素材。 */
 export type AssetLibrary = "character" | "item" | "scene";
 /** 人物库形象：默认，以及开启年龄后的少年、中年、老年。 */
@@ -106,7 +106,8 @@ export type SceneProfile = {
 export type TextAsset = AssetBase<"text"> & { data: { content: string } };
 export type ImageAsset = AssetBase<"image"> & { data: { dataUrl: string; storageKey?: string; width: number; height: number; bytes: number; mimeType: string; objectStorage?: ObjectStorageFile } };
 export type VideoAsset = AssetBase<"video"> & { data: { url: string; storageKey?: string; width: number; height: number; bytes: number; mimeType: string; objectStorage?: ObjectStorageFile } };
-export type Asset = TextAsset | ImageAsset | VideoAsset;
+export type AudioAsset = AssetBase<"audio"> & { data: { url: string; storageKey?: string; bytes: number; mimeType: string; durationMs?: number; waveformPeaks?: number[]; objectStorage?: ObjectStorageFile } };
+export type Asset = TextAsset | ImageAsset | VideoAsset | AudioAsset;
 
 type AssetBase<T extends AssetKind> = {
     id: string;
@@ -188,6 +189,9 @@ async function hydrateAsset(asset: Asset): Promise<Asset> {
     if (next.kind === "video" && next.data.storageKey) {
         const url = await resolveMediaUrl(next.data.storageKey, next.data.url);
         next = { ...next, data: { ...next.data, url } };
+    } else if (next.kind === "audio" && next.data.storageKey) {
+        const url = await resolveMediaUrl(next.data.storageKey, next.data.url);
+        next = { ...next, data: { ...next.data, url } };
     } else if (next.kind === "image" && next.data.storageKey) {
         const dataUrl = await resolveImageUrl(next.data.storageKey, next.data.dataUrl);
         next = {
@@ -226,6 +230,9 @@ async function normalizeAssetMedia(asset: Asset): Promise<Asset> {
     } else if (nextAsset.kind === "video" && nextAsset.data.url.startsWith("data:")) {
         const video = await uploadMediaFile(nextAsset.data.url, "video");
         nextAsset = { ...nextAsset, data: { ...nextAsset.data, url: video.url, storageKey: video.storageKey, width: video.width || nextAsset.data.width, height: video.height || nextAsset.data.height, bytes: video.bytes, mimeType: video.mimeType, objectStorage: video.objectStorage } };
+    } else if (nextAsset.kind === "audio" && nextAsset.data.url.startsWith("data:")) {
+        const audio = await uploadMediaFile(nextAsset.data.url, "audio", { mimeType: nextAsset.data.mimeType, durationMs: nextAsset.data.durationMs });
+        nextAsset = { ...nextAsset, data: { ...nextAsset.data, url: audio.url, storageKey: audio.storageKey, bytes: audio.bytes, mimeType: audio.mimeType, durationMs: audio.durationMs || nextAsset.data.durationMs, objectStorage: audio.objectStorage } };
     }
     if (nextAsset.characterProfile) nextAsset = { ...nextAsset, characterProfile: await normalizeCharacterProfile(nextAsset.characterProfile) };
     if (nextAsset.itemProfile) nextAsset = { ...nextAsset, itemProfile: await transformItemProfileImages(nextAsset.itemProfile, normalizeStageImage) };

@@ -1,4 +1,4 @@
-export type DownloadableMediaKind = "img" | "video";
+export type DownloadableMediaKind = "img" | "video" | "audio";
 
 export function createMediaDownloadFileName(kind: DownloadableMediaKind, extension?: string, date = new Date()): string {
     const timestamp = [

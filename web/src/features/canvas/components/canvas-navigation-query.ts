@@ -41,6 +41,7 @@ export const createCanvasNavigationAssetCategoryOptions = (translator: typeof tr
     { value: "text", get label() { return translator("canvas.text_dd8186"); } },
     { value: "image", get label() { return translator("canvas.image"); } },
     { value: "video", get label() { return translator("canvas.video"); } },
+    { value: "audio", get label() { return translator("canvas.audio"); } },
     { value: "character", get label() { return translator("canvas.character"); } },
     { value: "scene", get label() { return translator("canvas.scene"); } },
     { value: "prop", get label() { return translator("canvas.prop"); } },

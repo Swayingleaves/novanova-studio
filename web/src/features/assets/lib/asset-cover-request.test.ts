@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ImageAsset, VideoAsset } from "../stores/use-asset-store";
+import type { AudioAsset, ImageAsset, VideoAsset } from "../stores/use-asset-store";
 import { getAssetCoverRequest } from "./asset-cover-request.ts";
 
 const common = { id: "asset-1", title: "素材", coverUrl: "", tags: [], createdAt: "2026-11-26", updatedAt: "2026-11-26" };
@@ -11,6 +11,10 @@ const image: ImageAsset = {
 const video: VideoAsset = {
     ...common, kind: "video",
     data: { url: "https://example.com/source.mp4", storageKey: "video:1", width: 960, height: 640, bytes: 1000, mimeType: "video/mp4" },
+};
+const audio: AudioAsset = {
+    ...common, kind: "audio",
+    data: { url: "https://example.com/source.mp3", storageKey: "audio:1", bytes: 1000, mimeType: "audio/mpeg", durationMs: 3000 },
 };
 
 test("默认图片封面通过媒体键取缩略图，签名刷新不会改变缓存键", () => {
@@ -56,4 +60,12 @@ test("视频列表只请求封面，有无存储键都不读取视频地址", ()
         data: { ...video.data, url: "https://example.com/source.mp4?signature=new" },
     }), { kind: "video", key: "video:1" });
     assert.equal(getAssetCoverRequest({ ...video, data: { ...video.data, storageKey: undefined } }), undefined);
+});
+
+test("音频素材默认不请求图片或视频封面，设置自定义封面时按版本缓存", () => {
+    assert.equal(getAssetCoverRequest(audio), undefined);
+    const coverUrl = "https://example.com/audio-cover.png";
+    assert.deepEqual(getAssetCoverRequest({ ...audio, coverUrl }), {
+        kind: "imageUrl", key: "asset-cover:asset-1:2026-11-26", url: coverUrl,
+    });
 });

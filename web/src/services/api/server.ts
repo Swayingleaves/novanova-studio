@@ -1633,6 +1633,11 @@ export function uploadRemoteMediaToObjectStorage(storageKey: string) {
     return serverPost<ServerMediaInfo>("/media/uploadRemoteMediaToObjectStorage", { storageKey });
 }
 
+/** 按起止毫秒裁剪已有音频媒体，生成独立的音频存储记录。 */
+export function clipAudioMedia(payload: { storageKey: string; trimStartMs: number; trimEndMs: number }) {
+    return serverPost<ServerMediaInfo>("/media/clipAudio", payload);
+}
+
 export function deleteServerMedia(storageKeys: string[]) {
     return serverPost("/media/deleteMedia", { storageKeys });
 }

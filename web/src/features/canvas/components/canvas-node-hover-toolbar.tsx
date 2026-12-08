@@ -35,6 +35,7 @@ type ToolbarActionFactoryContext = {
     node: CanvasNode;
     hasImage: boolean;
     hasVideo: boolean;
+    hasAudio: boolean;
     isText: boolean;
     canRetry: boolean;
     onInfo: (node: CanvasNode) => void;
@@ -111,6 +112,7 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
     const node = props.node;
     const hasImage = isImageNode(node) && Boolean(node.content.source);
     const hasVideo = isVideoNode(node) && Boolean(node.content.source);
+    const hasAudio = isAudioNode(node) && Boolean(node.content.source);
     const isText = isTextNode(node);
     const canRetry = node.execution.phase === "failed" && !isAudioNode(node) && !isVideoCompositionNode(node) && !isDirectorDeskNode(node) && !isAssetCardNode(node);
 
@@ -138,6 +140,7 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
         node,
         hasImage,
         hasVideo,
+        hasAudio,
         isText,
         canRetry,
         onInfo: props.onInfo,
@@ -402,7 +405,7 @@ function buildBaseToolbarActions(context: ToolbarActionFactoryContext): ToolbarA
             onClick: () => context.onGenerateStoryboardVideos(context.node),
         });
     }
-    if (context.hasImage || context.hasVideo || context.isText) {
+    if (context.hasImage || context.hasVideo || context.hasAudio || context.isText) {
         actions.push({
             id: "saveAsset",
             title: translate("canvas.addToMyAssets"),
