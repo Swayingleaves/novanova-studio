@@ -45,6 +45,7 @@ import {
     listActiveWholeBookAdaptation,
     listEpisodeBodies,
     resetScriptAgentSession,
+    appendScriptAgentMessage,
     startEpisodeBodies,
     startStoryBibleAnalysis,
     startWholeBookAdaptation,
@@ -110,6 +111,14 @@ const getActions = (translate = translateMessage) => SCRIPT_AI_ACTIONS.map((item
 })) as Array<{ value: string; label: string; sections: string[] }>;
 
 /** 内容生成类动作编码集合（其余均为正文优化类动作）。 */
+/** 对话框审批卡片确认按钮的文案，点击后同样作为用户消息写入对话记录。 */
+const NOVEL_CONFIRM_TEXT = {
+    detectChapters: "确认并识别章节",
+    storyBibleAnalysis: "确认并开始分析",
+    wholeBookAdaptation: "确认并开始改编",
+    episodeBodies: "确认并开始生成",
+} as const;
+
 const GENERATION_ACTION_SET = new Set(["storyDirections", "outline", "characters", "world", "episodePlan", "episodeDraft"]);
 
 /** 各工作区板块的中文显示名，用于上下文胶囊。 */
@@ -180,7 +189,11 @@ type ParsedMessageMeta = {
     targetLabel?: string;
     tokenUsage?: TokenUsageSummary;
     timeline?: AgentTimelineItem[];
+    approvalCard?: ApprovalCardRecord & { outcome: "confirmed" | "cancelled" };
 };
+
+/** 已处理的审批卡片快照，随对话历史保存。 */
+type ApprovalCardRecord = { title: string; tag?: string; badge?: string; description?: string; warning?: string };
 
 /** 对话框内联待确认操作（替代所有确认弹窗，统一在对话流中完成确认）。 */
 type PendingChatConfirmation =
@@ -739,6 +752,22 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
 
     useEffect(() => { if (preview) setDraftJson(JSON.stringify(preview.draftData, null, 2)); }, [preview]);
 
+    // 分集卡片「AI」按钮发起的动作请求：在助手内预选对应动作，后续确认与生成都在对话流中完成。
+    const aiActionRequest = useScriptStore((state) => state.aiActionRequest);
+    const clearAiActionRequest = useScriptStore((state) => state.clearAiActionRequest);
+    const executeActionRef = useRef<(params: Parameters<typeof executeAction>[0]) => void>(() => undefined);
+    useEffect(() => {
+        if (!aiActionRequest) return;
+        const { action, target } = aiActionRequest;
+        clearAiActionRequest();
+        // 直接在对话流里弹出「待确认执行」卡片，用户确认后才生成。
+        executeActionRef.current({
+            actionType: action,
+            actionInstruction: "",
+            overrideTarget: { targetType: target.targetType, targetId: target.targetId, targetLabel: target.label },
+        });
+    }, [aiActionRequest, clearAiActionRequest]);
+
     useEffect(() => {
         if (!project) return;
         const activeEpisodeId = cardTargetType === "episode" ? cardTargetId
@@ -1118,11 +1147,29 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         });
     };
 
+    executeActionRef.current = executeAction;
+
+    /** 追加一条对话记录：先更新界面，再写入会话历史，刷新后仍能还原完整交互。 */
+    const pushRecord = (role: "user" | "assistant", text: string, metaObject?: Record<string, unknown>) => {
+        if (!project) return;
+        const id = `local_rec_${role}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const meta = metaObject ? JSON.stringify(metaObject) : undefined;
+        if (role === "assistant") setAnimatingMsgId(id);
+        setMessages((prev) => [...prev, { id, role, text, meta, createdAt: new Date().toISOString() }]);
+        void appendScriptAgentMessage({ projectId: project.id, role, text, meta }).catch(() => undefined);
+    };
+
+    /** 把已处理（确认或取消）的审批卡片留在对话历史中。 */
+    const recordApprovalCard = (card: ApprovalCardRecord, outcome: "confirmed" | "cancelled") => {
+        pushRecord("assistant", card.title, { kind: "scriptAgent", approvalCard: { ...card, outcome } });
+    };
+
     /** 用户在 Nana 对话流卡片中点击确认后，正式提交对应的小说分析 / 识别 / 拆解任务并触发中间面板刷新。 */
     const runConfirmedNovelAction = async (action: PendingNovelAction) => {
         if (!project || runningNovelAction) return;
         setPendingNovelAction(null);
         setRunningNovelAction(true);
+        pushRecord("user", NOVEL_CONFIRM_TEXT[action.kind]);
         try {
             if (action.kind === "detectChapters") {
                 const res = await detectScriptSourceChapters(project.id, action.expectedRevision, action.model);
@@ -1130,21 +1177,10 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 if (res.tokenUsage && creditAmount(res.tokenUsage.consumedCredits || 0).greaterThan(0)) {
                     void refreshCreditWallets().catch(() => undefined);
                 }
-                const msgId = `local_novel_${Date.now()}`;
-                setAnimatingMsgId(msgId);
-                setMessages((prev) => [
-                    ...prev,
-                    {
-                        id: msgId,
-                        role: "assistant",
-                        text: `已完成 AI 识别章节：共切分 ${res.chapterCount} 个章节并自动确认结构修订（#${res.revision}）。`,
-                        meta: JSON.stringify({
-                            kind: "scriptAgent",
-                            tokenUsage: res.tokenUsage ?? undefined,
-                        }),
-                        createdAt: new Date().toISOString(),
-                    },
-                ]);
+                pushRecord("assistant", `已完成 AI 识别章节：共切分 ${res.chapterCount} 个章节并自动确认结构修订（#${res.revision}）。`, {
+                    kind: "scriptAgent",
+                    tokenUsage: res.tokenUsage ?? undefined,
+                });
                 message.success(`已识别 ${res.chapterCount} 个章节并自动确认结构`);
             } else if (action.kind === "storyBibleAnalysis") {
                 const job = await startStoryBibleAnalysis({
@@ -1159,18 +1195,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 setStoryBibleJob(job || null);
                 bumpNovelRefresh("storyBible");
                 void refreshCreditWallets().catch(() => undefined);
-                const msgId = `local_novel_${Date.now()}`;
-                setAnimatingMsgId(msgId);
-                setMessages((prev) => [
-                    ...prev,
-                    {
-                        id: msgId,
-                        role: "assistant",
-                        text: `已提交世界知识库后台分析任务（范围：${action.scopeLabel}，预计 ${action.quote.estimatedBatches} 批，${formatEstimatedCreditRange(action.quote.costEstimate)}）。请查看中间面板的实时进度条。`,
-                        meta: JSON.stringify({ kind: "scriptAgent", storyBibleJobId: job?.jobId }),
-                        createdAt: new Date().toISOString(),
-                    },
-                ]);
+                pushRecord("assistant", `已提交世界知识库后台分析任务（范围：${action.scopeLabel}，预计 ${action.quote.estimatedBatches} 批，${formatEstimatedCreditRange(action.quote.costEstimate)}）。请查看中间面板的实时进度条。`, { kind: "scriptAgent", storyBibleJobId: job?.jobId });
                 if (job?.status) message.success(translate("script.analysisStarted"));
             } else if (action.kind === "wholeBookAdaptation") {
                 const latest = useScriptStore.getState().project;
@@ -1189,18 +1214,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 setWholeBookJob(startedJob || null);
                 bumpNovelRefresh("adaptation");
                 void refreshCreditWallets().catch(() => undefined);
-                const msgId = `local_novel_${Date.now()}`;
-                setAnimatingMsgId(msgId);
-                setMessages((prev) => [
-                    ...prev,
-                    {
-                        id: msgId,
-                        role: "assistant",
-                        text: `已提交全书拆解后台任务（素材归纳与策略阶段，预计 ${action.quote.calls} 次调用，${formatEstimatedCreditRange(action.quote.costEstimate)}）。请查看实时任务进度与积分消耗。`,
-                        meta: JSON.stringify({ kind: "scriptAgent", wholeBookJobId: startedJob?.jobId }),
-                        createdAt: new Date().toISOString(),
-                    },
-                ]);
+                pushRecord("assistant", `已提交全书拆解后台任务（素材归纳与策略阶段，预计 ${action.quote.calls} 次调用，${formatEstimatedCreditRange(action.quote.costEstimate)}）。请查看实时任务进度与积分消耗。`, { kind: "scriptAgent", wholeBookJobId: startedJob?.jobId });
                 message.success(translate("script.submittedSynthesizingSourcesAndCreatingTheBookStrategyInThe"));
             } else if (action.kind === "episodeBodies") {
                 const latest = useScriptStore.getState().project;
@@ -1220,27 +1234,36 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 setEpisodeBodiesJob(startedBodiesJob || null);
                 bumpNovelRefresh("adaptation");
                 void refreshCreditWallets().catch(() => undefined);
-                const msgId = `local_novel_${Date.now()}`;
-                setAnimatingMsgId(msgId);
-                setMessages((prev) => [
-                    ...prev,
-                    {
-                        id: msgId,
-                        role: "assistant",
-                        text: `已提交逐集正文批量生成任务（共 ${action.quote.episodes} 集，${formatEstimatedCreditRange(action.quote.costEstimate)}）。请查看实时任务进度与积分消耗。`,
-                        meta: JSON.stringify({ kind: "scriptAgent", episodeBodiesJobId: startedBodiesJob?.jobId }),
-                        createdAt: new Date().toISOString(),
-                    },
-                ]);
+                pushRecord("assistant", `已提交逐集正文批量生成任务（共 ${action.quote.episodes} 集，${formatEstimatedCreditRange(action.quote.costEstimate)}）。请查看实时任务进度与积分消耗。`, { kind: "scriptAgent", episodeBodiesJobId: startedBodiesJob?.jobId });
                 message.success(translate("script.submittedGeneratingBodyTextForCountEpisodesInTheBackground", { value0: action.quote.episodes }));
             }
         } catch (error) {
             setPendingNovelAction(action);
-            message.error(error instanceof Error ? error.message : "操作启动失败，请稍后重试");
+            const errorText = error instanceof Error ? error.message : "操作启动失败，请稍后重试";
+            message.error(errorText);
+            pushRecord("assistant", `操作启动失败：${errorText}`);
         } finally {
             setRunningNovelAction(false);
         }
     };
+
+    const chatConfirmationCard = (pending: PendingChatConfirmation): ApprovalCardRecord => pending.kind === "generateDraft"
+        ? {
+            title: `待确认执行 · ${pending.actionLabel}`,
+            tag: pending.target.label,
+            badge: "按实际消耗 Token 实时结算",
+            description: [
+                `模型：${modelOptionLabel(config, pending.model)}（${pending.billingRate}）`,
+                pending.durationSeconds ? `单集目标时长：${pending.durationSeconds} 秒` : "",
+                pending.actionInstruction.trim() ? `要求：${pending.actionInstruction.trim()}` : "",
+                translate("script.aiResultsAreSavedAsReviewDraftsAndWillNot"),
+            ].filter(Boolean).join("\n"),
+        }
+        : {
+            title: `待确认覆盖 · ${SECTION_LABELS[pending.write.targetSection] || pending.write.targetSection}`,
+            badge: "覆盖已有内容",
+            description: `以下内容当前已存在，确认后将被替换为 ${assistantName} 提供的新内容：\n• ${pending.conflicts.join("、")}`,
+        };
 
     const renderNovelApprovalCard = (action: PendingNovelAction) => {
         const estimate = action.kind === "detectChapters" ? action.costEstimate : action.quote.costEstimate;
@@ -1308,16 +1331,18 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 ? `当前可用余额约 ${creditText(walletBalance!)} 积分，低于预估上限（${creditText(maxCredits)} 积分），若中途余额归零将自动暂停（已产出内容保留）。`
                 : undefined;
 
+        const cardRecord: ApprovalCardRecord = { title, tag, badge: badgeText, description: detailLines.join("\n"), warning: warningText };
+
         return (
             <NanaApprovalCard
                 title={title}
                 tag={tag}
                 badge={badgeText}
-                description={detailLines.join("\n")}
+                description={cardRecord.description}
                 warning={warningText}
                 actions={
                     <>
-                        <Button size="small" disabled={runningNovelAction} onClick={() => setPendingNovelAction(null)}>
+                        <Button size="small" disabled={runningNovelAction} onClick={() => { recordApprovalCard(cardRecord, "cancelled"); setPendingNovelAction(null); }}>
                             {translate("script.cancel")}
                         </Button>
                         {balanceZero ? (
@@ -1329,7 +1354,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                 size="small"
                                 type="primary"
                                 loading={runningNovelAction}
-                                onClick={() => void runConfirmedNovelAction(action)}
+                                onClick={() => { recordApprovalCard(cardRecord, "confirmed"); void runConfirmedNovelAction(action); }}
                             >
                                 {confirmText}
                             </Button>
@@ -1355,15 +1380,12 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             setInputText("");
         }
         const cleanInstruction = confirmed.actionInstruction.trim();
+        const userText = cleanInstruction ? `【${confirmed.actionLabel}】${cleanInstruction}` : `【${confirmed.actionLabel}】按当前上下文生成审核草稿`;
         setMessages((prev) => [
             ...prev,
-            {
-                id: `local_act_u_${Date.now()}`,
-                role: "user",
-                text: cleanInstruction ? `【${confirmed.actionLabel}】${cleanInstruction}` : `【${confirmed.actionLabel}】按当前上下文生成审核草稿`,
-                createdAt: new Date().toISOString(),
-            },
+            { id: `local_act_u_${Date.now()}`, role: "user", text: userText, createdAt: new Date().toISOString() },
         ]);
+        void appendScriptAgentMessage({ projectId: latestProject.id, role: "user", text: userText }).catch(() => undefined);
         const generation = ++requestGeneration.current;
         setRunningDraft(true);
         setRunningActionLabel(confirmed.actionLabel);
@@ -1383,22 +1405,19 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             replaceDrafts([draft, ...useScriptStore.getState().drafts]);
             const msgId = `local_act_a_${draft.id}`;
             setAnimatingMsgId(msgId);
+            const doneText = `已为「${confirmed.target.label}」生成「${confirmed.actionLabel}」审核草稿，请点击下方卡片预览差异并确认应用。`;
+            const doneMeta = JSON.stringify({
+                draftId: draft.id,
+                actionType: confirmed.actionType,
+                actionLabel: confirmed.actionLabel,
+                targetLabel: confirmed.target.label,
+                tokenUsage: draft.tokenUsage,
+            });
             setMessages((prev) => [
                 ...prev,
-                {
-                    id: msgId,
-                    role: "assistant",
-                    text: `已为「${confirmed.target.label}」生成「${confirmed.actionLabel}」审核草稿，请点击下方卡片预览差异并确认应用。`,
-                    meta: JSON.stringify({
-                        draftId: draft.id,
-                        actionType: confirmed.actionType,
-                        actionLabel: confirmed.actionLabel,
-                        targetLabel: confirmed.target.label,
-                        tokenUsage: draft.tokenUsage,
-                    }),
-                    createdAt: new Date().toISOString(),
-                },
+                { id: msgId, role: "assistant", text: doneText, meta: doneMeta, createdAt: new Date().toISOString() },
             ]);
+            void appendScriptAgentMessage({ projectId: currentProjectId, role: "assistant", text: doneText, meta: doneMeta }).catch(() => undefined);
             if (draft.tokenUsage && creditAmount(draft.tokenUsage.consumedCredits || 0).greaterThan(0)) {
                 void refreshCreditWallets().catch(() => undefined);
             }
@@ -1409,15 +1428,12 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 message.error(errMsg);
                 const errId = `local_act_err_${Date.now()}`;
                 setAnimatingMsgId(errId);
+                const errText = `「${confirmed.actionLabel}」草稿生成失败：${errMsg}`;
                 setMessages((prev) => [
                     ...prev,
-                    {
-                        id: errId,
-                        role: "assistant",
-                        text: `「${confirmed.actionLabel}」草稿生成失败：${errMsg}`,
-                        createdAt: new Date().toISOString(),
-                    },
+                    { id: errId, role: "assistant", text: errText, createdAt: new Date().toISOString() },
                 ]);
+                void appendScriptAgentMessage({ projectId: latestProject.id, role: "assistant", text: errText }).catch(() => undefined);
             }
         } finally {
             if (generation === requestGeneration.current) {
@@ -1765,7 +1781,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     );
 
     const novelJobEntries: Array<{ key: string; insertIndex: number; sortMs: number; node: ReactNode }> = [];
-    if (storyBibleJob && (section === "storyBible" || ["queued", "running", "retryable"].includes(storyBibleJob.status))) {
+    if (storyBibleJob) {
         const insertIndex = findNovelJobCardInsertIndex(messages, storyBibleJob, "storyBibleJobId");
         const defaultExpanded = ["queued", "running"].includes(storyBibleJob.status) || insertIndex >= messages.length;
         novelJobEntries.push({
@@ -1786,7 +1802,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             ),
         });
     }
-    if (wholeBookJob && !wholeBookJob.historical && (section === "adaptation" || ["queued", "running", "awaiting"].includes(wholeBookJob.status))) {
+    if (wholeBookJob && !wholeBookJob.historical) {
         const insertIndex = findNovelJobCardInsertIndex(messages, wholeBookJob, "wholeBookJobId");
         const defaultExpanded = ["queued", "running", "awaiting"].includes(wholeBookJob.status) || insertIndex >= messages.length;
         novelJobEntries.push({
@@ -1808,7 +1824,6 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         });
     }
     for (const ebJob of episodeBodiesJobs) {
-        if (section !== "adaptation" && !["queued", "running"].includes(ebJob.status)) continue;
         const insertIndex = findNovelJobCardInsertIndex(messages, ebJob, "episodeBodiesJobId");
         const isActive = ["queued", "running"].includes(ebJob.status);
         const isLatestFailed = ebJob.jobId === episodeBodiesJob?.jobId && ebJob.status === "failed";
@@ -1997,12 +2012,23 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                         />
                                     ) : null}
 
+                                    {meta.approvalCard ? (
+                                    <NanaApprovalCard
+                                        variant="done"
+                                        title={meta.approvalCard.title}
+                                        tag={meta.approvalCard.tag}
+                                        badge={meta.approvalCard.outcome === "confirmed" ? "已确认" : "已取消"}
+                                        description={meta.approvalCard.description}
+                                        warning={meta.approvalCard.warning}
+                                    />
+                                    ) : (
                                     <NanaChatBubble
                                         role="assistant"
                                         text={item.text}
                                         animated={item.id === animatingMsgId}
                                         onHeightChange={scrollToBottom}
                                     />
+                                    )}
 
                                     {meta.tokenUsage || linkedDraft?.tokenUsage ? (
                                         <TokenUsageBadge usage={meta.tokenUsage ?? linkedDraft?.tokenUsage} />
@@ -2210,7 +2236,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                 ].filter(Boolean).join("\n")}
                                 actions={
                                     <>
-                                        <Button size="small" onClick={() => setPendingConfirmation(null)}>
+                                        <Button size="small" onClick={() => { recordApprovalCard(chatConfirmationCard(pendingConfirmation), "cancelled"); setPendingConfirmation(null); }}>
                                             {translate("script.cancel")}
                                         </Button>
                                         <Button
@@ -2218,6 +2244,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                             type="primary"
                                             onClick={() => {
                                                 const next = pendingConfirmation;
+                                                recordApprovalCard(chatConfirmationCard(next), "confirmed");
                                                 setPendingConfirmation(null);
                                                 void runConfirmedDraftGeneration(next);
                                             }}
@@ -2234,7 +2261,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                 description={`以下内容当前已存在，确认后将被替换为 ${assistantName} 提供的新内容：\n• ${pendingConfirmation.conflicts.join("、")}`}
                                 actions={
                                     <>
-                                        <Button size="small" onClick={() => setPendingConfirmation(null)}>
+                                        <Button size="small" onClick={() => { recordApprovalCard(chatConfirmationCard(pendingConfirmation), "cancelled"); setPendingConfirmation(null); }}>
                                             {translate("script.cancel")}
                                         </Button>
                                         <Button
@@ -2243,6 +2270,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                             danger
                                             onClick={() => {
                                                 const targetWrite = pendingConfirmation.write;
+                                                recordApprovalCard(chatConfirmationCard(pendingConfirmation), "confirmed");
                                                 setPendingConfirmation(null);
                                                 void commitProposedWrite(targetWrite);
                                             }}

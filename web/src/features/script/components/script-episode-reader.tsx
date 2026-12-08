@@ -11,7 +11,6 @@ import { createScriptScene, replaceScriptBlock } from "../lib/script-episode-edi
 import { useScriptStore } from "../stores/use-script-store";
 import type { ScriptBlock, ScriptCharacter, ScriptScene } from "../types";
 import { EpisodeDetailEditor } from "./section-editors";
-import { ScriptAiPanel } from "./script-ai-panel";
 import styles from "./script-episode-reader.module.css";
 
 const getBlockLabels = (translate = translateMessage): Record<ScriptBlock["blockType"], string> => ({ action: translate("script.action"), dialogue: translate("script.dialogue"), narration: translate("script.narration"), transition: translate("script.transition") });
@@ -67,9 +66,9 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
     const updateEpisode = useScriptStore((state) => state.updateEpisode);
     const createEpisode = useScriptStore((state) => state.createEpisode);
     const deleteEpisode = useScriptStore((state) => state.deleteEpisode);
+    const requestAiAction = useScriptStore((state) => state.requestAiAction);
     const [loadError, setLoadError] = useState("");
     const [editingPage, setEditingPage] = useState<{ episodeId: string; sceneId: string } | null>(null);
-    const [aiPage, setAiPage] = useState<{ episodeId: string; sceneId: string } | null>(null);
     const [editingBlock, setEditingBlock] = useState<{ sceneId: string; blockId: string; value: string } | null>(null);
     const [editingGoal, setEditingGoal] = useState<{ sceneId: string; value: string } | null>(null);
     const trackRef = useRef<HTMLDivElement>(null);
@@ -89,12 +88,6 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
     const pageIndex = Math.max(0, (scenes?.findIndex((scene) => scene.id === selectedSceneId) ?? -1) + 1);
     const currentScene = pageIndex ? scenes?.[pageIndex - 1] : undefined;
     const editingScene = scenes?.find((scene) => scene.id === editingPage?.sceneId);
-    const aiScene = scenes?.find((scene) => scene.id === aiPage?.sceneId);
-    const cardAiTarget = aiPage?.episodeId === selectedEpisodeId
-        ? aiPage.sceneId
-            ? aiScene ? { targetType: "scene" as const, targetId: aiScene.id, label: `${detail?.episode.title || translate("script.untitledEpisode")} · ${aiScene.title || translate("script.sceneCount", { value0: aiScene.sceneNumber })}` } : null
-            : { targetType: "episode" as const, targetId: selectedEpisodeId, label: detail?.episode.title || translate("script.untitledEpisode") }
-        : null;
     const totalPages = (scenes?.length || 0) + 1;
     const targetDurationSeconds = currentEpisode?.targetDurationSeconds ?? detail?.episode.targetDurationSeconds ?? 0;
     const estimatedDurations = estimateSceneSeconds(scenes || [], targetDurationSeconds);
@@ -118,7 +111,6 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
 
     useEffect(() => {
         setEditingPage(null);
-        setAiPage(null);
         setEditingBlock(null);
         setEditingGoal(null);
     }, [selectedEpisodeId]);
@@ -336,7 +328,7 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
                                     {pageIndex === 1 ? <button type="button" className={styles.previewTarget} aria-label={translate("script.viewEpisodeCover")} onClick={() => selectPage(0)} /> : null}
                                     <div className={styles.cardActions}>
                                         <button type="button" className={styles.cardAction} aria-label={translate("script.editEpisodeCover")} onClick={() => setEditingPage({ episodeId: selectedEpisodeId, sceneId: "" })}><Pencil className="size-4" /></button>
-                                        <button type="button" className={styles.cardAction} aria-label={translate("script.generateScenesAndTextForThisEpisodeWithAi")} onClick={() => setAiPage({ episodeId: selectedEpisodeId, sceneId: "" })}><Sparkles className="size-4" /></button>
+                                        <button type="button" className={styles.cardAction} aria-label={translate("script.generateScenesAndTextForThisEpisodeWithAi")} onClick={() => requestAiAction({ targetType: "episode", targetId: selectedEpisodeId, label: detail?.episode.title || translate("script.untitledEpisode") }, "episodeDraft")}><Sparkles className="size-4" /></button>
                                     </div>
                                 </div>
                             </article>
@@ -360,7 +352,7 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
                                                 </div>
                                                 {isActiveCard ? (
                                                     <div className={styles.sceneHeaderActions}>
-                                                        <button type="button" className={styles.headerActionBtn} aria-label={translate("script.useAiOnSceneCount", { value0: scene.sceneNumber })} onClick={() => setAiPage({ episodeId: selectedEpisodeId, sceneId: scene.id })}>
+                                                        <button type="button" className={styles.headerActionBtn} aria-label={translate("script.useAiOnSceneCount", { value0: scene.sceneNumber })} onClick={() => requestAiAction({ targetType: "scene", targetId: scene.id, label: `${detail?.episode.title || translate("script.untitledEpisode")} · ${scene.title || translate("script.sceneCount", { value0: scene.sceneNumber })}` }, "polish")}>
                                                             <Sparkles className="size-3.5" />
                                                             <span className={styles.headerActionText}>{translate("script.askAiForScene")}</span>
                                                         </button>
@@ -491,9 +483,6 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
                     </footer>
                     <Modal title={editingPage?.sceneId ? translate("script.editSceneCountCount", { value0: editingScene?.sceneNumber ?? "", value1: editingScene?.title || translate("script.untitledScene") }) : translate("script.editEpisodeCover")} open={Boolean(editingPage && editingPage.episodeId === selectedEpisodeId && (!editingPage.sceneId || editingScene))} onCancel={() => setEditingPage(null)} footer={null} width={900} styles={{ body: { maxHeight: "70vh", overflowY: "auto" } }} destroyOnHidden>
                         {editingPage && editingPage.episodeId === selectedEpisodeId && (!editingPage.sceneId || editingScene) ? <EpisodeDetailEditor detail={currentEpisode ? { ...detail, episode: currentEpisode } : detail} sceneId={editingPage.sceneId || undefined} onChange={updateEpisode} onDelete={() => { setEditingPage(null); confirmDelete(); }} onSelectScene={(sceneId) => { onSelectScene(sceneId); setEditingPage({ episodeId: selectedEpisodeId, sceneId }); }} /> : null}
-                    </Modal>
-                    <Modal open={Boolean(cardAiTarget)} onCancel={() => setAiPage(null)} footer={null} width={520} styles={{ body: { maxHeight: "75vh", overflowY: "auto", padding: 0 } }} destroyOnHidden>
-                        {cardAiTarget ? <ScriptAiPanel key={`${cardAiTarget.targetType}:${cardAiTarget.targetId}`} section="episodes" selectedEpisodeId={selectedEpisodeId} cardTarget={cardAiTarget} /> : null}
                     </Modal>
                 </>}
     </section>;

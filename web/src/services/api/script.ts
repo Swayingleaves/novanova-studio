@@ -424,6 +424,11 @@ export function cancelScriptAgentChat(projectId: string, sessionId: string) {
     return serverPost<void>(`${AGENT_PATH}/cancelChat`, { projectId, sessionId });
 }
 
+/** 追加一条前端产生的助手对话记录（确认卡片的用户确认、后台任务结果等）。 */
+export function appendScriptAgentMessage(input: { projectId: string; role: "user" | "assistant"; text: string; meta?: string }) {
+    return serverPost<void>(`${AGENT_PATH}/appendMessage`, input);
+}
+
 export function resetScriptAgentSession(projectId: string) {
     return serverPost<ScriptAgentHistoryResponse>(`${AGENT_PATH}/resetSession`, { projectId });
 }

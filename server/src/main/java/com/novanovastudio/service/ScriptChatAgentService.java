@@ -184,6 +184,16 @@ public class ScriptChatAgentService {
                         .then(agenticRunner.startResume(userId, request)));
     }
 
+    /** 向当前项目的助手会话追加一条前端产生的对话记录，保证刷新后仍能还原完整交互。 */
+    public Mono<Void> appendMessage(ScriptDtos.AppendAgentMessageRequest request) {
+        String messageId = UUID.randomUUID().toString();
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> ensureSessionId(userId, request.projectId()))
+                .flatMap(sessionId -> "user".equals(request.role())
+                        ? sessionService.appendUserMessage(sessionId, messageId, request.text().trim())
+                        : sessionService.appendAssistantMessage(sessionId, messageId, request.text().trim(), request.meta()));
+    }
+
     /** 取消正在执行的剧本助手流式回合。 */
     public Mono<Void> cancelChat(ScriptDtos.CancelAgentChatRequest request) {
         if (agenticRunner == null) {

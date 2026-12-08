@@ -582,7 +582,12 @@ public class ScriptAgentService {
         if (Set.of("overview", "outline", "characters", "world", "episodes").contains(targetType)) return snapshot;
         ScriptDtos.EpisodeDetail episode = findTargetEpisode(snapshot, targetType, targetId);
         Map<String, Object> context = new LinkedHashMap<>();
-        context.put("project", snapshot.project());
+        // 局部目标只带项目骨架：小说改编项目的事件、关系、世界观条目动辄数百条，会把上下文撑爆。
+        // 地点必须保留，场次的 locationId 需要靠它建立短序号映射。
+        ScriptDtos.ProjectDetail full = snapshot.project();
+        context.put("project", new ScriptDtos.ProjectDetail(full.id(), full.sourceType(), full.overview(), full.outlineSections(),
+                List.of(), full.characters(), List.of(), full.worldSetting(), List.of(), full.locations(), full.episodes(), full.stage(),
+                full.completionRate(), full.productionStarted(), full.revision(), full.createdAt(), full.updatedAt(), full.coverUrl()));
         context.put("episode", episode);
         context.put("target", scriptService.targetSnapshot(snapshot, targetType, targetId));
         return context;

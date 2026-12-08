@@ -430,6 +430,15 @@ public class ScriptController {
     }
 
     /**
+     * 向剧本助手会话追加一条前端产生的对话记录（如确认卡片的用户确认、后台任务提交结果）。
+     */
+    @PostMapping("/agent/appendMessage")
+    public Mono<ApiResponse<Void>> appendAgentMessage(
+            @Valid @RequestBody ScriptDtos.AppendAgentMessageRequest request, ServerHttpRequest httpRequest) {
+        return execute("追加剧本助手对话记录", httpRequest, request, scriptChatAgentService.appendMessage(request));
+    }
+
+    /**
      * 重置当前剧本项目的编剧助手对话会话。
      *
      * @param request 项目标识请求

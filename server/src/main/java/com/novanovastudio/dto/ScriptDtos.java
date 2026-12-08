@@ -567,6 +567,14 @@ public final class ScriptDtos {
             List<Long> skillIds) {
     }
 
+    /** 追加一条前端产生的剧本助手对话记录。 */
+    public record AppendAgentMessageRequest(
+            @NotBlank @Size(max = 64) String projectId,
+            @NotBlank @Pattern(regexp = "user|assistant") String role,
+            @NotBlank @Size(max = 4000) String text,
+            @Size(max = 20000) String meta) {
+    }
+
     /** 取消正在执行的剧本助手流式请求。 */
     public record CancelAgentChatRequest(
             @NotBlank @Size(max = 64) String projectId,
