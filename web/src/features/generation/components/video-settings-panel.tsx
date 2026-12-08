@@ -4,7 +4,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { Segmented, Slider, Tooltip } from "antd";
+import { Segmented, Tooltip } from "antd";
 import { Info } from "lucide-react";
 
 import { ImageSettingsTheme } from "@/features/generation/components/image-settings-panel";
@@ -15,7 +15,7 @@ import { readVideoAudioOutput, videoAudioOn } from "@/features/generation/lib/vi
 import { readVideoDurationRange } from "@/features/generation/lib/video-duration";
 import { readCustomVideoConstraints, readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
 import { createVideoGenerationModeOptions, VIDEO_RESOLUTION_OPTIONS, availableVideoResolutions, reconcileVideoSettingsForModel, resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
-import type { CanvasTheme } from "@/shared/lib/canvas-theme";
+import { canvasThemes, type CanvasTheme } from "@/shared/lib/canvas-theme";
 import { resolveModelRequestConfig, type AiConfig, type VideoGenerationMode, type VideoResolution } from "@/features/settings/stores/use-config-store";
 
 /** 视频设置面板支持的配置键。 */
@@ -204,30 +204,16 @@ export function VideoSettingsPanel({
                             <div className="rounded-lg border px-3 py-2 text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
                                 {translate("generation.minimumOutputCountForThisConfiguration")}{durationRange.min} {translate("generation.sButThisModelSupportsUpTo")}{durationRange.max} {translate("generation.sGenerationUnavailable")}</div>
                         ) : (
-                            <div className="flex h-8 items-center gap-3">
-                                <div className="min-w-0 flex-1 px-0.5" onMouseDown={stopDown}>
-                                    <Slider min={durationRange.min} max={sliderMax} step={1} tooltip={{ open: false }} value={durationDraft} onChange={setDurationDraft} onChangeComplete={commitDuration} />
-                                </div>
-                                <input
-                                    type="number"
-                                    min={durationRange.min}
-                                    max={durationRange.unlimited ? undefined : durationRange.max}
-                                    value={durationDraft}
-                                    aria-label={translate("generation.videoDuration")}
-                                    className="h-8 w-14 rounded-lg border bg-transparent px-2 text-center text-sm font-medium outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-                                    style={{ borderColor: theme.node.stroke, color: theme.node.text, background: theme.node.fill }}
-                                    onMouseDown={stopDown}
-                                    onChange={(event) => setDurationDraft(customVideo ? Number(event.currentTarget.value) : normalizeDurationDraft(event.currentTarget.value, durationRange))}
-                                    onBlur={() => commitDuration(durationDraft)}
-                                    onKeyDown={(event) => {
-                                        if (event.key !== "Enter") return;
-                                        event.currentTarget.blur();
-                                    }}
-                                />
-                                <span className="text-sm" style={{ color: theme.node.muted }}>
-                                    s
-                                </span>
-                            </div>
+                            <VideoDurationSlider
+                                min={durationRange.min}
+                                max={sliderMax}
+                                inputMax={durationRange.unlimited ? undefined : durationRange.max}
+                                value={durationDraft}
+                                theme={theme}
+                                ariaLabel={translate("generation.videoDuration")}
+                                onChange={(nextValue) => setDurationDraft(customVideo ? nextValue : normalizeDurationDraft(String(nextValue), durationRange))}
+                                onCommit={commitDuration}
+                            />
                         )}
                     </Field>
                 ) : null}
@@ -273,6 +259,161 @@ function Field({ label, hint, theme, children }: { label: string; hint?: string;
                 ) : null}
             </div>
             {children}
+        </div>
+    );
+}
+
+/**
+ * 计算视频时长滑动条的刻度点列表，保证首尾为最小/最大秒数且相邻刻度不拥挤。
+ */
+export function buildDurationTicks(min: number, max: number): number[] {
+    if (max <= min) return [min];
+    const span = max - min;
+    const step = span <= 6 ? 1 : span <= 14 ? 2 : span <= 45 ? 5 : Math.max(10, Math.ceil(span / 8 / 5) * 5);
+    const minGap = Math.max(1, step * 0.55);
+    const ticks: number[] = [min];
+    const firstTick = Math.ceil(min / step) * step;
+    for (let current = firstTick; current < max; current += step) {
+        if (current - min >= minGap && max - current >= minGap) {
+            ticks.push(current);
+        }
+    }
+    ticks.push(max);
+    return ticks;
+}
+
+function VideoDurationSlider({
+    min,
+    max,
+    inputMax,
+    value,
+    theme,
+    ariaLabel,
+    onChange,
+    onCommit,
+}: {
+    min: number;
+    max: number;
+    inputMax?: number;
+    value: number;
+    theme: CanvasTheme;
+    ariaLabel: string;
+    onChange: (value: number) => void;
+    onCommit: (value: number) => void;
+}) {
+    const ticks = buildDurationTicks(min, max);
+    const span = Math.max(1, max - min);
+    const clampedValue = Math.max(min, Math.min(max, Number.isFinite(value) ? value : min));
+    const percent = max <= min ? 0 : ((clampedValue - min) / span) * 100;
+    const isDark = theme.canvas.background !== canvasThemes.light.canvas.background;
+    const trackBg = theme.toolbar.itemHover;
+    const fillBg = theme.node.activeStroke;
+    const tickColor = theme.node.faint;
+    const activeTickColor = theme.toolbar.activeGradientText;
+    const inputBg = isDark ? theme.toolbar.itemHover : theme.node.fill;
+
+    return (
+        <div
+            className="flex items-start gap-3 rounded-xl border px-3 py-2.5"
+            style={{ borderColor: theme.node.stroke, background: theme.node.fill }}
+            onMouseDown={stopDown}
+        >
+            <div className="min-w-0 flex-1 pt-1.5">
+                <div className="relative flex h-5 items-center">
+                    <div className="relative h-3 w-full overflow-hidden rounded-[5px] border" style={{ background: trackBg, borderColor: theme.node.stroke }}>
+                        <div className="h-full rounded-l-[4px]" style={{ width: `${percent}%`, background: fillBg }} />
+                        {ticks.slice(1, -1).map((tick) => {
+                            const tickPercent = ((tick - min) / span) * 100;
+                            const passed = tickPercent <= percent;
+                            return (
+                                <span
+                                    key={tick}
+                                    aria-hidden="true"
+                                    className="pointer-events-none absolute top-1/2 h-1.5 w-[1.5px] -translate-x-1/2 -translate-y-1/2 rounded-full"
+                                    style={{ left: `${tickPercent}%`, background: passed ? activeTickColor : tickColor, opacity: passed ? 0.55 : 0.7 }}
+                                />
+                            );
+                        })}
+                    </div>
+                    <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute top-1/2 h-5 w-2 -translate-x-1/2 -translate-y-1/2 rounded-[3px] shadow-sm"
+                        style={{
+                            left: `${percent}%`,
+                            background: isDark ? theme.node.text : theme.node.fill,
+                            border: isDark ? `1px solid ${theme.node.stroke}` : `1.5px solid ${theme.node.activeStroke}`,
+                        }}
+                    />
+                    <input
+                        type="range"
+                        min={min}
+                        max={max}
+                        step={1}
+                        value={clampedValue}
+                        aria-label={ariaLabel}
+                        className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                        onMouseDown={stopDown}
+                        onChange={(event) => onChange(Number(event.currentTarget.value))}
+                        onMouseUp={(event) => onCommit(Number(event.currentTarget.value))}
+                        onTouchEnd={(event) => onCommit(Number(event.currentTarget.value))}
+                        onKeyUp={(event) => onCommit(Number(event.currentTarget.value))}
+                    />
+                </div>
+                <div className="relative mt-2 h-4 select-none">
+                    {ticks.map((tick, index) => {
+                        const tickPercent = max <= min ? 0 : ((tick - min) / span) * 100;
+                        const isFirst = index === 0;
+                        const isLast = index === ticks.length - 1;
+                        const translateX = isFirst ? "0%" : isLast ? "-100%" : "-50%";
+                        const isCurrent = tick === clampedValue;
+                        return (
+                            <button
+                                key={tick}
+                                type="button"
+                                className="absolute top-0 cursor-pointer bg-transparent p-0 text-[11px]! leading-4 tabular-nums transition-opacity hover:opacity-100"
+                                style={{
+                                    left: `${tickPercent}%`,
+                                    transform: `translateX(${translateX})`,
+                                    color: isCurrent ? theme.node.text : theme.node.muted,
+                                    opacity: isCurrent ? 1 : 0.85,
+                                }}
+                                onMouseDown={stopDown}
+                                onClick={() => {
+                                    onChange(tick);
+                                    onCommit(tick);
+                                }}
+                            >
+                                {tick}
+                            </button>
+                        );
+                    })}
+                </div>
+            </div>
+            <label
+                className="flex h-10 w-[82px] shrink-0 cursor-text items-center justify-between rounded-lg border px-2.5"
+                style={{ borderColor: theme.node.stroke, background: inputBg }}
+                onMouseDown={stopDown}
+            >
+                <input
+                    type="number"
+                    min={min}
+                    max={inputMax}
+                    value={value}
+                    aria-label={ariaLabel}
+                    className="w-full min-w-0 bg-transparent text-left text-base! font-medium tabular-nums outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                    style={{ color: theme.node.text }}
+                    onMouseDown={stopDown}
+                    onChange={(event) => onChange(Number(event.currentTarget.value))}
+                    onBlur={() => onCommit(value)}
+                    onKeyDown={(event) => {
+                        if (event.key !== "Enter") return;
+                        event.currentTarget.blur();
+                    }}
+                />
+                <span className="ml-1 shrink-0 text-xs" style={{ color: theme.node.muted }}>
+                    s
+                </span>
+            </label>
         </div>
     );
 }
