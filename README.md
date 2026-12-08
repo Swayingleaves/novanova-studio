@@ -253,7 +253,7 @@ Docker 部署会自动执行 Flyway 迁移：
 - **原企业版继承数据库**：必须在 `.env` 中设置 `FLYWAY_MIGRATION_LOCATION=classpath:db/migration`（保留线上 V1–V76）。
 - **原开源版升级**：沿用社区历史，从 V38 升级至 V77。已有数据库不可切换或混用两套迁移目录，升级前请先备份并参考 [数据库迁移说明](docs-api/backend-database.md#合并后的数据库迁移历史)。
 
-生产环境还请妥善配置 `APP_SECRET_KEY`、`FRONTEND_BASE_URL`、`TRUSTED_PROXY_ADDRESSES`，并按需调整 `AI_TASK_POLLING_INTERVAL_SECONDS`。
+生产环境还请妥善配置 `APP_SECRET_KEY`、`FRONTEND_BASE_URL`、`TRUSTED_PROXY_ADDRESSES`。
 
 </details>
 
