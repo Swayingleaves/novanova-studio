@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { HomepageCanvasStarter } from "@/features/homepage/components/homepage-canvas-starter";
 import { HomepageFeatureEntries } from "@/features/homepage/components/homepage-feature-entries";
+import { HomepageFooter } from "@/features/homepage/components/homepage-footer";
 import { HomepageGenerationComposer } from "@/features/homepage/components/homepage-generation-composer";
 import type { HomepageCreationTarget } from "@/features/homepage/lib/homepage-navigation";
 import { useTranslation } from "@/features/locale/use-translation";
@@ -85,21 +86,13 @@ export default function IndexPage() {
                 <HomepageFeatureEntries />
                 <FantasticShow />
 
-                {footerBrandText || icpRecordNumber || footerCopyrightText ? (
-                    <footer className="mt-10 flex flex-col gap-2 border-t border-[var(--studio-line)] pt-4 text-[10px] text-[var(--studio-faint)] sm:flex-row sm:items-center sm:justify-between">
-                        {footerBrandText ? <span className={brand.isTeam ? "wrap-anywhere" : undefined}>{footerBrandText}</span> : <span />}
-                        {icpRecordNumber || footerCopyrightText ? (
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                                {icpRecordNumber ? (
-                                    <a href="https://beian.miit.gov.cn/" target="_blank" rel="noreferrer" className="transition hover:text-[var(--studio-muted)]">
-                                        {icpRecordNumber}
-                                    </a>
-                                ) : null}
-                                {footerCopyrightText ? <span>{footerCopyrightText}</span> : null}
-                            </div>
-                        ) : null}
-                    </footer>
-                ) : null}
+                <HomepageFooter
+                    brandText={footerBrandText}
+                    isTeamBrand={brand.isTeam}
+                    icpRecordNumber={icpRecordNumber}
+                    copyrightText={footerCopyrightText}
+                    linkGroups={siteSettings.footerLinkGroups}
+                />
             </div>
         </main>
     );

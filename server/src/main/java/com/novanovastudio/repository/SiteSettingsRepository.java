@@ -28,7 +28,9 @@ public class SiteSettingsRepository {
     public Mono<PlatformSiteSettingsRecords.SiteSettingsRecord> findSingleton() {
         return databaseClient.sql("""
                         SELECT credit_store_url, github_url, icp_record_number,
-                               footer_brand_text, footer_copyright_text, created_at, updated_at
+                               footer_brand_text, footer_copyright_text,
+                               footer_link_groups::text AS footer_link_groups,
+                               created_at, updated_at
                         FROM platform_site_settings
                         WHERE id = 1
                         """)
@@ -50,7 +52,9 @@ public class SiteSettingsRepository {
                             credit_store_url = EXCLUDED.credit_store_url,
                             updated_at = CURRENT_TIMESTAMP
                         RETURNING credit_store_url, github_url, icp_record_number,
-                                  footer_brand_text, footer_copyright_text, created_at, updated_at
+                                  footer_brand_text, footer_copyright_text,
+                                  footer_link_groups::text AS footer_link_groups,
+                                  created_at, updated_at
                         """);
         spec = R2dbcBindings.bindNullable(spec, "creditStoreUrl", creditStoreUrl, String.class);
         return spec.map((row, metadata) -> mapRecord(row)).one();
@@ -63,31 +67,39 @@ public class SiteSettingsRepository {
      * @param icpRecordNumber String ICP 备案号
      * @param footerBrandText String 页脚左侧品牌文案
      * @param footerCopyrightText String 页脚右侧版权文案
+     * @param footerLinkGroupsJson String 页脚自定义链接分组 JSON 字符串
      * @return Mono<SiteSettingsRecord> 更新后的配置记录
      */
     public Mono<PlatformSiteSettingsRecords.SiteSettingsRecord> upsertHeaderFooterSettings(
             String githubUrl,
             String icpRecordNumber,
             String footerBrandText,
-            String footerCopyrightText) {
+            String footerCopyrightText,
+            String footerLinkGroupsJson) {
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                         INSERT INTO platform_site_settings(
-                            id, github_url, icp_record_number, footer_brand_text, footer_copyright_text
+                            id, github_url, icp_record_number, footer_brand_text,
+                            footer_copyright_text, footer_link_groups
                         )
-                        VALUES (1, :githubUrl, :icpRecordNumber, :footerBrandText, :footerCopyrightText)
+                        VALUES (1, :githubUrl, :icpRecordNumber, :footerBrandText,
+                                :footerCopyrightText, :footerLinkGroups::jsonb)
                         ON CONFLICT (id) DO UPDATE SET
                             github_url = EXCLUDED.github_url,
                             icp_record_number = EXCLUDED.icp_record_number,
                             footer_brand_text = EXCLUDED.footer_brand_text,
                             footer_copyright_text = EXCLUDED.footer_copyright_text,
+                            footer_link_groups = EXCLUDED.footer_link_groups,
                             updated_at = CURRENT_TIMESTAMP
                         RETURNING credit_store_url, github_url, icp_record_number,
-                                  footer_brand_text, footer_copyright_text, created_at, updated_at
+                                  footer_brand_text, footer_copyright_text,
+                                  footer_link_groups::text AS footer_link_groups,
+                                  created_at, updated_at
                         """);
         spec = R2dbcBindings.bindNullable(spec, "githubUrl", githubUrl, String.class);
         spec = R2dbcBindings.bindNullable(spec, "icpRecordNumber", icpRecordNumber, String.class);
         spec = spec.bind("footerBrandText", footerBrandText);
         spec = spec.bind("footerCopyrightText", footerCopyrightText);
+        spec = spec.bind("footerLinkGroups", footerLinkGroupsJson);
         return spec.map((row, metadata) -> mapRecord(row)).one();
     }
 
@@ -105,6 +117,7 @@ public class SiteSettingsRepository {
         record.setIcpRecordNumber(row.get("icp_record_number", String.class));
         record.setFooterBrandText(row.get("footer_brand_text", String.class));
         record.setFooterCopyrightText(row.get("footer_copyright_text", String.class));
+        record.setFooterLinkGroupsJson(row.get("footer_link_groups", String.class));
         record.setCreatedAt(row.get("created_at", OffsetDateTime.class));
         record.setUpdatedAt(row.get("updated_at", OffsetDateTime.class));
         return record;

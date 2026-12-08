@@ -1,5 +1,7 @@
 package com.novanovastudio.dto;
 
+import java.util.List;
+
 /**
  * 平台站点配置接口数据结构。
  *
@@ -12,6 +14,34 @@ public final class SiteSettingsDtos {
     }
 
     /**
+     * 页脚自定义链接分组下的单条列表项。
+     *
+     * @param label String 展示名称
+     * @param url String 可选跳转链接（支持 http/https、mailto:、tel: 或站内路径），留空时按纯文本/二维码触发展示
+     * @param iconUrl String 可选图标或品牌 Logo 图片地址
+     * @param qrCodeUrl String 可选二维码弹窗图片地址
+     */
+    public record FooterLinkItem(
+            String label,
+            String url,
+            String iconUrl,
+            String qrCodeUrl
+    ) {
+    }
+
+    /**
+     * 页脚自定义链接分组（如“合作伙伴”、“联系方式”）。
+     *
+     * @param title String 分组标题
+     * @param items List<FooterLinkItem> 分组下的条目列表
+     */
+    public record FooterLinkGroup(
+            String title,
+            List<FooterLinkItem> items
+    ) {
+    }
+
+    /**
      * 平台站点配置响应。
      *
      * @param creditStoreUrl String 发卡网站地址，未配置时为 null
@@ -19,13 +49,15 @@ public final class SiteSettingsDtos {
      * @param icpRecordNumber String 前端页脚展示的 ICP 备案号，未配置时为 null
      * @param footerBrandText String 前端首页页脚左侧品牌文案，留空时为空字符串
      * @param footerCopyrightText String 前端首页页脚右侧版权文案，留空时为空字符串
+     * @param footerLinkGroups List<FooterLinkGroup> 前端首页页脚自定义链接分组列表
      */
     public record SiteSettings(
             String creditStoreUrl,
             String githubUrl,
             String icpRecordNumber,
             String footerBrandText,
-            String footerCopyrightText
+            String footerCopyrightText,
+            List<FooterLinkGroup> footerLinkGroups
     ) {
     }
 
@@ -46,12 +78,14 @@ public final class SiteSettingsDtos {
      * @param icpRecordNumber String 页脚展示的 ICP 备案号，可为空
      * @param footerBrandText String 页脚左侧品牌文案，可为空
      * @param footerCopyrightText String 页脚右侧版权文案，可为空
+     * @param footerLinkGroups List<FooterLinkGroup> 页脚自定义链接分组列表，可为空
      */
     public record SaveHeaderFooterSettingsRequest(
             String githubUrl,
             String icpRecordNumber,
             String footerBrandText,
-            String footerCopyrightText
+            String footerCopyrightText,
+            List<FooterLinkGroup> footerLinkGroups
     ) {
     }
 }

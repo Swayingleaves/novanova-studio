@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 
-import { getSiteSettings, type SiteSettings } from "@/services/api/site-settings";
+import { getSiteSettings, type FooterLinkGroup, type FooterLinkItem, type SiteSettings } from "@/services/api/site-settings";
 
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
     creditStoreUrl: null,
@@ -10,7 +10,36 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
     icpRecordNumber: null,
     footerBrandText: "Novanova Studio",
     footerCopyrightText: "© 2026 All rights reserved",
+    footerLinkGroups: [],
 };
+
+/** 规范化页脚自定义链接分组，去除首尾空白、将空白可选字段归一为 null 并过滤无效空项。 */
+export function normalizeFooterLinkGroups(raw: unknown): FooterLinkGroup[] {
+    if (!Array.isArray(raw)) return [];
+    const groups: FooterLinkGroup[] = [];
+    for (const entry of raw) {
+        if (!entry || typeof entry !== "object") continue;
+        const candidate = entry as Partial<FooterLinkGroup>;
+        const title = typeof candidate.title === "string" ? candidate.title.trim() : "";
+        if (!title) continue;
+        const rawItems = Array.isArray(candidate.items) ? candidate.items : [];
+        const items: FooterLinkItem[] = [];
+        for (const rawItem of rawItems) {
+            if (!rawItem || typeof rawItem !== "object") continue;
+            const itemCandidate = rawItem as Partial<FooterLinkItem>;
+            const label = typeof itemCandidate.label === "string" ? itemCandidate.label.trim() : "";
+            if (!label) continue;
+            items.push({
+                label,
+                url: typeof itemCandidate.url === "string" ? itemCandidate.url.trim() || null : null,
+                iconUrl: typeof itemCandidate.iconUrl === "string" ? itemCandidate.iconUrl.trim() || null : null,
+                qrCodeUrl: typeof itemCandidate.qrCodeUrl === "string" ? itemCandidate.qrCodeUrl.trim() || null : null,
+            });
+        }
+        groups.push({ title, items });
+    }
+    return groups;
+}
 
 /** 规范化站点配置字段，保留已保存的空字符串，避免把管理员显式清空的页脚文案还原成默认值。 */
 export function normalizeSiteSettings(raw: Partial<SiteSettings> | null | undefined): SiteSettings {
@@ -20,6 +49,7 @@ export function normalizeSiteSettings(raw: Partial<SiteSettings> | null | undefi
         icpRecordNumber: raw?.icpRecordNumber?.trim() || null,
         footerBrandText: typeof raw?.footerBrandText === "string" ? raw.footerBrandText.trim() : DEFAULT_SITE_SETTINGS.footerBrandText,
         footerCopyrightText: typeof raw?.footerCopyrightText === "string" ? raw.footerCopyrightText.trim() : DEFAULT_SITE_SETTINGS.footerCopyrightText,
+        footerLinkGroups: normalizeFooterLinkGroups(raw?.footerLinkGroups),
     };
 }
 

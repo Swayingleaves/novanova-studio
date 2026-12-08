@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.alibaba.fastjson2.JSON;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.common.SystemMessage;
@@ -9,13 +10,15 @@ import com.novanovastudio.repository.SiteSettingsRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.security.TeamScope;
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 
 /**
- * 平台站点配置业务服务（发卡网地址、页头 GitHub 地址及页脚备案/版权文案）。
+ * 平台站点配置业务服务（发卡网地址、页头 GitHub 地址及页脚备案/版权/自定义链接分组）。
  *
  * @author   zhenglin.cn.cq@gmail.com
  * @date     2026-12-07 17:45:00
@@ -33,6 +36,18 @@ public class SiteSettingsService {
 
     /** 页脚自定义文案最大长度。 */
     private static final int MAX_FOOTER_TEXT_LENGTH = 200;
+
+    /** 页脚自定义链接分组最大数量。 */
+    static final int MAX_FOOTER_GROUP_COUNT = 8;
+
+    /** 单个页脚分组下最多允许的链接条目数。 */
+    static final int MAX_FOOTER_ITEMS_PER_GROUP = 20;
+
+    /** 页脚分组标题最大长度。 */
+    static final int MAX_FOOTER_GROUP_TITLE_LENGTH = 60;
+
+    /** 页脚链接条目名称最大长度。 */
+    static final int MAX_FOOTER_ITEM_LABEL_LENGTH = 80;
 
     /** 默认页脚左侧品牌文案。 */
     static final String DEFAULT_FOOTER_BRAND_TEXT = "Novanova Studio";
@@ -55,7 +70,7 @@ public class SiteSettingsService {
         return repository.findSingleton()
                 .map(SiteSettingsService::toDto)
                 .defaultIfEmpty(new SiteSettingsDtos.SiteSettings(
-                        null, null, null, DEFAULT_FOOTER_BRAND_TEXT, DEFAULT_FOOTER_COPYRIGHT_TEXT));
+                        null, null, null, DEFAULT_FOOTER_BRAND_TEXT, DEFAULT_FOOTER_COPYRIGHT_TEXT, List.of()));
     }
 
     /**
@@ -103,16 +118,177 @@ public class SiteSettingsService {
                     request == null ? null : request.footerCopyrightText(),
                     MAX_FOOTER_TEXT_LENGTH,
                     "business.footerCopyrightTextTooLong");
+            List<SiteSettingsDtos.FooterLinkGroup> footerLinkGroups = normalizeFooterLinkGroups(
+                    request == null ? null : request.footerLinkGroups());
+            String footerLinkGroupsJson = JSON.toJSONString(footerLinkGroups);
             return repository.upsertHeaderFooterSettings(
-                            githubUrl, icpRecordNumber, footerBrandText, footerCopyrightText)
+                            githubUrl,
+                            icpRecordNumber,
+                            footerBrandText,
+                            footerCopyrightText,
+                            footerLinkGroupsJson)
                     .doOnNext(record -> log.info(
-                            "保存平台页头和页尾配置成功: hasGithubUrl={}, hasIcpRecordNumber={}, hasFooterBrand={}, hasFooterCopyright={}",
+                            "保存平台页头和页尾配置成功: hasGithubUrl={}, hasIcpRecordNumber={}, hasFooterBrand={}, hasFooterCopyright={}, footerLinkGroupCount={}",
                             record.getGithubUrl() != null,
                             record.getIcpRecordNumber() != null,
                             record.getFooterBrandText() != null && !record.getFooterBrandText().isEmpty(),
-                            record.getFooterCopyrightText() != null && !record.getFooterCopyrightText().isEmpty()))
+                            record.getFooterCopyrightText() != null && !record.getFooterCopyrightText().isEmpty(),
+                            footerLinkGroups.size()))
                     .map(SiteSettingsService::toDto);
         }));
+    }
+
+    /**
+     * 规范化并校验页脚自定义链接分组列表。
+     *
+     * @param rawGroups List<FooterLinkGroup> 原始分组列表
+     * @return List<FooterLinkGroup> 规范化后的只读分组列表
+     */
+    static List<SiteSettingsDtos.FooterLinkGroup> normalizeFooterLinkGroups(
+            List<SiteSettingsDtos.FooterLinkGroup> rawGroups) {
+        if (rawGroups == null || rawGroups.isEmpty()) {
+            return List.of();
+        }
+        if (rawGroups.size() > MAX_FOOTER_GROUP_COUNT) {
+            throw new BusinessException(
+                    ErrorCode.PARAM_INVALID,
+                    SystemMessage.of("business.footerLinkGroupLimitExceeded"));
+        }
+        List<SiteSettingsDtos.FooterLinkGroup> normalizedGroups = new ArrayList<>(rawGroups.size());
+        for (SiteSettingsDtos.FooterLinkGroup rawGroup : rawGroups) {
+            if (rawGroup == null || rawGroup.title() == null || rawGroup.title().isBlank()) {
+                throw new BusinessException(
+                        ErrorCode.PARAM_INVALID,
+                        SystemMessage.of("business.footerLinkGroupTitleRequired"));
+            }
+            String title = rawGroup.title().trim();
+            if (title.length() > MAX_FOOTER_GROUP_TITLE_LENGTH) {
+                throw new BusinessException(
+                        ErrorCode.PARAM_INVALID,
+                        SystemMessage.of("business.footerLinkGroupTitleTooLong"));
+            }
+            List<SiteSettingsDtos.FooterLinkItem> rawItems = rawGroup.items();
+            List<SiteSettingsDtos.FooterLinkItem> normalizedItems;
+            if (rawItems == null || rawItems.isEmpty()) {
+                normalizedItems = List.of();
+            } else {
+                if (rawItems.size() > MAX_FOOTER_ITEMS_PER_GROUP) {
+                    throw new BusinessException(
+                            ErrorCode.PARAM_INVALID,
+                            SystemMessage.of("business.footerLinkItemLimitExceeded"));
+                }
+                normalizedItems = new ArrayList<>(rawItems.size());
+                for (SiteSettingsDtos.FooterLinkItem rawItem : rawItems) {
+                    if (rawItem == null || rawItem.label() == null || rawItem.label().isBlank()) {
+                        throw new BusinessException(
+                                ErrorCode.PARAM_INVALID,
+                                SystemMessage.of("business.footerLinkItemLabelRequired"));
+                    }
+                    String label = rawItem.label().trim();
+                    if (label.length() > MAX_FOOTER_ITEM_LABEL_LENGTH) {
+                        throw new BusinessException(
+                                ErrorCode.PARAM_INVALID,
+                                SystemMessage.of("business.footerLinkItemLabelTooLong"));
+                    }
+                    String url = normalizeFooterLinkUrl(rawItem.url());
+                    String iconUrl = normalizeFooterAssetUrl(
+                            rawItem.iconUrl(),
+                            "business.footerLinkIconUrlTooLong",
+                            "business.footerLinkIconUrlInvalid");
+                    String qrCodeUrl = normalizeFooterAssetUrl(
+                            rawItem.qrCodeUrl(),
+                            "business.footerLinkQrCodeUrlTooLong",
+                            "business.footerLinkQrCodeUrlInvalid");
+                    normalizedItems.add(new SiteSettingsDtos.FooterLinkItem(label, url, iconUrl, qrCodeUrl));
+                }
+                normalizedItems = List.copyOf(normalizedItems);
+            }
+            normalizedGroups.add(new SiteSettingsDtos.FooterLinkGroup(title, normalizedItems));
+        }
+        return List.copyOf(normalizedGroups);
+    }
+
+    /**
+     * 规范化并校验页脚条目的跳转链接；允许空白、http(s)、mailto:、tel: 及以单 / 开头的站内路径。
+     *
+     * @param rawUrl String 原始跳转链接
+     * @return String 规范化后的链接，空白返回 null
+     */
+    static String normalizeFooterLinkUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return null;
+        }
+        String trimmed = rawUrl.trim();
+        if (trimmed.length() > MAX_URL_LENGTH) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.footerLinkUrlTooLong"));
+        }
+        if (trimmed.startsWith("/")) {
+            if (trimmed.startsWith("//") || hasControlOrWhitespace(trimmed)) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.footerLinkUrlInvalid"));
+            }
+            return trimmed;
+        }
+        try {
+            URI uri = URI.create(trimmed);
+            String scheme = uri.getScheme();
+            if (scheme == null || scheme.isBlank()) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.footerLinkUrlInvalid"));
+            }
+            if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
+                if (uri.getHost() == null || uri.getHost().isBlank()) {
+                    throw new BusinessException(
+                            ErrorCode.PARAM_INVALID,
+                            SystemMessage.of("business.footerLinkUrlInvalid"));
+                }
+                return trimmed;
+            }
+            if ("mailto".equalsIgnoreCase(scheme) || "tel".equalsIgnoreCase(scheme)) {
+                String target = uri.getSchemeSpecificPart();
+                if (target == null || target.isBlank() || hasControlOrWhitespace(trimmed)) {
+                    throw new BusinessException(
+                            ErrorCode.PARAM_INVALID,
+                            SystemMessage.of("business.footerLinkUrlInvalid"));
+                }
+                return trimmed;
+            }
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.footerLinkUrlInvalid"));
+        } catch (IllegalArgumentException exception) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.footerLinkUrlInvalid"));
+        }
+    }
+
+    /**
+     * 规范化并校验页脚图标/二维码图片地址；允许空白、http(s) 或以单 / 开头的站内路径。
+     *
+     * @param rawUrl String 原始图片地址
+     * @param tooLongKey String 超长错误提示键
+     * @param invalidKey String 格式错误提示键
+     * @return String 规范化后的图片地址，空白返回 null
+     */
+    static String normalizeFooterAssetUrl(String rawUrl, String tooLongKey, String invalidKey) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return null;
+        }
+        String trimmed = rawUrl.trim();
+        if (trimmed.length() > MAX_URL_LENGTH) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of(tooLongKey));
+        }
+        if (trimmed.startsWith("/")) {
+            if (trimmed.startsWith("//") || hasControlOrWhitespace(trimmed)) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of(invalidKey));
+            }
+            return trimmed;
+        }
+        return normalizeHttpUrl(trimmed, tooLongKey, invalidKey);
+    }
+
+    private static boolean hasControlOrWhitespace(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            if (Character.isWhitespace(value.charAt(i)) || Character.isISOControl(value.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -188,7 +364,43 @@ public class SiteSettingsService {
                 record.getGithubUrl(),
                 record.getIcpRecordNumber(),
                 record.getFooterBrandText() == null ? "" : record.getFooterBrandText(),
-                record.getFooterCopyrightText() == null ? "" : record.getFooterCopyrightText());
+                record.getFooterCopyrightText() == null ? "" : record.getFooterCopyrightText(),
+                parseFooterLinkGroups(record.getFooterLinkGroupsJson()));
+    }
+
+    /**
+     * 将数据库存储的 JSON 字符串解析为页脚分组列表，异常或空内容时返回空列表。
+     *
+     * @param json String 数据库 JSON 字段
+     * @return List<FooterLinkGroup> 页脚分组列表
+     */
+    private static List<SiteSettingsDtos.FooterLinkGroup> parseFooterLinkGroups(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<SiteSettingsDtos.FooterLinkGroup> parsed =
+                    JSON.parseArray(json, SiteSettingsDtos.FooterLinkGroup.class);
+            if (parsed == null || parsed.isEmpty()) {
+                return List.of();
+            }
+            List<SiteSettingsDtos.FooterLinkGroup> result = new ArrayList<>(parsed.size());
+            for (SiteSettingsDtos.FooterLinkGroup group : parsed) {
+                if (group == null || group.title() == null || group.title().isBlank()) {
+                    continue;
+                }
+                List<SiteSettingsDtos.FooterLinkItem> items = group.items() == null
+                        ? List.of()
+                        : group.items().stream()
+                                .filter(item -> item != null && item.label() != null && !item.label().isBlank())
+                                .toList();
+                result.add(new SiteSettingsDtos.FooterLinkGroup(group.title().trim(), items));
+            }
+            return List.copyOf(result);
+        } catch (RuntimeException exception) {
+            log.warn("解析页脚自定义链接分组 JSON 失败，已降级为空列表: {}", exception.getMessage());
+            return List.of();
+        }
     }
 
     /**

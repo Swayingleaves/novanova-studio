@@ -1,11 +1,24 @@
 import { serverGet, serverPost } from "./server";
 
+export type FooterLinkItem = {
+    label: string;
+    url: string | null;
+    iconUrl: string | null;
+    qrCodeUrl: string | null;
+};
+
+export type FooterLinkGroup = {
+    title: string;
+    items: FooterLinkItem[];
+};
+
 export type SiteSettings = {
     creditStoreUrl: string | null;
     githubUrl: string | null;
     icpRecordNumber: string | null;
     footerBrandText: string;
     footerCopyrightText: string;
+    footerLinkGroups: FooterLinkGroup[];
 };
 
 export type SaveHeaderFooterSettingsRequest = {
@@ -13,6 +26,7 @@ export type SaveHeaderFooterSettingsRequest = {
     icpRecordNumber: string | null;
     footerBrandText: string;
     footerCopyrightText: string;
+    footerLinkGroups: FooterLinkGroup[];
 };
 
 /** 读取平台站点配置（发卡网地址、页头 GitHub 仓库与页脚文案），公开接口且未登录也可访问。 */

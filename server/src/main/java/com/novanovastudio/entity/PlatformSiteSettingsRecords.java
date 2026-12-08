@@ -35,6 +35,9 @@ public final class PlatformSiteSettingsRecords {
         /** 前端首页页脚右侧版权文案 */
         private String footerCopyrightText;
 
+        /** 前端首页页脚自定义链接分组 JSON 数组 */
+        private String footerLinkGroupsJson;
+
         /** 创建时间 */
         private OffsetDateTime createdAt;
 

@@ -100,6 +100,15 @@ import { getVideoExportSettings, saveVideoExportSettings } from "@/services/api/
 import { getClientDownloadSettings, saveClientDownloadSettings, type ClientDownloadSettings } from "@/services/api/client-download-settings";
 import { getSiteSettings, saveCreditStoreSettings, saveHeaderFooterSettings, type SaveHeaderFooterSettingsRequest } from "@/services/api/site-settings";
 import { DEFAULT_SITE_SETTINGS, normalizeSiteSettings, useSiteSettingsStore } from "@/features/site-settings/stores/use-site-settings-store";
+import { HomepageFooter } from "@/features/homepage/components/homepage-footer";
+import {
+    FOOTER_GROUP_LIMIT,
+    FOOTER_ITEMS_PER_GROUP_LIMIT,
+    FooterLinkGroupsEditor,
+    sanitizeFooterLinkGroupsForSave,
+    validateFooterLinkGroups,
+    type FooterLinkValidationIssue,
+} from "./footer-link-groups-editor";
 import { useVideoExportSettingsStore } from "@/features/comic-drama/stores/use-video-export-settings-store";
 
 export type ConfigurationTabKey = "channels" | "models" | "credits" | "creditProducts" | "invitationReward" | "checkIn" | "firstPurchaseBonus" | "objectStorage" | "timeouts" | "modelStats" | "community" | "externalLink" | "videoExport" | "clientDownload" | "creditStore" | "headerFooter";
@@ -478,12 +487,14 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         icpRecordNumber: null,
         footerBrandText: DEFAULT_SITE_SETTINGS.footerBrandText,
         footerCopyrightText: DEFAULT_SITE_SETTINGS.footerCopyrightText,
+        footerLinkGroups: [],
     });
     const [draftHeaderFooter, setDraftHeaderFooter] = useState<SaveHeaderFooterSettingsRequest>({
         githubUrl: null,
         icpRecordNumber: null,
         footerBrandText: DEFAULT_SITE_SETTINGS.footerBrandText,
         footerCopyrightText: DEFAULT_SITE_SETTINGS.footerCopyrightText,
+        footerLinkGroups: [],
     });
     const [editingModelConfig, setEditingModelConfig] = useState<ServerModelConfig | null>(null);
     const [modelPicker, setModelPicker] = useState<{ capability: ModelCapability; mode: "options" | "default" } | null>(null);
@@ -602,6 +613,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                     icpRecordNumber: normalizedSite.icpRecordNumber,
                     footerBrandText: normalizedSite.footerBrandText,
                     footerCopyrightText: normalizedSite.footerCopyrightText,
+                    footerLinkGroups: normalizedSite.footerLinkGroups,
                 };
                 setHeaderFooterBaseline(headerFooterSnapshot);
                 setDraftHeaderFooter(headerFooterSnapshot);
@@ -650,7 +662,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         (draftHeaderFooter.githubUrl?.trim() || null) !== (headerFooterBaseline.githubUrl?.trim() || null) ||
         (draftHeaderFooter.icpRecordNumber?.trim() || null) !== (headerFooterBaseline.icpRecordNumber?.trim() || null) ||
         draftHeaderFooter.footerBrandText.trim() !== headerFooterBaseline.footerBrandText.trim() ||
-        draftHeaderFooter.footerCopyrightText.trim() !== headerFooterBaseline.footerCopyrightText.trim();
+        draftHeaderFooter.footerCopyrightText.trim() !== headerFooterBaseline.footerCopyrightText.trim() ||
+        JSON.stringify(sanitizeFooterLinkGroupsForSave(draftHeaderFooter.footerLinkGroups)) !==
+            JSON.stringify(sanitizeFooterLinkGroupsForSave(headerFooterBaseline.footerLinkGroups));
     const editingModelBaseline = editingModelConfig && draftModelConfigs.find((item) => item.id === editingModelConfig.id);
     const modelEditorDirty = Boolean(editingModelConfig && (!sameValue(editingModelConfig, editingModelBaseline) || editingCustomBodyParameters !== JSON.stringify(editingModelBaseline?.customBodyParameters || {}, null, 2)));
     const hasUnsavedChanges = channelsDirty || modelConfigsDirty || objectStoragesDirty || creditsDirty || invitationRewardDirty || checkInDirty || firstPurchaseBonusDirty || communityDirty || externalLinkDirty || timeoutDirty || modelStatsDirty || videoExportDirty || clientDownloadDirty || creditStoreDirty || headerFooterDirty || modelEditorDirty;
@@ -1269,10 +1283,37 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         }
     };
 
+    const footerValidationMessage = (issue: FooterLinkValidationIssue) => {
+        if (issue === "groupLimit") {
+            return translate("administration.footerLinkGroupLimitError", { value0: FOOTER_GROUP_LIMIT });
+        }
+        if (issue === "itemLimit") {
+            return translate("administration.footerLinkItemLimitError", { value0: FOOTER_ITEMS_PER_GROUP_LIMIT });
+        }
+        const keys: Record<Exclude<FooterLinkValidationIssue, "groupLimit" | "itemLimit">, string> = {
+            groupTitleRequired: "administration.footerLinkGroupTitleRequired",
+            groupTitleTooLong: "administration.footerLinkGroupTitleTooLong",
+            itemLabelRequired: "administration.footerLinkItemLabelRequired",
+            itemLabelTooLong: "administration.footerLinkItemLabelTooLong",
+            urlTooLong: "administration.footerLinkUrlTooLong",
+            urlInvalid: "administration.footerLinkUrlInvalid",
+            iconUrlTooLong: "administration.footerLinkIconUrlTooLong",
+            iconUrlInvalid: "administration.footerLinkIconUrlInvalid",
+            qrCodeUrlTooLong: "administration.footerLinkQrCodeUrlTooLong",
+            qrCodeUrlInvalid: "administration.footerLinkQrCodeUrlInvalid",
+        };
+        return translate(keys[issue]);
+    };
+
     const saveHeaderFooterConfigSettings = async () => {
         const githubUrl = draftHeaderFooter.githubUrl?.trim() || null;
         if (githubUrl && !isValidHttpUrl(githubUrl)) {
             message.error(translate("administration.githubUrlInvalid"));
+            return;
+        }
+        const footerGroupsIssue = validateFooterLinkGroups(draftHeaderFooter.footerLinkGroups);
+        if (footerGroupsIssue) {
+            message.error(footerValidationMessage(footerGroupsIssue));
             return;
         }
         setSavingTab("headerFooter");
@@ -1283,6 +1324,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                     icpRecordNumber: draftHeaderFooter.icpRecordNumber?.trim() || null,
                     footerBrandText: draftHeaderFooter.footerBrandText.trim(),
                     footerCopyrightText: draftHeaderFooter.footerCopyrightText.trim(),
+                    footerLinkGroups: sanitizeFooterLinkGroupsForSave(draftHeaderFooter.footerLinkGroups),
                 }),
             );
             useSiteSettingsStore.getState().setSettings(saved);
@@ -1291,6 +1333,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                 icpRecordNumber: saved.icpRecordNumber,
                 footerBrandText: saved.footerBrandText,
                 footerCopyrightText: saved.footerCopyrightText,
+                footerLinkGroups: saved.footerLinkGroups,
             };
             setHeaderFooterBaseline(nextHeaderFooter);
             setDraftHeaderFooter(nextHeaderFooter);
@@ -2568,6 +2611,13 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                         />
                                                     </Form.Item>
                                                 </div>
+                                                <FooterLinkGroupsEditor
+                                                    groups={draftHeaderFooter.footerLinkGroups}
+                                                    disabled={isSaving}
+                                                    onChange={(footerLinkGroups) =>
+                                                        setDraftHeaderFooter((current) => ({ ...current, footerLinkGroups }))
+                                                    }
+                                                />
                                             </div>
                                         </div>
 
@@ -2575,13 +2625,13 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             <div className="mb-2 text-[11px] font-medium text-[var(--studio-muted)]">
                                                 {translate("administration.footerPreviewLabel")}
                                             </div>
-                                            <div className="flex flex-col gap-2 border-t border-[var(--studio-line)] pt-3 text-[11px] text-[var(--studio-faint)] sm:flex-row sm:items-center sm:justify-between">
-                                                <span>{draftHeaderFooter.footerBrandText.trim()}</span>
-                                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                                                    {draftHeaderFooter.icpRecordNumber?.trim() ? <span>{draftHeaderFooter.icpRecordNumber.trim()}</span> : null}
-                                                    {draftHeaderFooter.footerCopyrightText.trim() ? <span>{draftHeaderFooter.footerCopyrightText.trim()}</span> : null}
-                                                </div>
-                                            </div>
+                                            <HomepageFooter
+                                                brandText={draftHeaderFooter.footerBrandText.trim()}
+                                                icpRecordNumber={draftHeaderFooter.icpRecordNumber?.trim() || ""}
+                                                copyrightText={draftHeaderFooter.footerCopyrightText.trim()}
+                                                linkGroups={draftHeaderFooter.footerLinkGroups}
+                                                className="mt-0"
+                                            />
                                         </div>
 
                                         <Button
