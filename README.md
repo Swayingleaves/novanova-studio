@@ -27,14 +27,14 @@
 <p align="center">
   <a href="#-3-分钟快速启动">🚀 快速部署</a> ·
   <a href="#-核心场景一览">🎨 功能展示</a> ·
-  <a href="https://www.novanovastudio.cn/docs/zh-cn">📖 在线文档</a> ·
-  <a href="https://www.novanovastudio.cn/">🌐 在线体验</a> ·
+  <a href="https://nanai.tv/docs/zh-cn">📖 在线文档</a> ·
+  <a href="https://nanai.tv/">🌐 在线体验</a> ·
   <a href="#-联系作者与交流群">💬 加入交流群</a>
 </p>
 
 > [!NOTE]
 > **在线体验与渠道说明**（主站近期在重新备案，可能存在暂时无法访问的情况，建议优先通过下方 Docker 命令 3 分钟本地部署）：
-> - 在线体验地址：[novanovastudio.cn](https://www.novanovastudio.cn/)（如果觉得自建部署或对接渠道较麻烦，可直接在线体验）
+> - 在线体验地址：[nanai.tv](https://nanai.tv/)（如果觉得自建部署或对接渠道较麻烦，可直接在线体验）
 > - 官方高性价比渠道：`seedance` 系列最低 4 折官转 API（支持 30s 2.5 按条计费）、`minimax-h3` 高清最低 5 分钱/秒、`gpt-image-2.5 / 2.6` 最低 5 分钱/张。
 
 <p align="center">
@@ -279,7 +279,7 @@ Docker 部署会自动执行 Flyway 迁移：
 
 ## 📚 相关文档与社区链接
 
-- 📖 **在线文档站**：[novanovastudio.cn/docs/zh-cn](https://www.novanovastudio.cn/docs/zh-cn)（仓库内文档源码位于 [`docs/`](docs/)）
+- 📖 **在线文档站**：[nanai.tv/docs/zh-cn](https://nanai.tv/docs/zh-cn)（仓库内文档源码位于 [`docs/`](docs/)）
 - 🧩 **工程与 API 文档**：[docs-api/](docs-api/)
 - 🧭 **产品定位说明**：[PRODUCT.md](PRODUCT.md)
 - 📄 **开源许可证**：[MIT License](LICENSE)
