@@ -4,6 +4,9 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentScopeAgentFactory;
 import com.novanovastudio.agent.AgentScopeModelFactory;
+import com.novanovastudio.agent.TokenBillingContext;
+import com.novanovastudio.agent.TokenEstimator;
+import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.ScriptSourceDtos;
@@ -120,6 +123,9 @@ public class ScriptSourceService {
 
     /** AgentScope Agent工厂。 */
     private final AgentScopeAgentFactory agentFactory;
+
+    /** 文本Token实时计费与预估服务。 */
+    private final TextTokenBillingService textTokenBillingService;
 
     /** AI章节识别单次调用超时时间。 */
     private static final Duration CHAPTER_DETECT_TIMEOUT = Duration.ofSeconds(90);
@@ -323,6 +329,44 @@ public class ScriptSourceService {
      * @param request DetectChaptersRequest 识别请求（包含项目标识、期望修订号与可选文本模型）
      * @return Mono&lt;DetectChaptersResult&gt; 重建后的修订号与章节数量
      */
+    /**
+     * AI 识别章节免费报价：提取候选行并结合模型单价预估本次消耗 Token 与积分区间。
+     *
+     * @param request DetectChaptersRequest 识别请求
+     * @return Mono&lt;DetectChaptersQuote&gt; 免费报价与积分消耗预估
+     */
+    public Mono<ScriptSourceDtos.DetectChaptersQuote> quoteDetectChapters(ScriptSourceDtos.DetectChaptersRequest request) {
+        return document(request.projectId()).flatMap(document -> {
+            if (!"completed".equals(document.status())) {
+                return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "原文尚未解析完成，暂不能识别章节"));
+            }
+            if (document.revision() != request.expectedRevision()) {
+                return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT, "原文结构已被其他页面修改，请刷新后重试"));
+            }
+            return repository.normalizedText(document.id())
+                    .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.SYSTEM_ERROR, "原文正文缺失，请重新导入")))
+                    .flatMap(text -> {
+                        List<ScriptSourceParser.CandidateLine> candidates = parser.extractChapterCandidates(text);
+                        if (candidates.isEmpty()) {
+                            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID,
+                                    "原文中未找到可作为章节标题的短行，当前自动分段可直接用于分析"));
+                        }
+                        JSONObject input = buildChapterDetectInput(candidates);
+                        long inputTokens = TokenEstimator.estimateTextTokens(JSON.toJSONString(input)) + 800L;
+                        long minOut = Math.max(120L, candidates.size() * 2L);
+                        long maxOut = Math.max(400L, candidates.size() * 6L);
+                        return modelFactory.resolveTextModel(request.model())
+                                .map(selection -> new ScriptSourceDtos.DetectChaptersQuote(
+                                        document.revision(),
+                                        candidates.size(),
+                                        selection.modelValue(),
+                                        selection.billingConfiguration(),
+                                        textTokenBillingService.estimateRange(
+                                                inputTokens, inputTokens, minOut, maxOut, selection.billingConfiguration())));
+                    });
+        });
+    }
+
     public Mono<ScriptSourceDtos.DetectChaptersResult> detectChapters(ScriptSourceDtos.DetectChaptersRequest request) {
         return document(request.projectId()).flatMap(document -> {
             if (!"completed".equals(document.status())) {
@@ -339,11 +383,11 @@ public class ScriptSourceService {
                             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID,
                                     "原文中未找到可作为章节标题的短行，当前自动分段可直接用于分析"));
                         }
-                        List<JSONObject> payloadCandidates = candidates.stream()
-                                .map(line -> JSONObject.of("id", line.index(), "text", line.text()))
-                                .toList();
-                        JSONObject input = JSONObject.of("candidates", payloadCandidates);
-                        return modelFactory.resolveTextModel(request.model())
+                        JSONObject input = buildChapterDetectInput(candidates);
+                        TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+                        TokenBillingContext billingContext = new TokenBillingContext(
+                                document.userId(), "script", "原文AI章节识别", document.id(), accumulator);
+                        return modelFactory.resolveBillableTextModel(request.model(), billingContext)
                                 .flatMap(selection -> callChapterDetectAgent(document, selection.agentModel(), input))
                                 .flatMap(detected -> {
                                     List<Integer> ids = detected == null || detected.candidateIds() == null
@@ -354,10 +398,20 @@ public class ScriptSourceService {
                                     }
                                     ScriptSourceParser.ParsedSource parsed =
                                             parser.splitByCandidateIndexes(text, document.sourceType(), candidates, ids);
-                                    return rebuildDetectedSections(document.id(), request.expectedRevision(), text, parsed);
+                                    return rebuildDetectedSections(document.id(), request.expectedRevision(), text, parsed)
+                                            .map(res -> new ScriptSourceDtos.DetectChaptersResult(
+                                                    res.revision(), res.confirmedRevision(), res.chapterCount(), res.warning(),
+                                                    accumulator.snapshot()));
                                 });
                     });
         });
+    }
+
+    private JSONObject buildChapterDetectInput(List<ScriptSourceParser.CandidateLine> candidates) {
+        List<JSONObject> payloadCandidates = candidates.stream()
+                .map(line -> JSONObject.of("id", line.index(), "text", line.text()))
+                .toList();
+        return JSONObject.of("candidates", payloadCandidates);
     }
 
     /**

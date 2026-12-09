@@ -13,6 +13,7 @@ import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.ai.AudioMediaProbe;
 import com.novanovastudio.ai.GeneratedBinary;
+import com.novanovastudio.ai.ThinkingEffortSupport;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -83,10 +84,7 @@ public class OpenRouterProviderAdapter implements AiProviderAdapter {
                     }
                     payload.put("messages", messages);
                     if (context.thinkingEnabled()) {
-                        String effort = "max".equals(context.reasoningEffort()) ? "high" : context.reasoningEffort();
-                        if (StringUtils.hasText(effort)) {
-                            payload.put("reasoning", Map.of("effort", effort));
-                        }
+                        payload.put("reasoning", ThinkingEffortSupport.openRouterReasoningParam(context.reasoningEffort()));
                     }
                     return aiHttpClient.sendJsonRequest(context.channel(), "POST", "/chat/completions", AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
                             .map(AiJsonUtils::responsePayload)

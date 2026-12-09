@@ -13,7 +13,8 @@ import { currentWebsiteLocale, currentLanguageTag } from "@/features/locale/tran
 import { useLanguageStore } from "@/features/locale/language-store";
 import type { ObjectStorageConfig, ObjectStorageFile } from "@/shared/types/object-storage";
 import { getAuthToken, useUserStore, type ServerUserProfile } from "@/features/auth/stores/use-user-store";
-import type { ApiCallFormat, CustomModelGroupConfig, ImageBillingConfiguration, ModelCreditUnit, VideoBillingConfiguration, VideoGenerationConstraints, VideoGenerationMode } from "@/features/settings/stores/use-config-store";
+import type { ReasoningEffort } from "@/features/settings/lib/model-thinking-configuration";
+import type { ApiCallFormat, CustomModelGroupConfig, ImageBillingConfiguration, ModelCreditUnit, TextBillingConfiguration, VideoBillingConfiguration, VideoGenerationConstraints, VideoGenerationMode } from "@/features/settings/stores/use-config-store";
 
 type ApiResponse<T> = {
     code: number;
@@ -76,7 +77,7 @@ export type ServerAiTaskType = "image" | "video" | "text";
 /** 任务响应和创建请求使用的类型。音频不进入积分筛选里的图片/视频类型。 */
 export type ServerGenerationTaskType = ServerAiTaskType | "audio";
 export type ServerAiTaskStatus = "pending" | "running" | "success" | "failed" | "canceled";
-export type ServerGenerationSource = "imagePage" | "videoPage" | "canvas" | "storyboard";
+export type ServerGenerationSource = "imagePage" | "videoPage" | "canvas" | "storyboard" | "script" | "comicDrama" | "drama";
 
 export type ServerRuntimeConfig = {
     aiTaskPollingIntervalSeconds: number;
@@ -153,7 +154,7 @@ export type ServerAiTaskCreateInput = {
     generationSource?: ServerGenerationSource;
     generationStyleIds?: number[];
     generationStyleSnapshots?: GenerationStyleSnapshot[];
-    videoGenerationMode?: "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video";
+    videoGenerationMode?: "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale";
 };
 
 export type ServerVideoWorkflowStageQuote = {
@@ -164,7 +165,7 @@ export type ServerVideoWorkflowStageQuote = {
     taskCount: number;
     /** 阶段定价失败（报价整体不可用）时为 null，仅保留阶段骨架供前端识别工作流构成。 */
     credits?: CreditAmount | null;
-    videoGenerationMode?: "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | string | null;
+    videoGenerationMode?: "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale" | string | null;
 };
 
 export type ServerVideoWorkflowQuote = {
@@ -269,6 +270,7 @@ export type ServerAiModelList = {
         isCustomModel: boolean;
         videoGenerationConstraints: Partial<Record<VideoGenerationMode, VideoGenerationConstraints>>;
         imageBillingConfiguration: ImageBillingConfiguration | null;
+        textBillingConfiguration?: TextBillingConfiguration | null;
         icon: string | null;
         description?: string | null;
         successRateStats?: ModelSuccessRateStats | null;
@@ -487,13 +489,14 @@ export type ServerModelConfig = {
     ownerTeamId?: number;
     creditUnit: ModelCreditUnit;
     thinkingEnabled: boolean;
-    reasoningEffort: "high" | "max";
+    reasoningEffort: ReasoningEffort;
     requestConcurrency: number;
     convertImageSizeToPixels: boolean;
     imageSizeMappings: ImageSizeMappings | null;
     customBodyParameters: Record<string, unknown>;
     videoBillingConfiguration: VideoBillingConfiguration | null;
     imageBillingConfiguration: ImageBillingConfiguration | null;
+    textBillingConfiguration?: TextBillingConfiguration | null;
     displayName: string | null;
     modelIcon: string | null;
     description?: string | null;
@@ -554,11 +557,11 @@ export type ServerCreditOverview = {
     trend: ServerCreditTrendItem[];
 };
 
-export type ServerCreditTransactionType = "task_charge" | "task_refund" | "admin_adjustment" | "card_redeem" | "initial_grant" | "invitation_reward" | "daily_check_in" | "credit_expired" | "storage_purchase" | "storage_charge" | "credit_purchase" | "first_purchase_bonus";
+export type ServerCreditTransactionType = "task_charge" | "token_charge" | "task_refund" | "admin_adjustment" | "card_redeem" | "initial_grant" | "invitation_reward" | "daily_check_in" | "credit_expired" | "storage_purchase" | "storage_charge" | "credit_purchase" | "first_purchase_bonus";
 
 export type ServerCreditDirection = "add" | "spend";
 
-export type ServerCreditSource = "image" | "video" | "task_refund" | "card_redeem" | "admin_adjustment" | "initial_grant" | "invitation_reward" | "daily_check_in" | "credit_expired" | "storage_purchase" | "storage_charge" | "credit_purchase" | "first_purchase_bonus";
+export type ServerCreditSource = "image" | "video" | "text" | "token_charge" | "task_refund" | "card_redeem" | "admin_adjustment" | "initial_grant" | "invitation_reward" | "daily_check_in" | "credit_expired" | "storage_purchase" | "storage_charge" | "credit_purchase" | "first_purchase_bonus";
 
 export type ServerCreditProduct = {
     id: number;
@@ -613,7 +616,7 @@ export type ServerUserCreditTransaction = {
     id: number;
     transactionType: ServerCreditTransactionType;
     direction: ServerCreditDirection;
-    generationType: Exclude<ServerAiTaskType, "text"> | null;
+    generationType: ServerAiTaskType | null;
     model: string | null;
     generationSource: ServerGenerationSource | null;
     changeAmount: CreditAmount;
@@ -621,6 +624,10 @@ export type ServerUserCreditTransaction = {
     balanceAfter: CreditAmount;
     invitedUserId: number | null;
     createdAt: string;
+    inputTokens?: number | null;
+    outputTokens?: number | null;
+    cachedTokens?: number | null;
+    tokenEstimated?: boolean | null;
 };
 
 export type ServerUserCreditTransactionList = {
@@ -1626,6 +1633,11 @@ export function uploadRemoteMediaToObjectStorage(storageKey: string) {
     return serverPost<ServerMediaInfo>("/media/uploadRemoteMediaToObjectStorage", { storageKey });
 }
 
+/** 按起止毫秒裁剪已有音频媒体，生成独立的音频存储记录。 */
+export function clipAudioMedia(payload: { storageKey: string; trimStartMs: number; trimEndMs: number }) {
+    return serverPost<ServerMediaInfo>("/media/clipAudio", payload);
+}
+
 export function deleteServerMedia(storageKeys: string[]) {
     return serverPost("/media/deleteMedia", { storageKeys });
 }
@@ -1837,6 +1849,7 @@ export function updateModelConfig(
         | "customBodyParameters"
         | "videoBillingConfiguration"
         | "imageBillingConfiguration"
+        | "textBillingConfiguration"
         | "displayName"
         | "modelIcon"
         | "description"
@@ -1957,13 +1970,13 @@ export function submitCheckIn() {
     return serverPost<ServerCheckInResult>("/checkIn/checkIn", {});
 }
 
-export function getCreditOverview(params: { startDate: string; endDate: string; generationType?: "image" | "video"; trendUnit: "day" | "month" }) {
+export function getCreditOverview(params: { startDate: string; endDate: string; generationType?: "image" | "video" | "text"; trendUnit: "day" | "month" }) {
     const query = new URLSearchParams({ startDate: params.startDate, endDate: params.endDate, trendUnit: params.trendUnit });
     if (params.generationType) query.set("generationType", params.generationType);
     return serverGet<ServerCreditOverview>(`/credit/getCreditOverview?${query}`);
 }
 
-export function listCreditTransactions(params: { startDate: string; endDate: string; direction?: ServerCreditDirection; source?: ServerCreditSource; page: number; pageSize: number }) {
+export function listCreditTransactions(params: { startDate: string; endDate: string; direction?: ServerCreditDirection; source?: ServerCreditSource; excludeToken?: boolean; page: number; pageSize: number }) {
     const query = new URLSearchParams({
         startDate: params.startDate,
         endDate: params.endDate,
@@ -1972,6 +1985,7 @@ export function listCreditTransactions(params: { startDate: string; endDate: str
     });
     if (params.direction) query.set("direction", params.direction);
     if (params.source) query.set("source", params.source);
+    if (params.excludeToken) query.set("excludeToken", "true");
     return serverGet<ServerUserCreditTransactionList>(`/credit/listCreditTransactions?${query}`);
 }
 
@@ -2012,7 +2026,7 @@ export function listRedemptionRecords(params: { startDate?: string; endDate?: st
     return serverGet<ServerRedemptionRecordList>(`/credit/listRedemptionRecords?${query}`);
 }
 
-export function getAdminCreditOverview(params: { filterTeamId?: number; userId?: number; startDate: string; endDate: string; generationType?: "image" | "video"; trendUnit: "day" | "month" }) {
+export function getAdminCreditOverview(params: { filterTeamId?: number; userId?: number; startDate: string; endDate: string; generationType?: "image" | "video" | "text"; trendUnit: "day" | "month" }) {
     const query = new URLSearchParams({ startDate: params.startDate, endDate: params.endDate, trendUnit: params.trendUnit });
     if (params.filterTeamId !== undefined) query.set("filterTeamId", String(params.filterTeamId));
     if (params.userId !== undefined) query.set("userId", String(params.userId));
@@ -2020,7 +2034,7 @@ export function getAdminCreditOverview(params: { filterTeamId?: number; userId?:
     return serverGet<ServerCreditOverview>(`/admin/credit/getCreditOverview?${query}`);
 }
 
-export function listAdminCreditTransactions(params: { filterTeamId?: number; userId?: number; startDate: string; endDate: string; direction?: ServerCreditDirection; source?: ServerCreditSource; keyword?: string; page: number; pageSize: number }) {
+export function listAdminCreditTransactions(params: { filterTeamId?: number; userId?: number; startDate: string; endDate: string; direction?: ServerCreditDirection; source?: ServerCreditSource; keyword?: string; excludeToken?: boolean; page: number; pageSize: number }) {
     const query = new URLSearchParams({
         startDate: params.startDate,
         endDate: params.endDate,
@@ -2032,6 +2046,7 @@ export function listAdminCreditTransactions(params: { filterTeamId?: number; use
     if (params.direction) query.set("direction", params.direction);
     if (params.source) query.set("source", params.source);
     if (params.keyword) query.set("keyword", params.keyword);
+    if (params.excludeToken) query.set("excludeToken", "true");
     return serverGet<ServerAdminCreditTransactionList>(`/admin/credit/listCreditTransactions?${query}`);
 }
 

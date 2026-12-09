@@ -23,23 +23,66 @@ public final class StoryBibleDtos {
     /** 报价请求，章节或场次标识为空表示全书。 */
     public record QuoteRequest(String projectId, String model, List<String> sectionIds) { }
 
-    /** 分析报价。 */
+    /** 分析报价（包含模型Token费率、分析容量信息及预估积分消耗区间，credits始终为0由按Token实时扣费）。 */
     public record Quote(String model, int billableChars, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, int tierMinChars, Integer tierMaxChars,
                         long sourceRevision, long pricingRevision, int estimatedBatches,
-                        QuickConfiguration quickConfiguration) { }
+                        QuickConfiguration quickConfiguration, TextBillingConfiguration billingConfiguration,
+                        TokenCostEstimate costEstimate) {
 
-    /** 启动分析请求，携带报价快照用于校验。 */
+        /** 兼容旧9参构造。 */
+        public Quote(String model, int billableChars, BigDecimal credits, int tierMinChars, Integer tierMaxChars,
+                     long sourceRevision, long pricingRevision, int estimatedBatches,
+                     QuickConfiguration quickConfiguration) {
+            this(model, billableChars, credits, tierMinChars, tierMaxChars, sourceRevision, pricingRevision,
+                    estimatedBatches, quickConfiguration, TextBillingConfiguration.zero(), TokenCostEstimate.zero());
+        }
+
+        /** 兼容旧10参构造。 */
+        public Quote(String model, int billableChars, BigDecimal credits, int tierMinChars, Integer tierMaxChars,
+                     long sourceRevision, long pricingRevision, int estimatedBatches,
+                     QuickConfiguration quickConfiguration, TextBillingConfiguration billingConfiguration) {
+            this(model, billableChars, credits, tierMinChars, tierMaxChars, sourceRevision, pricingRevision,
+                    estimatedBatches, quickConfiguration, billingConfiguration, TokenCostEstimate.zero());
+        }
+    }
+
+    /** 启动分析请求，携带原文版本快照用于并发冲突校验。 */
     public record StartRequest(String projectId, String model, List<String> sectionIds, String clientRequestId,
                                @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal expectedCredits, long expectedSourceRevision, long expectedPricingRevision) { }
 
     /** 分析任务请求。 */
     public record JobRequest(String projectId, String jobId) { }
 
-    /** 分析任务状态，credits为预扣积分，refundedCredits为已退积分。 */
+    /** 单个分析工作单元（批次或故事线归纳）的实时进度与积分消耗明细。 */
+    public record UnitProgress(
+            String id,
+            String unitType,
+            String unitKey,
+            String label,
+            String status,
+            @jakarta.validation.constraints.Digits(integer = 18, fraction = 6)
+            @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal consumedCredits,
+            long inputTokens,
+            long outputTokens,
+            long totalTokens,
+            String detail) { }
+
+    /** 分析任务状态，credits为实际累计消耗积分，refundedCredits为已退积分，units为各工作单元实时进度与积分明细。 */
     public record JobStatus(String jobId, String status, String stage, int processedUnits, int totalUnits,
                             String model, int billableChars, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, List<String> sectionIds, String errorMessage,
                             String createdAt, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal creditBalance, int supplementCalls,
-                            List<AnalysisGap> gaps, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal refundedCredits) { }
+                            List<AnalysisGap> gaps, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal refundedCredits,
+                            List<UnitProgress> units) {
+
+        /** 兼容旧15参构造（无工作单元明细）。 */
+        public JobStatus(String jobId, String status, String stage, int processedUnits, int totalUnits,
+                         String model, int billableChars, BigDecimal credits, List<String> sectionIds, String errorMessage,
+                         String createdAt, BigDecimal creditBalance, int supplementCalls,
+                         List<AnalysisGap> gaps, BigDecimal refundedCredits) {
+            this(jobId, status, stage, processedUnits, totalUnits, model, billableChars, credits, sectionIds,
+                    errorMessage, createdAt, creditBalance, supplementCalls, gaps, refundedCredits, List.of());
+        }
+    }
 
     /** 分析容量，输入字符上限由管理员按渠道实际能力验证，不能把上下文Token数当作字数。 */
     public record QuickConfiguration(Integer contextWindowTokens, Integer maximumInputCharacters,

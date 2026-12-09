@@ -3,7 +3,7 @@
 import { translateMessage } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { nanoid } from "nanoid";
 import { App, Alert, Button, Collapse, Input, InputNumber, Modal, Popover, Spin, Tag, Tooltip } from "antd";
 import {
@@ -21,21 +21,55 @@ import {
     X,
 } from "lucide-react";
 
+import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
+import { useUserStore } from "@/features/auth/stores/use-user-store";
+import { modelCreditBalance } from "@/features/team/credit-balance";
+import { useTeamStore } from "@/features/team/stores/use-team-store";
+import { useRouter } from "@/shared/lib/team-navigation";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useModelConfigurationGuard } from "@/features/settings/hooks/use-model-configuration-guard";
 import { modelOptionLabel, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
-import { updateAgentSessionSkills } from "@/features/canvas/api/agent";
+import { updateAgentSessionSkills, type AgentTimelineItem } from "@/features/canvas/api/agent";
 import { AgentSkillChips, AgentSkillSelector, resolveSelectedSkillsByIds } from "@/features/skill-market/components/agent-skill-selector";
 import { listSkills, type SkillOption } from "@/services/api/server";
 import {
     applyScriptAiDraft,
-    chatScriptAgent,
+    cancelScriptAgentChat,
+    chatScriptAgentStream,
+    detectScriptSourceChapters,
     discardScriptAiDraft,
+    episodeBodiesStatus,
     generateScriptDraft,
-    getAiActionPricing,
     getScriptAgentHistory,
+    getStoryBibleAnalysisStatus,
+    listActiveWholeBookAdaptation,
+    listEpisodeBodies,
     resetScriptAgentSession,
+    appendScriptAgentMessage,
+    startEpisodeBodies,
+    startStoryBibleAnalysis,
+    startWholeBookAdaptation,
+    submitScriptQuestionAnswers,
+    wholeBookAdaptationStatus,
 } from "@/services/api/script";
+import { AgentQuestionCard } from "@/shared/components/agent-question-card";
+import {
+    mergeTimelineItems,
+    partitionTimelineByAssistantMessage,
+    stripTrailingTimeline,
+    StudioAgentTimeline,
+} from "@/shared/components/studio-agent-timeline";
+import { useProjectAgentSSE } from "@/shared/hooks/use-project-agent-sse";
+import { StreamingReplyBubble } from "@/features/generation/components/streaming-reply-bubble";
+import { TokenUsageBadge } from "@/shared/components/token-usage-badge";
+import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
+import {
+    formatEstimatedCreditRange,
+    formatTextBillingRate,
+    formatTokenRange,
+    resolveModelTextBillingConfiguration,
+    type TokenUsageSummary,
+} from "@/shared/lib/token-billing";
 import {
     NanaApprovalCard,
     NanaChatBubble,
@@ -46,20 +80,27 @@ import {
 } from "@/shared/components/nana-agent-ui";
 import { isScriptAiDraftStale } from "../lib/script-episode-editing";
 import { SCRIPT_AI_ACTIONS } from "../lib/script-ai-actions";
+import { findNovelJobCardInsertIndex, parseStoryBibleTimestampMs } from "../lib/story-bible-progress-placement";
+import {
+    EpisodeBodiesLiveProgressCard,
+    StoryBibleLiveProgressCard,
+    WholeBookLiveProgressCard,
+} from "./novel-job-progress-cards";
 import { ScriptDraftDiffView } from "./script-draft-diff-view";
 import { useScriptStore } from "../stores/use-script-store";
 import type {
     OutlineSection,
+    PendingNovelAction,
     ScriptAgentActionRecommendation,
     ScriptAgentHistoryMessage,
     ScriptAgentProposedWrite,
-    ScriptAiActionPricing,
     ScriptAiDraft,
     ScriptCharacter,
     ScriptLocation,
     ScriptOverview,
     ScriptProjectDetail,
     ScriptWorkspaceSection,
+    StoryBibleJob,
     WorldItem,
     WorldSetting,
 } from "../types";
@@ -70,6 +111,14 @@ const getActions = (translate = translateMessage) => SCRIPT_AI_ACTIONS.map((item
 })) as Array<{ value: string; label: string; sections: string[] }>;
 
 /** 内容生成类动作编码集合（其余均为正文优化类动作）。 */
+/** 对话框审批卡片确认按钮的文案，点击后同样作为用户消息写入对话记录。 */
+const NOVEL_CONFIRM_TEXT = {
+    detectChapters: "确认并识别章节",
+    storyBibleAnalysis: "确认并开始分析",
+    wholeBookAdaptation: "确认并开始改编",
+    episodeBodies: "确认并开始生成",
+} as const;
+
 const GENERATION_ACTION_SET = new Set(["storyDirections", "outline", "characters", "world", "episodePlan", "episodeDraft"]);
 
 /** 各工作区板块的中文显示名，用于上下文胶囊。 */
@@ -79,6 +128,28 @@ const SECTION_LABELS: Record<string, string> = {
     characters: "人物设定",
     world: "世界观与地点",
     episodes: "分集正文",
+    source: "小说原文",
+    storyBible: "世界知识库",
+    adaptation: "小说拆解",
+};
+
+/** 小说各子板块底部的快捷对话指令芯片。 */
+const NOVEL_QUICK_PROMPTS: Record<string, Array<{ label: string; prompt: string }>> = {
+    source: [
+        { label: "总结当前章节", prompt: "请读取并总结当前章节的核心剧情、关键出场人物与戏剧冲突" },
+        { label: "AI 识别章节", prompt: "请帮我评估当前章节目录是否需要执行 AI 智能识别章节并重建结构" },
+        { label: "检查章节边界", prompt: "请帮我检查当前原文章节结构，看看哪些章节标题或边界需要校对确认" },
+    ],
+    storyBible: [
+        { label: "启动知识库分析", prompt: "请先免费估算世界知识库全书分析的批次数与费率，确认后为我启动分析" },
+        { label: "梳理待审条目", prompt: "请帮我查看当前世界知识库中的待审核条目并归纳要点，看看哪些可以直接确认" },
+        { label: "分析人物关系", prompt: "请结合知识库人物与关系条目，帮我梳理当前核心人物关系网与矛盾" },
+    ],
+    adaptation: [
+        { label: "规划全书拆解", prompt: "请先查看当前已确认的故事事件与故事线，并报价评估如何启动全书小说拆解" },
+        { label: "解读改编策略", prompt: "请查看并解读当前全书拆解的AI策略、故事阶段划分与建议分集数" },
+        { label: "查看拆解进度", prompt: "请查看当前全书拆解及逐集正文生成任务的最新进度，告诉我下一步该做什么" },
+    ],
 };
 
 /**
@@ -116,7 +187,13 @@ type ParsedMessageMeta = {
     actionType?: string;
     actionLabel?: string;
     targetLabel?: string;
+    tokenUsage?: TokenUsageSummary;
+    timeline?: AgentTimelineItem[];
+    approvalCard?: ApprovalCardRecord & { outcome: "confirmed" | "cancelled" };
 };
+
+/** 已处理的审批卡片快照，随对话历史保存。 */
+type ApprovalCardRecord = { title: string; tag?: string; badge?: string; description?: string; warning?: string };
 
 /** 对话框内联待确认操作（替代所有确认弹窗，统一在对话流中完成确认）。 */
 type PendingChatConfirmation =
@@ -127,7 +204,7 @@ type PendingChatConfirmation =
           actionInstruction: string;
           target: { targetType: string; targetId?: string; label: string };
           model: string;
-          cost: string | number;
+          billingRate: string;
           durationSeconds?: number;
           clearComposerAfterStart?: boolean;
       }
@@ -375,14 +452,31 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     const translate = useTranslation();
     const assistantName = translate("script.aiScriptAssistant");
     const { message } = App.useApp();
+    const router = useRouter();
+    useTeamStore((state) => state.wallets);
+    useUserStore((state) => state.user?.creditBalance);
     const config = useEffectiveConfig();
     const ensureModelConfiguration = useModelConfigurationGuard();
     const project = useScriptStore((state) => state.project);
     const drafts = useScriptStore((state) => state.drafts);
     const aiTarget = useScriptStore((state) => state.aiTarget);
     const saveStatus = useScriptStore((state) => state.saveStatus);
+    const pendingNovelAction = useScriptStore((state) => state.pendingNovelAction);
+    const setPendingNovelAction = useScriptStore((state) => state.setPendingNovelAction);
+    const storyBibleJob = useScriptStore((state) => state.storyBibleJob);
+    const setStoryBibleJob = useScriptStore((state) => state.setStoryBibleJob);
+    const wholeBookJob = useScriptStore((state) => state.wholeBookJob);
+    const setWholeBookJob = useScriptStore((state) => state.setWholeBookJob);
+    const episodeBodiesJob = useScriptStore((state) => state.episodeBodiesJob);
+    const setEpisodeBodiesJob = useScriptStore((state) => state.setEpisodeBodiesJob);
+    const episodeBodiesJobs = useScriptStore((state) => state.episodeBodiesJobs);
+    const setEpisodeBodiesJobs = useScriptStore((state) => state.setEpisodeBodiesJobs);
+    const storyBibleRefreshKey = useScriptStore((state) => state.novelRefreshKeys.storyBible);
+    const adaptationRefreshKey = useScriptStore((state) => state.novelRefreshKeys.adaptation);
+    const setAssistantModel = useScriptStore((state) => state.setAssistantModel);
     const replaceDrafts = useScriptStore((state) => state.replaceDrafts);
     const reloadProject = useScriptStore((state) => state.reloadProject);
+    const bumpNovelRefresh = useScriptStore((state) => state.bumpNovelRefresh);
     const updateOverview = useScriptStore((state) => state.updateOverview);
     const updateOutline = useScriptStore((state) => state.updateOutline);
     const updateCharacters = useScriptStore((state) => state.updateCharacters);
@@ -409,18 +503,109 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     const [loadingHistory, setLoadingHistory] = useState(false);
     const [sendingChat, setSendingChat] = useState(false);
     const [runningDraft, setRunningDraft] = useState(false);
+    const [runningNovelAction, setRunningNovelAction] = useState(false);
+    const [refreshingStoryBibleJob, setRefreshingStoryBibleJob] = useState(false);
+    const [refreshingWholeBookJob, setRefreshingWholeBookJob] = useState(false);
+    const [refreshingEpisodeBodiesJob, setRefreshingEpisodeBodiesJob] = useState(false);
     const [runningActionLabel, setRunningActionLabel] = useState("");
     const [animatingMsgId, setAnimatingMsgId] = useState<string | null>(null);
     const [discardingId, setDiscardingId] = useState("");
 
     const [preview, setPreview] = useState<ScriptAiDraft | null>(null);
     const [draftJson, setDraftJson] = useState("");
-    const [pricing, setPricing] = useState<{ model: string; items: ScriptAiActionPricing[] } | null>(null);
     const [sessionId, setSessionId] = useState("");
     const [skillOptions, setSkillOptions] = useState<SkillOption[]>([]);
     const [skillLoading, setSkillLoading] = useState(false);
     const [persistedSkillIds, setPersistedSkillIds] = useState<number[]>([]);
     const [selectedSkills, setSelectedSkills] = useState<SkillOption[]>([]);
+    const [historyTimeline, setHistoryTimeline] = useState<AgentTimelineItem[]>([]);
+    const [submittingQuestion, setSubmittingQuestion] = useState(false);
+
+    const projectDirtyRef = useRef(false);
+    const trailingHistoryTimelineRef = useRef<AgentTimelineItem[]>([]);
+    const resumingHistoryTurnRef = useRef(false);
+    const {
+        isRunning: streamingRunning,
+        streamingText,
+        liveTimeline,
+        pendingQuestion,
+        setPendingQuestion,
+        bindSession,
+        runTurn,
+        resumeQuestion,
+        cancelTurn,
+    } = useProjectAgentSSE({
+        onToolResult: (_callId, ok, _msg, data) => {
+            if (ok && data?.sourceChanged) bumpNovelRefresh("source");
+            if (ok && data?.storyBibleChanged) bumpNovelRefresh("storyBible");
+            if (ok && data?.adaptationChanged) bumpNovelRefresh("adaptation");
+            if (ok && (data?.workspaceChanged || data?.draftGenerated)) {
+                projectDirtyRef.current = true;
+                void reloadProject();
+            }
+            const charged = data?.chargedCredits !== undefined ? String(data.chargedCredits) : "";
+            if (ok && charged && creditAmount(charged).greaterThan(0)) {
+                void refreshCreditWallets().catch(() => undefined);
+                message.info(data?.draftGenerated ? `本次草稿生成已消耗 ${charged} 积分` : `本次操作已消耗 ${charged} 积分`);
+            }
+        },
+        onTaskComplete: ({ messageId, text, tokenUsage, timeline }) => {
+            const mergedTimeline = resumingHistoryTurnRef.current
+                ? mergeTimelineItems(trailingHistoryTimelineRef.current, timeline)
+                : timeline;
+            resumingHistoryTurnRef.current = false;
+            setHistoryTimeline((prev) => stripTrailingTimeline(prev));
+            const assistantId = messageId || `local_a_${Date.now()}`;
+            setAnimatingMsgId(assistantId);
+            setMessages((prev) => [
+                ...prev,
+                {
+                    id: assistantId,
+                    role: "assistant",
+                    text: text || "已完成处理。",
+                    meta: JSON.stringify({
+                        kind: "scriptAgent",
+                        tokenUsage: tokenUsage ?? undefined,
+                        timeline: mergedTimeline,
+                    }),
+                    createdAt: new Date().toISOString(),
+                },
+            ]);
+            if (tokenUsage && creditAmount(tokenUsage.consumedCredits || 0).greaterThan(0)) {
+                void refreshCreditWallets().catch(() => undefined);
+            }
+            if (projectDirtyRef.current) {
+                projectDirtyRef.current = false;
+                void reloadProject();
+            }
+        },
+        onCanceled: (stoppedMsg, timeline) => {
+            const mergedTimeline = resumingHistoryTurnRef.current
+                ? mergeTimelineItems(trailingHistoryTimelineRef.current, timeline)
+                : timeline;
+            resumingHistoryTurnRef.current = false;
+            setHistoryTimeline((prev) => stripTrailingTimeline(prev));
+            setMessages((prev) => [
+                ...prev,
+                {
+                    id: `local_cancel_${Date.now()}`,
+                    role: "assistant",
+                    text: stoppedMsg || "已停止生成。",
+                    meta: JSON.stringify({ kind: "scriptAgent", timeline: mergedTimeline }),
+                    createdAt: new Date().toISOString(),
+                },
+            ]);
+        },
+        onError: (err) => {
+            resumingHistoryTurnRef.current = false;
+            message.error(err || `${assistantName}执行失败`);
+        },
+    });
+    const historyTimelineGroups = useMemo(
+        () => partitionTimelineByAssistantMessage(historyTimeline),
+        [historyTimeline],
+    );
+    trailingHistoryTimelineRef.current = historyTimelineGroups.trailing;
 
     const refreshSkills = useCallback(async () => {
         setSkillLoading(true);
@@ -480,11 +665,10 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         return picked.length ? picked : options.slice(0, 3);
     }, [aiTargetType, cardTargetType, options]);
 
-    const pricingCurrent = pricing?.model === model;
-    const getActionCreditCost = (actionType: string) => (
-        pricingCurrent ? pricing.items.find((item) => item.actionType === actionType)?.credits ?? undefined : undefined
+    const textBillingRate = useMemo(
+        () => formatTextBillingRate(resolveModelTextBillingConfiguration(config.modelCosts, model)),
+        [config.modelCosts, model],
     );
-    const selectedActionCreditCost = selectedAction ? getActionCreditCost(selectedAction) : undefined;
     const selectedActionLabel = allActions.find((item) => item.value === selectedAction)?.label || "";
 
     const directionCandidates = useMemo(() => preview?.actionType === "storyDirections" && Array.isArray(preview.draftData.candidates)
@@ -522,15 +706,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     const projectId = project?.id;
 
     useEffect(() => { if (!model && config.textModel) setModel(config.textModel); }, [config.textModel, model]);
-
-    useEffect(() => {
-        if (!model) { setPricing(null); return; }
-        let cancelled = false;
-        getAiActionPricing(model)
-            .then((items) => { if (!cancelled) setPricing({ model, items }); })
-            .catch(() => { if (!cancelled) setPricing({ model, items: [] }); });
-        return () => { cancelled = true; };
-    }, [model]);
+    useEffect(() => { if (model) setAssistantModel(model); }, [model, setAssistantModel]);
 
     useEffect(() => {
         if (!projectId) return;
@@ -540,21 +716,27 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         getScriptAgentHistory(projectId)
             .then((res) => {
                 if (cancelled) return;
-                setSessionId(res.sessionId || "");
+                const sid = res.sessionId || "";
+                setSessionId(sid);
+                bindSession(sid);
                 setMessages(res.messages || []);
+                setHistoryTimeline(res.timeline || []);
+                setPendingQuestion(res.suspendedQuestion?.questions?.length ? res.suspendedQuestion : null);
                 setPersistedSkillIds(res.skillIds || []);
                 if (!(res.skillIds || []).length) setSelectedSkills([]);
             })
             .catch(() => {
                 if (!cancelled) {
                     setSessionId("");
+                    bindSession("");
                     setMessages([]);
+                    setHistoryTimeline([]);
                     setSelectedSkills([]);
                 }
             })
             .finally(() => { if (!cancelled) setLoadingHistory(false); });
         return () => { cancelled = true; };
-    }, [projectId]);
+    }, [projectId, bindSession, setPendingQuestion]);
 
     useEffect(() => {
         if (cardTargetType === "scene") {
@@ -569,6 +751,22 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     }, [cardTargetId, cardTargetType, options]);
 
     useEffect(() => { if (preview) setDraftJson(JSON.stringify(preview.draftData, null, 2)); }, [preview]);
+
+    // 分集卡片「AI」按钮发起的动作请求：在助手内预选对应动作，后续确认与生成都在对话流中完成。
+    const aiActionRequest = useScriptStore((state) => state.aiActionRequest);
+    const clearAiActionRequest = useScriptStore((state) => state.clearAiActionRequest);
+    const executeActionRef = useRef<(params: Parameters<typeof executeAction>[0]) => void>(() => undefined);
+    useEffect(() => {
+        if (!aiActionRequest) return;
+        const { action, target } = aiActionRequest;
+        clearAiActionRequest();
+        // 直接在对话流里弹出「待确认执行」卡片，用户确认后才生成。
+        executeActionRef.current({
+            actionType: action,
+            actionInstruction: "",
+            overrideTarget: { targetType: target.targetType, targetId: target.targetId, targetLabel: target.label },
+        });
+    }, [aiActionRequest, clearAiActionRequest]);
 
     useEffect(() => {
         if (!project) return;
@@ -608,7 +806,105 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
 
     useEffect(() => {
         scrollToBottom();
-    }, [messages, sendingChat, runningDraft, pendingConfirmation, scrollToBottom]);
+    }, [messages, sendingChat, streamingRunning, streamingText, liveTimeline, pendingQuestion, runningDraft, runningNovelAction, pendingConfirmation, pendingNovelAction, storyBibleJob?.processedUnits, storyBibleJob?.status, wholeBookJob?.processedUnits, wholeBookJob?.status, episodeBodiesJob?.processedEpisodes, episodeBodiesJob?.status, episodeBodiesJobs.length, scrollToBottom]);
+
+    const hasSource = Boolean(project?.sourceType);
+    const refreshStoryBibleJob = useCallback(async () => {
+        if (!projectId || !hasSource) return;
+        try {
+            const next = await getStoryBibleAnalysisStatus(projectId);
+            if (useScriptStore.getState().project?.id === projectId) {
+                setStoryBibleJob(next || null);
+            }
+        } catch {
+            // 忽略瞬时轮询失败，等待下一次刷新
+        }
+    }, [hasSource, projectId, setStoryBibleJob]);
+
+    const refreshWholeBookJob = useCallback(async () => {
+        if (!projectId || !hasSource) return;
+        try {
+            const jobs = await listActiveWholeBookAdaptation(projectId);
+            if (useScriptStore.getState().project?.id === projectId) {
+                setWholeBookJob(jobs[0] || null);
+            }
+        } catch {
+            // 忽略瞬时轮询失败，等待下一次刷新
+        }
+    }, [hasSource, projectId, setWholeBookJob]);
+
+    const refreshEpisodeBodiesJob = useCallback(async () => {
+        if (!projectId || !hasSource) return;
+        try {
+            const next = await listEpisodeBodies(projectId);
+            if (useScriptStore.getState().project?.id === projectId) {
+                setEpisodeBodiesJobs(next || []);
+            }
+        } catch {
+            // 忽略瞬时轮询失败，等待下一次刷新
+        }
+    }, [hasSource, projectId, setEpisodeBodiesJobs]);
+
+    useEffect(() => {
+        if (!projectId || !hasSource) return;
+        void refreshStoryBibleJob();
+    }, [hasSource, projectId, refreshStoryBibleJob, storyBibleRefreshKey]);
+
+    useEffect(() => {
+        if (!projectId || !hasSource) return;
+        void refreshWholeBookJob();
+        void refreshEpisodeBodiesJob();
+    }, [adaptationRefreshKey, hasSource, projectId, refreshEpisodeBodiesJob, refreshWholeBookJob]);
+
+    // 离开「故事知识库」页签后，若分析仍在运行则由右侧 Nana 助手接管轮询并在结束时刷新钱包
+    const storyBibleJobActive = Boolean(storyBibleJob && ["queued", "running"].includes(storyBibleJob.status));
+    useEffect(() => {
+        if (!projectId || !hasSource || !storyBibleJobActive || section === "storyBible") return;
+        const timer = window.setInterval(() => {
+            void getStoryBibleAnalysisStatus(projectId).then((next) => {
+                if (useScriptStore.getState().project?.id !== projectId) return;
+                setStoryBibleJob(next || null);
+                if (next && !["queued", "running"].includes(next.status)) {
+                    void refreshCreditWallets().catch(() => undefined);
+                }
+            }).catch(() => undefined);
+        }, 2500);
+        return () => window.clearInterval(timer);
+    }, [hasSource, projectId, section, setStoryBibleJob, storyBibleJobActive]);
+
+    // 离开「小说改编」页签后，若全书拆解或逐集正文仍在运行则由右侧 Nana 助手接管轮询
+    const wholeBookJobActive = Boolean(wholeBookJob && ["queued", "running"].includes(wholeBookJob.status));
+    const activeWholeBookJobId = wholeBookJob?.jobId || "";
+    useEffect(() => {
+        if (!projectId || !hasSource || !wholeBookJobActive || !activeWholeBookJobId || section === "adaptation") return;
+        const timer = window.setInterval(() => {
+            void wholeBookAdaptationStatus(projectId, activeWholeBookJobId).then((next) => {
+                if (useScriptStore.getState().project?.id !== projectId) return;
+                setWholeBookJob(next);
+                if (["awaiting", "completed", "failed", "canceled"].includes(next.status)) {
+                    void refreshCreditWallets().catch(() => undefined);
+                }
+            }).catch(() => undefined);
+        }, 3000);
+        return () => window.clearInterval(timer);
+    }, [activeWholeBookJobId, hasSource, projectId, section, setWholeBookJob, wholeBookJobActive]);
+
+    const episodeBodiesJobActive = Boolean(episodeBodiesJob && ["queued", "running"].includes(episodeBodiesJob.status));
+    const activeEpisodeBodiesJobId = episodeBodiesJob?.jobId || "";
+    useEffect(() => {
+        if (!projectId || !hasSource || !episodeBodiesJobActive || !activeEpisodeBodiesJobId || section === "adaptation") return;
+        const timer = window.setInterval(() => {
+            void episodeBodiesStatus(projectId, activeEpisodeBodiesJobId).then((next) => {
+                if (useScriptStore.getState().project?.id !== projectId) return;
+                setEpisodeBodiesJob(next);
+                if (next.status !== "queued" && next.status !== "running") {
+                    void refreshCreditWallets().catch(() => undefined);
+                    if (next.status === "completed") void reloadProject();
+                }
+            }).catch(() => undefined);
+        }, 3000);
+        return () => window.clearInterval(timer);
+    }, [activeEpisodeBodiesJobId, episodeBodiesJobActive, hasSource, projectId, reloadProject, section, setEpisodeBodiesJob]);
 
     if (!project) return null;
 
@@ -659,6 +955,39 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     };
 
     const starterPrompts = (() => {
+        if (section === "source") {
+            return project.sourceType
+                ? [
+                    "总结当前选中章节的核心剧情、出场人物和场景冲突",
+                    "帮我检查原文章节目录是否需要 AI 识别章节或调整标题",
+                ]
+                : [
+                    "当前项目还没有导入小说原文，想先聊聊我要改编的故事背景和核心设定",
+                    "把一本长篇小说拆解改编成短剧剧本一般建议按什么节奏推进？",
+                ];
+        }
+        if (section === "storyBible") {
+            return project.sourceType
+                ? [
+                    "先帮我报价估算世界知识库分析范围和积分费率，再确认启动",
+                    "列出当前待审的人物与核心事件，帮我排查重复或可确认条目",
+                ]
+                : [
+                    "当前还没导入原文，可以先帮我设计主角与世界观设定再写入剧本",
+                    "小说提炼成世界知识库时，重点应该整理哪些人物与事件规则？",
+                ];
+        }
+        if (section === "adaptation") {
+            return project.sourceType
+                ? [
+                    "帮我检查故事知识库确认情况，并规划全书小说拆解参数与集数",
+                    "解读当前全书改编策略与各故事阶段（Arc）的推荐集数分配",
+                ]
+                : [
+                    "当前项目未导入小说原文，可以先聊聊如何规划全剧分集节奏与大纲",
+                    "请根据当前故事概览，帮我规划短剧分集结构与单集冲突节奏",
+                ];
+        }
         if (cardTarget) {
             return [
                 `分析「${cardTarget.label}」现在的戏剧张力和节奏，给我具体修改建议`,
@@ -696,11 +1025,15 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     })();
 
     const handleSendChat = async (overrideText?: string) => {
-        if (!project || sendingChat || runningDraft) return;
+        if (!project || sendingChat || streamingRunning || runningDraft) return;
         const text = (typeof overrideText === "string" ? overrideText : inputText).trim();
         if (!text) return;
         if (!ensureModelConfiguration("text", model || config.textModel)) return;
         if (typeof overrideText !== "string") setInputText("");
+        setPendingQuestion(null);
+        projectDirtyRef.current = false;
+        resumingHistoryTurnRef.current = false;
+        setHistoryTimeline((prev) => stripTrailingTimeline(prev));
 
         const optimisticUser: ScriptAgentHistoryMessage = {
             id: `local_u_${Date.now()}`,
@@ -712,38 +1045,59 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         setSendingChat(true);
         const target = cardTarget || aiTarget;
         try {
-            const response = await chatScriptAgent({
-                projectId: project.id,
-                section,
-                selectedEpisodeId: selectedEpisodeId || undefined,
-                targetType: target?.targetType,
-                targetId: target?.targetId,
-                targetLabel: target?.label || contextLabel,
-                message: text,
-                model: model || config.textModel || undefined,
-                skillIds: selectedSkills.map((item) => item.id),
-            });
-            setSessionId(response.sessionId || sessionId);
-            const meta = JSON.stringify({
-                kind: "scriptAgent",
-                recommendations: response.recommendations,
-                proposedWrites: response.proposedWrites || [],
-            });
-            setAnimatingMsgId(response.messageId);
-            setMessages((prev) => [
-                ...prev,
-                {
-                    id: response.messageId,
-                    role: "assistant",
-                    text: response.reply,
-                    meta,
-                    createdAt: new Date().toISOString(),
-                },
-            ]);
+            const started = await runTurn(() =>
+                chatScriptAgentStream({
+                    projectId: project.id,
+                    section,
+                    selectedEpisodeId: selectedEpisodeId || undefined,
+                    targetType: target?.targetType,
+                    targetId: target?.targetId,
+                    targetLabel: target?.label || contextLabel,
+                    message: text,
+                    model: model || config.textModel || undefined,
+                    skillIds: selectedSkills.map((item) => item.id),
+                }),
+            );
+            if (started?.sessionId) {
+                setSessionId(started.sessionId);
+            }
         } catch (error) {
             message.error(error instanceof Error ? error.message : `${assistantName}对话请求失败`);
         } finally {
             setSendingChat(false);
+        }
+    };
+
+    const handleSubmitQuestionAnswers = async (
+        answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>,
+        skipped: boolean,
+    ) => {
+        if (!project || !sessionId || !pendingQuestion || submittingQuestion) return;
+        const target = cardTarget || aiTarget;
+        resumingHistoryTurnRef.current = trailingHistoryTimelineRef.current.length > 0;
+        setSubmittingQuestion(true);
+        try {
+            await resumeQuestion(() =>
+                submitScriptQuestionAnswers({
+                    projectId: project.id,
+                    sessionId,
+                    callId: pendingQuestion.callId,
+                    skipped,
+                    answers,
+                    section,
+                    selectedEpisodeId: selectedEpisodeId || undefined,
+                    targetType: target?.targetType,
+                    targetId: target?.targetId,
+                    targetLabel: target?.label || contextLabel,
+                    model: model || config.textModel || undefined,
+                    skillIds: selectedSkills.map((item) => item.id),
+                }),
+            );
+        } catch (error) {
+            resumingHistoryTurnRef.current = false;
+            message.error(error instanceof Error ? error.message : `${assistantName}恢复执行失败`);
+        } finally {
+            setSubmittingQuestion(false);
         }
     };
 
@@ -764,11 +1118,6 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         }
         if (saveStatus !== "saved" && saveStatus !== "idle") {
             message.warning(translate("script.saveScriptChangesBeforeUsingAi"));
-            return;
-        }
-        const cost = getActionCreditCost(actionType);
-        if (cost === undefined) {
-            message.warning(translate("script.thisActionHasNoPriceAskTheAdministratorToSetItUnderCreationPricing"));
             return;
         }
         const target = resolveTargetForAction(actionType, overrideTarget);
@@ -792,10 +1141,228 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 label: target.label || contextLabel,
             },
             model,
-            cost,
+            billingRate: textBillingRate,
             durationSeconds: effectiveDuration,
             clearComposerAfterStart,
         });
+    };
+
+    executeActionRef.current = executeAction;
+
+    /** 追加一条对话记录：先更新界面，再写入会话历史，刷新后仍能还原完整交互。 */
+    const pushRecord = (role: "user" | "assistant", text: string, metaObject?: Record<string, unknown>) => {
+        if (!project) return;
+        const id = `local_rec_${role}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const meta = metaObject ? JSON.stringify(metaObject) : undefined;
+        if (role === "assistant") setAnimatingMsgId(id);
+        setMessages((prev) => [...prev, { id, role, text, meta, createdAt: new Date().toISOString() }]);
+        void appendScriptAgentMessage({ projectId: project.id, role, text, meta }).catch(() => undefined);
+    };
+
+    /** 把已处理（确认或取消）的审批卡片留在对话历史中。 */
+    const recordApprovalCard = (card: ApprovalCardRecord, outcome: "confirmed" | "cancelled") => {
+        pushRecord("assistant", card.title, { kind: "scriptAgent", approvalCard: { ...card, outcome } });
+    };
+
+    /** 用户在 Nana 对话流卡片中点击确认后，正式提交对应的小说分析 / 识别 / 拆解任务并触发中间面板刷新。 */
+    const runConfirmedNovelAction = async (action: PendingNovelAction) => {
+        if (!project || runningNovelAction) return;
+        setPendingNovelAction(null);
+        setRunningNovelAction(true);
+        pushRecord("user", NOVEL_CONFIRM_TEXT[action.kind]);
+        try {
+            if (action.kind === "detectChapters") {
+                const res = await detectScriptSourceChapters(project.id, action.expectedRevision, action.model);
+                bumpNovelRefresh("source");
+                if (res.tokenUsage && creditAmount(res.tokenUsage.consumedCredits || 0).greaterThan(0)) {
+                    void refreshCreditWallets().catch(() => undefined);
+                }
+                pushRecord("assistant", `已完成 AI 识别章节：共切分 ${res.chapterCount} 个章节并自动确认结构修订（#${res.revision}）。`, {
+                    kind: "scriptAgent",
+                    tokenUsage: res.tokenUsage ?? undefined,
+                });
+                message.success(`已识别 ${res.chapterCount} 个章节并自动确认结构`);
+            } else if (action.kind === "storyBibleAnalysis") {
+                const job = await startStoryBibleAnalysis({
+                    projectId: project.id,
+                    model: action.model,
+                    sectionIds: action.sectionIds,
+                    clientRequestId: action.clientRequestId,
+                    expectedCredits: action.quote.credits,
+                    expectedSourceRevision: action.quote.sourceRevision,
+                    expectedPricingRevision: action.quote.pricingRevision,
+                });
+                setStoryBibleJob(job || null);
+                bumpNovelRefresh("storyBible");
+                void refreshCreditWallets().catch(() => undefined);
+                pushRecord("assistant", `已提交世界知识库后台分析任务（范围：${action.scopeLabel}，预计 ${action.quote.estimatedBatches} 批，${formatEstimatedCreditRange(action.quote.costEstimate)}）。请查看中间面板的实时进度条。`, { kind: "scriptAgent", storyBibleJobId: job?.jobId });
+                if (job?.status) message.success(translate("script.analysisStarted"));
+            } else if (action.kind === "wholeBookAdaptation") {
+                const latest = useScriptStore.getState().project;
+                if (!latest || latest.id !== project.id) {
+                    throw new Error(translate("script.theCurrentProjectHasChangedStartAgain"));
+                }
+                const startedJob = await startWholeBookAdaptation({
+                    projectId: project.id,
+                    expectedRevision: latest.revision,
+                    clientRequestId: action.clientRequestId,
+                    model: action.model,
+                    options: action.options,
+                    expectedCredits: action.quote.credits,
+                    expectedFingerprint: action.quote.fingerprint,
+                });
+                setWholeBookJob(startedJob || null);
+                bumpNovelRefresh("adaptation");
+                void refreshCreditWallets().catch(() => undefined);
+                pushRecord("assistant", `已提交全书拆解后台任务（素材归纳与策略阶段，预计 ${action.quote.calls} 次调用，${formatEstimatedCreditRange(action.quote.costEstimate)}）。请查看实时任务进度与积分消耗。`, { kind: "scriptAgent", wholeBookJobId: startedJob?.jobId });
+                message.success(translate("script.submittedSynthesizingSourcesAndCreatingTheBookStrategyInThe"));
+            } else if (action.kind === "episodeBodies") {
+                const latest = useScriptStore.getState().project;
+                if (!latest || latest.id !== project.id) {
+                    throw new Error(translate("script.theCurrentProjectHasChangedStartAgain"));
+                }
+                const startedBodiesJob = await startEpisodeBodies({
+                    projectId: project.id,
+                    expectedRevision: latest.revision,
+                    clientRequestId: action.clientRequestId,
+                    model: action.model,
+                    mode: action.mode,
+                    episodeIds: action.episodeIds,
+                    expectedCredits: action.quote.credits,
+                    expectedFingerprint: action.quote.fingerprint,
+                });
+                setEpisodeBodiesJob(startedBodiesJob || null);
+                bumpNovelRefresh("adaptation");
+                void refreshCreditWallets().catch(() => undefined);
+                pushRecord("assistant", `已提交逐集正文批量生成任务（共 ${action.quote.episodes} 集，${formatEstimatedCreditRange(action.quote.costEstimate)}）。请查看实时任务进度与积分消耗。`, { kind: "scriptAgent", episodeBodiesJobId: startedBodiesJob?.jobId });
+                message.success(translate("script.submittedGeneratingBodyTextForCountEpisodesInTheBackground", { value0: action.quote.episodes }));
+            }
+        } catch (error) {
+            setPendingNovelAction(action);
+            const errorText = error instanceof Error ? error.message : "操作启动失败，请稍后重试";
+            message.error(errorText);
+            pushRecord("assistant", `操作启动失败：${errorText}`);
+        } finally {
+            setRunningNovelAction(false);
+        }
+    };
+
+    const chatConfirmationCard = (pending: PendingChatConfirmation): ApprovalCardRecord => pending.kind === "generateDraft"
+        ? {
+            title: `待确认执行 · ${pending.actionLabel}`,
+            tag: pending.target.label,
+            badge: "按实际消耗 Token 实时结算",
+            description: [
+                `模型：${modelOptionLabel(config, pending.model)}（${pending.billingRate}）`,
+                pending.durationSeconds ? `单集目标时长：${pending.durationSeconds} 秒` : "",
+                pending.actionInstruction.trim() ? `要求：${pending.actionInstruction.trim()}` : "",
+                translate("script.aiResultsAreSavedAsReviewDraftsAndWillNot"),
+            ].filter(Boolean).join("\n"),
+        }
+        : {
+            title: `待确认覆盖 · ${SECTION_LABELS[pending.write.targetSection] || pending.write.targetSection}`,
+            badge: "覆盖已有内容",
+            description: `以下内容当前已存在，确认后将被替换为 ${assistantName} 提供的新内容：\n• ${pending.conflicts.join("、")}`,
+        };
+
+    const renderNovelApprovalCard = (action: PendingNovelAction) => {
+        const estimate = action.kind === "detectChapters" ? action.costEstimate : action.quote.costEstimate;
+        const badgeText = formatEstimatedCreditRange(estimate);
+        const tokenLine = estimate && estimate.estimatedInputTokensMax > 0
+            ? `预估 Token：输入 ${formatTokenRange(estimate.estimatedInputTokensMin, estimate.estimatedInputTokensMax)} / 输出 ${formatTokenRange(estimate.estimatedOutputTokensMin, estimate.estimatedOutputTokensMax)}`
+            : "";
+        const maxCredits = creditAmount(estimate?.estimatedMaxCredits ?? 0);
+        const walletBalance = maxCredits.greaterThan(0) ? modelCreditBalance(action.model) : undefined;
+        const balanceZero = walletBalance !== undefined && maxCredits.greaterThan(0) && creditAmount(walletBalance).lte(0);
+        const balanceBelowMax = !balanceZero && walletBalance !== undefined && maxCredits.greaterThan(0)
+            && creditAmount(walletBalance).lt(maxCredits);
+
+        let title = "待确认任务";
+        let tag = "";
+        let detailLines: string[] = [];
+        let confirmText = "确认并开始";
+
+        if (action.kind === "detectChapters") {
+            title = "待确认执行 · AI 识别章节标题";
+            tag = `${action.candidateCount} 条候选行`;
+            confirmText = "确认并识别章节";
+            detailLines = [
+                `模型：${modelOptionLabel(config, action.model)}（${action.billingRate}）`,
+                `识别方式：仅分析全书独立短行标题（不发送正文），完成后自动确认结构修订`,
+                tokenLine,
+                "说明：按本次实际消耗 Token 实时结算，不预扣固定积分。",
+            ].filter(Boolean);
+        } else if (action.kind === "storyBibleAnalysis") {
+            title = "待确认执行 · 世界知识库分析";
+            tag = action.scopeLabel;
+            confirmText = "确认并开始分析";
+            detailLines = [
+                `模型：${modelOptionLabel(config, action.model)}（${action.billingRate}）`,
+                `计费字数：${action.quote.billableChars.toLocaleString(translate.locale)} 字 · 初始 ${action.quote.estimatedBatches} 批（含最多 ${action.quote.quickConfiguration.maximumSupplementCalls} 次补全）`,
+                tokenLine,
+                "说明：后台按每批实际消耗 Token 实时扣费，中途取消未执行批次不计费。",
+            ].filter(Boolean);
+        } else if (action.kind === "wholeBookAdaptation") {
+            title = `待确认执行 · ${action.startLabel}`;
+            tag = `预计 ${action.quote.calls} 次调用`;
+            confirmText = "确认并开始改编";
+            detailLines = [
+                `模型：${modelOptionLabel(config, action.model)}（${action.billingRate}）`,
+                `范围：全书已确认故事事实（素材归纳 + 全书策略阶段，停点后由你确认最终集数）`,
+                tokenLine,
+                action.hasExistingJob ? "注意：将创建一个新的改编任务，不会覆盖现有正式剧本内容。" : "",
+                "说明：全书改编各阶段均按模型实际消耗 Token 实时结算，不在启动时预扣固定积分。",
+            ].filter(Boolean);
+        } else if (action.kind === "episodeBodies") {
+            title = "待确认执行 · 批量生成分集正文";
+            tag = `共 ${action.quote.episodes} 集`;
+            confirmText = "确认并开始生成";
+            detailLines = [
+                `模型：${modelOptionLabel(config, action.model)}（${action.billingRate}）`,
+                `预计调用：${action.quote.calls} 次 · 模式：${action.mode === "apply" ? "直接写入正式剧本（已自动保留检查点）" : "生成审核草稿"}`,
+                tokenLine,
+                "说明：后台按每集实际消耗 Token 实时结算，中途取消已完成分集保留、未执行分集不扣费。",
+            ].filter(Boolean);
+        }
+
+        const warningText = balanceZero
+            ? "当前账户积分为 0，无法启动按 Token 计费的任务，请先充值积分后再确认。"
+            : balanceBelowMax
+                ? `当前可用余额约 ${creditText(walletBalance!)} 积分，低于预估上限（${creditText(maxCredits)} 积分），若中途余额归零将自动暂停（已产出内容保留）。`
+                : undefined;
+
+        const cardRecord: ApprovalCardRecord = { title, tag, badge: badgeText, description: detailLines.join("\n"), warning: warningText };
+
+        return (
+            <NanaApprovalCard
+                title={title}
+                tag={tag}
+                badge={badgeText}
+                description={cardRecord.description}
+                warning={warningText}
+                actions={
+                    <>
+                        <Button size="small" disabled={runningNovelAction} onClick={() => { recordApprovalCard(cardRecord, "cancelled"); setPendingNovelAction(null); }}>
+                            {translate("script.cancel")}
+                        </Button>
+                        {balanceZero ? (
+                            <Button size="small" type="primary" onClick={() => router.push("/credits/purchase")}>
+                                前往充值
+                            </Button>
+                        ) : (
+                            <Button
+                                size="small"
+                                type="primary"
+                                loading={runningNovelAction}
+                                onClick={() => { recordApprovalCard(cardRecord, "confirmed"); void runConfirmedNovelAction(action); }}
+                            >
+                                {confirmText}
+                            </Button>
+                        )}
+                    </>
+                }
+            />
+        );
     };
 
     /** 用户在对话框确认卡片中点击「确认执行」后，正式调用草稿生成并在对话流中展示进度与结果卡片。 */
@@ -813,15 +1380,12 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             setInputText("");
         }
         const cleanInstruction = confirmed.actionInstruction.trim();
+        const userText = cleanInstruction ? `【${confirmed.actionLabel}】${cleanInstruction}` : `【${confirmed.actionLabel}】按当前上下文生成审核草稿`;
         setMessages((prev) => [
             ...prev,
-            {
-                id: `local_act_u_${Date.now()}`,
-                role: "user",
-                text: cleanInstruction ? `【${confirmed.actionLabel}】${cleanInstruction}` : `【${confirmed.actionLabel}】按当前上下文生成审核草稿`,
-                createdAt: new Date().toISOString(),
-            },
+            { id: `local_act_u_${Date.now()}`, role: "user", text: userText, createdAt: new Date().toISOString() },
         ]);
+        void appendScriptAgentMessage({ projectId: latestProject.id, role: "user", text: userText }).catch(() => undefined);
         const generation = ++requestGeneration.current;
         setRunningDraft(true);
         setRunningActionLabel(confirmed.actionLabel);
@@ -841,21 +1405,22 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             replaceDrafts([draft, ...useScriptStore.getState().drafts]);
             const msgId = `local_act_a_${draft.id}`;
             setAnimatingMsgId(msgId);
+            const doneText = `已为「${confirmed.target.label}」生成「${confirmed.actionLabel}」审核草稿，请点击下方卡片预览差异并确认应用。`;
+            const doneMeta = JSON.stringify({
+                draftId: draft.id,
+                actionType: confirmed.actionType,
+                actionLabel: confirmed.actionLabel,
+                targetLabel: confirmed.target.label,
+                tokenUsage: draft.tokenUsage,
+            });
             setMessages((prev) => [
                 ...prev,
-                {
-                    id: msgId,
-                    role: "assistant",
-                    text: `已为「${confirmed.target.label}」生成「${confirmed.actionLabel}」审核草稿，请点击下方卡片预览差异并确认应用。`,
-                    meta: JSON.stringify({
-                        draftId: draft.id,
-                        actionType: confirmed.actionType,
-                        actionLabel: confirmed.actionLabel,
-                        targetLabel: confirmed.target.label,
-                    }),
-                    createdAt: new Date().toISOString(),
-                },
+                { id: msgId, role: "assistant", text: doneText, meta: doneMeta, createdAt: new Date().toISOString() },
             ]);
+            void appendScriptAgentMessage({ projectId: currentProjectId, role: "assistant", text: doneText, meta: doneMeta }).catch(() => undefined);
+            if (draft.tokenUsage && creditAmount(draft.tokenUsage.consumedCredits || 0).greaterThan(0)) {
+                void refreshCreditWallets().catch(() => undefined);
+            }
             message.success(translate("script.aiDraftGeneratedReviewItBeforeApplying"));
         } catch (error) {
             if (generation === requestGeneration.current && useScriptStore.getState().project?.id === latestProject.id) {
@@ -863,15 +1428,12 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 message.error(errMsg);
                 const errId = `local_act_err_${Date.now()}`;
                 setAnimatingMsgId(errId);
+                const errText = `「${confirmed.actionLabel}」草稿生成失败：${errMsg}`;
                 setMessages((prev) => [
                     ...prev,
-                    {
-                        id: errId,
-                        role: "assistant",
-                        text: `「${confirmed.actionLabel}」草稿生成失败：${errMsg}`,
-                        createdAt: new Date().toISOString(),
-                    },
+                    { id: errId, role: "assistant", text: errText, createdAt: new Date().toISOString() },
                 ]);
+                void appendScriptAgentMessage({ projectId: latestProject.id, role: "assistant", text: errText }).catch(() => undefined);
             }
         } finally {
             if (generation === requestGeneration.current) {
@@ -895,16 +1457,23 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     };
 
     const handleResetSession = async () => {
-        if (!project || sendingChat || runningDraft) return;
+        if (!project || sendingChat || streamingRunning || runningDraft) return;
         try {
             const reset = await resetScriptAgentSession(project.id);
-            setSessionId(reset.sessionId || "");
+            const sid = reset.sessionId || "";
+            setSessionId(sid);
+            bindSession(sid);
             setMessages([]);
+            resumingHistoryTurnRef.current = false;
+            setHistoryTimeline([]);
             setSelectedSkills([]);
             setPersistedSkillIds([]);
             setAnimatingMsgId(null);
             setPendingConfirmation(null);
             message.success(`已开启新的${assistantName}对话`);
+            void refreshStoryBibleJob();
+            void refreshWholeBookJob();
+            void refreshEpisodeBodiesJob();
         } catch (error) {
             message.error(error instanceof Error ? error.message : "重置会话失败");
         }
@@ -1118,9 +1687,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     };
 
     const showDurationBudget = selectedAction === "episodePlan" || selectedAction === "episodeDraft";
-    const isBusy = sendingChat || runningDraft;
+    const isBusy = sendingChat || streamingRunning || runningDraft || runningNovelAction;
     const canSubmitComposer = selectedAction
-        ? !selectedActionBlockedReason && pricingCurrent && !isBusy
+        ? !selectedActionBlockedReason && !isBusy
         : Boolean(inputText.trim()) && !isBusy;
 
     // 按分类估算当前剧本助手的上下文 Token 占用（32K 窗口，与服务端实际注入上下文对齐）。
@@ -1155,7 +1724,6 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     <div className="mb-1.5 text-[11px] font-semibold text-[var(--studio-muted)]">内容生成</div>
                     <div className="space-y-1">
                         {generationOptions.map((item) => {
-                            const cost = getActionCreditCost(item.value);
                             const active = selectedAction === item.value;
                             return (
                                 <button
@@ -1173,7 +1741,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                 >
                                     <span className="truncate font-medium">{item.label}</span>
                                     <span className="shrink-0 text-[11px] text-[var(--studio-muted)]">
-                                        {cost === undefined ? "未定价" : `${cost} 积分`}
+                                        按 Token 计费
                                     </span>
                                 </button>
                             );
@@ -1187,7 +1755,6 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     <div className="mb-1.5 text-[11px] font-semibold text-[var(--studio-muted)]">正文优化（14项）</div>
                     <div className="grid grid-cols-2 gap-1">
                         {optimizationOptions.map((item) => {
-                            const cost = getActionCreditCost(item.value);
                             const active = selectedAction === item.value;
                             return (
                                 <button
@@ -1204,9 +1771,6 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                     }`}
                                 >
                                     <span className="truncate">{item.label}</span>
-                                    <span className="shrink-0 text-[10px] text-[var(--studio-faint)]">
-                                        {cost === undefined ? "-" : cost}
-                                    </span>
                                 </button>
                             );
                         })}
@@ -1215,6 +1779,77 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             ) : null}
         </div>
     );
+
+    const novelJobEntries: Array<{ key: string; insertIndex: number; sortMs: number; node: ReactNode }> = [];
+    if (storyBibleJob) {
+        const insertIndex = findNovelJobCardInsertIndex(messages, storyBibleJob, "storyBibleJobId");
+        const defaultExpanded = ["queued", "running"].includes(storyBibleJob.status) || insertIndex >= messages.length;
+        novelJobEntries.push({
+            key: `sb:${storyBibleJob.jobId}`,
+            insertIndex,
+            sortMs: parseStoryBibleTimestampMs(storyBibleJob.createdAt) ?? 0,
+            node: (
+                <StoryBibleLiveProgressCard
+                    key={`sb:${storyBibleJob.jobId}:${defaultExpanded ? "1" : "0"}`}
+                    job={storyBibleJob}
+                    defaultExpanded={defaultExpanded}
+                    refreshing={refreshingStoryBibleJob}
+                    onRefresh={() => {
+                        setRefreshingStoryBibleJob(true);
+                        void refreshStoryBibleJob().finally(() => setRefreshingStoryBibleJob(false));
+                    }}
+                />
+            ),
+        });
+    }
+    if (wholeBookJob && !wholeBookJob.historical) {
+        const insertIndex = findNovelJobCardInsertIndex(messages, wholeBookJob, "wholeBookJobId");
+        const defaultExpanded = ["queued", "running", "awaiting"].includes(wholeBookJob.status) || insertIndex >= messages.length;
+        novelJobEntries.push({
+            key: `wb:${wholeBookJob.jobId}`,
+            insertIndex,
+            sortMs: parseStoryBibleTimestampMs(wholeBookJob.createdAt) ?? 0,
+            node: (
+                <WholeBookLiveProgressCard
+                    key={`wb:${wholeBookJob.jobId}:${defaultExpanded ? "1" : "0"}`}
+                    job={wholeBookJob}
+                    defaultExpanded={defaultExpanded}
+                    refreshing={refreshingWholeBookJob}
+                    onRefresh={() => {
+                        setRefreshingWholeBookJob(true);
+                        void refreshWholeBookJob().finally(() => setRefreshingWholeBookJob(false));
+                    }}
+                />
+            ),
+        });
+    }
+    for (const ebJob of episodeBodiesJobs) {
+        const insertIndex = findNovelJobCardInsertIndex(messages, ebJob, "episodeBodiesJobId");
+        const isActive = ["queued", "running"].includes(ebJob.status);
+        const isLatestFailed = ebJob.jobId === episodeBodiesJob?.jobId && ebJob.status === "failed";
+        const defaultExpanded = isActive || isLatestFailed;
+        novelJobEntries.push({
+            key: `eb:${ebJob.jobId}`,
+            insertIndex,
+            sortMs: parseStoryBibleTimestampMs(ebJob.createdAt) ?? 0,
+            node: (
+                <EpisodeBodiesLiveProgressCard
+                    key={`eb:${ebJob.jobId}`}
+                    job={ebJob}
+                    defaultExpanded={defaultExpanded}
+                    refreshing={refreshingEpisodeBodiesJob}
+                    onRefresh={() => {
+                        setRefreshingEpisodeBodiesJob(true);
+                        void refreshEpisodeBodiesJob().finally(() => setRefreshingEpisodeBodiesJob(false));
+                    }}
+                />
+            ),
+        });
+    }
+    novelJobEntries.sort((a, b) => a.sortMs - b.sortMs);
+    const trailingNovelJobNodes = novelJobEntries
+        .filter((entry) => messages.length === 0 || entry.insertIndex >= messages.length)
+        .map((entry) => entry.node);
 
     return (
         <aside className={`${cardTarget ? "h-[70vh]" : "h-full"} flex min-h-0 flex-col overflow-hidden bg-[var(--studio-panel-solid)]`}>
@@ -1315,7 +1950,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                         <div className="flex items-center justify-center py-12">
                             <Spin size="small" />
                         </div>
-                    ) : messages.length === 0 && !isBusy && !pendingConfirmation ? (
+                    ) : messages.length === 0 && !isBusy && !pendingConfirmation && !pendingQuestion && !pendingNovelAction ? (
                         <div className="space-y-4 py-6">
                             <div className="text-center">
                                 <div className="text-sm font-medium text-[var(--studio-ink)]">{assistantName}已就绪</div>
@@ -1338,9 +1973,17 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                             </div>
                         </div>
                     ) : (
-                        messages.map((item) => {
+                        messages.map((item, index) => {
+                            const insertedCards = novelJobEntries
+                                .filter((entry) => entry.insertIndex === index)
+                                .map((entry) => entry.node);
                             if (item.role === "user") {
-                                return <NanaChatBubble key={item.id} role="user" text={item.text} />;
+                                return (
+                                    <Fragment key={item.id}>
+                                        {insertedCards}
+                                        <NanaChatBubble role="user" text={item.text} />
+                                    </Fragment>
+                                );
                             }
                             const meta = parseMessageMeta(item.meta);
                             const proposedWrites = meta.proposedWrites || [];
@@ -1350,9 +1993,13 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                             );
                             const linkedDraft = meta.draftId ? drafts.find((d) => d.id === meta.draftId && d.status === "pending") : undefined;
                             const draftStale = linkedDraft ? isScriptAiDraftStale(linkedDraft, project.revision) : false;
+                            const roundTimeline = meta.timeline || historyTimelineGroups.byMessageId.get(item.id) || [];
 
                             return (
-                                <div key={item.id} className="space-y-2">
+                                <Fragment key={item.id}>
+                                    {insertedCards}
+                                    <div className="space-y-2">
+                                    {roundTimeline.length > 0 ? <StudioAgentTimeline items={roundTimeline} /> : null}
                                     {meta.draftId ? (
                                         <NanaThinkingRow
                                             title="执行步骤"
@@ -1365,12 +2012,27 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                         />
                                     ) : null}
 
+                                    {meta.approvalCard ? (
+                                    <NanaApprovalCard
+                                        variant="done"
+                                        title={meta.approvalCard.title}
+                                        tag={meta.approvalCard.tag}
+                                        badge={meta.approvalCard.outcome === "confirmed" ? "已确认" : "已取消"}
+                                        description={meta.approvalCard.description}
+                                        warning={meta.approvalCard.warning}
+                                    />
+                                    ) : (
                                     <NanaChatBubble
                                         role="assistant"
                                         text={item.text}
                                         animated={item.id === animatingMsgId}
                                         onHeightChange={scrollToBottom}
                                     />
+                                    )}
+
+                                    {meta.tokenUsage || linkedDraft?.tokenUsage ? (
+                                        <TokenUsageBadge usage={meta.tokenUsage ?? linkedDraft?.tokenUsage} />
+                                    ) : null}
 
                                     {/* 待用户确认的结构化写入卡片（已有内容时提示确认覆盖；已写入内容刷新后保持已写入态） */}
                                     {proposedWrites.map((write) => {
@@ -1413,20 +2075,18 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
 
                                     {/* 推荐动作卡片（自动感知是否已有待审草稿或对应板块已生成完成） */}
                                     {recommendations.map((rec, index) => {
-                                        const cost = getActionCreditCost(rec.actionType);
                                         const recBlocked = getBlockedReason(rec.actionType);
                                         const pendingMatch = drafts.find(
                                             (d) => d.status === "pending" && d.actionType === rec.actionType && (!rec.targetId || d.targetId === rec.targetId),
                                         );
                                         const completed = !pendingMatch && isRecommendationAlreadyCompleted(rec, project, drafts);
-                                        const costLabel = cost === undefined ? "未定价" : `${cost} 积分`;
                                         return (
                                             <NanaApprovalCard
                                                 key={`${rec.actionType}-${index}`}
                                                 variant={completed ? "done" : "pending"}
                                                 title={rec.label}
                                                 tag={rec.targetLabel}
-                                                badge={pendingMatch ? "已有待审草稿" : completed ? "已生成" : costLabel}
+                                                badge={pendingMatch ? "已有待审草稿" : completed ? "已生成" : "按 Token 计费"}
                                                 description={rec.description}
                                                 warning={completed ? undefined : recBlocked || undefined}
                                                 actions={
@@ -1434,7 +2094,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                                         <>
                                                             <Button
                                                                 size="small"
-                                                                disabled={Boolean(recBlocked) || !pricingCurrent || runningDraft}
+                                                                disabled={Boolean(recBlocked) || runningDraft}
                                                                 onClick={() => executeAction({
                                                                     actionType: rec.actionType,
                                                                     actionInstruction: rec.instruction || "",
@@ -1467,7 +2127,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                                             <Button
                                                                 size="small"
                                                                 type={completed ? "default" : "primary"}
-                                                                disabled={Boolean(recBlocked) || !pricingCurrent || runningDraft}
+                                                                disabled={Boolean(recBlocked) || runningDraft}
                                                                 onClick={() => executeAction({
                                                                     actionType: rec.actionType,
                                                                     actionInstruction: rec.instruction || "",
@@ -1479,7 +2139,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                                                     } : undefined,
                                                                 })}
                                                             >
-                                                                {completed ? `重新生成${cost !== undefined ? ` (${cost}积分)` : ""}` : "生成草稿"}
+                                                                {completed ? "重新生成" : "生成草稿"}
                                                             </Button>
                                                         </>
                                                     )
@@ -1522,25 +2182,61 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                         />
                                     ) : null}
                                 </div>
+                                </Fragment>
                             );
                         })
                     )}
+
+                    {historyTimelineGroups.trailing.length > 0 && liveTimeline.length === 0 ? (
+                        <StudioAgentTimeline items={historyTimelineGroups.trailing} />
+                    ) : null}
+
+                    {trailingNovelJobNodes}
+
+                    {liveTimeline.length > 0 ? <StudioAgentTimeline items={liveTimeline} active={streamingRunning} /> : null}
+
+                    {streamingText ? (
+                        <StreamingReplyBubble
+                            animated
+                            text={streamingText}
+                            thinking={false}
+                            onHeightChange={scrollToBottom}
+                        />
+                    ) : isBusy && liveTimeline.length === 0 ? (
+                        <NanaThinkingRow
+                            active
+                            showBubble
+                            title={runningDraft ? "正在生成草稿" : "正在思考"}
+                            preview={runningDraft ? `执行「${runningActionLabel || selectedActionLabel}」· ${contextLabel}` : `阅读「${contextLabel}」上下文…`}
+                            thinkingLabel={runningDraft ? "生成草稿中" : translate("chat.thinking")}
+                        />
+                    ) : isBusy ? (
+                        <StreamingReplyBubble animated thinking text="" thinkingLabel={translate("chat.thinking")} />
+                    ) : null}
+
+                    {pendingQuestion ? (
+                        <AgentQuestionCard
+                            payload={pendingQuestion}
+                            submitting={submittingQuestion}
+                            onSubmit={(answers, skipped) => void handleSubmitQuestionAnswers(answers, skipped)}
+                        />
+                    ) : null}
 
                     {pendingConfirmation ? (
                         pendingConfirmation.kind === "generateDraft" ? (
                             <NanaApprovalCard
                                 title={`待确认执行 · ${pendingConfirmation.actionLabel}`}
                                 tag={pendingConfirmation.target.label}
-                                badge={`预计消耗 ${pendingConfirmation.cost} 积分`}
+                                badge="按实际消耗 Token 实时结算"
                                 description={[
-                                    `模型：${modelOptionLabel(config, pendingConfirmation.model)}`,
+                                    `模型：${modelOptionLabel(config, pendingConfirmation.model)}（${pendingConfirmation.billingRate}）`,
                                     pendingConfirmation.durationSeconds ? `单集目标时长：${pendingConfirmation.durationSeconds} 秒` : "",
                                     pendingConfirmation.actionInstruction.trim() ? `要求：${pendingConfirmation.actionInstruction.trim()}` : "",
                                     translate("script.aiResultsAreSavedAsReviewDraftsAndWillNot"),
                                 ].filter(Boolean).join("\n")}
                                 actions={
                                     <>
-                                        <Button size="small" onClick={() => setPendingConfirmation(null)}>
+                                        <Button size="small" onClick={() => { recordApprovalCard(chatConfirmationCard(pendingConfirmation), "cancelled"); setPendingConfirmation(null); }}>
                                             {translate("script.cancel")}
                                         </Button>
                                         <Button
@@ -1548,6 +2244,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                             type="primary"
                                             onClick={() => {
                                                 const next = pendingConfirmation;
+                                                recordApprovalCard(chatConfirmationCard(next), "confirmed");
                                                 setPendingConfirmation(null);
                                                 void runConfirmedDraftGeneration(next);
                                             }}
@@ -1564,7 +2261,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                 description={`以下内容当前已存在，确认后将被替换为 ${assistantName} 提供的新内容：\n• ${pendingConfirmation.conflicts.join("、")}`}
                                 actions={
                                     <>
-                                        <Button size="small" onClick={() => setPendingConfirmation(null)}>
+                                        <Button size="small" onClick={() => { recordApprovalCard(chatConfirmationCard(pendingConfirmation), "cancelled"); setPendingConfirmation(null); }}>
                                             {translate("script.cancel")}
                                         </Button>
                                         <Button
@@ -1573,6 +2270,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                             danger
                                             onClick={() => {
                                                 const targetWrite = pendingConfirmation.write;
+                                                recordApprovalCard(chatConfirmationCard(pendingConfirmation), "confirmed");
                                                 setPendingConfirmation(null);
                                                 void commitProposedWrite(targetWrite);
                                             }}
@@ -1585,15 +2283,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                         )
                     ) : null}
 
-                    {isBusy ? (
-                        <NanaThinkingRow
-                            active
-                            showBubble
-                            title={runningDraft ? "正在生成草稿" : "正在思考"}
-                            preview={runningDraft ? `执行「${runningActionLabel || selectedActionLabel}」· ${contextLabel}` : `阅读「${contextLabel}」上下文…`}
-                            thinkingLabel={runningDraft ? "生成草稿中" : translate("chat.thinking")}
-                        />
-                    ) : null}
+                    {pendingNovelAction ? renderNovelApprovalCard(pendingNovelAction) : null}
                 </div>
             </div>
 
@@ -1608,10 +2298,17 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 placeholder={
                     selectedAction
                         ? `补充对「${selectedActionLabel}」的风格、篇幅或保留设定要求，留空也可直接生成…（Enter 执行）`
-                        : `和${assistantName}聊聊剧情、人物、节奏或对白…（Enter 发送）`
+                        : ["source", "storyBible", "adaptation"].includes(section)
+                            ? `和${assistantName}聊聊小说原文解读、知识库梳理或全书拆解…（Enter 发送）`
+                            : `和${assistantName}聊聊剧情、人物、节奏或对白…（Enter 发送）`
                 }
                 onChange={setInputText}
                 onSubmit={handleComposerSubmit}
+                onStop={
+                    streamingRunning && project?.id && sessionId
+                        ? () => void cancelTurn((sid) => cancelScriptAgentChat(project.id, sid))
+                        : undefined
+                }
                 topBar={
                     <>
                         <span className="inline-flex max-w-[160px] items-center gap-1 rounded-md border border-[var(--studio-line)] bg-[color-mix(in_srgb,var(--studio-ink)_6%,transparent)] px-2 py-0.5 text-[11px] text-[var(--studio-ink)]">
@@ -1638,7 +2335,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                             >
                                 <Wand2 className="size-3 shrink-0" />
                                 <span className="truncate">
-                                    {selectedActionLabel} · {selectedActionCreditCost === undefined ? "未定价" : `${selectedActionCreditCost} 积分`}
+                                    {selectedActionLabel} · 按 Token 实时结算
                                 </span>
                                 <button
                                     type="button"
@@ -1650,7 +2347,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                     <X className="size-3" />
                                 </button>
                             </span>
-                        ) : (
+                        ) : quickActionOptions.length > 0 ? (
                             quickActionOptions.slice(0, 2).map((item) => (
                                 <button
                                     key={item.value}
@@ -1659,6 +2356,19 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                     className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-dashed border-[var(--studio-line)] px-2 py-0.5 text-[11px]! text-[var(--studio-muted)]! transition-colors hover:border-[var(--studio-primary-line)] hover:text-[var(--studio-ink)]!"
                                 >
                                     <Wand2 className="size-3 shrink-0 opacity-70" />
+                                    <span className="truncate">{item.label}</span>
+                                </button>
+                            ))
+                        ) : (
+                            (NOVEL_QUICK_PROMPTS[section] || []).map((item) => (
+                                <button
+                                    key={item.label}
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleSendChat(item.prompt)}
+                                    className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-dashed border-[var(--studio-line)] px-2 py-0.5 text-[11px]! text-[var(--studio-muted)]! transition-colors hover:border-[var(--studio-primary-line)] hover:text-[var(--studio-ink)]! disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                    <Sparkles className="size-3 shrink-0 opacity-70" />
                                     <span className="truncate">{item.label}</span>
                                 </button>
                             ))

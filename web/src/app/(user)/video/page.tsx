@@ -35,7 +35,7 @@ import { videoAudioParameter } from "@/features/generation/lib/video-audio";
 import type { CreationComposerAction, CreationConversationItem, CreationReferenceChip, CreationStyleOption, CreationThreadRound, CreationThreadSection } from "@/features/generation/components/creation-workspace-types";
 import { seedanceReferenceLabel, SEEDANCE_REFERENCE_LIMITS } from "@/features/generation/lib/seedance-video";
 import { readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
-import { readVideoDurationRange } from "@/features/generation/lib/video-duration";
+import { probeVideoDurationSeconds, readVideoDurationRange } from "@/features/generation/lib/video-duration";
 import { formatBytes, formatDuration } from "@/features/generation/lib/image-utils";
 import { formatVideoGenerationSettingsSummary } from "@/features/generation/lib/generation-settings-summary";
 import type { ReferenceImage } from "@/features/generation/types/image";
@@ -96,7 +96,9 @@ import { formatGenerationStyleMessage } from "@/features/generation/lib/style-co
 import { availableVideoModelsForMode, quoteVideoGeneration, reconcileVideoSettingsForModel, resolveVideoModeForInput, videoGenerationReferenceIssue } from "@/features/generation/lib/video-billing";
 import { requestCreditCost } from "@/features/generation/constants/credits";
 import { cancelAiTasksWithRefundPolicy, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
-import { getAgentSessionSkills, updateAgentSessionSkills } from "@/features/canvas/api/agent";
+import { getAgentSessionSkills, getAgentSessionState, updateAgentSessionSkills, type SuspendedQuestionPayload } from "@/features/canvas/api/agent";
+import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
+import { AgentQuestionCard } from "@/shared/components/agent-question-card";
 import {
     deleteGenerationLogs,
     getAiTaskPollingIntervalMilliseconds,
@@ -286,6 +288,7 @@ export default function VideoPage() {
     const [videoReferences, setVideoReferences] = useState<ReferenceVideo[]>([]);
     const [audioReferences, setAudioReferences] = useState<ReferenceAudio[]>([]);
     const [uploadingReferenceIds, setUploadingReferenceIds] = useState<string[]>([]);
+    const [upscaleDetectedSeconds, setUpscaleDetectedSeconds] = useState<number | null>(null);
     const newDraftHydratedRef = useRef(false);
     const { mode: creationMode, changeMode: changeCreationMode } = useCreationMode("video");
     const [skillMarketTaskActive, setSkillMarketTaskActive] = useState(false);
@@ -572,6 +575,8 @@ export default function VideoPage() {
     const { completedThinkings, activeThinking, onThoughtDelta, onThoughtComplete, resetThinkings } = useAgentThinking();
     const [toolCalls, setToolCalls] = useState<ToolCallState[]>([]);
     const [streamingText, setStreamingText] = useState<{ messageId: string; text: string } | null>(null);
+    const [pendingQuestion, setPendingQuestion] = useState<SuspendedQuestionPayload | null>(null);
+    const [submittingQuestion, setSubmittingQuestion] = useState(false);
     const activeConversation = conversations.find((item) => item.id === activeId) || null;
     const currentTaskUsesSkill = skillMarketTaskActive || chatMessages.some((message) => Boolean(message.skill)) || Boolean(activeConversation?.rounds.some((round) => round.skill));
     skillTaskLockedRef.current = currentTaskUsesSkill;
@@ -678,7 +683,7 @@ export default function VideoPage() {
     const pendingVideoSizeRef = useRef("");
     const chatMessagesRef = useRef(chatMessages);
 
-    const { sessionId, isStreaming, isQueued, isStopping, sendMessage, cancelMessage, isSessionBusy, hasInflightWork, resetSession, restoreSession } = useAgentChatSSE({
+    const { sessionId, isStreaming, isQueued, isStopping, sendMessage, submitQuestionAnswers, cancelMessage, isSessionBusy, hasInflightWork, resetSession, restoreSession } = useAgentChatSSE({
         entrySource: "videoPage",
         skillId: selectedSkill ? String(selectedSkill.id) : undefined,
         skillIds: selectedSkills.map((item) => String(item.id)),
@@ -756,6 +761,12 @@ export default function VideoPage() {
         },
         onToolResult: (callId, ok, resultMsg, data) => {
             const status: ToolCallState["status"] = data?.canceled ? "canceled" : ok ? "success" : "failed";
+            const chargedCredits = typeof data?.chargedCredits === "string" || typeof data?.chargedCredits === "number"
+                ? String(data.chargedCredits)
+                : "";
+            if (status === "success" && chargedCredits) {
+                void refreshCreditWallets();
+            }
             setToolCalls((prev) => {
                 const next = prev.map((c) => (c.callId === callId ? { ...c, status, resultMessage: resultMsg, resultData: data } : c));
                 toolCallsRef.current = next;
@@ -766,12 +777,25 @@ export default function VideoPage() {
                     const detail = m.detail as ToolCallState | undefined;
                     return m.role === "tool" && detail?.callId === callId ? { ...m, detail: { ...detail, status, resultMessage: resultMsg, resultData: data } } : m;
                 });
-                const next = updateAgentActivityMessage(messagesWithResult, `tool-${callId}`, { status, progress: status === "success" ? 100 : undefined });
+                const existingActivity = messagesWithResult.find((m) => m.id === `agent-activity-tool-${callId}`);
+                const existingDescription = existingActivity && typeof existingActivity.detail === "object" && existingActivity.detail && "description" in existingActivity.detail
+                    ? String((existingActivity.detail as AgentActivityState).description || "")
+                    : "";
+                const creditNotice = status === "success" && chargedCredits ? `已消耗 ${chargedCredits} 积分` : "";
+                const nextDescription = creditNotice
+                    ? (existingDescription && !existingDescription.includes(creditNotice) ? `${existingDescription} · ${creditNotice}` : creditNotice)
+                    : undefined;
+                const next = updateAgentActivityMessage(messagesWithResult, `tool-${callId}`, {
+                    status,
+                    progress: status === "success" ? 100 : undefined,
+                    ...(nextDescription ? { description: nextDescription } : {}),
+                });
                 chatMessagesRef.current = next;
                 return next;
             });
         },
         onTaskComplete: (messageId, text, action) => {
+            setPendingQuestion(null);
             const streamed = streamingTextRef.current;
             setChatMessages((prev) => {
                 let next = finishRoundAgentActivities(prev, text || translate("video.completed"));
@@ -800,6 +824,7 @@ export default function VideoPage() {
             void refreshConversations();
         },
         onCanceled: (stoppedMessage) => {
+            setPendingQuestion(null);
             resetThinkings();
             setStreamingText(null);
             streamingTextRef.current = null;
@@ -862,6 +887,13 @@ export default function VideoPage() {
                 chatMessagesRef.current = next;
                 return next;
             });
+        },
+        onAskUserQuestion: (payload) => {
+            resetThinkings();
+            setStreamingText(null);
+            streamingTextRef.current = null;
+            setPendingQuestion(payload.questions?.length ? payload : null);
+            void refreshConversations();
         },
         onError: (error) => {
             resetThinkings();
@@ -965,8 +997,8 @@ export default function VideoPage() {
         }
         const reconciled = reconcileVideoSettingsForModel(effectiveConfig, targetModel, mode);
         if (reconciled.vquality && reconciled.vquality !== config.vquality) updateVideoSettings("vquality", reconciled.vquality);
-        if (reconciled.size && reconciled.size !== config.size) updateVideoSettings("size", reconciled.size);
-        if (reconciled.videoSeconds && reconciled.videoSeconds !== config.videoSeconds) updateVideoSettings("videoSeconds", reconciled.videoSeconds);
+        if (mode !== "video-upscale" && reconciled.size && reconciled.size !== config.size) updateVideoSettings("size", reconciled.size);
+        if (mode !== "video-upscale" && reconciled.videoSeconds && reconciled.videoSeconds !== config.videoSeconds) updateVideoSettings("videoSeconds", reconciled.videoSeconds);
     }, [config.size, config.videoGenerationMode, config.videoSeconds, config.vquality, effectiveConfig, model, updateConfig, updateVideoSettings]);
 
     const videoGenerationModeRef = useRef<VideoGenerationMode>(config.videoGenerationMode);
@@ -1013,6 +1045,37 @@ export default function VideoPage() {
     const effectiveImageCount = effectiveAttachments.filter((reference) => reference.type.startsWith("image/")).length;
     const effectiveVideoCount = effectiveAttachments.filter((reference) => reference.type.startsWith("video/")).length;
     const effectiveAudioCount = effectiveAttachments.filter((reference) => reference.type.startsWith("audio/")).length;
+    const upscaleVideoSource = useMemo(() => {
+        if (config.videoGenerationMode !== "video-upscale") return null;
+        if (videoReferences.length === 1) {
+            const first = videoReferences[0];
+            return { url: first.url, storageKey: first.storageKey, durationMs: first.durationMs };
+        }
+        if (videoReferences.length === 0) {
+            const inherited = effectiveAttachments.filter((item) => item.type.startsWith("video/"));
+            if (inherited.length === 1) {
+                return { url: inherited[0].url, storageKey: inherited[0].storageKey, durationMs: undefined };
+            }
+        }
+        return null;
+    }, [config.videoGenerationMode, effectiveAttachments, videoReferences]);
+    useEffect(() => {
+        if (config.videoGenerationMode !== "video-upscale" || !upscaleVideoSource) {
+            setUpscaleDetectedSeconds(null);
+            return;
+        }
+        let cancelled = false;
+        void probeVideoDurationSeconds(upscaleVideoSource).then((seconds) => {
+            if (cancelled) return;
+            setUpscaleDetectedSeconds(seconds);
+            if (seconds !== null && String(seconds) !== config.videoSeconds) {
+                updateVideoSettings("videoSeconds", String(seconds));
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [config.videoGenerationMode, config.videoSeconds, updateVideoSettings, upscaleVideoSource]);
     // 素材要求单独校验，用于「可生成」判定与提示，不阻断价格预览。
     const referenceIssue = readVideoGenerationConstraintIssue({ config: effectiveConfig, model, mode: config.videoGenerationMode,
         size: config.size, seconds: config.videoSeconds, imageCount: effectiveImageCount, videoCount: effectiveVideoCount, audioCount: effectiveAudioCount })
@@ -1025,7 +1088,7 @@ export default function VideoPage() {
     const workflowBalanceInsufficient = Boolean(selectedSkill?.workflowType) && balanceInsufficient;
     // 新对话没有可回显的历史轮次时，直接展示进入页面后已载入的默认配置，样式与改过「更多设置」后一致。
     const pageSettingsSummary = buildVideoSettingsSummary(config, effectiveConfig, model);
-    const historySettingsSummary = !videoDraftSettingsModified && activeId && latestRound?.config ? buildVideoSettingsSummary(latestRound.config, effectiveConfig, latestRound.config.videoModel || latestRound.config.model || "") : "";
+    const historySettingsSummary = !videoDraftSettingsModified && activeId && latestRound?.config ? buildVideoSettingsSummary({ ...latestRound.config, videoGenerationMode: latestRound.config.videoGenerationMode || config.videoGenerationMode }, effectiveConfig, latestRound.config.videoModel || latestRound.config.model || "") : "";
     const settingsSummary = historySettingsSummary || pageSettingsSummary;
     const activeConversationPending = activeConversation ? hasPendingVideoConversation(activeConversation) : false;
     // 声明视频工作流的技能，其首轮及后续引导消息属于免费对话，不应被视频报价阻断；
@@ -1034,7 +1097,8 @@ export default function VideoPage() {
     const quoteReady = workflowSkillConversation || activeQuote === null || (activeQuote.available && !balanceInsufficient);
     // 工作流会自行生成阶段素材，不要求页面先上传普通视频参考素材。
     const referenceReady = Boolean(selectedSkill?.workflowType) || !referenceIssue;
-    const canGenerate = (Boolean(prompt.trim()) || (isWhitemodelWorkflow && videoReferences.length > 0)) && quoteReady && referenceReady && !isStreaming && !isQueued && !activeConversationPending && !isPromptOptimizing && !uploadingReferenceIds.length;
+    const isUpscaleMode = config.videoGenerationMode === "video-upscale";
+    const canGenerate = (Boolean(prompt.trim()) || (isWhitemodelWorkflow && videoReferences.length > 0) || isUpscaleMode) && quoteReady && referenceReady && !isStreaming && !isQueued && !activeConversationPending && !isPromptOptimizing && !uploadingReferenceIds.length;
     const allSelected = Boolean(conversations.length) && selectedIds.length === conversations.length;
 
     // SSE 请求状态丢失（刷新页面、连接中断或服务重启）但记录轮次仍在生成时，直接取消底层AI任务实现停止。
@@ -1304,8 +1368,9 @@ export default function VideoPage() {
 
     const generate = async () => {
         if (isStreaming || isQueued) return;
+        const upscaleMode = config.videoGenerationMode === "video-upscale";
         const text = prompt.trim() || (isWhitemodelWorkflow && videoReferences.length > 0 ? "已上传参考视频，请根据视频制作 3D 白膜" : "");
-        if (!text) {
+        if (!text && !upscaleMode) {
             message.error(translate("video.enterVideoPrompt"));
             return;
         }
@@ -1403,6 +1468,7 @@ export default function VideoPage() {
             }
         }
 
+        setPendingQuestion(null);
         setChatMessages((prev) => {
             const next = [...prev, { id: nanoid(), role: "user" as const, text, attachments, generationStyles: selectedStyles, skill: selectedSkill }];
             chatMessagesRef.current = next;
@@ -1495,6 +1561,7 @@ export default function VideoPage() {
         }
         clearDurationContinue();
         clearModelConfigContinue();
+        setPendingQuestion(null);
         setChatMessages((prev) => {
             const next = [...prev, { id: nanoid(), role: "user" as const, text, skill: selectedSkill }];
             chatMessagesRef.current = next;
@@ -1524,6 +1591,28 @@ export default function VideoPage() {
             pendingVideoSizeRef.current = workflowVideoSize;
         }
         await sendMessage(text, currentAttachments.length ? currentAttachments : undefined, settingsOverride);
+    };
+
+    /** 提交 ask_user_questions 多步追问回答并从断点恢复当前会话。 */
+    const handleSubmitQuestionAnswers = async (
+        answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>,
+        skipped: boolean,
+    ) => {
+        const targetSessionId = sessionId || activeIdRef.current;
+        if (!pendingQuestion || !targetSessionId || submittingQuestion) return;
+        setSubmittingQuestion(true);
+        try {
+            await submitQuestionAnswers({
+                sessionId: targetSessionId,
+                callId: pendingQuestion.callId,
+                skipped,
+                answers,
+                creationSettings: agentCreationSettings,
+            });
+            setPendingQuestion(null);
+        } finally {
+            setSubmittingQuestion(false);
+        }
     };
 
     const handlePromptEdit = (value: string, assistantText?: string, draftedPrompts?: Record<string, string>) => {
@@ -1819,6 +1908,8 @@ export default function VideoPage() {
         toolCallsRef.current = [];
         setStreamingText(null);
         streamingTextRef.current = null;
+        setPendingQuestion(null);
+        setSubmittingQuestion(false);
         resetSession();
     };
 
@@ -1854,12 +1945,20 @@ export default function VideoPage() {
         if (skill) changeCreationMode("agent");
         else clearResumedSkillConversation("video");
         setMobileSidebarOpen(false);
+        setPendingQuestion(null);
+        setSubmittingQuestion(false);
         restoreSession(conversation.id);
         void getAgentSessionSkills(conversation.id)
             .then((sessionSkills) => {
                 if (activeIdRef.current !== conversation.id || !sessionSkills?.length) return;
                 setSelectedSkills(sessionSkills);
                 if (sessionSkills.some((item) => item.skillMode !== "rule")) changeCreationMode("agent");
+            })
+            .catch(() => undefined);
+        void getAgentSessionState(conversation.id)
+            .then((state) => {
+                if (activeIdRef.current !== conversation.id) return;
+                setPendingQuestion(state.suspendedQuestion?.questions?.length ? state.suspendedQuestion : null);
             })
             .catch(() => undefined);
     };
@@ -1890,6 +1989,8 @@ export default function VideoPage() {
             setSelectedSkills([]);
             setSkillMarketTaskActive(false);
             clearResumedSkillConversation("video");
+            setPendingQuestion(null);
+            setSubmittingQuestion(false);
             resetSession();
         }
         setSelectedIds([]);
@@ -2179,10 +2280,11 @@ export default function VideoPage() {
                         }
                         updateConfig("videoModel", value);
                         const reconciled = reconcileVideoSettingsForModel(effectiveConfig, value);
+                        const nextMode = reconciled.videoGenerationMode || config.videoGenerationMode;
                         if (reconciled.videoGenerationMode) updateConfig("videoGenerationMode", reconciled.videoGenerationMode);
                         if (reconciled.vquality) updateConfig("vquality", reconciled.vquality);
-                        if (reconciled.size) updateConfig("size", reconciled.size);
-                        if (reconciled.videoSeconds) updateConfig("videoSeconds", reconciled.videoSeconds);
+                        if (nextMode !== "video-upscale" && reconciled.size) updateConfig("size", reconciled.size);
+                        if (nextMode !== "video-upscale" && reconciled.videoSeconds) updateConfig("videoSeconds", reconciled.videoSeconds);
                     }}
                     capability="video"
                     modelOptions={availableVideoModelsForMode(effectiveConfig, config.videoGenerationMode)}
@@ -2420,8 +2522,8 @@ export default function VideoPage() {
             <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*,video/mp4,video/quicktime,audio/mpeg,audio/wav,.mp3,.wav"
-                multiple
+                accept={isUpscaleMode ? "video/mp4,video/quicktime,video/*" : "image/*,video/mp4,video/quicktime,audio/mpeg,audio/wav,.mp3,.wav"}
+                multiple={!isUpscaleMode}
                 className="hidden"
                 onChange={(event) => {
                     void addReferences(event.target.files);
@@ -2549,6 +2651,15 @@ export default function VideoPage() {
                         </div>
                     ),
                 }}
+                pendingQuestion={
+                    pendingQuestion ? (
+                        <AgentQuestionCard
+                            payload={pendingQuestion}
+                            submitting={submittingQuestion}
+                            onSubmit={(answers, skipped) => void handleSubmitQuestionAnswers(answers, skipped)}
+                        />
+                    ) : undefined
+                }
                 composer={{
                     agentLabel: "Video Agent",
                     value: prompt,
@@ -2598,7 +2709,7 @@ export default function VideoPage() {
                     onClose: closeVideoSettings,
                     content: (
                         <div className="space-y-4">
-                            <VideoSettingsPanel config={config} onConfigChange={handleVideoSettingsChange} theme={theme} showTitle={false} className="space-y-4 px-0 py-0" />
+                            <VideoSettingsPanel config={config} onConfigChange={handleVideoSettingsChange} theme={theme} showTitle={false} upscaleVideoDurationSeconds={upscaleDetectedSeconds} className="space-y-4 px-0 py-0" />
                             {activeQuote !== null && (!activeQuote.available || (!selectedSkill?.workflowType && referenceIssue) || workflowBalanceInsufficient) ? (
                                 <div className="flex items-start gap-1.5 text-xs leading-relaxed" style={{ color: theme.node.muted }}>
                                     <HelpCircle className="mt-px size-3.5 shrink-0" />
@@ -2833,7 +2944,8 @@ function renderResultVideos(
 }
 
 /** 根据视频设置生成 composer 按钮摘要，历史配置缺字段时沿用面板默认值。 */
-function buildVideoSettingsSummary(settings: Partial<Pick<AiConfig, "vquality" | "size" | "videoSeconds" | "model" | "videoModel">> & { resolution?: string; seconds?: string }, modelConfig: AiConfig, model: string): string {
+function buildVideoSettingsSummary(settings: Partial<Pick<AiConfig, "vquality" | "size" | "videoSeconds" | "model" | "videoModel" | "videoGenerationMode">> & { resolution?: string; seconds?: string }, modelConfig: AiConfig, model: string): string {
+    const mode = settings.videoGenerationMode || modelConfig.videoGenerationMode;
     const summaryConfig: AiConfig = {
         ...modelConfig,
         model,
@@ -2844,7 +2956,7 @@ function buildVideoSettingsSummary(settings: Partial<Pick<AiConfig, "vquality" |
     };
     return formatVideoGenerationSettingsSummary({
         resolution: videoResolutionLabel(summaryConfig.vquality),
-        ratio: videoSizeLabel(summaryConfig.size),
+        ratio: mode === "video-upscale" ? "" : videoSizeLabel(summaryConfig.size),
         duration: videoSecondsLabel(summaryConfig.videoSeconds, summaryConfig),
     });
 }

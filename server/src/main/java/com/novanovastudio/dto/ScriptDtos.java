@@ -15,6 +15,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 剧本创作项目、结构化正文、版本与AI草稿数据结构。
@@ -334,7 +335,21 @@ public final class ScriptDtos {
     /** AI草稿。 */
     public record AiDraft(String id, String projectId, String actionType, String targetType, String targetId,
                           long baseRevision, String instruction, JSONObject sourceData, JSONObject draftData,
-                          String model, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits, String status, OffsetDateTime createdAt) {
+                          String model, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits, String status, OffsetDateTime createdAt,
+                          TokenUsageSummary tokenUsage) {
+        /** 兼容不包含 Token 消耗明细的旧构造调用。 */
+        public AiDraft(String id, String projectId, String actionType, String targetType, String targetId,
+                       long baseRevision, String instruction, JSONObject sourceData, JSONObject draftData,
+                       String model, BigDecimal chargedCredits, String status, OffsetDateTime createdAt) {
+            this(id, projectId, actionType, targetType, targetId, baseRevision, instruction, sourceData, draftData,
+                    model, chargedCredits, status, createdAt, null);
+        }
+
+        /** 附加本次生成实际消耗的 Token 明细。 */
+        public AiDraft withTokenUsage(TokenUsageSummary summary) {
+            return new AiDraft(id, projectId, actionType, targetType, targetId, baseRevision, instruction,
+                    sourceData, draftData, model, chargedCredits, status, createdAt, summary);
+        }
     }
 
     /** 应用AI草稿请求。 */
@@ -431,7 +446,19 @@ public final class ScriptDtos {
     /** 分析报告。 */
     public record AnalysisReport(String id, String projectId, String scopeType, String scopeId, String summary,
                                  String model, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits, long sourceRevision,
-                                 OffsetDateTime createdAt, List<AnalysisIssue> issues) {
+                                 OffsetDateTime createdAt, List<AnalysisIssue> issues, TokenUsageSummary tokenUsage) {
+        /** 兼容不包含 Token 消耗明细的旧构造调用。 */
+        public AnalysisReport(String id, String projectId, String scopeType, String scopeId, String summary,
+                              String model, BigDecimal chargedCredits, long sourceRevision,
+                              OffsetDateTime createdAt, List<AnalysisIssue> issues) {
+            this(id, projectId, scopeType, scopeId, summary, model, chargedCredits, sourceRevision, createdAt, issues, null);
+        }
+
+        /** 附加本次分析实际消耗的 Token 明细。 */
+        public AnalysisReport withTokenUsage(TokenUsageSummary summary) {
+            return new AnalysisReport(id, projectId, scopeType, scopeId, this.summary, model, chargedCredits,
+                    sourceRevision, createdAt, issues, summary);
+        }
     }
 
     /** 准备度检查项。 */
@@ -489,18 +516,68 @@ public final class ScriptDtos {
             String messageId,
             String reply,
             List<AgentActionRecommendation> recommendations,
-            List<AgentProposedWrite> proposedWrites) {
+            List<AgentProposedWrite> proposedWrites,
+            TokenUsageSummary tokenUsage) {
+        /** 兼容不包含 Token 消耗明细的旧构造调用。 */
+        public AgentChatResponse(String sessionId, String messageId, String reply,
+                                 List<AgentActionRecommendation> recommendations,
+                                 List<AgentProposedWrite> proposedWrites) {
+            this(sessionId, messageId, reply, recommendations, proposedWrites, null);
+        }
     }
 
     /** 剧本对话助手历史会话响应。 */
     public record AgentHistoryResponse(
             String sessionId,
             List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages,
-            List<Long> skillIds) {
+            List<Long> skillIds,
+            List<com.novanovastudio.agent.dto.AgentTimelineItem> timeline,
+            Map<String, Object> suspendedQuestion) {
         /** 保留两参数构造方式。 */
         public AgentHistoryResponse(String sessionId,
                                     List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages) {
-            this(sessionId, messages, List.of());
+            this(sessionId, messages, List.of(), List.of(), null);
         }
+
+        /** 保留三参数构造方式。 */
+        public AgentHistoryResponse(String sessionId,
+                                    List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages,
+                                    List<Long> skillIds) {
+            this(sessionId, messages, skillIds, List.of(), null);
+        }
+    }
+
+    /** 剧本对话助手流式回合受理响应。 */
+    public record AgentStreamStartResponse(String sessionId, String requestId, String status) {
+    }
+
+    /** 提交剧本助手 ask_user_questions 追问回答以断点恢复请求。 */
+    public record SubmitQuestionAnswersRequest(
+            @NotBlank @Size(max = 64) String projectId,
+            @NotBlank @Size(max = 64) String sessionId,
+            String callId,
+            Boolean skipped,
+            List<Map<String, Object>> answers,
+            @Size(max = 32) String section,
+            @Size(max = 64) String selectedEpisodeId,
+            @Size(max = 32) String targetType,
+            @Size(max = 64) String targetId,
+            @Size(max = 200) String targetLabel,
+            @Size(max = 256) String model,
+            List<Long> skillIds) {
+    }
+
+    /** 追加一条前端产生的剧本助手对话记录。 */
+    public record AppendAgentMessageRequest(
+            @NotBlank @Size(max = 64) String projectId,
+            @NotBlank @Pattern(regexp = "user|assistant") String role,
+            @NotBlank @Size(max = 4000) String text,
+            @Size(max = 20000) String meta) {
+    }
+
+    /** 取消正在执行的剧本助手流式请求。 */
+    public record CancelAgentChatRequest(
+            @NotBlank @Size(max = 64) String projectId,
+            @NotBlank @Size(max = 64) String sessionId) {
     }
 }

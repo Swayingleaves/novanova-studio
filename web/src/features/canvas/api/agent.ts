@@ -5,6 +5,7 @@ import { getAuthToken } from "@/features/auth/stores/use-user-store";
 import { serverBaseUrl, serverGet, serverPost } from "@/services/api/server";
 import type { ServerSystemMessage, SkillOption } from "@/services/api/server";
 import type { VideoGenerationMode } from "@/features/settings/stores/use-config-store";
+import type { TokenUsageSummary } from "@/shared/lib/token-billing";
 
 export type AgentAttachment = {
     url: string;
@@ -38,6 +39,8 @@ export type CreationSettings = {
     imageResolution?: string;
     /** 视频工作流图片阶段画质。 */
     imageQuality?: string;
+    /** 画布对话与Agent使用的文本模型编码（channelId::modelName）。 */
+    textModel?: string;
     /** 设定图生成时锁定的目标图片节点。 */
     settingGraphNodeId?: string;
     /** 设定图技能快照，供历史节点复现流程。 */
@@ -124,6 +127,7 @@ export interface AgentEvent {
     taskId?: string;
     status?: string;
     action?: AgentAction;
+    tokenUsage?: TokenUsageSummary | null;
 }
 
 export type AgentTimelineItemKind = "thinking" | "tool-batch" | "doc-artifact" | "ask-user" | "plan" | "text";
@@ -172,6 +176,7 @@ export type SuspendedQuestionPayload = {
     requestId?: string;
     callId: string;
     questions: AgentQuestionItem[];
+    tokenUsage?: TokenUsageSummary | null;
 };
 
 export type AgentRequestStatus = "queued" | "running" | "waiting_user" | "success" | "failed" | "canceled" | "interrupted";
@@ -235,6 +240,15 @@ export function getCanvasAgentState(sessionId: string) {
     }>(`/ai/agent/getCanvasAgentState?sessionId=${encodeURIComponent(sessionId)}`);
 }
 
+/** 获取通用 Agent 会话状态（时间线与挂起多步提问卡片，不自动新建会话）。 */
+export function getAgentSessionState(sessionId: string) {
+    return serverGet<{
+        timeline: AgentTimelineItem[];
+        workspaceDocs: AgentWorkspaceDoc[];
+        suspendedQuestion: SuspendedQuestionPayload | null;
+    }>(`/ai/agent/getSessionState?sessionId=${encodeURIComponent(sessionId)}`);
+}
+
 /** 提交 ask_user_questions 多步提问回答，从挂起断点恢复继续执行。 */
 export function submitAgentQuestionAnswers(params: {
     sessionId: string;
@@ -246,6 +260,7 @@ export function submitAgentQuestionAnswers(params: {
     approvalMode?: "auto" | "manual";
     skillId?: string;
     skillIds?: string[];
+    entrySource?: "imagePage" | "videoPage" | "canvas";
 }) {
     return serverPost<{ sessionId: string; requestId: string; status: AgentRequestStatus }>("/ai/agent/submitQuestionAnswers", params);
 }

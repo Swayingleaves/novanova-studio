@@ -59,8 +59,19 @@ public final class ScriptSourceDtos {
     public record DetectChaptersRequest(String projectId, long expectedRevision, String model) { }
 
     /** AI识别章节响应。 */
-    public record DetectChaptersResult(long revision, Long confirmedRevision, int chapterCount, String warning) { }
+    public record DetectChaptersResult(long revision, Long confirmedRevision, int chapterCount, String warning,
+                                       TokenUsageSummary tokenUsage) {
+        /** 兼容不包含 Token 消耗明细的旧构造调用。 */
+        public DetectChaptersResult(long revision, Long confirmedRevision, int chapterCount, String warning) {
+            this(revision, confirmedRevision, chapterCount, warning, null);
+        }
+    }
 
     /** 模型返回的小说章节候选行序号列表。 */
     public record DetectedChapters(List<Integer> candidateIds) { }
+
+    /** AI 识别章节报价响应（免费报价，包含预估 Token 与积分消耗区间）。 */
+    public record DetectChaptersQuote(long revision, int candidateCount, String model,
+                                      TextBillingConfiguration billingConfiguration,
+                                      TokenCostEstimate costEstimate) { }
 }

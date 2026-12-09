@@ -23,7 +23,7 @@ public final class SystemEmailTemplate {
     }
 
     /**
-     * 渲染统一样式的系统邮件 HTML。
+     * 渲染统一样式的系统邮件 HTML（使用默认平台品牌）。
      *
      * @param documentTitle HTML 文档标题
      * @param heading       邮件主卡片顶部大标题（纯文本，内部自动 HTML 转义）
@@ -31,6 +31,31 @@ public final class SystemEmailTemplate {
      * @return 完整内联样式 HTML 邮件内容
      */
     public static String render(String documentTitle, String heading, String bodyHtml) {
+        return render(documentTitle, heading, bodyHtml, BRAND_NAME, BRAND_LOGO_URL);
+    }
+
+    /**
+     * 渲染统一样式的系统邮件 HTML（支持站点配置的品牌名称与图标地址）。
+     *
+     * @param documentTitle HTML 文档标题
+     * @param heading       邮件主卡片顶部大标题（纯文本，内部自动 HTML 转义）
+     * @param bodyHtml      主卡片内部正文 HTML（由调用方确保动态值已转义）
+     * @param brandName     品牌名称（为空时回退默认品牌名）
+     * @param brandLogoUrl  品牌图标地址（为空时回退默认图标地址）
+     * @return 完整内联样式 HTML 邮件内容
+     */
+    public static String render(
+            String documentTitle,
+            String heading,
+            String bodyHtml,
+            String brandName,
+            String brandLogoUrl) {
+        String resolvedBrandName = (brandName == null || brandName.isBlank()) ? BRAND_NAME : brandName.trim();
+        String resolvedLogoUrl = (brandLogoUrl == null || brandLogoUrl.isBlank())
+                ? BRAND_LOGO_URL
+                : brandLogoUrl.trim();
+        String escapedBrandName = HtmlUtils.htmlEscape(resolvedBrandName);
+        String escapedLogoUrl = HtmlUtils.htmlEscape(resolvedLogoUrl);
         return """
                 <!DOCTYPE html>
                 <html lang="zh-CN">
@@ -69,12 +94,12 @@ public final class SystemEmailTemplate {
                 </html>
                 """.formatted(
                 HtmlUtils.htmlEscape(documentTitle),
-                BRAND_LOGO_URL,
-                BRAND_NAME,
+                escapedLogoUrl,
+                escapedBrandName,
                 HtmlUtils.htmlEscape(heading),
                 bodyHtml,
-                BRAND_NAME,
-                BRAND_NAME
+                escapedBrandName,
+                escapedBrandName
         );
     }
 

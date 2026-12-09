@@ -250,6 +250,9 @@ public final class PersistenceRecords {
         /** 图片模型按1K、2K、4K分辨率配置的积分单价表JSON */
         private String imageBillingConfiguration;
 
+        /** 文本模型按Token计费及故事知识库切批容量配置JSON */
+        private String textBillingConfiguration;
+
         /** 模型展示名称，为空或与真实模型名相同时展示真实模型名，仅影响展示不影响调用 */
         private String displayName;
 

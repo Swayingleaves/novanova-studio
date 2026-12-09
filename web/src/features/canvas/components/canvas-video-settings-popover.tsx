@@ -14,6 +14,7 @@ type CanvasVideoSettingsPopoverProps = {
     onConfigChange: (key: keyof AiConfig, value: string) => void;
     buttonClassName?: string;
     placement?: "topLeft" | "top" | "topRight" | "bottomLeft" | "bottom" | "bottomRight";
+    upscaleVideoDurationSeconds?: number | null;
 };
 
 export function CanvasVideoSettingsPopover({
@@ -21,6 +22,7 @@ export function CanvasVideoSettingsPopover({
     onConfigChange,
     buttonClassName,
     placement = "topLeft",
+    upscaleVideoDurationSeconds,
 }: CanvasVideoSettingsPopoverProps) {
     const theme = useCanvasTheme();
 
@@ -38,6 +40,7 @@ export function CanvasVideoSettingsPopover({
                 theme={theme}
                 showTitle={false}
                 showCount
+                upscaleVideoDurationSeconds={upscaleVideoDurationSeconds}
                 onCountChange={(value) => onConfigChange("canvasVideoCount", value)}
                 className="space-y-4"
             />
@@ -46,5 +49,8 @@ export function CanvasVideoSettingsPopover({
 }
 
 function buildVideoSettingsSummary(config: AiConfig) {
+    if (config.videoGenerationMode === "video-upscale") {
+        return `${translate("generation.videoUpscale")} · ${videoResolutionLabel(config.vquality)} · ${videoSecondsLabel(config.videoSeconds, config)}`;
+    }
     return translate("canvas.items", { value0: videoResolutionLabel(config.vquality), value1: videoSizeLabel(config.size), value2: videoSecondsLabel(config.videoSeconds, config), value3: normalizeVideoGenerationCount(config.canvasVideoCount) });
 }

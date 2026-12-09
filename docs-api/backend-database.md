@@ -259,8 +259,14 @@ V53 新增 `episode_bodies_pricing`（`model_config_id` 主键、`credits`、`re
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `transaction_type` | `VARCHAR(30)` | 新增 `invitation_reward` 邀请奖励类型；`task_requery_charge` 表示失败任务再次查询成功后补扣已退积分，同一任务最多一条。 |
+| `transaction_type` | `VARCHAR(30)` | 新增 `invitation_reward` 邀请奖励类型；`task_requery_charge` 表示失败任务再次查询成功后补扣已退积分，同一任务最多一条；`token_charge` 表示剧本、漫剧、画布、短剧等文本模型/Agent 按 Token 实时计费流水（企业版 V138 / 社区版 V139）。 |
 | `invited_user_id` | `BIGINT` | 邀请奖励关联的被邀请新用户 ID；通过部分唯一索引保证每名新用户最多产生一条邀请奖励流水。 |
+| `generation_source` | `VARCHAR(30)` | 来源场景：`imagePage`、`videoPage`、`canvas`、`storyboard`、`drama`、`mcpPlugin`、`script`、`comicDrama`。 |
+| `model_name` | `VARCHAR(200)` | 文本模型名称，用于无 `task_id` 的 `token_charge` 流水归属模型统计。 |
+| `input_tokens` | `BIGINT` | 输入 Token 数（`token_charge` 时记录）。 |
+| `output_tokens` | `BIGINT` | 输出 Token 数（`token_charge` 时记录）。 |
+| `cached_tokens` | `BIGINT` | 缓存命中输入 Token 数（`token_charge` 时记录）。 |
+| `token_estimated` | `BOOLEAN` | 上游未返回 `usage` 时是否按字符数估算 Token。 |
 
 配置为 `0` 时仅保留 `users.invited_by_user_id` 邀请关系，不修改余额，也不创建零金额积分流水。
 
@@ -342,12 +348,13 @@ flowchart TB
 | `custom_body_parameters` | `JSONB` | 模型 JSON POST 请求的自定义请求体参数，顶层必须为 JSON 对象，默认 `{}`。 |
 | `video_billing_configuration` | `JSONB` | 视频模型分档计费配置，包含唯一计费方式、最短生成秒数，以及文生视频、图生视频、全能参考三个模式各自的 `Auto/480p/720p/768p/1080p/2k/4k` 单价；空价格表示该模式和分辨率不可用。 |
 | `image_billing_configuration` | `JSONB` | 图片模型的分辨率价目表，形如 `{"resolutionPrices":{"1K":1,"2K":4,"4K":9}}`，接口字段为 `imageBillingConfiguration`。配置后按请求 `parameters.resolution`（缺省或 `auto` 按 `2K`）取价，请求档位未配置时直接报错；整列为空表示沿用模型 `credit_cost` 单价。文本、视频模型不使用。 |
+| `text_billing_configuration` | `JSONB` | 文本模型按 Token 计费配置与可选知识库切批容量覆写（`inputCreditsPerMillion`、`outputCreditsPerMillion`、`cachedInputCreditsPerMillion`、`storyBibleCapacity`），接口字段为 `textBillingConfiguration`。文本模型 `credit_unit` 固定为 `token`，`credit_cost` 固定为 `0`（企业版 V138 / 社区版 V139）。 |
 | `is_enabled` | `BOOLEAN` | 模型是否开启，默认 `true`，接口字段为 `enabled`。关闭后该模型不出现在用户的模型下拉选择中；默认模型不能关闭，必须先切换该类型的默认模型。关闭只影响模型目录，已进入队列的任务仍按原模型执行。 |
 | `display_name` | `VARCHAR(255)` | 模型展示名称，为空或与真实模型名相同时展示真实模型名，仅影响展示不影响调用。 |
 | `model_icon` | `VARCHAR(64)` | 模型展示图标标识，为空时按模型名或渠道自动匹配，仅影响展示不影响调用。 |
 | `description` | `VARCHAR(500)` | 模型说明，展示在生成页模型选择列表中，为空时不展示。 |
 | `is_custom_model` | `BOOLEAN` | 是否启用自定义模型调用，独立于渠道调用格式，仅图片/视频模型支持，默认 `false`。 |
-| `custom_model_config` | `JSONB` | 自定义模型配置，按图片能力（`text-to-image`、`image-to-image`）或视频模式（`text-to-video`、`image-to-video`、`reference-to-video`、`first-last-frame-to-video`）分组；每组含请求路径（以 `/` 开头，与渠道 Base URL 拼接，支持 `{{taskId}}` 占位符）、请求方法（`GET`/`POST`，默认 POST）、请求模型名称、请求示例 JSON 模板（支持 `{{prompt}}`、`{{model}}`、`{{references}}`、`{{videoReferences}}`、`{{audioReferences}}`、`{{size}}` 等占位符）、AI 构造请求体提示词（可选，配置后由 Agent 按提示词与本次参数生成请求体，替代模板拼接）、响应示例、结果路径（如 `data.image.url`）；视频模式额外含查询路径（支持 `{{taskId}}`）、查询方法、查询请求示例、AI 构造查询请求体提示词、查询响应示例、查询结果路径，用于异步任务轮询；图片分组同样支持这组查询字段，并另含 `asyncQuery` 布尔开关：为 `true` 时提交响应按结果路径取出任务 ID 后轮询查询接口（必须配置查询路径与查询结果路径，POST 查询必须配置查询请求示例或 AI 构造提示词），缺省为同步（残留查询字段原样保留但不生效）；视频沿用查询字段非空即异步的判定以兼容旧配置。轮询间隔统一使用 `AI_TASK_POLLING_INTERVAL_SECONDS` 配置，最多轮询 120 次。 每个启用的视频模式必须配置 `videoGenerationConstraints`：`minimumDurationSeconds`、`maximumDurationSeconds`（正整数秒）、`minimumImageCount`、`maximumImageCount`（非负整数，最小值不超过最大值）、`supportedAspectRatios`（至少一项：`16:9`、`9:16`、`1:1`、`4:3`、`3:4`、`21:9`、`auto`）；全能参考另需 `maximumVideoCount`、`maximumAudioCount`（非负整数），图片上限复用 `maximumImageCount`。文生视频图片范围固定为 0，首尾帧固定为 2，图生视频最少 1 张；全能参考至少允许一类素材且使用时至少提供一个素材，音频开关关闭时上限 0、开启时为正整数。有效最短时长取模式最短时长与计费最短时长的较大值，不能超过最长时长；缺失限制不自动补值。视频任务 `parameters.size` 使用比例字符串，自动比例为 `auto`。 |
+| `custom_model_config` | `JSONB` | 自定义模型配置，按图片能力（`text-to-image`、`image-to-image`）或视频模式（`text-to-video`、`image-to-video`、`reference-to-video`、`first-last-frame-to-video`）分组；每组含请求路径（以 `/` 开头，与渠道 Base URL 拼接，支持 `{{taskId}}` 占位符）、请求方法（`GET`/`POST`，默认 POST）、请求模型名称、请求示例 JSON 模板（支持 `{{prompt}}`、`{{model}}`、`{{references}}`、`{{videoReferences}}`、`{{audioReferences}}`、`{{size}}` 等占位符）、AI 构造请求体提示词（可选，配置后由 Agent 按提示词与本次参数生成请求体，替代模板拼接）、响应示例、结果路径（如 `data.image.url`）；视频模式额外含查询路径（支持 `{{taskId}}`）、查询方法、查询请求示例、AI 构造查询请求体提示词、查询响应示例、查询结果路径，用于异步任务轮询；图片分组同样支持这组查询字段，并另含 `asyncQuery` 布尔开关：为 `true` 时提交响应按结果路径取出任务 ID 后轮询查询接口（必须配置查询路径与查询结果路径，POST 查询必须配置查询请求示例或 AI 构造提示词），缺省为同步（残留查询字段原样保留但不生效）；视频沿用查询字段非空即异步的判定以兼容旧配置。轮询间隔统一使用系统超时设置中的 `ai_task_polling_interval_seconds` 配置，最多轮询 120 次。 每个启用的视频模式必须配置 `videoGenerationConstraints`：`minimumDurationSeconds`、`maximumDurationSeconds`（正整数秒）、`minimumImageCount`、`maximumImageCount`（非负整数，最小值不超过最大值）、`supportedAspectRatios`（至少一项：`16:9`、`9:16`、`1:1`、`4:3`、`3:4`、`21:9`、`auto`）；全能参考另需 `maximumVideoCount`、`maximumAudioCount`（非负整数），图片上限复用 `maximumImageCount`。文生视频图片范围固定为 0，首尾帧固定为 2，图生视频最少 1 张；全能参考至少允许一类素材且使用时至少提供一个素材，音频开关关闭时上限 0、开启时为正整数。有效最短时长取模式最短时长与计费最短时长的较大值，不能超过最长时长；缺失限制不自动补值。视频任务 `parameters.size` 使用比例字符串，自动比例为 `auto`。 |
 
 #### 图像模型默认尺寸表
 
@@ -673,18 +680,6 @@ CREATE INDEX idx_creation_agent_request_user_entry_created
 CREATE INDEX idx_creation_agent_request_session_created
     ON creation_agent_request(session_id, created_at DESC);
 ```
-
-### `drama_project` / `drama_stage_version` / `drama_client_request`
-
-智能短剧原型独立保存项目和阶段版本，不写入剧本或漫剧项目。对话和运行请求仍复用 `agent_session`、`creation_agent_request`。
-
-| 表 | 关键字段 | 说明 |
-| --- | --- | --- |
-| `drama_project` | `team_id`、`user_id`、`idea_text`、`story_text`、`text_model`、`session_id`、`current_stage`、`status`、`revision`、`active_request_id`、`duration_seconds`、`text_credits` | 当前用户和空间的单集项目。`revision` 用于确认和编辑，`text_credits` 是已发生的文本积分。 |
-| `drama_stage_version` | `stage`、`version_number`、`baseline_json`、`content_json`、`confirmation_status`、`freshness`、`source_request_id` | 某一阶段的一个版本。确认记录留在原版本上；上游改动后，下游最新版本的 `freshness` 为 `needs_update`。 |
-| `drama_client_request` | `client_request_id`、`operation`、`result_data` | 创建和确认的稳定请求号，重复提交返回同一结果。 |
-
-阶段取值：`plan`、`script`、`cast`、`storyboard`、`shot`、`audio`、`preview`。项目状态：`active`、`completed`。版本确认：`pending`、`confirmed`。新鲜度：`current`、`needs_update`。
 
 ### `api_logs`
 
@@ -1267,3 +1262,11 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | `agent_session` | `timeline` | `JSONB NOT NULL DEFAULT '[]'::jsonb` | 持久化画布交错时间线事件（思考过程、折叠工具批次、创作文档卡片、计划进度、提问卡片、回复文本） |
 | `agent_session` | `suspended_state` | `JSONB` | `ask_user_questions` 挂起时的 AgentScope 断点状态快照 |
 | `creation_agent_request` | `status` | `VARCHAR(20)` | 扩展约束支持 `'waiting_user'`（等待用户回答多步提问卡片） |
+
+## 平台站点配置（发卡网配置、页头和页尾）（V139 / 社区版 V140，页脚分组 V141 / 社区版 V142）
+
+| 表 | 关键字段及约束 |
+| --- | --- |
+| `platform_site_settings` | 单行表，`id` 固定为 1；`credit_store_url`（最长 1024，发卡网站地址，留空时购买积分页面不显示外部购买入口）、`brand_name`（最长 100，非空，平台品牌名称，默认 `Novanova Studio`）、`brand_logo_url`（最长 1024，平台品牌图标地址，支持站内路径或 `http(s)`，留空时使用默认图标）、`brand_introduction`（最长 300，平台品牌简介/副标题，留空时使用默认文案）、`github_url`（最长 1024，页头 GitHub 仓库地址，留空时不显示入口，默认 `https://github.com/Swayingleaves/novanova-studio`）、`icp_record_number`（最长 128，页脚 ICP 备案号，留空时不显示备案链接）、`footer_brand_text`（最长 200，非空，页脚左侧品牌文案，默认 `Novanova Studio`）、`footer_copyright_text`（最长 200，非空，页脚右侧版权文案，默认 `© 2026 All rights reserved`）、`footer_link_groups`（`JSONB NOT NULL DEFAULT '[]'::jsonb`，页脚自定义链接分组 JSON 数组，含分组标题与条目列表，支持链接、图标与二维码弹窗）、`created_at`/`updated_at` |
+
+后台入口为「配置与用户偏好 · 发卡网配置」和「配置与用户偏好 · 站点品牌与页头页尾」。公开读取走 `GET /api/v1/platform/getSiteSettings`，未登录及全部团队空间均可读取；平台管理员保存分别走 `POST /api/v1/admin/platform/saveCreditStoreSettings` 与 `POST /api/v1/admin/platform/saveHeaderFooterSettings`，仅平台空间的全局管理员可修改。这些配置不再通过前端 `NEXT_PUBLIC_*` 环境变量注入。

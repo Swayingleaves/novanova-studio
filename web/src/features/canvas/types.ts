@@ -2,6 +2,7 @@ import type { ObjectStorageFile } from "@/shared/types/object-storage";
 import type { CanvasBackgroundMode } from "@/shared/lib/canvas-theme";
 import type { GenerationStyleSnapshot } from "@/services/api/server";
 import type { VideoGenerationMode } from "@/features/settings/stores/use-config-store";
+import type { TokenUsageSummary } from "@/shared/lib/token-billing";
 import type { AssetLibrary, CharacterProfile, CharacterStageKey, ItemProfile, SceneProfile, SceneStageKey } from "@/features/assets/stores/use-asset-store";
 
 export interface CanvasViewTransform {
@@ -87,6 +88,8 @@ export type CanvasAgentBatchItem = {
     label: string;
     status: CanvasAgentBatchItemStatus;
     progress?: number;
+    /** 该生成子任务实际消耗积分（文本格式，避免浮点误差）。 */
+    chargedCredits?: string;
 };
 
 export type CanvasAgentBatchState = {
@@ -139,6 +142,8 @@ export interface CanvasAssistantMessage {
     timeline?: import("./api/agent").AgentTimelineItem[];
     /** 本轮任务的执行计划，随消息一起持久化，刷新后仍能回看。 */
     plan?: CanvasAgentBatchState;
+    /** 本轮实际消耗的 Token 与积分统计。 */
+    tokenUsage?: TokenUsageSummary | null;
 }
 
 export interface CanvasAssistantSession {
@@ -172,6 +177,7 @@ type NodeContextMenuState = {
     y: number;
     nodeId: string;
     nodeKind: CanvasNodeKind;
+    canUpscale?: boolean;
 };
 
 type ConnectionContextMenuState = {

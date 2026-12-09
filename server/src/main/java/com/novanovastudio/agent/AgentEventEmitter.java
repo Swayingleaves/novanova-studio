@@ -49,6 +49,9 @@ public class AgentEventEmitter {
     /** 运行中会话对应的主Agent请求ID */
     private final ConcurrentHashMap<String, String> requestIdsBySession = new ConcurrentHashMap<>();
 
+    /** 会话所属团队空间缓存，避免逐字流式推送时每个分片并发查库导致乱序 */
+    private final ConcurrentHashMap<String, Mono<Long>> sessionTeamIdCache = new ConcurrentHashMap<>();
+
     /**
      * 创建生产环境事件发射器。
      *
@@ -142,16 +145,39 @@ public class AgentEventEmitter {
             deliver("0:" + userId, enriched);
             return;
         }
-        databaseClient.sql("SELECT team_id FROM agent_session WHERE id = :session AND user_id = :user")
-                .bind("session", enriched.sessionId()).bind("user", userId)
-                .map((row, metadata) -> row.get("team_id", Long.class)).one()
-                .contextWrite(context -> context.put(com.novanovastudio.security.TeamScope.SYSTEM_KEY, true))
+        resolveSessionTeamId(userId, enriched.sessionId())
                 .flatMap(teamId -> redisTemplate.convertAndSend(EVENT_CHANNEL_PREFIX + teamId + ":" + userId, JSON.toJSONString(enriched)))
                 .subscribe(
                         ignored -> {
                         },
                         exception -> log.error("发布主Agent Redis事件失败: userId={}", userId, exception)
                 );
+    }
+
+    /**
+     * 查询并缓存会话归属的团队空间 ID，避免流式逐字推送时高频查库引起乱序。
+     *
+     * @param userId    Long 用户ID
+     * @param sessionId String 会话ID
+     * @return Mono<Long> 团队空间ID
+     */
+    private Mono<Long> resolveSessionTeamId(Long userId, String sessionId) {
+        if (sessionId == null) {
+            return Mono.empty();
+        }
+        String cacheKey = userId + ":" + sessionId;
+        if (sessionTeamIdCache.size() > 2048) {
+            sessionTeamIdCache.clear();
+        }
+        return sessionTeamIdCache.computeIfAbsent(cacheKey, ignored ->
+                databaseClient.sql("SELECT team_id FROM agent_session WHERE id = :session AND user_id = :user")
+                        .bind("session", sessionId)
+                        .bind("user", userId)
+                        .map((row, metadata) -> row.get("team_id", Long.class))
+                        .one()
+                        .contextWrite(context -> context.put(com.novanovastudio.security.TeamScope.SYSTEM_KEY, true))
+                        .doOnError(err -> sessionTeamIdCache.remove(cacheKey))
+                        .cache());
     }
 
     /**

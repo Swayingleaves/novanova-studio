@@ -78,15 +78,27 @@ public final class NovelAdaptationDtos {
                                   @NotNull @Valid Settings settings,
                                   @NotBlank @Size(max = 256) String model) { }
 
-    /** 一键改编报价，调用次数按阶段分流后估算。 */
-    public record JobQuote(int factCount, int skeletonCalls, int episodeCalls, int estimatedCalls, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits) { }
+    /** 一键改编报价（credits始终为0由按Token实时扣费）。 */
+    public record JobQuote(int factCount, int skeletonCalls, int episodeCalls, int estimatedCalls, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, TextBillingConfiguration billingConfiguration) {
+
+        /** 兼容旧5参构造。 */
+        public JobQuote(int factCount, int skeletonCalls, int episodeCalls, int estimatedCalls, BigDecimal credits) {
+            this(factCount, skeletonCalls, episodeCalls, estimatedCalls, credits, TextBillingConfiguration.zero());
+        }
+    }
 
     /** 一键改编任务请求。 */
     public record JobRequest(@NotBlank @Size(max = 64) String projectId,
                              @NotBlank @Size(max = 64) String jobId) { }
 
-    /** 失败续跑报价，费用仅涵盖尚未生成成功的内容。 */
-    public record RetryQuote(long revision, String phase, int completedCalls, int remainingCalls, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, int retryCount) { }
+    /** 失败续跑报价（credits始终为0由按Token实时扣费）。 */
+    public record RetryQuote(long revision, String phase, int completedCalls, int remainingCalls, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, int retryCount, TextBillingConfiguration billingConfiguration) {
+
+        /** 兼容旧6参构造。 */
+        public RetryQuote(long revision, String phase, int completedCalls, int remainingCalls, BigDecimal credits, int retryCount) {
+            this(revision, phase, completedCalls, remainingCalls, credits, retryCount, TextBillingConfiguration.zero());
+        }
+    }
 
     /** 用户确认失败续跑报价，修订、费用和续跑次数必须与服务端重新计算结果一致。 */
     public record RetryJobRequest(@NotBlank @Size(max = 64) String projectId,

@@ -29,7 +29,10 @@ export function videoConstraintFieldLabel(field: VideoConstraintField) {
 export function videoConstraintConfigurationIssues(mode: VideoGenerationMode, constraints: VideoGenerationConstraints | null | undefined, audioEnabled: boolean, billingMinimum = 1, billingMaximum: number | null = null): VideoConstraintIssue[] {
     const issues: VideoConstraintIssue[] = [];
     const add = (field: VideoConstraintField, message: string) => issues.push({ field, message });
-    const fields: VideoConstraintField[] = ["minimumDurationSeconds", "maximumDurationSeconds", "minimumImageCount", "maximumImageCount"];
+    const upscale = mode === "video-upscale";
+    const fields: VideoConstraintField[] = upscale
+        ? ["minimumDurationSeconds", "maximumDurationSeconds"]
+        : ["minimumDurationSeconds", "maximumDurationSeconds", "minimumImageCount", "maximumImageCount"];
     if (mode === "reference-to-video") fields.push("maximumVideoCount", "maximumAudioCount");
     for (const field of fields) {
         const value = constraints?.[field];
@@ -37,14 +40,19 @@ export function videoConstraintConfigurationIssues(mode: VideoGenerationMode, co
             add(field, translate("generation.videoConstraintInteger", { field: videoConstraintFieldLabel(field), minimum: field.includes("Duration") ? 1 : 0 }));
         }
     }
-    const ratios = constraints?.supportedAspectRatios;
-    if (!ratios?.length || ratios.some((ratio) => !VIDEO_ASPECT_RATIOS.includes(ratio as typeof VIDEO_ASPECT_RATIOS[number]))) {
-        add("supportedAspectRatios", translate("generation.videoConstraintRatiosRequired"));
+    if (!upscale) {
+        const ratios = constraints?.supportedAspectRatios;
+        if (!ratios?.length || ratios.some((ratio) => !VIDEO_ASPECT_RATIOS.includes(ratio as typeof VIDEO_ASPECT_RATIOS[number]))) {
+            add("supportedAspectRatios", translate("generation.videoConstraintRatiosRequired"));
+        }
     }
     if (issues.length || !constraints) return issues;
-    const { minimumDurationSeconds: minimum, maximumDurationSeconds: maximum, minimumImageCount: minimumImages, maximumImageCount: maximumImages } = constraints as Required<VideoGenerationConstraints>;
-    if (minimum! > maximum!) add("maximumDurationSeconds", translate("generation.videoConstraintRangeOrder"));
-    else if (Math.max(minimum!, billingMinimum) > (billingMaximum ? Math.min(maximum!, billingMaximum) : maximum!)) add("maximumDurationSeconds", translate("generation.videoConstraintBillingConflict", { minimum: billingMinimum }));
+    const minimum = constraints.minimumDurationSeconds!;
+    const maximum = constraints.maximumDurationSeconds!;
+    if (minimum > maximum) add("maximumDurationSeconds", translate("generation.videoConstraintRangeOrder"));
+    else if (Math.max(minimum, billingMinimum) > (billingMaximum ? Math.min(maximum, billingMaximum) : maximum)) add("maximumDurationSeconds", translate("generation.videoConstraintBillingConflict", { minimum: billingMinimum }));
+    if (upscale) return issues;
+    const { minimumImageCount: minimumImages, maximumImageCount: maximumImages } = constraints as Required<VideoGenerationConstraints>;
     if (minimumImages! > maximumImages!) add("maximumImageCount", translate("generation.videoConstraintRangeOrder"));
     if (mode === "text-to-video" && (minimumImages !== 0 || maximumImages !== 0)
         || mode === "first-last-frame-to-video" && (minimumImages !== 2 || maximumImages !== 2)
@@ -93,12 +101,20 @@ export function readVideoGenerationConstraintIssue(input: VideoConstraintInput):
         const maximum = billingMaximum ? Math.min(constraints.maximumDurationSeconds!, billingMaximum) : constraints.maximumDurationSeconds!;
         const seconds = Number(input.seconds ?? config.videoSeconds);
         if (!Number.isSafeInteger(seconds) || seconds < minimum || seconds > maximum) return translate("generation.videoConstraintDurationRange", { minimum, maximum, current: String(input.seconds ?? config.videoSeconds) });
-        const size = input.size ?? config.size;
-        if (!constraints.supportedAspectRatios!.includes(size)) return translate("generation.videoConstraintAspectRatio", { supported: constraints.supportedAspectRatios!.map((ratio) => ratio === "auto" ? translate("generation.videoConstraintAutomatic") : ratio).join("、"), current: size });
+        if (mode !== "video-upscale") {
+            const size = input.size ?? config.size;
+            if (!constraints.supportedAspectRatios!.includes(size)) return translate("generation.videoConstraintAspectRatio", { supported: constraints.supportedAspectRatios!.map((ratio) => ratio === "auto" ? translate("generation.videoConstraintAutomatic") : ratio).join("、"), current: size });
+        }
     }
     const images = input.imageCount ?? 0;
     const videos = input.videoCount ?? 0;
     const audios = input.audioCount ?? 0;
+    if (mode === "video-upscale") {
+        if (images > 0 || audios > 0 || videos > 1 || !input.addingReferences && input.requireReferences !== false && videos !== 1) {
+            return translate("generation.videoUpscaleRequiresExactlyOneVideo");
+        }
+        return "";
+    }
     if (images > constraints.maximumImageCount! || !input.addingReferences && input.requireReferences !== false && images < constraints.minimumImageCount!) return translate("generation.videoConstraintImageRange", { minimum: constraints.minimumImageCount!, maximum: constraints.maximumImageCount!, current: images });
     if (mode === "reference-to-video") {
         if (videos > constraints.maximumVideoCount!) return translate("generation.videoConstraintVideoMaximum", { maximum: constraints.maximumVideoCount!, current: videos });

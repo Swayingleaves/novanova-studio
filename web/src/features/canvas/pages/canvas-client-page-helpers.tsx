@@ -4,7 +4,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { BookOpenText, ChevronRight, Clapperboard, GripVertical, ImageIcon, List, LoaderCircle, Video } from "lucide-react";
+import { BookOpenText, ChevronRight, Clapperboard, GripVertical, ImageIcon, List, LoaderCircle, Plus, Video } from "lucide-react";
 import { listSkills, type SkillOption } from "@/services/api/server";
 
 import type { CanvasTheme, CanvasBackgroundMode } from "@/shared/lib/canvas-theme";
@@ -150,6 +150,35 @@ export function CanvasLoadingShell() {
                 <div className="size-8 rounded-md bg-current opacity-10" />
             </div>
         </main>
+    );
+}
+
+/** 画布为空时展示居中极简引导提示，不拦截拖拽、缩放或右键操作。 */
+export function CanvasEmptyHint() {
+    const translate = useTranslation();
+    const theme = useCanvasTheme();
+
+    return (
+        <div className="pointer-events-none absolute inset-0 z-10 flex select-none items-center justify-center px-6">
+            <div className="flex max-w-md flex-col items-center text-center">
+                <div
+                    className="grid size-14 place-items-center rounded-full border border-dashed"
+                    style={{
+                        borderColor: theme.node.stroke,
+                        background: theme.node.fill,
+                        color: theme.node.muted,
+                    }}
+                >
+                    <Plus className="size-5" strokeWidth={1.75} aria-hidden="true" />
+                </div>
+                <p className="mt-3.5 text-sm font-medium" style={{ color: theme.node.muted }}>
+                    {translate("canvas.emptyCanvasHintTitle")}
+                </p>
+                <p className="mt-1.5 text-xs leading-relaxed" style={{ color: theme.node.faint }}>
+                    {translate("canvas.emptyCanvasHintDescription")}
+                </p>
+            </div>
+        </div>
     );
 }
 

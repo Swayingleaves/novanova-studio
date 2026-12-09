@@ -138,21 +138,58 @@ class AgentScopeModelFactoryTest {
         AgentScopeModelFactory factory = new AgentScopeModelFactory(null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
 
         GenerateOptions nanaEnabled = configuredOptions(factory.createModel(channel("nana", "deepseek-chat"), true, "high"));
+        GenerateOptions nanaDefault = configuredOptions(factory.createModel(channel("nana", "deepseek-chat"), true, "default"));
         GenerateOptions nanaDisabled = configuredOptions(factory.createModel(channel("nana", "deepseek-chat"), false, "high"));
         Assertions.assertEquals("enabled", ((java.util.Map<?, ?>) nanaEnabled.getAdditionalBodyParams().get("thinking")).get("type"));
         Assertions.assertEquals("high", nanaEnabled.getReasoningEffort());
+        Assertions.assertEquals("enabled", ((java.util.Map<?, ?>) nanaDefault.getAdditionalBodyParams().get("thinking")).get("type"));
+        Assertions.assertNull(nanaDefault.getReasoningEffort());
         Assertions.assertEquals("disabled", ((java.util.Map<?, ?>) nanaDisabled.getAdditionalBodyParams().get("thinking")).get("type"));
         Assertions.assertNull(nanaDisabled.getReasoningEffort());
 
-        GenerateOptions geminiEnabled = defaultOptions(factory.createModel(channel("gemini", "gemini-2.5-pro"), true, "max"), GeminiChatModel.class);
+        GenerateOptions geminiDefault = defaultOptions(factory.createModel(channel("gemini", "gemini-2.5-pro"), true, "default"), GeminiChatModel.class);
+        GenerateOptions geminiLow = defaultOptions(factory.createModel(channel("gemini", "gemini-2.5-pro"), true, "low"), GeminiChatModel.class);
+        GenerateOptions geminiMedium = defaultOptions(factory.createModel(channel("gemini", "gemini-2.5-pro"), true, "medium"), GeminiChatModel.class);
+        GenerateOptions geminiHigh = defaultOptions(factory.createModel(channel("gemini", "gemini-2.5-pro"), true, "high"), GeminiChatModel.class);
+        GenerateOptions geminiMax = defaultOptions(factory.createModel(channel("gemini", "gemini-2.5-pro"), true, "max"), GeminiChatModel.class);
         GenerateOptions geminiDisabled = defaultOptions(factory.createModel(channel("gemini", "gemini-2.5-pro"), false, "max"), GeminiChatModel.class);
-        Assertions.assertEquals(24576, geminiEnabled.getThinkingBudget());
+        Assertions.assertNull(geminiDefault.getThinkingBudget());
+        Assertions.assertEquals(2048, geminiLow.getThinkingBudget());
+        Assertions.assertEquals(8192, geminiMedium.getThinkingBudget());
+        Assertions.assertEquals(16384, geminiHigh.getThinkingBudget());
+        Assertions.assertEquals(24576, geminiMax.getThinkingBudget());
         Assertions.assertNull(geminiDisabled.getThinkingBudget());
 
-        GenerateOptions anthropicEnabled = defaultOptions(factory.createModel(channel("anthropic", "claude-sonnet-4"), true, "high"), AnthropicChatModel.class);
+        GenerateOptions anthropicLow = defaultOptions(factory.createModel(channel("anthropic", "claude-sonnet-4"), true, "low"), AnthropicChatModel.class);
+        GenerateOptions anthropicMedium = defaultOptions(factory.createModel(channel("anthropic", "claude-sonnet-4"), true, "medium"), AnthropicChatModel.class);
+        GenerateOptions anthropicHigh = defaultOptions(factory.createModel(channel("anthropic", "claude-sonnet-4"), true, "high"), AnthropicChatModel.class);
+        GenerateOptions anthropicMax = defaultOptions(factory.createModel(channel("anthropic", "claude-sonnet-4"), true, "max"), AnthropicChatModel.class);
         GenerateOptions anthropicDisabled = defaultOptions(factory.createModel(channel("anthropic", "claude-sonnet-4"), false, "high"), AnthropicChatModel.class);
-        Assertions.assertEquals(8192, ((java.util.Map<?, ?>) anthropicEnabled.getAdditionalBodyParams().get("thinking")).get("budget_tokens"));
+        Assertions.assertEquals(2048, ((java.util.Map<?, ?>) anthropicLow.getAdditionalBodyParams().get("thinking")).get("budget_tokens"));
+        Assertions.assertEquals(4096, ((java.util.Map<?, ?>) anthropicMedium.getAdditionalBodyParams().get("thinking")).get("budget_tokens"));
+        Assertions.assertEquals(8192, ((java.util.Map<?, ?>) anthropicHigh.getAdditionalBodyParams().get("thinking")).get("budget_tokens"));
+        Assertions.assertEquals(16384, ((java.util.Map<?, ?>) anthropicMax.getAdditionalBodyParams().get("thinking")).get("budget_tokens"));
         Assertions.assertFalse(anthropicDisabled.getAdditionalBodyParams().containsKey("thinking"));
+    }
+
+    /**
+     * OpenRouter 渠道应按统一档位映射为 reasoning 对象（default 传 enabled=true，其余透传 effort）。
+     */
+    @Test
+    void shouldMapOpenRouterReasoningAcrossAllEffortLevels() throws Exception {
+        AiProviderAdapterRegistry adapterRegistry = mock(AiProviderAdapterRegistry.class);
+        when(adapterRegistry.normalizeApiFormat("openrouter")).thenReturn("openrouter");
+        AgentScopeModelFactory factory = new AgentScopeModelFactory(null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
+
+        GenerateOptions orDefault = configuredOptions(factory.createModel(channel("openrouter", "openai/o4-mini"), true, "default"));
+        GenerateOptions orLow = configuredOptions(factory.createModel(channel("openrouter", "openai/o4-mini"), true, "low"));
+        GenerateOptions orMedium = configuredOptions(factory.createModel(channel("openrouter", "openai/o4-mini"), true, "medium"));
+        GenerateOptions orMax = configuredOptions(factory.createModel(channel("openrouter", "openai/o4-mini"), true, "max"));
+
+        Assertions.assertEquals(Boolean.TRUE, ((java.util.Map<?, ?>) orDefault.getAdditionalBodyParams().get("reasoning")).get("enabled"));
+        Assertions.assertEquals("low", ((java.util.Map<?, ?>) orLow.getAdditionalBodyParams().get("reasoning")).get("effort"));
+        Assertions.assertEquals("medium", ((java.util.Map<?, ?>) orMedium.getAdditionalBodyParams().get("reasoning")).get("effort"));
+        Assertions.assertEquals("max", ((java.util.Map<?, ?>) orMax.getAdditionalBodyParams().get("reasoning")).get("effort"));
     }
 
     /**

@@ -1,4 +1,5 @@
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
+import type { TokenUsageSummary } from "@/shared/lib/token-billing";
 import { serverGet, serverPost, type ServerAiTask } from "./server";
 import type { VideoCompositionTask } from "./video-composition";
 import type {
@@ -125,7 +126,7 @@ export function getComicDramaShotDeleteImpact(projectId: string, shotId: string)
     return serverPost<{ shotId: string; affectedMediaCount: number; mediaIds: string[]; requiresConfirmation: boolean }>(`${COMIC_DRAMA_PATH}/getShotDeleteImpact`, { projectId, shotId });
 }
 
-export function composeComicDramaPrompt(projectId: string, shotId: string, model: string, expectedPricingRevision: number, confirmed: true) {
+export function composeComicDramaPrompt(projectId: string, shotId: string, model: string, expectedPricingRevision?: number, confirmed: true = true) {
     return serverPost<ComicDramaPromptVersion>(`${COMIC_DRAMA_PATH}/composePrompt`, { projectId, shotId, model, expectedPricingRevision, confirmed });
 }
 
@@ -134,33 +135,12 @@ export type ComicDramaComposePromptsResult = {
     failedShotIds: string[];
     failureMessage: string;
     chargedCredits: CreditAmount;
+    tokenUsage?: TokenUsageSummary;
 };
 
 /** 批量合成并采用多个镜头的最终提示词，服务端并发请求模型。 */
-export function composeComicDramaPrompts(input: { projectId: string; expectedRevision: number; shotIds: string[]; model: string; expectedPricingRevision: number; confirmed: true }) {
+export function composeComicDramaPrompts(input: { projectId: string; expectedRevision: number; shotIds: string[]; model: string; expectedPricingRevision?: number; confirmed: true }) {
     return serverPost<ComicDramaComposePromptsResult>(`${COMIC_DRAMA_PATH}/composePrompts`, input);
-}
-
-/** 漫剧最终提示词专项价格，未配置时积分为空。 */
-export type ComicDramaFinalPromptPricing = {
-    modelConfigId: string;
-    model: string;
-    displayName: string;
-    credits?: CreditAmount | null;
-    revision: number;
-    editable: boolean;
-};
-
-export function getComicDramaFinalPromptPricing() {
-    return serverGet<ComicDramaFinalPromptPricing[]>("/admin/comicDramaFinalPrompt/getPricing");
-}
-
-export function saveComicDramaFinalPromptPricing(modelConfigId: string, expectedRevision: number, credits: CreditAmount) {
-    return serverPost<ComicDramaFinalPromptPricing>("/admin/comicDramaFinalPrompt/savePricing", { modelConfigId, expectedRevision, credits });
-}
-
-export function getComicDramaFinalPromptUnitPrice(model: string) {
-    return serverPost<{ unitPrice?: CreditAmount | null; revision: number }>(`${COMIC_DRAMA_PATH}/getFinalPromptUnitPrice`, { model });
 }
 
 export function saveComicDramaPrompt(
@@ -198,7 +178,7 @@ export function estimateComicDramaGeneration(input: { projectId: string; targetT
 }
 
 export function createComicDramaGenerationTask(input: { projectId: string; expectedRevision: number; targetType: string; targetIds: string[]; model: string; settings: Record<string, unknown>; confirmed: true }) {
-    return serverPost<{ mediaResults: ComicDramaMediaResult[]; taskCount: number }>(`${COMIC_DRAMA_PATH}/createGenerationTask`, input);
+    return serverPost<{ mediaResults: ComicDramaMediaResult[]; taskCount: number; chargedCredits: CreditAmount }>(`${COMIC_DRAMA_PATH}/createGenerationTask`, input);
 }
 
 export function listComicDramaMedia(projectId: string, filters: { shotId?: string; assetId?: string } = {}) {
@@ -280,6 +260,40 @@ export function chatComicDramaAgent(input: {
     return serverPost<ComicDramaAgentChatResponse>(`${COMIC_DRAMA_PATH}/agent/chat`, input);
 }
 
+/** 启动漫剧制片助手流式 ReAct 对话。 */
+export function chatComicDramaAgentStream(input: {
+    projectId: string;
+    episodeId?: string;
+    selectedShotId?: string;
+    mentionedShotIds?: string[];
+    message: string;
+    model?: string;
+    skillIds?: number[];
+}) {
+    return serverPost<{ sessionId: string; requestId: string; status: string }>(`${COMIC_DRAMA_PATH}/agent/chatStream`, input);
+}
+
+/** 提交漫剧制片助手 ask_user_questions 回答，从断点恢复继续。 */
+export function submitComicDramaQuestionAnswers(input: {
+    projectId: string;
+    sessionId: string;
+    callId: string;
+    skipped?: boolean;
+    answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>;
+    episodeId?: string;
+    selectedShotId?: string;
+    mentionedShotIds?: string[];
+    model?: string;
+    skillIds?: number[];
+}) {
+    return serverPost<{ sessionId: string; requestId: string; status: string }>(`${COMIC_DRAMA_PATH}/agent/submitQuestionAnswers`, input);
+}
+
+/** 取消正在执行的漫剧制片助手流式对话。 */
+export function cancelComicDramaAgentChat(projectId: string, sessionId: string) {
+    return serverPost<void>(`${COMIC_DRAMA_PATH}/agent/cancelChat`, { projectId, sessionId });
+}
+
 /** 重置当前项目的制片助手会话。 */
 export function resetComicDramaAgentSession(projectId: string) {
     return serverPost<ComicDramaAgentHistoryResponse>(`${COMIC_DRAMA_PATH}/agent/resetSession`, { projectId });
@@ -310,7 +324,6 @@ export function startComicDramaPipeline(input: {
     rhythm?: string;
     videoSize?: string;
     videoResolution?: string;
-    expectedPricingRevision?: number;
     confirmed: true;
 }) {
     return serverPost<ComicDramaEpisodePipeline>(`${COMIC_DRAMA_PATH}/pipeline/start`, input);

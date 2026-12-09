@@ -46,9 +46,8 @@ class AgentScopeAgentFactoryTest {
         when(promptService.get(PromptTemplateType.AGENT_IMAGE)).thenReturn("图片Agent模板");
         when(promptService.get(PromptTemplateType.AGENT_VIDEO)).thenReturn("视频Agent模板");
         AgentThinkingEventMiddleware thinkingEventMiddleware = mock(AgentThinkingEventMiddleware.class);
-        DramaReplyStreamMiddleware dramaReplyStreamMiddleware = mock(DramaReplyStreamMiddleware.class);
         CreationReplyStreamMiddleware creationReplyStreamMiddleware = mock(CreationReplyStreamMiddleware.class);
-        AgentScopeAgentFactory factory = new AgentScopeAgentFactory(promptService, thinkingEventMiddleware, dramaReplyStreamMiddleware, creationReplyStreamMiddleware);
+        AgentScopeAgentFactory factory = new AgentScopeAgentFactory(promptService, thinkingEventMiddleware, creationReplyStreamMiddleware);
         Model model = mock(Model.class);
         when(model.getModelName()).thenReturn("test-model");
 
@@ -77,7 +76,7 @@ class AgentScopeAgentFactoryTest {
     void shouldAcceptMaterialThroughBuiltInStructuredOutputTool() {
         SystemPromptTemplateService promptService = mock(SystemPromptTemplateService.class);
         when(promptService.get(PromptTemplateType.AGENT_SCRIPT)).thenReturn("剧本Agent模板");
-        AgentScopeAgentFactory factory = new AgentScopeAgentFactory(promptService, null, null, null);
+        AgentScopeAgentFactory factory = new AgentScopeAgentFactory(promptService, null, null);
         Model model = mock(Model.class);
         when(model.getModelName()).thenReturn("兼容文本模型");
         when(model.getContextWindowSize()).thenReturn(128_000);

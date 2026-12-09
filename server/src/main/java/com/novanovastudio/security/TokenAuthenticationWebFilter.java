@@ -69,10 +69,12 @@ public class TokenAuthenticationWebFilter implements WebFilter {
             PathPatternParser.defaultInstance.parse("/api/v1/platform/listNavigationMenuConfigs"),
             PathPatternParser.defaultInstance.parse("/api/v1/platform/getVideoExportSettings"),
             PathPatternParser.defaultInstance.parse("/api/v1/platform/getClientDownloadSettings"),
+            PathPatternParser.defaultInstance.parse("/api/v1/platform/getSiteSettings"),
             PathPatternParser.defaultInstance.parse("/api/v1/team/getPublicTeam"),
             PathPatternParser.defaultInstance.parse("/api/v1/payment/alipay/notify"),
             PathPatternParser.defaultInstance.parse("/api/v1/payment/wechat/notify"),
-            PathPatternParser.defaultInstance.parse("/api/v1/payment/alipay/return")
+            PathPatternParser.defaultInstance.parse("/api/v1/payment/alipay/return"),
+            PathPatternParser.defaultInstance.parse("/api/v1/storage/local/read/**")
     );
 
     /** 对外用户信息接口使用独立访问令牌，不能按本站登录令牌解析 */

@@ -22,12 +22,16 @@ public final class VideoGenerationMode {
     /** 首尾帧原生视频模式。 */
     public static final String FIRST_LAST_FRAME_TO_VIDEO = "first-last-frame-to-video";
 
+    /** 视频超分模式。 */
+    public static final String VIDEO_UPSCALE = "video-upscale";
+
     /** 所有支持的视频生成模式。 */
     private static final Set<String> SUPPORTED_VALUES = Set.of(
             TEXT_TO_VIDEO,
             IMAGE_TO_VIDEO,
             REFERENCE_TO_VIDEO,
-            FIRST_LAST_FRAME_TO_VIDEO
+            FIRST_LAST_FRAME_TO_VIDEO,
+            VIDEO_UPSCALE
     );
 
     /**

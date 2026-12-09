@@ -1,0 +1,48 @@
+import { serverGet, serverPost } from "./server";
+
+export type FooterLinkItem = {
+    label: string;
+    url: string | null;
+    iconUrl: string | null;
+    qrCodeUrl: string | null;
+};
+
+export type FooterLinkGroup = {
+    title: string;
+    items: FooterLinkItem[];
+};
+
+export type SiteSettings = {
+    creditStoreUrl: string | null;
+    brandName: string;
+    brandLogoUrl: string | null;
+    brandIntroduction: string;
+    githubUrl: string | null;
+    icpRecordNumber: string | null;
+    footerBrandText: string;
+    footerCopyrightText: string;
+    footerLinkGroups: FooterLinkGroup[];
+};
+
+export type SaveHeaderFooterSettingsRequest = {
+    brandName: string;
+    brandLogoUrl: string | null;
+    brandIntroduction: string;
+    githubUrl: string | null;
+    icpRecordNumber: string | null;
+    footerBrandText: string;
+    footerCopyrightText: string;
+    footerLinkGroups: FooterLinkGroup[];
+};
+
+/** 读取平台站点配置（发卡网地址、站点品牌、页头 GitHub 仓库与页脚文案），公开接口且未登录也可访问。 */
+export const getSiteSettings = () =>
+    serverGet<SiteSettings>("/platform/getSiteSettings", { auth: false, scope: "platform" });
+
+/** 平台管理员保存发卡网配置。 */
+export const saveCreditStoreSettings = (creditStoreUrl: string | null) =>
+    serverPost<SiteSettings>("/admin/platform/saveCreditStoreSettings", { creditStoreUrl });
+
+/** 平台管理员保存页头与页尾配置。 */
+export const saveHeaderFooterSettings = (settings: SaveHeaderFooterSettingsRequest) =>
+    serverPost<SiteSettings>("/admin/platform/saveHeaderFooterSettings", settings);

@@ -1,4 +1,6 @@
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
+import type { TokenUsageSummary } from "@/shared/lib/token-billing";
+import type { AgentTimelineItem, SuspendedQuestionPayload } from "@/features/canvas/api/agent";
 import type { EpisodeDetail, EpisodeSummary, ProductionReadiness, ScriptCharacter, ScriptLocation, ScriptProjectDetail, ScriptScene } from "@/features/script/types";
 
 /** 漫剧生产阶段。 */
@@ -56,10 +58,16 @@ export type ComicDramaAgentAppliedEdit = { shotId: string; shotNumber: number; u
 /** 制片助手提出的待确认动作建议。 */
 export type ComicDramaAgentActionSuggestion = { actionType: "oneClickEpisode" | "splitEpisode" | "generateAssets" | "composePrompts" | "generateVideos" | "exportVideo"; label: string; description: string; shotIds: string[] };
 /** 制片助手单轮对话响应。 */
-export type ComicDramaAgentChatResponse = { sessionId: string; messageId: string; reply: string; appliedEdits: ComicDramaAgentAppliedEdit[]; suggestions: ComicDramaAgentActionSuggestion[]; workspaceChanged: boolean };
+export type ComicDramaAgentChatResponse = { sessionId: string; messageId: string; reply: string; appliedEdits: ComicDramaAgentAppliedEdit[]; suggestions: ComicDramaAgentActionSuggestion[]; workspaceChanged: boolean; tokenUsage?: TokenUsageSummary };
 /** 制片助手历史会话消息。 */
 export type ComicDramaAgentHistoryMessage = { id: string; role: "user" | "assistant"; text: string; meta?: string | null; createdAt?: string };
 /** 制片助手历史会话响应。 */
-export type ComicDramaAgentHistoryResponse = { sessionId: string; messages: ComicDramaAgentHistoryMessage[]; skillIds?: number[] };
+export type ComicDramaAgentHistoryResponse = {
+    sessionId: string;
+    messages: ComicDramaAgentHistoryMessage[];
+    skillIds?: number[];
+    timeline?: AgentTimelineItem[];
+    suspendedQuestion?: SuspendedQuestionPayload | null;
+};
 /** 单集一键出集流水线记录。 */
 export type ComicDramaEpisodePipeline = { id: string; projectId: string; episodeId?: string | null; executionMode: "review" | "auto"; currentStep: string; status: "idle" | "running" | "paused" | "completed" | "failed" | "canceled"; config: Record<string, unknown>; progress: Record<string, unknown>; errorMessage: string; createdAt?: string; updatedAt?: string };

@@ -151,7 +151,7 @@ public class NovelAdaptationRunner {
     }
 
     /**
-     * 记录失败原因并退还未结算的调用积分，取消流程已处理的失败不再重复退款。
+     * 记录失败原因；按Token实时扣费场景下已发生的扣费不再退回，仅保存失败状态。
      *
      * @param jobId String 任务标识
      * @param error Throwable 失败原因
@@ -163,26 +163,10 @@ public class NovelAdaptationRunner {
         return jobRepository.find(jobId).flatMap(job -> {
             if (!"running".equals(job.status())) return Mono.<Void>empty();
             String message = truncate(error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage());
-            // 草稿保存和进度更新之间可能发生中断，结算以真实持久化的成功批次为准。
-            return transactionalOperator.transactional(novelAdaptationRepository.listCheckpoints(jobId).count().flatMap(completed ->
-                    jobRepository.finish(jobId, "failed", message, completed.intValue())
-                            .flatMap(finished -> finished
-                                    ? jobRepository.find(jobId).flatMap(this::refundUnsettled) : Mono.<Void>empty())));
+            return novelAdaptationRepository.listCheckpoints(jobId).count()
+                    .flatMap(completed -> jobRepository.finish(jobId, "failed", message, completed.intValue()))
+                    .then();
         });
-    }
-
-    /** 退还未结算的调用积分。 */
-    private Mono<Void> refundUnsettled(NovelAdaptationJobRepository.Job job) {
-        BigDecimal credits = refundableCredits(job);
-        if (CreditAmounts.of(credits).compareTo(CreditAmounts.of(0)) <= 0) return Mono.empty();
-        return creditService.refundOperation(job.userId(), NovelAdaptationService.chargeOperationId(job), NovelAdaptationService.OPERATION_NAME, credits);
-    }
-
-    /** 按单次调用价格计算未结算部分应退积分。 */
-    private BigDecimal refundableCredits(NovelAdaptationJobRepository.Job job) {
-        if (job.estimatedCalls() <= 0) return BigDecimal.ZERO;
-        BigDecimal perCall = CreditAmounts.divide(job.credits(), job.estimatedCalls());
-        return CreditAmounts.multiply(perCall, Math.max(0, job.estimatedCalls() - job.settledCalls()));
     }
 
     /** 截断失败原因，避免超出列长度。 */

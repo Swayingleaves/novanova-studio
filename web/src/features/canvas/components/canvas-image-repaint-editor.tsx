@@ -171,14 +171,14 @@ export const CanvasImageRepaintEditor = forwardRef<CanvasImageRepaintHandle, {
             if (target instanceof Element && target.closest("input,textarea,select,[contenteditable='true']")) return;
             const key = event.key.toLowerCase();
             const primary = event.ctrlKey || event.metaKey;
-            if (primary && !event.alt && key === "z") {
+            if (primary && !event.altKey && key === "z") {
                 event.preventDefault();
                 event.stopPropagation();
                 if (event.shiftKey) redoRef.current();
                 else undoRef.current();
                 return;
             }
-            if (primary && !event.alt && key === "y") {
+            if (primary && !event.altKey && key === "y") {
                 event.preventDefault();
                 event.stopPropagation();
                 redoRef.current();

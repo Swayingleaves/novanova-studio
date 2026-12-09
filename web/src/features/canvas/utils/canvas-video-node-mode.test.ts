@@ -220,3 +220,14 @@ test("设定卡节点接入文生视频节点时切换为图生视频且只计�
     });
     assert.deepEqual(refCounts.connected, { image: 2, video: 0, audio: 1 });
 });
+
+test("超分模式不参与自动切换", () => {
+    const sourceVideo = createVideoWithSource("video-1");
+    const targetVideo = createTargetVideo("video-upscale-node", "video-upscale");
+    const nodes: CanvasNode[] = [sourceVideo, targetVideo];
+
+    const result = synchronizeVideoNodeGenerationModes(nodes, [createCanvasConnection("conn-1", sourceVideo.id, targetVideo.id)]);
+
+    assert.equal(readVideoMode(result.nodes, "video-upscale-node"), "video-upscale");
+    assert.equal(result.nodes, nodes);
+});

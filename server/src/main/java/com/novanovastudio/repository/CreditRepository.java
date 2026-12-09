@@ -22,20 +22,24 @@ import reactor.core.publisher.Mono;
 @Repository
 public class CreditRepository {
 
-    /** 生成任务实际消耗的基础查询条件 */
+    /** 生成任务与文本Token实际消耗的基础查询条件 */
     private static final String CONSUMPTION_QUERY = """
             FROM user_credit_transactions credit_transactions
-            JOIN ai_generation_tasks tasks ON tasks.id = credit_transactions.task_id
+            LEFT JOIN ai_generation_tasks tasks ON tasks.id = credit_transactions.task_id
             JOIN users users ON users.id = credit_transactions.user_id
-            WHERE credit_transactions.transaction_type = 'task_charge'
+            WHERE (
+                (credit_transactions.transaction_type = 'task_charge'
+                  AND tasks.id IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM user_credit_transactions refunded_transactions
+                      WHERE refunded_transactions.task_id = credit_transactions.task_id
+                        AND refunded_transactions.transaction_type = 'task_refund'
+                  ))
+                OR credit_transactions.transaction_type = 'token_charge'
+            )
               AND credit_transactions.created_at >= :startAt
               AND credit_transactions.created_at < :endAt
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM user_credit_transactions refunded_transactions
-                  WHERE refunded_transactions.task_id = credit_transactions.task_id
-                    AND refunded_transactions.transaction_type = 'task_refund'
-              )
             """;
 
     /** 数据库客户端 */
@@ -132,6 +136,47 @@ public class CreditRepository {
                 .map((row, metadata) -> row.get("credit_balance", BigDecimal.class))
                 .one();
 
+        });
+    }
+
+    /**
+     * 查询当前可扣减（未冻结）的钱包余额。
+     *
+     * @param userId Long 用户ID
+     * @return Mono<BigDecimal> 可用余额，账户不存在或已冻结时为空
+     */
+    public Mono<BigDecimal> getWritableCreditBalance(Long userId) {
+        return Mono.deferContextual(context -> {
+            long walletTeamId = context.getOrDefault(TeamScope.WALLET_KEY, 0L);
+            return databaseClient.sql("SELECT credit_balance FROM user_credit_accounts WHERE user_id = :userId AND team_id = :walletTeamId AND NOT frozen")
+                    .bind("walletTeamId", walletTeamId)
+                    .bind("userId", userId)
+                    .map((row, metadata) -> row.get("credit_balance", BigDecimal.class))
+                    .one();
+        });
+    }
+
+    /**
+     * 汇总已过期但尚未结算清理的批次剩余额度。
+     *
+     * @param userId Long 用户ID
+     * @param now OffsetDateTime 判定时刻
+     * @return Mono<BigDecimal> 未结算的过期积分总额
+     */
+    public Mono<BigDecimal> sumExpiredUnsettledGrants(Long userId, OffsetDateTime now) {
+        return Mono.deferContextual(context -> {
+            long walletTeamId = context.getOrDefault(TeamScope.WALLET_KEY, 0L);
+            return databaseClient.sql("""
+                    SELECT COALESCE(SUM(remaining_amount), 0) AS expired_amount
+                    FROM user_credit_grants
+                    WHERE user_id = :userId AND team_id = :walletTeamId
+                      AND remaining_amount > 0 AND expires_at <= :now
+                    """)
+                    .bind("walletTeamId", walletTeamId)
+                    .bind("userId", userId)
+                    .bind("now", now)
+                    .map((row, metadata) -> row.get("expired_amount", BigDecimal.class))
+                    .one();
         });
     }
 
@@ -516,6 +561,69 @@ public class CreditRepository {
     }
 
     /**
+     * 写入或按同一 billing_reference 合并更新文本模型按 Token 计费流水（单回合/单任务归并为 1 条流水）。
+     *
+     * @param userId Long 用户ID
+     * @param billingReference String 唯一或回合级合并计费引用
+     * @param changeAmount BigDecimal 本次变动金额（负数）
+     * @param balanceAfter BigDecimal 本次变动后余额
+     * @param reason String 合并后的流水原因
+     * @param generationSource String 生成来源
+     * @param modelName String 模型名称
+     * @param modelConfigId String 模型配置标识
+     * @param inputTokens long 本次输入 Token 数
+     * @param outputTokens long 本次输出 Token 数
+     * @param cachedTokens long 本次缓存命中输入 Token 数
+     * @param tokenEstimated boolean 是否由字符估算
+     * @return Mono<Long> 新建或更新后的流水ID
+     */
+    public Mono<Long> createTokenChargeTransaction(Long userId, String billingReference, BigDecimal changeAmount,
+                                                   BigDecimal balanceAfter, String reason, String generationSource,
+                                                   String modelName, String modelConfigId,
+                                                   long inputTokens, long outputTokens, long cachedTokens,
+                                                   boolean tokenEstimated) {
+        return Mono.deferContextual(context -> {
+            long walletTeamId = context.getOrDefault(TeamScope.WALLET_KEY, 0L);
+            DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                    INSERT INTO user_credit_transactions(team_id, wallet_team_id, beneficiary_team_id, user_id,
+                        transaction_type, generation_source, model_name, resource_id,
+                        input_tokens, output_tokens, cached_tokens, token_estimated,
+                        billing_reference, change_amount, balance_after, reason)
+                    VALUES (current_team_id(), :walletTeamId, :walletTeamId, :userId,
+                        'token_charge', :generationSource, :modelName, :resourceId,
+                        :inputTokens, :outputTokens, :cachedTokens, :tokenEstimated,
+                        :billingReference, :changeAmount, :balanceAfter, :reason)
+                    ON CONFLICT (billing_reference) WHERE billing_reference IS NOT NULL
+                    DO UPDATE SET
+                        change_amount = user_credit_transactions.change_amount + EXCLUDED.change_amount,
+                        balance_after = EXCLUDED.balance_after,
+                        input_tokens = COALESCE(user_credit_transactions.input_tokens, 0) + COALESCE(EXCLUDED.input_tokens, 0),
+                        output_tokens = COALESCE(user_credit_transactions.output_tokens, 0) + COALESCE(EXCLUDED.output_tokens, 0),
+                        cached_tokens = COALESCE(user_credit_transactions.cached_tokens, 0) + COALESCE(EXCLUDED.cached_tokens, 0),
+                        token_estimated = COALESCE(user_credit_transactions.token_estimated, false) OR COALESCE(EXCLUDED.token_estimated, false),
+                        reason = EXCLUDED.reason,
+                        created_at = CURRENT_TIMESTAMP
+                    RETURNING id
+                    """)
+                    .bind("walletTeamId", walletTeamId)
+                    .bind("userId", userId)
+                    .bind("modelName", modelName == null ? "" : modelName)
+                    .bind("resourceId", modelConfigId == null ? "" : modelConfigId)
+                    .bind("inputTokens", inputTokens)
+                    .bind("outputTokens", outputTokens)
+                    .bind("cachedTokens", cachedTokens)
+                    .bind("tokenEstimated", tokenEstimated)
+                    .bind("billingReference", billingReference)
+                    .bind("changeAmount", changeAmount)
+                    .bind("balanceAfter", balanceAfter)
+                    .bind("reason", reason);
+            return R2dbcBindings.bindNullable(spec, "generationSource", generationSource, String.class)
+                    .map((row, metadata) -> row.get("id", Long.class))
+                    .one();
+        });
+    }
+
+    /**
      * 创建不关联生成任务的业务积分流水并抢占幂等键。
      * <p>
      * 分镜等同步 Agent 操作没有独立任务表，使用稳定操作标识写入原因字段，并在同一事务中取得 PostgreSQL 事务级咨询锁，
@@ -667,9 +775,10 @@ public class CreditRepository {
      */
     public Flux<CreditDtos.CreditDistributionItem> listGenerationTypeDistribution(CreditConsumptionQuery query) {
         String sql = """
-                SELECT tasks.task_type AS name, SUM(-credit_transactions.change_amount) AS consumed_credits
+                SELECT CASE WHEN credit_transactions.transaction_type = 'token_charge' THEN 'text' ELSE tasks.task_type END AS name,
+                       SUM(-credit_transactions.change_amount) AS consumed_credits
                 """ + consumptionQuery(query) + """
-                GROUP BY tasks.task_type
+                GROUP BY CASE WHEN credit_transactions.transaction_type = 'token_charge' THEN 'text' ELSE tasks.task_type END
                 ORDER BY consumed_credits DESC, name ASC
                 """;
         return bindConsumptionQuery(databaseClient.sql(sql), query)
@@ -686,9 +795,10 @@ public class CreditRepository {
      */
     public Flux<CreditDtos.CreditDistributionItem> listModelDistribution(CreditConsumptionQuery query) {
         String sql = """
-                SELECT COALESCE(NULLIF(tasks.model, ''), '未记录模型') AS name, SUM(-credit_transactions.change_amount) AS consumed_credits
+                SELECT COALESCE(NULLIF(credit_transactions.model_name, ''), NULLIF(tasks.model, ''), '未记录模型') AS name,
+                       SUM(-credit_transactions.change_amount) AS consumed_credits
                 """ + consumptionQuery(query) + """
-                GROUP BY COALESCE(NULLIF(tasks.model, ''), '未记录模型')
+                GROUP BY COALESCE(NULLIF(credit_transactions.model_name, ''), NULLIF(tasks.model, ''), '未记录模型')
                 ORDER BY consumed_credits DESC, name ASC
                 """;
         return bindConsumptionQuery(databaseClient.sql(sql), query)
@@ -772,8 +882,12 @@ public class CreditRepository {
                        credit_transactions.reason,
                        credit_transactions.invited_user_id,
                        credit_transactions.created_at,
-                       tasks.task_type AS generation_type,
-                       tasks.model AS model
+                       credit_transactions.input_tokens,
+                       credit_transactions.output_tokens,
+                       credit_transactions.cached_tokens,
+                       credit_transactions.token_estimated,
+                       COALESCE(tasks.task_type, CASE WHEN credit_transactions.transaction_type = 'token_charge' THEN 'text' ELSE NULL END) AS generation_type,
+                       COALESCE(NULLIF(credit_transactions.model_name, ''), tasks.model) AS model
                 """ + adminTransactionQuery(query) + """
                 ORDER BY credit_transactions.created_at DESC, credit_transactions.id DESC
                 LIMIT :limit OFFSET :offset
@@ -803,7 +917,11 @@ public class CreditRepository {
                             row.get("reason", String.class),
                             row.get("balance_after", BigDecimal.class),
                             row.get("invited_user_id", Long.class),
-                            row.get("created_at", OffsetDateTime.class).toString());
+                            row.get("created_at", OffsetDateTime.class).toString(),
+                            row.get("input_tokens", Long.class),
+                            row.get("output_tokens", Long.class),
+                            row.get("cached_tokens", Long.class),
+                            row.get("token_estimated", Boolean.class));
                 })
                 .all();
     }
@@ -833,7 +951,7 @@ public class CreditRepository {
             sql.append(" AND credit_transactions.user_id = :userId\n");
         }
         if (query.generationType() != null) {
-            sql.append(" AND tasks.task_type = :generationType\n");
+            sql.append(" AND (CASE WHEN credit_transactions.transaction_type = 'token_charge' THEN 'text' ELSE tasks.task_type END) = :generationType\n");
         }
         return sql.toString();
     }
@@ -881,7 +999,19 @@ public class CreditRepository {
                                   OffsetDateTime endAt,
                                   String direction,
                                   String source,
-                                  String keyword) {
+                                  String keyword,
+                                  boolean excludeToken) {
+        /** 保留八参数兼容构造方式，默认不排除 Token 消耗流水。 */
+        public UserCreditQuery(Long userId,
+                               LocalDate startDate,
+                               LocalDate endDate,
+                               OffsetDateTime startAt,
+                               OffsetDateTime endAt,
+                               String direction,
+                               String source,
+                               String keyword) {
+            this(userId, startDate, endDate, startAt, endAt, direction, source, keyword, false);
+        }
     }
 
     /** 用户统一积分明细基础查询条件。 */
@@ -946,9 +1076,14 @@ public class CreditRepository {
                     .append("WHERE refunded_transactions.task_id = credit_transactions.task_id ")
                     .append("AND refunded_transactions.transaction_type = 'task_refund'))\n");
         }
+        if (query.excludeToken()) {
+            sql.append(" AND credit_transactions.transaction_type <> 'token_charge'\n");
+        }
         if (query.source() != null) {
             if ("image".equals(query.source()) || "video".equals(query.source())) {
                 sql.append(" AND tasks.task_type = :source\n");
+            } else if ("text".equals(query.source())) {
+                sql.append(" AND credit_transactions.transaction_type = 'token_charge'\n");
             } else {
                 sql.append(" AND credit_transactions.transaction_type = :source\n");
             }
@@ -973,7 +1108,7 @@ public class CreditRepository {
         if (query.keyword() != null) {
             boundSpec = boundSpec.bind("keyword", "%" + query.keyword() + "%");
         }
-        return query.source() == null ? boundSpec : boundSpec.bind("source", query.source());
+        return (query.source() == null || "text".equals(query.source())) ? boundSpec : boundSpec.bind("source", query.source());
     }
 
     /**
@@ -994,8 +1129,12 @@ public class CreditRepository {
                        credit_transactions.reason,
                        credit_transactions.invited_user_id,
                        credit_transactions.created_at,
-                       tasks.task_type AS generation_type,
-                       tasks.model AS model
+                       credit_transactions.input_tokens,
+                       credit_transactions.output_tokens,
+                       credit_transactions.cached_tokens,
+                       credit_transactions.token_estimated,
+                       COALESCE(tasks.task_type, CASE WHEN credit_transactions.transaction_type = 'token_charge' THEN 'text' ELSE NULL END) AS generation_type,
+                       COALESCE(NULLIF(credit_transactions.model_name, ''), tasks.model) AS model
                 """ + userTransactionQuery(query) + """
                 ORDER BY credit_transactions.created_at DESC, credit_transactions.id DESC
                 LIMIT :limit OFFSET :offset
@@ -1016,7 +1155,11 @@ public class CreditRepository {
                             row.get("reason", String.class),
                             row.get("balance_after", BigDecimal.class),
                             row.get("invited_user_id", Long.class),
-                            row.get("created_at", OffsetDateTime.class).toString());
+                            row.get("created_at", OffsetDateTime.class).toString(),
+                            row.get("input_tokens", Long.class),
+                            row.get("output_tokens", Long.class),
+                            row.get("cached_tokens", Long.class),
+                            row.get("token_estimated", Boolean.class));
                 })
                 .all();
     }

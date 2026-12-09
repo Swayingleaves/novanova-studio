@@ -2,6 +2,8 @@
 
 import { creditText } from "@/shared/lib/credit-amounts";
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
+import { createTextBillingConfiguration, DEFAULT_STORY_BIBLE_CAPACITY, formatTextBillingRate, normalizeTextBillingConfiguration } from "@/shared/lib/token-billing";
+import { findOffPeakPricingIssue, TextOffPeakPricingEditor } from "./text-off-peak-pricing-editor";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 import { currentLanguageTag } from "@/features/locale/translate";
@@ -9,9 +11,9 @@ import { currentLanguageTag } from "@/features/locale/translate";
 import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
-import { Alert, App, Button, Checkbox, Form, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tabs } from "antd";
+import { Alert, App, Button, Checkbox, Collapse, Form, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tabs } from "antd";
 import { nanoid } from "nanoid";
-import { AudioLines, Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, Image, Info, Monitor, Pencil, Plus, RefreshCw, Search, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi, X } from "lucide-react";
+import { AudioLines, Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, CreditCard, Image, Info, LayoutTemplate, Monitor, Pencil, Plus, RefreshCw, Search, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi, X } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { canManageCurrentSpace, useTeamStore } from "@/features/team/stores/use-team-store";
@@ -41,7 +43,7 @@ import {
 } from "@/features/settings/stores/use-config-store";
 import { createVideoGenerationCapabilityOptions, DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS, resolveBillingMaximumDurationSeconds, UNLIMITED_VIDEO_DURATION_SECONDS, VIDEO_GENERATION_CAPABILITY_OPTIONS, VIDEO_RESOLUTION_OPTIONS, createVideoBillingConfiguration } from "@/features/generation/lib/video-billing";
 import { isObjectStorageReady, objectStorageReadyMessage, testObjectStorageUpload } from "@/features/storage/services/object-storage";
-import { isReasoningEffortDisabled, reasoningEffortOptions, supportsThinkingConfiguration } from "@/features/settings/lib/model-thinking-configuration";
+import { DEFAULT_REASONING_EFFORT, isReasoningEffortDisabled, reasoningEffortOptions, supportsThinkingConfiguration, type ReasoningEffort } from "@/features/settings/lib/model-thinking-configuration";
 import {
     createChannel,
     createModelConfig,
@@ -96,9 +98,31 @@ import { saveExternalLinkConfig } from "@/services/api/external-link";
 import { useExternalLinkStore } from "@/features/external-link/stores/use-external-link-store";
 import { getVideoExportSettings, saveVideoExportSettings } from "@/services/api/video-export-settings";
 import { getClientDownloadSettings, saveClientDownloadSettings, type ClientDownloadSettings } from "@/services/api/client-download-settings";
+import { getSiteSettings, saveCreditStoreSettings, saveHeaderFooterSettings, type SaveHeaderFooterSettingsRequest } from "@/services/api/site-settings";
+import { DEFAULT_SITE_SETTINGS, normalizeSiteSettings, useSiteSettingsStore } from "@/features/site-settings/stores/use-site-settings-store";
+import { HomepageFooter, resolveSafeFooterAssetSrc } from "@/features/homepage/components/homepage-footer";
+import { uploadImage } from "@/features/storage/services/image-storage";
+import { platformBrand as defaultPlatformBrand } from "@/features/team/space-brand";
+import {
+    FOOTER_GROUP_LIMIT,
+    FOOTER_ITEMS_PER_GROUP_LIMIT,
+    FooterLinkGroupsEditor,
+    sanitizeFooterLinkGroupsForSave,
+    validateFooterLinkGroups,
+    type FooterLinkValidationIssue,
+} from "./footer-link-groups-editor";
 import { useVideoExportSettingsStore } from "@/features/comic-drama/stores/use-video-export-settings-store";
 
-export type ConfigurationTabKey = "channels" | "models" | "credits" | "creditProducts" | "invitationReward" | "checkIn" | "firstPurchaseBonus" | "objectStorage" | "timeouts" | "modelStats" | "community" | "externalLink" | "videoExport" | "clientDownload";
+export type ConfigurationTabKey = "channels" | "models" | "credits" | "creditProducts" | "invitationReward" | "checkIn" | "firstPurchaseBonus" | "objectStorage" | "timeouts" | "modelStats" | "community" | "externalLink" | "videoExport" | "clientDownload" | "creditStore" | "headerFooter";
+
+const isValidHttpUrl = (value: string) => {
+    try {
+        const url = new URL(value);
+        return url.protocol === "http:" || url.protocol === "https:";
+    } catch {
+        return false;
+    }
+};
 
 const defaultTimeoutSettings = (): TimeoutSettings => ({
     aiRequestBodyTimeoutSeconds: 60,
@@ -276,6 +300,12 @@ const createObjectStorageProviderOptions = (translator: typeof translate = trans
         },
         value: "cloudflareR2",
     },
+    {
+        get label() {
+            return translator("appShell.localStorage");
+        },
+        value: "localStorage",
+    },
 ];
 
 const createQiniuRegionOptions = (translator: typeof translate = translate) => [
@@ -367,6 +397,16 @@ const createObjectStorageProviderFields = (
             return translator("appShell.enterACloudflareR2PublicURL");
         },
     },
+    localStorage: {
+        accessKeyLabel: "",
+        secretKeyLabel: "",
+        bucketPlaceholder: "",
+        regionLabel: "",
+        regionPlaceholder: "",
+        get publicBaseUrlExtra() {
+            return translator("appShell.localStoragePublicUrlExtra");
+        },
+    },
 });
 
 export type SystemConfigurationHandle = {
@@ -442,6 +482,30 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
     const [draftModelStatsDays, setDraftModelStatsDays] = useState<number>(3);
     const [clientDownloadBaseline, setClientDownloadBaseline] = useState<ClientDownloadSettings>({ macIntelUrl: null, macAppleSiliconUrl: null, windowsUrl: null });
     const [draftClientDownload, setDraftClientDownload] = useState<ClientDownloadSettings>({ macIntelUrl: null, macAppleSiliconUrl: null, windowsUrl: null });
+    const [creditStoreBaselineUrl, setCreditStoreBaselineUrl] = useState<string>("");
+    const [draftCreditStoreUrl, setDraftCreditStoreUrl] = useState<string>("");
+    const [headerFooterBaseline, setHeaderFooterBaseline] = useState<SaveHeaderFooterSettingsRequest>({
+        brandName: DEFAULT_SITE_SETTINGS.brandName,
+        brandLogoUrl: null,
+        brandIntroduction: "",
+        githubUrl: null,
+        icpRecordNumber: null,
+        footerBrandText: DEFAULT_SITE_SETTINGS.footerBrandText,
+        footerCopyrightText: DEFAULT_SITE_SETTINGS.footerCopyrightText,
+        footerLinkGroups: [],
+    });
+    const [draftHeaderFooter, setDraftHeaderFooter] = useState<SaveHeaderFooterSettingsRequest>({
+        brandName: DEFAULT_SITE_SETTINGS.brandName,
+        brandLogoUrl: null,
+        brandIntroduction: "",
+        githubUrl: null,
+        icpRecordNumber: null,
+        footerBrandText: DEFAULT_SITE_SETTINGS.footerBrandText,
+        footerCopyrightText: DEFAULT_SITE_SETTINGS.footerCopyrightText,
+        footerLinkGroups: [],
+    });
+    const brandLogoInputRef = useRef<HTMLInputElement>(null);
+    const [uploadingBrandLogo, setUploadingBrandLogo] = useState(false);
     const [editingModelConfig, setEditingModelConfig] = useState<ServerModelConfig | null>(null);
     const [modelPicker, setModelPicker] = useState<{ capability: ModelCapability; mode: "options" | "default" } | null>(null);
     const [editingCustomBodyParameters, setEditingCustomBodyParameters] = useState("{}");
@@ -517,8 +581,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             useTeamStore.getState().team ? Promise.resolve({ enabled: true }) : getVideoExportSettings(),
             useTeamStore.getState().team ? Promise.resolve({ macIntelUrl: null, macAppleSiliconUrl: null, windowsUrl: null }) : getClientDownloadSettings(),
             useTeamStore.getState().team ? Promise.resolve({ successRateWindowDays: 3 }) : getModelStatsSettings(),
+            useTeamStore.getState().team ? Promise.resolve(DEFAULT_SITE_SETTINGS) : getSiteSettings(),
         ])
-            .then(([, , creditSettings, invitationRewardSettings, checkInSettings, firstPurchaseBonusSettings, , , timeoutSettings, videoExportSettings, clientDownloadSettings, modelStatsSettings]) => {
+            .then(([, , creditSettings, invitationRewardSettings, checkInSettings, firstPurchaseBonusSettings, , , timeoutSettings, videoExportSettings, clientDownloadSettings, modelStatsSettings, siteSettings]) => {
                 if (!active) return;
                 resetAllDrafts();
                 setCreditBaseline(creditSettings.initialCredits);
@@ -547,6 +612,24 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                     : 3;
                 setModelStatsBaselineDays(windowDays);
                 setDraftModelStatsDays(windowDays);
+                const normalizedSite = normalizeSiteSettings(siteSettings);
+                if (!useTeamStore.getState().team) {
+                    useSiteSettingsStore.getState().setSettings(normalizedSite);
+                }
+                setCreditStoreBaselineUrl(normalizedSite.creditStoreUrl || "");
+                setDraftCreditStoreUrl(normalizedSite.creditStoreUrl || "");
+                const headerFooterSnapshot: SaveHeaderFooterSettingsRequest = {
+                    brandName: normalizedSite.brandName,
+                    brandLogoUrl: normalizedSite.brandLogoUrl,
+                    brandIntroduction: normalizedSite.brandIntroduction,
+                    githubUrl: normalizedSite.githubUrl,
+                    icpRecordNumber: normalizedSite.icpRecordNumber,
+                    footerBrandText: normalizedSite.footerBrandText,
+                    footerCopyrightText: normalizedSite.footerCopyrightText,
+                    footerLinkGroups: normalizedSite.footerLinkGroups,
+                };
+                setHeaderFooterBaseline(headerFooterSnapshot);
+                setDraftHeaderFooter(headerFooterSnapshot);
                 setDraftsReady(true);
             })
             .catch((error) => {
@@ -587,9 +670,20 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         (draftClientDownload.macIntelUrl?.trim() || null) !== (clientDownloadBaseline.macIntelUrl?.trim() || null) ||
         (draftClientDownload.macAppleSiliconUrl?.trim() || null) !== (clientDownloadBaseline.macAppleSiliconUrl?.trim() || null) ||
         (draftClientDownload.windowsUrl?.trim() || null) !== (clientDownloadBaseline.windowsUrl?.trim() || null);
+    const creditStoreDirty = draftCreditStoreUrl.trim() !== creditStoreBaselineUrl.trim();
+    const headerFooterDirty =
+        draftHeaderFooter.brandName.trim() !== headerFooterBaseline.brandName.trim() ||
+        (draftHeaderFooter.brandLogoUrl?.trim() || null) !== (headerFooterBaseline.brandLogoUrl?.trim() || null) ||
+        draftHeaderFooter.brandIntroduction.trim() !== headerFooterBaseline.brandIntroduction.trim() ||
+        (draftHeaderFooter.githubUrl?.trim() || null) !== (headerFooterBaseline.githubUrl?.trim() || null) ||
+        (draftHeaderFooter.icpRecordNumber?.trim() || null) !== (headerFooterBaseline.icpRecordNumber?.trim() || null) ||
+        draftHeaderFooter.footerBrandText.trim() !== headerFooterBaseline.footerBrandText.trim() ||
+        draftHeaderFooter.footerCopyrightText.trim() !== headerFooterBaseline.footerCopyrightText.trim() ||
+        JSON.stringify(sanitizeFooterLinkGroupsForSave(draftHeaderFooter.footerLinkGroups)) !==
+            JSON.stringify(sanitizeFooterLinkGroupsForSave(headerFooterBaseline.footerLinkGroups));
     const editingModelBaseline = editingModelConfig && draftModelConfigs.find((item) => item.id === editingModelConfig.id);
     const modelEditorDirty = Boolean(editingModelConfig && (!sameValue(editingModelConfig, editingModelBaseline) || editingCustomBodyParameters !== JSON.stringify(editingModelBaseline?.customBodyParameters || {}, null, 2)));
-    const hasUnsavedChanges = channelsDirty || modelConfigsDirty || objectStoragesDirty || creditsDirty || invitationRewardDirty || checkInDirty || firstPurchaseBonusDirty || communityDirty || externalLinkDirty || timeoutDirty || modelStatsDirty || videoExportDirty || clientDownloadDirty || modelEditorDirty;
+    const hasUnsavedChanges = channelsDirty || modelConfigsDirty || objectStoragesDirty || creditsDirty || invitationRewardDirty || checkInDirty || firstPurchaseBonusDirty || communityDirty || externalLinkDirty || timeoutDirty || modelStatsDirty || videoExportDirty || clientDownloadDirty || creditStoreDirty || headerFooterDirty || modelEditorDirty;
     const isSaving = Boolean(savingTab);
     useConfigurationLeaveGuard(draftsReady && hasUnsavedChanges);
 
@@ -863,6 +957,15 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             message.error(customVideoConfigurationIssue(invalid)!.message);
             return;
         }
+        for (const configuration of draftModelConfigs) {
+            if (configuration.modelType !== "text") continue;
+            const issue = findOffPeakPricingIssue(configuration.textBillingConfiguration);
+            if (issue) {
+                openModelConfigEditor(configuration);
+                message.error(issue);
+                return;
+            }
+        }
         const baselineById = new Map(modelConfigBaseline.map((configItem) => [configItem.id, configItem]));
         // 未修改的旧失效配置不阻塞其他模型，新增、修改或设置默认时仍必须校验依赖。
         const blockingIssues = blockingModelConfigDependencyIssues(channelBaseline, draftModelConfigs, modelConfigBaseline, sameModelConfigForUpdate);
@@ -896,6 +999,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                         customBodyParameters: normalizedConfig.customBodyParameters,
                         videoBillingConfiguration: normalizedConfig.videoBillingConfiguration,
                         imageBillingConfiguration: normalizedConfig.imageBillingConfiguration,
+                        textBillingConfiguration: normalizedConfig.textBillingConfiguration,
                         displayName: normalizedConfig.displayName,
                         modelIcon: normalizedConfig.modelIcon,
                         description: normalizedConfig.description ?? null,
@@ -930,6 +1034,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                         customBodyParameters: normalizedConfig.customBodyParameters,
                         videoBillingConfiguration: normalizedConfig.videoBillingConfiguration,
                         imageBillingConfiguration: normalizedConfig.imageBillingConfiguration,
+                        textBillingConfiguration: normalizedConfig.textBillingConfiguration,
                         displayName: normalizedConfig.displayName,
                         modelIcon: normalizedConfig.modelIcon,
                         description: normalizedConfig.description ?? null,
@@ -1169,6 +1274,119 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             message.success(translate("administration.clientDownloadSettingsSaved"));
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("administration.clientDownloadSettingsSaveFailed"));
+        } finally {
+            setSavingTab("");
+        }
+    };
+
+    const saveCreditStoreConfigSettings = async () => {
+        const trimmedUrl = draftCreditStoreUrl.trim();
+        if (trimmedUrl && !isValidHttpUrl(trimmedUrl)) {
+            message.error(translate("administration.creditStoreUrlInvalid"));
+            return;
+        }
+        setSavingTab("creditStore");
+        try {
+            const saved = normalizeSiteSettings(await saveCreditStoreSettings(trimmedUrl || null));
+            useSiteSettingsStore.getState().setSettings(saved);
+            setCreditStoreBaselineUrl(saved.creditStoreUrl || "");
+            setDraftCreditStoreUrl(saved.creditStoreUrl || "");
+            message.success(translate("administration.creditStoreSaved"));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : translate("administration.creditStoreSaveFailed"));
+        } finally {
+            setSavingTab("");
+        }
+    };
+
+    const footerValidationMessage = (issue: FooterLinkValidationIssue) => {
+        if (issue === "groupLimit") {
+            return translate("administration.footerLinkGroupLimitError", { value0: FOOTER_GROUP_LIMIT });
+        }
+        if (issue === "itemLimit") {
+            return translate("administration.footerLinkItemLimitError", { value0: FOOTER_ITEMS_PER_GROUP_LIMIT });
+        }
+        const keys: Record<Exclude<FooterLinkValidationIssue, "groupLimit" | "itemLimit">, string> = {
+            groupTitleRequired: "administration.footerLinkGroupTitleRequired",
+            groupTitleTooLong: "administration.footerLinkGroupTitleTooLong",
+            itemLabelRequired: "administration.footerLinkItemLabelRequired",
+            itemLabelTooLong: "administration.footerLinkItemLabelTooLong",
+            urlTooLong: "administration.footerLinkUrlTooLong",
+            urlInvalid: "administration.footerLinkUrlInvalid",
+            iconUrlTooLong: "administration.footerLinkIconUrlTooLong",
+            iconUrlInvalid: "administration.footerLinkIconUrlInvalid",
+            qrCodeUrlTooLong: "administration.footerLinkQrCodeUrlTooLong",
+            qrCodeUrlInvalid: "administration.footerLinkQrCodeUrlInvalid",
+        };
+        return translate(keys[issue]);
+    };
+
+    const handleBrandLogoFileSelected = async (file: File | undefined) => {
+        if (!file) return;
+        setUploadingBrandLogo(true);
+        try {
+            const uploaded = await uploadImage(file);
+            setDraftHeaderFooter((current) => ({ ...current, brandLogoUrl: uploaded.url }));
+        } catch (error) {
+            message.error(
+                error instanceof Error ? error.message : translate("administration.footerLinkImageUploadFailed"),
+            );
+        } finally {
+            setUploadingBrandLogo(false);
+        }
+    };
+
+    const saveHeaderFooterConfigSettings = async () => {
+        const brandName = draftHeaderFooter.brandName.trim();
+        if (!brandName) {
+            message.error(translate("administration.brandNameRequired"));
+            return;
+        }
+        const brandLogoUrl = draftHeaderFooter.brandLogoUrl?.trim() || null;
+        if (brandLogoUrl && !resolveSafeFooterAssetSrc(brandLogoUrl)) {
+            message.error(translate("administration.brandLogoUrlInvalid"));
+            return;
+        }
+        const githubUrl = draftHeaderFooter.githubUrl?.trim() || null;
+        if (githubUrl && !isValidHttpUrl(githubUrl)) {
+            message.error(translate("administration.githubUrlInvalid"));
+            return;
+        }
+        const footerGroupsIssue = validateFooterLinkGroups(draftHeaderFooter.footerLinkGroups);
+        if (footerGroupsIssue) {
+            message.error(footerValidationMessage(footerGroupsIssue));
+            return;
+        }
+        setSavingTab("headerFooter");
+        try {
+            const saved = normalizeSiteSettings(
+                await saveHeaderFooterSettings({
+                    brandName,
+                    brandLogoUrl,
+                    brandIntroduction: draftHeaderFooter.brandIntroduction.trim(),
+                    githubUrl,
+                    icpRecordNumber: draftHeaderFooter.icpRecordNumber?.trim() || null,
+                    footerBrandText: draftHeaderFooter.footerBrandText.trim(),
+                    footerCopyrightText: draftHeaderFooter.footerCopyrightText.trim(),
+                    footerLinkGroups: sanitizeFooterLinkGroupsForSave(draftHeaderFooter.footerLinkGroups),
+                }),
+            );
+            useSiteSettingsStore.getState().setSettings(saved);
+            const nextHeaderFooter: SaveHeaderFooterSettingsRequest = {
+                brandName: saved.brandName,
+                brandLogoUrl: saved.brandLogoUrl,
+                brandIntroduction: saved.brandIntroduction,
+                githubUrl: saved.githubUrl,
+                icpRecordNumber: saved.icpRecordNumber,
+                footerBrandText: saved.footerBrandText,
+                footerCopyrightText: saved.footerCopyrightText,
+                footerLinkGroups: saved.footerLinkGroups,
+            };
+            setHeaderFooterBaseline(nextHeaderFooter);
+            setDraftHeaderFooter(nextHeaderFooter);
+            message.success(translate("administration.headerFooterSaved"));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : translate("administration.headerFooterSaveFailed"));
         } finally {
             setSavingTab("");
         }
@@ -1965,7 +2183,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                         <div className="min-w-0 flex-1">
                                             <div className="flex items-center gap-2 text-sm font-semibold">
                                                 <CloudUpload className="size-4" />
-                                                {translate("appShell.cloudStorage")}
+                                                {translate("appShell.objectStorage_2caed1")}
                                             </div>
                                             <div className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.keysAreEncryptedOnTheServerDefaultStorageIs")}</div>
                                         </div>
@@ -2029,36 +2247,44 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                     }
                                                                 />
                                                             </Form.Item>
-                                                            <Form.Item label={translate("appShell.storageDirectory")} extra={translate("appShell.uploadKeyDirectoryImagesOrVideosDateFilename")} className="mb-0">
+                                                            <Form.Item
+                                                                label={translate("appShell.storageDirectory")}
+                                                                extra={translate(storage.provider === "localStorage" ? "appShell.localStorageDirectoryExtra" : "appShell.uploadKeyDirectoryImagesOrVideosDateFilename")}
+                                                                className={storage.provider === "localStorage" ? "mb-0 md:col-span-2" : "mb-0"}
+                                                            >
                                                                 <Input value={storage.directory} placeholder="novanova-studio" disabled={isSaving} onChange={(event) => updateDraftObjectStorage(storage.id, { directory: event.target.value })} />
                                                             </Form.Item>
-                                                            <Form.Item label={providerFields.accessKeyLabel} className="mb-0">
-                                                                <Input value={storage.accessKey} autoComplete="off" disabled={isSaving} onChange={(event) => updateDraftObjectStorage(storage.id, { accessKey: event.target.value })} />
-                                                            </Form.Item>
-                                                            <Form.Item label={providerFields.secretKeyLabel} className="mb-0">
-                                                                <Input.Password value={storage.secretKey} autoComplete="new-password" disabled={isSaving} onChange={(event) => updateDraftObjectStorage(storage.id, { secretKey: event.target.value })} />
-                                                            </Form.Item>
-                                                            <Form.Item label="Bucket" className="mb-0">
-                                                                <Input value={storage.bucket} placeholder={providerFields.bucketPlaceholder} disabled={isSaving} onChange={(event) => updateDraftObjectStorage(storage.id, { bucket: event.target.value })} />
-                                                            </Form.Item>
-                                                            <Form.Item label={providerFields.regionLabel} className="mb-0">
-                                                                {storage.provider === "qiniuKodo" ? (
-                                                                    <Select
-                                                                        value={storage.region || undefined}
-                                                                        options={createQiniuRegionOptions(translate)}
-                                                                        placeholder={providerFields.regionPlaceholder}
-                                                                        disabled={isSaving}
-                                                                        onChange={(region) => updateDraftObjectStorage(storage.id, { region })}
-                                                                    />
-                                                                ) : (
-                                                                    <Input
-                                                                        value={storage.region}
-                                                                        placeholder={providerFields.regionPlaceholder}
-                                                                        disabled={isSaving}
-                                                                        onChange={(event) => updateDraftObjectStorage(storage.id, { region: event.target.value })}
-                                                                    />
-                                                                )}
-                                                            </Form.Item>
+                                                            {storage.provider === "localStorage" ? null : (
+                                                                <>
+                                                                    <Form.Item label={providerFields.accessKeyLabel} className="mb-0">
+                                                                        <Input value={storage.accessKey} autoComplete="off" disabled={isSaving} onChange={(event) => updateDraftObjectStorage(storage.id, { accessKey: event.target.value })} />
+                                                                    </Form.Item>
+                                                                    <Form.Item label={providerFields.secretKeyLabel} className="mb-0">
+                                                                        <Input.Password value={storage.secretKey} autoComplete="new-password" disabled={isSaving} onChange={(event) => updateDraftObjectStorage(storage.id, { secretKey: event.target.value })} />
+                                                                    </Form.Item>
+                                                                    <Form.Item label="Bucket" className="mb-0">
+                                                                        <Input value={storage.bucket} placeholder={providerFields.bucketPlaceholder} disabled={isSaving} onChange={(event) => updateDraftObjectStorage(storage.id, { bucket: event.target.value })} />
+                                                                    </Form.Item>
+                                                                    <Form.Item label={providerFields.regionLabel} className="mb-0">
+                                                                        {storage.provider === "qiniuKodo" ? (
+                                                                            <Select
+                                                                                value={storage.region || undefined}
+                                                                                options={createQiniuRegionOptions(translate)}
+                                                                                placeholder={providerFields.regionPlaceholder}
+                                                                                disabled={isSaving}
+                                                                                onChange={(region) => updateDraftObjectStorage(storage.id, { region })}
+                                                                            />
+                                                                        ) : (
+                                                                            <Input
+                                                                                value={storage.region}
+                                                                                placeholder={providerFields.regionPlaceholder}
+                                                                                disabled={isSaving}
+                                                                                onChange={(event) => updateDraftObjectStorage(storage.id, { region: event.target.value })}
+                                                                            />
+                                                                        )}
+                                                                    </Form.Item>
+                                                                </>
+                                                            )}
                                                             {storage.provider === "aliyunOss" || storage.provider === "cloudflareR2" ? (
                                                                 <Form.Item label="Endpoint" extra={translate(storage.provider === "cloudflareR2" ? "appShell.enterACloudflareR2Endpoint" : "appShell.enterAnOSSEndpointIncludingHttpOrHttps")} className="mb-0 md:col-span-2">
                                                                     <Input
@@ -2072,7 +2298,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                             <Form.Item label={translate("appShell.publicURL")} required={storage.provider === "qiniuKodo" || storage.provider === "cloudflareR2"} extra={providerFields.publicBaseUrlExtra} className="mb-0 md:col-span-2">
                                                                 <Input
                                                                     value={storage.publicBaseUrl}
-                                                                    placeholder="https://cdn.example.com"
+                                                                    placeholder={storage.provider === "localStorage" ? "https://your-domain.com" : "https://cdn.example.com"}
                                                                     disabled={isSaving}
                                                                     onChange={(event) => updateDraftObjectStorage(storage.id, { publicBaseUrl: event.target.value })}
                                                                 />
@@ -2294,7 +2520,280 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                 </Form>
                             ),
                         },
-                    ].filter((item) => !team || !["credits", "creditProducts", "invitationReward", "checkIn", "firstPurchaseBonus", "community", "externalLink", "timeouts", "modelStats", "videoExport", "clientDownload"].includes(item.key))}
+                        {
+                            key: "creditStore",
+                            label: translate("administration.creditStoreConfig"),
+                            children: (
+                                <Form layout="vertical" requiredMark={false} className="max-w-2xl">
+                                    <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                        <div className="flex items-center gap-2 text-sm font-semibold">
+                                            <CreditCard className="size-4" aria-hidden="true" />
+                                            {translate("administration.creditStoreConfig")}
+                                        </div>
+                                        <div className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">{translate("administration.creditStoreConfigHint")}</div>
+                                        <div className="mt-4">
+                                            <Form.Item
+                                                label={<span className="block">{translate("administration.creditStoreUrl")}</span>}
+                                                extra={translate("administration.creditStoreUrlHint")}
+                                                className="mb-0"
+                                            >
+                                                <Input
+                                                    maxLength={1024}
+                                                    allowClear
+                                                    placeholder="https://..."
+                                                    value={draftCreditStoreUrl}
+                                                    disabled={isSaving}
+                                                    onChange={(event) => setDraftCreditStoreUrl(event.target.value)}
+                                                />
+                                            </Form.Item>
+                                        </div>
+                                        <Button
+                                            type="primary"
+                                            className="mt-5"
+                                            disabled={!creditStoreDirty || isSaving}
+                                            loading={savingTab === "creditStore"}
+                                            onClick={() => void saveCreditStoreConfigSettings()}
+                                        >
+                                            {translate("appShell.save")}
+                                        </Button>
+                                    </div>
+                                </Form>
+                            ),
+                        },
+                        {
+                            key: "headerFooter",
+                            label: translate("administration.headerFooterConfig"),
+                            children: (
+                                <Form layout="vertical" requiredMark={false} className="max-w-3xl">
+                                    <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                        <div className="flex items-center gap-2 text-sm font-semibold">
+                                            <LayoutTemplate className="size-4" aria-hidden="true" />
+                                            {translate("administration.headerFooterConfig")}
+                                        </div>
+                                        <div className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">{translate("administration.headerFooterConfigHint")}</div>
+
+                                        <input
+                                            ref={brandLogoInputRef}
+                                            type="file"
+                                            accept="image/*"
+                                            hidden
+                                            onChange={(event) => {
+                                                const file = event.target.files?.[0];
+                                                event.target.value = "";
+                                                void handleBrandLogoFileSelected(file);
+                                            }}
+                                        />
+
+                                        <div className="mt-5 border-t border-[var(--studio-line)] pt-4">
+                                            <div className="mb-3 text-xs font-semibold uppercase tracking-wide text-[var(--studio-muted)]">
+                                                {translate("administration.brandSettingsSection")}
+                                            </div>
+                                            <div className="space-y-4">
+                                                <Form.Item
+                                                    label={<span className="block">{translate("administration.brandNameLabel")}</span>}
+                                                    extra={translate("administration.brandNameHint")}
+                                                    className="mb-0"
+                                                >
+                                                    <Input
+                                                        maxLength={100}
+                                                        placeholder={translate("administration.brandNamePlaceholder")}
+                                                        value={draftHeaderFooter.brandName}
+                                                        disabled={isSaving}
+                                                        onChange={(event) =>
+                                                            setDraftHeaderFooter((current) => ({
+                                                                ...current,
+                                                                brandName: event.target.value,
+                                                            }))
+                                                        }
+                                                    />
+                                                </Form.Item>
+                                                <Form.Item
+                                                    label={<span className="block">{translate("administration.brandLogoUrlLabel")}</span>}
+                                                    extra={translate("administration.brandLogoUrlHint")}
+                                                    className="mb-0"
+                                                >
+                                                    <div className="flex items-center gap-2.5">
+                                                        <div className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-md border border-[var(--studio-line)] bg-[var(--studio-panel)] p-1">
+                                                            <img
+                                                                src={
+                                                                    resolveSafeFooterAssetSrc(draftHeaderFooter.brandLogoUrl) ||
+                                                                    defaultPlatformBrand.logoUrl
+                                                                }
+                                                                alt=""
+                                                                aria-hidden="true"
+                                                                className="size-full object-contain"
+                                                            />
+                                                        </div>
+                                                        <Space.Compact className="flex-1">
+                                                            <Input
+                                                                maxLength={1024}
+                                                                allowClear
+                                                                placeholder={translate("administration.brandLogoUrlPlaceholder")}
+                                                                value={draftHeaderFooter.brandLogoUrl || ""}
+                                                                disabled={isSaving || uploadingBrandLogo}
+                                                                onChange={(event) =>
+                                                                    setDraftHeaderFooter((current) => ({
+                                                                        ...current,
+                                                                        brandLogoUrl: event.target.value || null,
+                                                                    }))
+                                                                }
+                                                            />
+                                                            <Button
+                                                                icon={<Upload className="size-3.5" />}
+                                                                loading={uploadingBrandLogo}
+                                                                disabled={isSaving}
+                                                                onClick={() => brandLogoInputRef.current?.click()}
+                                                            >
+                                                                {translate("administration.brandLogoUploadButton")}
+                                                            </Button>
+                                                        </Space.Compact>
+                                                    </div>
+                                                </Form.Item>
+                                                <Form.Item
+                                                    label={<span className="block">{translate("administration.brandIntroductionLabel")}</span>}
+                                                    extra={translate("administration.brandIntroductionHint")}
+                                                    className="mb-0"
+                                                >
+                                                    <Input
+                                                        maxLength={300}
+                                                        allowClear
+                                                        placeholder={translate("administration.brandIntroductionPlaceholder")}
+                                                        value={draftHeaderFooter.brandIntroduction}
+                                                        disabled={isSaving}
+                                                        onChange={(event) =>
+                                                            setDraftHeaderFooter((current) => ({
+                                                                ...current,
+                                                                brandIntroduction: event.target.value,
+                                                            }))
+                                                        }
+                                                    />
+                                                </Form.Item>
+                                            </div>
+                                        </div>
+
+                                        <div className="mt-5 border-t border-[var(--studio-line)] pt-4">
+                                            <div className="mb-3 text-xs font-semibold uppercase tracking-wide text-[var(--studio-muted)]">
+                                                {translate("administration.headerSettingsSection")}
+                                            </div>
+                                            <Form.Item
+                                                label={<span className="block">{translate("administration.githubUrlLabel")}</span>}
+                                                extra={translate("administration.githubUrlHint")}
+                                                className="mb-0"
+                                            >
+                                                <Input
+                                                    maxLength={1024}
+                                                    allowClear
+                                                    placeholder="https://github.com/Swayingleaves/novanova-studio"
+                                                    value={draftHeaderFooter.githubUrl || ""}
+                                                    disabled={isSaving}
+                                                    onChange={(event) =>
+                                                        setDraftHeaderFooter((current) => ({ ...current, githubUrl: event.target.value || null }))
+                                                    }
+                                                />
+                                            </Form.Item>
+                                        </div>
+
+                                        <div className="mt-5 border-t border-[var(--studio-line)] pt-4">
+                                            <div className="mb-3 text-xs font-semibold uppercase tracking-wide text-[var(--studio-muted)]">
+                                                {translate("administration.footerSettingsSection")}
+                                            </div>
+                                            <div className="space-y-4">
+                                                <Form.Item
+                                                    label={<span className="block">{translate("administration.icpRecordNumberLabel")}</span>}
+                                                    extra={translate("administration.icpRecordNumberHint")}
+                                                    className="mb-0"
+                                                >
+                                                    <Input
+                                                        maxLength={128}
+                                                        allowClear
+                                                        placeholder={translate("administration.icpRecordNumberPlaceholder")}
+                                                        value={draftHeaderFooter.icpRecordNumber || ""}
+                                                        disabled={isSaving}
+                                                        onChange={(event) =>
+                                                            setDraftHeaderFooter((current) => ({
+                                                                ...current,
+                                                                icpRecordNumber: event.target.value || null,
+                                                            }))
+                                                        }
+                                                    />
+                                                </Form.Item>
+                                                <div className="grid gap-4 md:grid-cols-2">
+                                                    <Form.Item
+                                                        label={<span className="block">{translate("administration.footerBrandTextLabel")}</span>}
+                                                        extra={translate("administration.footerBrandTextHint")}
+                                                        className="mb-0"
+                                                    >
+                                                        <Input
+                                                            maxLength={200}
+                                                            allowClear
+                                                            placeholder={translate("administration.footerBrandTextPlaceholder")}
+                                                            value={draftHeaderFooter.footerBrandText}
+                                                            disabled={isSaving}
+                                                            onChange={(event) =>
+                                                                setDraftHeaderFooter((current) => ({
+                                                                    ...current,
+                                                                    footerBrandText: event.target.value,
+                                                                }))
+                                                            }
+                                                        />
+                                                    </Form.Item>
+                                                    <Form.Item
+                                                        label={<span className="block">{translate("administration.footerCopyrightTextLabel")}</span>}
+                                                        extra={translate("administration.footerCopyrightTextHint")}
+                                                        className="mb-0"
+                                                    >
+                                                        <Input
+                                                            maxLength={200}
+                                                            allowClear
+                                                            placeholder={translate("administration.footerCopyrightTextPlaceholder")}
+                                                            value={draftHeaderFooter.footerCopyrightText}
+                                                            disabled={isSaving}
+                                                            onChange={(event) =>
+                                                                setDraftHeaderFooter((current) => ({
+                                                                    ...current,
+                                                                    footerCopyrightText: event.target.value,
+                                                                }))
+                                                            }
+                                                        />
+                                                    </Form.Item>
+                                                </div>
+                                                <FooterLinkGroupsEditor
+                                                    groups={draftHeaderFooter.footerLinkGroups}
+                                                    disabled={isSaving}
+                                                    onChange={(footerLinkGroups) =>
+                                                        setDraftHeaderFooter((current) => ({ ...current, footerLinkGroups }))
+                                                    }
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div className="mt-5 rounded-md border border-[var(--studio-line)] bg-[var(--studio-panel)] px-3.5 py-3">
+                                            <div className="mb-2 text-[11px] font-medium text-[var(--studio-muted)]">
+                                                {translate("administration.footerPreviewLabel")}
+                                            </div>
+                                            <HomepageFooter
+                                                brandText={draftHeaderFooter.footerBrandText.trim()}
+                                                icpRecordNumber={draftHeaderFooter.icpRecordNumber?.trim() || ""}
+                                                copyrightText={draftHeaderFooter.footerCopyrightText.trim()}
+                                                linkGroups={draftHeaderFooter.footerLinkGroups}
+                                                className="mt-0"
+                                            />
+                                        </div>
+
+                                        <Button
+                                            type="primary"
+                                            className="mt-5"
+                                            disabled={!headerFooterDirty || isSaving}
+                                            loading={savingTab === "headerFooter"}
+                                            onClick={() => void saveHeaderFooterConfigSettings()}
+                                        >
+                                            {translate("appShell.save")}
+                                        </Button>
+                                    </div>
+                                </Form>
+                            ),
+                        },
+                    ].filter((item) => !team || !["credits", "creditProducts", "invitationReward", "checkIn", "firstPurchaseBonus", "community", "externalLink", "timeouts", "modelStats", "videoExport", "clientDownload", "creditStore", "headerFooter"].includes(item.key))}
                 />
             )}
             {modelPicker && modelPickerGroup ? (
@@ -2346,9 +2845,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                     const isVideo = editingModelConfig.modelType === "video" && editingModelIsMedia;
                     const isImage = editingModelConfig.modelType === "image";
                     const isAudio = editingModelConfig.modelType === "audio";
+                    const isText = editingModelConfig.modelType === "text";
                     const videoModes = createVideoGenerationCapabilityOptions(translate);
                     const selectedVideoMode = videoModes.find((item) => item.value === activeEditingVideoMode) || videoModes[0];
-                    const selectedVideoModeIndex = videoModes.findIndex((item) => item.value === selectedVideoMode.value);
                     const imageModes = createModelCapabilityOptions(translate).image;
                     const audioModes = createModelCapabilityOptions(translate).audio;
                     const selectedImageMode = imageModes.find((item) => item.value === activeEditingImageMode) || imageModes[0];
@@ -2483,6 +2982,233 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                         />
                                     </div>
                                 </section>
+                            ) : isText ? (
+                                <section className="space-y-4 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                    <div>
+                                        <div className="text-sm font-semibold">按 Token 实时计费</div>
+                                        <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
+                                            用于剧本创作、漫剧创作、画布 Agent/对话与短剧创作；单价设为 0 表示免费调用。图片生成与视频生成页面的文本对话固定免费。
+                                        </p>
+                                    </div>
+                                    <div className="grid gap-4 md:grid-cols-3">
+                                        <label className="block">
+                                            <span className="mb-1.5 block text-sm font-semibold">
+                                                {editingModelConfig.textBillingConfiguration?.offPeakPricing?.enabled ? "高峰输入单价" : "输入单价"}
+                                            </span>
+                                            <InputNumber<string>
+                                                min="0"
+                                                stringMode
+                                                precision={6}
+                                                suffix="积分 / 100万 Token"
+                                                className="w-full!"
+                                                value={String(editingModelConfig.textBillingConfiguration?.inputCreditsPerMillion ?? "0")}
+                                                onChange={(value) => {
+                                                    const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                    updateEditingModelConfig({
+                                                        creditUnit: "token",
+                                                        creditCost: "0",
+                                                        textBillingConfiguration: {
+                                                            ...current,
+                                                            inputCreditsPerMillion: creditText(value || "0"),
+                                                        },
+                                                    });
+                                                }}
+                                            />
+                                        </label>
+                                        <label className="block">
+                                            <span className="mb-1.5 block text-sm font-semibold">
+                                                {editingModelConfig.textBillingConfiguration?.offPeakPricing?.enabled ? "高峰输出单价" : "输出单价"}
+                                            </span>
+                                            <InputNumber<string>
+                                                min="0"
+                                                stringMode
+                                                precision={6}
+                                                suffix="积分 / 100万 Token"
+                                                className="w-full!"
+                                                value={String(editingModelConfig.textBillingConfiguration?.outputCreditsPerMillion ?? "0")}
+                                                onChange={(value) => {
+                                                    const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                    updateEditingModelConfig({
+                                                        creditUnit: "token",
+                                                        creditCost: "0",
+                                                        textBillingConfiguration: {
+                                                            ...current,
+                                                            outputCreditsPerMillion: creditText(value || "0"),
+                                                        },
+                                                    });
+                                                }}
+                                            />
+                                        </label>
+                                        <label className="block">
+                                            <span className="mb-1.5 block text-sm font-semibold">
+                                                {editingModelConfig.textBillingConfiguration?.offPeakPricing?.enabled
+                                                    ? "高峰缓存命中输入单价（可选）"
+                                                    : "缓存命中输入单价（可选）"}
+                                            </span>
+                                            <InputNumber<string>
+                                                min="0"
+                                                stringMode
+                                                precision={6}
+                                                suffix="积分 / 100万 Token"
+                                                placeholder="留空按输入单价计算"
+                                                className="w-full!"
+                                                value={
+                                                    editingModelConfig.textBillingConfiguration?.cachedInputCreditsPerMillion !== null &&
+                                                    editingModelConfig.textBillingConfiguration?.cachedInputCreditsPerMillion !== undefined &&
+                                                    String(editingModelConfig.textBillingConfiguration?.cachedInputCreditsPerMillion).trim() !== ""
+                                                        ? creditText(editingModelConfig.textBillingConfiguration.cachedInputCreditsPerMillion)
+                                                        : undefined
+                                                }
+                                                onChange={(value) => {
+                                                    const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                    updateEditingModelConfig({
+                                                        creditUnit: "token",
+                                                        creditCost: "0",
+                                                        textBillingConfiguration: {
+                                                            ...current,
+                                                            cachedInputCreditsPerMillion:
+                                                                value === null || value === undefined || String(value).trim() === ""
+                                                                    ? null
+                                                                    : creditText(value),
+                                                        },
+                                                    });
+                                                }}
+                                            />
+                                        </label>
+                                    </div>
+                                    <TextOffPeakPricingEditor
+                                        value={editingModelConfig.textBillingConfiguration || createTextBillingConfiguration()}
+                                        onChange={(next) =>
+                                            updateEditingModelConfig({
+                                                creditUnit: "token",
+                                                creditCost: "0",
+                                                textBillingConfiguration: next,
+                                            })
+                                        }
+                                    />
+                                    <div className="grid gap-4 md:grid-cols-2">
+                                        {supportsThinkingConfiguration(editingModelConfig) ? (
+                                            <div className="grid grid-cols-[auto_minmax(0,1fr)] items-end gap-3">
+                                                <div>
+                                                    <div className="mb-1.5 text-sm font-semibold">{translate("appShell.enableThinking")}</div>
+                                                    <Switch checked={editingModelConfig.thinkingEnabled} onChange={(thinkingEnabled) => updateEditingModelConfig({ thinkingEnabled })} />
+                                                </div>
+                                                <div>
+                                                    <div className="mb-1.5 text-sm font-semibold">{translate("appShell.thinkingIntensity")}</div>
+                                                    <Select
+                                                        className="w-full!"
+                                                        value={editingModelConfig.reasoningEffort}
+                                                        disabled={isReasoningEffortDisabled(false, editingModelConfig.thinkingEnabled)}
+                                                        options={reasoningEffortOptions}
+                                                        onChange={(reasoningEffort: ReasoningEffort) => updateEditingModelConfig({ reasoningEffort })}
+                                                    />
+                                                </div>
+                                            </div>
+                                        ) : null}
+                                    </div>
+                                    <Collapse
+                                        ghost
+                                        size="small"
+                                        items={[
+                                            {
+                                                key: "storyBibleCapacity",
+                                                label: <span className="text-xs font-medium text-[var(--studio-muted)]">故事知识库分析容量覆盖（可选，留空使用系统默认值）</span>,
+                                                children: (
+                                                    <div className="grid gap-3 pt-1 md:grid-cols-4">
+                                                        <label className="block">
+                                                            <span className="mb-1 block text-xs text-[var(--studio-muted)]">上下文窗口 Token</span>
+                                                            <InputNumber
+                                                                min={1000}
+                                                                precision={0}
+                                                                className="w-full!"
+                                                                placeholder={String(DEFAULT_STORY_BIBLE_CAPACITY.contextWindowTokens)}
+                                                                value={editingModelConfig.textBillingConfiguration?.storyBibleCapacity?.contextWindowTokens ?? undefined}
+                                                                onChange={(value) => {
+                                                                    const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                                    updateEditingModelConfig({
+                                                                        textBillingConfiguration: {
+                                                                            ...current,
+                                                                            storyBibleCapacity: {
+                                                                                ...(current.storyBibleCapacity || {}),
+                                                                                contextWindowTokens: value === null || value === undefined ? null : Math.floor(Number(value)),
+                                                                            },
+                                                                        },
+                                                                    });
+                                                                }}
+                                                            />
+                                                        </label>
+                                                        <label className="block">
+                                                            <span className="mb-1 block text-xs text-[var(--studio-muted)]">单批最大字符数</span>
+                                                            <InputNumber
+                                                                min={1000}
+                                                                precision={0}
+                                                                className="w-full!"
+                                                                placeholder={String(DEFAULT_STORY_BIBLE_CAPACITY.maximumInputCharacters)}
+                                                                value={editingModelConfig.textBillingConfiguration?.storyBibleCapacity?.maximumInputCharacters ?? undefined}
+                                                                onChange={(value) => {
+                                                                    const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                                    updateEditingModelConfig({
+                                                                        textBillingConfiguration: {
+                                                                            ...current,
+                                                                            storyBibleCapacity: {
+                                                                                ...(current.storyBibleCapacity || {}),
+                                                                                maximumInputCharacters: value === null || value === undefined ? null : Math.floor(Number(value)),
+                                                                            },
+                                                                        },
+                                                                    });
+                                                                }}
+                                                            />
+                                                        </label>
+                                                        <label className="block">
+                                                            <span className="mb-1 block text-xs text-[var(--studio-muted)]">预留输出 Token</span>
+                                                            <InputNumber
+                                                                min={512}
+                                                                precision={0}
+                                                                className="w-full!"
+                                                                placeholder={String(DEFAULT_STORY_BIBLE_CAPACITY.maximumOutputTokens)}
+                                                                value={editingModelConfig.textBillingConfiguration?.storyBibleCapacity?.maximumOutputTokens ?? undefined}
+                                                                onChange={(value) => {
+                                                                    const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                                    updateEditingModelConfig({
+                                                                        textBillingConfiguration: {
+                                                                            ...current,
+                                                                            storyBibleCapacity: {
+                                                                                ...(current.storyBibleCapacity || {}),
+                                                                                maximumOutputTokens: value === null || value === undefined ? null : Math.floor(Number(value)),
+                                                                            },
+                                                                        },
+                                                                    });
+                                                                }}
+                                                            />
+                                                        </label>
+                                                        <label className="block">
+                                                            <span className="mb-1 block text-xs text-[var(--studio-muted)]">最大补分析次数</span>
+                                                            <InputNumber
+                                                                min={0}
+                                                                precision={0}
+                                                                className="w-full!"
+                                                                placeholder={String(DEFAULT_STORY_BIBLE_CAPACITY.maximumSupplementCalls)}
+                                                                value={editingModelConfig.textBillingConfiguration?.storyBibleCapacity?.maximumSupplementCalls ?? undefined}
+                                                                onChange={(value) => {
+                                                                    const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                                    updateEditingModelConfig({
+                                                                        textBillingConfiguration: {
+                                                                            ...current,
+                                                                            storyBibleCapacity: {
+                                                                                ...(current.storyBibleCapacity || {}),
+                                                                                maximumSupplementCalls: value === null || value === undefined ? null : Math.floor(Number(value)),
+                                                                            },
+                                                                        },
+                                                                    });
+                                                                }}
+                                                            />
+                                                        </label>
+                                                    </div>
+                                                ),
+                                            },
+                                        ]}
+                                    />
+                                </section>
                             ) : (
                                 <section className="space-y-4 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
                                     <div className="grid gap-4 md:grid-cols-2">
@@ -2515,11 +3241,11 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                 <div>
                                                     <div className="mb-1.5 text-sm font-semibold">{translate("appShell.thinkingIntensity")}</div>
                                                     <Select
-                                                        className="w-full"
+                                                        className="w-full!"
                                                         value={editingModelConfig.reasoningEffort}
                                                         disabled={isReasoningEffortDisabled(false, editingModelConfig.thinkingEnabled)}
                                                         options={reasoningEffortOptions}
-                                                        onChange={(reasoningEffort: "high" | "max") => updateEditingModelConfig({ reasoningEffort })}
+                                                        onChange={(reasoningEffort: ReasoningEffort) => updateEditingModelConfig({ reasoningEffort })}
                                                     />
                                                 </div>
                                             </div>
@@ -2663,7 +3389,16 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                 const referenceVideoInputPrices = editingModelConfig.videoBillingConfiguration?.referenceVideoInputPrices || {};
                                 const isReferenceMode = mode.value === "reference-to-video";
                                 const modeEnabled = editingModelConfig.capabilities.includes(mode.value);
-                                const description = selectedVideoModeIndex === 0 ? translate("appShell.generateVideoFromText") : selectedVideoModeIndex === 1 ? translate("appShell.generateVideoFromImage") : translate("appShell.generateVideoFromTextImagesAndMultimodalReferences");
+                                const description =
+                                    mode.value === "text-to-video"
+                                        ? translate("appShell.generateVideoFromText")
+                                        : mode.value === "image-to-video"
+                                          ? translate("appShell.generateVideoFromImage")
+                                          : mode.value === "first-last-frame-to-video"
+                                            ? translate("appShell.generateVideoFromFirstLastFrame")
+                                            : mode.value === "video-upscale"
+                                              ? translate("appShell.upscaleVideoDescription")
+                                              : translate("appShell.generateVideoFromTextImagesAndMultimodalReferences");
                                 return (
                                     <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
                                         <div className="flex items-center justify-between gap-3 border-b border-[var(--studio-line)] pb-3">
@@ -3024,6 +3759,7 @@ function cloneModelConfig(config: ServerModelConfig): ServerModelConfig {
         imageSizeMappings: config.modelType === "image" ? cloneImageSizeMappings(config.imageSizeMappings) : null,
         videoBillingConfiguration: config.modelType === "video" ? cloneVideoBillingConfiguration(config.videoBillingConfiguration || createVideoBillingConfiguration()) : null,
         imageBillingConfiguration: config.modelType === "image" && config.imageBillingConfiguration ? { resolutionPrices: { ...(config.imageBillingConfiguration.resolutionPrices || {}) } } : null,
+        textBillingConfiguration: config.modelType === "text" ? normalizeTextBillingConfiguration(config.textBillingConfiguration) || createTextBillingConfiguration() : null,
     };
 }
 
@@ -3073,8 +3809,11 @@ function normalizeModelConfigForSave(config: ServerModelConfig): ServerModelConf
     return {
         ...config,
         capabilities,
+        creditCost: config.modelType === "text" ? "0" : config.creditCost,
+        creditUnit: config.modelType === "text" ? "token" : config.creditUnit,
         videoBillingConfiguration,
         imageBillingConfiguration: config.modelType === "image" ? normalizeImageBillingConfiguration(config.imageBillingConfiguration) : null,
+        textBillingConfiguration: config.modelType === "text" ? (normalizeTextBillingConfiguration(config.textBillingConfiguration) || createTextBillingConfiguration()) : null,
         isCustomModel: config.isCustomModel && config.modelType !== "text",
         convertImageSizeToPixels: config.modelType === "image" && Boolean(config.convertImageSizeToPixels),
         imageSizeMappings: config.modelType === "image" ? normalizeImageSizeMappings(config.imageSizeMappings) : null,
@@ -3108,15 +3847,16 @@ function createDraftModelConfig(channelId: string, modelName: string, modelType:
         enabled: true,
         sortOrder: 0,
         creditCost: 0,
-        creditUnit: "generation",
+        creditUnit: modelType === "text" ? "token" : "generation",
         thinkingEnabled: true,
-        reasoningEffort: "high",
+        reasoningEffort: DEFAULT_REASONING_EFFORT,
         requestConcurrency: 1,
         convertImageSizeToPixels: false,
         imageSizeMappings: modelType === "image" ? cloneImageSizeMappings() : null,
         customBodyParameters: {},
         videoBillingConfiguration: modelType === "video" ? createVideoBillingConfiguration() : null,
         imageBillingConfiguration: null,
+        textBillingConfiguration: modelType === "text" ? createTextBillingConfiguration() : null,
         displayName: null,
         modelIcon: null,
         description: null,
@@ -3142,6 +3882,9 @@ function sameValue(first: unknown, second: unknown) {
 
 /** 返回模型列表行的紧凑计费摘要（如「按秒 · 3~15秒」或「1 积分/次」）。 */
 function formatModelBillingSummary(config: ServerModelConfig, translator: typeof translate) {
+    if (config.modelType === "text") {
+        return formatTextBillingRate(config.textBillingConfiguration);
+    }
     if (config.modelType === "video") {
         const billing = config.videoBillingConfiguration;
         if (!billing) return "";
@@ -3175,7 +3918,8 @@ function sameModelConfigForUpdate(first: ServerModelConfig, second: ServerModelC
         sameValue(first.customBodyParameters, second.customBodyParameters) &&
         sameValue(first.customModelConfig, second.customModelConfig) &&
         sameValue(first.videoBillingConfiguration, second.videoBillingConfiguration) &&
-        sameValue(first.imageBillingConfiguration, second.imageBillingConfiguration)
+        sameValue(first.imageBillingConfiguration, second.imageBillingConfiguration) &&
+        sameValue(first.textBillingConfiguration || null, second.textBillingConfiguration || null)
     );
 }
 
@@ -3424,6 +4168,7 @@ const customTemplatePlaceholderOptions = [
     { label: "{{model}}", value: "{{model}}" },
     { label: "{{references}}", value: "{{references}}" },
     { label: "{{videoReferences}}", value: "{{videoReferences}}" },
+    { label: "{{videoUrl}}", value: "{{videoUrl}}" },
     { label: "{{audioReferences}}", value: "{{audioReferences}}" },
     { label: "{{size}}", value: "{{size}}" },
     { label: "{{resolution}}", value: "{{resolution}}" },
@@ -3451,9 +4196,11 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
     const update = (patch: Partial<CustomModelGroupConfig>) => onChange({ ...current, ...patch });
     const requestIsPost = current.requestMethod !== "GET";
     const queryIsPost = current.queryMethod !== "GET";
-    // 图片和音频按开关决定是否走异步查询；视频一直是「配了查询字段即异步」
-    const imageAsync = !isVideo && !isAudio && current.asyncQuery === true;
-    const audioAsync = isAudio && current.asyncQuery === true;
+    // 统一按同步/异步开关决定是否走异步查询；同步态下保留残留查询字段但不显示或执行查询。
+    const asyncEnabled = current.asyncQuery === true;
+    const videoAsync = isVideo && asyncEnabled;
+    const imageAsync = !isVideo && !isAudio && asyncEnabled;
+    const audioAsync = isAudio && asyncEnabled;
     const audioFormat = current.audioResponseFormat === "pcm" || current.audioResponseFormat === "wav" ? current.audioResponseFormat : "mp3";
     const binaryAudio = isAudio && current.audioResultDelivery === "binary";
     const showResultPath = !(binaryAudio && !audioAsync);
@@ -3467,22 +4214,21 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                     {label}）
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                    {!isVideo ? (
-                        <Segmented
-                            size="small"
-                            value={current.asyncQuery === true ? "async" : "sync"}
-                            aria-label={translate("appShell.callMode")}
-                            options={[
-                                { value: "sync", label: translate("appShell.syncMode") },
-                                { value: "async", label: translate("appShell.asyncMode") },
-                            ]}
-                            // 同步态写 undefined：服务端不落该键，写 false 会让草稿与基线永久判定为有改动
-                            onChange={(value) => update({ asyncQuery: value === "async" ? true : undefined })}
-                        />
-                    ) : null}
+                    <Segmented
+                        size="small"
+                        value={asyncEnabled ? "async" : "sync"}
+                        aria-label={translate("appShell.callMode")}
+                        options={[
+                            { value: "sync", label: translate("appShell.syncMode") },
+                            { value: "async", label: translate("appShell.asyncMode") },
+                        ]}
+                        // 同步态写 undefined：服务端不落该键，写 false 会让草稿与基线永久判定为有改动
+                        onChange={(value) => update({ asyncQuery: value === "async" ? true : undefined })}
+                    />
                     {onAutoFill ? <AutoFillButton onClick={onAutoFill} /> : null}
                 </div>
             </div>
+            {videoAsync ? <p className="text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.asyncVideoQueryHint")}</p> : null}
             {imageAsync ? <p className="text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.asyncImageQueryHint")}</p> : null}
             {audioAsync ? (
                 <p className="text-xs leading-5 text-[var(--studio-muted)]">
@@ -3493,6 +4239,7 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                 <div>
                     <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.requestPath")}</div>
                     <Input value={current.requestPath} placeholder={translate("appShell.apiV1RequiredAppendedToBaseURL")} onChange={(event) => update({ requestPath: event.target.value })} />
+                    <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.customEndpointPathHint")}</p>
                 </div>
                 <div>
                     <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.requestMethod")}</div>
@@ -3535,8 +4282,8 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                 </div>
                 {showResultPath ? (
                     <div>
-                        <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate(imageAsync || audioAsync ? "appShell.resultPathTaskId" : "appShell.resultPath")}</div>
-                        <Input value={current.resultPath} placeholder={translate(imageAsync || audioAsync ? "appShell.eGDataTaskId" : isAudio ? "appShell.eGDataAudioUrl" : "appShell.eGDataImageUrl")} onChange={(event) => update({ resultPath: event.target.value })} />
+                        <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate(asyncEnabled ? "appShell.resultPathTaskId" : "appShell.resultPath")}</div>
+                        <Input value={current.resultPath} placeholder={translate(asyncEnabled ? "appShell.eGDataTaskId" : isVideo ? "appShell.eGDataVideoUrl" : isAudio ? "appShell.eGDataAudioUrl" : "appShell.eGDataImageUrl")} onChange={(event) => update({ resultPath: event.target.value })} />
                         {isAudio && !binaryAudio && !audioAsync ? <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.audioJsonAdaptiveHint")}</p> : null}
                     </div>
                 ) : null}
@@ -3589,7 +4336,7 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                 />
             </div>
             )}
-            {isVideo || imageAsync || audioAsync ? (
+            {asyncEnabled ? (
                 <>
                     <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_112px]">
                         <div>
@@ -3598,7 +4345,8 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                                 {"{{taskId}}"}
                                 {translate("appShell.placeholders")}
                             </div>
-                            <Input value={current.queryPath} placeholder="/api/v1/.../result/{{taskId}}" onChange={(event) => update({ queryPath: event.target.value })} />
+                            <Input value={current.queryPath} placeholder={translate("appShell.queryPathPlaceholder")} onChange={(event) => update({ queryPath: event.target.value })} />
+                            <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.customEndpointPathHint")}</p>
                         </div>
                         <div>
                             <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.queryMethod")}</div>
@@ -3660,6 +4408,17 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                     )}
                 </>
             ) : null}
+            {binaryAudio ? null : (
+                <div>
+                    <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.resultUrlPrefix")}</div>
+                    <Input
+                        value={current.resultUrlPrefix ?? ""}
+                        placeholder={translate("appShell.resultUrlPrefixPlaceholder")}
+                        onChange={(event) => update({ resultUrlPrefix: event.target.value ? event.target.value : undefined })}
+                    />
+                    <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.resultUrlPrefixHint")}</p>
+                </div>
+            )}
         </div>
     );
 }

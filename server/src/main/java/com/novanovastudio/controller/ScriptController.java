@@ -1,10 +1,8 @@
 package com.novanovastudio.controller;
 
 import com.novanovastudio.common.ApiResponse;
-import com.novanovastudio.dto.ScriptAiActionPricingDtos;
 import com.novanovastudio.dto.ScriptDtos;
 import com.novanovastudio.service.ScriptAgentService;
-import com.novanovastudio.service.ScriptAiActionPricingService;
 import com.novanovastudio.service.ScriptChatAgentService;
 import com.novanovastudio.service.ScriptService;
 import jakarta.validation.Valid;
@@ -49,9 +47,6 @@ public class ScriptController {
 
     /** 剧本专用AI服务。 */
     private final ScriptAgentService scriptAgentService;
-
-    /** 剧本AI动作定价服务。 */
-    private final ScriptAiActionPricingService aiActionPricingService;
 
     /** 剧本对话式编剧助手服务。 */
     private final ScriptChatAgentService scriptChatAgentService;
@@ -342,19 +337,6 @@ public class ScriptController {
     }
 
     /**
-     * 查询所选文本模型下各AI动作的积分单价，供助手面板在发起前显示与拦截。
-     *
-     * @param model 模型值，形如 channelId::modelName
-     * @param httpRequest 当前HTTP请求
-     * @return 各动作单价，未定价的动作为空
-     */
-    @GetMapping("/getAiActionPricing")
-    public Mono<ApiResponse<List<ScriptAiActionPricingDtos.ActionPricing>>> getAiActionPricing(
-            @RequestParam("model") String model, ServerHttpRequest httpRequest) {
-        return execute("查询剧本AI动作单价", httpRequest, model, aiActionPricingService.findActions(model));
-    }
-
-    /**
      * 确认应用用户编辑后的AI草稿。
      *
      * @param request AI草稿应用请求
@@ -418,6 +400,42 @@ public class ScriptController {
     public Mono<ApiResponse<ScriptDtos.AgentChatResponse>> chatWithAgent(
             @Valid @RequestBody ScriptDtos.AgentChatRequest request, ServerHttpRequest httpRequest) {
         return execute("剧本编剧助手对话", httpRequest, request, scriptChatAgentService.chat(request));
+    }
+
+    /**
+     * 启动剧本编剧助手统一流式 ReAct 对话。
+     */
+    @PostMapping("/agent/chatStream")
+    public Mono<ApiResponse<ScriptDtos.AgentStreamStartResponse>> chatWithAgentStream(
+            @Valid @RequestBody ScriptDtos.AgentChatRequest request, ServerHttpRequest httpRequest) {
+        return execute("剧本编剧助手流式对话", httpRequest, request, scriptChatAgentService.chatStream(request));
+    }
+
+    /**
+     * 提交剧本编剧助手多步提问回答，从挂起断点恢复继续。
+     */
+    @PostMapping("/agent/submitQuestionAnswers")
+    public Mono<ApiResponse<ScriptDtos.AgentStreamStartResponse>> submitAgentQuestionAnswers(
+            @Valid @RequestBody ScriptDtos.SubmitQuestionAnswersRequest request, ServerHttpRequest httpRequest) {
+        return execute("剧本编剧助手提问恢复", httpRequest, request, scriptChatAgentService.submitQuestionAnswers(request));
+    }
+
+    /**
+     * 取消正在执行的剧本编剧助手流式对话。
+     */
+    @PostMapping("/agent/cancelChat")
+    public Mono<ApiResponse<Void>> cancelAgentChat(
+            @Valid @RequestBody ScriptDtos.CancelAgentChatRequest request, ServerHttpRequest httpRequest) {
+        return execute("取消剧本编剧助手对话", httpRequest, request, scriptChatAgentService.cancelChat(request));
+    }
+
+    /**
+     * 向剧本助手会话追加一条前端产生的对话记录（如确认卡片的用户确认、后台任务提交结果）。
+     */
+    @PostMapping("/agent/appendMessage")
+    public Mono<ApiResponse<Void>> appendAgentMessage(
+            @Valid @RequestBody ScriptDtos.AppendAgentMessageRequest request, ServerHttpRequest httpRequest) {
+        return execute("追加剧本助手对话记录", httpRequest, request, scriptChatAgentService.appendMessage(request));
     }
 
     /**

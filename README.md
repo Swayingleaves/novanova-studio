@@ -4,7 +4,7 @@
   <img src="logo/novanovastudio.png" width="112" alt="Novanova Studio Logo">
 </p>
 
-<h1 align="center">Novanova Studio</h1>
+<h1 align="center">Novanova Studio -> NanaiTv</h1>
 
 <p align="center">
   <strong>Agent 驱动的一站式 AI 视觉创作、无限画布与漫剧 / 短剧全流程开源平台</strong>
@@ -112,26 +112,6 @@
   <tbody>
     <tr>
       <td align="center" width="33%">
-        <img src="logo/novanovastudio-108x108.png" alt="Novanova Studio" width="108" />
-      </td>
-      <td align="left" width="67%">
-        <a href="https://api.novanovastudio.cn">https://api.novanovastudio.cn</a><br>
-        <b>nana 官方 API</b><br>
-        seedance2.0、wan3.0 渠道超低折扣；官链返回~
-      </td>
-    </tr>
-    <tr>
-      <td align="center" width="33%">
-        <img src="github_images/sponsor/notoken.png" alt="notoken" width="220" />
-      </td>
-      <td align="left" width="67%">
-        <a href="https://notoken.pro/">https://notoken.pro/</a><br>
-        <b>让每一次调用 都释放创造力</b><br>
-        seedance 渠道超低折扣
-      </td>
-    </tr>
-    <tr>
-      <td align="center" width="33%">
         <img src="github_images/sponsor/yyzs.png" alt="优云智算" width="220" />
       </td>
       <td align="left" width="67%">
@@ -139,6 +119,26 @@
         优云智算提供高性价比 H3 视频生成服务，涵盖文生视频、首尾帧及全能参考。支持最长 30s 视频、4K 画质，768P 仅 0.08 元/秒。支持 API 调用、企业高并发、自助开票。通过专属链接注册，即可领取免费赠送额度。
       </td>
     </tr>
+    <tr>
+          <td align="center" width="33%">
+            <img src="logo/novanovastudio-108x108.png" alt="Novanova Studio" width="108" />
+          </td>
+          <td align="left" width="67%">
+            <a href="https://api.novanovastudio.cn">https://api.novanovastudio.cn</a><br>
+            <b>nana 官方 API</b><br>
+            seedance2.0、wan3.0 渠道超低折扣；官链返回~
+          </td>
+        </tr>
+        <tr>
+          <td align="center" width="33%">
+            <img src="github_images/sponsor/notoken.png" alt="notoken" width="220" />
+          </td>
+          <td align="left" width="67%">
+            <a href="https://notoken.pro/">https://notoken.pro/</a><br>
+            <b>让每一次调用 都释放创造力</b><br>
+            seedance 渠道超低折扣
+          </td>
+        </tr>
   </tbody>
 </table>
 
@@ -253,7 +253,7 @@ Docker 部署会自动执行 Flyway 迁移：
 - **原企业版继承数据库**：必须在 `.env` 中设置 `FLYWAY_MIGRATION_LOCATION=classpath:db/migration`（保留线上 V1–V76）。
 - **原开源版升级**：沿用社区历史，从 V38 升级至 V77。已有数据库不可切换或混用两套迁移目录，升级前请先备份并参考 [数据库迁移说明](docs-api/backend-database.md#合并后的数据库迁移历史)。
 
-生产环境还请妥善配置 `APP_SECRET_KEY`、`FRONTEND_BASE_URL`、`TRUSTED_PROXY_ADDRESSES`，并按需调整 `AI_TASK_POLLING_INTERVAL_SECONDS`。
+生产环境还请妥善配置 `APP_SECRET_KEY`、`FRONTEND_BASE_URL`、`TRUSTED_PROXY_ADDRESSES`。
 
 </details>
 

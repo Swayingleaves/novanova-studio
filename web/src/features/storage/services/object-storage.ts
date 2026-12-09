@@ -14,6 +14,10 @@ type UploadObjectInput = {
 };
 
 export function isObjectStorageReady(config: ObjectStorageConfig) {
+    if (config.provider === "localStorage") {
+        const publicBaseUrl = config.publicBaseUrl.trim();
+        return !publicBaseUrl || /^https?:\/\/[^/\s]+/i.test(publicBaseUrl);
+    }
     if (!config.accessKey.trim() || !config.secretKey.trim() || !config.bucket.trim() || !config.region.trim()) return false;
     if (config.provider === "aliyunOss") return Boolean(config.endpoint.trim());
     if (config.provider === "cloudflareR2") return Boolean(config.endpoint.trim() && config.publicBaseUrl.trim());
@@ -51,6 +55,10 @@ export function buildObjectStoragePublicUrl(config: ObjectStorageConfig, key: st
         .split("/")
         .map((segment) => encodeURIComponent(segment))
         .join("/");
+    if (config.provider === "localStorage") {
+        if (baseUrl) return `${baseUrl}/api/v1/storage/local/read/${path}`;
+        return `/api/v1/storage/local/read/${path}`;
+    }
     if (baseUrl) return `${baseUrl}/${path}`;
     if (config.provider === "tencentCos") return `https://${config.bucket.trim()}.cos.${config.region.trim()}.myqcloud.com/${path}`;
     if (config.provider === "aliyunOss") {
@@ -63,6 +71,13 @@ export function buildObjectStoragePublicUrl(config: ObjectStorageConfig, key: st
 
 export function objectStorageReadyMessage(config?: ObjectStorageConfig) {
     if (!config) return translate("storage.objectStorageNotFound");
+    if (config.provider === "localStorage") {
+        const publicBaseUrl = config.publicBaseUrl.trim();
+        if (publicBaseUrl && !/^https?:\/\/[^/\s]+/i.test(publicBaseUrl)) {
+            return translate("storage.enterValidLocalStoragePublicURL");
+        }
+        return translate("storage.incompleteObjectStorageConfiguration");
+    }
     if (!config.accessKey.trim() || !config.secretKey.trim() || !config.bucket.trim() || !config.region.trim()) {
         return translate("storage.enterAccessKeySecretKeyBucketAndRegion");
     }

@@ -4,23 +4,24 @@ import { translateMessage } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App, Alert, Button, Empty, Input, Modal, Progress, Spin, Tag } from "antd";
+import { App, Alert, Button, Empty, Input, Spin, Tag } from "antd";
 import { CheckCircle2, ChevronRight, FileText, RefreshCw, Scissors, Sparkles } from "lucide-react";
 
-import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useModelConfigurationGuard } from "@/features/settings/hooks/use-model-configuration-guard";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import {
     confirmScriptSourceStructure,
-    detectScriptSourceChapters,
     getScriptSourceImportStatus,
     getScriptSourceSection,
     getScriptSourceTree,
     mergeScriptSourceSections,
+    quoteScriptSourceDetectChapters,
     renameScriptSourceSection,
     retryScriptSourceImport,
     splitScriptSourceSection,
 } from "@/services/api/script";
+import { formatTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
+import { Progress } from "antd";
 import { useScriptStore } from "@/features/script/stores/use-script-store";
 import type {
     ScriptSourceFileEncoding,
@@ -63,6 +64,10 @@ export function ScriptSourcePanel({ focus }: { focus?: ScriptSourceFocus | null 
     const projectId = useScriptStore((state) => state.project?.id || "");
     /* 项目详情已带回原文类型：空值说明这个项目不是从原文导入创建的，无需再请求原文接口。 */
     const hasSource = useScriptStore((state) => Boolean(state.project?.sourceType));
+    const sourceRefreshKey = useScriptStore((state) => state.novelRefreshKeys.source);
+    const setAiTarget = useScriptStore((state) => state.setAiTarget);
+    const setPendingNovelAction = useScriptStore((state) => state.setPendingNovelAction);
+    const setAssistantOpen = useScriptStore((state) => state.setAssistantOpen);
     const { message, modal } = App.useApp();
     const [status, setStatus] = useState<ScriptSourceImportStatus | null>(null);
     const [tree, setTree] = useState<ScriptSourceTree | null>(null);
@@ -75,8 +80,6 @@ export function ScriptSourcePanel({ focus }: { focus?: ScriptSourceFocus | null 
     const [titleDraft, setTitleDraft] = useState("");
     const [splitMode, setSplitMode] = useState(false);
     const [retryEncoding, setRetryEncoding] = useState<ScriptSourceFileEncoding>("UTF-8");
-    const [detectOpen, setDetectOpen] = useState(false);
-    const [detectModel, setDetectModel] = useState("");
     const [detecting, setDetecting] = useState(false);
     const config = useEffectiveConfig();
     const ensureModelConfiguration = useModelConfigurationGuard();
@@ -167,26 +170,46 @@ export function ScriptSourcePanel({ focus }: { focus?: ScriptSourceFocus | null 
 
     useEffect(() => { void loadDetail(); }, [loadDetail]);
 
+    /* 同步当前选中原文章节到右侧 Nana 助手上下文胶囊。 */
+    useEffect(() => {
+        setAiTarget(selectedSection
+            ? { targetType: "sourceSection", targetId: selectedSection.id, label: `原文 · ${selectedSection.title}` }
+            : null);
+    }, [selectedSection, setAiTarget]);
+
+    /* 响应右侧 Nana 助手对原文结构/标题的改动，立即刷新目录、状态与正文。 */
+    useEffect(() => {
+        if (!sourceRefreshKey || !projectId || !hasSource) return;
+        void Promise.all([loadStatus(), loadTree(), loadDetail()]);
+    }, [hasSource, loadDetail, loadStatus, loadTree, projectId, sourceRefreshKey]);
+
     /* 用已保存的编码初始化“切换编码”提示，避免把 GB18030 原文改回 UTF-8。 */
     useEffect(() => {
         if (status?.textEncoding === "UTF-8" || status?.textEncoding === "GB18030") setRetryEncoding(status.textEncoding);
     }, [status?.textEncoding]);
-    useEffect(() => {
-        if (!detectModel && config.textModel) setDetectModel(config.textModel);
-    }, [config.textModel, detectModel]);
 
-    /** 提取全书短行候选并调用文本模型识别非标章节标题，重建后自动确认目录。 */
-    const runDetectChapters = async () => {
+    /** 提取全书短行候选并免费估算消耗积分，交由右侧 Nana 助手确认后再执行识别。 */
+    const requestDetectChaptersQuote = async () => {
         if (!tree) return;
-        if (!ensureModelConfiguration("text", detectModel)) return;
+        const activeModel = useScriptStore.getState().assistantModel || config.textModel;
+        if (!ensureModelConfiguration("text", activeModel)) return;
         setDetecting(true);
         try {
-            const result = await detectScriptSourceChapters(projectId, tree.revision, detectModel);
-            setDetectOpen(false);
-            message.success(`已通过 AI 识别出 ${result.chapterCount} 个章节并自动确认结构`);
-            await Promise.all([loadStatus(), loadTree()]);
+            const quote = await quoteScriptSourceDetectChapters(projectId, tree.revision, activeModel);
+            const billingRate = formatTextBillingRate(
+                quote.billingConfiguration ?? resolveModelTextBillingConfiguration(config.modelCosts, activeModel),
+            );
+            setPendingNovelAction({
+                kind: "detectChapters",
+                model: quote.model || activeModel,
+                expectedRevision: quote.revision,
+                candidateCount: quote.candidateCount,
+                billingRate,
+                costEstimate: quote.costEstimate,
+            });
+            setAssistantOpen(true);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "AI 识别章节失败，请稍后重试");
+            message.error(error instanceof Error ? error.message : "AI 识别章节报价失败，请稍后重试");
         } finally {
             setDetecting(false);
         }
@@ -327,28 +350,10 @@ export function ScriptSourcePanel({ focus }: { focus?: ScriptSourceFocus | null 
                     </div>
                 </div>
                 {polling ? <Progress percent={percent} showInfo={false} size="small" className="w-32" strokeColor="var(--studio-primary)" /> : null}
-                {tree && tree.sourceType === "novel" && status.status === "completed" ? <Button size="small" icon={<Sparkles className="size-3.5" />} disabled={mutating || detecting} onClick={() => setDetectOpen(true)}>AI 识别章节</Button> : null}
+                {tree && tree.sourceType === "novel" && status.status === "completed" ? <Button size="small" icon={<Sparkles className="size-3.5" />} loading={detecting} disabled={mutating} onClick={() => void requestDetectChaptersQuote()}>AI 识别章节</Button> : null}
                 {tree && tree.confirmedRevision !== tree.revision ? <Button size="small" type="primary" icon={<CheckCircle2 className="size-3.5" />} loading={mutating} onClick={() => void confirmStructure()}>{translate("script.confirmStructure")}</Button> : null}
                 <Button size="small" icon={<RefreshCw className="size-3.5" />} disabled={mutating || detecting} onClick={() => void loadStatus().then(() => (statusRef.current?.status === "completed" ? loadTree() : undefined))}>{translate("script.refresh")}</Button>
             </header>
-            <Modal
-                title="AI 识别章节标题"
-                open={detectOpen}
-                confirmLoading={detecting}
-                mask={{ closable: !detecting }}
-                okText="开始识别并重建目录"
-                cancelText="取消"
-                onOk={() => void runDetectChapters()}
-                onCancel={() => { if (!detecting) setDetectOpen(false); }}
-            >
-                <div className="mt-3 space-y-3">
-                    <p className="text-xs text-[var(--studio-muted)]">仅提取全书短独立行候选清单交由模型筛选真实章节标题（不发送正文），自动过滤试读声明、广告与无关短句，并按识别结果重建目录。</p>
-                    <label className="block text-sm">
-                        文本模型
-                        <div className="mt-1"><ModelPicker config={config} value={detectModel} onChange={setDetectModel} capability="text" fullWidth /></div>
-                    </label>
-                </div>
-            </Modal>
 
             {status?.status === "failed" ? (
                 <Alert

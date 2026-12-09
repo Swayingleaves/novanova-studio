@@ -16,7 +16,6 @@ import com.novanovastudio.agent.AgentTaskOrchestrator;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.entity.AiGenerationTask;
 import com.novanovastudio.repository.AiTaskRepository;
-import com.novanovastudio.repository.DramaRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.storage.MediaAccessService;
 import com.novanovastudio.task.AiTaskEventPublisher;
@@ -60,7 +59,6 @@ class AiTaskRestartRecoveryTest {
                 mock(CurrentUserProvider.class),
                 new NovanovaProperties(),
                 mock(PersistenceService.class),
-                mock(DramaRepository.class),
                 mock(StorageBillingService.class),
                 mock(MediaAccessService.class),
                 mock(AiTaskEventPublisher.class),

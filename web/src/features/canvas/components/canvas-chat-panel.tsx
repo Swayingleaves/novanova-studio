@@ -12,13 +12,13 @@ import type { AgentTimelineItem, AgentWorkspaceDoc, SuspendedQuestionPayload } f
 import { CanvasAgentQuestionCard } from "./canvas-agent-question-card";
 import { CanvasAgentTimeline } from "./canvas-agent-timeline";
 import type { ThinkingBlockState } from "@/features/chat/types";
-import { StreamingReplyBubble } from "@/features/generation/components/streaming-reply-bubble";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { CreationSettingsModal } from "@/features/generation/components/creation-settings-modal";
 import { ChoiceGroup } from "@/features/generation/components/creation-message-thread";
 import { ASK_USER_MODEL_CONFIG, CONTINUE_AFTER_MODEL_CONFIG, MODEL_CONFIG_CONFIRMED_MESSAGE, choicesFromAgentActionTokens, stripAgentActionTokens } from "@/features/skill-market/lib/skill-prompt-actions";
 import type { AiConfig } from "@/features/settings/stores/use-config-store";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
+import { TokenUsageBadge } from "@/shared/components/token-usage-badge";
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
 import type {
     CanvasAgentBatchItem,
@@ -509,6 +509,11 @@ export function CanvasChatPanel({
                                     ) : null}
                                     {msg.generationStyles?.length ? <GenerationStyleChips styles={msg.generationStyles.map((style) => ({ ...style, coverUrl: "", category: "" }))} /> : null}
                                     {msg.references?.length ? <MessageReferences references={msg.references} theme={theme} /> : null}
+                                    {msg.role === "assistant" && msg.tokenUsage ? (
+                                        <div className="ml-1">
+                                            <TokenUsageBadge usage={msg.tokenUsage} />
+                                        </div>
+                                    ) : null}
                                 </div>
                             );
                         })
@@ -536,15 +541,17 @@ export function CanvasChatPanel({
                                 <CanvasAgentThinkingRow active thinkings={liveThinkings} steps={activeSteps} />
                             )}
                             {liveReplyText ? (
-                                <StreamingReplyBubble
-                                    animated
-                                    text={liveReplyText}
-                                    thinking={false}
-                                    thinkingLabel={translate("chat.thinking")}
-                                    bubbleBackground={assistantBubbleBg}
-                                    bubbleTextColor={theme.node.text}
-                                    onHeightChange={scrollToBottom}
-                                />
+                                <div className="flex items-start justify-start">
+                                    <div
+                                        className="max-w-[calc(100%_-_2rem)] cursor-text select-text break-words rounded-[20px] px-4 py-2.5 text-sm leading-6"
+                                        style={{
+                                            background: assistantBubbleBg,
+                                            color: theme.node.text,
+                                        }}
+                                    >
+                                        <AssistantMarkdownContent text={liveReplyText} theme={theme} />
+                                    </div>
+                                </div>
                             ) : null}
                             {liveReplyMessage?.plan ? (
                                 <div className="mr-8">

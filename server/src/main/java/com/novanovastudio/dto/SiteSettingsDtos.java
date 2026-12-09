@@ -1,0 +1,103 @@
+package com.novanovastudio.dto;
+
+import java.util.List;
+
+/**
+ * 平台站点配置接口数据结构。
+ *
+ * @author   zhenglin.cn.cq@gmail.com
+ * @date     2026-12-07 17:45:00
+ */
+public final class SiteSettingsDtos {
+
+    private SiteSettingsDtos() {
+    }
+
+    /**
+     * 页脚自定义链接分组下的单条列表项。
+     *
+     * @param label String 展示名称
+     * @param url String 可选跳转链接（支持 http/https、mailto:、tel: 或站内路径），留空时按纯文本/二维码触发展示
+     * @param iconUrl String 可选图标或品牌 Logo 图片地址
+     * @param qrCodeUrl String 可选二维码弹窗图片地址
+     */
+    public record FooterLinkItem(
+            String label,
+            String url,
+            String iconUrl,
+            String qrCodeUrl
+    ) {
+    }
+
+    /**
+     * 页脚自定义链接分组（如“合作伙伴”、“联系方式”）。
+     *
+     * @param title String 分组标题
+     * @param items List<FooterLinkItem> 分组下的条目列表
+     */
+    public record FooterLinkGroup(
+            String title,
+            List<FooterLinkItem> items
+    ) {
+    }
+
+    /**
+     * 平台站点配置响应。
+     *
+     * @param creditStoreUrl String 发卡网站地址，未配置时为 null
+     * @param brandName String 平台品牌名称，默认为 Novanova Studio
+     * @param brandLogoUrl String 平台品牌图标地址，未配置时为 null
+     * @param brandIntroduction String 平台品牌简介/副标题，留空时为空字符串
+     * @param githubUrl String 页头展示的项目 GitHub 仓库地址，未配置时为 null
+     * @param icpRecordNumber String 前端页脚展示的 ICP 备案号，未配置时为 null
+     * @param footerBrandText String 前端首页页脚左侧品牌文案，留空时为空字符串
+     * @param footerCopyrightText String 前端首页页脚右侧版权文案，留空时为空字符串
+     * @param footerLinkGroups List<FooterLinkGroup> 前端首页页脚自定义链接分组列表
+     */
+    public record SiteSettings(
+            String creditStoreUrl,
+            String brandName,
+            String brandLogoUrl,
+            String brandIntroduction,
+            String githubUrl,
+            String icpRecordNumber,
+            String footerBrandText,
+            String footerCopyrightText,
+            List<FooterLinkGroup> footerLinkGroups
+    ) {
+    }
+
+    /**
+     * 保存平台发卡网配置请求。
+     *
+     * @param creditStoreUrl String 发卡网站地址，可为空
+     */
+    public record SaveCreditStoreSettingsRequest(
+            String creditStoreUrl
+    ) {
+    }
+
+    /**
+     * 保存平台站点品牌与页头页尾配置请求。
+     *
+     * @param brandName String 平台品牌名称，必填
+     * @param brandLogoUrl String 平台品牌图标地址，可为空
+     * @param brandIntroduction String 平台品牌简介/副标题，可为空
+     * @param githubUrl String 页头展示的项目 GitHub 仓库地址，可为空
+     * @param icpRecordNumber String 页脚展示的 ICP 备案号，可为空
+     * @param footerBrandText String 页脚左侧品牌文案，可为空
+     * @param footerCopyrightText String 页脚右侧版权文案，可为空
+     * @param footerLinkGroups List<FooterLinkGroup> 页脚自定义链接分组列表，可为空
+     */
+    public record SaveHeaderFooterSettingsRequest(
+            String brandName,
+            String brandLogoUrl,
+            String brandIntroduction,
+            String githubUrl,
+            String icpRecordNumber,
+            String footerBrandText,
+            String footerCopyrightText,
+            List<FooterLinkGroup> footerLinkGroups
+    ) {
+    }
+}

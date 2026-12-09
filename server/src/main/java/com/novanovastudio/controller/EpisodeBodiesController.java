@@ -39,20 +39,7 @@ public class EpisodeBodiesController {
     private final EpisodeBodiesService episodeBodiesService;
 
     /**
-     * 查询所选文本模型的每集积分，供界面在报价前显示单价。
-     *
-     * @param request 模型值
-     * @param httpRequest 当前HTTP请求
-     * @return 每集积分，尚未定价时为空
-     */
-    @PostMapping("/unitPrice")
-    public Mono<ApiResponse<EpisodeBodiesDtos.UnitPrice>> unitPrice(
-            @Valid @RequestBody EpisodeBodiesDtos.UnitPriceRequest request, ServerHttpRequest httpRequest) {
-        return execute("查询分集正文单价", httpRequest, request, episodeBodiesService.unitPrice(request.model()));
-    }
-
-    /**
-     * 免费报价：按目标分集与模型单价给出调用次数和预扣积分。
+     * 免费估算：给出待生成分集数量、当前修订号与所选模型 Token 计费单价。
      *
      * @param request 项目、修订、模型、模式与目标分集
      * @param httpRequest 当前HTTP请求
@@ -105,6 +92,19 @@ public class EpisodeBodiesController {
     public Mono<ApiResponse<EpisodeBodiesDtos.Job>> latest(@Valid @RequestBody EpisodeBodiesDtos.ProjectRequest request,
                                                            ServerHttpRequest httpRequest) {
         return execute("查询最近分集正文批量", httpRequest, request, episodeBodiesService.latest(request.projectId()));
+    }
+
+    /**
+     * 列出项目最近的分集正文批量任务（最新在前），用于在助手中回显历史任务卡片。
+     *
+     * @param request 项目标识
+     * @param httpRequest 当前HTTP请求
+     * @return 任务列表
+     */
+    @PostMapping("/list")
+    public Mono<ApiResponse<List<EpisodeBodiesDtos.Job>>> list(@Valid @RequestBody EpisodeBodiesDtos.ProjectRequest request,
+                                                                ServerHttpRequest httpRequest) {
+        return execute("查询分集正文批量列表", httpRequest, request, episodeBodiesService.list(request.projectId()));
     }
 
     /**

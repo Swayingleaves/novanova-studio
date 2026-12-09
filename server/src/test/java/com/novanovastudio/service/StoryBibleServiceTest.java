@@ -56,8 +56,8 @@ class StoryBibleServiceTest {
     @Mock private StoryBibleRepository repository;
     /** 原文仓储。 */
     @Mock private ScriptSourceRepository sourceRepository;
-    /** 价格服务。 */
-    @Mock private StoryBiblePricingService pricingService;
+    /** 文本 Token 实时计费服务。 */
+    @Mock private TextTokenBillingService textTokenBillingService;
     /** 模型配置服务。 */
     @Mock private PersistenceService persistenceService;
     /** 模型解析。 */
@@ -83,14 +83,14 @@ class StoryBibleServiceTest {
     void setUp() {
         TransactionalOperator transactionalOperator = mock(TransactionalOperator.class);
         lenient().when(transactionalOperator.transactional(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
-        service = new StoryBibleService(repository, sourceRepository, pricingService, persistenceService, modelFactory,
+        service = new StoryBibleService(repository, sourceRepository, textTokenBillingService, persistenceService, modelFactory,
                 creditService, creditRepository, currentUserProvider, transactionalOperator, queueProvider);
+        lenient().when(textTokenBillingService.requirePositiveBalance(anyLong(), anyString(), any(), anyString())).thenReturn(Mono.empty());
         lenient().when(currentUserProvider.currentUserId()).thenReturn(Mono.just(USER_ID));
         lenient().when(queueProvider.getObject()).thenReturn(queue);
         lenient().when(queue.enqueue(anyString(), anyString())).thenReturn(Mono.empty());
         lenient().when(creditRepository.getCreditBalance(USER_ID)).thenReturn(Mono.just(java.math.BigDecimal.valueOf(90)));
         lenient().when(repository.listGaps(anyString())).thenReturn(reactor.core.publisher.Flux.empty());
-        lenient().when(creditService.getOperationRefundAmount(anyLong(), anyString(), anyString())).thenReturn(Mono.just(java.math.BigDecimal.valueOf(0)));
     }
 
     /**
@@ -117,194 +117,144 @@ class StoryBibleServiceTest {
     }
 
     /**
-     * 全书报价按非空白字符数命中档位。
+     * 全书报价统计非空白字符数，预扣积分为 0 并透传模型 Token 费率配置。
      */
     @Test
-    void shouldQuoteByBillableChars() {
-        stubQuote(List.of(new StoryBibleDtos.PricingTier(1, 10, java.math.BigDecimal.valueOf(20)), new StoryBibleDtos.PricingTier(11, null, java.math.BigDecimal.valueOf(50))));
+    void shouldQuoteByBillableCharsAndReturnTokenBillingConfig() {
+        com.novanovastudio.dto.TextBillingConfiguration billing = new com.novanovastudio.dto.TextBillingConfiguration(
+                java.math.BigDecimal.valueOf(2), java.math.BigDecimal.valueOf(6), null, null);
+        stubQuote(billing);
         StepVerifier.create(service.quoteAnalysis(new StoryBibleDtos.QuoteRequest(PROJECT_ID, MODEL, null)))
                 .assertNext(quote -> {
                     assertEquals(10, quote.billableChars());
-                    assertEquals(0, java.math.BigDecimal.valueOf(20).compareTo(quote.credits()));
+                    assertEquals(0, java.math.BigDecimal.ZERO.compareTo(quote.credits()));
                     assertEquals(3, quote.sourceRevision());
-                    assertEquals(4, quote.pricingRevision());
+                    assertEquals(billing, quote.billingConfiguration());
                 })
                 .verifyComplete();
     }
 
     /**
-     * 管理员未填写经验证的容量时，分析不能按上下文窗口猜测输入字数。
+     * 未配置容量覆写时，自动回退使用系统默认分析容量配置。
      */
     @Test
-    void shouldRejectQuickQuoteWithoutVerifiedCapacity() {
-        stubQuote(List.of(new StoryBibleDtos.PricingTier(1, null, java.math.BigDecimal.valueOf(20))));
-        when(pricingService.find("config-1")).thenReturn(Mono.just(new StoryBibleRepository.Pricing(
-                "config-1", List.of(new StoryBibleDtos.PricingTier(1, null, java.math.BigDecimal.valueOf(20))), 4, null)));
+    void shouldFallbackToSystemDefaultCapacityWhenModelCapacityOmitted() {
+        stubQuote(com.novanovastudio.dto.TextBillingConfiguration.zero());
         StepVerifier.create(service.quoteAnalysis(new StoryBibleDtos.QuoteRequest(PROJECT_ID, MODEL, null)))
-                .expectErrorMatches(error -> error.getMessage().contains("未配置经验证的分析容量"))
-                .verify();
+                .assertNext(quote -> {
+                    assertEquals(StoryBibleSupport.DEFAULT_CONTEXT_WINDOW_TOKENS, quote.quickConfiguration().contextWindowTokens());
+                    assertEquals(StoryBibleSupport.DEFAULT_MAXIMUM_INPUT_CHARACTERS, quote.quickConfiguration().maximumInputCharacters());
+                    assertEquals(StoryBibleSupport.DEFAULT_MAXIMUM_OUTPUT_TOKENS, quote.quickConfiguration().maximumOutputTokens());
+                    assertEquals(StoryBibleSupport.DEFAULT_MAXIMUM_SUPPLEMENT_CALLS, quote.quickConfiguration().maximumSupplementCalls());
+                })
+                .verifyComplete();
     }
 
     /**
-     * 没有覆盖当前字数的档位时禁止启动。
+     * 原文修订号与提交不一致时拒绝启动并提示重新刷新。
      */
     @Test
-    void shouldRejectQuoteWithoutCoveringTier() {
-        stubQuote(List.of(new StoryBibleDtos.PricingTier(1, 5, java.math.BigDecimal.valueOf(20))));
-        StepVerifier.create(service.quoteAnalysis(new StoryBibleDtos.QuoteRequest(PROJECT_ID, MODEL, null)))
-                .expectErrorMatches(error -> error.getMessage().contains("没有覆盖10字"))
-                .verify();
-    }
-
-    /**
-     * 报价与提交不一致时要求重新报价，且不扣费。
-     */
-    @Test
-    void shouldRequireRequoteWhenQuoteChanged() {
-        stubQuote(List.of(new StoryBibleDtos.PricingTier(1, null, java.math.BigDecimal.valueOf(20))));
+    void shouldRequireRequoteWhenSourceRevisionChanged() {
+        stubQuote(com.novanovastudio.dto.TextBillingConfiguration.zero());
         when(repository.findJobByRequest(USER_ID, "req-1")).thenReturn(Mono.empty());
-        StepVerifier.create(service.startAnalysis(new StoryBibleDtos.StartRequest(PROJECT_ID, MODEL, null, "req-1", java.math.BigDecimal.valueOf(20), 3, 3)))
+        StepVerifier.create(service.startAnalysis(new StoryBibleDtos.StartRequest(PROJECT_ID, MODEL, null, "req-1", java.math.BigDecimal.ZERO, 2, 0)))
                 .expectErrorMatches(error -> error instanceof BusinessException exception
                         && exception.getCode() == ErrorCode.DATA_CONFLICT)
                 .verify();
-        verify(creditService, never()).chargeOperation(anyLong(), anyString(), org.mockito.ArgumentMatchers.any(java.math.BigDecimal.class), anyString());
+        verify(repository, never()).insertJob(any());
     }
 
     /**
-     * 报价一致时创建任务、预扣积分并入队，返回最新余额。
+     * 正余额校验通过后创建任务并入队，返回最新余额。
      */
     @Test
-    void shouldCreateJobAndChargeCredits() {
-        stubQuote(List.of(new StoryBibleDtos.PricingTier(1, null, java.math.BigDecimal.valueOf(20))));
+    void shouldCreateJobAfterPositiveBalanceCheck() {
+        com.novanovastudio.dto.TextBillingConfiguration billing = new com.novanovastudio.dto.TextBillingConfiguration(
+                java.math.BigDecimal.TEN, java.math.BigDecimal.valueOf(20), null, null);
+        stubQuote(billing);
         when(repository.findJobByRequest(USER_ID, "req-1")).thenReturn(Mono.empty());
         when(repository.insertJob(any())).thenReturn(Mono.empty());
-        when(creditService.chargeOperation(eq(USER_ID), anyString(), eq(java.math.BigDecimal.valueOf(20)), eq(StoryBibleService.OPERATION_NAME), eq("config-1"))).thenReturn(Mono.empty());
         when(repository.findJobById(anyString())).thenAnswer(invocation -> Mono.just(job(invocation.getArgument(0), "queued")));
-        StepVerifier.create(service.startAnalysis(new StoryBibleDtos.StartRequest(PROJECT_ID, MODEL, null, "req-1", java.math.BigDecimal.valueOf(20), 3, 4)))
+        StepVerifier.create(service.startAnalysis(new StoryBibleDtos.StartRequest(PROJECT_ID, MODEL, null, "req-1", java.math.BigDecimal.ZERO, 3, 0)))
                 .assertNext(status -> {
                     assertEquals("queued", status.status());
                     assertEquals(0, java.math.BigDecimal.valueOf(90).compareTo(status.creditBalance()));
                 })
                 .verifyComplete();
+        verify(textTokenBillingService).requirePositiveBalance(USER_ID, "config-1", billing, StoryBibleService.OPERATION_NAME);
         verify(queue).enqueue(eq("config-1"), anyString());
     }
 
     /**
-     * 余额不足时扣费失败，任务不入队。
+     * 余额为 0 时前置校验拦截失败，任务不入队。
      */
     @Test
     void shouldNotEnqueueWhenCreditsInsufficient() {
-        stubQuote(List.of(new StoryBibleDtos.PricingTier(1, null, java.math.BigDecimal.valueOf(20))));
+        com.novanovastudio.dto.TextBillingConfiguration billing = new com.novanovastudio.dto.TextBillingConfiguration(
+                java.math.BigDecimal.TEN, java.math.BigDecimal.valueOf(20), null, null);
+        stubQuote(billing);
         when(repository.findJobByRequest(USER_ID, "req-1")).thenReturn(Mono.empty());
-        when(repository.insertJob(any())).thenReturn(Mono.empty());
-        when(creditService.chargeOperation(eq(USER_ID), anyString(), eq(java.math.BigDecimal.valueOf(20)), anyString(), anyString()))
+        when(textTokenBillingService.requirePositiveBalance(USER_ID, "config-1", billing, StoryBibleService.OPERATION_NAME))
                 .thenReturn(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "积分不足")));
-        StepVerifier.create(service.startAnalysis(new StoryBibleDtos.StartRequest(PROJECT_ID, MODEL, null, "req-1", java.math.BigDecimal.valueOf(20), 3, 4)))
+        StepVerifier.create(service.startAnalysis(new StoryBibleDtos.StartRequest(PROJECT_ID, MODEL, null, "req-1", java.math.BigDecimal.ZERO, 3, 0)))
                 .expectErrorMatches(error -> error.getMessage().contains("积分不足"))
                 .verify();
+        verify(repository, never()).insertJob(any());
         verify(queue, never()).enqueue(anyString(), anyString());
     }
 
     /**
-     * 同一客户端请求标识重复提交直接返回已有任务，不重复扣费。
+     * 同一客户端请求标识重复提交直接返回已有任务，不重复校验或建单。
      */
     @Test
     void shouldReturnExistingJobForDuplicateRequest() {
         when(repository.findJobByRequest(USER_ID, "req-1")).thenReturn(Mono.just(job("job-1", "running")));
-        StepVerifier.create(service.startAnalysis(new StoryBibleDtos.StartRequest(PROJECT_ID, MODEL, null, "req-1", java.math.BigDecimal.valueOf(20), 3, 4)))
+        StepVerifier.create(service.startAnalysis(new StoryBibleDtos.StartRequest(PROJECT_ID, MODEL, null, "req-1", java.math.BigDecimal.ZERO, 3, 0)))
                 .assertNext(status -> assertEquals("job-1", status.jobId()))
                 .verifyComplete();
-        verify(creditService, never()).chargeOperation(anyLong(), anyString(), org.mockito.ArgumentMatchers.any(java.math.BigDecimal.class), anyString());
+        verify(textTokenBillingService, never()).requirePositiveBalance(anyLong(), anyString(), any(), anyString());
         verify(repository, never()).insertJob(any());
     }
 
     /**
-     * 仅成功批次扣费，处理中与未开始批次退款，重复取消不能再次退款。
+     * 取消进行中的任务后保留已实时结算费用且不触发退款，重复取消报错。
      */
     @Test
-    void shouldRefundUnsuccessfulBatchesWhenCanceled() {
+    void shouldCancelRunningJobWithoutRefundAndPreventDoubleCancel() {
         when(sourceRepository.findByProject(USER_ID, PROJECT_ID)).thenReturn(Mono.just(document(3, 3L)));
         when(repository.findJob(PROJECT_ID, "job-1")).thenReturn(Mono.just(job("job-1", "running")));
         when(repository.transitJob(eq("job-1"), any(), eq("canceled"), anyString()))
                 .thenReturn(Mono.just(true)).thenReturn(Mono.just(false));
         when(repository.findJobById("job-1")).thenReturn(Mono.just(job("job-1", "canceled")));
-        when(repository.batchSettlement("job-1")).thenReturn(Mono.just(new StoryBibleRepository.BatchSettlement(2)));
-        when(creditService.refundOperation(USER_ID, "job-1", StoryBibleService.OPERATION_NAME, java.math.BigDecimal.valueOf(12).setScale(6))).thenReturn(Mono.empty());
-        when(creditService.getOperationRefundAmount(USER_ID, "job-1", StoryBibleService.OPERATION_NAME)).thenReturn(Mono.just(java.math.BigDecimal.valueOf(12)));
         StepVerifier.create(service.cancelAnalysis(new StoryBibleDtos.JobRequest(PROJECT_ID, "job-1")))
                 .assertNext(status -> {
                     assertEquals("canceled", status.status());
-                    assertEquals(0, java.math.BigDecimal.valueOf(12).compareTo(status.refundedCredits()));
+                    assertEquals(0, java.math.BigDecimal.ZERO.compareTo(status.refundedCredits()));
                 })
                 .verifyComplete();
         StepVerifier.create(service.cancelAnalysis(new StoryBibleDtos.JobRequest(PROJECT_ID, "job-1")))
                 .expectError(BusinessException.class)
                 .verify();
-        verify(creditService).refundOperation(USER_ID, "job-1", StoryBibleService.OPERATION_NAME, java.math.BigDecimal.valueOf(12).setScale(6));
-        verify(creditService, never()).refundOperation(USER_ID, "job-1", StoryBibleService.OPERATION_NAME);
+        verify(creditService, never()).refundOperation(anyLong(), anyString(), anyString(), any());
+        verify(creditService, never()).refundOperation(anyLong(), anyString(), anyString());
     }
 
     /**
-     * 尚未规划批次的排队任务取消后全额退款。
+     * 续跑可重试任务先校验正余额后直接重新入队。
      */
     @Test
-    void shouldFullyRefundQueuedJobWithoutBatches() {
-        when(sourceRepository.findByProject(USER_ID, PROJECT_ID)).thenReturn(Mono.just(document(3, 3L)));
-        when(repository.findJob(PROJECT_ID, "job-1")).thenReturn(Mono.just(job("job-1", "queued")));
-        when(repository.transitJob(eq("job-1"), any(), eq("canceled"), anyString())).thenReturn(Mono.just(true));
-        when(repository.batchSettlement("job-1")).thenReturn(Mono.just(new StoryBibleRepository.BatchSettlement(0)));
-        when(creditService.refundOperation(USER_ID, "job-1", StoryBibleService.OPERATION_NAME, java.math.BigDecimal.valueOf(20).setScale(6))).thenReturn(Mono.empty());
-        when(repository.findJobById("job-1")).thenReturn(Mono.just(job("job-1", "canceled")));
-        StepVerifier.create(service.cancelAnalysis(new StoryBibleDtos.JobRequest(PROJECT_ID, "job-1")))
-                .assertNext(status -> assertEquals("canceled", status.status())).verifyComplete();
-        verify(creditService).refundOperation(USER_ID, "job-1", StoryBibleService.OPERATION_NAME, java.math.BigDecimal.valueOf(20).setScale(6));
-    }
-
-    /**
-     * 按快照中的初始批数分摊积分，未完成批次全额参与退款比例。
-     */
-    @Test
-    void shouldRefundByInitialBatchCount() {
-        when(sourceRepository.findByProject(USER_ID, PROJECT_ID)).thenReturn(Mono.just(document(3, 3L)));
-        when(repository.findJob(PROJECT_ID, "job-1")).thenReturn(Mono.just(job("job-1", "running")));
-        when(repository.transitJob(eq("job-1"), any(), eq("canceled"), anyString())).thenReturn(Mono.just(true));
-        when(repository.batchSettlement("job-1")).thenReturn(Mono.just(new StoryBibleRepository.BatchSettlement(1)));
-        when(creditService.refundOperation(USER_ID, "job-1", StoryBibleService.OPERATION_NAME, java.math.BigDecimal.valueOf(16).setScale(6))).thenReturn(Mono.empty());
-        when(repository.findJobById("job-1")).thenReturn(Mono.just(job("job-1", "canceled")));
-        StepVerifier.create(service.cancelAnalysis(new StoryBibleDtos.JobRequest(PROJECT_ID, "job-1")))
-                .expectNextCount(1).verifyComplete();
-        verify(creditService).refundOperation(USER_ID, "job-1", StoryBibleService.OPERATION_NAME, java.math.BigDecimal.valueOf(16).setScale(6));
-    }
-
-    /**
-     * 退款失败必须终止取消事务，不返回已取消的成功响应。
-     */
-    @Test
-    void shouldFailCancellationWhenRefundFails() {
-        when(sourceRepository.findByProject(USER_ID, PROJECT_ID)).thenReturn(Mono.just(document(3, 3L)));
-        when(repository.findJob(PROJECT_ID, "job-1")).thenReturn(Mono.just(job("job-1", "running")));
-        when(repository.transitJob(eq("job-1"), any(), eq("canceled"), anyString())).thenReturn(Mono.just(true));
-        when(repository.batchSettlement("job-1")).thenReturn(Mono.just(new StoryBibleRepository.BatchSettlement(2)));
-        when(creditService.refundOperation(USER_ID, "job-1", StoryBibleService.OPERATION_NAME, java.math.BigDecimal.valueOf(12).setScale(6)))
-                .thenReturn(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "退款失败")));
-        StepVerifier.create(service.cancelAnalysis(new StoryBibleDtos.JobRequest(PROJECT_ID, "job-1")))
-                .expectErrorMatches(error -> error.getMessage().equals("退款失败")).verify();
-        verify(repository, never()).findJobById("job-1");
-    }
-
-    /**
-     * 续跑可重试任务不再扣费。
-     */
-    @Test
-    void shouldRetryWithoutCharging() {
+    void shouldRetryAfterPositiveBalanceCheck() {
         when(sourceRepository.findByProject(USER_ID, PROJECT_ID)).thenReturn(Mono.just(document(3, 3L)));
         when(repository.findJob(PROJECT_ID, "job-1")).thenReturn(Mono.just(job("job-1", "retryable")));
+        when(modelFactory.resolveTextModel(MODEL)).thenReturn(Mono.just(
+                new AgentScopeModelFactory.TextModelSelection(null, "config-1", MODEL, "gpt", "openai",
+                        java.math.BigDecimal.ZERO, 0L, com.novanovastudio.dto.TextBillingConfiguration.zero())));
         when(repository.transitJob("job-1", List.of("retryable"), "queued", "")).thenReturn(Mono.just(true));
         when(repository.findJobById("job-1")).thenReturn(Mono.just(job("job-1", "queued")));
         StepVerifier.create(service.retryAnalysis(new StoryBibleDtos.JobRequest(PROJECT_ID, "job-1")))
                 .assertNext(status -> assertEquals("queued", status.status()))
                 .verifyComplete();
-        verify(creditService, never()).chargeOperation(anyLong(), anyString(), org.mockito.ArgumentMatchers.any(java.math.BigDecimal.class), anyString());
+        verify(textTokenBillingService).requirePositiveBalance(eq(USER_ID), eq("config-1"), any(), eq(StoryBibleService.OPERATION_NAME));
         verify(queue).enqueue("config-1", "job-1");
     }
 
@@ -456,19 +406,70 @@ class StoryBibleServiceTest {
         verify(repository, never()).updateItem(any(), any());
     }
 
+    @Test
+    void shouldMapUnitProgressAndPerStepCreditsInStatus() {
+        when(sourceRepository.findByProject(USER_ID, PROJECT_ID)).thenReturn(Mono.just(document(3, 3L)));
+        StoryBibleRepository.Job job = job("job-units", "running");
+        when(repository.findJob(PROJECT_ID, "job-units")).thenReturn(Mono.just(job));
+
+        StoryBibleRepository.Unit doneBatch = new StoryBibleRepository.Unit(
+                "u-1", "batch", "batch:0", 0,
+                new JSONObject().fluentPut("parts", List.of(new JSONObject().fluentPut("title", "第一章"))),
+                new JSONObject()
+                        .fluentPut("candidates", List.of(new JSONObject(), new JSONObject()))
+                        .fluentPut("usage", new JSONObject()
+                                .fluentPut("credits", "0.245")
+                                .fluentPut("inputTokens", 12000)
+                                .fluentPut("outputTokens", 1800)
+                                .fluentPut("totalTokens", 13800)),
+                "completed");
+        StoryBibleRepository.Unit splitBatch = new StoryBibleRepository.Unit(
+                "u-2", "batch", "batch:1", 1,
+                new JSONObject().fluentPut("parts", List.of(
+                        new JSONObject().fluentPut("title", "第二章"),
+                        new JSONObject().fluentPut("title", "第三章"))),
+                new JSONObject()
+                        .fluentPut("split", true)
+                        .fluentPut("usage", new JSONObject()
+                                .fluentPut("credits", "0.08")
+                                .fluentPut("inputTokens", 4000)
+                                .fluentPut("outputTokens", 400)
+                                .fluentPut("totalTokens", 4400)),
+                "completed");
+        StoryBibleRepository.Unit runningBatch = new StoryBibleRepository.Unit(
+                "u-3", "batch", "batch:1a", 2,
+                new JSONObject().fluentPut("parts", List.of(new JSONObject().fluentPut("title", "第二章"))),
+                null, "pending");
+
+        when(repository.listAllUnits("job-units")).thenReturn(reactor.core.publisher.Flux.just(doneBatch, splitBatch, runningBatch));
+        com.novanovastudio.service.StoryBibleAnalysisRunner runnerMock = mock(com.novanovastudio.service.StoryBibleAnalysisRunner.class);
+        when(runnerMock.runningUnitIds("job-units")).thenReturn(java.util.Set.of("u-3"));
+        service.setAnalysisRunner(runnerMock);
+
+        StoryBibleDtos.JobStatus status = service.getAnalysisStatus(new StoryBibleDtos.JobRequest(PROJECT_ID, "job-units")).block();
+        org.junit.jupiter.api.Assertions.assertNotNull(status);
+        org.junit.jupiter.api.Assertions.assertEquals(3, status.units().size());
+        org.junit.jupiter.api.Assertions.assertEquals("批次 1 · 第一章", status.units().get(0).label());
+        org.junit.jupiter.api.Assertions.assertEquals("completed", status.units().get(0).status());
+        org.junit.jupiter.api.Assertions.assertEquals(0, new java.math.BigDecimal("0.245").compareTo(status.units().get(0).consumedCredits()));
+        org.junit.jupiter.api.Assertions.assertEquals("提取 2 条候选", status.units().get(0).detail());
+        org.junit.jupiter.api.Assertions.assertEquals("批次 2 · 第二章 ~ 第三章", status.units().get(1).label());
+        org.junit.jupiter.api.Assertions.assertEquals("split", status.units().get(1).status());
+        org.junit.jupiter.api.Assertions.assertEquals("批次 2a（拆批） · 第二章", status.units().get(2).label());
+        org.junit.jupiter.api.Assertions.assertEquals("running", status.units().get(2).status());
+    }
+
     /**
      * 准备报价所需的桩。
      *
-     * @param tiers List&lt;PricingTier&gt; 价格档位
+     * @param billingConfiguration TextBillingConfiguration Token计费配置
      */
-    private void stubQuote(List<StoryBibleDtos.PricingTier> tiers) {
+    private void stubQuote(com.novanovastudio.dto.TextBillingConfiguration billingConfiguration) {
         when(sourceRepository.findByProject(USER_ID, PROJECT_ID)).thenReturn(Mono.just(document(3, 3L)));
         when(modelFactory.resolveTextModel(MODEL)).thenReturn(Mono.just(
-                new AgentScopeModelFactory.TextModelSelection(null, "config-1", MODEL, "gpt", "openai", java.math.BigDecimal.ZERO, 0L)));
-        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
-                "config-1", "channel-1", "gpt", "text", List.of(), false, 0, java.math.BigDecimal.valueOf(0), false, null))));
+                new AgentScopeModelFactory.TextModelSelection(null, "config-1", MODEL, "gpt", "openai",
+                        java.math.BigDecimal.ZERO, 0L, billingConfiguration)));
         when(sourceRepository.normalizedText("doc-1")).thenReturn(Mono.just(TEXT));
-        lenient().when(pricingService.find("config-1")).thenReturn(Mono.just(new StoryBibleRepository.Pricing("config-1", tiers, 4, new StoryBibleDtos.QuickConfiguration(1_000_000, 100_000, 20_000, 3))));
         lenient().when(sourceRepository.listSections("doc-1")).thenReturn(reactor.core.publisher.Flux.just(
                 new com.novanovastudio.dto.ScriptSourceDtos.Section("chapter-1", null, "chapter", "第一章", 0, TEXT.length(), 0, false)));
     }

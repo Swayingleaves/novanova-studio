@@ -18,10 +18,14 @@ import { cloneImageSizeMappings } from "@/features/generation/lib/image-size-map
 import type { ImageResolution } from "@/features/generation/lib/image-size-mappings";
 import { refreshModelConfigurationSnapshot } from "../lib/model-configuration-refresh";
 
+import type { TextBillingConfiguration } from "@/shared/lib/token-billing";
+
+export type { OffPeakPricingConfiguration, PeakTimeWindow, StoryBibleCapacityConfiguration, TextBillingConfiguration } from "@/shared/lib/token-billing";
+
 export type ApiCallFormat = "openai" | "openrouter" | "nana" | "newapi" | "evolink" | "gemini" | "agnes" | "anthropic" | "seedance" | "minimax" | "custom";
 export type ModelCapability = "image" | "video" | "text" | "audio";
-export type ModelCreditUnit = "generation" | "second";
-export type VideoGenerationMode = "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video";
+export type ModelCreditUnit = "generation" | "second" | "token";
+export type VideoGenerationMode = "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale";
 export type VideoResolution = "auto" | "480p" | "720p" | "768p" | "1080p" | "1088p" | "1440p" | "2k" | "4k";
 export type VideoBillingConfiguration = {
     billingUnit: ModelCreditUnit;
@@ -62,12 +66,14 @@ export type CustomModelGroupConfig = {
     aiQueryPrompt: string;
     queryResponseExample: string;
     queryResultPath: string;
-    /** 图片和音频能力使用：true为异步（提交响应取出任务ID后轮询查询接口），缺省或false为同步；视频沿用查询字段非空即异步的判断。 */
+    /** true 为异步（提交响应取出任务 ID 后轮询查询接口），缺省或 false 为同步。 */
     asyncQuery?: boolean | null;
     /** 音频返回格式。 */
     audioResponseFormat?: "mp3" | "pcm" | "wav" | null;
     /** 音频结果交付：binary 为响应体直接是音频，json 为按结果路径解析。 */
     audioResultDelivery?: "binary" | "json" | null;
+    /** 可选结果地址前缀：当接口返回相对路径而非 http(s):// 地址时，自动拼接此域名前缀。 */
+    resultUrlPrefix?: string | null;
     videoGenerationConstraints?: VideoGenerationConstraints | null;
 };
 export type VideoModelBillingConfiguration = {
@@ -95,6 +101,7 @@ export const createModelCapabilityOptions = (translator: typeof translate = tran
         { value: "image-to-video", get label() { return translator("settings.imageToVideo"); } },
         { value: "reference-to-video", get label() { return translator("settings.universalReference"); } },
         { value: "first-last-frame-to-video", get label() { return translator("settings.nativeFirstAndLastFrames"); } },
+        { value: "video-upscale", get label() { return translator("settings.videoUpscale"); } },
     ],
     audio: [
         { value: "text-to-speech", get label() { return translator("settings.textToSpeech"); } },
@@ -126,6 +133,8 @@ export type AiConfig = {
     defaultImageModel?: string;
     /** 系统配置的默认视频模型（新建对话时恢复用，不随用户临时切换改变）。 */
     defaultVideoModel?: string;
+    /** 系统配置的默认文本模型。 */
+    defaultTextModel?: string;
     textModel: string;
     audioModel: string;
     agentModel: string;
@@ -137,7 +146,7 @@ export type AiConfig = {
     videoGenerationMode: VideoGenerationMode;
     systemPrompt: string;
     models: string[];
-    modelCosts: Array<{ model: string; taskType: ModelCapability; credits: CreditAmount; ownerTeamId?: number; unit: ModelCreditUnit; resolutionPrices?: Partial<Record<ImageResolution, CreditAmount>> }>;
+    modelCosts: Array<{ model: string; taskType: ModelCapability; credits: CreditAmount; ownerTeamId?: number; unit: ModelCreditUnit; resolutionPrices?: Partial<Record<ImageResolution, CreditAmount>>; textBillingConfiguration?: TextBillingConfiguration | null }>;
     imageModels: string[];
     videoModels: string[];
     textModels: string[];
@@ -200,6 +209,7 @@ export const defaultConfig: AiConfig = {
     videoModel: "",
     defaultImageModel: "",
     defaultVideoModel: "",
+    defaultTextModel: "",
     textModel: "",
     audioModel: "",
     agentModel: "",
@@ -601,6 +611,7 @@ function normalizeConfig(config: Partial<AiConfig> = {}): AiConfig {
     next.videoModel = normalizeSelectedModel(next.videoModel, next.videoModels, channels);
     next.defaultImageModel = normalizeSelectedModel(next.defaultImageModel, next.imageModels, channels) || next.imageModel;
     next.defaultVideoModel = normalizeSelectedModel(next.defaultVideoModel, next.videoModels, channels) || next.videoModel;
+    next.defaultTextModel = normalizeSelectedModel(next.defaultTextModel, next.textModels, channels) || next.textModel;
     next.textModel = normalizeSelectedModel(next.textModel, next.textModels, channels);
     next.audioModel = normalizeSelectedModel(next.audioModel, next.audioModels, channels);
     next.model = normalizeSelectedModel(next.model, next.models, channels) || next.imageModel || next.textModel || next.videoModel;
@@ -609,7 +620,7 @@ function normalizeConfig(config: Partial<AiConfig> = {}): AiConfig {
     next.apiKey = next.apiKey || channels[0]?.apiKey || "";
     next.apiFormat = normalizeApiFormat(next.apiFormat || channels[0]?.apiFormat);
     next.channelMode = next.channelMode === "local" ? "local" : "remote";
-    next.videoGenerationMode = ["text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video"].includes(next.videoGenerationMode)
+    next.videoGenerationMode = ["text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video", "video-upscale"].includes(next.videoGenerationMode)
         ? next.videoGenerationMode : "text-to-video";
     return next;
 }
@@ -633,6 +644,7 @@ export function configFromModelConfigs(channels: ModelChannel[], modelConfigs: S
         videoModel: defaultByType("video"),
         defaultImageModel: defaultByType("image"),
         defaultVideoModel: defaultByType("video"),
+        defaultTextModel: defaultByType("text"),
         textModel: defaultByType("text"),
         audioModel: defaultByType("audio"),
         modelCapabilities: modelConfigs.map((item) => ({
@@ -677,6 +689,7 @@ export function configFromModelConfigs(channels: ModelChannel[], modelConfigs: S
             ownerTeamId: item.ownerTeamId,
             unit: normalizeModelCreditUnit(item.creditUnit, item.modelType),
             resolutionPrices: item.imageBillingConfiguration?.resolutionPrices,
+            textBillingConfiguration: item.modelType === "text" ? (item.textBillingConfiguration ?? null) : null,
         })),
     });
 }
@@ -711,6 +724,7 @@ function configFromServerModels(modelList: ServerAiModelList | null) {
         videoModel: defaultByType("video"),
         defaultImageModel: defaultByType("image"),
         defaultVideoModel: defaultByType("video"),
+        defaultTextModel: defaultByType("text"),
         textModel: defaultByType("text"),
         audioModel: defaultByType("audio"),
         modelCosts: models.map((model) => ({
@@ -720,6 +734,7 @@ function configFromServerModels(modelList: ServerAiModelList | null) {
             ownerTeamId: model.ownerTeamId,
             unit: normalizeModelCreditUnit(model.creditUnit, model.capability as ModelCapability),
             resolutionPrices: model.imageBillingConfiguration?.resolutionPrices,
+            textBillingConfiguration: model.capability === "text" ? (model.textBillingConfiguration ?? null) : null,
         })),
         modelCapabilities: models.map((model) => ({ model: model.value, capabilities: model.capabilities || [] })),
         videoModelBillingConfigurations: models
@@ -822,8 +837,9 @@ function normalizeApiFormat(value: unknown): ApiCallFormat {
     return "openai";
 }
 
-/** 归一化模型计费单位，历史配置和非视频模型统一按次计费。 */
+/** 归一化模型计费单位：文本固定 token，视频支持 second/generation，其余按次 generation。 */
 export function normalizeModelCreditUnit(value: unknown, modelType: ModelCapability): ModelCreditUnit {
+    if (modelType === "text") return "token";
     return modelType === "video" && value === "second" ? "second" : "generation";
 }
 
@@ -845,6 +861,7 @@ export function normalizeServerModelConfig(config: ServerModelConfig): ServerMod
         imageBillingConfiguration: config.modelType === "image" && config.imageBillingConfiguration
             ? { resolutionPrices: { ...(config.imageBillingConfiguration.resolutionPrices || {}) } }
             : null,
+        textBillingConfiguration: config.modelType === "text" ? (config.textBillingConfiguration ?? null) : null,
     };
 }
 

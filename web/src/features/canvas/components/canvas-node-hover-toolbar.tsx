@@ -5,7 +5,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Dropdown, Modal, Segmented, Tooltip } from "antd";
-import { ChevronDown, ChevronRight, Ellipsis, Eye, Maximize2, SkipBack, SkipForward, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Orbit, Paintbrush, Plus, RefreshCw, Scissors, Trash2, Upload, Video } from "lucide-react";
+import { ChevronDown, ChevronRight, Ellipsis, Eye, Maximize2, SkipBack, SkipForward, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Orbit, Paintbrush, Plus, RefreshCw, Scissors, Sparkles, Trash2, Upload, Video } from "lucide-react";
 
 import { canvasAssetCardLabelKey } from "@/features/assets/lib/asset-library";
 import { formatAudioTime } from "@/features/storage/utils/audio-waveform";
@@ -35,6 +35,7 @@ type ToolbarActionFactoryContext = {
     node: CanvasNode;
     hasImage: boolean;
     hasVideo: boolean;
+    hasAudio: boolean;
     isText: boolean;
     canRetry: boolean;
     onInfo: (node: CanvasNode) => void;
@@ -61,7 +62,7 @@ type CanvasNodeHoverToolbarProps = {
     onInfo: (node: CanvasNode) => void;
     onDecreaseFont: (node: CanvasNode) => void;
     onIncreaseFont: (node: CanvasNode) => void;
-    onViewText: (node: CanvasNode) => void;
+    onViewText?: (node: CanvasNode) => void;
     onUpload: (node: CanvasNode) => void;
     onUploadObjectStorage: (node: CanvasNode) => void;
     onDownload: (node: CanvasNode) => void;
@@ -79,6 +80,7 @@ type CanvasNodeHoverToolbarProps = {
     onOpenAngle: (node: CanvasNode) => void;
     onOpenRepaint: (node: CanvasNode) => void;
     onOpenAssetCard?: (node: CanvasAssetCardNode) => void;
+    onUpscaleVideo?: (node: CanvasVideoNode) => void;
 };
 
 export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
@@ -111,6 +113,7 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
     const node = props.node;
     const hasImage = isImageNode(node) && Boolean(node.content.source);
     const hasVideo = isVideoNode(node) && Boolean(node.content.source);
+    const hasAudio = isAudioNode(node) && Boolean(node.content.source);
     const isText = isTextNode(node);
     const canRetry = node.execution.phase === "failed" && !isAudioNode(node) && !isVideoCompositionNode(node) && !isDirectorDeskNode(node) && !isAssetCardNode(node);
 
@@ -138,6 +141,7 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
         node,
         hasImage,
         hasVideo,
+        hasAudio,
         isText,
         canRetry,
         onInfo: props.onInfo,
@@ -148,7 +152,7 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
         onDownload: props.onDownload,
         onDecreaseFont: props.onDecreaseFont,
         onIncreaseFont: props.onIncreaseFont,
-        onViewText: props.onViewImage,
+        onViewText: props.onViewText ?? props.onViewImage,
         onUpload: props.onUpload,
         onGenerateStoryboardVideos: props.onGenerateStoryboardVideos,
         onTrim: props.onTrim,
@@ -162,7 +166,7 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
         active: tool.active,
         onClick: tool.onClick,
     }));
-    const moreActions = hasImage ? imageActions.filter((action) => action.id === "resize" || action.id === "crop") : [];
+    const moreActions: ToolbarAction[] = hasImage ? imageActions.filter((action) => action.id === "resize" || action.id === "crop") : [];
     if (hasImage) {
         moreActions.push({
             id: "repaint",
@@ -183,6 +187,16 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
         });
     }
     if (isVideoNode(node) && hasVideo) {
+        if (props.onUpscaleVideo) {
+            const label = translate("canvas.oneClickUpscale");
+            allActions.push({
+                id: "upscale",
+                title: label,
+                label,
+                icon: <Sparkles className="size-4" />,
+                onClick: () => props.onUpscaleVideo?.(node),
+            });
+        }
         for (const frame of ["first", "last"] as const) {
             const label = translate(frame === "first" ? "canvas.captureFirstFrame" : "canvas.captureLastFrame");
             const captureKey = `${node.id}:${frame}`;
@@ -402,7 +416,7 @@ function buildBaseToolbarActions(context: ToolbarActionFactoryContext): ToolbarA
             onClick: () => context.onGenerateStoryboardVideos(context.node),
         });
     }
-    if (context.hasImage || context.hasVideo || context.isText) {
+    if (context.hasImage || context.hasVideo || context.hasAudio || context.isText) {
         actions.push({
             id: "saveAsset",
             title: translate("canvas.addToMyAssets"),

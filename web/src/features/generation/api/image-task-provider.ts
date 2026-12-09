@@ -31,7 +31,20 @@ export async function requestServerGeneratedImages(config: AiConfig, prompt: str
         onProgress: options?.onProgress ? (current) => options.onProgress?.(current.progress || 0) : undefined,
     });
     const snapshots = readGenerationStyleSnapshots(completed.requestData);
-    return normalizeImageTaskResult(completed.resultData, nanoid).map((item) => ({ ...item, generationStyleSnapshots: snapshots }));
+    const chargedCredits = readTaskChargedCredits(completed.requestData);
+    return normalizeImageTaskResult(completed.resultData, nanoid).map((item, index) => ({
+        ...item,
+        generationStyleSnapshots: snapshots,
+        ...(chargedCredits && index === 0 ? { chargedCredits } : {}),
+    }));
+}
+
+function readTaskChargedCredits(value: unknown): string | undefined {
+    if (!value || typeof value !== "object") return undefined;
+    const record = value as { chargedCredits?: unknown; videoBilling?: { chargedCredits?: unknown } };
+    const raw = record.chargedCredits ?? record.videoBilling?.chargedCredits;
+    if (typeof raw === "number" && Number.isFinite(raw)) return String(raw);
+    return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
 }
 
 function readGenerationStyleSnapshots(value: unknown) {

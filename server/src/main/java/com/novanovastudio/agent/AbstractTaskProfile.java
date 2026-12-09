@@ -121,8 +121,8 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
                                          AgentEventEmitter emitter, String sessionId, String callId) {
         return switch (toolName) {
             case "generate_image", "generate_video",
-                 "edit_image",    "edit_video"    -> executeGenerate(userId, toolName, args, originalPrompt,
-                    attachments, emitter, sessionId, callId);
+                 "edit_image",    "edit_video"    -> executeGenerate(userId, toolName, args,
+                    originalPrompt == null ? "" : originalPrompt, attachments, emitter, sessionId, callId);
             case "query_history"                  -> executeQueryHistory(userId, args);
             default -> Mono.just(new ToolResult(false, "不支持的工具: " + toolName));
         };
@@ -380,6 +380,7 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
             case VideoGenerationMode.IMAGE_TO_VIDEO -> SystemMessage.of("business.imageToVideo");
             case VideoGenerationMode.REFERENCE_TO_VIDEO -> SystemMessage.of("business.universalReference");
             case VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO -> SystemMessage.of("business.nativeFirstAndLastFrames");
+            case VideoGenerationMode.VIDEO_UPSCALE -> SystemMessage.of("business.videoUpscale");
             default -> SystemMessage.of("business.video");
         };
     }
@@ -836,6 +837,10 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
                 Map<String, Object> data = new LinkedHashMap<>();
                 data.put("taskId", taskId);
                 data.put("taskType", task.taskType());
+                String chargedCredits = readChargedCredits(task.requestData());
+                if (StringUtils.hasText(chargedCredits)) {
+                    data.put("chargedCredits", chargedCredits);
+                }
                 List<String> mediaUrls = extractMediaUrls(task.resultData());
                 if (mediaUrls.isEmpty()) {
                     yield new ToolResult(false, "生成结果缺少媒体", data);
@@ -883,6 +888,30 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
                 "taskId", taskId,
                 "error", new AiErrorDetails("task", "timeout", "polling", null,
                         null, null, null, "生成任务等待超时", true, false).toMap()));
+    }
+
+    /**
+     * 从任务请求快照中读取实际扣除积分数。
+     *
+     * @param requestData JSONObject 任务请求快照
+     * @return String 扣除积分文本，未记录时返回 null
+     */
+    private String readChargedCredits(JSONObject requestData) {
+        if (requestData == null || requestData.isEmpty()) {
+            return null;
+        }
+        String direct = requestData.getString("chargedCredits");
+        if (StringUtils.hasText(direct)) {
+            return direct;
+        }
+        JSONObject videoBilling = requestData.getJSONObject("videoBilling");
+        if (videoBilling != null) {
+            String fromVideo = videoBilling.getString("chargedCredits");
+            if (StringUtils.hasText(fromVideo)) {
+                return fromVideo;
+            }
+        }
+        return null;
     }
 
     // ===== 消息构建 =====

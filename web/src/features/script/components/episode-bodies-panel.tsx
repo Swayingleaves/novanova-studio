@@ -7,10 +7,11 @@ import { useEffect, useState } from "react";
 import { App, Alert, Button, Progress, Radio, Select, Tag } from "antd";
 import { nanoid } from "nanoid";
 
-import { ModelPicker } from "@/features/settings/components/model-picker";
+import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { useModelConfigurationGuard } from "@/features/settings/hooks/use-model-configuration-guard";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
-import { cancelEpisodeBodies, episodeBodiesStatus, episodeBodiesUnitPrice, latestEpisodeBodies, quoteEpisodeBodies, retryEpisodeBodies, startEpisodeBodies } from "@/services/api/script";
+import { cancelEpisodeBodies, episodeBodiesStatus, latestEpisodeBodies, quoteEpisodeBodies, retryEpisodeBodies } from "@/services/api/script";
+import { formatTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { useScriptStore } from "../stores/use-script-store";
 import type { EpisodeBodiesJob, EpisodeBodiesMode, NovelAdaptationJobStatus } from "../types";
 
@@ -38,34 +39,23 @@ export function EpisodeBodiesPanel({ onJobChange }: { onJobChange?: (job: Episod
     const project = useScriptStore((state) => state.project);
     const saveStatus = useScriptStore((state) => state.saveStatus);
     const reloadProject = useScriptStore((state) => state.reloadProject);
+    const adaptationRefreshKey = useScriptStore((state) => state.novelRefreshKeys.adaptation);
+    const assistantModel = useScriptStore((state) => state.assistantModel);
+    const setPendingNovelAction = useScriptStore((state) => state.setPendingNovelAction);
+    const setAssistantOpen = useScriptStore((state) => state.setAssistantOpen);
     const config = useEffectiveConfig();
     const ensureModelConfiguration = useModelConfigurationGuard();
-    const [model, setModel] = useState("");
     const [mode, setMode] = useState<EpisodeBodiesMode>("apply");
     const [episodeIds, setEpisodeIds] = useState<string[]>([]);
-    const [job, setJob] = useState<EpisodeBodiesJob | null>(null);
+    const job = useScriptStore((state) => state.episodeBodiesJob);
+    const setJob = useScriptStore((state) => state.setEpisodeBodiesJob);
     const [jobBusy, setJobBusy] = useState(false);
-    // 每集积分来自后台的分集正文定价：undefined 表示还在读取，null 表示该模型尚未定价。
-    const [unitPrice, setUnitPrice] = useState<number | null | undefined>(undefined);
-    // 读取失败必须和「未定价」分开：接口不可用时若提示去后台配置，会把人引去反复检查一个本来没错的配置。
-    const [unitPriceFailed, setUnitPriceFailed] = useState(false);
     const projectId = project?.id || "";
+    const activeModel = assistantModel || config.textModel;
     const episodes = project?.episodes || [];
     // completionStatus 只反映分集规划的进度，判断不了一集有没有场次，所以默认范围取全部分集。
     const episodeKey = episodes.map((episode) => episode.id).join(",");
 
-    useEffect(() => { if (!model && config.textModel) setModel(config.textModel); }, [config.textModel, model]);
-    // 单价随模型变化重新读取，不能取模型自身的 creditCost：那与后台配置是两套值，会显示不一致。
-    useEffect(() => {
-        if (!model) return setUnitPrice(undefined);
-        let active = true;
-        setUnitPrice(undefined);
-        setUnitPriceFailed(false);
-        void episodeBodiesUnitPrice(model)
-            .then((result) => { if (active) setUnitPrice(result.unitPrice); })
-            .catch(() => { if (active) setUnitPriceFailed(true); });
-        return () => { active = false; };
-    }, [model]);
     // 上层流程步骤条的第 8 步依赖这里的状态，任务一变就上报。
     useEffect(() => { onJobChange?.(job); }, [job, onJobChange]);
     useEffect(() => { setEpisodeIds(episodes.map((episode) => episode.id)); }, [episodeKey]);
@@ -73,12 +63,15 @@ export function EpisodeBodiesPanel({ onJobChange }: { onJobChange?: (job: Episod
     useEffect(() => {
         if (!projectId) return;
         let active = true;
-        setJob(null);
         void latestEpisodeBodies(projectId)
-            .then((latest) => { if (active) setJob(latest || null); })
+            .then((latest) => {
+                if (active && useScriptStore.getState().project?.id === projectId) {
+                    setJob(latest || null);
+                }
+            })
             .catch((error: unknown) => { if (active) message.error(error instanceof Error ? error.message : translate("script.couldNotLoadGenerationProgress")); });
         return () => { active = false; };
-    }, [projectId]);
+    }, [adaptationRefreshKey, projectId, setJob]);
 
     const jobId = job?.jobId || "";
     const jobRunning = job != null && (job.status === "queued" || job.status === "running");
@@ -90,8 +83,12 @@ export function EpisodeBodiesPanel({ onJobChange }: { onJobChange?: (job: Episod
             void episodeBodiesStatus(projectId, jobId).then((next) => {
                 notified = false;
                 setJob(next);
-                if (next.status !== "completed") return;
+                if (next.status !== "completed") {
+                    if (next.status === "failed" || next.status === "canceled") void refreshCreditWallets().catch(() => undefined);
+                    return;
+                }
                 message.success(translate("script.generatedBodyTextForCountEpisodes", { value0: next.processedEpisodes }));
+                void refreshCreditWallets().catch(() => undefined);
                 void reloadProject();
             }).catch((error: unknown) => {
                 if (notified) return;
@@ -104,37 +101,28 @@ export function EpisodeBodiesPanel({ onJobChange }: { onJobChange?: (job: Episod
 
     if (!project) return null;
 
-    /** 批量生成正文：先按所选分集报价，确认后交给后台逐集排队。 */
+    /** 批量生成正文：先按所选分集免费报价，再交由右侧 Nana 助手确认后入队。 */
     const runBatch = async () => {
-        if (!ensureModelConfiguration("text", model)) return;
+        const selectedModel = useScriptStore.getState().assistantModel || config.textModel;
+        if (!ensureModelConfiguration("text", selectedModel)) return;
         if (!episodeIds.length) return message.warning(translate("script.selectAtLeastOneEpisodeToGenerate"));
         if (!["saved", "idle"].includes(saveStatus)) return message.warning(translate("script.saveYourScriptChangesBeforeGenerating"));
         setJobBusy(true);
         try {
-            const clientRequestId = nanoid();
-            const quote = await quoteEpisodeBodies({ projectId, expectedRevision: project.revision, model, mode, episodeIds });
-            modal.confirm({
-                title: translate("script.generateBodyTextForCountEpisodes", { value0: quote.episodes }),
-                content: (
-                    <div className="mt-3 space-y-1 text-sm">
-                        <p>{translate("script.episodesToGenerateCount_346622", { value0: quote.episodes })}</p>
-                        <p>{translate("script.estimatedCallsCount_21cb78", { value0: quote.calls })}</p>
-                        <p className="font-semibold">{translate("script.creditsReservedCount_731bdd", { value0: quote.credits })}</p>
-                        <p>{translate("script.modeCount_ed9352", { value0: getModeLabels(translate)[mode] })}</p>
-                        <p>{translate("script.outputCount_e5df42", { value0: getModeDetails(translate)[mode] })}</p>
-                        <p className="text-xs text-[var(--studio-muted)]">{translate("script.eachEpisodeUsesOneCallOnlySuccessfulEpisodesAreCharged")}</p>
-                    </div>
-                ),
-                okText: translate("script.confirmAndChargeCountCredits", { value0: quote.credits }),
-                cancelText: translate("script.cancel"),
-                onOk: async () => {
-                    const latest = useScriptStore.getState().project;
-                    if (!latest || latest.id !== projectId) throw new Error(translate("script.theCurrentProjectHasChangedStartAgain"));
-                    setJob(await startEpisodeBodies({ projectId, expectedRevision: latest.revision, clientRequestId,
-                        model, mode, episodeIds, expectedCredits: quote.credits, expectedFingerprint: quote.fingerprint }));
-                    message.success(translate("script.submittedGeneratingBodyTextForCountEpisodesInTheBackground", { value0: quote.episodes }));
-                },
+            const quote = await quoteEpisodeBodies({ projectId, expectedRevision: project.revision, model: selectedModel, mode, episodeIds });
+            const rateText = formatTextBillingRate(
+                quote.billingConfiguration ?? resolveModelTextBillingConfiguration(config.modelCosts, selectedModel),
+            );
+            setPendingNovelAction({
+                kind: "episodeBodies",
+                model: selectedModel,
+                mode,
+                episodeIds: [...episodeIds],
+                clientRequestId: nanoid(),
+                quote,
+                billingRate: rateText,
             });
+            setAssistantOpen(true);
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("script.couldNotStartBatchGeneration"));
         } finally {
@@ -230,10 +218,9 @@ export function EpisodeBodiesPanel({ onJobChange }: { onJobChange?: (job: Episod
                 <Radio.Group value={mode} onChange={(event) => setMode(event.target.value)} options={[{ value: "apply", label: getModeLabels(translate).apply }, { value: "draft", label: getModeLabels(translate).draft }]} />
                 <p className="text-xs text-[var(--studio-muted)]">{getModeDetails(translate)[mode]}</p>
             </div>
-            <label className="block text-sm">{translate("script.textModel")}<div className="mt-1"><ModelPicker config={config} value={model} onChange={setModel} capability="text" fullWidth /></div></label>
-            <Alert type={unitPriceFailed ? "warning" : "info"} showIcon
-                title={translate("script.textModelPriceCount", { value0: unitPriceFailed ? translate("script.couldNotLoadRefreshThePageAndTryAgain") : unitPrice === undefined ? translate("script.loading") : unitPrice === null ? translate("script.notConfiguredSetThePriceUnderScriptPricingEpisodeText") : translate("script.countCreditsEpisode", { value0: unitPrice }) })}
-                description={translate("script.oneCallPerEpisodeCreditsAreReservedForTheSelected")} />
+            <Alert type="info" showIcon
+                title={`文本模型跟随右侧 Nana 助手（当前费率：${formatTextBillingRate(resolveModelTextBillingConfiguration(config.modelCosts, activeModel))}）`}
+                description="后台按每集实际消耗的 Token 数量实时结算积分，中途取消或失败已生成部分正常结算、未执行部分不扣费。" />
         </div>
     </div>;
 }

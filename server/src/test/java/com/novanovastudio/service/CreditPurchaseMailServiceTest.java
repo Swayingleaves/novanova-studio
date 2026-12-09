@@ -29,13 +29,24 @@ import reactor.core.publisher.Mono;
  */
 class CreditPurchaseMailServiceTest {
 
+    private SiteSettingsService defaultSiteSettingsService() {
+        SiteSettingsService siteSettingsService = mock(SiteSettingsService.class);
+        when(siteSettingsService.resolveMailBrand()).thenReturn(Mono.just(
+                new SiteSettingsService.ResolvedMailBrand(
+                        "Novanova Studio",
+                        "https://www.novanovastudio.cn/logo/novanovastudio-108x108.png",
+                        "https://www.novanovastudio.cn")));
+        return siteSettingsService;
+    }
+
     @Test
     void buildHtmlShouldIncludeBonusBreakdownAndEscapeNickname() {
         CreditPurchaseMailService service = new CreditPurchaseMailService(
                 mock(JavaMailSender.class),
                 new NovanovaProperties(),
                 mock(UserRepository.class),
-                mock(CreditPurchaseRepository.class));
+                mock(CreditPurchaseRepository.class),
+                defaultSiteSettingsService());
 
         CreditPurchaseRepository.Order order = new CreditPurchaseRepository.Order(
                 1L, "ORD20261201001", 10L, 2L,
@@ -61,6 +72,18 @@ class CreditPurchaseMailServiceTest {
         assertThat(html).contains("¥ 19.90");
         assertThat(html).contains("1,580 积分");
         assertThat(html).contains("https://www.novanovastudio.cn/logo/novanovastudio-108x108.png");
+
+        String customHtml = service.buildPurchaseSuccessEmailHtml(
+                order,
+                user,
+                new BigDecimal("1580"),
+                new SiteSettingsService.ResolvedMailBrand(
+                        "NanAI Studio",
+                        "https://nanai.tv/api/v1/media/brand.png",
+                        "https://nanai.tv"));
+        assertThat(customHtml).contains("NanAI Studio");
+        assertThat(customHtml).contains("https://nanai.tv/api/v1/media/brand.png");
+        assertThat(customHtml).contains("https://nanai.tv/credits");
     }
 
     @Test
@@ -94,7 +117,8 @@ class CreditPurchaseMailServiceTest {
         when(purchaseRepository.findOrder("ORD20261201002")).thenReturn(Mono.just(order));
         when(userRepository.findById(10L)).thenReturn(Mono.just(user));
 
-        CreditPurchaseMailService service = new CreditPurchaseMailService(mailSender, properties, userRepository, purchaseRepository);
+        CreditPurchaseMailService service = new CreditPurchaseMailService(
+                mailSender, properties, userRepository, purchaseRepository, defaultSiteSettingsService());
         service.sendPurchaseSuccessEmail("ORD20261201002", new BigDecimal("1200")).block();
 
         verify(mailSender).send(any(MimeMessage.class));
@@ -125,7 +149,8 @@ class CreditPurchaseMailServiceTest {
         when(purchaseRepository.findOrder("ORD20261201004")).thenReturn(Mono.just(order));
         when(userRepository.findById(1L)).thenReturn(Mono.just(admin));
 
-        CreditPurchaseMailService service = new CreditPurchaseMailService(mailSender, properties, userRepository, purchaseRepository);
+        CreditPurchaseMailService service = new CreditPurchaseMailService(
+                mailSender, properties, userRepository, purchaseRepository, defaultSiteSettingsService());
         service.sendPurchaseSuccessEmail("ORD20261201004", new BigDecimal("500")).block();
 
         verify(mailSender, never()).send(any(MimeMessage.class));
@@ -141,7 +166,8 @@ class CreditPurchaseMailServiceTest {
         when(properties.emailSettings()).thenReturn(new NovanovaProperties.RuntimeEmailSettings(
                 "", 465, "", "", "", "", ""));
 
-        CreditPurchaseMailService service = new CreditPurchaseMailService(mailSender, properties, userRepository, purchaseRepository);
+        CreditPurchaseMailService service = new CreditPurchaseMailService(
+                mailSender, properties, userRepository, purchaseRepository, defaultSiteSettingsService());
         service.sendPurchaseSuccessEmail("ORD20261201003", new BigDecimal("100")).block();
 
         verify(mailSender, never()).send(any(MimeMessage.class));

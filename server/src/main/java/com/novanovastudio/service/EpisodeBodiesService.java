@@ -7,12 +7,17 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentScopeModelFactory;
+import com.novanovastudio.agent.TokenEstimator;
+import com.novanovastudio.dto.TokenCostEstimate;
+import com.novanovastudio.agent.TokenBillingContext;
+import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.EpisodeBodiesDtos;
 import com.novanovastudio.dto.NovelAdaptationDtos;
 import com.novanovastudio.dto.ScriptDtos;
+import com.novanovastudio.dto.TextBillingConfiguration;
 import com.novanovastudio.repository.NovelAdaptationJobRepository;
 import com.novanovastudio.repository.NovelAdaptationRepository;
 import com.novanovastudio.repository.StoryBibleRepository;
@@ -80,8 +85,8 @@ public class EpisodeBodiesService {
     /** 改编草稿归属与待审草稿读取。 */
     private final NovelAdaptationRepository novelAdaptationRepository;
 
-    /** 积分服务。 */
-    private final CreditService creditService;
+    /** 文本Token实时计费服务。 */
+    private final TextTokenBillingService textTokenBillingService;
 
     /** 文本模型工厂。 */
     private final AgentScopeModelFactory modelFactory;
@@ -89,14 +94,14 @@ public class EpisodeBodiesService {
     /** 平台模型配置访问，用于解析所选模型的配置标识。 */
     private final PersistenceService persistenceService;
 
-    /** 分集正文定价，报价与启动共用同一份单价。 */
-    private final EpisodeBodiesPricingService pricingService;
-
     /** 任务与单元的事务边界。 */
     private final TransactionalOperator transactionalOperator;
 
     /** 流水线队列，延迟获取避免与执行器形成循环依赖。 */
     private final ObjectProvider<NovelAdaptationQueue> queueProvider;
+
+    /** 执行器，延迟获取用于读取并行执行中的分集状态。 */
+    private final ObjectProvider<EpisodeBodiesRunner> runnerProvider;
 
     /**
      * 免费报价：锁定目标分集与模型价格，给出调用次数与预扣积分。
@@ -111,23 +116,9 @@ public class EpisodeBodiesService {
     }
 
     /**
-     * 查询所选文本模型的每集积分，供界面在报价前显示单价。
+     * 启动任务：保存输入快照、规划分集单元、保存整批检查点版本并入队，费用按Token实时结算。
      * <p>
-     * 单价来自后台的分集正文定价，与报价、启动取自同一处；模型未解析到配置或尚未定价时积分为空。
-     *
-     * @param model String 模型值，形如 channelId::modelName
-     * @return Mono&lt;UnitPrice&gt; 单价
-     */
-    public Mono<EpisodeBodiesDtos.UnitPrice> unitPrice(String model) {
-        return modelConfigId(model).flatMap(pricingService::findCredits)
-                .map(credits -> new EpisodeBodiesDtos.UnitPrice(credits))
-                .defaultIfEmpty(new EpisodeBodiesDtos.UnitPrice(null));
-    }
-
-    /**
-     * 启动任务：保存输入快照、规划分集单元、保存整批检查点版本后预扣积分并入队。
-     * <p>
-     * 按客户端请求标识幂等：重复提交同一标识时直接返回已存在的任务，不会重复建任务、重复预扣或重复排队。
+     * 按客户端请求标识幂等：重复提交同一标识时直接返回已存在的任务，不会重复建任务或重复排队。
      *
      * @param request 已确认报价的启动请求
      * @return Mono&lt;Job&gt; 任务进度
@@ -146,10 +137,9 @@ public class EpisodeBodiesService {
                 .switchIfEmpty(Mono.defer(() -> prepare(userId, request.projectId(), request.expectedRevision(),
                                 request.model(), request.mode(), request.episodeIds())
                         .flatMap(prepared -> {
-                            if (CreditAmounts.of(prepared.credits()).compareTo(CreditAmounts.of(request.expectedCredits())) != 0
-                                    || !prepared.fingerprint().equals(request.expectedFingerprint())) {
+                            if (!prepared.fingerprint().equals(request.expectedFingerprint())) {
                                 return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
-                                        "分集、模型价格或项目内容已变化，请重新报价"));
+                                        "分集或项目内容已变化，请重新确认"));
                             }
                             String jobId = UUID.randomUUID().toString();
                             String chargeId = WholeBookAdaptationService.chargeId(jobId, PHASE_BODIES);
@@ -157,23 +147,23 @@ public class EpisodeBodiesService {
                                     request.projectId(), userId, request.clientRequestId(), prepared.modelValue(),
                                     prepared.modelConfigId(), settings(request.mode(), prepared), List.<String>of(),
                                     PHASE_BODIES, STAGE_BODY, "queued", prepared.episodeIds().size(), 0,
-                                    prepared.episodeIds().size(), 0, prepared.credits(), "",
+                                    prepared.episodeIds().size(), 0, BigDecimal.ZERO, "",
                                     (java.time.OffsetDateTime) null, 0);
                             // 逐集连续写入不适合逐条保存完整快照，整批开始前只留一个可回退检查点。
-                            return transactionalOperator.transactional(jobRepository.save(job)
+                            return textTokenBillingService.requirePositiveBalance(
+                                            userId, prepared.modelConfigId(), prepared.billingConfiguration(), OPERATION_NAME)
+                                    .then(transactionalOperator.transactional(jobRepository.save(job)
                                             .then(repository.insert(new WholeBookAdaptationRepository.Workflow(jobId,
                                                     prepared.revision(), prepared.facts(), List.of(), new JSONObject(),
-                                                    null, List.of(), prepared.episodeIds(), prepared.unitPrice())))
+                                                    null, List.of(), prepared.episodeIds(), BigDecimal.ZERO)))
                                             .then(repository.planEpisodes(jobId, PHASE_BODIES, STAGE_BODY,
-                                                    prepared.episodeIds(), chargeId))
-                                            .then(creditService.chargeOperation(userId, chargeId, prepared.credits(),
-                                                    OPERATION_NAME, prepared.modelConfigId())))
+                                                    prepared.episodeIds(), chargeId))))
                                     .then(scriptService.createCheckpointVersion(request.projectId(),
                                             prepared.revision(), userId, "批量生成分集正文前",
                                             "发起逐集正文批量生成：" + prepared.episodeIds().size() + " 集"))
                                     .doOnSuccess(ignored -> log.info(
-                                            "分集正文批量已启动: jobId={}, episodes={}, mode={}, credits={}",
-                                            jobId, prepared.episodeIds().size(), request.mode(), prepared.credits()))
+                                            "分集正文批量已启动（按Token实时计费）: jobId={}, episodes={}, mode={}",
+                                            jobId, prepared.episodeIds().size(), request.mode()))
                                     .then(enqueue(prepared.modelConfigId(), jobId))
                                     .then(jobRepository.find(jobId)).flatMap(this::view);
                         }))));
@@ -203,6 +193,19 @@ public class EpisodeBodiesService {
     }
 
     /**
+     * 列出项目最近 20 条分集正文批量任务（最新在前），用于在助手面板保留多条历史进度卡片。
+     *
+     * @param projectId String 项目标识
+     * @return Mono&lt;List&lt;Job&gt;&gt; 任务列表
+     */
+    public Mono<List<EpisodeBodiesDtos.Job>> list(String projectId) {
+        return projectEpisodes(projectId)
+                .flatMap(episodes -> jobRepository.listRecentByPhase(projectId, PHASE_BODIES, 20)
+                        .flatMapSequential(job -> view(job, episodes), 4)
+                        .collectList());
+    }
+
+    /**
      * 从失败或取消处继续：已完成单元保留，只重做未完成的分集，不重复扣费。
      *
      * @param request 项目与任务标识
@@ -214,7 +217,8 @@ public class EpisodeBodiesService {
                 return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID,
                         "只有失败或已取消的任务可以从缺失分集继续"));
             }
-            return Mono.zip(repository.find(job.id()), repository.units(job.id()).collectList())
+            return Mono.zip(repository.find(job.id()), repository.units(job.id()).collectList(),
+                            modelFactory.resolveTextModel(job.modelValue()))
                     .flatMap(input -> {
                         boolean apply = MODE_APPLY.equals(mode(job));
                         List<WholeBookAdaptationRepository.Unit> bodies = bodies(input.getT2());
@@ -224,14 +228,16 @@ public class EpisodeBodiesService {
                             return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
                                     "所有分集都已生成，请直接查看进度或重新发起"));
                         }
-                        // 续跑沿用原预扣标识：只重做未完成分集，已经结算的部分不再扣费也不再退款。
-                        return transactionalOperator.transactional(repository
+                        AgentScopeModelFactory.TextModelSelection selection = input.getT3();
+                        return textTokenBillingService.requirePositiveBalance(
+                                        job.userId(), selection.modelConfigId(), selection.billingConfiguration(), OPERATION_NAME)
+                                .then(transactionalOperator.transactional(repository
                                         .planEpisodes(job.id(), PHASE_BODIES, STAGE_BODY, unfinished,
                                                 WholeBookAdaptationService.chargeId(job.id(), PHASE_BODIES))
                                         .then(jobRepository.requeue(job.id()))
                                         .flatMap(requeued -> requeued ? Mono.<Void>empty()
                                                 : Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
-                                                        "任务状态已变化，请刷新后重试"))))
+                                                        "任务状态已变化，请刷新后重试")))))
                                 .doOnSuccess(ignored -> log.info("分集正文批量从缺失分集继续: jobId={}, unfinished={}",
                                         job.id(), unfinished.size()))
                                 .then(enqueue(job.modelConfigId(), job.id()))
@@ -241,7 +247,7 @@ public class EpisodeBodiesService {
     }
 
     /**
-     * 取消任务并按未完成分集退回预扣积分，已完成产出保留。
+     * 取消任务，已按Token实际扣费，不退还已消耗费用，已完成产出保留。
      *
      * @param request 项目与任务标识
      * @return Mono&lt;Job&gt; 任务进度
@@ -249,19 +255,11 @@ public class EpisodeBodiesService {
     public Mono<EpisodeBodiesDtos.Job> cancel(EpisodeBodiesDtos.JobRequest request) {
         return requireJob(request.projectId(), request.jobId()).flatMap(job -> {
             if (!Set.of("queued", "running").contains(job.status())) return view(job);
-            return Mono.zip(repository.find(job.id()), repository.units(job.id()).collectList())
-                    .flatMap(input -> {
+            return repository.units(job.id()).collectList()
+                    .flatMap(units -> {
                         boolean apply = MODE_APPLY.equals(mode(job));
-                        List<WholeBookAdaptationRepository.Unit> bodies = bodies(input.getT2());
-                        int done = (int) bodies.stream().filter(unit -> finished(unit, apply)).count();
-                        BigDecimal refund = CreditAmounts.multiply(input.getT1().unitPrice(), (bodies.size() - done));
-                        return transactionalOperator.transactional(jobRepository
-                                        .finish(job.id(), "canceled", "", done)
-                                        .flatMap(finished -> finished && CreditAmounts.of(refund).compareTo(CreditAmounts.of(0)) > 0
-                                                ? creditService.refundOperation(job.userId(),
-                                                        WholeBookAdaptationService.chargeId(job.id(), PHASE_BODIES),
-                                                        OPERATION_NAME, refund)
-                                                : Mono.<Void>empty()))
+                        int done = (int) bodies(units).stream().filter(unit -> finished(unit, apply)).count();
+                        return jobRepository.finish(job.id(), "canceled", "", done)
                                 .then(jobRepository.find(job.id())).flatMap(this::view);
                     });
         });
@@ -424,18 +422,94 @@ public class EpisodeBodiesService {
      */
     public Mono<String> generateDraft(NovelAdaptationJobRepository.Job job, long revision, String episodeId,
                                       Map<String, Object> input) {
+        return generateDraft(job, revision, episodeId, input, new TokenUsageAccumulator(),
+                "token:episode_bodies:" + job.id() + ":" + job.retryCount());
+    }
+
+    /**
+     * 仅调用模型生成一集正文的原始草稿数据（不写数据库），用于并发调用阶段。
+     *
+     * @param job              Job 当前任务
+     * @param episodeId        String 目标分集标识
+     * @param input            Map&lt;String, Object&gt; 已构建的模型输入
+     * @param unitAccumulator  TokenUsageAccumulator 单集消耗累加器
+     * @param billingReference String 本轮合并记账引用
+     * @return Mono&lt;JSONObject&gt; 模型返回的原始草稿 JSON
+     */
+    public Mono<JSONObject> generateBodyData(NovelAdaptationJobRepository.Job job, String episodeId,
+                                             Map<String, Object> input, TokenUsageAccumulator unitAccumulator,
+                                             String billingReference) {
+        TokenUsageAccumulator safeAccumulator = unitAccumulator == null ? new TokenUsageAccumulator() : unitAccumulator;
+        TokenBillingContext billingContext = new TokenBillingContext(
+                job.userId(),
+                "script",
+                OPERATION_NAME,
+                job.id(),
+                safeAccumulator,
+                delta -> jobRepository.addCredits(job.id(), delta)
+                        .subscribe(null, error -> log.error("累计分集正文批量任务积分失败: jobId={}", job.id(), error)),
+                billingReference);
         return scriptAgentService.callWholeBookUnit(job.userId(), "episode-body:" + job.id() + ":" + episodeId,
-                        job.modelValue(), input, ScriptDtos.GeneratedEpisodeDetailDraft.class)
+                        job.modelValue(), input, ScriptDtos.GeneratedEpisodeDetailDraft.class, billingContext)
                 .flatMap(generated -> {
                     JSONObject data = JSON.parseObject(JSON.toJSONString(generated.draftData()));
                     if (data == null || data.getJSONArray("scenes") == null || data.getJSONArray("scenes").isEmpty()) {
                         return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID,
                                 "模型没有返回任何场次，请重试或更换模型"));
                     }
-                    return scriptService.getSnapshotForUser(job.userId(), job.projectId(), revision)
-                            .flatMap(snapshot -> scriptAgentService
-                                    .validateWholeBookDraft(data, "episode", episodeId, snapshot));
-                })
+                    return Mono.just(data);
+                });
+    }
+
+    /**
+     * 基于当前最新项目修订保存单集草稿：若生成期间目标分集自身被外部改动则拒绝保存。
+     *
+     * @param job                    Job 当前任务
+     * @param episodeId              String 目标分集标识
+     * @param data                   JSONObject 模型生成的草稿数据
+     * @param expectedSourceSnapshot JSONObject 生成启动时捕获的目标分集快照
+     * @return Mono&lt;String&gt; 已保存的草稿标识
+     */
+    public Mono<String> saveBodyDraft(NovelAdaptationJobRepository.Job job, String episodeId,
+                                      JSONObject data, JSONObject expectedSourceSnapshot) {
+        return scriptService.getProject(job.projectId())
+                .flatMap(project -> scriptService.getSnapshotForUser(job.userId(), job.projectId(), project.revision())
+                        .flatMap(snapshot -> {
+                            JSONObject currentSource = scriptService.targetSnapshot(snapshot, "episode", episodeId);
+                            if (expectedSourceSnapshot != null && !Objects.equals(currentSource, expectedSourceSnapshot)) {
+                                return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
+                                        "目标分集内容在生成期间已变化，请重试"));
+                            }
+                            return scriptAgentService.validateWholeBookDraft(data, "episode", episodeId, snapshot)
+                                    .flatMap(validated -> scriptService.saveAiDraft(job.userId(), job.projectId(),
+                                                    project.revision(), "novelAdaptationepisode", "episode", episodeId,
+                                                    "批量生成分集正文", job.modelValue(), BigDecimal.ZERO,
+                                                    currentSource, validated))
+                                    .flatMap(draft -> novelAdaptationRepository.saveDraft(draft.id(), job.projectId(),
+                                                    "episode", adaptationSettings(job), List.of())
+                                            .then(novelAdaptationRepository.attachJob(draft.id(), job.id()))
+                                            .thenReturn(draft.id()));
+                        }));
+    }
+
+    /**
+     * 生成一集的待审草稿并保存（支持传入父子累加器与稳定记账引用），返回草稿标识。
+     *
+     * @param job              Job 当前任务
+     * @param revision         long 生成时的当前项目修订号
+     * @param episodeId        String 目标分集标识
+     * @param input            Map&lt;String, Object&gt; 已构建的模型输入
+     * @param unitAccumulator  TokenUsageAccumulator 单集消耗累加器
+     * @param billingReference String 本轮合并记账引用
+     * @return Mono&lt;String&gt; 草稿标识
+     */
+    public Mono<String> generateDraft(NovelAdaptationJobRepository.Job job, long revision, String episodeId,
+                                      Map<String, Object> input, TokenUsageAccumulator unitAccumulator,
+                                      String billingReference) {
+        return generateBodyData(job, episodeId, input, unitAccumulator, billingReference)
+                .flatMap(data -> scriptService.getSnapshotForUser(job.userId(), job.projectId(), revision)
+                        .flatMap(snapshot -> scriptAgentService
+                                .validateWholeBookDraft(data, "episode", episodeId, snapshot)))
                 .flatMap(data -> scriptService.getSnapshotForUser(job.userId(), job.projectId(), revision)
                         .flatMap(snapshot -> scriptService.saveAiDraft(job.userId(), job.projectId(), revision,
                                         "novelAdaptationepisode", "episode", episodeId, "批量生成分集正文",
@@ -474,23 +548,120 @@ public class EpisodeBodiesService {
         return EpisodeBodiesPlanner.limit(assignments.getOrDefault(episodeId, List.of()), known);
     }
 
-    /** 组装任务进度视图，失败或取消时给出未完成分集。 */
+    /** 组装任务进度视图，失败或取消时给出未完成分集与单集消耗明细。 */
     private Mono<EpisodeBodiesDtos.Job> view(NovelAdaptationJobRepository.Job job) {
+        return projectEpisodes(job.projectId())
+                .flatMap(episodes -> view(job, episodes));
+    }
+
+    /** 复用已加载的项目分集清单组装任务进度视图，避免列表查询重复查库。 */
+    private Mono<EpisodeBodiesDtos.Job> view(NovelAdaptationJobRepository.Job job,
+                                             List<ScriptDtos.EpisodeSummary> projectEpisodes) {
         boolean apply = MODE_APPLY.equals(mode(job));
         return Mono.zip(repository.units(job.id()).collectList(),
                         repository.baseRevision(job.id()).defaultIfEmpty(0L))
                 .map(input -> {
                     List<WholeBookAdaptationRepository.Unit> bodies = bodies(input.getT1());
                     int done = (int) bodies.stream().filter(unit -> finished(unit, apply)).count();
-                    BigDecimal unitPrice = job.estimatedCalls() <= 0 ? BigDecimal.ZERO : CreditAmounts.divide(job.credits(), Math.max(1, job.estimatedCalls()));
-                    BigDecimal refunded = Set.of("canceled", "failed").contains(job.status())
-                            ? CreditAmounts.multiply(unitPrice, (bodies.size() - done)) : BigDecimal.ZERO;
+                    BigDecimal refunded = BigDecimal.ZERO;
                     List<String> remaining = bodies.stream().filter(unit -> !finished(unit, apply))
                             .map(unit -> unit.input().getString("episodeId")).filter(Objects::nonNull).toList();
+                    List<EpisodeBodiesDtos.UnitProgress> unitProgresses = buildBodyUnitProgresses(
+                            job, bodies, apply, projectEpisodes);
                     return new EpisodeBodiesDtos.Job(job.id(), job.phase(), job.status(), mode(job), bodies.size(),
                             done, job.credits(), refunded, job.errorMessage(), input.getT2(), job.retryCount(),
-                            Set.of("failed", "canceled").contains(job.status()) ? remaining : List.of());
+                            Set.of("failed", "canceled").contains(job.status()) ? remaining : List.of(),
+                            Objects.toString(job.createdAt(), null), unitProgresses);
                 });
+    }
+
+    private Mono<List<ScriptDtos.EpisodeSummary>> projectEpisodes(String projectId) {
+        return scriptService.getProject(projectId)
+                .map(project -> project.episodes() == null ? List.<ScriptDtos.EpisodeSummary>of() : project.episodes())
+                .onErrorReturn(List.of())
+                .defaultIfEmpty(List.of());
+    }
+
+    /** 构造逐集正文每个分集单元的进度与消耗明细。 */
+    private List<EpisodeBodiesDtos.UnitProgress> buildBodyUnitProgresses(
+            NovelAdaptationJobRepository.Job job,
+            List<WholeBookAdaptationRepository.Unit> bodies,
+            boolean apply,
+            List<ScriptDtos.EpisodeSummary> episodes) {
+        if (bodies.isEmpty()) {
+            return List.of();
+        }
+        Map<String, ScriptDtos.EpisodeSummary> episodeById = new LinkedHashMap<>();
+        for (ScriptDtos.EpisodeSummary ep : episodes) {
+            if (ep != null && ep.id() != null) {
+                episodeById.put(ep.id(), ep);
+            }
+        }
+        Set<String> runningKeys = "running".equals(job.status()) ? runningUnitKeys(job.id()) : Set.of();
+        List<EpisodeBodiesDtos.UnitProgress> result = new ArrayList<>(bodies.size());
+        boolean markedCurrentIncomplete = false;
+        for (int index = 0; index < bodies.size(); index++) {
+            WholeBookAdaptationRepository.Unit unit = bodies.get(index);
+            String episodeId = unit.input() == null ? null : unit.input().getString("episodeId");
+            ScriptDtos.EpisodeSummary summary = episodeId == null ? null : episodeById.get(episodeId);
+            int epNum = summary != null ? summary.episodeNumber() : (index + 1);
+            String epTitle = summary != null && StringUtils.hasText(summary.title()) ? (" · " + summary.title().trim()) : "";
+            String label = "第 " + epNum + " 集" + epTitle;
+
+            boolean done = finished(unit, apply);
+            String status;
+            if (done) {
+                status = "completed";
+            } else if ("running".equals(job.status())) {
+                if (!runningKeys.isEmpty()) {
+                    status = runningKeys.contains(unit.key()) ? "running" : "pending";
+                } else if (!markedCurrentIncomplete) {
+                    status = "running";
+                    markedCurrentIncomplete = true;
+                } else {
+                    status = "pending";
+                }
+            } else if (!markedCurrentIncomplete && "failed".equals(job.status())) {
+                status = "failed";
+                markedCurrentIncomplete = true;
+            } else {
+                status = "pending";
+            }
+
+            String detail = switch (status) {
+                case "completed" -> apply ? "已写入正文" : "草稿已生成";
+                case "running" -> "正在生成正文";
+                case "failed" -> "生成失败";
+                default -> unit.output() != null ? "草稿已生成，待写入" : "等待生成";
+            };
+
+            JSONObject usage = unit.output() == null ? null : unit.output().getJSONObject("_usage");
+            BigDecimal consumedCredits = BigDecimal.ZERO;
+            long inputTokens = 0L;
+            long outputTokens = 0L;
+            long totalTokens = 0L;
+            if (usage != null) {
+                BigDecimal rawCredits = usage.getBigDecimal("consumedCredits");
+                if (rawCredits != null) {
+                    consumedCredits = CreditAmounts.of(rawCredits);
+                }
+                inputTokens = Math.max(0L, usage.getLongValue("inputTokens"));
+                outputTokens = Math.max(0L, usage.getLongValue("outputTokens"));
+                totalTokens = Math.max(inputTokens + outputTokens, usage.getLongValue("totalTokens"));
+            }
+            result.add(new EpisodeBodiesDtos.UnitProgress(
+                    unit.key(), episodeId == null ? "" : episodeId, epNum, label, status,
+                    consumedCredits, inputTokens, outputTokens, totalTokens, detail));
+        }
+        return result;
+    }
+
+    private Set<String> runningUnitKeys(String jobId) {
+        if (runnerProvider == null || jobId == null || jobId.isBlank()) {
+            return Set.of();
+        }
+        EpisodeBodiesRunner runner = runnerProvider.getIfAvailable();
+        return runner == null ? Set.of() : runner.runningUnitKeys(jobId);
     }
 
     /** 当前任务的全部正文单元。 */
@@ -543,14 +714,15 @@ public class EpisodeBodiesService {
             // 避免报价请求为整本书上千条事实付出读取代价。
             // 单价来自后台的分集正文定价，不再取模型自身的 creditCost：未配置的模型不给报价，
             // 否则会落到一个管理员看不到也管不了的兜底价格上。
-            return Mono.zip(modelFactory.resolveTextModel(model), modelConfigId(model))
-                    .flatMap(input -> pricingService.findCredits(input.getT2())
-                            .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.PARAM_INVALID,
-                                    "该文本模型尚未配置分集正文单价，请在后台「创作定价 · 剧本创作-分集正文」中配置后重试")))
-                            .map(unitPrice -> new Prepared(snapshot.project().revision(), input.getT1().modelValue(),
-                                    input.getT2(), unitPrice, List.of(), targets, mode,
-                                    JSON.parseObject(JSON.toJSONString(adaptation), NovelAdaptationDtos.Settings.class),
-                                    fingerprint(snapshot.project().revision(), targets, model, mode))));
+            return modelFactory.resolveTextModel(model)
+                    .map(selection -> {
+                        TokenCostEstimate estimate = estimateBodiesCost(
+                                snapshot, targets.size(), episodeSeconds, selection.billingConfiguration());
+                        return new Prepared(snapshot.project().revision(), selection.modelValue(),
+                                selection.modelConfigId(), selection.billingConfiguration(), List.of(), targets, mode,
+                                JSON.parseObject(JSON.toJSONString(adaptation), NovelAdaptationDtos.Settings.class),
+                                fingerprint(snapshot.project().revision(), targets, model, mode), estimate);
+                    });
         });
     }
 
@@ -587,6 +759,24 @@ public class EpisodeBodiesService {
     /** 输入指纹，覆盖分集范围、项目修订、模型与模式。 */
     private String fingerprint(long revision, List<String> episodeIds, String model, String mode) {
         return Integer.toHexString(Objects.hash(revision, model, mode, episodeIds));
+    }
+
+    private TokenCostEstimate estimateBodiesCost(
+            ScriptDtos.ProjectSnapshot snapshot,
+            int episodeCount,
+            int episodeSeconds,
+            TextBillingConfiguration billing) {
+        long sharedContextTokens = TokenEstimator.estimateTextTokens(JSON.toJSONString(snapshot.project().overview()))
+                + TokenEstimator.estimateTextTokens(JSON.toJSONString(snapshot.project().outlineSections()))
+                + 1_800L;
+        long minEpIn = sharedContextTokens + 1_200L;
+        long maxEpIn = sharedContextTokens + 4_500L;
+        long minEpOut = Math.max(1_200L, episodeSeconds * 14L);
+        long maxEpOut = Math.max(2_400L, episodeSeconds * 28L);
+        TokenCostEstimate estimated = textTokenBillingService.estimateRange(
+                minEpIn * episodeCount, maxEpIn * episodeCount,
+                minEpOut * episodeCount, maxEpOut * episodeCount, billing);
+        return estimated == null ? TokenCostEstimate.zero() : estimated;
     }
 
     /** 解析所选文本模型对应的平台模型配置标识，队列按该标识限并发。 */
@@ -628,13 +818,13 @@ public class EpisodeBodiesService {
     }
 
     /** 一次启动的输入快照与规划。 */
-    private record Prepared(long revision, String modelValue, String modelConfigId, BigDecimal unitPrice,
+    private record Prepared(long revision, String modelValue, String modelConfigId,
+                            TextBillingConfiguration billingConfiguration,
                             List<StoryBibleRepository.Item> facts, List<String> episodeIds, String mode,
-                            NovelAdaptationDtos.Settings settings, String fingerprint) {
-        BigDecimal credits() { return CreditAmounts.multiply(unitPrice, episodeIds.size()); }
+                            NovelAdaptationDtos.Settings settings, String fingerprint, TokenCostEstimate costEstimate) {
         EpisodeBodiesDtos.Quote quote() {
-            return new EpisodeBodiesDtos.Quote(revision, episodeIds.size(), episodeIds.size(), credits(),
-                    fingerprint, episodeIds);
+            return new EpisodeBodiesDtos.Quote(revision, episodeIds.size(), episodeIds.size(), BigDecimal.ZERO,
+                    fingerprint, episodeIds, billingConfiguration, costEstimate);
         }
     }
 }

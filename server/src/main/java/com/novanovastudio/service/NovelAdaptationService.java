@@ -11,6 +11,8 @@ import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.NovelAdaptationDtos;
 import com.novanovastudio.dto.ScriptDtos;
 import com.novanovastudio.dto.StoryBibleDtos;
+import com.novanovastudio.dto.TextBillingConfiguration;
+import java.util.function.Consumer;
 import com.novanovastudio.repository.NovelAdaptationJobRepository;
 import com.novanovastudio.repository.NovelAdaptationRepository;
 import com.novanovastudio.repository.StoryBibleRepository;
@@ -104,10 +106,10 @@ public class NovelAdaptationService {
     /** 一键改编任务仓储。 */
     private final NovelAdaptationJobRepository jobRepository;
 
-    /** 积分服务。 */
-    private final CreditService creditService;
+    /** 文本Token实时计费服务。 */
+    private final TextTokenBillingService textTokenBillingService;
 
-    /** 文本模型工厂，用于按模型读取单次调用积分。 */
+    /** 文本模型工厂，用于读取模型及Token费率。 */
     private final AgentScopeModelFactory modelFactory;
 
     /** 平台模型配置访问，用于解析所选文本模型的配置标识。 */
@@ -144,6 +146,12 @@ public class NovelAdaptationService {
      * @return Mono&lt;AiDraft&gt; 已保存草稿
      */
     private Mono<ScriptDtos.AiDraft> generateDraft(NovelAdaptationDtos.GenerateRequest request, boolean prepaid, String jobId) {
+        return generateDraft(request, prepaid, jobId, null);
+    }
+
+    /** 组织任务批次输入，并在保存生成结果时原子记录任务归属与任务消耗累计回调。 */
+    private Mono<ScriptDtos.AiDraft> generateDraft(NovelAdaptationDtos.GenerateRequest request, boolean prepaid,
+                                                   String jobId, Consumer<BigDecimal> onCharged) {
         if (request.factIds().size() != Set.copyOf(request.factIds()).size()) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "故事事实不能重复选择"));
         }
@@ -170,7 +178,7 @@ public class NovelAdaptationService {
                             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID,
                                     "所选事实超过单次生成容量，请缩小事实范围"));
                         }
-                        return scriptAgentService.generateAdaptationDraft(request, snapshot, facts, prepaid, jobId);
+                        return scriptAgentService.generateAdaptationDraft(request, snapshot, facts, prepaid, jobId, onCharged);
                     });
                 });
     }
@@ -264,11 +272,11 @@ public class NovelAdaptationService {
         return currentUserProvider.currentUserId()
                 .flatMap(userId -> prepare(userId, request))
                 .map(prepared -> new NovelAdaptationDtos.JobQuote(prepared.factIds().size(), prepared.skeletonCalls(),
-                        prepared.episodeCalls(), prepared.calls(), prepared.credits()));
+                        prepared.episodeCalls(), prepared.calls(), BigDecimal.ZERO, prepared.billingConfiguration()));
     }
 
     /**
-     * 启动一键改编任务：锁定事实快照、预扣积分并入队执行，重复提交返回既有任务。
+     * 启动一键改编任务：校验余额大于0、锁定事实快照并入队执行，费用按Token实时结算，重复提交返回既有任务。
      *
      * @param request 启动请求
      * @return Mono&lt;JobView&gt; 任务状态
@@ -283,13 +291,13 @@ public class NovelAdaptationService {
                                     prepared.modelConfigId(),
                                     JSON.parseObject(JSON.toJSONString(request.settings())),
                                     prepared.factIds(), "skeleton", "overview", "queued", prepared.calls(), 0,
-                                    prepared.calls(), 0, prepared.credits(), "", null, 0);
-                            return transactionalOperator.transactional(
+                                    prepared.calls(), 0, BigDecimal.ZERO, "", null, 0);
+                            return textTokenBillingService.requirePositiveBalance(
+                                            userId, prepared.modelConfigId(), prepared.billingConfiguration(), OPERATION_NAME)
+                                    .then(transactionalOperator.transactional(
                                             // 每次一键改编整体重建，先清掉上次失败或中断留下的待审草稿。
                                             novelAdaptationRepository.deletePendingAdaptationDrafts(request.projectId())
-                                                    .then(jobRepository.insert(job))
-                                                    .then(creditService.chargeOperation(userId, jobId,
-                                                            prepared.credits(), OPERATION_NAME, prepared.modelConfigId())))
+                                                    .then(jobRepository.insert(job))))
                                     .onErrorMap(DataIntegrityViolationException.class, error ->
                                             new BusinessException(ErrorCode.BUSINESS_ERROR,
                                                     "该项目已有进行中的改编任务，请等待完成或取消后再试"))
@@ -308,7 +316,8 @@ public class NovelAdaptationService {
      */
     public Mono<ScriptDtos.AiDraft> generateStageDraft(String jobId, NovelAdaptationDtos.GenerateRequest request) {
         // 模型调用不持有数据库事务，草稿与任务归属在生成后的保存事务中一起提交。
-        return generateDraft(request, true, jobId);
+        return generateDraft(request, false, jobId, delta -> jobRepository.addCredits(jobId, delta)
+                .subscribe(null, error -> log.error("累计一键改编任务积分失败: jobId={}", jobId, error)));
     }
 
     /**
@@ -353,20 +362,19 @@ public class NovelAdaptationService {
                     && job.retryCount() == request.expectedRetryCount() + 1) return view(job);
             return prepareRetry(job).flatMap(quote -> {
                 if (quote.revision() != request.expectedRevision() || quote.remainingCalls() != request.expectedRemainingCalls()
-                        || CreditAmounts.of(quote.credits()).compareTo(CreditAmounts.of(request.expectedCredits())) != 0 || job.retryCount() != request.expectedRetryCount()) {
-                    return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT, "续跑条件或费用已变化，请重新确认"));
+                        || job.retryCount() != request.expectedRetryCount()) {
+                    return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT, "续跑条件已变化，请重新确认"));
                 }
-                BigDecimal perCall = job.estimatedCalls() == 0 ? BigDecimal.ZERO : CreditAmounts.divide(job.credits(), job.estimatedCalls());
-                return transactionalOperator.transactional(jobRepository.retry(job, quote.completedCalls(), quote.remainingCalls(),
-                                CreditAmounts.multiply(perCall, (quote.completedCalls() + quote.remainingCalls())))
-                        .flatMap(updated -> updated
-                                ? creditService.chargeOperation(job.userId(), job.id() + ":retry:" + (job.retryCount() + 1),
-                                        quote.credits(), OPERATION_NAME, job.modelConfigId())
-                                : Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT, "任务状态已变化，请刷新后重试"))))
+                return textTokenBillingService.requirePositiveBalance(
+                                job.userId(), job.modelConfigId(), quote.billingConfiguration(), OPERATION_NAME)
+                        .then(transactionalOperator.transactional(jobRepository.retry(
+                                        job, quote.completedCalls(), quote.remainingCalls(), job.credits())
+                                .flatMap(updated -> updated ? Mono.<Void>empty()
+                                        : Mono.<Void>error(new BusinessException(ErrorCode.DATA_CONFLICT, "任务状态已变化，请刷新后重试")))))
                         .onErrorMap(DataIntegrityViolationException.class, error -> new BusinessException(ErrorCode.DATA_CONFLICT,
                                 "该项目已有进行中的改编任务，不能继续旧任务"))
-                        .doOnSuccess(ignored -> log.info("小说改编失败任务已续跑: jobId={}, retryCount={}, completedCalls={}, remainingCalls={}, credits={}",
-                                job.id(), job.retryCount() + 1, quote.completedCalls(), quote.remainingCalls(), quote.credits()))
+                        .doOnSuccess(ignored -> log.info("小说改编失败任务已续跑（按Token实时计费）: jobId={}, retryCount={}, completedCalls={}, remainingCalls={}",
+                                job.id(), job.retryCount() + 1, quote.completedCalls(), quote.remainingCalls()))
                         .then(Mono.defer(() -> enqueue(job.modelConfigId(), job.id())))
                         .then(Mono.defer(() -> jobRepository.find(job.id()))).flatMap(this::view);
             });
@@ -387,7 +395,8 @@ public class NovelAdaptationService {
                 .flatMap(project -> scriptService.getSnapshotForUser(job.userId(), job.projectId(), project.revision()))
                 .flatMap(snapshot -> Mono.zip(novelAdaptationRepository.listCheckpoints(job.id()).collectList(),
                         storyBibleRepository.listConfirmedItemTypes(job.projectId())
-                                .filter(item -> factIds.contains(item.id())).collectList())
+                                .filter(item -> factIds.contains(item.id())).collectList(),
+                        modelFactory.resolveTextModel(job.modelValue()))
                         .flatMap(input -> {
                             List<NovelAdaptationRepository.DraftCheckpoint> checkpoints = input.getT1();
                             List<StoryBibleRepository.ItemTypeRef> items = input.getT2();
@@ -404,9 +413,9 @@ public class NovelAdaptationService {
                                 remaining += episodeCount * NovelAdaptationPlan.units("drafts", items,
                                         List.of(new ScriptDtos.EpisodeSummary("planned", 1, "预期分集", "", "", "", "", "", 0, "planning", 0))).size();
                             }
-                            BigDecimal perCall = job.estimatedCalls() == 0 ? BigDecimal.ZERO : CreditAmounts.divide(job.credits(), job.estimatedCalls());
                             NovelAdaptationDtos.RetryQuote quote = new NovelAdaptationDtos.RetryQuote(snapshot.project().revision(),
-                                    job.phase(), checkpoints.size(), remaining, CreditAmounts.multiply(perCall, remaining), job.retryCount());
+                                    job.phase(), checkpoints.size(), remaining, BigDecimal.ZERO, job.retryCount(),
+                                    input.getT3().billingConfiguration());
                             return validateCheckpoints(job, snapshot, current, checkpoints)
                                     .thenReturn(quote);
                         }));
@@ -486,7 +495,7 @@ public class NovelAdaptationService {
     }
 
     /**
-     * 取消一键改编任务并退还未结算的调用积分。
+     * 取消一键改编任务；已按Token实际结算，不再退款。
      *
      * @param request 任务请求
      * @return Mono&lt;JobView&gt; 任务状态
@@ -495,11 +504,7 @@ public class NovelAdaptationService {
         return requireJob(request.projectId(), request.jobId()).flatMap(job -> {
             if (!Set.of("queued", "running", "awaiting").contains(job.status())) return view(job);
             int settled = Math.min(job.settledCalls(), job.estimatedCalls());
-            BigDecimal refund = refundableCredits(job, settled);
-            return transactionalOperator.transactional(jobRepository.finish(job.id(), "canceled", "", settled)
-                    .flatMap(finished -> finished && CreditAmounts.of(refund).compareTo(CreditAmounts.of(0)) > 0
-                            ? creditService.refundOperation(job.userId(), chargeOperationId(job), OPERATION_NAME, refund).then()
-                            : Mono.<Void>empty()))
+            return jobRepository.finish(job.id(), "canceled", "", settled)
                     .then(Mono.defer(() -> jobRepository.find(job.id())))
                     .flatMap(this::view);
         });
@@ -601,9 +606,8 @@ public class NovelAdaptationService {
      */
     private Mono<Prepared> prepare(long userId, NovelAdaptationDtos.StartJobRequest request) {
         return scriptService.getSnapshotForUser(userId, request.projectId(), request.expectedRevision())
-                .flatMap(snapshot -> Mono.zip(modelFactory.resolveTextModel(request.model()),
-                                modelConfigId(request.model()))
-                        .flatMap(model -> storyBibleRepository.listConfirmedItemTypes(request.projectId()).collectList()
+                .flatMap(snapshot -> modelFactory.resolveTextModel(request.model())
+                        .flatMap(selection -> storyBibleRepository.listConfirmedItemTypes(request.projectId()).collectList()
                                 .map(items -> {
                                     // 报价与实际执行共用同一套分流与分批逻辑，保证显示的次数就是真实调用次数。
                                     Map<String, List<StoryBibleRepository.ItemTypeRef>> types = new HashMap<>();
@@ -616,14 +620,13 @@ public class NovelAdaptationService {
                                             ? request.settings().episodeCount() : snapshot.project().episodes().size();
                                     int episodeCalls = episodes * Math.max(1, stageBatchCount("episode", types));
                                     return new Prepared(items.stream().map(StoryBibleRepository.ItemTypeRef::id).toList(),
-                                            model.getT2(), model.getT1().creditCost(), skeletonCalls, episodeCalls);
+                                            selection.modelConfigId(), selection.billingConfiguration(), skeletonCalls, episodeCalls);
                                 })));
     }
 
     /** 组装任务状态视图。 */
     private Mono<NovelAdaptationDtos.JobView> view(NovelAdaptationJobRepository.Job job) {
-        BigDecimal refunded = Set.of("canceled", "failed").contains(job.status())
-                ? refundableCredits(job, job.settledCalls()) : BigDecimal.ZERO;
+        BigDecimal refunded = BigDecimal.ZERO;
         return jobDrafts(job).map(drafts -> new NovelAdaptationDtos.JobView(job.id(), job.phase(), job.stage(),
                 job.status(), job.totalUnits(), job.processedUnits(), job.estimatedCalls(), job.settledCalls(),
                 job.credits(), refunded, job.errorMessage(),
@@ -675,10 +678,9 @@ public class NovelAdaptationService {
     }
 
     /** 一键改编的输入快照与报价。 */
-    private record Prepared(List<String> factIds, String modelConfigId, BigDecimal creditCost,
+    private record Prepared(List<String> factIds, String modelConfigId, TextBillingConfiguration billingConfiguration,
                             int skeletonCalls, int episodeCalls) {
         int calls() { return skeletonCalls + episodeCalls; }
-        BigDecimal credits() { return CreditAmounts.multiply(creditCost, calls()); }
     }
 
     /**

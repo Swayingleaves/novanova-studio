@@ -197,6 +197,9 @@ novanova:
       # 单个请求失败后的最大额外重试次数，SDK总尝试次数为该值加1
       max-error-retry: ${TENCENT_COS_MAX_ERROR_RETRY:3}
       # 读取超时在管理后台「超时设置」中配置，不再使用环境变量
+    local-storage:
+      # 本地存储根目录路径，容器部署时需将该目录映射到宿主机持久卷
+      root-dir: ${LOCAL_STORAGE_ROOT_DIR:./volume/storage}
 
   # ----------------------------------------------------------
   # AI 相关配置
@@ -227,10 +230,6 @@ novanova:
       agent-user-actions-file: ${AI_SYSTEM_PROMPT_AGENT_USER_ACTIONS_FILE:file:./server/config/prompts/agent-user-actions.md}
       # 分镜资产图片提示词模板文件路径
       image-storyboard-asset-file: ${AI_SYSTEM_PROMPT_IMAGE_STORYBOARD_ASSET_FILE:file:./server/config/prompts/image-storyboard-asset.md}
-      # 智能短剧导演Agent系统提示词文件路径
-      agent-drama-file: ${AI_SYSTEM_PROMPT_AGENT_DRAMA_FILE:file:./server/config/prompts/agent-drama.md}
-      # 智能短剧提示词Agent系统提示词文件路径
-      agent-drama-media-file: ${AI_SYSTEM_PROMPT_AGENT_DRAMA_MEDIA_FILE:file:./server/config/prompts/agent-drama-media.md}
     storyboard-agent:
       # 分镜、剧本、故事知识库 Agent 的调用超时在管理后台「超时设置」中配置
       # 批量合成镜头提示词时同时请求模型的镜头数量
@@ -274,8 +273,6 @@ novanova:
       read-batch-size: ${AI_TASK_READ_BATCH_SIZE:4}
       # XREADGROUP 阻塞等待新消息的最大时长（秒），超时后返回空并重新轮询
       read-block-seconds: ${AI_TASK_READ_BLOCK_SECONDS:5}
-      # 异步AI任务状态轮询间隔与图片/视频生成任务的等待超时均在管理后台「超时和轮询」中配置
-      polling-interval-seconds: ${AI_TASK_POLLING_INTERVAL_SECONDS:5}
       # 任务分布式锁过期时间（秒），通过 SET NX PX 设置；超时未完成任务锁自动释放
       lock-ttl-seconds: ${AI_TASK_LOCK_TTL_SECONDS:300}
       # 任务执行期间锁自动续期间隔（秒），续期前校验锁值防止误续他人锁

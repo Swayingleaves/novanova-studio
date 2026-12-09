@@ -5,7 +5,7 @@ import { Tooltip } from "antd";
 import { Download } from "lucide-react";
 
 import { useTranslation } from "@/features/locale/use-translation";
-import { platformBrand } from "@/features/team/space-brand";
+import { usePlatformBrand } from "@/features/team/use-space-brand";
 
 import { ClientDownloadModal } from "./client-download-modal";
 
@@ -14,6 +14,7 @@ import { ClientDownloadModal } from "./client-download-modal";
  */
 export function PwaInstallButton() {
     const translate = useTranslation();
+    const platformBrand = usePlatformBrand();
     const [tooltipOpen, setTooltipOpen] = useState(false);
     const [modalOpen, setModalOpen] = useState(false);
 

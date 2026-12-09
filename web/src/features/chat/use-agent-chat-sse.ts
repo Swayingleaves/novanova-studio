@@ -5,15 +5,15 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale } from "next-intl";
-import type { AgentAction, AgentAttachment, AgentEvent, CreationSettings } from "@/features/canvas/api/agent";
-import { agentChat, agentRequestStatus, agentSubscribeEvents, cancelAgentChat } from "@/features/canvas/api/agent";
+import type { AgentAction, AgentAttachment, AgentEvent, CreationSettings, SuspendedQuestionPayload } from "@/features/canvas/api/agent";
+import { agentChat, agentRequestStatus, agentSubscribeEvents, cancelAgentChat, submitAgentQuestionAnswers } from "@/features/canvas/api/agent";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { getAiTaskPollingIntervalMilliseconds, isProviderRequestAlreadySentError } from "@/services/api/server";
 import { isTerminalAgentRequestStatus, matchesAgentRequest, shouldApplyAgentQueueStatus, type AgentQueueStatus } from "./agent-event-match";
 import type { ToolCallState } from "./types";
 
 const CLOSED_CONNECTION_ERROR_PATTERN = /(?:java\.io\.IOException:\s*)?closed\b/i;
-const LIVE_EVENT_TYPES = ["queue-status", "thought-delta", "thought-complete", "text-delta", "tool-execute", "progress", "tool-result", "task-complete", "canceled", "notice", "plan-created", "plan-task-status", "prompt-prepared"];
+const LIVE_EVENT_TYPES = ["queue-status", "thought-delta", "thought-complete", "text-delta", "tool-execute", "tool-batch", "ask-user-question", "progress", "tool-result", "task-complete", "canceled", "notice", "plan-created", "plan-task-status", "prompt-prepared"];
 
 type UseAgentChatSSEProps = {
   entrySource: "imagePage" | "videoPage" | "canvas";
@@ -28,6 +28,8 @@ type UseAgentChatSSEProps = {
   onToolCall?: (call: ToolCallState) => void;
   onToolProgress?: (callId: string, taskId: string, progress: number, status: string) => void;
   onToolResult?: (callId: string, ok: boolean, message: string, data?: Record<string, unknown>) => void;
+  onToolBatch?: (batchId: string, tools: Array<{ callId: string; name: string; status: string }>) => void;
+  onAskUserQuestion?: (payload: SuspendedQuestionPayload) => void;
   onTaskComplete?: (messageId: string, text: string, action?: AgentAction) => void;
   onCanceled?: (message: string) => void;
   onNotice?: (message: string) => void;
@@ -47,6 +49,15 @@ type AgentChatSSEReturn = {
   isQueued: boolean;
   isStopping: boolean;
   sendMessage: (message: string, attachments?: AgentAttachment[], creationSettings?: CreationSettings, skillIdOverride?: string, skillIdsOverride?: string[]) => Promise<void>;
+  submitQuestionAnswers: (params: {
+    sessionId?: string;
+    callId: string;
+    skipped?: boolean;
+    answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>;
+    creationSettings?: CreationSettings;
+    skillIdOverride?: string;
+    skillIdsOverride?: string[];
+  }) => Promise<void>;
   cancelMessage: (forfeitSubmittedGeneration?: boolean) => Promise<void>;
   /** 指定会话是否仍有未结束的本页请求。 */
   isSessionBusy: (sessionId?: string | null) => boolean;
@@ -282,6 +293,28 @@ export function useAgentChatSSE(props: UseAgentChatSSEProps): AgentChatSSEReturn
           notifyActivity(item.sessionId);
           if (live()) callbacksRef.current.onToolResult?.(data.callId || "", Boolean(data.resultOk), data.resultMessage || "", data.resultData || undefined);
           return;
+        case "tool-batch":
+          if (live()) {
+            const tools = Array.isArray(data.resultData?.tools)
+              ? (data.resultData.tools as Array<{ callId: string; name: string; status: string }>)
+              : [];
+            callbacksRef.current.onToolBatch?.(data.callId || String(data.resultData?.id || ""), tools);
+          }
+          return;
+        case "ask-user-question":
+          if (!beginSettle(item)) return;
+          notifyActivity(item.sessionId);
+          if (live()) {
+            callbacksRef.current.onAskUserQuestion?.({
+              requestId: data.requestId,
+              callId: data.callId || String(data.resultData?.callId || ""),
+              questions: Array.isArray(data.resultData?.questions)
+                ? (data.resultData.questions as SuspendedQuestionPayload["questions"])
+                : [],
+              tokenUsage: data.tokenUsage,
+            });
+          }
+          return;
         case "task-complete":
           if (!beginSettle(item)) return;
           notifyActivity(item.sessionId);
@@ -443,6 +476,75 @@ export function useAgentChatSSE(props: UseAgentChatSSEProps): AgentChatSSEReturn
     }
   }, [applyQueueStatus, beginSettle, bindIdentity, cancelInflight, creationSettings, entrySource, flushPending, focusOn, mode, notifyActivity, showLive, skillId, skillIds]);
 
+  const submitQuestionAnswers = useCallback(async (params: {
+    sessionId?: string;
+    callId: string;
+    skipped?: boolean;
+    answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>;
+    creationSettings?: CreationSettings;
+    skillIdOverride?: string;
+    skillIdsOverride?: string[];
+  }) => {
+    const current = focusKeyRef.current ? inflightRef.current.get(focusKeyRef.current) : undefined;
+    if (current && !current.settled) return;
+    const targetSessionId = params.sessionId ?? viewedSessionIdRef.current ?? undefined;
+    if (!targetSessionId) return;
+    const item: InflightRequest = {
+      key: targetSessionId,
+      sessionId: targetSessionId,
+      phase: "sending",
+      stopping: false,
+      cancelRequested: false,
+      settled: false,
+      queueStatus: "queued",
+      cancelWaiters: [],
+    };
+    inflightRef.current.set(targetSessionId, item);
+    liveEventsRef.current = true;
+    focusOn(targetSessionId, targetSessionId);
+    setIsQueued(true);
+    setIsStreaming(false);
+    try {
+      const { sessionId: sid, requestId: rid, status } = await submitAgentQuestionAnswers({
+        sessionId: targetSessionId,
+        entrySource,
+        callId: params.callId,
+        skipped: params.skipped,
+        answers: params.answers,
+        creationSettings: params.creationSettings || creationSettings,
+        skillId: params.skillIdOverride ?? skillId,
+        skillIds: params.skillIdsOverride ?? skillIds,
+      });
+      if (item.settled) return;
+      bindIdentity(item, sid, rid);
+      notifyActivity(sid);
+      if ((status === "queued" || status === "running") && shouldApplyAgentQueueStatus(item.queueStatus, status)) {
+        applyQueueStatus(item, status);
+      }
+      flushPending(sid, rid);
+      if (isTerminalAgentRequestStatus(status)) {
+        if (!item.settled && beginSettle(item)) notifyActivity(sid);
+        return;
+      }
+      if (item.cancelRequested) {
+        try {
+          await cancelInflight(item);
+        } catch (error) {
+          if (!isProviderRequestAlreadySentError(error)) throw error;
+        }
+      }
+    } catch (err) {
+      if (![...inflightRef.current.values()].some((candidate) => candidate !== item && candidate.phase === "sending" && !candidate.requestId)) {
+        pendingEventsRef.current = [];
+      }
+      const live = showLive(item);
+      if (beginSettle(item)) {
+        notifyActivity(item.sessionId);
+        if (live) callbacksRef.current.onError?.(err instanceof Error ? err.message : translate("chat.failedToSend"));
+      }
+    }
+  }, [applyQueueStatus, beginSettle, bindIdentity, cancelInflight, creationSettings, entrySource, flushPending, focusOn, notifyActivity, showLive, skillId, skillIds]);
+
   const isSessionBusy = useCallback((sessionIdToCheck?: string | null) => {
     if (!sessionIdToCheck) return false;
     const item = inflightRef.current.get(sessionIdToCheck);
@@ -548,5 +650,5 @@ export function useAgentChatSSE(props: UseAgentChatSSEProps): AgentChatSSEReturn
     };
   }, [trackedRequestIds]);
 
-  return { sessionId, requestId, isStreaming, isQueued, isStopping, sendMessage, cancelMessage, isSessionBusy, hasInflightWork, resetSession, restoreSession };
+  return { sessionId, requestId, isStreaming, isQueued, isStopping, sendMessage, submitQuestionAnswers, cancelMessage, isSessionBusy, hasInflightWork, resetSession, restoreSession };
 }

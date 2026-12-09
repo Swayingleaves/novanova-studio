@@ -1,0 +1,190 @@
+"use client";
+
+import { Check, ChevronLeft, ChevronRight } from "lucide-react";
+import { useEffect, useState } from "react";
+import type { SuspendedQuestionPayload } from "@/features/canvas/api/agent";
+
+type QuestionAnswerEntry = {
+    questionId: string;
+    selectedValues: string[];
+    customText?: string;
+};
+
+type AgentQuestionCardProps = {
+    payload: SuspendedQuestionPayload;
+    submitting?: boolean;
+    onSubmit: (answers: QuestionAnswerEntry[], skipped: boolean) => void;
+};
+
+/** 通用创作页的多步交互提问卡片（由 ask_user_questions 工具触发，回答后断点恢复）。 */
+export function AgentQuestionCard({ payload, submitting = false, onSubmit }: AgentQuestionCardProps) {
+    const questions = payload.questions || [];
+    const [currentIndex, setCurrentIndex] = useState(0);
+    const [answers, setAnswers] = useState<Record<string, { selectedValues: string[]; customText: string }>>({});
+
+    useEffect(() => {
+        setCurrentIndex(0);
+        setAnswers({});
+    }, [payload.callId]);
+
+    if (!questions.length) {
+        return null;
+    }
+
+    const current = questions[Math.min(currentIndex, questions.length - 1)];
+    const currentAnswer = answers[current.id] || { selectedValues: [], customText: "" };
+
+    const toggleOption = (value: string) => {
+        if (submitting) return;
+        setAnswers((prev) => {
+            const existing = prev[current.id] || { selectedValues: [], customText: "" };
+            const selected = existing.selectedValues.includes(value);
+            const nextValues = current.multiple
+                ? selected
+                    ? existing.selectedValues.filter((item) => item !== value)
+                    : [...existing.selectedValues, value]
+                : selected
+                  ? []
+                  : [value];
+            return { ...prev, [current.id]: { ...existing, selectedValues: nextValues } };
+        });
+    };
+
+    const updateCustomText = (text: string) => {
+        setAnswers((prev) => {
+            const existing = prev[current.id] || { selectedValues: [], customText: "" };
+            return { ...prev, [current.id]: { ...existing, customText: text } };
+        });
+    };
+
+    const handleContinue = () => {
+        if (currentIndex < questions.length - 1) {
+            setCurrentIndex((index) => index + 1);
+            return;
+        }
+        const formatted: QuestionAnswerEntry[] = questions.map((question) => {
+            const entry = answers[question.id] || { selectedValues: [], customText: "" };
+            const custom = entry.customText.trim();
+            return {
+                questionId: question.id,
+                selectedValues: entry.selectedValues,
+                ...(custom ? { customText: custom } : {}),
+            };
+        });
+        onSubmit(formatted, false);
+    };
+
+    return (
+        <section
+            aria-label={current.question}
+            className="rounded-2xl border border-[var(--studio-line)] bg-[var(--studio-panel-solid)] p-3.5 text-[var(--studio-ink)] shadow-sm"
+        >
+            <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 items-start gap-2">
+                    <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border border-[var(--studio-line)] text-[10px] font-semibold text-[var(--studio-muted)]">
+                        ?
+                    </span>
+                    <div className="min-w-0 text-xs font-medium leading-5 text-[var(--studio-ink)]">
+                        {current.question}
+                    </div>
+                </div>
+                {questions.length > 1 ? (
+                    <div className="flex shrink-0 items-center gap-1 text-[11px] text-[var(--studio-muted)]">
+                        <button
+                            type="button"
+                            disabled={submitting || currentIndex === 0}
+                            onClick={() => setCurrentIndex((index) => Math.max(0, index - 1))}
+                            className="grid size-5 place-items-center rounded text-xs! text-[var(--studio-muted)]! transition-opacity hover:opacity-80 disabled:opacity-30"
+                            aria-label="上一题"
+                        >
+                            <ChevronLeft className="size-3.5" />
+                        </button>
+                        <span>
+                            {currentIndex + 1}/{questions.length}
+                        </span>
+                        <button
+                            type="button"
+                            disabled={submitting || currentIndex >= questions.length - 1}
+                            onClick={() => setCurrentIndex((index) => Math.min(questions.length - 1, index + 1))}
+                            className="grid size-5 place-items-center rounded text-xs! text-[var(--studio-muted)]! transition-opacity hover:opacity-80 disabled:opacity-30"
+                            aria-label="下一题"
+                        >
+                            <ChevronRight className="size-3.5" />
+                        </button>
+                    </div>
+                ) : null}
+            </div>
+
+            <div className="mt-2.5 space-y-1.5">
+                {current.options.map((option, optionIndex) => {
+                    const selected = currentAnswer.selectedValues.includes(option.value);
+                    return (
+                        <button
+                            key={option.value}
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => toggleOption(option.value)}
+                            className={`flex w-full items-start gap-2.5 rounded-xl border px-2.5 py-2 text-left text-xs! text-[var(--studio-ink)]! transition-colors ${
+                                selected
+                                    ? "border-[var(--studio-ink)]/40 bg-[var(--studio-ink)]/[0.06]"
+                                    : "border-[var(--studio-line)] bg-transparent hover:bg-[var(--studio-ink)]/[0.03]"
+                            }`}
+                        >
+                            <span
+                                className={`mt-0.5 grid size-4 shrink-0 place-items-center rounded text-[11px] font-medium ${
+                                    selected
+                                        ? "bg-[var(--studio-action)] text-[var(--studio-action-foreground)]"
+                                        : "bg-[var(--studio-ink)]/[0.08] text-[var(--studio-muted)]"
+                                }`}
+                            >
+                                {selected ? <Check className="size-2.5" strokeWidth={3} /> : optionIndex + 1}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                                <div className="font-medium leading-5 text-[var(--studio-ink)]">{option.label}</div>
+                                {option.description ? (
+                                    <div className="mt-0.5 text-[11px] leading-4 text-[var(--studio-muted)]">
+                                        {option.description}
+                                    </div>
+                                ) : null}
+                            </div>
+                        </button>
+                    );
+                })}
+            </div>
+
+            {current.allowCustom !== false ? (
+                <input
+                    type="text"
+                    disabled={submitting}
+                    value={currentAnswer.customText}
+                    onChange={(event) => updateCustomText(event.target.value)}
+                    placeholder="或输入补充说明…"
+                    className="mt-2 w-full rounded-xl border border-[var(--studio-line)] bg-transparent px-2.5 py-1.5 text-xs text-[var(--studio-ink)] outline-none placeholder:text-[var(--studio-muted)] focus:border-[var(--studio-ink)]/40"
+                />
+            ) : null}
+
+            <div className="mt-3 flex items-center justify-end gap-2">
+                <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => onSubmit([], true)}
+                    className="rounded-lg px-2.5 py-1 text-xs! text-[var(--studio-muted)]! transition-opacity hover:opacity-80 disabled:opacity-40"
+                >
+                    跳过
+                </button>
+                <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={handleContinue}
+                    className="rounded-lg bg-[var(--studio-action)] px-3 py-1 text-xs! font-medium! text-[var(--studio-action-foreground)]! transition-opacity hover:opacity-90 disabled:opacity-45"
+                >
+                    {submitting
+                        ? "提交中..."
+                        : currentIndex < questions.length - 1
+                          ? "下一题"
+                          : "继续"}
+                </button>
+            </div>
+        </section>
+    );
+}

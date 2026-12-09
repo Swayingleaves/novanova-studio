@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { App, Modal } from "antd";
 
 import { useTranslation } from "@/features/locale/use-translation";
-import { platformBrand } from "@/features/team/space-brand";
+import { usePlatformBrand } from "@/features/team/use-space-brand";
 
 import { pwaApplyUpdate } from "../pwa-runtime";
 import { usePwaStore } from "../use-pwa-store";
@@ -16,6 +16,7 @@ import { usePwaStore } from "../use-pwa-store";
  */
 export function PwaUpdateNotice() {
     const translate = useTranslation();
+    const platformBrand = usePlatformBrand();
     const { message } = App.useApp();
     const updateReady = usePwaStore((state) => state.updateReady);
     const updating = usePwaStore((state) => state.updating);

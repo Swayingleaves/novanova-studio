@@ -79,6 +79,9 @@ public final class VideoAudioSupport {
      */
     public static String output(String apiFormat, String model, boolean customModel,
                                 Map<String, PersistenceDtos.CustomModelGroupConfig> customConfig, String mode) {
+        if (VideoGenerationMode.VIDEO_UPSCALE.equals(mode)) {
+            return UNKNOWN;
+        }
         if (customModel) {
             PersistenceDtos.CustomModelGroupConfig group = customConfig == null || mode == null ? null : customConfig.get(mode);
             String value = group == null || group.videoGenerationConstraints() == null ? null : group.videoGenerationConstraints().audioOutput();

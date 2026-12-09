@@ -1,6 +1,10 @@
 package com.novanovastudio.ai;
 
 import com.novanovastudio.common.SystemMessage;
+import com.novanovastudio.storage.LocalFileObjectStorageProviderAdapter;
+import java.nio.file.StandardCopyOption;
+import java.util.Optional;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
@@ -77,6 +81,10 @@ public class AiHttpClient {
             .connectTimeout(Duration.ofSeconds(30))
             .followRedirects(HttpClient.Redirect.ALWAYS)
             .build();
+
+    /** 本地对象存储适配器，命中本机签名读地址时直接读盘避免 HTTP 回环 */
+    @Autowired(required = false)
+    private LocalFileObjectStorageProviderAdapter localStorageAdapter;
 
     /**
      * Anthropic流式SSE事件
@@ -684,7 +692,7 @@ public class AiHttpClient {
      * @return Mono<GeneratedBinary> 二进制内容
      */
     public Mono<GeneratedBinary> downloadRemoteBinary(String url, String defaultMimeType) {
-        return downloadRemoteBinary(url, defaultMimeType, Duration.ofMinutes(5), null);
+        return downloadRemoteBinary(url, defaultMimeType, Duration.ofMinutes(5), null, null);
     }
 
     /**
@@ -698,7 +706,20 @@ public class AiHttpClient {
      * @return Mono<GeneratedBinary> 二进制内容
      */
     public Mono<GeneratedBinary> downloadRemoteBinary(String url, String defaultMimeType, Duration budget) {
-        return downloadRemoteBinary(url, defaultMimeType, budget, budget);
+        return downloadRemoteBinary(url, defaultMimeType, budget, budget, null);
+    }
+
+    /**
+     * 携带渠道 Bearer Token 下载远程媒体二进制内容，读取阶段受总体时限约束。
+     *
+     * @param url String 远程媒体地址
+     * @param defaultMimeType String 默认MIME类型
+     * @param budget Duration 连接、响应和读取的总时限
+     * @param bearerToken String 渠道鉴权令牌，可为空
+     * @return Mono<GeneratedBinary> 二进制内容
+     */
+    public Mono<GeneratedBinary> downloadRemoteBinaryWithBearer(String url, String defaultMimeType, Duration budget, String bearerToken) {
+        return downloadRemoteBinary(url, defaultMimeType, budget, budget, bearerToken);
     }
 
     /**
@@ -708,14 +729,23 @@ public class AiHttpClient {
      * @param defaultMimeType String 默认MIME类型
      * @param requestTimeout Duration 请求超时
      * @param readBudget Duration 读取时限，为空表示不限
+     * @param bearerToken String 渠道鉴权令牌，非空时附加 Authorization 请求头
      * @return Mono<GeneratedBinary> 二进制内容
      */
-    private Mono<GeneratedBinary> downloadRemoteBinary(String url, String defaultMimeType, Duration requestTimeout, Duration readBudget) {
+    private Mono<GeneratedBinary> downloadRemoteBinary(String url, String defaultMimeType, Duration requestTimeout, Duration readBudget, String bearerToken) {
         return callBlocking(() -> {
+            Optional<LocalFileObjectStorageProviderAdapter.LocalReadableMedia> localMedia = resolveLocalMedia(url);
+            if (localMedia.isPresent()) {
+                Path file = localMedia.get().file();
+                long size = Files.size(file);
+                if (size > MAXIMUM_REMOTE_MEDIA_BYTES) {
+                    throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.remoteMediaExceeds100MB"));
+                }
+                return new GeneratedBinary(Files.readAllBytes(file), AiTaskParameterReader.firstNonEmpty(localMedia.get().mimeType(), defaultMimeType));
+            }
             URI uri = validateRemoteMediaUri(url);
-            HttpRequest request = HttpRequest.newBuilder(uri).timeout(requestTimeout).GET().build();
             long readDeadlineNanos = readBudget == null ? Long.MAX_VALUE : System.nanoTime() + readBudget.toNanos();
-            HttpResponse<InputStream> response = remoteMediaHttpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            HttpResponse<InputStream> response = sendMediaGetRequest(uri, requestTimeout, 0L, bearerToken);
             try (InputStream inputStream = response.body()) {
                 if (response.statusCode() < 200 || response.statusCode() >= 300) {
                     throw AiErrorSupport.providerException(response.statusCode(), "", "download");
@@ -742,9 +772,48 @@ public class AiHttpClient {
      * @return Mono<RemoteMediaFile> 已下载媒体信息
      */
     public Mono<RemoteMediaFile> downloadRemoteMediaToFile(String url, String defaultMimeType, Path target, long maximumBytes) {
+        return downloadRemoteMediaToFile(url, defaultMimeType, target, maximumBytes, null);
+    }
+
+    /**
+     * 携带渠道 Bearer Token 将远程媒体流式下载到本地文件。
+     *
+     * @param url String 远程媒体地址
+     * @param defaultMimeType String 默认MIME类型
+     * @param target Path 本地目标文件
+     * @param maximumBytes long 允许下载的最大字节数
+     * @param bearerToken String 渠道鉴权令牌，可为空
+     * @return Mono<RemoteMediaFile> 已下载媒体信息
+     */
+    public Mono<RemoteMediaFile> downloadRemoteMediaToFileWithBearer(String url, String defaultMimeType, Path target, long maximumBytes, String bearerToken) {
+        return downloadRemoteMediaToFile(url, defaultMimeType, target, maximumBytes, bearerToken);
+    }
+
+    /**
+     * 将远程媒体流式下载到本地文件，支持可选 Bearer 鉴权头。
+     *
+     * @param url String 远程媒体地址
+     * @param defaultMimeType String 默认MIME类型
+     * @param target Path 本地目标文件
+     * @param maximumBytes long 允许下载的最大字节数
+     * @param bearerToken String 渠道鉴权令牌，可为空
+     * @return Mono<RemoteMediaFile> 已下载媒体信息
+     */
+    private Mono<RemoteMediaFile> downloadRemoteMediaToFile(String url, String defaultMimeType, Path target, long maximumBytes, String bearerToken) {
         return callBlocking(() -> {
             if (maximumBytes < 1) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.maximumRemoteMediaBytesMustBePositive"));
+            }
+            Optional<LocalFileObjectStorageProviderAdapter.LocalReadableMedia> localMedia = resolveLocalMedia(url);
+            if (localMedia.isPresent()) {
+                Path source = localMedia.get().file();
+                long size = Files.size(source);
+                if (size > maximumBytes) {
+                    throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.remoteMediaExceedsLimit"));
+                }
+                Files.createDirectories(target.toAbsolutePath().getParent());
+                Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+                return new RemoteMediaFile(size, AiTaskParameterReader.firstNonEmpty(localMedia.get().mimeType(), defaultMimeType));
             }
             URI uri = validateRemoteMediaUri(url);
             Files.createDirectories(target.toAbsolutePath().getParent());
@@ -753,7 +822,7 @@ public class AiHttpClient {
                 attempt++;
                 long received = Files.exists(target) ? Files.size(target) : 0L;
                 try {
-                    ResultMediaDownload download = openResultMedia(uri, received, Duration.ofMinutes(10), maximumBytes, defaultMimeType);
+                    ResultMediaDownload download = openResultMedia(uri, received, Duration.ofMinutes(10), maximumBytes, defaultMimeType, bearerToken);
                     long bytes = download.startOffset();
                     try (InputStream inputStream = download.body();
                          OutputStream outputStream = download.startOffset() == 0
@@ -791,17 +860,14 @@ public class AiHttpClient {
      * @param timeout Duration 单次请求超时
      * @param maximumBytes long 允许下载的最大字节数
      * @param defaultMimeType String 响应没有 Content-Type 时使用的默认类型
+     * @param bearerToken String 渠道鉴权令牌，可为空
      * @return ResultMediaDownload 响应流与本次数据的起始位置
      * @throws IOException 连接失败、读取失败或续传响应不合规时抛出
      * @throws InterruptedException 线程被中断时抛出
      */
-    private ResultMediaDownload openResultMedia(URI uri, long offset, Duration timeout, long maximumBytes, String defaultMimeType)
+    private ResultMediaDownload openResultMedia(URI uri, long offset, Duration timeout, long maximumBytes, String defaultMimeType, String bearerToken)
             throws IOException, InterruptedException {
-        HttpRequest.Builder builder = HttpRequest.newBuilder(uri).timeout(timeout).GET();
-        if (offset > 0) {
-            builder.header("Range", "bytes=" + offset + "-");
-        }
-        HttpResponse<InputStream> response = remoteMediaHttpClient.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+        HttpResponse<InputStream> response = sendMediaGetRequest(uri, timeout, offset, bearerToken);
         int status = response.statusCode();
         if (status != 200 && status != 206) {
             try (InputStream inputStream = response.body()) {
@@ -829,6 +895,48 @@ public class AiHttpClient {
     }
 
     /**
+     * 发送媒体 GET 请求；携带 Bearer Token 时若遇重定向，剥离 Authorization 后跟随目标地址，避免令牌透传到第三方存储。
+     *
+     * @param uri URI 请求地址
+     * @param timeout Duration 单次请求超时
+     * @param offset long 断点续传偏移量，大于0时附加 Range 请求头
+     * @param bearerToken String 渠道鉴权令牌，为空时无鉴权直下
+     * @return HttpResponse<InputStream> 响应流
+     * @throws IOException 网络或读取失败时抛出
+     * @throws InterruptedException 线程被中断时抛出
+     */
+    private HttpResponse<InputStream> sendMediaGetRequest(URI uri, Duration timeout, long offset, String bearerToken)
+            throws IOException, InterruptedException {
+        HttpRequest.Builder unauthenticated = HttpRequest.newBuilder(uri).timeout(timeout).GET();
+        if (offset > 0) {
+            unauthenticated.header("Range", "bytes=" + offset + "-");
+        }
+        if (!StringUtils.hasText(bearerToken)) {
+            return remoteMediaHttpClient.send(unauthenticated.build(), HttpResponse.BodyHandlers.ofInputStream());
+        }
+        HttpRequest.Builder authorized = HttpRequest.newBuilder(uri)
+                .timeout(timeout)
+                .header("Authorization", "Bearer " + bearerToken.trim())
+                .GET();
+        if (offset > 0) {
+            authorized.header("Range", "bytes=" + offset + "-");
+        }
+        HttpResponse<InputStream> response = httpClient.send(authorized.build(), HttpResponse.BodyHandlers.ofInputStream());
+        int status = response.statusCode();
+        Optional<String> location = response.headers().firstValue("Location");
+        if ((status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && location.isPresent()) {
+            response.body().close();
+            URI redirectUri = validateRemoteMediaUri(uri.resolve(location.get()).toString());
+            HttpRequest.Builder redirectBuilder = HttpRequest.newBuilder(redirectUri).timeout(timeout).GET();
+            if (offset > 0) {
+                redirectBuilder.header("Range", "bytes=" + offset + "-");
+            }
+            return remoteMediaHttpClient.send(redirectBuilder.build(), HttpResponse.BodyHandlers.ofInputStream());
+        }
+        return response;
+    }
+
+    /**
      * 判断结果媒体下载失败是否值得续传：连接或读取中断、限流、服务端 5xx 可以重试，
      * 地址失效、鉴权失败这类再试也没用的直接失败。
      *
@@ -850,6 +958,14 @@ public class AiHttpClient {
      */
     public Flux<DataBuffer> streamRemoteMedia(String url) {
         return Flux.using(() -> {
+            Optional<LocalFileObjectStorageProviderAdapter.LocalReadableMedia> localMedia = resolveLocalMedia(url);
+            if (localMedia.isPresent()) {
+                try {
+                    return Files.newInputStream(localMedia.get().file());
+                } catch (java.io.IOException exception) {
+                    throw new BusinessException(ErrorCode.BUSINESS_ERROR, "导出视频读取本地文件失败");
+                }
+            }
             URI uri = validateRemoteMediaUri(url);
             HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofMinutes(15)).GET().build();
             try {
@@ -871,6 +987,10 @@ public class AiHttpClient {
                 });
     }
 
+    private Optional<LocalFileObjectStorageProviderAdapter.LocalReadableMedia> resolveLocalMedia(String url) {
+        return localStorageAdapter == null ? Optional.empty() : localStorageAdapter.resolveSignedReadUrl(url);
+    }
+
     /**
      * 校验远程媒体地址格式。
      *
@@ -889,6 +1009,11 @@ public class AiHttpClient {
      */
     public Mono<RemoteMediaHeaders> readRemoteMediaHeaders(String url) {
         return callBlocking(() -> {
+            Optional<LocalFileObjectStorageProviderAdapter.LocalReadableMedia> localMedia = resolveLocalMedia(url);
+            if (localMedia.isPresent()) {
+                Path file = localMedia.get().file();
+                return new RemoteMediaHeaders(Files.size(file), AiTaskParameterReader.firstNonEmpty(localMedia.get().mimeType(), "application/octet-stream"));
+            }
             URI uri = validateRemoteMediaUri(url);
             HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(15)).method("HEAD", HttpRequest.BodyPublishers.noBody()).build();
             HttpResponse<Void> response = remoteMediaHttpClient.send(request, HttpResponse.BodyHandlers.discarding());

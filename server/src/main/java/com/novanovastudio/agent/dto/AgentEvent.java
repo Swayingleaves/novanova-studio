@@ -8,6 +8,7 @@ package com.novanovastudio.agent.dto;
 
 import java.util.Map;
 import com.novanovastudio.common.SystemMessage;
+import com.novanovastudio.dto.TokenUsageSummary;
 
 /**
  * Agent SSE 事件数据结构
@@ -54,8 +55,22 @@ public record AgentEvent(
     String status,
     AgentAction action,
     String requestId,
-    SystemMessage systemMessage
+    SystemMessage systemMessage,
+    TokenUsageSummary tokenUsage
 ) {
+
+    /**
+     * 兼容21参数构造，默认 tokenUsage 为空。
+     */
+    public AgentEvent(String type, String sessionId, String callId, String name, Map<String, Object> arguments,
+                      String delta, String messageId, String text, String errorMessage, String thoughtId,
+                      String thoughtDelta, Integer thoughtDurationMs, Boolean resultOk, String resultMessage,
+                      Map<String, Object> resultData, Integer progress, String taskId, String status,
+                      AgentAction action, String requestId, SystemMessage systemMessage) {
+        this(type, sessionId, callId, name, arguments, delta, messageId, text, errorMessage, thoughtId,
+                thoughtDelta, thoughtDurationMs, resultOk, resultMessage, resultData, progress, taskId, status,
+                action, requestId, systemMessage, null);
+    }
 
     /**
      * 兼容现有事件构造调用，默认不关联统一主Agent请求。
@@ -283,19 +298,6 @@ public record AgentEvent(
     }
 
     /**
-     * 通知工作台某个阶段产物已更新。
-     *
-     * @param sessionId 会话ID
-     * @param projectId 短剧项目ID
-     * @param stage 阶段
-     * @return 阶段更新事件
-     */
-    public static AgentEvent dramaStage(String sessionId, String projectId, String stage) {
-        return new AgentEvent("drama-stage", sessionId, null, null, null, null, null, null, null, null, null, null,
-                null, null, Map.of("projectId", projectId, "stage", stage == null ? "" : stage), null, null, "updated", null);
-    }
-
-    /**
      * 构造主Agent排队或领取状态事件。
      *
      * @param sessionId String 会话ID
@@ -404,7 +406,7 @@ public record AgentEvent(
         }
         return new AgentEvent(type, sessionId, callId, name, arguments, delta, messageId, text, errorMessage,
                 thoughtId, thoughtDelta, thoughtDurationMs, resultOk, resultMessage, resultData, progress, taskId,
-                status, action, value, systemMessage);
+                status, action, value, systemMessage, tokenUsage);
     }
 
     /**
@@ -447,7 +449,19 @@ public record AgentEvent(
     public AgentEvent withSystemMessage(SystemMessage message) {
         return new AgentEvent(type, sessionId, callId, name, arguments, delta, messageId, text, errorMessage,
                 thoughtId, thoughtDelta, thoughtDurationMs, resultOk, resultMessage, resultData, progress, taskId,
-                status, action, requestId, message);
+                status, action, requestId, message, tokenUsage);
+    }
+
+    /**
+     * 绑定本轮 Token 与积分消耗汇总。
+     */
+    public AgentEvent withTokenUsage(TokenUsageSummary usage) {
+        if (usage == null) {
+            return this;
+        }
+        return new AgentEvent(type, sessionId, callId, name, arguments, delta, messageId, text, errorMessage,
+                thoughtId, thoughtDelta, thoughtDurationMs, resultOk, resultMessage, resultData, progress, taskId,
+                status, action, requestId, systemMessage, usage);
     }
 
     /**
@@ -473,7 +487,7 @@ public record AgentEvent(
         return new AgentEvent(type, sessionId, callId, name, arguments, delta, messageId,
                 translated != null && messageIsText ? translated : text, translated != null && "error".equals(type) ? translated : errorMessage,
                 thoughtId, thoughtDelta, thoughtDurationMs, resultOk, translated != null && "tool-result".equals(type) ? translated : resultMessage,
-                translatedData, progress, taskId, status, translatedAction, requestId, message);
+                translatedData, progress, taskId, status, translatedAction, requestId, message, tokenUsage);
     }
 
 }

@@ -300,9 +300,16 @@ public class MediaAccessService {
                             .contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true)));
         }
         return configs().flatMapMany(Flux::fromIterable)
-                .filter(config -> sameText(config.provider(), record.getObjectStorageProvider())
-                        && sameText(config.bucket(), record.getBucket())
-                        && sameText(config.region(), record.getRegion()))
+                .filter(config -> {
+                    if (!sameText(config.provider(), record.getObjectStorageProvider())) {
+                        return false;
+                    }
+                    if (LocalFileObjectStorageProviderAdapter.PROVIDER.equals(config.provider())) {
+                        return true;
+                    }
+                    return sameText(config.bucket(), record.getBucket())
+                            && sameText(config.region(), record.getRegion());
+                })
                 .next();
     }
 
@@ -408,6 +415,18 @@ public class MediaAccessService {
      */
     private List<String> baseUrls(PersistenceDtos.ObjectStorageConfig config) {
         List<String> bases = new ArrayList<>();
+        if (LocalFileObjectStorageProviderAdapter.PROVIDER.equals(config.provider())) {
+            String configured = StringUtils.hasText(config.publicBaseUrl()) ? config.publicBaseUrl().trim() : "";
+            String fallback = properties.getApp() != null && StringUtils.hasText(properties.getApp().getFrontendBaseUrl())
+                    ? properties.getApp().getFrontendBaseUrl().trim() : "";
+            if (StringUtils.hasText(configured)) {
+                bases.add(configured.replaceAll("/+$", "") + LocalFileObjectStorageProviderAdapter.READ_API_PREFIX);
+            }
+            if (StringUtils.hasText(fallback) && !fallback.equalsIgnoreCase(configured)) {
+                bases.add(fallback.replaceAll("/+$", "") + LocalFileObjectStorageProviderAdapter.READ_API_PREFIX);
+            }
+            return bases;
+        }
         if (StringUtils.hasText(config.publicBaseUrl())) {
             bases.add(config.publicBaseUrl().trim());
         }

@@ -165,8 +165,6 @@ class PromptOptimizationServiceTest {
         properties.getAi().getSystemPrompt().setAgentStoryBibleFile(promptDirectory.resolve("agent-story-bible.md").toUri().toString());
         properties.getAi().getSystemPrompt().setAgentUserActionsFile(promptDirectory.resolve("agent-user-actions.md").toUri().toString());
         properties.getAi().getSystemPrompt().setImageStoryboardAssetFile(promptDirectory.resolve("image-storyboard-asset.md").toUri().toString());
-        properties.getAi().getSystemPrompt().setAgentDramaFile(promptDirectory.resolve("agent-drama.md").toUri().toString());
-        properties.getAi().getSystemPrompt().setAgentDramaMediaFile(promptDirectory.resolve("agent-drama-media.md").toUri().toString());
         SystemPromptTemplateService service = new SystemPromptTemplateService(properties, new org.springframework.core.io.DefaultResourceLoader());
         service.loadTemplates();
         return service;

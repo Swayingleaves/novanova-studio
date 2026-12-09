@@ -13,6 +13,7 @@ import {
     Copy,
     LoaderCircle,
     Sparkles,
+    Square,
     X,
 } from "lucide-react";
 
@@ -221,6 +222,7 @@ export function NanaTaskTimeline({
     summary,
     items,
     defaultExpanded = true,
+    maxBodyHeight,
     footer,
 }: {
     title: string;
@@ -228,6 +230,7 @@ export function NanaTaskTimeline({
     summary?: string;
     items: NanaTaskItem[];
     defaultExpanded?: boolean;
+    maxBodyHeight?: number;
     footer?: ReactNode;
 }) {
     const [expanded, setExpanded] = useState(defaultExpanded);
@@ -304,31 +307,36 @@ export function NanaTaskTimeline({
             </button>
 
             {expanded ? (
-                <div className="relative px-3 pb-2.5">
-                    {items.length > 1 ? (
-                        <span
-                            className="absolute bottom-3 left-[18px] top-2 w-px bg-[var(--studio-line)]"
-                            aria-hidden
-                        />
-                    ) : null}
-                    {items.map((item) => (
-                        <div key={item.id} className="relative flex items-center gap-2 py-[3px]">
-                            {itemBadge(item.status)}
+                <div className="px-3 pb-2.5">
+                    <div
+                        className={`relative ${maxBodyHeight ? "overflow-y-auto pr-1" : ""}`}
+                        style={maxBodyHeight ? { maxHeight: maxBodyHeight } : undefined}
+                    >
+                        {items.length > 1 ? (
                             <span
-                                className={`min-w-0 flex-1 truncate ${item.status === "failed" ? "text-red-500" : "text-[var(--studio-ink)]"}`}
-                                title={`${item.name}${item.meta ? ` · ${item.meta}` : ""}`}
-                            >
-                                {item.name}
-                                {item.meta ? <span className="text-[var(--studio-muted)]"> · {item.meta}</span> : null}
-                            </span>
-                            {item.statusText ? (
-                                <span className={`shrink-0 text-[11px] ${statusTextColor(item.status)}`}>
-                                    {item.statusText}
+                                className="absolute bottom-3 left-[6px] top-2 w-px bg-[var(--studio-line)]"
+                                aria-hidden
+                            />
+                        ) : null}
+                        {items.map((item) => (
+                            <div key={item.id} className="relative flex items-center gap-2 py-[3px]">
+                                {itemBadge(item.status)}
+                                <span
+                                    className={`min-w-0 flex-1 truncate ${item.status === "failed" ? "text-red-500" : "text-[var(--studio-ink)]"}`}
+                                    title={`${item.name}${item.meta ? ` · ${item.meta}` : ""}`}
+                                >
+                                    {item.name}
+                                    {item.meta ? <span className="text-[var(--studio-muted)]"> · {item.meta}</span> : null}
                                 </span>
-                            ) : null}
-                            {item.actions ? <div className="flex shrink-0 items-center gap-1">{item.actions}</div> : null}
-                        </div>
-                    ))}
+                                {item.statusText ? (
+                                    <span className={`shrink-0 text-[11px] ${statusTextColor(item.status)}`}>
+                                        {item.statusText}
+                                    </span>
+                                ) : null}
+                                {item.actions ? <div className="flex shrink-0 items-center gap-1">{item.actions}</div> : null}
+                            </div>
+                        ))}
+                    </div>
                     {footer ? <div className="mt-2 flex items-center justify-end gap-1.5 border-t border-[var(--studio-line)] pt-2">{footer}</div> : null}
                 </div>
             ) : null}
@@ -568,6 +576,7 @@ export function NanaComposerShell({
     submitLabel,
     onChange,
     onSubmit,
+    onStop,
 }: {
     topBar?: ReactNode;
     extraBar?: ReactNode;
@@ -583,6 +592,7 @@ export function NanaComposerShell({
     submitLabel?: string;
     onChange: (value: string) => void;
     onSubmit: () => void;
+    onStop?: () => void;
 }) {
     const translate = useTranslation();
     return (
@@ -611,17 +621,30 @@ export function NanaComposerShell({
                     <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-1">
                         {rightControls}
                         {contextUsage ? <NanaContextUsagePopover usage={contextUsage} /> : null}
-                        <Button
-                            type="primary"
-                            shape="circle"
-                            size="small"
-                            loading={sending}
-                            disabled={!canSubmit}
-                            icon={submitIcon ?? <ArrowUp className="size-4" />}
-                            onClick={onSubmit}
-                            aria-label={submitLabel || translate("canvas.send")}
-                            title={submitLabel || translate("canvas.send")}
-                        />
+                        {sending && onStop ? (
+                            <Button
+                                type="default"
+                                shape="circle"
+                                size="small"
+                                danger
+                                icon={<Square className="size-3 fill-current" />}
+                                onClick={onStop}
+                                aria-label="停止生成"
+                                title="停止生成"
+                            />
+                        ) : (
+                            <Button
+                                type="primary"
+                                shape="circle"
+                                size="small"
+                                loading={sending}
+                                disabled={!canSubmit}
+                                icon={submitIcon ?? <ArrowUp className="size-4" />}
+                                onClick={onSubmit}
+                                aria-label={submitLabel || translate("canvas.send")}
+                                title={submitLabel || translate("canvas.send")}
+                            />
+                        )}
                     </div>
                 </div>
             </div>

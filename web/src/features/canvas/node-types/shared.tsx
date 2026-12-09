@@ -164,7 +164,7 @@ export function CanvasNodeTitle({ nodeId, title, defaultTitle, onTitleChange }: 
 
     return (
         <div
-            className="group nodrag nopan nowheel pointer-events-auto absolute left-0 top-0 z-[65] flex max-w-[calc(100%-1.5rem)] items-center gap-1"
+            className="group nodrag nopan nowheel pointer-events-auto absolute left-0 top-0 z-[65] flex max-w-full items-center gap-1" 
             data-canvas-no-zoom
             style={{ transform: "translateY(calc(-100% - 8px))" }}
             onDoubleClick={(event) => {
@@ -212,7 +212,7 @@ export function CanvasNodeTitle({ nodeId, title, defaultTitle, onTitleChange }: 
                 </span>
             )}
             <span
-                className="inline-flex shrink-0 items-center gap-0.5 rounded-md border px-0.5 py-0.5 opacity-0 shadow-sm transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+                className="absolute left-full top-0 ml-1 inline-flex items-center gap-0.5 rounded-md border px-0.5 py-0.5 opacity-0 shadow-sm transition-opacity group-hover:opacity-100 focus-within:opacity-100"
                 style={{ background: theme.node.panel, borderColor: theme.toolbar.border }}
                 onDoubleClick={(event) => event.stopPropagation()}
             >

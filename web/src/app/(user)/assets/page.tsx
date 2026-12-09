@@ -43,6 +43,12 @@ const createKindOptions = (translator: typeof translate = translate): Array<{ la
         },
         value: "video",
     },
+    {
+        get label() {
+            return translator("assets.audio");
+        },
+        value: "audio",
+    },
 ];
 
 export default function AssetsPage() {

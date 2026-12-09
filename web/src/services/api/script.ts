@@ -1,6 +1,7 @@
 "use client";
 
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
+import type { TokenUsageSummary } from "@/shared/lib/token-billing";
 
 import { serverGet, serverPost, serverUpload } from "./server";
 import type {
@@ -20,17 +21,15 @@ import type {
     ScriptAgentChatResponse,
     ScriptAgentHistoryResponse,
     ScriptAiDraft,
-    ScriptAiActionModelPricing,
-    ScriptAiActionPricing,
     ScriptCharacter,
     ScriptContentType,
     ScriptLocation,
     ScriptOverview,
     ScriptProjectDetail,
     ScriptProjectList,
+    ScriptSourceDetectChaptersQuote,
     ScriptSourceFileEncoding,
     ScriptSourceImportStatus,
-    EpisodeBodiesModelPricing,
     ScriptSourceSectionDetail,
     ScriptSourceTree,
     ScriptSourceType,
@@ -40,9 +39,6 @@ import type {
     StoryBibleItemStatus,
     StoryBibleItemType,
     StoryBibleJob,
-    StoryBibleModelPricing,
-    StoryBiblePricingTier,
-    StoryBibleQuickConfiguration,
     StoryBibleQuote,
     StoryBibleSaveItemInput,
     ScriptTemplate,
@@ -107,11 +103,6 @@ export function cancelWholeBookAdaptation(projectId: string, jobId: string) {
 /** 批量生成输入：分集范围、文本模型与生成模式，报价与启动必须完全一致。 */
 type EpisodeBodiesInput = { projectId: string; expectedRevision: number; model: string; mode: EpisodeBodiesMode; episodeIds: string[] };
 
-/** 所选文本模型的每集积分，尚未在后台定价时 unitPrice 为空。 */
-export function episodeBodiesUnitPrice(model: string) {
-    return serverPost<{ unitPrice: number | null }>(`${EPISODE_BODIES_PATH}/unitPrice`, { model });
-}
-
 export function quoteEpisodeBodies(input: EpisodeBodiesInput) {
     return serverPost<EpisodeBodiesQuote>(`${EPISODE_BODIES_PATH}/quote`, input);
 }
@@ -127,6 +118,11 @@ export function episodeBodiesStatus(projectId: string, jobId: string) {
 /** 项目最近一次正文批量任务，刷新后恢复进度；项目还没有任务时服务端返回空响应体。 */
 export function latestEpisodeBodies(projectId: string) {
     return serverPost<EpisodeBodiesJob | undefined>(`${EPISODE_BODIES_PATH}/latest`, { projectId }, { allowEmpty: true });
+}
+
+/** 列出项目最近的正文批量任务（最新在前），用于助手保留历史进度卡片。 */
+export function listEpisodeBodies(projectId: string) {
+    return serverPost<EpisodeBodiesJob[]>(`${EPISODE_BODIES_PATH}/list`, { projectId });
 }
 
 /** 从失败或取消处继续，已完成分集保留，只重做未完成分集且不重复扣费。 */
@@ -301,8 +297,12 @@ export function mergeScriptSourceSections(projectId: string, firstSectionId: str
     return serverPost<MutationResult>(`${SOURCE_PATH}/mergeSections`, { projectId, firstSectionId, secondSectionId, expectedRevision });
 }
 
+export function quoteScriptSourceDetectChapters(projectId: string, expectedRevision: number, model: string) {
+    return serverPost<ScriptSourceDetectChaptersQuote>(`${SOURCE_PATH}/quoteDetectChapters`, { projectId, expectedRevision, model });
+}
+
 export function detectScriptSourceChapters(projectId: string, expectedRevision: number, model: string) {
-    return serverPost<{ revision: number; confirmedRevision: number | null; chapterCount: number; warning: string }>(`${SOURCE_PATH}/detectChapters`, { projectId, expectedRevision, model });
+    return serverPost<{ revision: number; confirmedRevision: number | null; chapterCount: number; warning: string; tokenUsage?: TokenUsageSummary }>(`${SOURCE_PATH}/detectChapters`, { projectId, expectedRevision, model });
 }
 
 const STORY_BIBLE_PATH = `${SCRIPT_PATH}/storyBible`;
@@ -364,35 +364,6 @@ export function splitStoryBibleEntity(input: { projectId: string; itemId: string
     return serverPost<StoryBibleItemDetail>(`${STORY_BIBLE_PATH}/splitEntity`, input);
 }
 
-export function getStoryBiblePricing() {
-    return serverGet<StoryBibleModelPricing[]>("/admin/storyBible/getPricing");
-}
-
-export function saveStoryBiblePricing(modelConfigId: string, expectedRevision: number, tiers: StoryBiblePricingTier[], quickConfiguration: StoryBibleQuickConfiguration | null) {
-    return serverPost<StoryBibleModelPricing>("/admin/storyBible/savePricing", { modelConfigId, expectedRevision, tiers, quickConfiguration });
-}
-
-export function getEpisodeBodiesPricing() {
-    return serverGet<EpisodeBodiesModelPricing[]>("/admin/episodeBodies/getPricing");
-}
-
-export function saveEpisodeBodiesPricing(modelConfigId: string, expectedRevision: number, credits: CreditAmount) {
-    return serverPost<EpisodeBodiesModelPricing>("/admin/episodeBodies/savePricing", { modelConfigId, expectedRevision, credits });
-}
-
-/** 剧本AI助手：查询所选文本模型下各动作的单价，未定价的动作为空。 */
-export function getAiActionPricing(model: string) {
-    return serverGet<ScriptAiActionPricing[]>(`${SCRIPT_PATH}/getAiActionPricing?model=${encodeURIComponent(model)}`);
-}
-
-export function getScriptAiActionPricing() {
-    return serverGet<ScriptAiActionModelPricing[]>("/admin/scriptAiAction/getPricing");
-}
-
-export function saveScriptAiActionPricing(modelConfigId: string, expectedRevision: number, actions: Array<{ actionType: string; credits: CreditAmount }>) {
-    return serverPost<ScriptAiActionModelPricing>("/admin/scriptAiAction/savePricing", { modelConfigId, expectedRevision, actions });
-}
-
 // ---- 对话式 AI 剧本助手 ----
 
 const AGENT_PATH = `${SCRIPT_PATH}/agent`;
@@ -413,6 +384,49 @@ export function chatScriptAgent(input: {
     skillIds?: number[];
 }) {
     return serverPost<ScriptAgentChatResponse>(`${AGENT_PATH}/chat`, input);
+}
+
+/** 启动剧本编剧助手流式 ReAct 对话。 */
+export function chatScriptAgentStream(input: {
+    projectId: string;
+    section?: string;
+    selectedEpisodeId?: string;
+    targetType?: string;
+    targetId?: string;
+    targetLabel?: string;
+    message: string;
+    model?: string;
+    skillIds?: number[];
+}) {
+    return serverPost<{ sessionId: string; requestId: string; status: string }>(`${AGENT_PATH}/chatStream`, input);
+}
+
+/** 提交剧本编剧助手 ask_user_questions 回答，从断点恢复继续。 */
+export function submitScriptQuestionAnswers(input: {
+    projectId: string;
+    sessionId: string;
+    callId: string;
+    skipped?: boolean;
+    answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>;
+    section?: string;
+    selectedEpisodeId?: string;
+    targetType?: string;
+    targetId?: string;
+    targetLabel?: string;
+    model?: string;
+    skillIds?: number[];
+}) {
+    return serverPost<{ sessionId: string; requestId: string; status: string }>(`${AGENT_PATH}/submitQuestionAnswers`, input);
+}
+
+/** 取消正在执行的剧本编剧助手流式对话。 */
+export function cancelScriptAgentChat(projectId: string, sessionId: string) {
+    return serverPost<void>(`${AGENT_PATH}/cancelChat`, { projectId, sessionId });
+}
+
+/** 追加一条前端产生的助手对话记录（确认卡片的用户确认、后台任务结果等）。 */
+export function appendScriptAgentMessage(input: { projectId: string; role: "user" | "assistant"; text: string; meta?: string }) {
+    return serverPost<void>(`${AGENT_PATH}/appendMessage`, input);
 }
 
 export function resetScriptAgentSession(projectId: string) {

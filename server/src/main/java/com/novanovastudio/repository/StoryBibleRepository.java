@@ -35,10 +35,6 @@ public class StoryBibleRepository {
     /** 响应式数据库客户端。 */
     private final DatabaseClient databaseClient;
 
-    /** 价格配置。 */
-    public record Pricing(String modelConfigId, List<StoryBibleDtos.PricingTier> tiers, long revision,
-                          StoryBibleDtos.QuickConfiguration quickConfiguration) { }
-
     /** 分析任务。 */
     public record Job(String id, String projectId, String documentId, long userId, String clientRequestId,
                       String modelValue, String modelConfigId, List<String> sectionIds, List<int[]> ranges,
@@ -67,49 +63,24 @@ public class StoryBibleRepository {
     /** 已确认条目的标识、类型与证据条数，改编时用于按板块分流、分批与分档。 */
     public record ItemTypeRef(String id, String itemType, int evidenceCount) { }
 
-    // ---------------------------------------------------------------- 价格
-
-    /**
-     * 列出全部价格配置。
-     * @return Flux<Pricing> 价格配置
-     */
-    public Flux<Pricing> listPricing() {
-        return databaseClient.sql("SELECT model_config_id,tiers::text AS tiers,revision,quick_configuration::text AS quick_configuration FROM story_bible_pricing")
-                .map((row, metadata) -> mapPricing(row)).all();
-    }
-
-    /**
-     * 读取单个模型价格配置。
-     * @param modelConfigId String 模型配置标识
-     * @return Mono<Pricing> 价格配置
-     */
-    public Mono<Pricing> findPricing(String modelConfigId) {
-        return databaseClient.sql("SELECT model_config_id,tiers::text AS tiers,revision,quick_configuration::text AS quick_configuration FROM story_bible_pricing WHERE model_config_id=:id")
-                .bind("id", modelConfigId).map((row, metadata) -> mapPricing(row)).one();
-    }
-
-    /**
-     * 按修订号保存价格配置，首次保存要求修订号为0。
-     * @param modelConfigId String 模型配置标识
-     * @param tiers List<PricingTier> 价格档位
-     * @param expectedRevision long 期望修订号
-     * @param configuration QuickConfiguration 快速分析配置，空值禁用快速模式
-     * @return Mono<Boolean> 是否保存成功
-     */
-    public Mono<Boolean> savePricing(String modelConfigId, List<StoryBibleDtos.PricingTier> tiers, long expectedRevision,
-                                     StoryBibleDtos.QuickConfiguration configuration) {
-        String sql = expectedRevision == 0
-                ? "INSERT INTO story_bible_pricing(model_config_id,tiers,revision,quick_configuration) VALUES (:id,:tiers::jsonb,1,:configuration::jsonb) ON CONFLICT (model_config_id) DO NOTHING"
-                : "UPDATE story_bible_pricing SET tiers=:tiers::jsonb,quick_configuration=:configuration::jsonb,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE model_config_id=:id AND revision=:revision";
-        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql(sql).bind("id", modelConfigId).bind("tiers", JSON.toJSONString(tiers));
-        spec = bindNullable(spec, "configuration", configuration == null ? null : JSON.toJSONString(configuration), String.class);
-        if (expectedRevision != 0) {
-            spec = spec.bind("revision", expectedRevision);
-        }
-        return spec.fetch().rowsUpdated().map(count -> count > 0);
-    }
-
     // ---------------------------------------------------------------- 任务
+
+    /**
+     * 累加故事知识库分析任务实际消耗积分。
+     *
+     * @param jobId String 任务标识
+     * @param delta BigDecimal 本次实扣积分增量
+     * @return Mono<Void> 更新完成信号
+     */
+    public Mono<Void> addJobCredits(String jobId, BigDecimal delta) {
+        if (delta == null || delta.compareTo(BigDecimal.ZERO) <= 0) {
+            return Mono.empty();
+        }
+        return databaseClient.sql("UPDATE story_bible_analysis_jobs SET credits = credits + :delta, updated_at = CURRENT_TIMESTAMP WHERE id = :id")
+                .bind("delta", delta)
+                .bind("id", jobId)
+                .fetch().rowsUpdated().then();
+    }
 
     /**
      * 按客户端请求标识查询任务。
@@ -187,6 +158,17 @@ public class StoryBibleRepository {
     }
 
     /**
+     * 服务停机时主动释放当前运行中任务的租约，使新实例启动后可立即续跑。
+     *
+     * @param jobId String 任务标识
+     * @return Mono&lt;Void&gt; 更新结果
+     */
+    public Mono<Void> releaseJobLease(String jobId) {
+        return databaseClient.sql("UPDATE story_bible_analysis_jobs SET lease_until=CURRENT_TIMESTAMP-make_interval(secs=>1),updated_at=CURRENT_TIMESTAMP WHERE id=:id AND status='running'")
+                .bind("id", jobId).fetch().rowsUpdated().then();
+    }
+
+    /**
      * 读取任务状态。
      * @param jobId String 任务标识
      * @return Mono<String> 状态
@@ -255,12 +237,25 @@ public class StoryBibleRepository {
      */
     public Flux<Unit> listUnits(String jobId, String unitType) {
         return databaseClient.sql("SELECT id,unit_type,unit_key,seq,input_snapshot::text AS snapshot,result::text AS result,status FROM story_bible_analysis_units WHERE job_id=:jobId AND unit_type=:type ORDER BY seq")
-                .bind("jobId", jobId).bind("type", unitType).map((row, metadata) -> {
-                    String result = row.get("result", String.class);
-                    return new Unit(row.get("id", String.class), row.get("unit_type", String.class), row.get("unit_key", String.class),
-                            row.get("seq", Integer.class), JSON.parseObject(row.get("snapshot", String.class)),
-                            result == null ? null : JSON.parseObject(result), row.get("status", String.class));
-                }).all();
+                .bind("jobId", jobId).bind("type", unitType).map((row, metadata) -> mapUnit(row)).all();
+    }
+
+    /**
+     * 按执行阶段和序号列出任务的全部工作单元（用于向前端展示分步进度与积分明细）。
+     *
+     * @param jobId String 任务标识
+     * @return Flux&lt;Unit&gt; 工作单元列表
+     */
+    public Flux<Unit> listAllUnits(String jobId) {
+        return databaseClient.sql("SELECT id,unit_type,unit_key,seq,input_snapshot::text AS snapshot,result::text AS result,status FROM story_bible_analysis_units WHERE job_id=:jobId ORDER BY CASE WHEN unit_type = 'batch' THEN 0 ELSE 1 END, seq, unit_key")
+                .bind("jobId", jobId).map((row, metadata) -> mapUnit(row)).all();
+    }
+
+    private Unit mapUnit(Row row) {
+        String result = row.get("result", String.class);
+        return new Unit(row.get("id", String.class), row.get("unit_type", String.class), row.get("unit_key", String.class),
+                row.get("seq", Integer.class), JSON.parseObject(row.get("snapshot", String.class)),
+                result == null ? null : JSON.parseObject(result), row.get("status", String.class));
     }
 
     /**
@@ -852,17 +847,6 @@ public class StoryBibleRepository {
      */
     private DatabaseClient.GenericExecuteSpec bindNullable(DatabaseClient.GenericExecuteSpec spec, String name, Object value, Class<?> type) {
         return value == null ? spec.bindNull(name, type) : spec.bind(name, value);
-    }
-
-    /**
-     * 转换价格行。
-     * @param row Row 数据库行
-     * @return Pricing 价格配置
-     */
-    private Pricing mapPricing(Row row) {
-        return new Pricing(row.get("model_config_id", String.class),
-                JSON.parseArray(row.get("tiers", String.class), StoryBibleDtos.PricingTier.class), row.get("revision", Long.class),
-                JSON.parseObject(row.get("quick_configuration", String.class), StoryBibleDtos.QuickConfiguration.class));
     }
 
     /**

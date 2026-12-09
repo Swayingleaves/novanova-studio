@@ -348,7 +348,8 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
     private void applyThinkingConfiguration(Map<String, Object> payload, AiTaskExecutionContext context) {
         payload.put("thinking", Map.of("type", context.thinkingEnabled() ? "enabled" : "disabled"));
         if (context.thinkingEnabled()) {
-            payload.put("reasoning_effort", context.reasoningEffort());
+            ThinkingEffortSupport.openAiReasoningEffort(context.reasoningEffort())
+                    .ifPresent(effort -> payload.put("reasoning_effort", effort));
         }
     }
 

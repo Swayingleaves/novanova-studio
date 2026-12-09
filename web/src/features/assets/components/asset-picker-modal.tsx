@@ -8,6 +8,7 @@ import { App, Button, Empty, Input, Modal, Pagination, Segmented, Select, Spin, 
 import { BookImage, Box, Flame, FolderHeart, LoaderCircle, Mountain, PersonStanding, Search, Shirt, Sparkles, Users, type LucideIcon } from "lucide-react";
 
 import { AssetCover } from "./asset-cover";
+import { AudioAssetCover } from "./audio-asset-cover";
 import { ASSET_LIBRARIES, assetLibraryLabelKey } from "@/features/assets/lib/asset-library";
 import { paginateAssets, queryAssets } from "@/features/assets/lib/asset-query";
 import { useAssetStore, type Asset, type AssetKind, type AssetLibrary, type CharacterProfile, type ItemProfile, type SceneProfile } from "@/features/assets/stores/use-asset-store";
@@ -38,6 +39,7 @@ export type InsertAssetPayload = (
     | { kind: "text"; content: string; title: string }
     | { kind: "image"; dataUrl: string; title: string; storageKey?: string; mimeType: string; objectStorage?: ObjectStorageFile }
     | { kind: "video"; url: string; title: string; storageKey?: string; width?: number; height?: number; objectStorage?: ObjectStorageFile }
+    | { kind: "audio"; url: string; title: string; storageKey?: string; mimeType: string; bytes?: number; durationMs?: number; waveformPeaks?: number[]; objectStorage?: ObjectStorageFile }
 ) &
     InsertAssetMeta;
 
@@ -74,6 +76,7 @@ const createKindOptions = (translator: typeof translate = translate): Array<{ la
     { get label() { return translator("assets.text"); }, value: "text" },
     { get label() { return translator("assets.image"); }, value: "image" },
     { get label() { return translator("assets.video"); }, value: "video" },
+    { get label() { return translator("assets.audio"); }, value: "audio" },
 ];
 
 export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetPickerModalProps) {
@@ -461,6 +464,22 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
 function AssetChoiceCard({ asset, onChoose }: { asset: Asset; onChoose: () => void }) {
     const translate = useTranslation();
     const badge = asset.library ? translate(assetLibraryLabelKey(asset.library)) : assetKindLabel(asset.kind);
+    const footer = (
+        <div className="flex items-center justify-between gap-2 p-3">
+            <span className="truncate text-sm font-medium">{asset.title}</span>
+            <Tag className="m-0 shrink-0">{badge}</Tag>
+        </div>
+    );
+    if (asset.kind === "audio") {
+        return (
+            <div className="studio-panel-solid overflow-hidden text-left transition hover:-translate-y-0.5 hover:border-[var(--studio-primary-line)]">
+                <AudioAssetCover asset={asset} onOpen={onChoose} compact />
+                <button type="button" className="block w-full text-left" onClick={onChoose}>
+                    {footer}
+                </button>
+            </div>
+        );
+    }
     return (
         <button type="button" className="studio-panel-solid overflow-hidden text-left transition hover:-translate-y-0.5 hover:border-[var(--studio-primary-line)]" onClick={onChoose}>
             <AssetCover asset={asset} className="aspect-[4/3] w-full object-cover">
@@ -470,10 +489,7 @@ function AssetChoiceCard({ asset, onChoose }: { asset: Asset; onChoose: () => vo
                     </div>
                 </div>
             </AssetCover>
-            <div className="flex items-center justify-between gap-2 p-3">
-                <span className="truncate text-sm font-medium">{asset.title}</span>
-                <Tag className="m-0 shrink-0">{badge}</Tag>
-            </div>
+            {footer}
         </button>
     );
 }
@@ -548,6 +564,20 @@ function createInsertPayload(asset: Asset): InsertAssetPayload {
             ...libraryMeta,
         };
     }
+    if (asset.kind === "audio") {
+        return {
+            kind: "audio",
+            url: asset.data.url,
+            storageKey: asset.data.storageKey,
+            mimeType: asset.data.mimeType,
+            bytes: asset.data.bytes,
+            durationMs: asset.data.durationMs,
+            waveformPeaks: asset.data.waveformPeaks,
+            title: asset.title,
+            objectStorage: asset.data.objectStorage,
+            ...libraryMeta,
+        };
+    }
     return {
         kind: "video",
         url: asset.data.url,
@@ -561,7 +591,7 @@ function createInsertPayload(asset: Asset): InsertAssetPayload {
 }
 
 function readInitialKind(value?: string): AssetKind | "all" {
-    return value === "text" || value === "image" || value === "video" ? value : "all";
+    return value === "text" || value === "image" || value === "video" || value === "audio" ? value : "all";
 }
 
 function readInitialSource(value?: string): PickerSource {
@@ -575,5 +605,11 @@ function readInitialSource(value?: string): PickerSource {
 }
 
 function assetKindLabel(kind: AssetKind): string {
-    return kind === "image" ? translate("assets.image") : kind === "video" ? translate("assets.video") : translate("assets.text");
+    return kind === "image"
+        ? translate("assets.image")
+        : kind === "video"
+          ? translate("assets.video")
+          : kind === "audio"
+            ? translate("assets.audio")
+            : translate("assets.text");
 }

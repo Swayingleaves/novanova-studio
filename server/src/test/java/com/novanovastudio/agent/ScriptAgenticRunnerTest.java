@@ -1,0 +1,262 @@
+package com.novanovastudio.agent;
+
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.agent.dto.AgentEvent;
+import com.novanovastudio.agent.dto.AgentSession;
+import com.novanovastudio.agent.dto.AgentTimelineItem;
+import com.novanovastudio.dto.ScriptDtos;
+import com.novanovastudio.repository.ScriptRepository;
+import com.novanovastudio.service.ScriptAgentService;
+import com.novanovastudio.service.ScriptService;
+import com.novanovastudio.service.SkillPromptAssembler;
+import io.agentscope.core.message.Msg;
+import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.model.ChatResponse;
+import io.agentscope.core.model.GenerateOptions;
+import io.agentscope.core.model.Model;
+import io.agentscope.core.model.ToolSchema;
+import java.math.BigDecimal;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+
+/**
+ * {@link ScriptAgenticRunner} 单元测试：
+ * 1. 验证多步 ReAct 工具循环（读取项目状态 -> 保存概览）发射 tool-batch / tool-result 与落库生效；
+ * 2. 验证 ask_user_questions 挂起保留 extraContext 并支持恢复续跑、触发正式草稿生成并返回 chargedCredits。
+ */
+class ScriptAgenticRunnerTest {
+
+    @Test
+    void shouldRunMultiStepScriptReadAndSaveOverview() {
+        AtomicInteger turn = new AtomicInteger(0);
+        Model fakeModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                int step = turn.incrementAndGet();
+                if (step == 1) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("sc-r-1")
+                            .content(List.of(toolUse("call-sum-1", "script_get_project_summary", Map.of())))
+                            .build());
+                }
+                if (step == 2) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("sc-r-2")
+                            .content(List.of(toolUse("call-ov-1", "script_save_overview", Map.of(
+                                    "logline", "废材掌门意外继承天机账本，一笔笔讨回宗门血债",
+                                    "theme", "因果清算"))))
+                            .build());
+                }
+                return Flux.just(ChatResponse.builder()
+                        .id("sc-r-3")
+                        .content(List.of(TextBlock.builder().text("已为你更新并保存故事概览。").build()))
+                        .build());
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-script-model";
+            }
+        };
+
+        Harness h = newHarness(fakeModel);
+        ScriptDtos.ProjectDetail project = sampleProject();
+        Mockito.when(h.scriptService.getProject("sc-proj-1")).thenReturn(Mono.just(project));
+        Mockito.when(h.scriptService.saveOverview(Mockito.any()))
+                .thenReturn(Mono.just(new ScriptDtos.MutationResult(2L, "overview", 25, OffsetDateTime.now())));
+
+        ScriptDtos.AgentChatRequest req = new ScriptDtos.AgentChatRequest(
+                "sc-proj-1", "overview", null, null, null, null,
+                "帮我把讨债宗门的一句话创意写进概览", "ch-1::deepseek");
+
+        AgenticLoopRunner.TurnOutcome outcome = h.runner
+                .executeTurn(1L, defaultSession("sess-sc-1"), req, "req-sc-1")
+                .block();
+
+        Assertions.assertNotNull(outcome);
+        Assertions.assertEquals("success", outcome.status());
+        Assertions.assertTrue(outcome.message().contains("故事概览"));
+        Mockito.verify(h.scriptService).saveOverview(Mockito.argThat(r ->
+                "sc-proj-1".equals(r.projectId())
+                        && r.overview().logline().contains("天机账本")));
+        Assertions.assertTrue(h.events.stream().anyMatch(e -> "tool-batch".equals(e.type())));
+        Assertions.assertTrue(h.events.stream().anyMatch(e ->
+                "tool-result".equals(e.type())
+                        && Boolean.TRUE.equals(e.resultOk())
+                        && e.resultData() != null
+                        && Boolean.TRUE.equals(e.resultData().get("workspaceChanged"))));
+    }
+
+    @Test
+    void shouldSuspendOnAskUserQuestionsAndResumeWithGenerateDraftCredits() {
+        AtomicInteger turn = new AtomicInteger(0);
+        Model fakeModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                int step = turn.incrementAndGet();
+                if (step == 1) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("sc-q-1")
+                            .content(List.of(toolUse("call-ask-sc", "ask_user_questions", Map.of(
+                                    "questions", List.of(Map.of(
+                                            "id", "confirm_outline",
+                                            "question", "确认耗费文本额度生成故事大纲审核草稿吗？",
+                                            "multiple", false,
+                                            "options", List.of(
+                                                    Map.of("label", "确认生成", "value", "confirm"),
+                                                    Map.of("label", "再讨论一下", "value", "cancel"))))))))
+                            .build());
+                }
+                if (step == 2) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("sc-q-2")
+                            .content(List.of(toolUse("call-draft-1", "script_generate_draft", Map.of(
+                                    "actionType", "outline",
+                                    "instruction", "按三幕式强冲突结构起草大纲"))))
+                            .build());
+                }
+                return Flux.just(ChatResponse.builder()
+                        .id("sc-q-3")
+                        .content(List.of(TextBlock.builder().text("已生成大纲审核草稿，本次消耗 1.5 积分。").build()))
+                        .build());
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-script-q-model";
+            }
+        };
+
+        Harness h = newHarness(fakeModel);
+        ScriptDtos.ProjectDetail project = sampleProject();
+        Mockito.when(h.scriptService.getProject("sc-proj-1")).thenReturn(Mono.just(project));
+        Mockito.when(h.scriptAgentService.generateDraft(Mockito.any()))
+                .thenReturn(Mono.just(new ScriptDtos.AiDraft(
+                        "draft-1", "sc-proj-1", "outline", "outline", "", 1L,
+                        "按三幕式强冲突结构起草大纲", new JSONObject(), new JSONObject(),
+                        "ch-1::deepseek", BigDecimal.valueOf(1.5), "pending", OffsetDateTime.now())));
+
+        ScriptDtos.AgentChatRequest req = new ScriptDtos.AgentChatRequest(
+                "sc-proj-1", "outline", null, null, null, null,
+                "帮我出个故事大纲草稿", "ch-1::deepseek");
+
+        AgenticLoopRunner.TurnOutcome waitOutcome = h.runner
+                .executeTurn(1L, defaultSession("sess-sc-q"), req, "req-sc-q1")
+                .block();
+
+        Assertions.assertNotNull(waitOutcome);
+        Assertions.assertEquals("waiting_user", waitOutcome.status());
+        String savedJson = h.suspendedRef.get();
+        Assertions.assertNotNull(savedJson);
+        Assertions.assertTrue(savedJson.contains("sc-proj-1"));
+        Assertions.assertTrue(h.events.stream().anyMatch(e -> "ask-user-question".equals(e.type())));
+
+        AgentSession suspendedSession = new AgentSession(
+                "sess-sc-q", 1L, "剧本编剧助手", AgentSession.PROFILE_SCRIPT,
+                List.of(), List.of(), h.timelineRef.get(), savedJson,
+                OffsetDateTime.now(), OffsetDateTime.now());
+
+        ScriptDtos.SubmitQuestionAnswersRequest resumeReq = new ScriptDtos.SubmitQuestionAnswersRequest(
+                "sc-proj-1", "sess-sc-q", "call-ask-sc", false,
+                List.of(Map.of("questionId", "confirm_outline", "selectedValues", List.of("confirm"))),
+                "outline", null, null, null, null, "ch-1::deepseek", null);
+
+        AgenticLoopRunner.TurnOutcome resumeOutcome = h.runner
+                .executeResume(1L, suspendedSession, resumeReq, "req-sc-q2")
+                .block();
+
+        Assertions.assertNotNull(resumeOutcome);
+        Assertions.assertEquals("success", resumeOutcome.status());
+        Assertions.assertTrue(resumeOutcome.message().contains("1.5"));
+        Assertions.assertTrue(h.events.stream().anyMatch(e ->
+                "tool-result".equals(e.type())
+                        && e.resultData() != null
+                        && "draft-1".equals(e.resultData().get("draftId"))
+                        && "1.5".equals(String.valueOf(e.resultData().get("chargedCredits")))));
+    }
+
+    private Harness newHarness(Model fakeModel) {
+        AgentScopeModelFactory modelFactory = Mockito.mock(AgentScopeModelFactory.class);
+        SkillPromptAssembler skillAssembler = Mockito.mock(SkillPromptAssembler.class);
+        AgentSessionService sessionService = Mockito.mock(AgentSessionService.class);
+        AgentEventEmitter eventEmitter = Mockito.mock(AgentEventEmitter.class);
+        AgentExecutionRegistry execRegistry = new AgentExecutionRegistry();
+        ScriptRepository repo = Mockito.mock(ScriptRepository.class);
+        ScriptService scriptService = Mockito.mock(ScriptService.class);
+        ScriptAgentService scriptAgentService = Mockito.mock(ScriptAgentService.class);
+
+        Mockito.when(modelFactory.resolveBillableTextModel(Mockito.any(), Mockito.any()))
+                .thenReturn(Mono.just(new AgentScopeModelFactory.TextModelSelection(
+                        fakeModel, "ch-1", "ch-1::deepseek", "deepseek", "openai", BigDecimal.ZERO, 0L)));
+        Mockito.when(skillAssembler.normalizeNumericIds(Mockito.any())).thenReturn(null);
+        Mockito.when(skillAssembler.resolveEffectiveSkillIds(Mockito.any(), Mockito.anyList())).thenReturn(List.of());
+        Mockito.when(skillAssembler.resolve(Mockito.anyLong(), Mockito.anyString(), Mockito.anyList(), Mockito.anyBoolean()))
+                .thenReturn(Mono.just(SkillPromptAssembler.ResolvedSkills.empty()));
+
+        List<AgentEvent> events = new CopyOnWriteArrayList<>();
+        Mockito.doAnswer(inv -> {
+            events.add(inv.getArgument(1));
+            return null;
+        }).when(eventEmitter).emit(Mockito.anyLong(), Mockito.any());
+
+        AtomicReference<String> suspendedRef = new AtomicReference<>();
+        AtomicReference<List<AgentTimelineItem>> timelineRef = new AtomicReference<>(List.of());
+        Mockito.when(sessionService.appendUserMessage(Mockito.anyString(), Mockito.anyString(), Mockito.anyString()))
+                .thenReturn(Mono.empty());
+        Mockito.when(sessionService.appendAssistantMessage(Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.any()))
+                .thenReturn(Mono.empty());
+        Mockito.when(sessionService.updateSuspendedState(Mockito.anyLong(), Mockito.anyString(), Mockito.any()))
+                .thenAnswer(inv -> {
+                    suspendedRef.set(inv.getArgument(2));
+                    return Mono.empty();
+                });
+        Mockito.when(sessionService.updateSessionTimeline(Mockito.anyLong(), Mockito.anyString(), Mockito.anyList()))
+                .thenAnswer(inv -> {
+                    timelineRef.set(inv.getArgument(2));
+                    return Mono.empty();
+                });
+
+        AgenticLoopRunner loopRunner = new AgenticLoopRunner(sessionService, eventEmitter, execRegistry);
+        ScriptAgenticRunner runner = new ScriptAgenticRunner(
+                modelFactory, skillAssembler, sessionService, eventEmitter, execRegistry,
+                loopRunner, repo, scriptService, scriptAgentService);
+        return new Harness(runner, scriptService, scriptAgentService, events, suspendedRef, timelineRef);
+    }
+
+    private ScriptDtos.ProjectDetail sampleProject() {
+        ScriptDtos.ProjectOverview overview = new ScriptDtos.ProjectOverview(
+                "天机账本", "comicDrama", "古风悬疑", "旧创意", "旧梗概", 600, 10, "", "", "", "", "");
+        return new ScriptDtos.ProjectDetail(
+                "sc-proj-1", null, overview, List.of(), List.of(), List.of(), List.of(),
+                new ScriptDtos.WorldSetting("", "", "", ""), List.of(), List.of(), List.of(),
+                "overview", 20, false, 1L, null, null, "");
+    }
+
+    private AgentSession defaultSession(String sessionId) {
+        return new AgentSession(sessionId, 1L, "剧本编剧助手", AgentSession.PROFILE_SCRIPT,
+                List.of(), List.of(), List.of(), null, OffsetDateTime.now(), OffsetDateTime.now());
+    }
+
+    private static ToolUseBlock toolUse(String id, String name, Map<String, Object> args) {
+        return new ToolUseBlock(id, name, args, JSON.toJSONString(args), null);
+    }
+
+    private record Harness(
+            ScriptAgenticRunner runner,
+            ScriptService scriptService,
+            ScriptAgentService scriptAgentService,
+            List<AgentEvent> events,
+            AtomicReference<String> suspendedRef,
+            AtomicReference<List<AgentTimelineItem>> timelineRef) {}
+}

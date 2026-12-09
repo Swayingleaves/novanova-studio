@@ -46,24 +46,49 @@ public final class EpisodeBodiesDtos {
     /** 只按项目查询的请求。 */
     public record ProjectRequest(@NotBlank String projectId) { }
 
-    /** 报价：本次要生成的分集、调用次数与预扣积分。 */
-    public record Quote(long revision, int episodes, int calls, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, String fingerprint, List<String> episodeIds) { }
+    /** 报价：本次要生成的分集、调用次数、Token费率及预估积分消耗区间（credits始终为0由按Token实时扣费）。 */
+    public record Quote(long revision, int episodes, int calls, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, String fingerprint, List<String> episodeIds, TextBillingConfiguration billingConfiguration, TokenCostEstimate costEstimate) {
+
+        /** 兼容旧6参构造。 */
+        public Quote(long revision, int episodes, int calls, BigDecimal credits, String fingerprint, List<String> episodeIds) {
+            this(revision, episodes, calls, credits, fingerprint, episodeIds, TextBillingConfiguration.zero(), TokenCostEstimate.zero());
+        }
+
+        /** 兼容旧7参构造。 */
+        public Quote(long revision, int episodes, int calls, BigDecimal credits, String fingerprint, List<String> episodeIds, TextBillingConfiguration billingConfiguration) {
+            this(revision, episodes, calls, credits, fingerprint, episodeIds, billingConfiguration, TokenCostEstimate.zero());
+        }
+    }
+
+    /**
+     * 单集正文生成单元的实时进度与 Token/积分消耗明细。
+     *
+     * @param key             String 单元唯一标识
+     * @param episodeId       String 分集标识
+     * @param episodeNumber   int 分集序号（未解析时为 0）
+     * @param label           String 中文步骤标题
+     * @param status          String 状态（pending/running/completed/failed）
+     * @param consumedCredits BigDecimal 本集实扣积分
+     * @param inputTokens     long 输入 Token 数
+     * @param outputTokens    long 输出 Token 数
+     * @param totalTokens     long 总 Token 数
+     * @param detail          String 状态说明
+     */
+    public record UnitProgress(String key, String episodeId, int episodeNumber, String label, String status,
+                               @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal consumedCredits,
+                               long inputTokens, long outputTokens, long totalTokens, String detail) { }
 
     /** 任务进度：分集级进度、当前阶段与结算情况。 */
     public record Job(String jobId, String phase, String status, String mode, int totalEpisodes, int processedEpisodes,
                       @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal refundedCredits, String errorMessage, long revision, int retryCount,
-                      List<String> failedEpisodeIds) { }
+                      List<String> failedEpisodeIds, String createdAt, List<UnitProgress> units) {
 
-    /** 管理员维护的分集正文定价：文本模型及其每集积分。 */
-    public record ModelPricing(String modelConfigId, String model, String displayName, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits, long revision) { }
-
-    /** 保存分集正文定价请求。 */
-    public record SavePricingRequest(@NotBlank String modelConfigId, @Min(0) @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits,
-                                     @Min(0) long expectedRevision) { }
-
-    /** 查询所选模型单价的请求。 */
-    public record UnitPriceRequest(@NotBlank String model) { }
-
-    /** 所选模型的每集积分，未配置时为空，供界面在报价前显示单价。 */
-    public record UnitPrice(@jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal unitPrice) { }
+        /** 兼容旧12参构造（无创建时间与分集单元明细）。 */
+        public Job(String jobId, String phase, String status, String mode, int totalEpisodes, int processedEpisodes,
+                   BigDecimal credits, BigDecimal refundedCredits, String errorMessage, long revision, int retryCount,
+                   List<String> failedEpisodeIds) {
+            this(jobId, phase, status, mode, totalEpisodes, processedEpisodes, credits, refundedCredits, errorMessage,
+                    revision, retryCount, failedEpisodeIds, null, List.of());
+        }
+    }
 }

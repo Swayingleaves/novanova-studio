@@ -25,9 +25,11 @@ import {
 import { createScriptSaveScheduler } from "../services/script-save-scheduler";
 import type {
     CharacterRelation,
+    EpisodeBodiesJob,
     EpisodeDetail,
     MutationResult,
     OutlineSection,
+    PendingNovelAction,
     SaveStatus,
     ScriptAiDraft,
     ScriptCharacter,
@@ -36,12 +38,16 @@ import type {
     ScriptProjectDetail,
     ScriptProjectSummary,
     ScriptVersionSummary,
+    StoryBibleJob,
     StoryEvent,
+    WholeBookAdaptationJob,
     WorldItem,
     WorldSetting,
 } from "../types";
 
 type ProjectQuery = { page: number; pageSize: number; keyword?: string; stage?: string; contentType?: string };
+
+type NovelRefreshDomain = "source" | "storyBible" | "adaptation";
 
 type ScriptStore = {
     projects: ScriptProjectSummary[];
@@ -51,8 +57,23 @@ type ScriptStore = {
     drafts: ScriptAiDraft[];
     versions: ScriptVersionSummary[];
     aiTarget: { targetType: string; targetId?: string; label: string } | null;
+    /** 右侧 Nana 助手当前选定的文本模型（小说与剧本面板统一共享）。 */
+    assistantModel: string;
+    /** 由中间小说面板触发、等待用户在右侧 Nana 对话流中点击确认的报价任务。 */
+    pendingNovelAction: PendingNovelAction | null;
+    /** 当前项目的故事知识库实时分析任务进度（供中间面板与右侧 Nana 助手共享，新建对话可重新展示）。 */
+    storyBibleJob: StoryBibleJob | null;
+    /** 当前项目的全书改编实时任务进度（供中间面板与右侧 Nana 助手共享）。 */
+    wholeBookJob: WholeBookAdaptationJob | null;
+    /** 当前项目的分集正文批量实时任务进度（供中间面板与右侧 Nana 助手共享）。 */
+    episodeBodiesJob: EpisodeBodiesJob | null;
+    /** 当前项目最近的分集正文批量历史任务列表（最新在前，用于在 Nana 助手中保留多条历史卡片）。 */
+    episodeBodiesJobs: EpisodeBodiesJob[];
+    /** 小说三大板块（原文 / 世界知识库 / 小说拆解）的自动刷新信号，由 Nana 工具执行完成后触发。 */
+    novelRefreshKeys: Record<NovelRefreshDomain, number>;
     /** AI 剧本助手抽屉是否展开。分集卡片、大纲工作区和人物设定都从这里唤起同一个助手。 */
     assistantOpen: boolean;
+    aiActionRequest: { action: string; target: { targetType: string; targetId?: string; label: string }; id: number } | null;
     loading: boolean;
     error: string;
     saveStatus: SaveStatus;
@@ -78,7 +99,17 @@ type ScriptStore = {
     reorderEpisodes: (episodeIds: string[]) => void;
     deleteEpisode: (episodeId: string) => Promise<void>;
     setAiTarget: (target: { targetType: string; targetId?: string; label: string } | null) => void;
+    setAssistantModel: (model: string) => void;
+    setPendingNovelAction: (action: PendingNovelAction | null) => void;
+    setStoryBibleJob: (job: StoryBibleJob | null) => void;
+    setWholeBookJob: (job: WholeBookAdaptationJob | null) => void;
+    setEpisodeBodiesJob: (job: EpisodeBodiesJob | null) => void;
+    setEpisodeBodiesJobs: (jobs: EpisodeBodiesJob[]) => void;
+    bumpNovelRefresh: (domain: NovelRefreshDomain) => void;
     setAssistantOpen: (open: boolean) => void;
+    /** 从分集卡片的 AI 按钮发起：设置助手目标、预选动作并打开助手，所有交互都在 Nana 助手内完成。 */
+    requestAiAction: (target: { targetType: string; targetId?: string; label: string }, action: string) => void;
+    clearAiActionRequest: () => void;
     replaceDrafts: (drafts: ScriptAiDraft[]) => void;
     replaceVersions: (versions: ScriptVersionSummary[]) => void;
     retrySave: () => void;
@@ -127,7 +158,15 @@ export const useScriptStore = create<ScriptStore>()((set, get) => ({
     drafts: [],
     versions: [],
     aiTarget: null,
+    assistantModel: "",
+    pendingNovelAction: null,
+    storyBibleJob: null,
+    wholeBookJob: null,
+    episodeBodiesJob: null,
+    episodeBodiesJobs: [],
+    novelRefreshKeys: { source: 0, storyBible: 0, adaptation: 0 },
     assistantOpen: false,
+    aiActionRequest: null,
     loading: false,
     error: "",
     saveStatus: "idle",
@@ -151,7 +190,7 @@ export const useScriptStore = create<ScriptStore>()((set, get) => ({
         const loadGeneration = ++projectLoadGeneration;
         saveScheduler.reset();
         localOnlyEpisodeIds.clear();
-        set({ project: null, loading: true, error: "", saveStatus: "idle", saveError: "", hasUnsaved: false, episodes: {}, drafts: [], versions: [], aiTarget: null });
+        set({ project: null, loading: true, error: "", saveStatus: "idle", saveError: "", hasUnsaved: false, episodes: {}, drafts: [], versions: [], aiTarget: null, pendingNovelAction: null, storyBibleJob: null, wholeBookJob: null, episodeBodiesJob: null, episodeBodiesJobs: [], novelRefreshKeys: { source: 0, storyBible: 0, adaptation: 0 } });
         try {
             const project = await getScriptProject(projectId);
             if (loadGeneration === projectLoadGeneration) set({ project, loading: false });
@@ -165,9 +204,23 @@ export const useScriptStore = create<ScriptStore>()((set, get) => ({
     reloadProject: async () => {
         const projectId = get().project?.id;
         if (!projectId) return;
+        // 原地刷新：不清空已加载的分集场次、任务和草稿，只重新拉取项目与已展开分集，避免批量生成后场次显示“尚未加载”。
+        const cachedEpisodeIds = Object.keys(get().episodes);
+        const loadGeneration = ++projectLoadGeneration;
+        saveScheduler.reset();
+        localOnlyEpisodeIds.clear();
         try {
-            await get().loadProject(projectId);
-            if (get().project?.id === projectId) await get().loadSupportingData();
+            const [project, details] = await Promise.all([
+                getScriptProject(projectId),
+                Promise.all(cachedEpisodeIds.map((id) => getScriptEpisode(projectId, id).catch(() => null))),
+            ]);
+            if (loadGeneration !== projectLoadGeneration || get().project?.id !== projectId) return;
+            const episodes: Record<string, EpisodeDetail> = {};
+            for (const detail of details) {
+                if (detail && project.episodes.some((episode) => episode.id === detail.episode.id)) episodes[detail.episode.id] = detail;
+            }
+            set({ project, episodes, error: "", saveStatus: "idle", saveError: "", hasUnsaved: false });
+            await get().loadSupportingData();
         } finally {
             saveScheduler.resume();
         }
@@ -384,7 +437,33 @@ export const useScriptStore = create<ScriptStore>()((set, get) => ({
         }
     },
     setAiTarget: (aiTarget) => set({ aiTarget }),
+    setAssistantModel: (assistantModel) => set({ assistantModel }),
+    setPendingNovelAction: (pendingNovelAction) => set({ pendingNovelAction }),
+    setStoryBibleJob: (storyBibleJob) => set({ storyBibleJob }),
+    setWholeBookJob: (wholeBookJob) => set({ wholeBookJob }),
+    setEpisodeBodiesJob: (episodeBodiesJob) => set((state) => {
+        if (!episodeBodiesJob) {
+            return { episodeBodiesJob: null };
+        }
+        const exists = state.episodeBodiesJobs.some((item) => item.jobId === episodeBodiesJob.jobId);
+        const episodeBodiesJobs = exists
+            ? state.episodeBodiesJobs.map((item) => (item.jobId === episodeBodiesJob.jobId ? episodeBodiesJob : item))
+            : [episodeBodiesJob, ...state.episodeBodiesJobs];
+        return { episodeBodiesJob, episodeBodiesJobs };
+    }),
+    setEpisodeBodiesJobs: (episodeBodiesJobs) => set({
+        episodeBodiesJobs,
+        episodeBodiesJob: episodeBodiesJobs[0] || null,
+    }),
+    bumpNovelRefresh: (domain) => set((state) => ({
+        novelRefreshKeys: {
+            ...state.novelRefreshKeys,
+            [domain]: state.novelRefreshKeys[domain] + 1,
+        },
+    })),
     setAssistantOpen: (assistantOpen) => set({ assistantOpen }),
+    requestAiAction: (aiTarget, action) => set({ aiTarget, aiActionRequest: { action, target: aiTarget, id: Date.now() }, assistantOpen: true }),
+    clearAiActionRequest: () => set({ aiActionRequest: null }),
     replaceDrafts: (drafts) => set({ drafts }),
     replaceVersions: (versions) => set({ versions }),
     retrySave: () => saveScheduler.retry(),
@@ -404,7 +483,7 @@ export const useScriptStore = create<ScriptStore>()((set, get) => ({
         projectListLoadGeneration += 1;
         saveScheduler.reset();
         localOnlyEpisodeIds.clear();
-        set({ projects: [], projectTotal: 0, project: null, episodes: {}, drafts: [], versions: [], aiTarget: null, assistantOpen: false, loading: false, error: "", saveStatus: "idle", saveError: "", hasUnsaved: false });
+        set({ projects: [], projectTotal: 0, project: null, episodes: {}, drafts: [], versions: [], aiTarget: null, pendingNovelAction: null, storyBibleJob: null, wholeBookJob: null, episodeBodiesJob: null, episodeBodiesJobs: [], novelRefreshKeys: { source: 0, storyBible: 0, adaptation: 0 }, assistantOpen: false, loading: false, error: "", saveStatus: "idle", saveError: "", hasUnsaved: false });
     },
 }));
 

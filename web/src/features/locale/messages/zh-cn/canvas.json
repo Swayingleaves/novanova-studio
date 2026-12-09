@@ -61,6 +61,7 @@
     "addBackground": "添加背景板",
     "templateMenu": "模板",
     "firstLastFrameVideoTemplate": "首尾帧生成视频",
+    "oneClickUpscale": "一键超分",
     "firstFrame": "首帧",
     "lastFrame": "尾帧",
     "useFirstAndLastFramesToGenerateVideo": "使用首帧尾帧生成视频",
@@ -799,6 +800,10 @@
     "addedToMyAssets": "已加入我的资产",
     "noVideoToSave": "没有可保存的视频",
     "canvasVideo": "画布视频",
+    "noAudioToSave": "没有可保存的音频",
+    "canvasAudio": "画布音频",
+    "clippingAudioForAsset": "正在生成裁剪音频资产...",
+    "failedToSaveAudioAsset": "保存音频资产失败",
     "noImageToSave": "没有可保存的图片",
     "canvasImage": "画布图片",
     "failedToCropImage": "裁剪图片失败",
@@ -951,5 +956,7 @@
     "viewText": "查看",
     "viewTextDetails": "弹窗放大查看文本",
     "textCopied": "文本已复制",
-    "emptyTextContent": "暂无文本内容"
+    "emptyTextContent": "暂无文本内容",
+    "emptyCanvasHintTitle": "右键画布开始创作",
+    "emptyCanvasHintDescription": "或使用底部工具栏添加节点、拖拽上传与唤起 Nana 助手"
 }

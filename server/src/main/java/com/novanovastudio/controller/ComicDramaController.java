@@ -2,8 +2,6 @@ package com.novanovastudio.controller;
 
 import com.novanovastudio.common.ApiResponse;
 import com.novanovastudio.dto.ComicDramaDtos;
-import com.novanovastudio.dto.ComicDramaFinalPromptPricingDtos;
-import com.novanovastudio.service.ComicDramaFinalPromptPricingService;
 import com.novanovastudio.dto.VideoCompositionDtos;
 import com.novanovastudio.service.ComicDramaAgentService;
 import com.novanovastudio.service.ComicDramaPipelineService;
@@ -51,9 +49,6 @@ public class ComicDramaController {
     /** 漫剧生产业务服务。 */
     private final ComicDramaService service;
 
-    /** 最终提示词独立定价。 */
-    private final ComicDramaFinalPromptPricingService finalPromptPricingService;
-
     /** 视频合成任务服务。 */
     private final VideoCompositionTaskService videoCompositionTaskService;
 
@@ -65,18 +60,6 @@ public class ComicDramaController {
 
     /** 漫剧单集一键出集流水线服务。 */
     private final ComicDramaPipelineService pipelineService;
-
-    /**
-     * 查询所选模型每镜头积分与价格修订号。
-     * @param request 所选文本模型
-     * @param httpRequest 当前HTTP请求
-     * @return 当前价格，未配置时单价为空
-     */
-    @PostMapping("/getFinalPromptUnitPrice")
-    public Mono<ApiResponse<ComicDramaFinalPromptPricingDtos.UnitPrice>> getFinalPromptUnitPrice(
-            @Valid @RequestBody ComicDramaFinalPromptPricingDtos.UnitPriceRequest request, ServerHttpRequest httpRequest) {
-        return execute("查询漫剧最终提示词单价", httpRequest, request, finalPromptPricingService.getUnitPrice(request.model()));
-    }
 
     /**
      * 创建分镜成片导出任务。
@@ -448,6 +431,27 @@ public class ComicDramaController {
     public Mono<ApiResponse<ComicDramaDtos.AgentChatResponse>> agentChat(
             @Valid @RequestBody ComicDramaDtos.AgentChatRequest request, ServerHttpRequest httpRequest) {
         return execute("漫剧制片助手对话", httpRequest, request, agentService.chat(request));
+    }
+
+    /** 启动漫剧制片助手统一流式 ReAct 对话。 */
+    @PostMapping("/agent/chatStream")
+    public Mono<ApiResponse<ComicDramaDtos.AgentStreamStartResponse>> agentChatStream(
+            @Valid @RequestBody ComicDramaDtos.AgentChatRequest request, ServerHttpRequest httpRequest) {
+        return execute("漫剧制片助手流式对话", httpRequest, request, agentService.chatStream(request));
+    }
+
+    /** 提交漫剧制片助手多步提问回答，从挂起断点恢复继续。 */
+    @PostMapping("/agent/submitQuestionAnswers")
+    public Mono<ApiResponse<ComicDramaDtos.AgentStreamStartResponse>> submitAgentQuestionAnswers(
+            @Valid @RequestBody ComicDramaDtos.SubmitQuestionAnswersRequest request, ServerHttpRequest httpRequest) {
+        return execute("漫剧制片助手提问恢复", httpRequest, request, agentService.submitQuestionAnswers(request));
+    }
+
+    /** 取消正在运行的漫剧制片助手流式回合。 */
+    @PostMapping("/agent/cancelChat")
+    public Mono<ApiResponse<Void>> cancelAgentChat(
+            @Valid @RequestBody ComicDramaDtos.CancelAgentChatRequest request, ServerHttpRequest httpRequest) {
+        return execute("取消漫剧制片助手对话", httpRequest, request, agentService.cancelChat(request));
     }
 
     /** 重置当前项目的制片助手会话。 */

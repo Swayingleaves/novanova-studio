@@ -117,12 +117,6 @@ public class UserService {
     /** 安全随机数 */
     private static final SecureRandom secureRandom = new SecureRandom();
 
-    /** 邮件品牌名称 */
-    private static final String MAIL_BRAND_NAME = "Novanova Studio";
-
-    /** 邮件品牌图标地址，邮件客户端不渲染SVG，必须指向公网可访问的位图 */
-    private static final String MAIL_BRAND_LOGO_URL = "https://www.novanovastudio.cn/logo/novanovastudio-108x108.png";
-
     /** 用户仓储 */
     private final UserRepository userRepository;
 
@@ -164,6 +158,9 @@ public class UserService {
 
     /** 在线用户统计服务 */
     private final OnlineUserService onlineUserService;
+
+    /** 平台站点配置服务 */
+    private final SiteSettingsService siteSettingsService;
 
     /**
      * 初始化管理员账号
@@ -1085,33 +1082,36 @@ public class UserService {
      * @return Mono<Void> 发送结果
      */
     private Mono<Void> sendPasswordResetEmail(String email, String resetUrl) {
-        return Mono.fromRunnable(() -> {
-            if (!properties.emailSettings().configured()) {
-                throw new IllegalStateException("邮箱服务未配置，无法发送密码重置邮件");
-            }
-            try {
-                MimeMessage message = mailSender.createMimeMessage();
-                MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
-                NovanovaProperties.RuntimeEmailSettings emailSettings = properties.emailSettings();
-                PlatformJavaMailSender.applyFrom(helper, emailSettings.fromEmail(), emailSettings.fromName());
-                helper.setTo(email);
-                helper.setSubject(MAIL_BRAND_NAME + " 重置密码");
-                helper.setText(buildPasswordResetEmailHtml(resetUrl), true);
-                mailSender.send(message);
-            } catch (MessagingException | RuntimeException exception) {
-                log.error("发送密码重置邮件失败，邮箱={}, 异常类型={}", email, exception.getClass().getName());
-                throw new BusinessException(ErrorCode.SYSTEM_ERROR, SystemMessage.of("business.failedToSendPasswordResetEmail"));
-            }
-        }).subscribeOn(Schedulers.boundedElastic()).then();
+        return siteSettingsService.resolveMailBrand()
+                .flatMap(brand -> Mono.fromRunnable(() -> {
+                    if (!properties.emailSettings().configured()) {
+                        throw new IllegalStateException("邮箱服务未配置，无法发送密码重置邮件");
+                    }
+                    try {
+                        MimeMessage message = mailSender.createMimeMessage();
+                        MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
+                        NovanovaProperties.RuntimeEmailSettings emailSettings = properties.emailSettings();
+                        PlatformJavaMailSender.applyFrom(helper, emailSettings.fromEmail(), emailSettings.fromName());
+                        helper.setTo(email);
+                        helper.setSubject(brand.brandName() + " 重置密码");
+                        helper.setText(buildPasswordResetEmailHtml(resetUrl, brand), true);
+                        mailSender.send(message);
+                    } catch (MessagingException | RuntimeException exception) {
+                        log.error("发送密码重置邮件失败，邮箱={}, 异常类型={}", email, exception.getClass().getName());
+                        throw new BusinessException(ErrorCode.SYSTEM_ERROR, SystemMessage.of("business.failedToSendPasswordResetEmail"));
+                    }
+                }).subscribeOn(Schedulers.boundedElastic()).then());
     }
 
     /**
      * 构建密码重置邮件HTML内容。
      *
      * @param resetUrl String 密码重置链接
+     * @param brand ResolvedMailBrand 站点品牌信息
      * @return String HTML邮件正文
      */
-    private String buildPasswordResetEmailHtml(String resetUrl) {
+    private String buildPasswordResetEmailHtml(String resetUrl, SiteSettingsService.ResolvedMailBrand brand) {
+        String escapedBrandName = org.springframework.web.util.HtmlUtils.htmlEscape(brand.brandName());
         String bodyHtml = """
                 <p style="margin:0 0 28px;font-size:15px;line-height:1.75;color:#262626;">
                     您好，我们收到了您为 %s 账号重置密码的请求。请点击下方按钮完成密码重置，此链接将在 %d 分钟后失效且仅可使用一次。
@@ -1121,12 +1121,17 @@ public class UserService {
                     无法点击按钮？请复制或点击<a href="%s" style="color:#111111;text-decoration:underline;">此重置链接</a>重试。如果您没有进行此操作，请忽略此邮件。
                 </p>
                 """.formatted(
-                MAIL_BRAND_NAME,
+                escapedBrandName,
                 PASSWORD_RESET_TOKEN_EXPIRE_MINUTES,
                 SystemEmailTemplate.primaryButton(resetUrl, "重置密码"),
                 org.springframework.web.util.HtmlUtils.htmlEscape(resetUrl)
         );
-        return SystemEmailTemplate.render(MAIL_BRAND_NAME + " 重置密码", "重置您的账号密码", bodyHtml);
+        return SystemEmailTemplate.render(
+                brand.brandName() + " 重置密码",
+                "重置您的账号密码",
+                bodyHtml,
+                brand.brandName(),
+                brand.brandLogoUrl());
     }
 
     /**
@@ -1138,34 +1143,37 @@ public class UserService {
      */
     private Mono<Void> sendEmailVerificationCode(String email, String code) {
         // 邮件发送属于阻塞IO，放入boundedElastic执行。
-        return Mono.fromRunnable(() -> {
-            if (!properties.emailSettings().configured()) {
-                throw new IllegalStateException("邮箱服务未配置，无法发送验证码");
-            }
-            try {
-                // 组装邮件主题和正文，并通过JavaMail发送验证码。
-                MimeMessage message = mailSender.createMimeMessage();
-                MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
-                NovanovaProperties.RuntimeEmailSettings emailSettings = properties.emailSettings();
-                PlatformJavaMailSender.applyFrom(helper, emailSettings.fromEmail(), emailSettings.fromName());
-                helper.setTo(email);
-                helper.setSubject(MAIL_BRAND_NAME + " 登录验证码");
-                helper.setText(buildVerificationEmailHtml(code), true);
-                mailSender.send(message);
-            } catch (MessagingException exception) {
-                log.error("发送邮箱验证码失败，邮箱={}", email, exception);
-                throw new BusinessException(ErrorCode.SYSTEM_ERROR, SystemMessage.of("business.failedToSendEmailVerificationCode"));
-            }
-        }).subscribeOn(Schedulers.boundedElastic()).then();
+        return siteSettingsService.resolveMailBrand()
+                .flatMap(brand -> Mono.fromRunnable(() -> {
+                    if (!properties.emailSettings().configured()) {
+                        throw new IllegalStateException("邮箱服务未配置，无法发送验证码");
+                    }
+                    try {
+                        // 组装邮件主题和正文，并通过JavaMail发送验证码。
+                        MimeMessage message = mailSender.createMimeMessage();
+                        MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
+                        NovanovaProperties.RuntimeEmailSettings emailSettings = properties.emailSettings();
+                        PlatformJavaMailSender.applyFrom(helper, emailSettings.fromEmail(), emailSettings.fromName());
+                        helper.setTo(email);
+                        helper.setSubject(brand.brandName() + " 登录验证码");
+                        helper.setText(buildVerificationEmailHtml(code, brand), true);
+                        mailSender.send(message);
+                    } catch (MessagingException exception) {
+                        log.error("发送邮箱验证码失败，邮箱={}", email, exception);
+                        throw new BusinessException(ErrorCode.SYSTEM_ERROR, SystemMessage.of("business.failedToSendEmailVerificationCode"));
+                    }
+                }).subscribeOn(Schedulers.boundedElastic()).then());
     }
 
     /**
      * 构建验证码邮件HTML内容
      *
      * @param code String 验证码
+     * @param brand ResolvedMailBrand 站点品牌信息
      * @return String HTML邮件正文
      */
-    private String buildVerificationEmailHtml(String code) {
+    private String buildVerificationEmailHtml(String code, SiteSettingsService.ResolvedMailBrand brand) {
+        String escapedBrandName = org.springframework.web.util.HtmlUtils.htmlEscape(brand.brandName());
         String bodyHtml = """
                 <p style="margin:0 0 24px;font-size:15px;line-height:1.75;color:#262626;">
                     您好，您正在登录 %s，请在页面中输入以下验证码完成验证（%d 分钟内有效）：
@@ -1177,11 +1185,16 @@ public class UserService {
                     请勿将验证码泄露给他人。如果您没有进行此操作，请忽略此邮件。
                 </p>
                 """.formatted(
-                MAIL_BRAND_NAME,
+                escapedBrandName,
                 EMAIL_CODE_EXPIRE_MINUTES,
                 org.springframework.web.util.HtmlUtils.htmlEscape(code)
         );
-        return SystemEmailTemplate.render(MAIL_BRAND_NAME + " 登录验证码", "您的登录验证码", bodyHtml);
+        return SystemEmailTemplate.render(
+                brand.brandName() + " 登录验证码",
+                "您的登录验证码",
+                bodyHtml,
+                brand.brandName(),
+                brand.brandLogoUrl());
     }
 
     /**

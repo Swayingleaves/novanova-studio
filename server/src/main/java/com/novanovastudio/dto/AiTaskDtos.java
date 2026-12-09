@@ -7,6 +7,7 @@ import java.math.BigDecimal;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSONObject;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotBlank;
 import java.util.List;
 import java.util.Map;
@@ -73,7 +74,7 @@ public final class AiTaskDtos {
      * @param videoGenerationMode String 视频生成模式
      */
     public record CreateAiTaskRequest(@NotBlank(message = "business.taskTypeIsRequired") String taskType,
-                                      @NotBlank(message = "business.promptIsRequired") String prompt,
+                                      String prompt,
                                       String model,
                                       Map<String, Object> parameters,
                                       List<AiTaskMediaReference> references,
@@ -121,6 +122,20 @@ public final class AiTaskDtos {
                                    List<AiTaskMediaReference> references, List<AiTaskMediaReference> videoReferences,
                                    String generationSource, String videoGenerationMode) {
             this(taskType, prompt, model, parameters, references, videoReferences, generationSource, null, null, videoGenerationMode, null);
+        }
+
+        /**
+         * 校验提示词是否必填；视频超分模式允许不填提示词。
+         *
+         * @return boolean 提示词是否有效
+         */
+        @JSONField(serialize = false)
+        @AssertTrue(message = "business.promptIsRequired")
+        public boolean isPromptProvidedWhenRequired() {
+            if ("video".equals(taskType) && "video-upscale".equals(videoGenerationMode)) {
+                return true;
+            }
+            return prompt != null && !prompt.isBlank();
         }
     }
 
@@ -314,13 +329,26 @@ public final class AiTaskDtos {
      * @param videoGenerationConstraints Map 按视频模式分组的公开限制
      * @param description String 模型说明，为空时不展示
      * @param successRateStats ModelSuccessRateStats 最近统计窗口内的模型调用成功率，无调用记录时为null
+     * @param textBillingConfiguration TextBillingConfiguration 文本模型按Token计费单价与可选容量配置
      */
     public record AiModelOption(String value, String label, String capability, String provider, String apiFormat,
                                 Boolean defaultModel, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal creditCost, String creditUnit, List<String> capabilities,
                                 VideoBillingConfiguration videoBillingConfiguration, String icon, Long ownerTeamId,
                                 ImageBillingConfiguration imageBillingConfiguration, Boolean isCustomModel,
                                 Map<String, VideoGenerationConstraints> videoGenerationConstraints, String description,
-                                ModelStatsDtos.ModelSuccessRateStats successRateStats) {
+                                ModelStatsDtos.ModelSuccessRateStats successRateStats,
+                                TextBillingConfiguration textBillingConfiguration) {
+        /** 保持旧调用方不返回文本Token计费配置。 */
+        public AiModelOption(String value, String label, String capability, String provider, String apiFormat,
+                             Boolean defaultModel, BigDecimal creditCost, String creditUnit, List<String> capabilities,
+                             VideoBillingConfiguration videoBillingConfiguration, String icon, Long ownerTeamId,
+                             ImageBillingConfiguration imageBillingConfiguration, Boolean isCustomModel,
+                             Map<String, VideoGenerationConstraints> videoGenerationConstraints, String description,
+                             ModelStatsDtos.ModelSuccessRateStats successRateStats) {
+            this(value, label, capability, provider, apiFormat, defaultModel, creditCost, creditUnit, capabilities,
+                    videoBillingConfiguration, icon, ownerTeamId, imageBillingConfiguration, isCustomModel,
+                    videoGenerationConstraints, description, successRateStats, null);
+        }
         /** 保持旧调用方不返回调用成功率统计。 */
         public AiModelOption(String value, String label, String capability, String provider, String apiFormat,
                              Boolean defaultModel, BigDecimal creditCost, String creditUnit, List<String> capabilities,
@@ -329,7 +357,7 @@ public final class AiTaskDtos {
                              Map<String, VideoGenerationConstraints> videoGenerationConstraints, String description) {
             this(value, label, capability, provider, apiFormat, defaultModel, creditCost, creditUnit, capabilities,
                     videoBillingConfiguration, icon, ownerTeamId, imageBillingConfiguration, isCustomModel,
-                    videoGenerationConstraints, description, null);
+                    videoGenerationConstraints, description, null, null);
         }
         /** 保持旧调用方不返回模型说明。 */
         public AiModelOption(String value, String label, String capability, String provider, String apiFormat,

@@ -87,10 +87,11 @@ public class AdminCreditController {
             @RequestParam(required = false) String direction,
             @RequestParam(required = false) String source,
             @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) Boolean excludeToken,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int pageSize) {
         return adminGuard.requireAdmin()
-                .then(Mono.defer(() -> creditService.listAdminCreditTransactions(userId, startDate, endDate, direction, source, keyword, page, pageSize)))
+                .then(Mono.defer(() -> creditService.listAdminCreditTransactions(userId, startDate, endDate, direction, source, keyword, Boolean.TRUE.equals(excludeToken), page, pageSize)))
                 .map(ApiResponse::ok);
     }
 

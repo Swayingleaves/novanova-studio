@@ -1,0 +1,211 @@
+package com.novanovastudio.service;
+
+import com.novanovastudio.common.BusinessException;
+import com.novanovastudio.dto.SiteSettingsDtos;
+import java.util.List;
+import java.util.stream.IntStream;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
+/**
+ * 平台站点配置服务测试。
+ *
+ * @author   zhenglin.cn.cq@gmail.com
+ * @date     2026-12-07 17:45:00
+ */
+class SiteSettingsServiceTest {
+
+    /** 合法的 http/https 链接应去空白保留，空白应归一为 null，非法链接应拒绝。 */
+    @Test
+    void shouldNormalizeAndValidateHttpUrls() {
+        Assertions.assertNull(SiteSettingsService.normalizeHttpUrl(
+                null, "business.creditStoreUrlTooLong", "business.creditStoreUrlInvalid"));
+        Assertions.assertNull(SiteSettingsService.normalizeHttpUrl(
+                "   ", "business.creditStoreUrlTooLong", "business.creditStoreUrlInvalid"));
+        Assertions.assertEquals(
+                "https://github.com/Swayingleaves/novanova-studio",
+                SiteSettingsService.normalizeHttpUrl(
+                        "  https://github.com/Swayingleaves/novanova-studio  ",
+                        "business.githubUrlTooLong",
+                        "business.githubUrlInvalid"));
+        Assertions.assertThrows(BusinessException.class, () -> SiteSettingsService.normalizeHttpUrl(
+                "javascript:alert(1)", "business.githubUrlTooLong", "business.githubUrlInvalid"));
+        Assertions.assertThrows(BusinessException.class, () -> SiteSettingsService.normalizeHttpUrl(
+                "not-a-url", "business.creditStoreUrlTooLong", "business.creditStoreUrlInvalid"));
+        Assertions.assertThrows(BusinessException.class, () -> SiteSettingsService.normalizeHttpUrl(
+                "https://example.com/" + "a".repeat(1024),
+                "business.creditStoreUrlTooLong",
+                "business.creditStoreUrlInvalid"));
+    }
+
+    /** 可选与非空文本应去空白并校验最大长度。 */
+    @Test
+    void shouldNormalizeAndValidateFooterTexts() {
+        Assertions.assertNull(SiteSettingsService.normalizeNullableText(
+                "   ", 128, "business.icpRecordNumberTooLong"));
+        Assertions.assertEquals("京ICP备2025118934号", SiteSettingsService.normalizeNullableText(
+                "  京ICP备2025118934号  ", 128, "business.icpRecordNumberTooLong"));
+        Assertions.assertThrows(BusinessException.class, () -> SiteSettingsService.normalizeNullableText(
+                "a".repeat(129), 128, "business.icpRecordNumberTooLong"));
+
+        Assertions.assertEquals("", SiteSettingsService.normalizeNonNullText(
+                null, 200, "business.footerBrandTextTooLong"));
+        Assertions.assertEquals("", SiteSettingsService.normalizeNonNullText(
+                "   ", 200, "business.footerBrandTextTooLong"));
+        Assertions.assertEquals("My Studio", SiteSettingsService.normalizeNonNullText(
+                "  My Studio  ", 200, "business.footerBrandTextTooLong"));
+        Assertions.assertThrows(BusinessException.class, () -> SiteSettingsService.normalizeNonNullText(
+                "a".repeat(201), 200, "business.footerCopyrightTextTooLong"));
+    }
+
+    /** 页脚自定义链接支持 http(s)、mailto、tel 与站内路径，并拦截非法协议或双斜杠。 */
+    @Test
+    void shouldNormalizeAndValidateFooterLinkUrls() {
+        Assertions.assertNull(SiteSettingsService.normalizeFooterLinkUrl(null));
+        Assertions.assertNull(SiteSettingsService.normalizeFooterLinkUrl("   "));
+        Assertions.assertEquals(
+                "https://partner.example.com",
+                SiteSettingsService.normalizeFooterLinkUrl("  https://partner.example.com  "));
+        Assertions.assertEquals(
+                "mailto:hi@novanova.studio",
+                SiteSettingsService.normalizeFooterLinkUrl("  mailto:hi@novanova.studio  "));
+        Assertions.assertEquals(
+                "tel:+86-10-88886666",
+                SiteSettingsService.normalizeFooterLinkUrl("  tel:+86-10-88886666  "));
+        Assertions.assertEquals(
+                "/docs/zh-cn",
+                SiteSettingsService.normalizeFooterLinkUrl("  /docs/zh-cn  "));
+
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeFooterLinkUrl("//evil.example.com"));
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeFooterLinkUrl("javascript:alert(1)"));
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeFooterLinkUrl("data:text/html,hi"));
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeFooterLinkUrl("mailto:"));
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeFooterLinkUrl("https://example.com/" + "a".repeat(1024)));
+    }
+
+    /** 页脚图标与二维码地址支持 http(s) 与站内路径，拒绝 mailto/javascript/双斜杠。 */
+    @Test
+    void shouldNormalizeAndValidateFooterAssetUrls() {
+        Assertions.assertNull(SiteSettingsService.normalizeFooterAssetUrl(
+                "   ", "business.footerLinkIconUrlTooLong", "business.footerLinkIconUrlInvalid"));
+        Assertions.assertEquals(
+                "/api/v1/media/icon.png",
+                SiteSettingsService.normalizeFooterAssetUrl(
+                        "  /api/v1/media/icon.png  ",
+                        "business.footerLinkIconUrlTooLong",
+                        "business.footerLinkIconUrlInvalid"));
+        Assertions.assertEquals(
+                "https://cdn.example.com/qr.png",
+                SiteSettingsService.normalizeFooterAssetUrl(
+                        "https://cdn.example.com/qr.png",
+                        "business.footerLinkQrCodeUrlTooLong",
+                        "business.footerLinkQrCodeUrlInvalid"));
+
+        Assertions.assertThrows(BusinessException.class, () -> SiteSettingsService.normalizeFooterAssetUrl(
+                "mailto:hi@example.com",
+                "business.footerLinkIconUrlTooLong",
+                "business.footerLinkIconUrlInvalid"));
+        Assertions.assertThrows(BusinessException.class, () -> SiteSettingsService.normalizeFooterAssetUrl(
+                "//cdn.example.com/a.png",
+                "business.footerLinkQrCodeUrlTooLong",
+                "business.footerLinkQrCodeUrlInvalid"));
+    }
+
+    /** 页脚分组列表应校验必填标题/名称、去空白及数量长度上限。 */
+    @Test
+    void shouldNormalizeAndValidateFooterLinkGroups() {
+        Assertions.assertEquals(List.of(), SiteSettingsService.normalizeFooterLinkGroups(null));
+        Assertions.assertEquals(List.of(), SiteSettingsService.normalizeFooterLinkGroups(List.of()));
+
+        List<SiteSettingsDtos.FooterLinkGroup> normalized = SiteSettingsService.normalizeFooterLinkGroups(List.of(
+                new SiteSettingsDtos.FooterLinkGroup("  合作伙伴  ", List.of(
+                        new SiteSettingsDtos.FooterLinkItem(
+                                "  Partner A  ",
+                                "  https://partner-a.example.com  ",
+                                "  /api/v1/media/partner-a.png  ",
+                                "   "))),
+                new SiteSettingsDtos.FooterLinkGroup("  联系方式  ", List.of(
+                        new SiteSettingsDtos.FooterLinkItem(
+                                "  商务微信  ",
+                                "",
+                                null,
+                                "  https://cdn.example.com/wechat-qr.png  "),
+                        new SiteSettingsDtos.FooterLinkItem(
+                                "  support@novanova.studio  ",
+                                "mailto:support@novanova.studio",
+                                null,
+                                null)))));
+        Assertions.assertEquals(2, normalized.size());
+        Assertions.assertEquals("合作伙伴", normalized.get(0).title());
+        Assertions.assertEquals("Partner A", normalized.get(0).items().get(0).label());
+        Assertions.assertEquals("https://partner-a.example.com", normalized.get(0).items().get(0).url());
+        Assertions.assertEquals("/api/v1/media/partner-a.png", normalized.get(0).items().get(0).iconUrl());
+        Assertions.assertNull(normalized.get(0).items().get(0).qrCodeUrl());
+        Assertions.assertNull(normalized.get(1).items().get(0).url());
+        Assertions.assertEquals("https://cdn.example.com/wechat-qr.png", normalized.get(1).items().get(0).qrCodeUrl());
+
+        Assertions.assertThrows(BusinessException.class, () -> SiteSettingsService.normalizeFooterLinkGroups(List.of(
+                new SiteSettingsDtos.FooterLinkGroup("   ", List.of()))));
+        Assertions.assertThrows(BusinessException.class, () -> SiteSettingsService.normalizeFooterLinkGroups(List.of(
+                new SiteSettingsDtos.FooterLinkGroup("a".repeat(61), List.of()))));
+        Assertions.assertThrows(BusinessException.class, () -> SiteSettingsService.normalizeFooterLinkGroups(List.of(
+                new SiteSettingsDtos.FooterLinkGroup("合作伙伴", List.of(
+                        new SiteSettingsDtos.FooterLinkItem("  ", null, null, null))))));
+        Assertions.assertThrows(BusinessException.class, () -> SiteSettingsService.normalizeFooterLinkGroups(List.of(
+                new SiteSettingsDtos.FooterLinkGroup("合作伙伴", List.of(
+                        new SiteSettingsDtos.FooterLinkItem("a".repeat(81), null, null, null))))));
+
+        List<SiteSettingsDtos.FooterLinkGroup> tooManyGroups = IntStream.range(0, 9)
+                .mapToObj(i -> new SiteSettingsDtos.FooterLinkGroup("Group " + i, List.of()))
+                .toList();
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeFooterLinkGroups(tooManyGroups));
+
+        List<SiteSettingsDtos.FooterLinkItem> tooManyItems = IntStream.range(0, 21)
+                .mapToObj(i -> new SiteSettingsDtos.FooterLinkItem("Item " + i, null, null, null))
+                .toList();
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeFooterLinkGroups(List.of(
+                        new SiteSettingsDtos.FooterLinkGroup("合作伙伴", tooManyItems))));
+    }
+
+    /** 品牌名称必填且去空白并限制长度。 */
+    @Test
+    void shouldNormalizeAndValidateBrandName() {
+        Assertions.assertEquals("NanAI", SiteSettingsService.normalizeRequiredBrandName("  NanAI  "));
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeRequiredBrandName(null));
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeRequiredBrandName("   "));
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeRequiredBrandName("a".repeat(101)));
+    }
+
+    /** 邮件品牌解析应支持自定义品牌名、站内相对图标与完整公网图标地址。 */
+    @Test
+    void shouldResolveMailBrandWithConfiguredAndDefaultLogos() {
+        SiteSettingsDtos.SiteSettings customRelative = new SiteSettingsDtos.SiteSettings(
+                null, "NanAI Studio", "/api/v1/media/brand.png", "", null, null, "", "", List.of());
+        SiteSettingsService.ResolvedMailBrand relativeResolved =
+                SiteSettingsService.buildResolvedMailBrand(customRelative, "https://nanai.tv/");
+        Assertions.assertEquals("NanAI Studio", relativeResolved.brandName());
+        Assertions.assertEquals("https://nanai.tv/api/v1/media/brand.png", relativeResolved.brandLogoUrl());
+        Assertions.assertEquals("https://nanai.tv", relativeResolved.siteUrl());
+
+        SiteSettingsDtos.SiteSettings customAbsolute = new SiteSettingsDtos.SiteSettings(
+                null, "NanAI", "https://cdn.nanai.tv/logo.png", "", null, null, "", "", List.of());
+        SiteSettingsService.ResolvedMailBrand absoluteResolved =
+                SiteSettingsService.buildResolvedMailBrand(customAbsolute, "https://nanai.tv");
+        Assertions.assertEquals("https://cdn.nanai.tv/logo.png", absoluteResolved.brandLogoUrl());
+
+        SiteSettingsService.ResolvedMailBrand defaultResolved =
+                SiteSettingsService.buildResolvedMailBrand(null, "https://nanai.tv");
+        Assertions.assertEquals(SiteSettingsService.DEFAULT_BRAND_NAME, defaultResolved.brandName());
+        Assertions.assertEquals("https://nanai.tv/logo/novanovastudio-108x108.png", defaultResolved.brandLogoUrl());
+    }
+}

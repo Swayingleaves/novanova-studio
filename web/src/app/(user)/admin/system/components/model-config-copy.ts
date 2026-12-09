@@ -10,7 +10,7 @@ export type ImageGenerationMode = "text-to-image" | "image-to-image";
 export type CustomModelMode = ImageGenerationMode | VideoGenerationMode;
 
 /** 视频自定义模型可复制的全部能力模式，顺序用于规范化 capabilities，保证重复复制幂等。 */
-export const COPYABLE_VIDEO_MODES: readonly VideoGenerationMode[] = ["text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video"];
+export const COPYABLE_VIDEO_MODES: readonly VideoGenerationMode[] = ["text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video", "video-upscale"];
 
 /** 按模型类型给出可复制的模式，图片模型只复制图片能力，视频模型只复制视频能力。 */
 export const COPYABLE_CUSTOM_MODES: Record<"image" | "video", readonly CustomModelMode[]> = {
@@ -33,6 +33,7 @@ export const CUSTOM_GROUP_FIELDS: readonly CustomGroupField[] = [
     "aiQueryPrompt",
     "queryResponseExample",
     "queryResultPath",
+    "resultUrlPrefix",
     "videoGenerationConstraints",
 ];
 
@@ -77,6 +78,11 @@ function hasCustomGroupFieldValue(value: unknown, field: CustomGroupField) {
 
 /** 视频限制的可合并字段，避免来源带回未知键。 */
 const CONSTRAINT_FIELDS = ["minimumDurationSeconds", "maximumDurationSeconds", "minimumImageCount", "maximumImageCount", "supportedAspectRatios", "maximumVideoCount", "maximumAudioCount"] as const;
+const UPSCALE_CONSTRAINT_FIELDS = ["minimumDurationSeconds", "maximumDurationSeconds"] as const;
+
+function constraintFieldsForMode(mode: VideoGenerationMode) {
+    return mode === "video-upscale" ? UPSCALE_CONSTRAINT_FIELDS : CONSTRAINT_FIELDS;
+}
 
 /** 判断视频限制的单个字段是否已填写；比例数组为空视为未填写。 */
 function hasConstraintValue(constraints: VideoGenerationConstraints | null | undefined, field: typeof CONSTRAINT_FIELDS[number]) {
@@ -98,9 +104,18 @@ export type CustomConfigAutoFillRow = {
 /** 逐模式给出自动填充会补上的字段，来源为空或目标已填满时该模式不可用。 */
 export function planCustomConfigAutoFill(target: ServerModelConfig, source: ServerModelConfig, currentMode: VideoGenerationMode): CustomConfigAutoFillRow[] {
     return AUTO_FILL_SOURCE_MODES.filter((mode) => mode !== currentMode).map((mode) => {
-        const sourceFilledFields = customGroupFilledFields(source.customModelConfig?.[mode]);
+        const sourceGroup = source.customModelConfig?.[mode];
+        const sourceFilledFields = customGroupFilledFields(sourceGroup);
         const targetGroup = target.customModelConfig?.[currentMode];
-        return { mode, sourceFilledFields, fillableFields: sourceFilledFields.filter((field) => !hasCustomGroupFieldValue(targetGroup?.[field], field)) };
+        const fillableFields = sourceFilledFields.filter((field) => {
+            if (field === "videoGenerationConstraints" && currentMode === "video-upscale") {
+                const sourceConstraints = sourceGroup?.videoGenerationConstraints;
+                const targetConstraints = targetGroup?.videoGenerationConstraints;
+                return UPSCALE_CONSTRAINT_FIELDS.some((item) => hasConstraintValue(sourceConstraints, item) && !hasConstraintValue(targetConstraints, item));
+            }
+            return !hasCustomGroupFieldValue(targetGroup?.[field], field);
+        });
+        return { mode, sourceFilledFields, fillableFields };
     });
 }
 
@@ -121,7 +136,7 @@ export function applyCustomConfigAutoFill(target: ServerModelConfig, currentMode
     if (sourceConstraints) {
         const merged = { ...(currentConstraints || {}) } as VideoGenerationConstraints;
         let touched = false;
-        CONSTRAINT_FIELDS.forEach((field) => {
+        constraintFieldsForMode(currentMode).forEach((field) => {
             if (!hasConstraintValue(sourceConstraints, field) || hasConstraintValue(merged, field)) return;
             merged[field] = structuredClone(sourceConstraints[field]) as never;
             touched = true;

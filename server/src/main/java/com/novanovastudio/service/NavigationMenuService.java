@@ -32,7 +32,7 @@ public class NavigationMenuService {
 
     /** 可配置左侧导航菜单默认顺序，需与前端主导航定义保持一致。 */
     public static final List<String> DEFAULT_MENU_KEYS = List.of(
-            "drama", "image", "video", "canvas", "script",
+            "image", "video", "canvas", "script",
             "comic-drama", "assets", "prompts", "skill-market"
     );
 
@@ -40,7 +40,7 @@ public class NavigationMenuService {
     private static final Set<String> ALLOWED_MENU_KEYS = Set.copyOf(DEFAULT_MENU_KEYS);
 
     /** 默认展示 NEW 角标的内置菜单标识集合（仅在菜单从未落库时生效）。 */
-    private static final Set<String> DEFAULT_NEW_BADGE_MENU_KEYS = Set.of("drama", "script", "comic-drama");
+    private static final Set<String> DEFAULT_NEW_BADGE_MENU_KEYS = Set.of("script", "comic-drama");
 
     /** 合法十六进制颜色格式（3/4/6/8 位）。 */
     private static final java.util.regex.Pattern HEX_COLOR_PATTERN =

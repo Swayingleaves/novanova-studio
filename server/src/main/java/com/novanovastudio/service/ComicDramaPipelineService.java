@@ -55,9 +55,6 @@ public class ComicDramaPipelineService {
     /** 漫剧生产业务服务。 */
     private final ComicDramaService comicDramaService;
 
-    /** 最终提示词定价服务。 */
-    private final ComicDramaFinalPromptPricingService finalPromptPricingService;
-
     /** 分镜视频合成导出服务。 */
     private final VideoCompositionTaskService videoCompositionTaskService;
 
@@ -350,9 +347,8 @@ public class ComicDramaPipelineService {
             JSONObject progress = updateProgress(pipeline, "prompts", "running", 54,
                     "正在批量合成 " + missingPromptShots.size() + " 个镜头的最终视频提示词...");
             return persistStep(userId, pipeline, "prompts", "running", progress)
-                    .flatMap(running -> resolvePricingRevision(pipeline, textModel)
-                            .flatMap(pricingRev -> comicDramaService.composePrompts(new ComicDramaDtos.ComposePromptsRequest(
-                                    pipeline.projectId(), workspace.revision(), missingPromptShots, textModel, pricingRev, true)))
+                    .flatMap(running -> comicDramaService.composePrompts(new ComicDramaDtos.ComposePromptsRequest(
+                                    pipeline.projectId(), workspace.revision(), missingPromptShots, textModel, null, true))
                             .flatMap(result -> {
                                 JSONObject done = updateProgress(running, "prompts", "completed", 64,
                                         "提示词合成完成（成功 " + result.succeededShotIds().size() + " 个）");
@@ -463,15 +459,6 @@ public class ComicDramaPipelineService {
                 .flatMap(latest -> "canceled".equals(latest.status())
                         ? Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "流水线已取消"))
                         : Mono.empty());
-    }
-
-    private Mono<Long> resolvePricingRevision(ComicDramaDtos.EpisodePipeline pipeline, String textModel) {
-        Long configured = pipeline.config().getLong("expectedPricingRevision");
-        if (configured != null && configured > 0) {
-            return Mono.just(configured);
-        }
-        return finalPromptPricingService.getUnitPrice(textModel)
-                .map(unitPrice -> unitPrice.revision() > 0 ? unitPrice.revision() : 1L);
     }
 
     private List<ComicDramaDtos.Shot> filterEpisodeShots(ComicDramaDtos.Workspace workspace, String episodeId) {

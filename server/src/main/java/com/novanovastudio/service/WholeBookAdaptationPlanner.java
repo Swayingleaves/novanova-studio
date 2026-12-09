@@ -25,8 +25,11 @@ public final class WholeBookAdaptationPlanner {
     public static final int SUMMARY_LIMIT = 8_000;
     /** 归并宽度由容量上限与单条摘要上限推导，保证每个汇总单元的输入不会溢出上下文。 */
     public static final int SUMMARY_WIDTH = Math.max(1, (INPUT_LIMIT - STRATEGY_RESERVE) / SUMMARY_LIMIT);
-    /**
-     * 批内短标识前缀。
+    /** 默认单批最大事实条数。 */
+    public static final int DEFAULT_BATCH_LIMIT = 60;
+    /** 事件取舍单批最大条数，降低长数组输出漏项概率。 */
+    public static final int ASSIGNMENT_BATCH_LIMIT = 40;
+    /** 批内事件短标识前缀。
      * <p>
      * 模型回填的是 36 位随机 UUID 时，长串转抄的失手率远高于短序号：一个批次有 60 个事件和十几个分集，
      * 抄错一位就整批报废。因此模型输入统一改用批内序号标识，服务端在落库前映射回真实标识。
@@ -92,6 +95,19 @@ public final class WholeBookAdaptationPlanner {
      * @return List&lt;List&lt;String&gt;&gt; 有序批次
      */
     public static List<List<String>> split(List<StoryBibleRepository.Item> facts, List<String> ids) {
+        return split(facts, ids, DEFAULT_BATCH_LIMIT);
+    }
+
+    /**
+     * 按实际JSON容量和指定条数上限切分给定的事实标识。
+     *
+     * @param facts List&lt;Item&gt; 全部事实，用于按标识建索引
+     * @param ids List&lt;String&gt; 已排序且需要切分的标识
+     * @param maxItems int 单批最大条数
+     * @return List&lt;List&lt;String&gt;&gt; 有序批次
+     */
+    public static List<List<String>> split(List<StoryBibleRepository.Item> facts, List<String> ids, int maxItems) {
+        int limit = Math.max(1, maxItems);
         Map<String, StoryBibleRepository.Item> index = new HashMap<>();
         facts.forEach(fact -> index.put(fact.id(), fact));
         List<List<String>> batches = new ArrayList<>();
@@ -102,7 +118,7 @@ public final class WholeBookAdaptationPlanner {
             if (fact == null) continue;
             int size = JSON.toJSONString(modelFact(fact)).length() + 1;
             require(size <= INPUT_LIMIT, "故事事实超过单批容量，请先拆分该事实：" + fact.name());
-            if (!current.isEmpty() && (characters + size > INPUT_LIMIT || current.size() >= 60)) {
+            if (!current.isEmpty() && (characters + size > INPUT_LIMIT || current.size() >= limit)) {
                 batches.add(List.copyOf(current));
                 current.clear();
                 characters = 2;
@@ -142,7 +158,7 @@ public final class WholeBookAdaptationPlanner {
         // 人物关系随人物批产出：通用人物草稿校验要求关系引用出现在同一份草稿的人物列表里，
         // 独立的关系单元无法通过校验，跨批关系需要在人物齐备后单独设计。
         for (int arc = 0; arc < strategy.arcs().size(); arc++) {
-            List<List<String>> batches = split(facts, arcFactIds.getOrDefault(arc, List.of()));
+            List<List<String>> batches = split(facts, arcFactIds.getOrDefault(arc, List.of()), ASSIGNMENT_BATCH_LIMIT);
             for (int index = 0; index < batches.size(); index++) {
                 units.add(new Unit("assignment:" + arc + ":" + index, "assignment", JSONObject.of(
                         "arcIndex", arc, "factIds", batches.get(index), "episodeIds", slotIds(slots, arc))));
@@ -326,18 +342,66 @@ public final class WholeBookAdaptationPlanner {
         require(result != null && result.events() != null, "事件分配结果为空");
         Set<String> seen = new HashSet<>();
         for (Disposition event : result.events()) {
-            require(event != null && expected.contains(event.factId()) && seen.add(event.factId()), "事件分配含未知或重复事实");
-            require(Set.of("retain", "merge", "omit").contains(event.treatment()) && text(event.reason()), "事件取舍必须包含方式及理由");
-            // 只有合并必须指向本阶段的具体分集：保留可以停留在阶段级，省略必须不指向任何分集。
-            String episodeId = event.episodeId();
-            boolean merge = "merge".equals(event.treatment());
-            boolean omit = "omit".equals(event.treatment());
-            require(merge ? slots.contains(episodeId)
-                            : omit ? !text(episodeId)
-                            : !text(episodeId) || slots.contains(episodeId),
-                    "事件取舍关联了范围外的分集");
+            validateDisposition(event, expected, seen, slots);
         }
         require(seen.equals(expected), "事件分配遗漏了已确认事件");
+    }
+
+    /**
+     * 校验已返回的取舍项是否均合法（无未知/重复项或越界分集），并按原顺序返回遗漏的事实标识。
+     */
+    public static List<String> validatePartialAndFindMissing(Assignment result, List<String> expectedFactIds,
+                                                             Set<String> slots) {
+        require(result != null && result.events() != null, "事件分配结果为空");
+        Set<String> expected = Set.copyOf(expectedFactIds);
+        Set<String> seen = new HashSet<>();
+        for (Disposition event : result.events()) {
+            validateDisposition(event, expected, seen, slots);
+        }
+        return expectedFactIds.stream().filter(id -> !seen.contains(id)).toList();
+    }
+
+    /**
+     * 按批次原事件顺序合并主批取舍结果与补采结果，拒绝任何重复或未知事实。
+     */
+    public static Assignment mergeAssignments(List<String> expectedFactIds, Assignment primary, Assignment supplement) {
+        Map<String, Disposition> byFact = new LinkedHashMap<>();
+        if (primary != null && primary.events() != null) {
+            for (Disposition event : primary.events()) {
+                require(event != null && byFact.putIfAbsent(event.factId(), event) == null,
+                        "事件分配含未知或重复事实");
+            }
+        }
+        if (supplement != null && supplement.events() != null) {
+            for (Disposition event : supplement.events()) {
+                require(event != null && byFact.putIfAbsent(event.factId(), event) == null,
+                        "事件分配含未知或重复事实");
+            }
+        }
+        List<Disposition> ordered = new ArrayList<>(expectedFactIds.size());
+        for (String id : expectedFactIds) {
+            Disposition item = byFact.get(id);
+            if (item != null) {
+                ordered.add(item);
+            }
+        }
+        return new Assignment(List.copyOf(ordered));
+    }
+
+    private static void validateDisposition(Disposition event, Set<String> expected,
+                                            Set<String> seen, Set<String> slots) {
+        require(event != null && expected.contains(event.factId()) && seen.add(event.factId()),
+                "事件分配含未知或重复事实");
+        require(Set.of("retain", "merge", "omit").contains(event.treatment()) && text(event.reason()),
+                "事件取舍必须包含方式及理由");
+        // 只有合并必须指向本阶段的具体分集：保留可以停留在阶段级，省略必须不指向任何分集。
+        String episodeId = event.episodeId();
+        boolean merge = "merge".equals(event.treatment());
+        boolean omit = "omit".equals(event.treatment());
+        require(merge ? slots.contains(episodeId)
+                        : omit ? !text(episodeId)
+                        : !text(episodeId) || slots.contains(episodeId),
+                "事件取舍关联了范围外的分集");
     }
 
     /**

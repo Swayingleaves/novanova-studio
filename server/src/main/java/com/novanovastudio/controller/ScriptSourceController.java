@@ -176,6 +176,19 @@ public class ScriptSourceController {
     }
 
     /**
+     * 免费估算 AI 识别原文章节标题的预估 Token 与积分区间。
+     *
+     * @param request 识别请求
+     * @param httpRequest 当前HTTP请求
+     * @return 候选章节行数量、计费费率与预估积分区间
+     */
+    @PostMapping("/quoteDetectChapters")
+    public Mono<ApiResponse<ScriptSourceDtos.DetectChaptersQuote>> quoteDetectChapters(
+            @Valid @RequestBody ScriptSourceDtos.DetectChaptersRequest request, ServerHttpRequest httpRequest) {
+        return execute("AI识别原文章节报价", httpRequest, request, scriptSourceService.quoteDetectChapters(request));
+    }
+
+    /**
      * 使用文本模型按候选短行识别非标章节标题并重建原文目录。
      *
      * @param request 识别请求

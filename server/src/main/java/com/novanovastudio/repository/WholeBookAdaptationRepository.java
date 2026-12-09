@@ -232,11 +232,27 @@ public class WholeBookAdaptationRepository {
      * @return Mono&lt;Boolean&gt; 是否成功写入
      */
     public Mono<Boolean> generate(String jobId, Unit unit, String draftId) {
+        return generate(jobId, unit, draftId, null);
+    }
+
+    /**
+     * 保存逐集正文的生成产出与单步消耗快照，此时单元只完成生成，还没有写入正式剧本。
+     * @param jobId String 任务
+     * @param unit Unit 单元
+     * @param draftId String 待审草稿
+     * @param usage JSONObject 可选单集消耗快照
+     * @return Mono&lt;Boolean&gt; 是否成功写入
+     */
+    public Mono<Boolean> generate(String jobId, Unit unit, String draftId, JSONObject usage) {
+        JSONObject output = JSONObject.of("draftId", draftId);
+        if (usage != null && !usage.isEmpty()) {
+            output.put("_usage", usage);
+        }
         return databaseClient.sql("UPDATE novel_adaptation_units SET output_snapshot=CAST(:output AS jsonb),draft_id=:draft "
                         + "WHERE job_id=:job AND unit_key=:key AND output_snapshot IS NULL "
                         + "AND EXISTS(SELECT 1 FROM novel_adaptation_jobs WHERE id=:job AND status='running')")
                 .bind("job", jobId).bind("key", unit.key())
-                .bind("output", JSONObject.of("draftId", draftId).toJSONString()).bind("draft", draftId)
+                .bind("output", output.toJSONString()).bind("draft", draftId)
                 .fetch().rowsUpdated().map(count -> count == 1);
     }
 

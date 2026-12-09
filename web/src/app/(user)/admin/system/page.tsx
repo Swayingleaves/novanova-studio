@@ -107,10 +107,6 @@ import { ApiLogsManagement } from "./components/api-logs-management";
 import { RevenueStatistics } from "./components/revenue-statistics";
 import { EmailCampaignManagement } from "./components/email-campaign-management";
 import { PaymentSettingsManagement } from "./components/payment-settings-management";
-import { StoryBiblePricingManagement } from "./components/story-bible-pricing-management";
-import { ComicDramaFinalPromptPricingManagement } from "./components/comic-drama-final-prompt-pricing-management";
-import { EpisodeBodiesPricingManagement } from "./components/episode-bodies-pricing-management";
-import { ScriptAiActionPricingManagement } from "./components/script-ai-action-pricing-management";
 import { GenerationStyleCover, GenerationStylePreviewModal } from "@/features/generation/components/generation-style-picker";
 import { readExternalGenerationStyleCover, uploadGenerationStyleCover } from "@/features/generation/lib/generation-style-cover-upload";
 import { uploadImage } from "@/features/storage/services/image-storage";
@@ -132,7 +128,7 @@ const UserTrendChart = dynamic(() => import("./components/user-trend-chart").the
     loading: () => <Skeleton active className="px-5 py-6" paragraph={{ rows: 7 }} />,
 });
 
-type GenerationTypeFilter = "all" | "image" | "video";
+type GenerationTypeFilter = "all" | "image" | "video" | "text";
 type TrendUnit = "day" | "month";
 /** 积分统计页签：消耗统计与收入统计。 */
 type CreditStatisticsTab = "usage" | "revenue";
@@ -149,7 +145,6 @@ export default function AdminSystemPage() {
     const { message, modal } = App.useApp();
     const [activeTabKey, setActiveTabKey] = useState("users");
     const [configurationTabKey, setConfigurationTabKey] = useState<ConfigurationTabKey>("channels");
-    const [pricingTabKey, setPricingTabKey] = useState("storyBible");
     const [identityAuthTabKey, setIdentityAuthTabKey] = useState<IdentityAuthTabKey>("oauth");
     const [expandedMenuKeys, setExpandedMenuKeys] = useState<string[]>([]);
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -193,6 +188,8 @@ export default function AdminSystemPage() {
                 { key: "configuration:externalLink", label: translate("administration.externalLinkConfig"), tab: "configuration", sub: "externalLink" },
                 ...(!team ? [{ key: "configuration:videoExport", label: translate("administration.videoExportSettings"), tab: "configuration", sub: "videoExport" }] : []),
                 ...(!team ? [{ key: "configuration:clientDownload", label: translate("administration.clientDownloadSettings"), tab: "configuration", sub: "clientDownload" }] : []),
+                ...(!team ? [{ key: "configuration:creditStore", label: translate("administration.creditStoreConfig"), tab: "configuration", sub: "creditStore" }] : []),
+                ...(!team ? [{ key: "configuration:headerFooter", label: translate("administration.headerFooterConfig"), tab: "configuration", sub: "headerFooter" }] : []),
             ],
         },
         ...(!team ? [{ key: "navigationMenus", label: translate("administration.menuManagement"), icon: <PanelLeft className="size-4" />, tab: "navigationMenus" }] : []),
@@ -213,17 +210,6 @@ export default function AdminSystemPage() {
         { key: "skills", label: translate("administration.skillManagement"), icon: <Sparkles className="size-4" />, tab: "skills" },
         { key: "homepage", label: translate("administration.homepageShowcase"), icon: <LayoutTemplate className="size-4" />, tab: "homepage" },
         { key: "sharedWorks", label: "投稿审核", icon: <ClipboardCheck className="size-4" />, tab: "sharedWorks" },
-        {
-            key: "scriptPricing",
-            label: translate("administration.creationPricing"),
-            icon: <Tags className="size-4" />,
-            leaves: [
-                { key: "scriptPricing:storyBible", label: translate("administration.scriptStoryBiblePricing"), tab: "scriptPricing", sub: "storyBible" },
-                { key: "scriptPricing:episodeBodies", label: translate("administration.scriptEpisodeBodiesPricing"), tab: "scriptPricing", sub: "episodeBodies" },
-                { key: "scriptPricing:aiActions", label: translate("administration.scriptAiActionPricing"), tab: "scriptPricing", sub: "aiActions" },
-                { key: "scriptPricing:comicDramaFinalPrompt", label: translate("administration.comicDramaFinalPromptPricing"), tab: "scriptPricing", sub: "comicDramaFinalPrompt" },
-            ],
-        },
         { key: "storageBilling", label: translate("storage.capacityManagement"), icon: <HardDrive className="size-4" />, tab: "storageBilling" },
         ...(!team ? [{ key: "apiLogs", label: translate("administration.aPIRecords"), icon: <Activity className="size-4" />, tab: "apiLogs" }] : []),
     ];
@@ -255,30 +241,15 @@ export default function AdminSystemPage() {
         { key: "skills", label: translate("administration.skillManagement"), children: <TeamContentScope moduleName="skills"><SkillManagement /></TeamContentScope> },
         { key: "homepage", label: translate("administration.homepageShowcase"), children: <TeamContentScope moduleName="homepage"><HomepageShowcaseManagement /></TeamContentScope> },
         { key: "sharedWorks", label: "投稿审核", children: <SharedWorkList review /> },
-        {
-            key: "scriptPricing", label: translate("administration.creationPricing"), children: <Tabs
-                activeKey={pricingTabKey}
-                onChange={setPricingTabKey}
-                destroyOnHidden={false}
-                className="[&>.ant-tabs-nav]:hidden!"
-                items={[
-                    { key: "storyBible", label: translate("administration.scriptStoryBiblePricing"), children: <StoryBiblePricingManagement /> },
-                    { key: "episodeBodies", label: translate("administration.scriptEpisodeBodiesPricing"), children: <EpisodeBodiesPricingManagement /> },
-                    { key: "aiActions", label: translate("administration.scriptAiActionPricing"), children: <ScriptAiActionPricingManagement /> },
-                    { key: "comicDramaFinalPrompt", label: translate("administration.comicDramaFinalPromptPricing"), children: <ComicDramaFinalPromptPricingManagement /> },
-                ]}
-            />,
-        },
         { key: "storageBilling", label: translate("storage.capacityManagement"), children: <StorageBillingManagement /> },
         ...(!team ? [{ key: "apiLogs", label: translate("administration.aPIRecords"), children: <ApiLogsManagement /> }] : []),
     ];
     const currentTabKey = tabItems.some((item) => item.key === activeTabKey) ? activeTabKey : tabItems[0].key;
-    const activeMenuLeafKey = currentTabKey === "configuration" ? `configuration:${configurationTabKey}` : currentTabKey === "scriptPricing" ? `scriptPricing:${pricingTabKey}` : currentTabKey === "identityAuth" ? `identityAuth:${identityAuthTabKey}` : currentTabKey;
+    const activeMenuLeafKey = currentTabKey === "configuration" ? `configuration:${configurationTabKey}` : currentTabKey === "identityAuth" ? `identityAuth:${identityAuthTabKey}` : currentTabKey;
 
     const applyMenuSelection = (tab: string, sub?: string) => {
         setActiveTabKey(tab);
         if (tab === "configuration" && sub) setConfigurationTabKey(sub as ConfigurationTabKey);
-        if (tab === "scriptPricing" && sub) setPricingTabKey(sub);
         if (tab === "identityAuth" && sub) setIdentityAuthTabKey(sub as IdentityAuthTabKey);
         setMobileMenuOpen(false);
         pageRef.current?.scrollTo({ top: 0 });
@@ -481,7 +452,7 @@ const createAdminCreditColumns = (translator: typeof translate = translate): Col
         get title() { return translator("administration.details"); },
         dataIndex: "reason",
         ellipsis: true,
-        render: (_, record) => <span className="text-[var(--studio-muted)]">{creditTransactionDetail(record.transactionType, record.generationType, record.model, record.reason)}</span>,
+        render: (_, record) => <span className="text-[var(--studio-muted)]">{creditTransactionDetail(record.transactionType, record.generationType, record.model, record.reason, record)}</span>,
     },
     {
         get title() { return translator("administration.creditChange"); },
@@ -520,6 +491,7 @@ function CreditConsumptionManagement() {
     const [detailDateRange, setDetailDateRange] = useState<[Dayjs, Dayjs]>(() => [dayjs().subtract(29, "day").startOf("day"), dayjs().endOf("day")]);
     const [detailDirection, setDetailDirection] = useState<"all" | ServerCreditDirection>("all");
     const [detailSource, setDetailSource] = useState<"all" | ServerCreditSource>("all");
+    const [hideTokenUsage, setHideTokenUsage] = useState(false);
     const [statisticsTab, setStatisticsTab] = useState<CreditStatisticsTab>("usage");
     const [detailKeyword, setDetailKeyword] = useState("");
     const [detailSearchKeyword, setDetailSearchKeyword] = useState("");
@@ -556,15 +528,16 @@ function CreditConsumptionManagement() {
             direction: detailDirection === "all" ? undefined : detailDirection,
             source: detailSource === "all" ? undefined : detailSource,
             keyword: detailSearchKeyword || undefined,
+            excludeToken: hideTokenUsage || undefined,
         }),
-        [detailDateRange, detailDirection, detailSource, detailSearchKeyword, selectedUser?.id, filterTeamId, translate.locale],
+        [detailDateRange, detailDirection, detailSource, detailSearchKeyword, hideTokenUsage, selectedUser?.id, filterTeamId, translate.locale],
     );
     const overviewQuery = useQuery({
         queryKey: ["admin-credit-overview", filterTeamId, ...filterKey, trendUnit],
         queryFn: () => getAdminCreditOverview({ ...filters, trendUnit }),
     });
     const transactionsQuery = useQuery({
-        queryKey: ["admin-credit-transactions", filterTeamId, detailFilters.userId ?? null, detailFilters.startDate, detailFilters.endDate, detailFilters.direction ?? null, detailFilters.source ?? null, detailFilters.keyword ?? null, page],
+        queryKey: ["admin-credit-transactions", filterTeamId, detailFilters.userId ?? null, detailFilters.startDate, detailFilters.endDate, detailFilters.direction ?? null, detailFilters.source ?? null, detailFilters.keyword ?? null, detailFilters.excludeToken ?? false, page],
         queryFn: () => listAdminCreditTransactions({ ...detailFilters, page, pageSize: CREDIT_TRANSACTION_PAGE_SIZE }),
     });
 
@@ -632,6 +605,7 @@ function CreditConsumptionManagement() {
                         { label: translate("administration.all"), value: "all" },
                         { label: translate("administration.generateImage"), value: "image" },
                         { label: translate("administration.generateVideo"), value: "video" },
+                        { label: translate("administration.generateText"), value: "text" },
                     ]}
                     onChange={(value) => {
                         setGenerationType(value as GenerationTypeFilter);
@@ -745,10 +719,27 @@ function CreditConsumptionManagement() {
                                                 options={createCreditSourceOptions(translate)}
                                                 className="w-40"
                                                 onChange={(value) => {
-                                                    setDetailSource(value as "all" | ServerCreditSource);
+                                                    const nextSource = value as "all" | ServerCreditSource;
+                                                    setDetailSource(nextSource);
+                                                    if (nextSource === "text" || nextSource === "token_charge") {
+                                                        setHideTokenUsage(false);
+                                                    }
                                                     resetPage();
                                                 }}
                                             />
+                                            <Checkbox
+                                                checked={hideTokenUsage}
+                                                onChange={(event) => {
+                                                    const checked = event.target.checked;
+                                                    setHideTokenUsage(checked);
+                                                    if (checked && (detailSource === "text" || detailSource === "token_charge")) {
+                                                        setDetailSource("all");
+                                                    }
+                                                    resetPage();
+                                                }}
+                                            >
+                                                {translate("credits.hideTokenUsage")}
+                                            </Checkbox>
                                             <div className="flex items-center gap-3">
                                                 <Input
                                                     placeholder={translate("administration.searchDisplayNameUsernameOrEmail")}

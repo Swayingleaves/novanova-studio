@@ -12,7 +12,7 @@ import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { OAuth2LoginOptions } from "@/features/auth/components/oauth2-login-options";
 import { TermsDialog } from "@/features/auth/components/terms-dialog";
 import { completeAuthentication } from "@/features/auth/lib/complete-authentication";
-import { useSpaceBrand } from "@/features/team/use-space-brand";
+import { usePlatformBrand, useSpaceBrand } from "@/features/team/use-space-brand";
 
 type AuthFormFields = {
     account: string;
@@ -48,6 +48,7 @@ export function AuthForm({ onSuccess, redirectPath, invitationCode }: AuthFormPr
     const { message } = App.useApp();
     const router = useRouter();
     const brand = useSpaceBrand();
+    const platformBrand = usePlatformBrand();
     const registrationEnabled = !brand.isTeam;
     const platformInvitationCode = registrationEnabled ? invitationCode : undefined;
     const [form] = Form.useForm<AuthFormFields>();
@@ -105,7 +106,7 @@ export function AuthForm({ onSuccess, redirectPath, invitationCode }: AuthFormPr
     /** 未勾选服务协议时提示并阻止提交。 */
     const ensureTermsAgreed = () => {
         if (agreedToTerms) return true;
-        message.warning(translate("auth.pleaseAgreeToTerms"));
+        message.warning(translate("auth.pleaseAgreeToTerms", { value0: platformBrand.name }));
         return false;
     };
 
@@ -293,6 +294,7 @@ export function AuthForm({ onSuccess, redirectPath, invitationCode }: AuthFormPr
 /** 协议勾选行：勾选状态跨两个面共享，点协议名单独打开条款弹窗。 */
 function TermsAgreement({ checked, onChange, onOpenTerms }: { checked: boolean; onChange: (checked: boolean) => void; onOpenTerms: () => void }) {
     const translate = useTranslation();
+    const platformBrand = usePlatformBrand();
 
     return (
         <Checkbox checked={checked} onChange={(event) => onChange(event.target.checked)} className="auth-terms mb-3 flex! items-start text-xs!">
@@ -308,7 +310,7 @@ function TermsAgreement({ checked, onChange, onOpenTerms }: { checked: boolean; 
                         onOpenTerms();
                     }}
                 >
-                    {translate("auth.termsOfService")}
+                    {translate("auth.termsOfService", { value0: platformBrand.name })}
                 </button>
             </span>
         </Checkbox>

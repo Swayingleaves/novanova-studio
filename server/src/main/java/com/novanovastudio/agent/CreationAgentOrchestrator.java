@@ -9,8 +9,10 @@ import com.novanovastudio.agent.workflow.VideoWorkflowContext;
 import com.novanovastudio.agent.workflow.VideoWorkflowConversationTurn;
 import com.novanovastudio.agent.workflow.VideoWorkflowDefinition;
 import com.novanovastudio.agent.workflow.VideoWorkflowRegistry;
+import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.dto.*;
 import com.novanovastudio.logging.MappedDiagnosticContext;
 import com.novanovastudio.service.AiTaskService;
 import com.novanovastudio.service.PersistenceService;
@@ -101,20 +103,10 @@ public class CreationAgentOrchestrator {
     private final Map<String, ActiveRequestExecution> activeRequests = new ConcurrentHashMap<>();
     /** 已领取请求的可取消订阅，用于及时中断前端工具等待 */
     private final Map<String, Disposable> claimedRequestSubscriptions = new ConcurrentHashMap<>();
-    /** 短剧处理器，执行时再取，避免和调度器形成构造循环。 */
-    private ObjectProvider<com.novanovastudio.service.DramaAgentService> dramaAgentServices;
     /** 画布长程 ReAct 执行引擎（替换画布旧 CreationPlan 主规划环）。 */
     private ObjectProvider<CanvasAgenticRunner> canvasAgenticRunnerProvider;
-
-    /**
-     * 注入短剧处理器。
-     *
-     * @param dramaAgentServices 短剧处理器提供者
-     */
-    @Autowired
-    void setDramaAgentServices(ObjectProvider<com.novanovastudio.service.DramaAgentService> dramaAgentServices) {
-        this.dramaAgentServices = dramaAgentServices;
-    }
+    /** 图片/视频页长程 ReAct 执行引擎。 */
+    private ObjectProvider<MediaAgenticRunner> mediaAgenticRunnerProvider;
 
     /**
      * 注入画布长程 ReAct 执行引擎。
@@ -124,6 +116,16 @@ public class CreationAgentOrchestrator {
     @Autowired
     void setCanvasAgenticRunnerProvider(ObjectProvider<CanvasAgenticRunner> canvasAgenticRunnerProvider) {
         this.canvasAgenticRunnerProvider = canvasAgenticRunnerProvider;
+    }
+
+    /**
+     * 注入图片/视频页长程 ReAct 执行引擎。
+     *
+     * @param mediaAgenticRunnerProvider 图片/视频长程执行器提供者
+     */
+    @Autowired
+    void setMediaAgenticRunnerProvider(ObjectProvider<MediaAgenticRunner> mediaAgenticRunnerProvider) {
+        this.mediaAgenticRunnerProvider = mediaAgenticRunnerProvider;
     }
     /** 画布图片命令的原始用户提示词格式 */
     private static final Pattern CANVAS_IMAGE_COMMAND_PATTERN = Pattern.compile(
@@ -189,7 +191,7 @@ public class CreationAgentOrchestrator {
      * @return Mono<CreationAgentChatResponse> 会话、请求与状态
      */
     public Mono<CreationAgentChatResponse> submitQuestionAnswers(Long userId, AgentChatRequest request) {
-        if (request == null || !CreationEntrySource.CANVAS.equals(request.entrySource())
+        if (request == null || !CreationEntrySource.supported(request.entrySource())
                 || !StringUtils.hasText(request.sessionId())
                 || request.resumeQuestionPayload() == null || request.resumeQuestionPayload().isEmpty()) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "提问恢复参数无效"));
@@ -533,8 +535,7 @@ public class CreationAgentOrchestrator {
         Mono<Void> execution = requestRepository.findById(requestId)
                 .flatMap(request -> requestRepository.markRunningIfQueued(requestId)
                         .filter(Boolean::booleanValue)
-                        .flatMap(ignored -> com.novanovastudio.service.DramaStageRules.ENTRY.equals(request.getEntrySource())
-                                ? executeDramaRequest(request) : executeRunningRequest(request)));
+                        .flatMap(ignored -> executeRunningRequest(request)));
         // 通过完成信号终止外层订阅，确保调用方拿到的Disposable也同步进入已释放状态。
         return Mono.firstWithSignal(execution, stopSignal.asMono())
                 .doOnSubscribe(subscription -> claimedRequestSubscriptions.put(requestId, new Disposable() {
@@ -638,8 +639,10 @@ public class CreationAgentOrchestrator {
      */
     private Mono<Void> executeConversation(Long userId, AgentSession session, AgentChatRequest request,
                                            ActiveRequestExecution active) {
-        if (isCanvasQuestionResume(request)) {
-            return executeCanvasAgenticResume(userId, session, request, active);
+        if (isQuestionResume(request)) {
+            return CreationEntrySource.CANVAS.equals(request.entrySource())
+                    ? executeCanvasAgenticResume(userId, session, request, active)
+                    : executeMediaAgenticResume(userId, session, request, active);
         }
         String userMessageId = UUID.randomUUID().toString();
         return isRequestCancellationRequested(active)
@@ -662,17 +665,64 @@ public class CreationAgentOrchestrator {
                                     if (shouldUseCanvasAgenticRunner(session, request)) {
                                         return executeCanvasAgenticTurn(userId, session, request, active);
                                     }
-                                    return request.chatMode()
+                                    return (request.chatMode() || isPromptlessVideoUpscaleRequest(request))
                                             ? executeChatGeneration(userId, session, request, active)
                                             : createAndExecutePlan(userId, session, request, active);
                                 }));
     }
 
-    private boolean isCanvasQuestionResume(AgentChatRequest request) {
+    private boolean isQuestionResume(AgentChatRequest request) {
         return request != null
-                && CreationEntrySource.CANVAS.equals(request.entrySource())
+                && CreationEntrySource.supported(request.entrySource())
                 && request.resumeQuestionPayload() != null
                 && !request.resumeQuestionPayload().isEmpty();
+    }
+
+    /** 视频页超分模式允许不填提示词直接提交。 */
+    private boolean isVideoUpscalePageRequest(AgentChatRequest request) {
+        return request != null
+                && CreationEntrySource.VIDEO_PAGE.equals(request.entrySource())
+                && request.creationSettings() != null
+                && VideoGenerationMode.VIDEO_UPSCALE.equals(request.creationSettings().videoGenerationMode());
+    }
+
+    /** 未填写提示词的视频页超分请求直接走无规划执行通道。 */
+    private boolean isPromptlessVideoUpscaleRequest(AgentChatRequest request) {
+        return isVideoUpscalePageRequest(request) && !StringUtils.hasText(request.message());
+    }
+
+    private boolean shouldUseMediaAgenticRunner(AgentChatRequest request) {
+        if (request == null || request.chatMode()) {
+            return false;
+        }
+        if (!CreationEntrySource.IMAGE_PAGE.equals(request.entrySource())
+                && !CreationEntrySource.VIDEO_PAGE.equals(request.entrySource())) {
+            return false;
+        }
+        return mediaAgenticRunnerProvider != null && mediaAgenticRunnerProvider.getIfAvailable() != null;
+    }
+
+    private Mono<Void> executeMediaAgenticTurn(Long userId, AgentSession session, AgentChatRequest request,
+                                               ActiveRequestExecution active) {
+        MediaAgenticRunner runner = mediaAgenticRunnerProvider.getObject();
+        return runner.runTurn(userId, session, request, active.requestId())
+                .contextWrite(context -> MappedDiagnosticContext.put(
+                        context, MappedDiagnosticContext.SESSION_ID, session.id()))
+                .doOnNext(outcome -> active.setCompletion(outcome.status(), outcome.systemMessage()))
+                .then();
+    }
+
+    private Mono<Void> executeMediaAgenticResume(Long userId, AgentSession session, AgentChatRequest request,
+                                                 ActiveRequestExecution active) {
+        MediaAgenticRunner runner = mediaAgenticRunnerProvider == null ? null : mediaAgenticRunnerProvider.getIfAvailable();
+        if (runner == null) {
+            return Mono.error(new IllegalStateException("媒体页长程引擎不可用"));
+        }
+        return runner.resumeTurn(userId, session, request, active.requestId())
+                .contextWrite(context -> MappedDiagnosticContext.put(
+                        context, MappedDiagnosticContext.SESSION_ID, session.id()))
+                .doOnNext(outcome -> active.setCompletion(outcome.status(), outcome.systemMessage()))
+                .then();
     }
 
     private boolean shouldUseCanvasAgenticRunner(AgentSession session, AgentChatRequest request) {
@@ -801,8 +851,30 @@ public class CreationAgentOrchestrator {
      */
     private Mono<Void> createAndExecutePlan(Long userId, AgentSession session, AgentChatRequest request,
                                             ActiveRequestExecution active) {
+        boolean isCanvas = CreationEntrySource.CANVAS.equals(request.entrySource());
+        TokenUsageAccumulator canvasAccumulator = isCanvas ? new TokenUsageAccumulator() : null;
+        Mono<Model> modelMono;
+        if (isCanvas) {
+            String selectedTextModel = request.creationSettings() == null ? null : request.creationSettings().textModel();
+            TokenBillingContext billingContext = new TokenBillingContext(
+                    userId, CreationEntrySource.CANVAS, "画布Agent对话", active.requestId(), canvasAccumulator);
+            modelMono = modelFactory.resolveBillableTextModel(selectedTextModel, billingContext)
+                    .map(AgentScopeModelFactory.TextModelSelection::agentModel);
+        } else {
+            // 图片生成页（imagePage）与视频生成页（videoPage）的文本对话/规划保持完全免费
+            modelMono = modelFactory.defaultTextModel();
+        }
+        if (!isCanvas && shouldUseMediaAgenticRunner(request)) {
+            return isRequestCancellationRequested(active)
+                    .flatMap(canceled -> Boolean.TRUE.equals(canceled) ? Mono.empty() : modelMono
+                            .flatMap(model -> resolveVideoWorkflowPlan(userId, session, request, model)
+                                    .map(candidate -> validateCandidatePlan(candidate, request))
+                                    .map(rawValidated -> executeValidatedPlan(userId, session, request, active, model, canvasAccumulator, rawValidated))
+                                    .switchIfEmpty(Mono.fromSupplier(() -> executeMediaAgenticTurn(userId, session, request, active)))
+                                    .flatMap(mono -> mono)));
+        }
         return isRequestCancellationRequested(active)
-                .flatMap(canceled -> Boolean.TRUE.equals(canceled) ? Mono.empty() : modelFactory.defaultTextModel()
+                .flatMap(canceled -> Boolean.TRUE.equals(canceled) ? Mono.empty() : modelMono
                 .flatMap(model -> resolveVideoWorkflowPlan(userId, session, request, model)
                                 .map(candidate -> validateCandidatePlan(candidate, request))
                                 .switchIfEmpty(Mono.justOrEmpty(buildStyleFollowUpPlan(session, request))
@@ -812,50 +884,58 @@ public class CreationAgentOrchestrator {
                                 .switchIfEmpty(Mono.defer(() -> callMainAgent(userId, session, request, model)
                                         .map(candidate -> validateCandidatePlan(candidate, request))
                                         .map(candidate -> resolveTaskPromptSources(candidate, session, request.message())))))
-                        .flatMap(rawValidated -> isRequestCancellationRequested(active).flatMap(canceledAfterPlanning -> {
-                            if (Boolean.TRUE.equals(canceledAfterPlanning)) {
-                                return Mono.empty();
-                            }
-                            List<Map<String, String>> recentHistory = historyForAgent(request, session);
-                            CreationPlan validated = CanvasDeleteConfirmationSupport.enforce(
-                                    rawValidated, request, recentHistory);
-                            validated = enforceCanvasApprovalMode(validated, request, recentHistory);
-                            if (StringUtils.hasText(validated.clarificationQuestion())) {
-                                AgentAction action;
-                                if (validated.choices() != null && !validated.choices().isEmpty()) {
-                                    action = AgentAction.choice(validated.choices());
-                                } else if (Boolean.TRUE.equals(validated.canvasGuidance())) {
-                                    action = AgentAction.navigateToCanvas(request.message());
-                                } else {
-                                    action = null;
-                                }
-                                String clarification = validated.clarificationQuestion();
-                                return saveClarificationRound(userId, session, request, clarification, validated.choices())
-                                        .then(completeWithMessage(userId, session.id(), clarification, action));
-                            }
-                            CreationPlan plan = composeFollowUpPrompts(
-                                    withServerPlanId(validated, session, request.message(), request.canvasSnapshot()),
-                                    session, request.message());
-                            active.planId().set(plan.planId());
-                            return planRepository.create(userId, session.id(), plan)
-                                    .then(requestRepository.updatePlanId(active.requestId(), plan.planId()))
-                                    .then(isRequestCancellationRequested(active))
-                                    .flatMap(canceledAfterPlanCreation -> Boolean.TRUE.equals(canceledAfterPlanCreation)
-                                            ? requestRepository.findById(active.requestId())
-                                                    .flatMap(current -> completePlanForTerminalRequest(current, plan.planId(), "已停止生成"))
-                                            : Mono.fromRunnable(() -> eventEmitter.emit(userId,
-                                                            AgentEvent.planCreated(session.id(), plan.planId(), plan.summary(), plan.tasks().size())))
-                                                    .then(planExecutor.execute(userId, session.id(), plan, request, model)
-                                                            .contextWrite(context -> MappedDiagnosticContext.put(
-                                                                    context, MappedDiagnosticContext.PLAN_ID, plan.planId())))
-                                                            .flatMap(summary -> {
-                                                                active.setCompletion(summary.status(), summary.systemMessage());
-                                                                return isWorkflowImageStagePlan(plan)
-                                                                        ? completeImageStageWithConfirmation(userId, session, request, plan, summary)
-                                                                        : completeWithMessage(userId, session.id(), summary.systemMessage(),
-                                                                                resolvePlanCompletionAction(request, summary));
-                                                            }));
-                        }))));
+                        .flatMap(rawValidated -> executeValidatedPlan(userId, session, request, active, model, canvasAccumulator, rawValidated))));
+    }
+
+    private Mono<Void> executeValidatedPlan(Long userId, AgentSession session, AgentChatRequest request,
+                                            ActiveRequestExecution active, Model model,
+                                            TokenUsageAccumulator canvasAccumulator, CreationPlan rawValidated) {
+        return isRequestCancellationRequested(active).flatMap(canceledAfterPlanning -> {
+            if (Boolean.TRUE.equals(canceledAfterPlanning)) {
+                return Mono.empty();
+            }
+            List<Map<String, String>> recentHistory = historyForAgent(request, session);
+            CreationPlan validated = CanvasDeleteConfirmationSupport.enforce(
+                    rawValidated, request, recentHistory);
+            validated = enforceCanvasApprovalMode(validated, request, recentHistory);
+            if (StringUtils.hasText(validated.clarificationQuestion())) {
+                AgentAction action;
+                if (validated.choices() != null && !validated.choices().isEmpty()) {
+                    action = AgentAction.choice(validated.choices());
+                } else if (Boolean.TRUE.equals(validated.canvasGuidance())) {
+                    action = AgentAction.navigateToCanvas(request.message());
+                } else {
+                    action = null;
+                }
+                String clarification = validated.clarificationQuestion();
+                TokenUsageSummary usage = canvasAccumulator == null ? null : canvasAccumulator.snapshot();
+                return saveClarificationRound(userId, session, request, clarification, validated.choices())
+                        .then(completeWithMessage(userId, session.id(), clarification, action, usage));
+            }
+            CreationPlan plan = composeFollowUpPrompts(
+                    withServerPlanId(validated, session, request.message(), request.canvasSnapshot()),
+                    session, request.message());
+            active.planId().set(plan.planId());
+            return planRepository.create(userId, session.id(), plan)
+                    .then(requestRepository.updatePlanId(active.requestId(), plan.planId()))
+                    .then(isRequestCancellationRequested(active))
+                    .flatMap(canceledAfterPlanCreation -> Boolean.TRUE.equals(canceledAfterPlanCreation)
+                            ? requestRepository.findById(active.requestId())
+                                    .flatMap(current -> completePlanForTerminalRequest(current, plan.planId(), "已停止生成"))
+                            : Mono.fromRunnable(() -> eventEmitter.emit(userId,
+                                            AgentEvent.planCreated(session.id(), plan.planId(), plan.summary(), plan.tasks().size())))
+                                    .then(planExecutor.execute(userId, session.id(), plan, request, model)
+                                            .contextWrite(context -> MappedDiagnosticContext.put(
+                                                    context, MappedDiagnosticContext.PLAN_ID, plan.planId())))
+                                            .flatMap(summary -> {
+                                                active.setCompletion(summary.status(), summary.systemMessage());
+                                                TokenUsageSummary usage = canvasAccumulator == null ? null : canvasAccumulator.snapshot();
+                                                return isWorkflowImageStagePlan(plan)
+                                                        ? completeImageStageWithConfirmation(userId, session, request, plan, summary)
+                                                        : completeWithMessage(userId, session.id(), summary.systemMessage(),
+                                                                resolvePlanCompletionAction(request, summary), usage);
+                                            }));
+        });
     }
 
     /**
@@ -2091,9 +2171,16 @@ public class CreationAgentOrchestrator {
      * @return Mono<Void> 完成信号
      */
     private Mono<Void> completeWithMessage(Long userId, String sessionId, String text, AgentAction action) {
+        return completeWithMessage(userId, sessionId, text, action, null);
+    }
+
+    private Mono<Void> completeWithMessage(Long userId, String sessionId, String text, AgentAction action, TokenUsageSummary tokenUsage) {
         String messageId = UUID.randomUUID().toString();
-        return sessionService.appendAssistantMessage(sessionId, messageId, text)
-                .doOnSuccess(ignored -> eventEmitter.emit(userId, AgentEvent.taskComplete(sessionId, messageId, text, action)));
+        String meta = tokenUsage != null && tokenUsage.callCount() > 0
+                ? JSONObject.of("tokenUsage", tokenUsage).toJSONString() : null;
+        return sessionService.appendAssistantMessage(sessionId, messageId, text, meta)
+                .doOnSuccess(ignored -> eventEmitter.emit(userId, AgentEvent.taskComplete(sessionId, messageId, text, action)
+                        .withTokenUsage(tokenUsage != null && tokenUsage.callCount() > 0 ? tokenUsage : null)));
     }
 
     /**
@@ -2105,10 +2192,17 @@ public class CreationAgentOrchestrator {
      * @return Mono<Void> 完成信号
      */
     private Mono<Void> completeWithMessage(Long userId, String sessionId, SystemMessage message, AgentAction action) {
+        return completeWithMessage(userId, sessionId, message, action, null);
+    }
+
+    private Mono<Void> completeWithMessage(Long userId, String sessionId, SystemMessage message, AgentAction action, TokenUsageSummary tokenUsage) {
         String messageId = UUID.randomUUID().toString();
-        return sessionService.appendAssistantMessage(sessionId, messageId, message.diagnostic())
+        String meta = tokenUsage != null && tokenUsage.callCount() > 0
+                ? JSONObject.of("tokenUsage", tokenUsage).toJSONString() : null;
+        return sessionService.appendAssistantMessage(sessionId, messageId, message.diagnostic(), meta)
                 .doOnSuccess(ignored -> eventEmitter.emit(userId, AgentEvent.taskComplete(sessionId, messageId,
-                        message.diagnostic(), action).withSystemMessage(message)));
+                        message.diagnostic(), action).withSystemMessage(message)
+                        .withTokenUsage(tokenUsage != null && tokenUsage.callCount() > 0 ? tokenUsage : null)));
     }
 
     /**
@@ -2468,7 +2562,7 @@ public class CreationAgentOrchestrator {
         if (request == null || !supports(request.entrySource())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidAgentEntry"));
         }
-        if (!isCanvasQuestionResume(request) && !StringUtils.hasText(request.message())) {
+        if (!isQuestionResume(request) && !isVideoUpscalePageRequest(request) && !StringUtils.hasText(request.message())) {
             throw new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.userMessageIsRequired"));
         }
         boolean hasSkillPayload = StringUtils.hasText(request.skillId())
@@ -2484,21 +2578,6 @@ public class CreationAgentOrchestrator {
                 && !"imagePage".equals(request.entrySource()) && !"videoPage".equals(request.entrySource())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.chatModeOnlySupportsCreationPages"));
         }
-    }
-
-    /**
-     * 把短剧请求交给专用处理器，图片、视频和画布仍走原编排。
-     *
-     * @param request 已领取的短剧请求
-     * @return 执行完成信号
-     */
-    private Mono<Void> executeDramaRequest(CreationAgentRequest request) {
-        com.novanovastudio.service.DramaAgentService dramaAgentService = dramaAgentServices == null ? null : dramaAgentServices.getIfAvailable();
-        if (dramaAgentService == null) {
-            return finishClaimedRequest(request, "failed", "短剧处理器未就绪", null,
-                    SystemMessage.of("system.executionFailed", "短剧处理器未就绪"));
-        }
-        return dramaAgentService.executeRunning(request);
     }
 
     /**

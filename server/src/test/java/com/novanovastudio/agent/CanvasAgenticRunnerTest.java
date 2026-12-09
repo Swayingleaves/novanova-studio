@@ -105,6 +105,10 @@ class CanvasAgenticRunnerTest {
 
         AgentScopeModelFactory modelFactory = Mockito.mock(AgentScopeModelFactory.class);
         Mockito.when(modelFactory.defaultTextModel()).thenReturn(Mono.just(fakeModel));
+        Mockito.when(modelFactory.resolveBillableTextModel(Mockito.any(), Mockito.any()))
+                .thenReturn(Mono.just(new AgentScopeModelFactory.TextModelSelection(
+                        fakeModel, "model-config", "fake-thinking-model", "模型", "openai",
+                        java.math.BigDecimal.ZERO, 0L)));
 
         SystemPromptTemplateService promptService = Mockito.mock(SystemPromptTemplateService.class);
         Mockito.when(promptService.get(PromptTemplateType.AGENT_CANVAS)).thenReturn("你是画布助手");
@@ -130,6 +134,11 @@ class CanvasAgenticRunnerTest {
                     return Mono.empty();
                 });
         Mockito.when(sessionService.appendAssistantMessage(Mockito.anyString(), Mockito.anyString(), Mockito.anyString()))
+                .thenAnswer(inv -> {
+                    assistantReplies.add(inv.getArgument(2));
+                    return Mono.empty();
+                });
+        Mockito.when(sessionService.appendAssistantMessage(Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.any()))
                 .thenAnswer(inv -> {
                     assistantReplies.add(inv.getArgument(2));
                     return Mono.empty();
@@ -583,6 +592,10 @@ class CanvasAgenticRunnerTest {
     private static TestHarness newHarness(Model fakeModel, PersistenceService persistenceService) {
         AgentScopeModelFactory modelFactory = Mockito.mock(AgentScopeModelFactory.class);
         Mockito.when(modelFactory.defaultTextModel()).thenReturn(Mono.just(fakeModel));
+        Mockito.when(modelFactory.resolveBillableTextModel(Mockito.any(), Mockito.any()))
+                .thenReturn(Mono.just(new AgentScopeModelFactory.TextModelSelection(
+                        fakeModel, "model-config", "fake-thinking-model", "模型", "openai",
+                        java.math.BigDecimal.ZERO, 0L)));
 
         SystemPromptTemplateService promptService = Mockito.mock(SystemPromptTemplateService.class);
         Mockito.when(promptService.get(PromptTemplateType.AGENT_CANVAS)).thenReturn("你是画布助手");
@@ -598,6 +611,8 @@ class CanvasAgenticRunnerTest {
         Mockito.when(sessionService.updateSessionTimeline(Mockito.anyLong(), Mockito.anyString(), Mockito.anyList()))
                 .thenReturn(Mono.empty());
         Mockito.when(sessionService.appendAssistantMessage(Mockito.anyString(), Mockito.anyString(), Mockito.anyString()))
+                .thenReturn(Mono.empty());
+        Mockito.when(sessionService.appendAssistantMessage(Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.any()))
                 .thenReturn(Mono.empty());
 
         AgentWorkspaceDocRepository docRepo = Mockito.mock(AgentWorkspaceDocRepository.class);

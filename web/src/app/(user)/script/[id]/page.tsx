@@ -49,10 +49,10 @@ const getNavigationGroups = (translate = translateMessage): Array<{ label: strin
 ]);
 
 /**
- * 右侧常驻「AI剧本助手」的区块：只有带AI动作的创作页面才占这一栏。
- * 版本记录、原文、故事知识库、小说改编没有AI动作，不显示助手，也不占宽度。
+ * 右侧常驻「Nana助手」的区块：剧本各创作页与小说三板块（原文、世界知识库、小说拆解）统一接入，
+ * 仅「版本记录」只读对比页不占助手栏宽度。
  */
-const AI_PANEL_SECTIONS: ScriptWorkspaceSection[] = ["episodes", "overview", "outline", "characters", "world"];
+const AI_PANEL_SECTIONS: ScriptWorkspaceSection[] = ["episodes", "overview", "outline", "characters", "world", "source", "storyBible", "adaptation"];
 
 const getSaveLabels = (translate = translateMessage) => ({ idle: translate("script.unchanged"), dirty: translate("script.unsavedChanges"), saving: translate("script.saving"), saved: translate("script.saved"), error: translate("script.saveFailed"), conflict: translate("script.versionConflict") });
 

@@ -13,6 +13,7 @@ import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.ComicDramaDtos;
 import com.novanovastudio.dto.ScriptDtos;
 import com.novanovastudio.dto.StoryboardDtos;
+import com.novanovastudio.dto.TokenUsageSummary;
 import com.novanovastudio.repository.ComicDramaRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.storage.MediaAccessService;
@@ -61,9 +62,6 @@ public class ComicDramaService {
 
     /** 既有分镜Agent服务。 */
     private final StoryboardAgentService storyboardAgentService;
-
-    /** 漫剧最终提示词独立定价。 */
-    private final ComicDramaFinalPromptPricingService finalPromptPricingService;
 
     /** 既有AI任务服务。 */
     private final AiTaskService aiTaskService;
@@ -544,7 +542,7 @@ public class ComicDramaService {
     }
 
     /**
-     * 复用分镜提示词Agent生成新的待确认提示词版本。
+     * 复用分镜Agent生成新的待确认提示词版本（按Token实时计费）。
      *
      * @param request 提示词合成请求
      * @return 新提示词草稿版本
@@ -556,22 +554,26 @@ public class ComicDramaService {
         return currentUserProvider.currentUserId().flatMap(userId -> requireProject(userId, request.projectId())
                 .then(repository.getShot(request.projectId(), request.shotId()).switchIfEmpty(notFound("镜头不存在")))
                 .flatMap(shot -> repository.getSettings(request.projectId())
-                        .flatMap(settings -> finalPromptPricingService.prepare(request.model(), request.expectedPricingRevision())
-                                .flatMap(pricing -> composeShotPrompt(request.projectId(), shot, settings, pricing))))
-                .flatMap(item -> transactionalOperator.transactional(Mono.defer(() -> repository.nextPromptVersion(request.projectId(), item.shotId()).flatMap(versionNumber -> {
-                    ComicDramaDtos.PromptVersion prompt = new ComicDramaDtos.PromptVersion(id(), item.shotId(), versionNumber,
-                            "ai", item.prompt(), item.snapshot(), request.model(), item.credits(), "draft", OffsetDateTime.now());
-                    return repository.createPromptVersion(request.projectId(), prompt).thenReturn(prompt);
-                }))).onErrorResume(error -> refundComposedPrompts(List.of(item), error))));
+                        .flatMap(settings -> composeShotPrompt(request.projectId(), shot, settings, request.model())))
+                .flatMap(item -> {
+                    if (item.prompt() == null) {
+                        return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, item.failureReason()));
+                    }
+                    return transactionalOperator.transactional(Mono.defer(() -> repository.nextPromptVersion(request.projectId(), item.shotId()).flatMap(versionNumber -> {
+                        ComicDramaDtos.PromptVersion prompt = new ComicDramaDtos.PromptVersion(id(), item.shotId(), versionNumber,
+                                "ai", item.prompt(), item.snapshot(), request.model(), item.credits(), "draft", OffsetDateTime.now());
+                        return repository.createPromptVersion(request.projectId(), prompt).thenReturn(prompt);
+                    })));
+                }));
     }
 
     /**
-     * 批量合成镜头最终提示词：并发请求模型，成功结果统一在一个事务里采用为最新版本。
+     * 批量合成镜头最终提示词：并发请求模型并按每次调用Token实时结算，成功结果统一在一个事务里采用为最新版本。
      *
      * <p>并发只覆盖模型调用与输入加载，版本号生成和写库保持串行，避免同一项目的修订号互相覆盖。</p>
      *
      * @param request 批量合成请求
-     * @return 已采用的提示词版本、失败镜头与实际扣费
+     * @return 已采用的提示词版本、失败镜头、实际扣费与Token消耗
      */
     public Mono<ComicDramaDtos.ComposePromptsResult> composePrompts(ComicDramaDtos.ComposePromptsRequest request) {
         if (!request.confirmed()) {
@@ -595,31 +597,28 @@ public class ComicDramaService {
                             }
                             log.info("开始批量合成漫剧镜头提示词: projectId={}, shotCount={}, concurrency={}",
                                     request.projectId(), targets.size(), concurrency);
-                            return finalPromptPricingService.prepare(request.model(), request.expectedPricingRevision()).flatMap(pricing -> Flux.fromIterable(targets)
-                                    .flatMap(shot -> composeShotPrompt(request.projectId(), shot, tuple.getT1(), pricing)
+                            return Flux.fromIterable(targets)
+                                    .flatMap(shot -> composeShotPrompt(request.projectId(), shot, tuple.getT1(), request.model())
                                             .subscribeOn(Schedulers.boundedElastic())
                                             .onErrorResume(error -> {
+                                                if (CreditService.isInsufficientCreditsError(error)) {
+                                                    return Mono.error(error);
+                                                }
                                                 log.warn("漫剧镜头提示词合成失败: projectId={}, shotId={}, reason={}",
                                                         request.projectId(), shot.id(), error.getMessage());
                                                 return Mono.just(ComposedShotPrompt.failed(shot.id(), error.getMessage()));
                                             }), concurrency)
                                     .collectList()
                                     .flatMap(results -> persistComposedPrompts(userId, request.projectId(),
-                                            request.expectedRevision(), request.model(), results)));
+                                            request.expectedRevision(), request.model(), results));
                         }));
     }
 
     /**
-     * 为单个镜头合成最终提示词，复用既有分镜提示词Agent完成校验与计费。
-     *
-     * @param projectId 项目标识
-     * @param shot 镜头
-     * @param settings 项目生产设置
-     * @param pricing 本次请求共用的模型与价格快照
-     * @return 单镜头合成产物
+     * 为单个镜头合成最终提示词，复用既有分镜提示词Agent完成校验与按Token实时计费。
      */
     private Mono<ComposedShotPrompt> composeShotPrompt(String projectId, ComicDramaDtos.Shot shot,
-                                                       ComicDramaDtos.ProductionSettings settings, ComicDramaFinalPromptPricingService.PreparedPricing pricing) {
+                                                       ComicDramaDtos.ProductionSettings settings, String modelValue) {
         Mono<String> scriptText = StringUtils.hasText(shot.sourceScriptExcerpt())
                 ? Mono.just(shot.sourceScriptExcerpt())
                 : repository.getShotGenerationSource(projectId, shot.sourceEpisodeId(), shot.sourceSceneId())
@@ -637,9 +636,9 @@ public class ComicDramaService {
                         shot.dialogueVoiceover(), shot.soundDescription(), shot.cameraMovement(), "",
                         assets.stream().map(StoryboardDtos.StoryboardAsset::id).toList());
                 StoryboardDtos.ComposePromptsRequest agentRequest = new StoryboardDtos.ComposePromptsRequest(
-                        script, buildComposeInstruction(shot), settings.visualStyle(), pricing.model().modelValue(), List.of(agentShot), assets);
+                        script, buildComposeInstruction(shot), settings.visualStyle(), modelValue, List.of(agentShot), assets);
                 String operationId = id();
-                return storyboardAgentService.composePrompts(agentRequest, pricing.model(), pricing.credits(), operationId)
+                return storyboardAgentService.composePrompts(agentRequest, operationId)
                         .flatMap(response -> Mono.fromCallable(() -> {
                             JSONObject source = new JSONObject();
                             source.put("shot", shot);
@@ -647,25 +646,20 @@ public class ComicDramaService {
                             String finalPrompt = ensureSubtitleInFinalPrompt(response.prompts().getFirst().finalPrompt(), shot);
                             JSONObject snapshot = ComicDramaPromptReferences.snapshot(
                                     finalPrompt, inputs.getT2(), source);
+                            BigDecimal chargedCredits = response.chargedCredits() == null
+                                    ? BigDecimal.ZERO : response.chargedCredits();
+                            TokenUsageSummary usage = response.tokenUsage() == null
+                                    ? TokenUsageSummary.empty() : response.tokenUsage();
                             return new ComposedShotPrompt(shot.id(), shot, settings,
                                     ComicDramaPromptReferences.fullPrompt(snapshot), snapshot,
-                                    pricing.credits(), operationId, pricing.model().ownerTeamId(), "");
-                        }).onErrorResume(error -> refundComposedPrompts(List.of(new ComposedShotPrompt(
-                                shot.id(), shot, settings, null, null, pricing.credits(), operationId,
-                                pricing.model().ownerTeamId(), "")), error)));
+                                    chargedCredits, usage, "");
+                        }));
             });
         });
     }
 
     /**
      * 把并发合成成功的镜头统一写成已采用版本，并只推进一次项目修订号。
-     *
-     * @param userId 当前用户ID
-     * @param projectId 项目标识
-     * @param expectedRevision 期望的项目修订号
-     * @param model 提示词模型
-     * @param results 并发合成结果，失败项提示词为空
-     * @return 批量合成结果
      */
     private Mono<ComicDramaDtos.ComposePromptsResult> persistComposedPrompts(Long userId, String projectId,
                                                                             long expectedRevision, String model,
@@ -677,8 +671,10 @@ public class ComicDramaService {
                 .filter(StringUtils::hasText).findFirst().orElse("");
         BigDecimal credits = composed.stream().map(ComposedShotPrompt::credits)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
+        TokenUsageSummary totalUsage = mergeTokenUsages(composed);
         if (composed.isEmpty()) {
-            return Mono.just(new ComicDramaDtos.ComposePromptsResult(List.of(), failedShotIds, failureMessage, credits));
+            return Mono.just(new ComicDramaDtos.ComposePromptsResult(
+                    List.of(), failedShotIds, failureMessage, credits, totalUsage));
         }
         return transactionalOperator.transactional(Flux.fromIterable(composed)
                 .concatMap(item -> repository.nextPromptVersion(projectId, item.shotId()).flatMap(versionNumber -> {
@@ -705,41 +701,43 @@ public class ComicDramaService {
                         .then(repository.refreshProjectProductionStatus(projectId))
                         .thenReturn(prompts))
         ).map(prompts -> new ComicDramaDtos.ComposePromptsResult(
-                prompts.stream().map(ComicDramaDtos.PromptVersion::shotId).toList(), failedShotIds, failureMessage, credits))
-                // 事务已回滚后再退还原钱包，避免退款随业务事务一起回滚。
-                .onErrorResume(error -> refundComposedPrompts(composed, error));
+                prompts.stream().map(ComicDramaDtos.PromptVersion::shotId).toList(),
+                failedShotIds, failureMessage, credits, totalUsage));
     }
 
-    /**
-     * 生成产物转换或写库失败时退还原操作扣费，并保留原始异常。
-     * @param composed 已成功调用模型并扣费的镜头
-     * @param error 原始业务异常
-     * @param <T> 原流程返回类型
-     * @return 完成全部退款后传播原始异常
-     */
-    private <T> Mono<T> refundComposedPrompts(List<ComposedShotPrompt> composed, Throwable error) {
-        log.error("漫剧提示词产物处理失败，退还已扣积分: shotCount={}", composed.size(), error);
-        return Flux.fromIterable(composed)
-                .concatMapDelayError(item -> storyboardAgentService.refundPromptComposition(
-                        item.operationId(), item.credits(), item.ownerTeamId()), true, 1)
-                .then()
-                .onErrorResume(refundError -> {
-                    log.error("漫剧提示词产物处理失败后的退款异常", refundError);
-                    error.addSuppressed(refundError);
-                    return Mono.error(error);
-                })
-                .then(Mono.error(error));
+    private TokenUsageSummary mergeTokenUsages(List<ComposedShotPrompt> items) {
+        long input = 0L;
+        long output = 0L;
+        long cached = 0L;
+        int calls = 0;
+        boolean estimated = false;
+        BigDecimal credits = BigDecimal.ZERO;
+        for (ComposedShotPrompt item : items) {
+            TokenUsageSummary usage = item.tokenUsage();
+            if (usage == null) {
+                continue;
+            }
+            input += usage.inputTokens();
+            output += usage.outputTokens();
+            cached += usage.cachedTokens();
+            calls += usage.callCount();
+            estimated = estimated || usage.estimated();
+            if (usage.consumedCredits() != null) {
+                credits = credits.add(usage.consumedCredits());
+            }
+        }
+        return new TokenUsageSummary(input, output, cached, input + output, calls, estimated, CreditAmounts.of(credits));
     }
 
     /** 单镜头批量合成产物；失败时提示词为空并记录失败原因，版本号统一在写库阶段生成。 */
     private record ComposedShotPrompt(String shotId, ComicDramaDtos.Shot shot,
                                       ComicDramaDtos.ProductionSettings settings, String prompt,
-                                      JSONObject snapshot, BigDecimal credits, String operationId,
-                                      long ownerTeamId, String failureReason) {
+                                      JSONObject snapshot, BigDecimal credits,
+                                      TokenUsageSummary tokenUsage, String failureReason) {
 
         /** 构造失败产物。 */
         private static ComposedShotPrompt failed(String shotId, String reason) {
-            return new ComposedShotPrompt(shotId, null, null, null, null, BigDecimal.ZERO, null, 0L, reason);
+            return new ComposedShotPrompt(shotId, null, null, null, null, BigDecimal.ZERO, TokenUsageSummary.empty(), reason);
         }
     }
 
@@ -845,18 +843,25 @@ public class ComicDramaService {
         return currentUserProvider.currentUserId().flatMap(userId -> requireProject(userId, request.projectId())
                 .thenMany(Flux.fromIterable(request.targetIds())
                         .concatMap(targetId -> prepareSingleGeneration(request, targetId, mediaType))).collectList()
-                .flatMap(plans -> quoteGenerationPlans(request, plans, mediaType).then(transactionalOperator.transactional(
-                                requireProjectRevision(userId, request.projectId(), request.expectedRevision())
-                                        .then(advance(userId, request.projectId(), request.expectedRevision()))
-                                         .thenMany(Flux.fromIterable(plans)
-                                                 .concatMap(plan -> repository.createMediaResult(request.projectId(), plan.media())))
-                                         .then(repository.refreshProjectProductionStatus(request.projectId()))
-                                         .then())
-                        .thenMany(Flux.fromIterable(plans)
-                                .concatMap(plan -> executeSingleGeneration(request, plan, mediaType)))
-                        .collectList()
-                        .flatMap(results -> Flux.fromIterable(results).concatMap(this::signedMediaResult).collectList()
-                                .map(items -> new ComicDramaDtos.GenerationTaskResult(items, items.size()))))));
+                .flatMap(plans -> quoteGenerationPlansByMediaId(request, plans, mediaType)
+                        .flatMap(quotedByMediaId -> transactionalOperator.transactional(
+                                        requireProjectRevision(userId, request.projectId(), request.expectedRevision())
+                                                .then(advance(userId, request.projectId(), request.expectedRevision()))
+                                                .thenMany(Flux.fromIterable(plans)
+                                                        .concatMap(plan -> repository.createMediaResult(request.projectId(), plan.media())))
+                                                .then(repository.refreshProjectProductionStatus(request.projectId()))
+                                                .then())
+                                .thenMany(Flux.fromIterable(plans)
+                                        .concatMap(plan -> executeSingleGeneration(request, plan, mediaType)))
+                                .collectList()
+                                .flatMap(results -> Flux.fromIterable(results).concatMap(this::signedMediaResult).collectList()
+                                        .map(items -> {
+                                            BigDecimal chargedCredits = items.stream()
+                                                    .filter(item -> !"failed".equals(item.status()))
+                                                    .map(item -> quotedByMediaId.getOrDefault(item.id(), BigDecimal.ZERO))
+                                                    .reduce(BigDecimal.ZERO, (total, amount) -> CreditAmounts.of(total.add(amount)));
+                                            return new ComicDramaDtos.GenerationTaskResult(items, items.size(), chargedCredits);
+                                        })))));
     }
 
     /** 查询项目媒体任务与结果。 */
@@ -1412,9 +1417,31 @@ public class ComicDramaService {
      */
     private Mono<BigDecimal> quoteGenerationPlans(ComicDramaDtos.CreateGenerationTaskRequest request,
             List<GenerationPlan> plans, String mediaType) {
+        return quoteGenerationPlansByMediaId(request, plans, mediaType)
+                .map(quoted -> quoted.values().stream()
+                        .reduce(BigDecimal.ZERO, (total, amount) -> CreditAmounts.of(total.add(amount))));
+    }
+
+    /**
+     * 按媒体记录标识分别报价并保留各子任务的预扣额度。
+     * @param request CreateGenerationTaskRequest 批量生成参数
+     * @param plans List 每个目标的实际素材计划
+     * @param mediaType String 媒体类型
+     * @return Mono<Map<String, BigDecimal>> 媒体记录ID到预扣额度的映射
+     */
+    private Mono<Map<String, BigDecimal>> quoteGenerationPlansByMediaId(ComicDramaDtos.CreateGenerationTaskRequest request,
+            List<GenerationPlan> plans, String mediaType) {
         return Flux.fromIterable(plans)
-                .concatMap(plan -> aiTaskService.quoteTaskCredits(generationTaskRequest(request, plan, mediaType)))
-                .reduce(BigDecimal.ZERO, (total, amount) -> CreditAmounts.of(total.add(amount)));
+                .concatMap(plan -> aiTaskService.quoteTaskCredits(generationTaskRequest(request, plan, mediaType))
+                        .map(amount -> Map.entry(plan.media().id(), amount == null ? BigDecimal.ZERO : CreditAmounts.of(amount))))
+                .collectList()
+                .map(entries -> {
+                    Map<String, BigDecimal> quoted = new LinkedHashMap<>();
+                    for (Map.Entry<String, BigDecimal> entry : entries) {
+                        quoted.merge(entry.getKey(), entry.getValue(), (a, b) -> CreditAmounts.of(a.add(b)));
+                    }
+                    return quoted;
+                });
     }
 
     /**

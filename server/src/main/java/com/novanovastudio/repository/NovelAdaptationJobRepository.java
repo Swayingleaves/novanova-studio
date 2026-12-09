@@ -110,6 +110,22 @@ public class NovelAdaptationJobRepository {
     }
 
     /**
+     * 按创建时间倒序列出项目最近 N 条指定阶段的任务，供助手流回显历史进度卡片。
+     *
+     * @param projectId String 项目标识
+     * @param phase     String 流水线阶段
+     * @param limit     int 返回条数上限
+     * @return Flux&lt;Job&gt; 最近任务列表（最新在前）
+     */
+    public Flux<Job> listRecentByPhase(String projectId, String phase, int limit) {
+        int clamped = Math.max(1, Math.min(50, limit));
+        return databaseClient.sql("SELECT " + COLUMNS + " FROM novel_adaptation_jobs WHERE project_id=:projectId AND phase=:phase "
+                        + "ORDER BY created_at DESC LIMIT :limit")
+                .bind("projectId", projectId).bind("phase", phase).bind("limit", clamped)
+                .map((row, metadata) -> mapJob(row)).all();
+    }
+
+    /**
      * 只更新已处理单元数，保留当前单元阶段名。
      * <p>
      * 进度写入不能顺带改写阶段：同一阶段内各分集的单元阶段名一致，但写入时点可能晚于阶段推进，
@@ -121,11 +137,26 @@ public class NovelAdaptationJobRepository {
      * @return Mono&lt;Void&gt; 更新结果
      */
     public Mono<Void> progress(String jobId, int processedUnits, int totalUnits) {
-        return databaseClient.sql("UPDATE novel_adaptation_jobs SET processed_units=:processedUnits,"
-                        + "total_units=:totalUnits,settled_calls=:processedUnits,updated_at=CURRENT_TIMESTAMP "
+        return databaseClient.sql("UPDATE novel_adaptation_jobs SET processed_units=GREATEST(processed_units,:processedUnits),"
+                        + "total_units=:totalUnits,settled_calls=GREATEST(settled_calls,:processedUnits),updated_at=CURRENT_TIMESTAMP "
                         + "WHERE id=:id AND status='running'")
                 .bind("id", jobId).bind("processedUnits", processedUnits).bind("totalUnits", totalUnits)
                 .fetch().rowsUpdated().then();
+    }
+
+    /**
+     * 累加任务实际消耗积分（Token 实时结算回调使用）。
+     *
+     * @param jobId String 任务标识
+     * @param delta BigDecimal 本次实扣积分增量
+     * @return Mono&lt;Void&gt; 更新结果
+     */
+    public Mono<Void> addCredits(String jobId, BigDecimal delta) {
+        if (delta == null || delta.compareTo(BigDecimal.ZERO) <= 0) {
+            return Mono.empty();
+        }
+        return databaseClient.sql("UPDATE novel_adaptation_jobs SET credits = credits + :delta, updated_at = CURRENT_TIMESTAMP WHERE id = :id")
+                .bind("delta", delta).bind("id", jobId).fetch().rowsUpdated().then();
     }
 
     /**
@@ -154,24 +185,27 @@ public class NovelAdaptationJobRepository {
     }
 
     /**
-     * 读取项目当前未结束的任务，包含等待人工确认的阶段。
+     * 读取项目当前未结束的全书改编任务（排除逐集正文阶段），包含等待人工确认的阶段。
      *
      * @param projectId String 项目标识
      * @return Mono<Job> 活跃任务
      */
     public Mono<Job> findActive(String projectId) {
+        // phase='bodies' 属于逐集正文批量任务，由 EpisodeBodiesService.findLatestByPhase 独立查询。
         return databaseClient.sql("SELECT " + COLUMNS + " FROM novel_adaptation_jobs WHERE project_id=:projectId "
-                        + "AND status IN ('queued','running','awaiting') ORDER BY created_at DESC LIMIT 1")
+                        + "AND phase<>'bodies' AND status IN ('queued','running','awaiting') ORDER BY created_at DESC LIMIT 1")
                 .bind("projectId", projectId).map((row, metadata) -> mapJob(row)).one();
     }
 
     /**
-     * 优先读取进行中的任务，否则读取最近任务，保证失败卡片刷新后仍可恢复。
+     * 优先读取进行中的全书改编任务（排除逐集正文阶段），否则读取最近任务，保证失败卡片刷新后仍可恢复。
      * @param projectId String 项目标识
      * @return Mono&lt;Job&gt; 当前或最近任务
      */
     public Mono<Job> findLatest(String projectId) {
+        // phase='bodies' 属于逐集正文批量任务，避免在生成正文时把全书改编进度退回「确认集数」。
         return databaseClient.sql("SELECT " + COLUMNS + " FROM novel_adaptation_jobs WHERE project_id=:projectId "
+                        + "AND phase<>'bodies' "
                         + "ORDER BY CASE WHEN status IN ('queued','running','awaiting') THEN 0 ELSE 1 END,created_at DESC LIMIT 1")
                 .bind("projectId", projectId).map((row, metadata) -> mapJob(row)).one();
     }
@@ -255,7 +289,7 @@ public class NovelAdaptationJobRepository {
      */
     public Mono<Void> updateProgress(String jobId, String phase, String stage, int processedUnits, int totalUnits) {
         return databaseClient.sql("UPDATE novel_adaptation_jobs SET phase=:phase,stage=:stage,"
-                        + "processed_units=:processedUnits,total_units=:totalUnits,settled_calls=:processedUnits,updated_at=CURRENT_TIMESTAMP "
+                        + "processed_units=GREATEST(processed_units,:processedUnits),total_units=:totalUnits,settled_calls=GREATEST(settled_calls,:processedUnits),updated_at=CURRENT_TIMESTAMP "
                         + "WHERE id=:id AND status='running'")
                 .bind("id", jobId).bind("phase", phase).bind("stage", stage)
                 .bind("processedUnits", processedUnits).bind("totalUnits", totalUnits)

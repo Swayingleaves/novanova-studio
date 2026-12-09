@@ -78,3 +78,36 @@ test("没有生成任务的业务操作流水用原因说明来源并隐藏内�
     assert.equal(creditTransactionDetail("task_charge", null, null, "无格式说明"), "无格式说明");
     assert.equal(creditTransactionDetail("task_charge", null, null, null), "");
 });
+
+test("Token扣费流水支持文本类型、来源与Token估算明细", () => {
+    assert.equal(creditTransactionTypeLabel("token_charge"), "Token 消耗");
+    assert.equal(generationSourceLabel("script"), "剧本创作");
+    assert.equal(generationSourceLabel("comicDrama"), "漫剧创作");
+    assert.deepEqual(normalizeGenerationDistribution([
+        { name: "text", consumedCredits: 3 },
+        { name: "image", consumedCredits: 6 },
+    ]), [
+        { name: "图片生成", value: 6 },
+        { name: "文本 / Agent", value: 3 },
+    ]);
+    assert.equal(
+        creditTransactionDetail("token_charge", "text", "deepseek-chat", "剧本生成", {
+            inputTokens: 1200,
+            outputTokens: 350,
+            cachedTokens: 200,
+            tokenEstimated: true,
+            generationSource: "script",
+        }),
+        "文本 / Agent · 剧本创作 · deepseek-chat（输入 1,200 / 输出 350 / 缓存 200 · 估算）",
+    );
+    assert.equal(
+        creditTransactionDetail("token_charge", "text", "deepseek-chat", "画布Agent对话（共 6 次调用，输入 15000 / 输出 3200 / 缓存 10000 tokens）", {
+            inputTokens: 15000,
+            outputTokens: 3200,
+            cachedTokens: 10000,
+            tokenEstimated: false,
+            generationSource: "canvas",
+        }),
+        "文本 / Agent · 无限画布 · deepseek-chat（共 6 次调用 / 输入 15,000 / 输出 3,200 / 缓存 10,000）",
+    );
+});

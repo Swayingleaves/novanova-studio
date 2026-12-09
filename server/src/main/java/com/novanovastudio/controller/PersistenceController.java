@@ -13,6 +13,8 @@ import com.novanovastudio.dto.InvitationDtos;
 import com.novanovastudio.dto.PersistenceDtos;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.TimeoutDtos;
+import com.novanovastudio.ai.AudioClipService;
+import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.security.RequireRole;
 import com.novanovastudio.service.CheckInService;
 import com.novanovastudio.service.CreditService;
@@ -55,6 +57,12 @@ public class PersistenceController {
 
     /** 超时设置服务 */
     private final TimeoutSettingsService timeoutSettingsService;
+
+    /** 音频裁剪服务 */
+    private final AudioClipService audioClipService;
+
+    /** 当前用户解析器 */
+    private final CurrentUserProvider currentUserProvider;
 
     /**
      * 查询积分设置。
@@ -479,7 +487,7 @@ public class PersistenceController {
     }
 
     /**
-     * 将当前用户登记的远程媒体转存到默认对象存储。
+     * 将当前用户的远程媒体转存到默认对象存储。
      *
      * @param request TransferRemoteMediaRequest 媒体存储键请求
      * @return Mono<ApiResponse<UploadedMediaResponse>> 转存后的媒体信息
@@ -488,6 +496,20 @@ public class PersistenceController {
     public Mono<ApiResponse<PersistenceDtos.UploadedMediaResponse>> uploadRemoteMediaToObjectStorage(
             @Valid @RequestBody PersistenceDtos.TransferRemoteMediaRequest request) {
         return persistenceService.uploadRemoteMediaToObjectStorage(request.storageKey()).map(ApiResponse::ok);
+    }
+
+    /**
+     * 按起止区间裁剪当前用户的音频媒体，并生成独立的可保存音频文件。
+     *
+     * @param request ClipAudioRequest 音频裁剪请求
+     * @return Mono<ApiResponse<UploadedMediaResponse>> 裁剪后的独立音频媒体信息
+     */
+    @PostMapping("/media/clipAudio")
+    public Mono<ApiResponse<PersistenceDtos.UploadedMediaResponse>> clipAudio(
+            @Valid @RequestBody PersistenceDtos.ClipAudioRequest request) {
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> audioClipService.clipAudio(userId, request.storageKey(), request.trimStartMs(), request.trimEndMs()))
+                .map(ApiResponse::ok);
     }
 
     /**

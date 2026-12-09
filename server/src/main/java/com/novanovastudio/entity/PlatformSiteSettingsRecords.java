@@ -1,0 +1,56 @@
+package com.novanovastudio.entity;
+
+import java.time.OffsetDateTime;
+import lombok.Data;
+
+/**
+ * 平台站点配置实体集合。
+ *
+ * @author   zhenglin.cn.cq@gmail.com
+ * @date     2026-12-07 17:45:00
+ */
+public final class PlatformSiteSettingsRecords {
+
+    private PlatformSiteSettingsRecords() {
+    }
+
+    /**
+     * 平台站点配置记录。
+     */
+    @Data
+    public static class SiteSettingsRecord {
+
+        /** 发卡网站地址 */
+        private String creditStoreUrl;
+
+        /** 平台品牌名称 */
+        private String brandName;
+
+        /** 平台品牌图标地址 */
+        private String brandLogoUrl;
+
+        /** 平台品牌简介/副标题 */
+        private String brandIntroduction;
+
+        /** 页头展示的项目 GitHub 仓库地址 */
+        private String githubUrl;
+
+        /** 前端首页页脚展示的 ICP 备案号 */
+        private String icpRecordNumber;
+
+        /** 前端首页页脚左侧品牌文案 */
+        private String footerBrandText;
+
+        /** 前端首页页脚右侧版权文案 */
+        private String footerCopyrightText;
+
+        /** 前端首页页脚自定义链接分组 JSON 数组 */
+        private String footerLinkGroupsJson;
+
+        /** 创建时间 */
+        private OffsetDateTime createdAt;
+
+        /** 更新时间 */
+        private OffsetDateTime updatedAt;
+    }
+}

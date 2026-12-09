@@ -182,7 +182,30 @@ public class AgentController {
     }
 
     /**
-     * 提交画布 ask_user_questions 多步提问回答，从挂起断点唤醒继续执行。
+     * 查询通用 Agent 会话的持久化状态（时间线事件及挂起的多步提问卡片，不自动新建会话）。
+     *
+     * @param sessionId String 会话标识
+     * @return Mono<ApiResponse<CanvasAgentStateResponse>> 会话状态
+     */
+    @GetMapping("/getSessionState")
+    public Mono<ApiResponse<CanvasAgentStateResponse>> getSessionState(@RequestParam String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, "会话标识不能为空"));
+        }
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> teamTaskScopeService.requireSessionAccess(userId, sessionId)
+                        .then(agentSessionService.findSession(userId, sessionId)
+                                .onErrorResume(err -> Mono.empty())))
+                .map(session -> {
+                    List<AgentTimelineItem> timeline = session.timeline() == null ? List.of() : session.timeline();
+                    Map<String, Object> suspendedQuestion = parseSuspendedQuestion(session.suspendedState());
+                    return ApiResponse.ok(new CanvasAgentStateResponse(timeline, List.of(), suspendedQuestion));
+                })
+                .defaultIfEmpty(ApiResponse.ok(new CanvasAgentStateResponse(List.of(), List.of(), null)));
+    }
+
+    /**
+     * 提交 ask_user_questions 多步提问回答，从挂起断点唤醒继续执行。
      *
      * @param request SubmitQuestionAnswersRequest 提问答案提交请求
      * @return Mono<ApiResponse<CreationAgentChatResponse>> 排队恢复状态
@@ -197,10 +220,13 @@ public class AgentController {
         payload.put("callId", request.callId() == null ? "" : request.callId());
         payload.put("skipped", Boolean.TRUE.equals(request.skipped()));
         payload.put("answers", request.answers() == null ? List.of() : request.answers());
+        String effectiveEntrySource = CreationEntrySource.supported(request.entrySource())
+                ? request.entrySource()
+                : CreationEntrySource.CANVAS;
 
         AgentChatRequest chatRequest = new AgentChatRequest(
                 request.sessionId(),
-                CreationEntrySource.CANVAS,
+                effectiveEntrySource,
                 "",
                 request.canvasSnapshot(),
                 List.of(),
@@ -215,8 +241,8 @@ public class AgentController {
                 request.approvalMode(),
                 null,
                 payload);
-        log.info("画布多步提问回答恢复: sessionId={}, callId={}, skipped={}",
-                request.sessionId(), request.callId(), Boolean.TRUE.equals(request.skipped()));
+        log.info("多步提问回答恢复: entrySource={}, sessionId={}, callId={}, skipped={}",
+                effectiveEntrySource, request.sessionId(), request.callId(), Boolean.TRUE.equals(request.skipped()));
         return currentUserProvider.currentUserId()
                 .flatMap(userId -> teamTaskScopeService.requireSessionAccess(userId, request.sessionId())
                         .then(creationAgentOrchestrator.submitQuestionAnswers(userId, chatRequest)))
@@ -228,8 +254,8 @@ public class AgentController {
             return null;
         }
         try {
-            CanvasAgenticRunner.SuspendedStateSnapshot snapshot =
-                    JSON.parseObject(suspendedJson, CanvasAgenticRunner.SuspendedStateSnapshot.class);
+            com.novanovastudio.agent.AgenticLoopRunner.SuspendedStateSnapshot snapshot =
+                    JSON.parseObject(suspendedJson, com.novanovastudio.agent.AgenticLoopRunner.SuspendedStateSnapshot.class);
             if (snapshot == null || snapshot.questions() == null || snapshot.questions().isEmpty()) {
                 return null;
             }
@@ -262,7 +288,8 @@ public class AgentController {
             CreationSettings creationSettings,
             String approvalMode,
             String skillId,
-            List<String> skillIds
+            List<String> skillIds,
+            String entrySource
     ) {
     }
 

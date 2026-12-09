@@ -7,6 +7,7 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.ai.AudioInputSupport;
+import com.novanovastudio.ai.ThinkingEffortSupport;
 import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationConstraintSupport;
 import com.alibaba.fastjson2.TypeReference;
@@ -16,6 +17,7 @@ import com.novanovastudio.ai.AiImageSizeSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.ai.VideoResolution;
 import com.novanovastudio.agent.AgentActivityService;
+import com.novanovastudio.common.CreditAmounts;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.common.ImageCompressor;
@@ -24,6 +26,8 @@ import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.ImageBillingConfiguration;
 import com.novanovastudio.dto.PersistenceDtos;
+import com.novanovastudio.dto.StoryBibleDtos;
+import com.novanovastudio.dto.TextBillingConfiguration;
 import com.novanovastudio.dto.VideoBillingConfiguration;
 import com.novanovastudio.entity.PersistenceRecords;
 import com.novanovastudio.repository.AiTaskRepository;
@@ -36,22 +40,27 @@ import com.novanovastudio.storage.ObjectStorageService;
 import com.novanovastudio.storage.VideoCoverExtractor;
 import com.novanovastudio.task.ModelTaskExecutionDispatcher;
 import java.io.InputStream;
+import java.net.URI;
 import java.net.URLConnection;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -83,6 +92,9 @@ public class PersistenceService {
 
     /** 按秒计费单位。 */
     private static final String CREDIT_UNIT_SECOND = "second";
+
+    /** 按百万Token计费单位。 */
+    private static final String CREDIT_UNIT_TOKEN = "token";
 
     /** 生成记录标题最大长度 */
     private static final int GENERATION_LOG_TITLE_MAX_LENGTH = 100;
@@ -284,12 +296,15 @@ public class PersistenceService {
                             request.modelType(), capabilities, request.videoBillingConfiguration());
                     ImageBillingConfiguration imageBillingConfiguration = normalizeImageBillingConfiguration(
                             request.modelType(), request.imageBillingConfiguration());
+                    TextBillingConfiguration textBillingConfiguration = normalizeTextBillingConfiguration(
+                            request.modelType(), request.textBillingConfiguration());
                     record.setCapabilities(JSON.toJSONString(capabilities));
                     AudioInputSupport.validateCapability(request.modelType(), capabilities);
                     record.setDefaultModel(false);
                     record.setEnabled(request.enabled() == null || request.enabled());
                     record.setSortOrder(request.sortOrder() == null ? 0 : request.sortOrder());
-                    record.setCreditCost("video".equals(request.modelType()) ? BigDecimal.ZERO : request.creditCost() == null ? BigDecimal.ZERO : request.creditCost());
+                    record.setCreditCost(("video".equals(request.modelType()) || "text".equals(request.modelType()))
+                            ? BigDecimal.ZERO : request.creditCost() == null ? BigDecimal.ZERO : request.creditCost());
                     record.setCreditUnit(videoBillingConfiguration == null
                             ? normalizeCreditUnit(request.modelType(), request.creditUnit())
                             : videoBillingConfiguration.billingUnit());
@@ -305,6 +320,7 @@ public class PersistenceService {
                     record.setCustomBodyParameters(JSON.toJSONString(customBodyParameters));
                     record.setVideoBillingConfiguration(videoBillingConfiguration == null ? null : JSON.toJSONString(videoBillingConfiguration));
                     record.setImageBillingConfiguration(imageBillingConfiguration == null ? null : JSON.toJSONString(imageBillingConfiguration));
+                    record.setTextBillingConfiguration(textBillingConfiguration == null ? null : JSON.toJSONString(textBillingConfiguration));
                     boolean isCustomModel = Boolean.TRUE.equals(request.isCustomModel());
                     record.setIsCustomModel(isCustomModel);
                     record.setCustomModelConfig(JSON.toJSONString(normalizeCustomModelConfig(request.modelType(), isCustomModel, capabilities, request.customModelConfig(), videoBillingConfiguration)));
@@ -346,12 +362,15 @@ public class PersistenceService {
                     // 图片价目表以请求为准，null 表示清空；前端保存时始终携带该字段。
                     ImageBillingConfiguration imageBillingConfiguration = normalizeImageBillingConfiguration(
                             request.modelType(), request.imageBillingConfiguration());
+                    TextBillingConfiguration textBillingConfiguration = normalizeTextBillingConfiguration(
+                            request.modelType(), request.textBillingConfiguration());
                     AudioInputSupport.validateCapability(request.modelType(), capabilities);
                     record.setModelType(request.modelType());
                     record.setCapabilities(JSON.toJSONString(capabilities));
                     record.setSortOrder(request.sortOrder() == null ? 0 : request.sortOrder());
                     record.setEnabled(enabled);
-                    record.setCreditCost("video".equals(request.modelType()) ? BigDecimal.ZERO : request.creditCost() == null ? BigDecimal.ZERO : request.creditCost());
+                    record.setCreditCost(("video".equals(request.modelType()) || "text".equals(request.modelType()))
+                            ? BigDecimal.ZERO : request.creditCost() == null ? BigDecimal.ZERO : request.creditCost());
                     record.setCreditUnit(videoBillingConfiguration == null
                             ? normalizeCreditUnit(request.modelType(), request.creditUnit())
                             : videoBillingConfiguration.billingUnit());
@@ -368,6 +387,7 @@ public class PersistenceService {
                     record.setCustomBodyParameters(JSON.toJSONString(customBodyParameters));
                     record.setVideoBillingConfiguration(videoBillingConfiguration == null ? null : JSON.toJSONString(videoBillingConfiguration));
                     record.setImageBillingConfiguration(imageBillingConfiguration == null ? null : JSON.toJSONString(imageBillingConfiguration));
+                    record.setTextBillingConfiguration(textBillingConfiguration == null ? null : JSON.toJSONString(textBillingConfiguration));
                     boolean isCustomModel = Boolean.TRUE.equals(request.isCustomModel());
                     record.setIsCustomModel(isCustomModel);
                     record.setCustomModelConfig(JSON.toJSONString(normalizeCustomModelConfig(request.modelType(), isCustomModel, capabilities, request.customModelConfig(), videoBillingConfiguration)));
@@ -533,7 +553,8 @@ public class PersistenceService {
                 parseImageBillingConfiguration(record.getImageBillingConfiguration()),
                 record.getEnabled() == null || Boolean.TRUE.equals(record.getEnabled()),
                 record.getDescription(),
-                successRateStats);
+                successRateStats,
+                "text".equals(record.getModelType()) ? parseTextBillingConfiguration(record.getTextBillingConfiguration()) : null);
     }
 
     /**
@@ -626,7 +647,8 @@ public class PersistenceService {
         }
         Map<String, Map<String, BigDecimal>> normalizedPrices = new LinkedHashMap<>();
         for (String mode : List.of(VideoGenerationMode.TEXT_TO_VIDEO, VideoGenerationMode.IMAGE_TO_VIDEO,
-                VideoGenerationMode.REFERENCE_TO_VIDEO, VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO)) {
+                VideoGenerationMode.REFERENCE_TO_VIDEO, VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO,
+                VideoGenerationMode.VIDEO_UPSCALE)) {
             Map<String, BigDecimal> prices = inputPrices.get(mode);
             Map<String, BigDecimal> normalizedModePrices = new LinkedHashMap<>();
             if (prices != null) {
@@ -749,6 +771,137 @@ public class PersistenceService {
     }
 
     /**
+     * 规范化文本模型按 Token 计费与故事知识库切批容量配置。
+     *
+     * @param modelType String 模型类型
+     * @param configuration TextBillingConfiguration 请求配置
+     * @return TextBillingConfiguration 规范化结果，非文本模型返回 null
+     */
+    private TextBillingConfiguration normalizeTextBillingConfiguration(String modelType, TextBillingConfiguration configuration) {
+        if (!"text".equals(modelType)) {
+            if (configuration != null) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "只有文本模型支持配置按Token计费规则");
+            }
+            return null;
+        }
+        if (configuration == null) {
+            return TextBillingConfiguration.zero();
+        }
+        BigDecimal inputRate = normalizeTokenCreditRate(configuration.inputCreditsPerMillion(), "输入Token单价");
+        BigDecimal outputRate = normalizeTokenCreditRate(configuration.outputCreditsPerMillion(), "输出Token单价");
+        BigDecimal cachedRate = configuration.cachedInputCreditsPerMillion() == null
+                ? null : normalizeTokenCreditRate(configuration.cachedInputCreditsPerMillion(), "缓存命中输入Token单价");
+        StoryBibleDtos.QuickConfiguration capacity = configuration.storyBibleCapacity() == null
+                ? null : StoryBibleSupport.validateQuickConfiguration(configuration.storyBibleCapacity());
+        TextBillingConfiguration.OffPeakPricing offPeakPricing =
+                normalizeOffPeakPricing(configuration.offPeakPricing());
+        return new TextBillingConfiguration(inputRate, outputRate, cachedRate, capacity, offPeakPricing);
+    }
+
+    /** 校验并规范化高级分时段计费配置；未启用时统一返回 null 保持存储整洁。 */
+    private TextBillingConfiguration.OffPeakPricing normalizeOffPeakPricing(
+            TextBillingConfiguration.OffPeakPricing raw) {
+        if (raw == null || !Boolean.TRUE.equals(raw.enabled())) {
+            return null;
+        }
+        String timezone = StringUtils.hasText(raw.timezone())
+                ? raw.timezone().trim()
+                : TextBillingConfiguration.OffPeakPricing.DEFAULT_TIMEZONE;
+        try {
+            ZoneId.of(timezone);
+        } catch (Exception exception) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "分时段计费时区无效: " + timezone);
+        }
+
+        Set<Integer> daySet = new TreeSet<>();
+        if (raw.peakDaysOfWeek() != null) {
+            for (Integer day : raw.peakDaysOfWeek()) {
+                if (day == null || day < 1 || day > 7) {
+                    throw new BusinessException(ErrorCode.PARAM_INVALID, "高峰星期配置仅支持 1(周一) 至 7(周日)");
+                }
+                daySet.add(day);
+            }
+        }
+
+        record ParsedWindow(int startMin, int endMin, TextBillingConfiguration.PeakWindow canonical) {}
+        List<ParsedWindow> parsedWindows = new ArrayList<>();
+        if (raw.peakWindows() != null) {
+            for (TextBillingConfiguration.PeakWindow window : raw.peakWindows()) {
+                if (window == null) {
+                    throw new BusinessException(ErrorCode.PARAM_INVALID, "高峰时间段格式无效，需满足 HH:mm 且结束时间晚于开始时间");
+                }
+                int startMin;
+                int endMin;
+                try {
+                    startMin = TextBillingConfiguration.PeakWindow.parseMinutes(window.start(), false);
+                    endMin = TextBillingConfiguration.PeakWindow.parseMinutes(window.end(), true);
+                } catch (IllegalArgumentException exception) {
+                    throw new BusinessException(
+                            ErrorCode.PARAM_INVALID,
+                            "高峰时间段格式无效，需满足 HH:mm 且结束时间晚于开始时间");
+                }
+                if (endMin <= startMin) {
+                    throw new BusinessException(
+                            ErrorCode.PARAM_INVALID,
+                            "高峰时间段格式无效，需满足 HH:mm 且结束时间晚于开始时间");
+                }
+                parsedWindows.add(new ParsedWindow(
+                        startMin,
+                        endMin,
+                        new TextBillingConfiguration.PeakWindow(
+                                TextBillingConfiguration.PeakWindow.formatMinutes(startMin),
+                                TextBillingConfiguration.PeakWindow.formatMinutes(endMin))));
+            }
+        }
+        parsedWindows.sort(Comparator.comparingInt(ParsedWindow::startMin).thenComparingInt(ParsedWindow::endMin));
+        Set<TextBillingConfiguration.PeakWindow> dedupedWindows = new LinkedHashSet<>();
+        for (ParsedWindow pw : parsedWindows) {
+            dedupedWindows.add(pw.canonical());
+        }
+
+        BigDecimal offPeakInput = normalizeTokenCreditRate(raw.inputCreditsPerMillion(), "空闲时段输入Token单价");
+        BigDecimal offPeakOutput = normalizeTokenCreditRate(raw.outputCreditsPerMillion(), "空闲时段输出Token单价");
+        BigDecimal offPeakCached = raw.cachedInputCreditsPerMillion() == null
+                ? null
+                : normalizeTokenCreditRate(raw.cachedInputCreditsPerMillion(), "空闲时段缓存命中输入Token单价");
+        return new TextBillingConfiguration.OffPeakPricing(
+                true,
+                timezone,
+                List.copyOf(daySet),
+                List.copyOf(dedupedWindows),
+                offPeakInput,
+                offPeakOutput,
+                offPeakCached);
+    }
+
+    /** 校验单个 Token 百万单价为非负且最多六位小数。 */
+    private BigDecimal normalizeTokenCreditRate(BigDecimal rate, String label) {
+        if (rate == null) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal scaled = CreditAmounts.of(rate);
+        if (scaled.compareTo(BigDecimal.ZERO) < 0) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, label + "不能小于0");
+        }
+        return scaled;
+    }
+
+    /**
+     * 解析数据库保存的文本模型 Token 计费配置。
+     *
+     * @param value String JSON配置文本
+     * @return TextBillingConfiguration 解析后的配置，未配置时返回 null
+     */
+    private TextBillingConfiguration parseTextBillingConfiguration(String value) {
+        if (!StringUtils.hasText(value) || "null".equals(value.trim())) return null;
+        try {
+            return JSON.parseObject(value, TextBillingConfiguration.class);
+        } catch (Exception exception) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "文本模型按Token计费配置格式无效");
+        }
+    }
+
+    /**
      * 解析数据库保存的自定义模型配置。
      *
      * @param value String JSON配置文本
@@ -779,7 +932,8 @@ public class PersistenceService {
                     group.getObject("videoGenerationConstraints", com.novanovastudio.dto.VideoGenerationConstraints.class),
                     group.containsKey("asyncQuery") ? group.getBoolean("asyncQuery") : null,
                     group.getString("audioResponseFormat"),
-                    group.getString("audioResultDelivery")));
+                    group.getString("audioResultDelivery"),
+                    group.getString("resultUrlPrefix")));
         }
         return Map.copyOf(result);
     }
@@ -815,7 +969,7 @@ public class PersistenceService {
         boolean audioModel = "audio".equals(modelType);
         Set<String> allowedKeys = videoModel
                 ? Set.of(VideoGenerationMode.TEXT_TO_VIDEO, VideoGenerationMode.IMAGE_TO_VIDEO, VideoGenerationMode.REFERENCE_TO_VIDEO,
-                VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO)
+                VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO, VideoGenerationMode.VIDEO_UPSCALE)
                 : audioModel ? Set.of("text-to-speech") : Set.of("text-to-image", "image-to-image");
         Map<String, PersistenceDtos.CustomModelGroupConfig> normalized = new LinkedHashMap<>();
         for (Map.Entry<String, PersistenceDtos.CustomModelGroupConfig> entry : input.entrySet()) {
@@ -831,7 +985,7 @@ public class PersistenceService {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.customConfigurationForIsRequired", key));
             }
             String requestPath = group.requestPath() == null ? "" : group.requestPath().trim();
-            if (!StringUtils.hasText(requestPath) || !requestPath.startsWith("/")) {
+            if (!isValidCustomEndpointPath(requestPath)) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.requestPathForIsRequiredAndMustStartWith", key));
             }
             String requestMethod = normalizeCustomRequestMethod(group.requestMethod());
@@ -841,18 +995,15 @@ public class PersistenceService {
             String audioResponseFormat = audioModel ? normalizeAudioResponseFormat(group.audioResponseFormat()) : null;
             String audioResultDelivery = audioModel ? normalizeAudioResultDelivery(group.audioResultDelivery()) : null;
             boolean binaryAudio = audioModel && "binary".equals(audioResultDelivery);
-            // 视频沿用"配置了查询字段即异步"的隐式判定，保证已有视频配置不受影响；
-            // 图片和音频只看能力级开关，切回同步后残留的查询字段原样保存但不触发必填校验。
-            boolean asyncEnabled = videoModel
-                    ? StringUtils.hasText(group.queryPath())
-                    || StringUtils.hasText(group.queryRequestTemplate()) || StringUtils.hasText(group.aiQueryPrompt())
-                    : Boolean.TRUE.equals(group.asyncQuery());
+            // 统一按能力/模式级 asyncQuery 开关决定是否异步；切回同步后残留的查询字段原样保存但不触发必填校验。
+            boolean asyncEnabled = Boolean.TRUE.equals(group.asyncQuery());
             // 同步且响应体本身就是音频时，没有JSON结果路径。异步仍要从提交响应里取出任务ID。
             if (!(binaryAudio && !asyncEnabled) && !StringUtils.hasText(group.resultPath())) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.resultPathForIsRequired", key));
             }
+            String queryPath = group.queryPath() == null ? null : group.queryPath().trim();
             if (asyncEnabled) {
-                if (!StringUtils.hasText(group.queryPath())) {
+                if (!isValidCustomEndpointPath(queryPath)) {
                     throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.asyncRequiresAQueryPath", key));
                 }
                 if (!binaryAudio && !StringUtils.hasText(group.queryResultPath())) {
@@ -864,15 +1015,19 @@ public class PersistenceService {
                     && !StringUtils.hasText(group.aiQueryPrompt())) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.pOSTQueryRequiresAnExampleOrAIPrompt", key));
             }
+            String resultUrlPrefix = StringUtils.hasText(group.resultUrlPrefix()) ? group.resultUrlPrefix().trim() : null;
+            if (resultUrlPrefix != null && !isHttpEndpointUrl(resultUrlPrefix)) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.resultUrlPrefixMustBeHttpUrl", key));
+            }
             normalized.put(key, new PersistenceDtos.CustomModelGroupConfig(
                     requestPath, requestMethod, group.requestModelName(), group.requestTemplate(), group.aiRequestPrompt(),
                     group.responseExample(), group.resultPath(),
-                    group.queryPath() == null ? null : group.queryPath().trim(), queryMethod,
+                    queryPath, queryMethod,
                     group.queryRequestTemplate(), group.aiQueryPrompt(),
                     group.queryResponseExample(), group.queryResultPath(), videoModel ? group.videoGenerationConstraints() : null,
                     // 同步态不落键，避免前端草稿与服务端回包在 null/false 之间反复判定为脏配置
-                    !videoModel && asyncEnabled ? Boolean.TRUE : null,
-                    audioResponseFormat, audioResultDelivery));
+                    asyncEnabled ? Boolean.TRUE : null,
+                    audioResponseFormat, audioResultDelivery, resultUrlPrefix));
         }
         // 启用的每个视频模式都必须配置，不能只遍历已提交的分组而遗漏整组缺失。
         if (videoModel) {
@@ -881,14 +1036,49 @@ public class PersistenceService {
                 PersistenceDtos.CustomModelGroupConfig group = normalized.get(mode);
                 VideoGenerationConstraintSupport.validateConfiguration(mode,
                         group == null ? null : group.videoGenerationConstraints(), capabilities, billing);
-                // 设为可开关声音却没把 {{generateAudio}} 写进请求，开关就发不出去
-                if (group != null && VideoAudioSupport.SWITCHABLE.equals(group.videoGenerationConstraints().audioOutput())
+                // 设为可开关声音却没把 {{generateAudio}} 写进请求，开关就发不出去（超分模式无声音开关配置）
+                if (group != null && !VideoGenerationMode.VIDEO_UPSCALE.equals(mode)
+                        && VideoAudioSupport.SWITCHABLE.equals(group.videoGenerationConstraints().audioOutput())
                         && !mentionsGenerateAudio(group.requestTemplate()) && !mentionsGenerateAudio(group.aiRequestPrompt())) {
                     throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoConstraintAudioPlaceholderMissing", mode));
                 }
             }
         }
         return Map.copyOf(normalized);
+    }
+
+    /**
+     * 校验自定义模型的请求或查询路径是否合法：允许以 / 开头的相对路径（拼接渠道 URL），或合法的 http(s) 完整地址。
+     *
+     * @param value String 路径或地址
+     * @return boolean 合法时为 true
+     */
+    private static boolean isValidCustomEndpointPath(String value) {
+        if (!StringUtils.hasText(value)) {
+            return false;
+        }
+        return value.startsWith("/") || isHttpEndpointUrl(value);
+    }
+
+    /**
+     * 判断是否为合法的 http(s) 完整地址（允许路径中包含 {{taskId}} / {{task_id}} 占位符）。
+     *
+     * @param value String 待校验地址
+     * @return boolean 为包含有效主机名的 http/https 地址时返回 true
+     */
+    private static boolean isHttpEndpointUrl(String value) {
+        if (!value.regionMatches(true, 0, "http://", 0, 7)
+                && !value.regionMatches(true, 0, "https://", 0, 8)) {
+            return false;
+        }
+        // 替换路径中的任务ID占位符后再做URI语法与主机名校验
+        String candidate = value.replace("{{taskId}}", "task").replace("{{task_id}}", "task");
+        try {
+            URI uri = URI.create(candidate);
+            return StringUtils.hasText(uri.getHost());
+        } catch (IllegalArgumentException exception) {
+            return false;
+        }
     }
 
     /**
@@ -948,6 +1138,9 @@ public class PersistenceService {
      * @throws BusinessException 计费单位不支持或非视频模型尝试按秒计费时抛出
      */
     private String normalizeCreditUnit(String modelType, String creditUnit) {
+        if ("text".equals(modelType)) {
+            return CREDIT_UNIT_TOKEN;
+        }
         String value = StringUtils.hasText(creditUnit) ? creditUnit : CREDIT_UNIT_GENERATION;
         if (!Set.of(CREDIT_UNIT_GENERATION, CREDIT_UNIT_SECOND).contains(value)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.billingUnitMustBeGenerationOrSecond"));
@@ -993,17 +1186,13 @@ public class PersistenceService {
     }
 
     /**
-     * 规范化思考强度。
+     * 规范化思考强度，空值默认回退为 default。
      *
      * @param effort String 请求中的思考强度
-     * @return String high或max
+     * @return String default、low、medium、high或max
      */
     private String reasoningEffort(String effort) {
-        String value = StringUtils.hasText(effort) ? effort : "high";
-        if (!Set.of("high", "max").contains(value)) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.thinkingIntensityMustBeHighOrMax"));
-        }
-        return value;
+        return ThinkingEffortSupport.validateAndNormalize(effort);
     }
 
     /** 校验模型类型。 */
@@ -1677,7 +1866,10 @@ public class PersistenceService {
         String mimeType = "text/plain;charset=utf-8";
         OffsetDateTime testedAt = OffsetDateTime.now(ZoneOffset.UTC);
         byte[] data = ("Novanova Studio 对象存储测试 " + testedAt).getBytes(StandardCharsets.UTF_8);
-        String key = buildObjectKey(config, "file", "object-storage-test.txt", mimeType);
+        boolean localStorage = com.novanovastudio.storage.LocalFileObjectStorageProviderAdapter.PROVIDER.equals(config.provider());
+        String key = localStorage
+                ? firstNonEmpty(config.directory(), "novanova-studio").replace("\\", "/").replaceAll("^/+|/+$", "") + "/_connectivity-test/object-storage-test.txt"
+                : buildObjectKey(config, "file", "object-storage-test.txt", mimeType);
         return Mono.fromCallable(() -> {
                     String publicUrl = objectStorageService.putObject(config, key, new java.io.ByteArrayInputStream(data), data.length, mimeType);
                     String signedUrl = null;
@@ -1686,6 +1878,10 @@ public class PersistenceService {
                                 java.time.Instant.now().plusSeconds(300));
                     } catch (RuntimeException exception) {
                         log.warn("对象存储测试上传成功但预签名失败: provider={}, bucket={}", config.provider(), config.bucket(), exception);
+                    }
+                    if (localStorage) {
+                        // 本地存储测试不做容器公网回环探测，保留覆盖写的测试文件供管理员直接点击链接验证。
+                        return StringUtils.hasText(signedUrl) ? signedUrl : publicUrl;
                     }
                     try {
                         if (StringUtils.hasText(signedUrl)) {

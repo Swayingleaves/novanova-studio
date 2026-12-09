@@ -14,8 +14,8 @@ import {
     type ComicDramaShotDurationLevel,
 } from "@/services/api/comic-drama";
 import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
+import { formatTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
-import { useFinalPromptPricing } from "../hooks/use-final-prompt-pricing";
 import {
     loadAssetImageLastUsedSettings,
     loadShotGenerationLastUsedSettings,
@@ -100,7 +100,10 @@ export function EpisodeOneClickModal({
         return { missingAssetVersionIds, missingPromptShotIds, missingVideoShotIds };
     }, [workspace, episodeShots]);
 
-    const promptPricing = useFinalPromptPricing(textModel, open && Boolean(workspace));
+    const textBillingRate = useMemo(
+        () => formatTextBillingRate(resolveModelTextBillingConfiguration(config.modelCosts, textModel)),
+        [config.modelCosts, textModel],
+    );
 
     useEffect(() => {
         void loadAssetImageLastUsedSettings().catch(() => undefined);
@@ -172,18 +175,12 @@ export function EpisodeOneClickModal({
         return () => { cancelled = true; };
     }, [open, workspace, includeAssets, includeVideos, needsSplit, gaps, imageModel, videoModel, videoSize, videoResolution]);
 
-    const promptTotalCredits = useMemo(() => {
-        if (!includePrompts || needsSplit || gaps.missingPromptShotIds.length === 0 || !promptPricing.ready) return null;
-        return creditAmount(promptPricing.data!.unitPrice!).mul(gaps.missingPromptShotIds.length).toFixed();
-    }, [includePrompts, needsSplit, gaps.missingPromptShotIds.length, promptPricing]);
-
     const knownTotalCredits = useMemo(() => {
         let sum = creditAmount(0);
-        if (promptTotalCredits) sum = sum.add(creditAmount(promptTotalCredits));
         if (assetCredits) sum = sum.add(creditAmount(assetCredits));
         if (videoCredits) sum = sum.add(creditAmount(videoCredits));
         return sum.toFixed();
-    }, [promptTotalCredits, assetCredits, videoCredits]);
+    }, [assetCredits, videoCredits]);
 
     const episodeLabel = useMemo(() => {
         if (!workspace || !episodeId || episodeId === "all") return "当前全部镜头";
@@ -244,7 +241,6 @@ export function EpisodeOneClickModal({
                 rhythm,
                 videoSize,
                 videoResolution,
-                expectedPricingRevision: promptPricing.data?.revision,
                 confirmed: true,
             });
             message.success("单集一键出集流水线已启动");
@@ -332,8 +328,8 @@ export function EpisodeOneClickModal({
                                 </div>
                             </div>
                         </div>
-                        <span className="shrink-0 font-mono text-xs text-[var(--studio-muted)] tabular-nums">
-                            {promptTotalCredits ? `${creditText(promptTotalCredits)} 积分` : needsSplit ? "按镜计费" : "—"}
+                        <span className="shrink-0 text-xs text-[var(--studio-muted)]">
+                            {needsSplit || gaps.missingPromptShotIds.length > 0 ? "按 Token 实时结算" : "—"}
                         </span>
                     </label>
 
@@ -506,6 +502,14 @@ export function EpisodeOneClickModal({
                     ) : null}
                 </div>
 
+                {includeSplit || includePrompts ? (
+                    <Alert
+                        type="info"
+                        showIcon
+                        title={`文本步骤（拆镜 / 提示词）费率：${textBillingRate}，按实际消耗 Token 实时结算。`}
+                    />
+                ) : null}
+
                 {needsSplit && (includeAssets || includeVideos) ? (
                     <Alert
                         type="info"
@@ -518,7 +522,7 @@ export function EpisodeOneClickModal({
                 <div className="flex items-center justify-between border-t border-[var(--studio-line)] pt-3">
                     <div className="flex items-center gap-2 text-xs text-[var(--studio-muted)]">
                         <Coins className="size-4 text-[var(--studio-warning)]" />
-                        <span>当前可预估消耗：</span>
+                        <span>可预估媒体消耗：</span>
                         {estimatingMedia ? (
                             <Spin size="small" />
                         ) : (

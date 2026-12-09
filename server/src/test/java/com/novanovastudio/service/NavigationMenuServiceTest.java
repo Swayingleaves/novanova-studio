@@ -80,7 +80,7 @@ class NavigationMenuServiceTest {
                             .containsExactlyElementsOf(NavigationMenuService.DEFAULT_MENU_KEYS);
                     assertThat(items).allMatch(NavigationMenuDtos.NavigationMenuConfig::enabled);
                     assertThat(items).extracting(NavigationMenuDtos.NavigationMenuConfig::sortOrder)
-                            .containsExactly(0, 1, 2, 3, 4, 5, 6, 7, 8);
+                            .containsExactly(0, 1, 2, 3, 4, 5, 6, 7);
                 })
                 .verifyComplete();
     }
@@ -96,13 +96,13 @@ class NavigationMenuServiceTest {
         StepVerifier.create(service.listConfigs())
                 .assertNext(items -> {
                     assertThat(items).extracting(NavigationMenuDtos.NavigationMenuConfig::menuKey)
-                            .containsExactly("assets", "image", "drama", "video", "canvas", "script", "comic-drama",
+                            .containsExactly("assets", "image", "video", "canvas", "script", "comic-drama",
                                     "prompts", "skill-market");
                     assertThat(items.get(0).enabled()).isFalse();
                     assertThat(items.get(1).enabled()).isTrue();
                     assertThat(items.get(2).enabled()).isTrue();
                     assertThat(items).extracting(NavigationMenuDtos.NavigationMenuConfig::sortOrder)
-                            .containsExactly(0, 1, 2, 3, 4, 5, 6, 7, 8);
+                            .containsExactly(0, 1, 2, 3, 4, 5, 6, 7);
                 })
                 .verifyComplete();
     }
@@ -128,7 +128,7 @@ class NavigationMenuServiceTest {
         assertThat(saved).extracting(PlatformNavigationMenuConfigRecords.NavigationMenuConfigRecord::getMenuKey)
                 .containsExactlyElementsOf(reordered);
         assertThat(saved).extracting(PlatformNavigationMenuConfigRecords.NavigationMenuConfigRecord::getSortOrder)
-                .containsExactly(0, 1, 2, 3, 4, 5, 6, 7, 8);
+                .containsExactly(0, 1, 2, 3, 4, 5, 6, 7);
         assertThat(saved.stream().filter(item -> "prompts".equals(item.getMenuKey())).findFirst())
                 .isPresent()
                 .get()
@@ -168,19 +168,19 @@ class NavigationMenuServiceTest {
 
         List<NavigationMenuDtos.NavigationMenuConfigInput> withUnknown = NavigationMenuService.DEFAULT_MENU_KEYS.stream()
                 .map(key -> new NavigationMenuDtos.NavigationMenuConfigInput(
-                        "drama".equals(key) ? "unknown" : key, true))
+                        "script".equals(key) ? "unknown" : key, true))
                 .toList();
         assertRejected(withUnknown);
 
         List<NavigationMenuDtos.NavigationMenuConfigInput> withDuplicate = NavigationMenuService.DEFAULT_MENU_KEYS.stream()
                 .map(key -> new NavigationMenuDtos.NavigationMenuConfigInput(
-                        "image".equals(key) ? "drama" : key, true))
+                        "image".equals(key) ? "script" : key, true))
                 .toList();
         assertRejected(withDuplicate);
 
         List<NavigationMenuDtos.NavigationMenuConfigInput> withNullEnabled = NavigationMenuService.DEFAULT_MENU_KEYS.stream()
                 .map(key -> new NavigationMenuDtos.NavigationMenuConfigInput(
-                        key, "drama".equals(key) ? null : true))
+                        key, "script".equals(key) ? null : true))
                 .toList();
         assertRejected(withNullEnabled);
 

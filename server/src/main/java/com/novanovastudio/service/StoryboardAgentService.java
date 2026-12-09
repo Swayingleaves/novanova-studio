@@ -9,6 +9,8 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentScopeAgentFactory;
 import com.novanovastudio.agent.AgentScopeModelFactory;
+import com.novanovastudio.agent.TokenBillingContext;
+import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.ai.AiTaskSources;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.common.BusinessException;
@@ -16,6 +18,7 @@ import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.StoryboardDtos;
+import com.novanovastudio.dto.TokenUsageSummary;
 import com.novanovastudio.security.CurrentUserProvider;
 import io.agentscope.core.ReActAgent;
 import io.agentscope.core.agent.RuntimeContext;
@@ -98,27 +101,37 @@ public class StoryboardAgentService {
     private final AiTaskService aiTaskService;
 
     /**
-     * 根据剧本文本和用户描述生成分镜与资产清单。
+     * 根据剧本文本和用户描述生成分镜与资产清单（按Token实时计费）。
      *
      * @param request GenerateStoryboardRequest 生成请求
-     * @return Mono<GenerateStoryboardResponse> 镜头、资产及实际扣费
+     * @return Mono<GenerateStoryboardResponse> 镜头、资产、实扣积分与Token消耗
      */
     public Mono<StoryboardDtos.GenerateStoryboardResponse> generateStoryboard(StoryboardDtos.GenerateStoryboardRequest request) {
         validateGenerateRequest(request);
-        return currentUserProvider.currentUserId()
-                .flatMap(userId -> modelFactory.resolveTextModel(request.model())
-                        .flatMap(model -> generateWithModel(userId, model, request)));
+        return currentUserProvider.currentUserId().flatMap(userId -> {
+            String operationId = UUID.randomUUID().toString();
+            TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+            TokenBillingContext billingContext = new TokenBillingContext(
+                    userId, "comicDrama", "分镜首次生成", operationId, accumulator);
+            return modelFactory.resolveBillableTextModel(request.model(), billingContext)
+                    .flatMap(model -> generateNormalizedStoryboard(userId, operationId, model, request))
+                    .map(result -> {
+                        TokenUsageSummary usage = accumulator.snapshot();
+                        return new StoryboardDtos.GenerateStoryboardResponse(
+                                result.shots(), result.assets(), usage.consumedCredits(), usage);
+                    });
+        });
     }
 
     /**
-     * 在单次计费操作内按场次并发生成分镜片段，任一场次失败时整单全额退费。
+     * 按场次并发生成分镜片段（按每次底层模型调用的Token实时扣费）。
      * <p>
      * 供漫剧整集拆分复用：将长剧本按场次切分后受控并发调用模型，既缩短整集等待时间，
      * 也避免单次请求生成过多镜头触发上限或丢失局部剧情。
      *
      * @param requests 按场次顺序排列的分镜生成请求列表
      * @param modelValue 用户选择的文本模型标识
-     * @return 按输入顺序排列的各片段生成结果与本次总扣费
+     * @return 按输入顺序排列的各片段生成结果、本次总扣费与Token消耗汇总
      */
     Mono<StoryboardSegmentsResult> generateStoryboardSegments(
             List<StoryboardDtos.GenerateStoryboardRequest> requests, String modelValue) {
@@ -127,78 +140,71 @@ public class StoryboardAgentService {
         }
         requests.forEach(this::validateGenerateRequest);
         int concurrency = Math.max(1, properties.getAi().getStoryboardAgent().getComposeConcurrency());
-        return currentUserProvider.currentUserId()
-                .flatMap(userId -> modelFactory.resolveTextModel(modelValue)
-                        .flatMap(model -> executeChargedOperation(userId, model.ownerTeamId(), model.creditCost(), "分镜首次生成",
-                                operationId -> requests.size() == 1
-                                        ? generateNormalizedStoryboard(userId, operationId, model, requests.getFirst())
-                                                .map(item -> List.of(new StoryboardDtos.GenerateStoryboardResponse(
-                                                        item.shots(), item.assets(), model.creditCost())))
-                                        : Flux.fromIterable(requests).index()
-                                                .flatMapSequential(item -> generateNormalizedStoryboard(
-                                                                userId, operationId + ":s" + (item.getT1() + 1), model, item.getT2())
-                                                        .map(normalized -> new StoryboardDtos.GenerateStoryboardResponse(
-                                                                normalized.shots(), normalized.assets(), BigDecimal.ZERO))
-                                                        .subscribeOn(Schedulers.boundedElastic()), concurrency)
-                                                .collectList())
-                                .map(segments -> new StoryboardSegmentsResult(segments, model.creditCost()))));
+        return currentUserProvider.currentUserId().flatMap(userId -> {
+            String operationId = UUID.randomUUID().toString();
+            TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+            TokenBillingContext billingContext = new TokenBillingContext(
+                    userId, "comicDrama", "漫剧拆镜头", operationId, accumulator);
+            return modelFactory.resolveBillableTextModel(modelValue, billingContext)
+                    .flatMap(model -> (requests.size() == 1
+                            ? generateNormalizedStoryboard(userId, operationId, model, requests.getFirst())
+                                    .map(item -> List.of(new StoryboardDtos.GenerateStoryboardResponse(
+                                            item.shots(), item.assets(), accumulator.totalConsumedCredits(), accumulator.snapshot())))
+                            : Flux.fromIterable(requests).index()
+                                    .flatMapSequential(item -> generateNormalizedStoryboard(
+                                                    userId, operationId + ":s" + (item.getT1() + 1), model, item.getT2())
+                                            .map(normalized -> new StoryboardDtos.GenerateStoryboardResponse(
+                                                    normalized.shots(), normalized.assets(), BigDecimal.ZERO))
+                                            .subscribeOn(Schedulers.boundedElastic()), concurrency)
+                                    .collectList())
+                            .map(segments -> {
+                                TokenUsageSummary usage = accumulator.snapshot();
+                                return new StoryboardSegmentsResult(segments, usage.consumedCredits(), usage);
+                            }));
+        });
     }
 
     /** 多片段并发分镜生成的聚合结果。 */
-    record StoryboardSegmentsResult(List<StoryboardDtos.GenerateStoryboardResponse> segments, BigDecimal chargedCredits) {
+    record StoryboardSegmentsResult(List<StoryboardDtos.GenerateStoryboardResponse> segments,
+                                    BigDecimal chargedCredits,
+                                    TokenUsageSummary tokenUsage) {
+
+        /** 兼容旧2参构造。 */
+        StoryboardSegmentsResult(List<StoryboardDtos.GenerateStoryboardResponse> segments, BigDecimal chargedCredits) {
+            this(segments, chargedCredits, TokenUsageSummary.empty());
+        }
     }
 
     /**
-     * 根据用户确认后的镜头与资产合成全部中文最终提示词。
+     * 根据用户确认后的镜头与资产合成全部中文最终提示词（按Token实时计费）。
      *
      * @param request ComposePromptsRequest 合成请求
-     * @return Mono<ComposePromptsResponse> 按稳定镜头标识返回的提示词与实际扣费
+     * @return Mono<ComposePromptsResponse> 按稳定镜头标识返回的提示词、实扣积分与Token消耗
      */
     public Mono<StoryboardDtos.ComposePromptsResponse> composePrompts(StoryboardDtos.ComposePromptsRequest request) {
-        validateComposeRequest(request);
-        return currentUserProvider.currentUserId()
-                .flatMap(userId -> modelFactory.resolveTextModel(request.model())
-                        .flatMap(model -> composeWithModel(userId, model, request, model.creditCost(), UUID.randomUUID().toString())));
+        return composePrompts(request, UUID.randomUUID().toString());
     }
 
     /**
-     * 使用业务已确认的模型与独立单价合成提示词，仅供同包业务调用。
+     * 供同包漫剧业务复用的提示词合成入口，按Token实时计费并归并单次合成流水。
+     *
      * @param request 合成请求
-     * @param model 已校验权限的文本模型
-     * @param unitCredits 每镜头积分
-     * @param operationId 稳定操作标识，用于持久化失败时退还原扣费
-     * @return 提示词与实际扣费
+     * @param operationId 稳定操作标识
+     * @return 提示词、实扣积分与Token消耗
      */
-    Mono<StoryboardDtos.ComposePromptsResponse> composePrompts(StoryboardDtos.ComposePromptsRequest request,
-            AgentScopeModelFactory.TextModelSelection model, BigDecimal unitCredits, String operationId) {
+    Mono<StoryboardDtos.ComposePromptsResponse> composePrompts(StoryboardDtos.ComposePromptsRequest request, String operationId) {
         validateComposeRequest(request);
-        return currentUserProvider.currentUserId().flatMap(userId -> composeWithModel(userId, model, request, unitCredits, operationId));
-    }
-
-    /**
-     * 使用独立单价合成提示词，并自动创建扣费操作标识。
-     * @param request 合成请求
-     * @param model 已解析模型
-     * @param unitCredits 每镜头积分
-     * @return 合成结果
-     */
-    Mono<StoryboardDtos.ComposePromptsResponse> composePrompts(StoryboardDtos.ComposePromptsRequest request,
-            AgentScopeModelFactory.TextModelSelection model, BigDecimal unitCredits) {
-        return composePrompts(request, model, unitCredits, UUID.randomUUID().toString());
-    }
-
-    /**
-     * 提示词转换或持久化失败后，按原操作标识退回原模型钱包。
-     * @param operationId 原扣费操作标识
-     * @param credits 本次扣费，零积分无需退款
-     * @param ownerTeamId 模型所属钱包
-     * @return 退款完成信号
-     */
-    Mono<Void> refundPromptComposition(String operationId, BigDecimal credits, long ownerTeamId) {
-        if (credits.signum() == 0) return Mono.empty();
-        return currentUserProvider.currentUserId()
-                .flatMap(userId -> creditService.refundOperation(userId, operationId, COMPOSE_OPERATION_NAME))
-                .contextWrite(context -> context.put(com.novanovastudio.security.TeamScope.WALLET_KEY, ownerTeamId));
+        return currentUserProvider.currentUserId().flatMap(userId -> {
+            TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+            TokenBillingContext billingContext = new TokenBillingContext(
+                    userId, "comicDrama", COMPOSE_OPERATION_NAME, operationId, accumulator);
+            return modelFactory.resolveBillableTextModel(request.model(), billingContext)
+                    .flatMap(model -> composeValidatedPrompts(userId, operationId, model, request))
+                    .map(prompts -> {
+                        TokenUsageSummary usage = accumulator.snapshot();
+                        return new StoryboardDtos.ComposePromptsResponse(prompts, usage.consumedCredits(), usage);
+                    });
+        });
     }
 
     /**
@@ -250,86 +256,6 @@ public class StoryboardAgentService {
                 imageReferences.isEmpty() ? null : imageReferences, null, AiTaskSources.STORYBOARD);
         Mono<Void> supported = imageReferences.isEmpty() ? Mono.empty() : aiTaskService.requireImageToImage(request.model());
         return supported.then(aiTaskService.createTask(taskRequest, beforeEnqueue));
-    }
-
-    /**
-     * 使用已解析模型完成首次分镜生成。
-     *
-     * @param userId Long 当前用户ID
-     * @param model TextModelSelection 已解析模型
-     * @param request GenerateStoryboardRequest 生成请求
-     * @return Mono<GenerateStoryboardResponse> 生成结果
-     */
-    private Mono<StoryboardDtos.GenerateStoryboardResponse> generateWithModel(
-            Long userId, AgentScopeModelFactory.TextModelSelection model, StoryboardDtos.GenerateStoryboardRequest request) {
-        return executeChargedOperation(userId, model.ownerTeamId(), model.creditCost(), "分镜首次生成",
-                operationId -> generateNormalizedStoryboard(userId, operationId, model, request))
-                .map(result -> new StoryboardDtos.GenerateStoryboardResponse(result.shots(), result.assets(), model.creditCost()));
-    }
-
-    /**
-     * 使用已解析模型完成所有镜头提示词合成。
-     *
-     * @param userId Long 当前用户ID
-     * @param model TextModelSelection 已解析模型
-     * @param request ComposePromptsRequest 合成请求
-     * @param unitCredits BigDecimal 每镜头积分
-     * @param operationId 稳定扣费操作标识
-     * @return Mono<ComposePromptsResponse> 合成结果
-     */
-    private Mono<StoryboardDtos.ComposePromptsResponse> composeWithModel(
-            Long userId, AgentScopeModelFactory.TextModelSelection model, StoryboardDtos.ComposePromptsRequest request, BigDecimal unitCredits, String operationId) {
-        BigDecimal credits = multiplyCredits(unitCredits, request.shots().size());
-        return executeChargedOperation(userId, model.ownerTeamId(), credits, COMPOSE_OPERATION_NAME, operationId,
-                identifier -> composeValidatedPrompts(userId, identifier, model, request))
-                .map(prompts -> new StoryboardDtos.ComposePromptsResponse(prompts, credits));
-    }
-
-    /**
-     * 执行一次需要扣费的同步Agent操作；Agent超时、调用失败或结果校验失败时全额退款。
-     *
-     * @param userId Long 当前用户ID
-     * @param credits int 本次应扣积分
-     * @param operationName String 业务操作名称
-     * @param operation Function<String, Mono<T>> 带稳定操作标识的实际调用
-     * @return Mono<T> 业务结果
-     * @param <T> 业务结果类型
-     */
-    private <T> Mono<T> executeChargedOperation(Long userId, long ownerTeamId, BigDecimal credits, String operationName,
-                                                  Function<String, Mono<T>> operation) {
-        return executeChargedOperation(userId, ownerTeamId, credits, operationName, UUID.randomUUID().toString(), operation);
-    }
-
-    /**
-     * 在固定操作标识和模型钱包内扣费执行，失败时按原流水退款。
-     * @param userId 当前用户
-     * @param ownerTeamId 模型所属钱包
-     * @param credits 应扣积分
-     * @param operationName 业务名称
-     * @param operationId 稳定操作标识
-     * @param operation 实际操作
-     * @param <T> 结果类型
-     * @return 操作结果
-     */
-    private <T> Mono<T> executeChargedOperation(Long userId, long ownerTeamId, BigDecimal credits, String operationName,
-                                               String operationId, Function<String, Mono<T>> operation) {
-        AtomicBoolean charged = new AtomicBoolean(false);
-        return creditService.chargeOperation(userId, operationId, credits, operationName)
-                .then(Mono.defer(() -> {
-                    charged.set(CreditAmounts.of(credits).compareTo(CreditAmounts.of(0)) > 0);
-                    log.info("开始执行分镜Agent操作: operationId={}, userId={}, operationName={}, credits={}", operationId, userId, operationName, credits);
-                    return operation.apply(operationId);
-                }))
-                .doOnSuccess(ignored -> log.info("分镜Agent操作完成: operationId={}, userId={}, operationName={}", operationId, userId, operationName))
-                .onErrorResume(exception -> {
-                    if (!charged.get()) {
-                        return Mono.error(exception);
-                    }
-                    log.error("分镜Agent操作失败，准备全额退款: operationId={}, userId={}, operationName={}", operationId, userId, operationName, exception);
-                    return creditService.refundOperation(userId, operationId, operationName)
-                            .doOnSuccess(ignored -> log.info("分镜Agent操作退款完成: operationId={}, userId={}, operationName={}", operationId, userId, operationName))
-                            .then(Mono.error(exception));
-                }).contextWrite(context -> context.put(com.novanovastudio.security.TeamScope.WALLET_KEY, ownerTeamId));
     }
 
     /**

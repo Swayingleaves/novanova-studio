@@ -2,8 +2,11 @@ package com.novanovastudio.service;
 
 import com.novanovastudio.common.CreditAmounts;
 import java.math.BigDecimal;
+import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentScopeModelFactory;
+import com.novanovastudio.agent.TokenEstimator;
+import com.novanovastudio.dto.TokenCostEstimate;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -23,6 +26,7 @@ import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.reactive.TransactionalOperator;
@@ -65,8 +69,8 @@ public class StoryBibleService {
     private final StoryBibleRepository repository;
     /** 原文仓储。 */
     private final ScriptSourceRepository sourceRepository;
-    /** 价格服务。 */
-    private final StoryBiblePricingService pricingService;
+    /** 文本Token实时计费服务。 */
+    private final TextTokenBillingService textTokenBillingService;
     /** 模型配置服务。 */
     private final PersistenceService persistenceService;
     /** 文本模型解析。 */
@@ -81,6 +85,14 @@ public class StoryBibleService {
     private final TransactionalOperator transactionalOperator;
     /** 分析队列，延迟获取避免构造期依赖环。 */
     private final ObjectProvider<StoryBibleAnalysisQueue> queueProvider;
+
+    /** 运行中任务工作单元实时追踪器（可选注入以保持单元测试构造兼容）。 */
+    private StoryBibleAnalysisRunner analysisRunner;
+
+    @Autowired(required = false)
+    void setAnalysisRunner(StoryBibleAnalysisRunner analysisRunner) {
+        this.analysisRunner = analysisRunner;
+    }
 
     /**
      * 按所选模型与范围报价。
@@ -111,10 +123,8 @@ public class StoryBibleService {
                 .switchIfEmpty(Mono.defer(() -> quote(userId, request.projectId(), request.model(), request.sectionIds())
                         .flatMap(context -> {
                             StoryBibleDtos.Quote quote = context.quote();
-                            if (CreditAmounts.of(quote.credits()).compareTo(CreditAmounts.of(request.expectedCredits())) != 0
-                                    || quote.sourceRevision() != request.expectedSourceRevision()
-                                    || quote.pricingRevision() != request.expectedPricingRevision()) {
-                                return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT, "报价已变化，请重新报价后确认"));
+                            if (quote.sourceRevision() != request.expectedSourceRevision()) {
+                                return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT, "原文内容已变化，请重新刷新后再确认"));
                             }
                             return create(userId, requestId, context);
                         }))));
@@ -132,41 +142,36 @@ public class StoryBibleService {
     }
 
     /**
-     * 续跑可重试任务，已预扣积分不再重复扣除。
+     * 续跑可重试任务；如所选模型配置了费率，续跑前校验余额大于0。
      *
      * @param request JobRequest 任务请求
      * @return Mono&lt;JobStatus&gt; 任务状态
      */
     public Mono<StoryBibleDtos.JobStatus> retryAnalysis(StoryBibleDtos.JobRequest request) {
-        return requireJob(request).flatMap(job -> repository.transitJob(job.id(), List.of("retryable"), "queued", "")
+        return requireJob(request).flatMap(job -> modelFactory.resolveTextModel(job.modelValue())
+                .flatMap(selection -> textTokenBillingService.requirePositiveBalance(
+                        job.userId(), selection.modelConfigId(), selection.billingConfiguration(), OPERATION_NAME))
+                .then(Mono.defer(() -> repository.transitJob(job.id(), List.of("retryable"), "queued", "")))
                 .flatMap(updated -> updated
                         ? enqueue(job).then(repository.findJobById(job.id())).flatMap(latest -> status(latest, null))
                         : Mono.<StoryBibleDtos.JobStatus>error(new BusinessException(ErrorCode.BUSINESS_ERROR, "仅可重试状态的任务可以续跑"))));
     }
 
     /**
-     * 取消未结束的任务；只扣成功完成的初始批次积分，其余退款，已提交结果保留。
+     * 取消未结束的任务；已按Token实际结算，不退还已消耗费用，已提交结果保留。
      *
      * @param request JobRequest 任务请求
      * @return Mono&lt;JobStatus&gt; 任务状态
      */
     public Mono<StoryBibleDtos.JobStatus> cancelAnalysis(StoryBibleDtos.JobRequest request) {
         return requireJob(request).flatMap(job -> transactionalOperator.transactional(
-                // 状态更新持有任务行锁，与逐批提交互斥，退款失败时取消一并回滚。
                 repository.transitJob(job.id(), List.of("queued", "running", "retryable"), "canceled", "用户已取消")
-                        .flatMap(canceled -> {
-                            if (!canceled) {
-                                return Mono.<Void>error(new BusinessException(ErrorCode.BUSINESS_ERROR, "任务已结束，无法取消"));
-                            }
-                            return repository.batchSettlement(job.id()).flatMap(settlement -> {
-                                // 初始批数在报价时固定，避免取消与逐批规划并发时低估尚未提交的批次。
-                                BigDecimal refund = job.initialBatchCount() == 0 ? job.credits() : CreditAmounts.divide(job.credits().multiply(BigDecimal.valueOf(job.initialBatchCount() - settlement.completedBatches())), job.initialBatchCount());
-                                return creditService.refundOperation(job.userId(), job.id(), OPERATION_NAME, refund);
-                            });
-                        })
+                        .flatMap(canceled -> canceled
+                                ? Mono.<Void>empty()
+                                : Mono.<Void>error(new BusinessException(ErrorCode.BUSINESS_ERROR, "任务已结束，无法取消")))
                         .then(Mono.defer(() -> repository.findJobById(job.id()).flatMap(latest -> status(latest, job.userId()))))))
-                .doOnNext(result -> log.info("故事知识库分析已取消且按成功批次结算: jobId={}, credits={}, refundedCredits={}",
-                        result.jobId(), result.credits(), result.refundedCredits()));
+                .doOnNext(result -> log.info("故事知识库分析已取消: jobId={}, credits={}",
+                        result.jobId(), result.credits()));
     }
 
     /**
@@ -488,17 +493,17 @@ public class StoryBibleService {
     }
 
     /**
-     * 最终失败时全额退款；主动取消不调用此方法，零积分任务没有扣费流水。
+     * 按Token实时计费后不再整体退款，仅保留方法签名供兼容调用返回空结果。
      *
      * @param job Job 任务
-     * @return Mono&lt;Void&gt; 退款结果
+     * @return Mono&lt;Void&gt; 完成信号
      */
     public Mono<Void> refund(StoryBibleRepository.Job job) {
-        return CreditAmounts.of(job.credits()).compareTo(CreditAmounts.of(0)) > 0 ? creditService.refundOperation(job.userId(), job.id(), OPERATION_NAME) : Mono.empty();
+        return Mono.empty();
     }
 
     /**
-     * 核算报价上下文。
+     * 核算报价上下文（返回Token计费率、系统默认或模型覆盖容量与预估批次）。
      *
      * @param userId long 用户标识
      * @param projectId String 项目标识
@@ -516,52 +521,78 @@ public class StoryBibleService {
             }
             List<String> selected = sectionIds == null ? List.of()
                     : sectionIds.stream().map(this::trimToNull).filter(Objects::nonNull).distinct().toList();
-            return Mono.zip(modelFactory.resolveTextModel(model), modelConfigId(model),
+            return Mono.zip(modelFactory.resolveTextModel(model),
                             sourceRepository.normalizedText(document.id())
                                     .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.SYSTEM_ERROR, "原文正文缺失，请重新导入"))),
                             Flux.fromIterable(selected).concatMap(id -> sourceRepository.getSection(document.id(), id)
                                     .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "所选章节或场次不存在"))))
                                     .collectList())
                     .flatMap(tuple -> {
-                        String text = tuple.getT3();
+                        AgentScopeModelFactory.TextModelSelection selection = tuple.getT1();
+                        String text = tuple.getT2();
                         List<int[]> ranges = selected.isEmpty() ? List.of(new int[]{0, text.length()})
-                                : StoryBibleSupport.mergeRanges(tuple.getT4().stream()
+                                : StoryBibleSupport.mergeRanges(tuple.getT3().stream()
                                         .map(section -> new int[]{section.startOffset(), section.endOffset()}).toList());
                         int chars = StoryBibleSupport.countBillableChars(text, ranges);
                         if (chars <= 0) {
                             return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "所选范围没有可分析的文字"));
                         }
-                        String modelConfigId = tuple.getT2();
-                        return pricingService.find(modelConfigId)
-                                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "该模型尚未配置故事知识库价格，请联系管理员")))
-                                .flatMap(pricing -> {
-                                    StoryBibleDtos.PricingTier tier = StoryBibleSupport.selectTier(pricing.tiers(), chars);
-                                    if (tier == null) {
-                                        return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
-                                                "该模型没有覆盖" + chars + "字的价格档位，请联系管理员"));
+                        String modelConfigId = selection.modelConfigId();
+                        StoryBibleDtos.QuickConfiguration configuration =
+                                StoryBibleSupport.resolveQuickConfiguration(selection.billingConfiguration());
+                        return sourceRepository.listSections(document.id()).filter(section -> section.parentId() == null)
+                                .collectList()
+                                .flatMap(sections -> {
+                                    List<StoryBibleQuickPlanner.Batch> batches =
+                                            StoryBibleQuickPlanner.plan(text, sections, ranges, configuration);
+                                    if (batches.isEmpty()) {
+                                        return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "所选范围没有可分析的章节文字"));
                                     }
-                                    StoryBibleDtos.QuickConfiguration configuration = pricing.quickConfiguration();
-                                    if (configuration == null) {
-                                        return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "该模型未配置经验证的分析容量"));
-                                    }
-                                    Mono<Integer> batches = sourceRepository.listSections(document.id()).filter(section -> section.parentId() == null)
-                                            .collectList().map(sections -> StoryBibleQuickPlanner.plan(text, sections, ranges, configuration).size());
-                                    return batches.flatMap(count -> {
-                                        if (count == 0) {
-                                            return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "所选范围没有可分析的章节文字"));
-                                        }
-                                        StoryBibleDtos.Quote quote = new StoryBibleDtos.Quote(tuple.getT1().modelValue(), chars, tier.credits(),
-                                                tier.minChars(), tier.maxChars(), document.revision(), pricing.revision(), count,
-                                                configuration);
-                                        return Mono.just(new QuoteContext(document, modelConfigId, selected, ranges, quote));
-                                    });
+                                    TokenCostEstimate estimate = estimateStoryBibleCost(
+                                            batches, configuration, selection.billingConfiguration());
+                                    StoryBibleDtos.Quote quote = new StoryBibleDtos.Quote(selection.modelValue(), chars, BigDecimal.ZERO,
+                                            1, null, document.revision(), 0L, batches.size(),
+                                            configuration, selection.billingConfiguration(), estimate);
+                                    return Mono.just(new QuoteContext(document, modelConfigId, selected, ranges, quote));
                                 });
                     });
         });
     }
 
+    private TokenCostEstimate estimateStoryBibleCost(
+            List<StoryBibleQuickPlanner.Batch> batches,
+            StoryBibleDtos.QuickConfiguration configuration,
+            com.novanovastudio.dto.TextBillingConfiguration billing) {
+        int maxOutLimit = configuration.maximumOutputTokens() != null && configuration.maximumOutputTokens() > 0
+                ? configuration.maximumOutputTokens() : StoryBibleSupport.DEFAULT_MAXIMUM_OUTPUT_TOKENS;
+        int maxSup = configuration.maximumSupplementCalls() != null && configuration.maximumSupplementCalls() >= 0
+                ? configuration.maximumSupplementCalls() : StoryBibleSupport.DEFAULT_MAXIMUM_SUPPLEMENT_CALLS;
+        long baseInput = 0L;
+        long minOutput = 0L;
+        long maxOutput = 0L;
+        for (StoryBibleQuickPlanner.Batch batch : batches) {
+            long batchTokens = TokenEstimator.estimateTextTokens(batch.input().toJSONString()) + 1_500L;
+            baseInput += batchTokens;
+            minOutput += Math.min(Math.round(maxOutLimit * 0.6), Math.max(1_200L, Math.round(batchTokens * 0.25)));
+            maxOutput += Math.min(maxOutLimit, Math.max(2_500L, Math.round(batchTokens * 0.55)));
+        }
+        long minInput = baseInput;
+        if (batches.size() > 1) {
+            long slInput = Math.min(20_000L, batches.size() * 1_500L);
+            minInput += slInput;
+            minOutput += 1_500L;
+            maxOutput += 3_000L;
+        }
+        int estSup = maxSup == 0 || batches.isEmpty() ? 0 : Math.min(maxSup, Math.max(1, (batches.size() + 3) / 4));
+        long avgBatchTokens = batches.isEmpty() ? 0L : (baseInput / batches.size());
+        long maxInput = minInput + (long) estSup * (avgBatchTokens / 3 + 1_200L);
+        maxOutput += (long) estSup * Math.max(1_000L, maxOutLimit / 2L);
+        TokenCostEstimate estimated = textTokenBillingService.estimateRange(minInput, maxInput, minOutput, maxOutput, billing);
+        return estimated == null ? TokenCostEstimate.zero() : estimated;
+    }
+
     /**
-     * 创建任务并预扣积分，提交后入队。
+     * 校验余额大于0后创建任务并入队，费用由Runner在每次模型调用完成后按Token实时累加结算。
      *
      * @param userId long 用户标识
      * @param requestId String 客户端请求标识
@@ -572,15 +603,16 @@ public class StoryBibleService {
         StoryBibleDtos.Quote quote = context.quote();
         StoryBibleRepository.Job job = new StoryBibleRepository.Job(UUID.randomUUID().toString(), context.document().projectId(),
                 context.document().id(), userId, requestId, quote.model(), context.modelConfigId(), context.sectionIds(),
-                context.ranges(), quote.billableChars(), quote.credits(), quote.pricingRevision(), quote.sourceRevision(),
+                context.ranges(), quote.billableChars(), BigDecimal.ZERO, 0L, quote.sourceRevision(),
                 "queued", "extract", 0, 0, 0, "", null,
                 quote.quickConfiguration(), 0, quote.estimatedBatches());
-        return transactionalOperator.transactional(repository.insertJob(job)
-                        .then(creditService.chargeOperation(userId, job.id(), job.credits(), OPERATION_NAME, job.modelConfigId())))
+        return textTokenBillingService.requirePositiveBalance(
+                        userId, context.modelConfigId(), quote.billingConfiguration(), OPERATION_NAME)
+                .then(Mono.defer(() -> transactionalOperator.transactional(repository.insertJob(job))))
                 .onErrorMap(DataIntegrityViolationException.class,
                         error -> new BusinessException(ErrorCode.BUSINESS_ERROR, "该项目已有进行中的分析任务，请等待完成或取消后再试"))
-                .then(Mono.fromRunnable(() -> log.info("故事知识库分析已创建: jobId={}, projectId={}, chars={}, credits={}",
-                        job.id(), job.projectId(), job.billableChars(), job.credits())))
+                .then(Mono.fromRunnable(() -> log.info("故事知识库分析已创建（按Token实时计费）: jobId={}, projectId={}, chars={}",
+                        job.id(), job.projectId(), job.billableChars())))
                 .then(Mono.defer(() -> enqueue(job).then(repository.findJobById(job.id()))))
                 .flatMap(created -> status(created, userId));
     }
@@ -611,11 +643,127 @@ public class StoryBibleService {
                 : creditRepository.getCreditBalance(balanceUserId).map(java.util.Optional::of).defaultIfEmpty(java.util.Optional.empty());
         Mono<List<StoryBibleDtos.AnalysisGap>> gaps = List.of("partial", "failed", "canceled").contains(job.status())
                 ? repository.listGaps(job.id()).collectList() : Mono.just(List.of());
-        Mono<BigDecimal> refunded = List.of("failed", "canceled").contains(job.status())
-                ? creditService.getOperationRefundAmount(job.userId(), job.id(), OPERATION_NAME) : Mono.just(BigDecimal.ZERO);
-        return Mono.zip(balance, gaps, refunded).map(tuple -> new StoryBibleDtos.JobStatus(job.id(), job.status(), job.stage(), job.processedUnits(),
-                job.totalUnits(), job.modelValue(), job.billableChars(), job.credits(), job.sectionIds(), job.errorMessage(),
-                job.createdAt(), tuple.getT1().orElse(null), job.supplementCalls(), tuple.getT2(), tuple.getT3()));
+        Flux<StoryBibleRepository.Unit> rawUnits = repository.listAllUnits(job.id());
+        Mono<List<StoryBibleRepository.Unit>> unitsMono = rawUnits == null ? Mono.just(List.of()) : rawUnits.collectList();
+        Mono<BigDecimal> refunded = Mono.just(BigDecimal.ZERO);
+        return Mono.zip(balance, gaps, refunded, unitsMono).map(tuple -> {
+            Set<String> runningIds = analysisRunner == null ? Set.of() : analysisRunner.runningUnitIds(job.id());
+            List<StoryBibleDtos.UnitProgress> unitProgresses = tuple.getT4().stream()
+                    .map(unit -> toUnitProgress(unit, runningIds))
+                    .toList();
+            return new StoryBibleDtos.JobStatus(job.id(), job.status(), job.stage(), job.processedUnits(),
+                    job.totalUnits(), job.modelValue(), job.billableChars(), job.credits(), job.sectionIds(),
+                    job.errorMessage(), job.createdAt(), tuple.getT1().orElse(null), job.supplementCalls(),
+                    tuple.getT2(), tuple.getT3(), unitProgresses);
+        });
+    }
+
+    private StoryBibleDtos.UnitProgress toUnitProgress(StoryBibleRepository.Unit unit, Set<String> runningIds) {
+        JSONObject result = unit.result();
+        String status;
+        if ("completed".equals(unit.status())) {
+            if (result != null && result.getBooleanValue("split")) {
+                status = "split";
+            } else if (result != null && result.getBooleanValue("gap")) {
+                status = "gap";
+            } else {
+                status = "completed";
+            }
+        } else {
+            status = runningIds.contains(unit.id()) ? "running" : "pending";
+        }
+        JSONObject usage = result == null ? null : result.getJSONObject("usage");
+        BigDecimal consumedCredits = BigDecimal.ZERO;
+        long inputTokens = 0L;
+        long outputTokens = 0L;
+        long totalTokens = 0L;
+        if (usage != null) {
+            BigDecimal rawCredits = usage.getBigDecimal("credits");
+            if (rawCredits != null) {
+                consumedCredits = CreditAmounts.of(rawCredits);
+            }
+            inputTokens = Math.max(0L, usage.getLongValue("inputTokens"));
+            outputTokens = Math.max(0L, usage.getLongValue("outputTokens"));
+            totalTokens = Math.max(inputTokens + outputTokens, usage.getLongValue("totalTokens"));
+        }
+        String label = formatUnitLabel(unit);
+        String detail = formatUnitDetail(unit, status, result);
+        return new StoryBibleDtos.UnitProgress(
+                unit.id(), unit.unitType(), unit.unitKey(), label, status,
+                consumedCredits, inputTokens, outputTokens, totalTokens, detail);
+    }
+
+    private String formatUnitLabel(StoryBibleRepository.Unit unit) {
+        String key = unit.unitKey() == null ? "" : unit.unitKey();
+        if ("book".equals(unit.unitType())) {
+            String suffix = "";
+            int colon = key.indexOf(':');
+            if (colon >= 0 && colon + 1 < key.length()) {
+                try {
+                    suffix = " " + (Integer.parseInt(key.substring(colon + 1)) + 1);
+                } catch (NumberFormatException ignored) { }
+            }
+            JSONArray keys = unit.snapshot() == null ? null : unit.snapshot().getJSONArray("keys");
+            String countHint = keys == null || keys.isEmpty() ? "" : "（" + keys.size() + " 条事件）";
+            return "故事线归纳" + suffix + countHint;
+        }
+        String batchLabel = formatBatchKey(key, unit.seq());
+        List<String> titles = new ArrayList<>();
+        JSONArray parts = unit.snapshot() == null ? null : unit.snapshot().getJSONArray("parts");
+        if (parts != null) {
+            for (int i = 0; i < parts.size(); i++) {
+                JSONObject part = parts.getJSONObject(i);
+                String title = part == null ? null : trimToNull(part.getString("title"));
+                if (title != null && (titles.isEmpty() || !titles.getLast().equals(title))) {
+                    titles.add(title);
+                }
+            }
+        }
+        if (titles.isEmpty()) {
+            return batchLabel;
+        }
+        String scope = titles.size() == 1 ? titles.getFirst() : (titles.getFirst() + " ~ " + titles.getLast());
+        return batchLabel + " · " + scope;
+    }
+
+    private String formatBatchKey(String key, int seq) {
+        if (key.startsWith("batch:")) {
+            String raw = key.substring("batch:".length());
+            StringBuilder digits = new StringBuilder();
+            StringBuilder suffix = new StringBuilder();
+            for (int i = 0; i < raw.length(); i++) {
+                char c = raw.charAt(i);
+                if (suffix.isEmpty() && Character.isDigit(c)) {
+                    digits.append(c);
+                } else {
+                    suffix.append(c);
+                }
+            }
+            if (!digits.isEmpty()) {
+                int num = Integer.parseInt(digits.toString()) + 1;
+                return suffix.isEmpty() ? ("批次 " + num) : ("批次 " + num + suffix + "（拆批）");
+            }
+        }
+        return "批次 " + (seq + 1);
+    }
+
+    private String formatUnitDetail(StoryBibleRepository.Unit unit, String status, JSONObject result) {
+        if ("split".equals(status)) {
+            return "已拆分子批重试";
+        }
+        if ("gap".equals(status)) {
+            String reason = result == null ? null : trimToNull(result.getString("reason"));
+            return reason != null ? reason : "未覆盖";
+        }
+        if ("completed".equals(status) && result != null) {
+            JSONArray candidates = result.getJSONArray("candidates");
+            int count = candidates == null ? 0 : candidates.size();
+            if ("book".equals(unit.unitType())) {
+                return "归纳 " + count + " 条故事线";
+            }
+            return "提取 " + count + " 条候选";
+        }
+        return "";
     }
 
     /**

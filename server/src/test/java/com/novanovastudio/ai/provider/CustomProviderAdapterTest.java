@@ -694,4 +694,238 @@ class CustomProviderAdapterTest {
 
         Assertions.assertEquals("login fail", ReflectionTestUtils.invokeMethod(CustomProviderAdapter.class, "providerErrorMessage", response));
     }
+
+    /** 超分模式支持空提示词及 {{videoUrl}} / {{videoReferences}} 占位符替换。 */
+    @Test
+    void shouldRenderVideoUrlPlaceholderAndEmptyPromptForVideoUpscale() {
+        String sourceUrl = "https://provider.example/upscaled.mp4";
+        when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://provider.example/v1/videos/upscale"), any()))
+                .thenReturn(Mono.just(JSON.parseObject("{\"data\":{\"url\":\"" + sourceUrl + "\"}}")));
+        when(aiHttpClient.downloadRemoteMediaToFile(eq(sourceUrl), eq("video/mp4"), any(Path.class), anyLong()))
+                .thenReturn(Mono.just(new AiHttpClient.RemoteMediaFile(12L, "video/mp4")));
+        when(persistenceService.storeGeneratedMediaFileForUser(eq(1L), eq(AiTaskTypes.VIDEO), anyString(), anyString(),
+                any(Path.class), isNull(), isNull(), isNull(), eq(sourceUrl)))
+                .thenReturn(Mono.just(mediaResponse("https://storage.example/upscaled.mp4", sourceUrl, "video/mp4")));
+
+        AiGenerationTask task = new AiGenerationTask();
+        task.setId("custom-upscale-task");
+        task.setUserId(1L);
+        task.setTaskType(AiTaskTypes.VIDEO);
+        var upscaleGroup = new PersistenceDtos.CustomModelGroupConfig(
+                "/videos/upscale", "POST", "upscale-v1",
+                "{\"model\":\"{{model}}\",\"prompt\":\"{{prompt}}\",\"video_url\":\"{{videoUrl}}\",\"videos\":{{videoReferences}},\"resolution\":\"{{resolution}}\",\"seconds\":\"{{seconds}}\"}",
+                null, null, "data.url", null, null, null, null, null, null,
+                new com.novanovastudio.dto.VideoGenerationConstraints(2, 10, null, null, null, null, null), null);
+        var context = new AiTaskExecutionContext(task,
+                new AiTaskDtos.AiChannelConfig("custom-channel", "自定义渠道", "https://provider.example/v1", "key", "custom", List.of()),
+                "upscale-v1", false, "", new JSONObject(),
+                new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.VIDEO, "", "upscale-v1",
+                        Map.of("resolution", "1080p", "seconds", "6"), List.of(),
+                        List.of(new AiTaskDtos.AiTaskMediaReference("v1", "input.mp4", "video/mp4", null, "https://storage.example/input.mp4")),
+                        "videoPage", List.of(), List.of(), "video-upscale", List.of()),
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty(), true,
+                Map.of("video-upscale", upscaleGroup), false, null);
+
+        JSONObject result = adapter.execute(context).block();
+        Assertions.assertEquals("https://storage.example/upscaled.mp4", result.getJSONObject("item").getString("url"));
+        var bodyCaptor = ArgumentCaptor.forClass(JSONObject.class);
+        verify(aiHttpClient).sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://provider.example/v1/videos/upscale"), bodyCaptor.capture());
+        JSONObject sent = bodyCaptor.getValue();
+        Assertions.assertEquals("upscale-v1", sent.getString("model"));
+        Assertions.assertEquals("", sent.getString("prompt"));
+        Assertions.assertEquals("https://storage.example/input.mp4", sent.getString("video_url"));
+        Assertions.assertEquals(List.of("https://storage.example/input.mp4"), sent.getList("videos", String.class));
+        Assertions.assertEquals("1080p", sent.getString("resolution"));
+        Assertions.assertEquals("6", sent.getString("seconds"));
+    }
+
+    /** 超分模式开启异步查询时，提交取回任务ID并轮询查询接口直到取到视频地址。 */
+    @Test
+    void shouldPollQueryForAsyncVideoUpscaleTask() {
+        shortenPollingInterval();
+        String sourceUrl = "https://provider.example/upscaled-async.mp4";
+        when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://provider.example/v1/videos/upscale"), any()))
+                .thenReturn(Mono.just(JSON.parseObject("{\"data\":{\"task_id\":\"upscale-1\"}}")));
+        when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("GET"), eq("https://provider.example/v1/videos/tasks/upscale-1"), any()))
+                .thenReturn(Mono.just(JSON.parseObject("{\"data\":{\"status\":\"processing\"}}")))
+                .thenReturn(Mono.just(JSON.parseObject("{\"data\":{\"status\":\"succeeded\",\"url\":\"" + sourceUrl + "\"}}")));
+        when(aiHttpClient.downloadRemoteMediaToFile(eq(sourceUrl), eq("video/mp4"), any(Path.class), anyLong()))
+                .thenReturn(Mono.just(new AiHttpClient.RemoteMediaFile(12L, "video/mp4")));
+        when(persistenceService.storeGeneratedMediaFileForUser(eq(1L), eq(AiTaskTypes.VIDEO), anyString(), anyString(),
+                any(Path.class), isNull(), isNull(), isNull(), eq(sourceUrl)))
+                .thenReturn(Mono.just(mediaResponse("https://storage.example/upscaled-async.mp4", sourceUrl, "video/mp4")));
+
+        AiGenerationTask task = new AiGenerationTask();
+        task.setId("custom-upscale-async-task");
+        task.setUserId(1L);
+        task.setTaskType(AiTaskTypes.VIDEO);
+        var upscaleGroup = new PersistenceDtos.CustomModelGroupConfig(
+                "/videos/upscale", "POST", "upscale-v1",
+                "{\"model\":\"{{model}}\",\"video_url\":\"{{videoUrl}}\"}",
+                null, null, "data.task_id", "/videos/tasks/{{taskId}}", "GET", null, null, null, "data.url",
+                new com.novanovastudio.dto.VideoGenerationConstraints(2, 10, null, null, null, null, null), Boolean.TRUE);
+        var context = new AiTaskExecutionContext(task,
+                new AiTaskDtos.AiChannelConfig("custom-channel", "自定义渠道", "https://provider.example/v1", "key", "custom", List.of()),
+                "upscale-v1", false, "", new JSONObject(),
+                new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.VIDEO, "", "upscale-v1",
+                        Map.of("resolution", "1080p", "seconds", "5"), List.of(),
+                        List.of(new AiTaskDtos.AiTaskMediaReference("v1", "input.mp4", "video/mp4", null, "https://storage.example/input.mp4")),
+                        "videoPage", List.of(), List.of(), "video-upscale", List.of()),
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty(), true,
+                Map.of("video-upscale", upscaleGroup), false, null);
+
+        JSONObject result = adapter.execute(context).block();
+        Assertions.assertEquals("https://storage.example/upscaled-async.mp4", result.getJSONObject("item").getString("url"));
+        verify(aiHttpClient, org.mockito.Mockito.times(3)).sendBearerJsonUrlRequest(any(), anyString(), anyString(), any());
+    }
+
+    /** 完整 http(s) 路径直连不拼接渠道 URL，相对路径正常拼接渠道 baseUrl 并替换 taskId。 */
+    @Test
+    void shouldResolveAbsoluteAndRelativeCustomUrls() {
+        Assertions.assertEquals("https://api.ll2.cn/hd/tasks",
+                CustomProviderAdapter.resolveCustomUrl("https://channel.example/v1", "https://api.ll2.cn/hd/tasks", null));
+        Assertions.assertEquals("http://api.ll2.cn/hd/tasks/job-1",
+                CustomProviderAdapter.resolveCustomUrl("https://channel.example/v1", "http://api.ll2.cn/hd/tasks/{{taskId}}", "job-1"));
+        Assertions.assertEquals("https://channel.example/v1/hd/tasks",
+                CustomProviderAdapter.resolveCustomUrl("https://channel.example/v1/", "/hd/tasks", null));
+        Assertions.assertEquals("https://channel.example/v1/hd/tasks/job-1",
+                CustomProviderAdapter.resolveCustomUrl("https://channel.example/v1", "/hd/tasks/{{taskId}}", "job-1"));
+    }
+
+    /** 异步自定义模型配置完整 URL 时，提交与轮询均直接使用该 URL，不再拼接渠道 URL。 */
+    @Test
+    void shouldUseFullUrlsWithoutChannelBaseUrlForCustomSubmitAndPoll() {
+        shortenPollingInterval();
+        String sourceUrl = "https://provider.example/hd-result.png";
+        when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://api.ll2.cn/hd/tasks"), any()))
+                .thenReturn(Mono.just(JSONObject.of("data", JSONObject.of("task_id", "hd-job-1"))));
+        when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("GET"), eq("https://api.ll2.cn/hd/tasks/hd-job-1"), any()))
+                .thenReturn(Mono.just(JSONObject.of("data", JSONObject.of("url", sourceUrl))));
+        when(aiHttpClient.downloadRemoteBinary(eq(sourceUrl), any(), any()))
+                .thenReturn(Mono.just(new GeneratedBinary(new byte[] { 1, 2, 3 }, "image/png")));
+        when(persistenceService.storeGeneratedMediaForUser(eq(1L), eq(AiTaskTypes.IMAGE), anyString(), anyString(),
+                any(byte[].class), isNull(), isNull(), isNull(), eq(sourceUrl)))
+                .thenReturn(Mono.just(mediaResponse("https://storage.example/hd-result.png", sourceUrl, "image/png")));
+
+        AiGenerationTask task = new AiGenerationTask();
+        task.setId("custom-full-url-task");
+        task.setUserId(1L);
+        task.setTaskType(AiTaskTypes.IMAGE);
+        var group = new PersistenceDtos.CustomModelGroupConfig(
+                "https://api.ll2.cn/hd/tasks", "POST", "hd-image",
+                "{\"model\":\"{{model}}\",\"prompt\":\"{{prompt}}\"}",
+                null, null, "data.task_id",
+                "https://api.ll2.cn/hd/tasks/{{taskId}}", "GET",
+                null, null, null, "data.url", null, Boolean.TRUE);
+        var context = new AiTaskExecutionContext(task,
+                new AiTaskDtos.AiChannelConfig("custom-channel", "自定义渠道", "https://channel.example/v1", "key", "custom", List.of()),
+                "hd-image", false, "", new JSONObject(),
+                new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.IMAGE, "test prompt", "hd-image",
+                        Map.of(), List.of(), List.of(), "imagePage", List.of(), List.of(), null, List.of()),
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty(), true,
+                Map.of("text-to-image", group), false, null);
+
+        JSONObject result = adapter.execute(context).block();
+        Assertions.assertEquals("https://storage.example/hd-result.png", result.getJSONObject("item").getString("url"));
+        verify(aiHttpClient).sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://api.ll2.cn/hd/tasks"), any());
+        verify(aiHttpClient).sendBearerJsonUrlRequest(any(), eq("GET"), eq("https://api.ll2.cn/hd/tasks/hd-job-1"), any());
+    }
+
+    /** 结果地址前缀仅拼接相对路径结果，不破坏完整 URL 与空值。 */
+    @Test
+    void shouldApplyResultUrlPrefixOnlyToRelativeResults() {
+        Assertions.assertEquals("https://api.ll2.cn/v1/tasks/123/artifacts/video/content",
+                CustomProviderAdapter.applyResultUrlPrefix("/v1/tasks/123/artifacts/video/content", "https://api.ll2.cn/"));
+        Assertions.assertEquals("https://api.ll2.cn/v1/tasks/123",
+                CustomProviderAdapter.applyResultUrlPrefix("v1/tasks/123", "https://api.ll2.cn"));
+        Assertions.assertEquals("https://cdn.example/already-full.mp4",
+                CustomProviderAdapter.applyResultUrlPrefix("https://cdn.example/already-full.mp4", "https://api.ll2.cn"));
+        Assertions.assertEquals("/v1/tasks/123",
+                CustomProviderAdapter.applyResultUrlPrefix("/v1/tasks/123", ""));
+        Assertions.assertNull(CustomProviderAdapter.applyResultUrlPrefix(null, "https://api.ll2.cn"));
+    }
+
+    /** 异步视频超分提交返回 task_id 不拼接前缀，轮询返回相对路径时自动拼接前缀并结束轮询。 */
+    @Test
+    void shouldPrependResultUrlPrefixOnAsyncVideoUpscalePollResult() {
+        shortenPollingInterval();
+        String expectedDownloadUrl = "https://api.ll2.cn/v1/tasks/task_1hOF/artifacts/video/content";
+        when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://api.ll2.cn/hd/tasks"), any()))
+                .thenReturn(Mono.just(JSON.parseObject("{\"id\":\"task_1hOF\",\"model\":\"auto-hd\"}")));
+        when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("GET"), eq("https://api.ll2.cn/hd/tasks/task_1hOF"), any()))
+                .thenReturn(Mono.just(JSON.parseObject("{\"status\":\"FINISHED\",\"url\":\"/v1/tasks/task_1hOF/artifacts/video/content\"}")));
+        when(aiHttpClient.downloadRemoteMediaToFile(eq(expectedDownloadUrl), eq("video/mp4"), any(Path.class), anyLong()))
+                .thenReturn(Mono.just(new AiHttpClient.RemoteMediaFile(12L, "video/mp4")));
+        when(persistenceService.storeGeneratedMediaFileForUser(eq(1L), eq(AiTaskTypes.VIDEO), anyString(), anyString(),
+                any(Path.class), isNull(), isNull(), isNull(), eq(expectedDownloadUrl)))
+                .thenReturn(Mono.just(mediaResponse("https://storage.example/upscaled-prefix.mp4", expectedDownloadUrl, "video/mp4")));
+
+        AiGenerationTask task = new AiGenerationTask();
+        task.setId("custom-upscale-prefix-task");
+        task.setUserId(1L);
+        task.setTaskType(AiTaskTypes.VIDEO);
+        var upscaleGroup = new PersistenceDtos.CustomModelGroupConfig(
+                "https://api.ll2.cn/hd/tasks", "POST", "auto-hd",
+                "{\"model\":\"{{model}}\",\"video_url\":\"{{videoUrl}}\"}",
+                null, null, "id", "https://api.ll2.cn/hd/tasks/{{taskId}}", "GET",
+                null, null, null, "url",
+                new com.novanovastudio.dto.VideoGenerationConstraints(5, 60, null, null, null, null, null),
+                Boolean.TRUE, null, null, "https://api.ll2.cn");
+        var context = new AiTaskExecutionContext(task,
+                new AiTaskDtos.AiChannelConfig("custom-channel", "自定义渠道", "https://provider.example/v1", "key", "custom", List.of()),
+                "auto-hd", false, "", new JSONObject(),
+                new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.VIDEO, "", "auto-hd",
+                        Map.of("resolution", "1080p", "seconds", "5"), List.of(),
+                        List.of(new AiTaskDtos.AiTaskMediaReference("v1", "input.mp4", "video/mp4", null, "https://storage.example/input.mp4")),
+                        "videoPage", List.of(), List.of(), "video-upscale", List.of()),
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty(), true,
+                Map.of("video-upscale", upscaleGroup), false, null);
+
+        JSONObject result = adapter.execute(context).block();
+        Assertions.assertEquals("https://storage.example/upscaled-prefix.mp4", result.getJSONObject("item").getString("url"));
+        verify(aiHttpClient, org.mockito.Mockito.times(2)).sendBearerJsonUrlRequest(any(), anyString(), anyString(), any());
+    }
+
+    /** 产物下载地址无鉴权返回 401 时，自动携带渠道 apiKey 重试下载并成功转存。 */
+    @Test
+    void shouldRetryVideoDownloadWithChannelBearerOn401() {
+        shortenPollingInterval();
+        String expectedDownloadUrl = "https://api.ll2.cn/v1/tasks/task_auth/artifacts/video/content";
+        when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://api.ll2.cn/hd/tasks"), any()))
+                .thenReturn(Mono.just(JSON.parseObject("{\"id\":\"task_auth\",\"model\":\"auto-hd\"}")));
+        when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("GET"), eq("https://api.ll2.cn/hd/tasks/task_auth"), any()))
+                .thenReturn(Mono.just(JSON.parseObject("{\"status\":\"FINISHED\",\"url\":\"/v1/tasks/task_auth/artifacts/video/content\"}")));
+        when(aiHttpClient.downloadRemoteMediaToFile(eq(expectedDownloadUrl), eq("video/mp4"), any(Path.class), anyLong()))
+                .thenReturn(Mono.error(com.novanovastudio.ai.AiErrorSupport.providerException(401, "", "download")));
+        when(aiHttpClient.downloadRemoteMediaToFileWithBearer(eq(expectedDownloadUrl), eq("video/mp4"), any(Path.class), anyLong(), eq("secret-key")))
+                .thenReturn(Mono.just(new AiHttpClient.RemoteMediaFile(24L, "video/mp4")));
+        when(persistenceService.storeGeneratedMediaFileForUser(eq(1L), eq(AiTaskTypes.VIDEO), anyString(), anyString(),
+                any(Path.class), isNull(), isNull(), isNull(), eq(expectedDownloadUrl)))
+                .thenReturn(Mono.just(mediaResponse("https://storage.example/upscaled-auth.mp4", expectedDownloadUrl, "video/mp4")));
+
+        AiGenerationTask task = new AiGenerationTask();
+        task.setId("custom-upscale-auth-task");
+        task.setUserId(1L);
+        task.setTaskType(AiTaskTypes.VIDEO);
+        var upscaleGroup = new PersistenceDtos.CustomModelGroupConfig(
+                "https://api.ll2.cn/hd/tasks", "POST", "auto-hd",
+                "{\"model\":\"{{model}}\",\"video_url\":\"{{videoUrl}}\"}",
+                null, null, "id", "https://api.ll2.cn/hd/tasks/{{taskId}}", "GET",
+                null, null, null, "url",
+                new com.novanovastudio.dto.VideoGenerationConstraints(5, 60, null, null, null, null, null),
+                Boolean.TRUE, null, null, "https://api.ll2.cn");
+        var context = new AiTaskExecutionContext(task,
+                new AiTaskDtos.AiChannelConfig("custom-channel", "自定义渠道", "https://provider.example/v1", "secret-key", "custom", List.of()),
+                "auto-hd", false, "", new JSONObject(),
+                new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.VIDEO, "", "auto-hd",
+                        Map.of("resolution", "1080p", "seconds", "5"), List.of(),
+                        List.of(new AiTaskDtos.AiTaskMediaReference("v1", "input.mp4", "video/mp4", null, "https://storage.example/input.mp4")),
+                        "videoPage", List.of(), List.of(), "video-upscale", List.of()),
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty(), true,
+                Map.of("video-upscale", upscaleGroup), false, null);
+
+        JSONObject result = adapter.execute(context).block();
+        Assertions.assertEquals("https://storage.example/upscaled-auth.mp4", result.getJSONObject("item").getString("url"));
+        verify(aiHttpClient).downloadRemoteMediaToFileWithBearer(eq(expectedDownloadUrl), eq("video/mp4"), any(Path.class), anyLong(), eq("secret-key"));
+    }
 }

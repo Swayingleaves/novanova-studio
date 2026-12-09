@@ -2,6 +2,8 @@
 
 import { Modal } from "antd";
 
+import { usePlatformBrand } from "@/features/team/use-space-brand";
+
 type TermsDialogProps = {
     /** 是否展示协议弹窗 */
     open: boolean;
@@ -12,12 +14,13 @@ type TermsDialogProps = {
 /** 生效日期，协议内容调整时同步更新。 */
 const TERMS_EFFECTIVE_DATE = "2026 年 11 月 13 日";
 
-/** 服务协议正文。法务文本只维护中文版本，其他界面语言同样展示此版本。 */
-const TERMS_SECTIONS: Array<{ title: string; paragraphs: string[] }> = [
+/** 生成服务协议正文（按当前平台品牌名称动态替换运营方主体）。法务文本只维护中文版本，其他界面语言同样展示此版本。 */
+function buildTermsSections(brandName: string): Array<{ title: string; paragraphs: string[] }> {
+    return [
     {
         title: "一、协议的范围",
         paragraphs: [
-            "本协议是你与 Novanova Studio 运营方（以下称「本平台」）之间，就使用本平台提供的 AI 视觉创作服务所订立的协议。你注册、登录或使用本平台任一功能，即视为已阅读并同意本协议的全部内容。",
+            `本协议是你与 ${brandName} 运营方（以下称「本平台」）之间，就使用本平台提供的 AI 视觉创作服务所订立的协议。你注册、登录或使用本平台任一功能，即视为已阅读并同意本协议的全部内容。`,
             "如你不同意本协议的任何条款，请停止注册或使用本平台。",
         ],
     },
@@ -111,15 +114,19 @@ const TERMS_SECTIONS: Array<{ title: string; paragraphs: string[] }> = [
             "如你对本协议有任何疑问，可通过站内反馈渠道联系平台运营方。",
         ],
     },
-];
+    ];
+}
 
 /** 服务协议弹窗：登录与注册共用的条款展示。 */
 export function TermsDialog({ open, onClose }: TermsDialogProps) {
+    const platformBrand = usePlatformBrand();
+    const sections = buildTermsSections(platformBrand.name);
+
     return (
-        <Modal open={open} onCancel={onClose} footer={null} width={640} centered title="Novanova Studio 服务协议" styles={{ body: { maxHeight: "62vh", overflowY: "auto" } }}>
+        <Modal open={open} onCancel={onClose} footer={null} width={640} centered title={`${platformBrand.name} 服务协议`} styles={{ body: { maxHeight: "62vh", overflowY: "auto" } }}>
             <p className="mb-4 text-xs text-[var(--studio-muted)]">生效日期：{TERMS_EFFECTIVE_DATE}</p>
             <div className="space-y-4 text-[13px] leading-relaxed text-[var(--studio-text)]">
-                {TERMS_SECTIONS.map((section) => (
+                {sections.map((section) => (
                     <section key={section.title}>
                         <h3 className="mb-1 text-sm font-medium text-[var(--studio-ink)]">{section.title}</h3>
                         {section.paragraphs.map((paragraph) => <p key={paragraph}>{paragraph}</p>)}

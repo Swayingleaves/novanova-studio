@@ -12,7 +12,9 @@ import com.novanovastudio.agent.dto.CreationPlan;
 import com.novanovastudio.agent.dto.CreationSettings;
 import com.novanovastudio.agent.dto.CreationTask;
 import com.novanovastudio.ai.VideoGenerationMode;
+import com.novanovastudio.common.CreditAmounts;
 import com.novanovastudio.repository.AgentPlanRepository;
+import com.novanovastudio.service.CreditService;
 import io.agentscope.core.ReActAgent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.TextBlock;
@@ -23,6 +25,7 @@ import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.core.tool.ToolkitConfig;
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -120,7 +123,7 @@ public class CanvasAgenticTools {
 
         toolkit.registerAgentTool(tool(
                 "doc_write",
-                "创建或写入工作区创作文档（需求、检查表、分镜表、核对报告等），并直接同步创建/更新画布对应文本节点。返回 byteSize、lineCount、version 供核对。",
+                "创建或写入工作区创作文档（剧本、需求、检查表、分镜表等需要保留在画布上的交付文档），并直接同步创建/更新画布对应文本节点。严禁用于保存报错排查记录、失败诊断日志、调试过程或替代方案说明（此类信息请直接在对话中回复）。返回 byteSize、lineCount、version 供核对。",
                 schema(Map.of(
                         "doc_key", prop("string", "会话内唯一键，建议使用英文蛇形命名，如 episode_spec、checklist、board_01、rule_check_v1"),
                         "title", prop("string", "展示给用户的中文文档标题，同时作为画布文本节点标题"),
@@ -418,6 +421,7 @@ public class CanvasAgenticTools {
                     out.put("status", execSummary.status());
                     out.put("message", execSummary.message());
                     List<Map<String, Object>> taskOutcomes = new ArrayList<>();
+                    BigDecimal totalCharged = BigDecimal.ZERO;
                     if (execSummary.tasks() != null) {
                         for (CreationPlanExecutor.TaskExecutionResult r : execSummary.tasks()) {
                             Map<String, Object> row = new LinkedHashMap<>();
@@ -427,8 +431,20 @@ public class CanvasAgenticTools {
                             if (r.data() != null && r.data().get("nodeId") != null) {
                                 row.put("nodeId", r.data().get("nodeId"));
                             }
+                            if (r.data() != null && "success".equals(r.status()) && r.data().get("chargedCredits") != null) {
+                                String chargedStr = String.valueOf(r.data().get("chargedCredits"));
+                                row.put("chargedCredits", chargedStr);
+                                try {
+                                    totalCharged = CreditAmounts.of(totalCharged.add(CreditAmounts.of(chargedStr)));
+                                } catch (RuntimeException ignored) {
+                                    // 忽略非法金额格式，保留原文由前端/日志观察
+                                }
+                            }
                             taskOutcomes.add(row);
                         }
+                    }
+                    if (totalCharged.compareTo(BigDecimal.ZERO) > 0) {
+                        out.put("totalChargedCredits", CreditAmounts.text(totalCharged));
                     }
                     out.put("tasks", taskOutcomes);
                     return okResult(callId, "dispatch_creation_batch", out);
@@ -495,7 +511,12 @@ public class CanvasAgenticTools {
                                     "summary", msg == null || msg.getTextContent() == null ? "" : msg.getTextContent())))
                             .doFinally(signal -> subAgent.close());
                 })
-                .onErrorResume(err -> Mono.just(errResult(callId, "run_subtask", "子任务执行失败: " + err.getMessage())));
+                .onErrorResume(err -> {
+                    if (CreditService.isInsufficientCreditsError(err)) {
+                        return Mono.error(err);
+                    }
+                    return Mono.just(errResult(callId, "run_subtask", "子任务执行失败: " + err.getMessage()));
+                });
     }
 
     private Map<String, Object> applyCanvasConstraints(String toolName, Map<String, Object> rawArgs, RunContext context) {

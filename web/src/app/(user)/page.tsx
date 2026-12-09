@@ -1,16 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { HomepageCanvasStarter } from "@/features/homepage/components/homepage-canvas-starter";
 import { HomepageFeatureEntries } from "@/features/homepage/components/homepage-feature-entries";
+import { HomepageFooter } from "@/features/homepage/components/homepage-footer";
 import { HomepageGenerationComposer } from "@/features/homepage/components/homepage-generation-composer";
 import type { HomepageCreationTarget } from "@/features/homepage/lib/homepage-navigation";
 import { useTranslation } from "@/features/locale/use-translation";
 import { FantasticShow } from "@/features/shared-work/components/fantastic-show";
+import { useSiteSettingsStore } from "@/features/site-settings/stores/use-site-settings-store";
 import { useSpaceBrand } from "@/features/team/use-space-brand";
 
-const icpRecordNumber = process.env.NEXT_PUBLIC_ICP_RECORD_NUMBER?.trim();
 const nanaFont = { fontFamily: '"Nana Fredoka", "Novanova Bricolage", sans-serif' } as const;
 
 function renderGreeting(text: string) {
@@ -34,6 +35,14 @@ export default function IndexPage() {
     const [creationTarget, setCreationTarget] = useState<Exclude<HomepageCreationTarget, "canvas">>("image");
     const brand = useSpaceBrand();
     const teamIntroduction = brand.isTeam ? brand.introduction.trim() : "";
+    const siteSettings = useSiteSettingsStore((state) => state.settings);
+    const footerBrandText = brand.isTeam ? brand.name : siteSettings.footerBrandText.trim();
+    const footerCopyrightText = siteSettings.footerCopyrightText.trim();
+    const icpRecordNumber = siteSettings.icpRecordNumber?.trim() || "";
+
+    useEffect(() => {
+        void useSiteSettingsStore.getState().refresh();
+    }, []);
 
     return (
         <main className="studio-page h-full overflow-y-auto">
@@ -77,17 +86,13 @@ export default function IndexPage() {
                 <HomepageFeatureEntries />
                 <FantasticShow />
 
-                <footer className="mt-10 flex flex-col gap-2 border-t border-[var(--studio-line)] pt-4 text-[10px] text-[var(--studio-faint)] sm:flex-row sm:items-center sm:justify-between">
-                    <span className={brand.isTeam ? "wrap-anywhere" : undefined}>{brand.name}</span>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                        {icpRecordNumber ? (
-                            <a href="https://beian.miit.gov.cn/" target="_blank" rel="noreferrer" className="transition hover:text-[var(--studio-muted)]">
-                                {icpRecordNumber}
-                            </a>
-                        ) : null}
-                        <span>© 2026 All rights reserved</span>
-                    </div>
-                </footer>
+                <HomepageFooter
+                    brandText={footerBrandText}
+                    isTeamBrand={brand.isTeam}
+                    icpRecordNumber={icpRecordNumber}
+                    copyrightText={footerCopyrightText}
+                    linkGroups={siteSettings.footerLinkGroups}
+                />
             </div>
         </main>
     );

@@ -2,16 +2,22 @@ package com.novanovastudio.service;
 
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.agent.AgenticLoopRunner;
 import com.novanovastudio.agent.AgentScopeAgentFactory;
 import com.novanovastudio.agent.AgentScopeModelFactory;
 import com.novanovastudio.agent.AgentSessionService;
+import com.novanovastudio.agent.ScriptAgenticRunner;
+import com.novanovastudio.agent.TokenBillingContext;
+import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.agent.dto.AgentSession;
 import com.novanovastudio.agent.dto.AgentSessionHistoryMessage;
+import com.novanovastudio.agent.dto.AgentTimelineItem;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.ScriptChatContracts;
 import com.novanovastudio.dto.ScriptDtos;
+import com.novanovastudio.dto.TokenUsageSummary;
 import com.novanovastudio.repository.ScriptRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import io.agentscope.core.ReActAgent;
@@ -26,6 +32,7 @@ import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
@@ -111,22 +118,91 @@ public class ScriptChatAgentService {
     /** 技能装配服务。 */
     private final SkillPromptAssembler skillPromptAssembler;
 
+    /** 多步 ReAct 流式执行器（兼容保留原有 8 参构造）。 */
+    private ScriptAgenticRunner agenticRunner;
+
+    @Autowired(required = false)
+    void setAgenticRunner(ScriptAgenticRunner agenticRunner) {
+        this.agenticRunner = agenticRunner;
+    }
+
     /**
-     * 查询剧本项目绑定的编剧助手历史对话。
+     * 查询剧本项目绑定的编剧助手历史对话与时间线状态。
      *
      * @param projectId 剧本项目标识
-     * @return 会话标识及历史消息列表
+     * @return 会话标识、历史消息、技能、时间线及挂起提问卡片
      */
     public Mono<ScriptDtos.AgentHistoryResponse> getHistory(String projectId) {
         return currentUserProvider.currentUserId().flatMap(userId -> repository.getProject(userId, projectId)
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "剧本项目不存在")))
                 .then(repository.getAgentSessionId(userId, projectId))
-                .flatMap(sessionId -> Mono.zip(
-                        sessionService.getSessionHistory(userId, sessionId),
-                        sessionService.getSessionSkillIds(userId, sessionId))
-                        .map(tuple -> new ScriptDtos.AgentHistoryResponse(sessionId, tuple.getT1(), tuple.getT2()))
-                        .onErrorResume(error -> Mono.just(new ScriptDtos.AgentHistoryResponse("", List.of(), List.of()))))
+                .flatMap(sessionId -> {
+                    Mono<AgentSession> rawSessionMono = sessionService.findSession(userId, sessionId);
+                    Mono<Optional<AgentSession>> sessionOptMono = rawSessionMono == null
+                            ? Mono.just(Optional.empty())
+                            : rawSessionMono.onErrorResume(err -> Mono.empty())
+                                    .map(Optional::of)
+                                    .defaultIfEmpty(Optional.empty());
+                    return Mono.zip(
+                            sessionService.getSessionHistory(userId, sessionId),
+                            sessionService.getSessionSkillIds(userId, sessionId),
+                            sessionOptMono)
+                            .map(tuple -> {
+                                Optional<AgentSession> sessionOpt = tuple.getT3();
+                                List<AgentTimelineItem> timeline = sessionOpt.map(AgentSession::timeline)
+                                        .filter(t -> t != null).orElse(List.of());
+                                Map<String, Object> suspendedQuestion = sessionOpt
+                                        .map(s -> AgenticLoopRunner.parseSuspendedQuestion(s.suspendedState()))
+                                        .orElse(null);
+                                return new ScriptDtos.AgentHistoryResponse(
+                                        sessionId, tuple.getT1(), tuple.getT2(), timeline, suspendedQuestion);
+                            })
+                            .onErrorResume(error -> Mono.just(new ScriptDtos.AgentHistoryResponse("", List.of(), List.of())));
+                })
                 .defaultIfEmpty(new ScriptDtos.AgentHistoryResponse("", List.of(), List.of())));
+    }
+
+    /** 启动剧本编剧助手统一多步 ReAct 流式回合。 */
+    public Mono<ScriptDtos.AgentStreamStartResponse> chatStream(ScriptDtos.AgentChatRequest request) {
+        if (agenticRunner == null) {
+            return Mono.error(new IllegalStateException("剧本流式 ReAct 引擎不可用"));
+        }
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> ensureSessionId(userId, request.projectId())
+                        .flatMap(sessionId -> agenticRunner.startTurn(userId, sessionId, request)));
+    }
+
+    /** 提交剧本助手 ask_user_questions 追问回答并从断点恢复继续。 */
+    public Mono<ScriptDtos.AgentStreamStartResponse> submitQuestionAnswers(
+            ScriptDtos.SubmitQuestionAnswersRequest request) {
+        if (agenticRunner == null) {
+            return Mono.error(new IllegalStateException("剧本流式 ReAct 引擎不可用"));
+        }
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> repository.getProject(userId, request.projectId())
+                        .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "剧本项目不存在")))
+                        .then(agenticRunner.startResume(userId, request)));
+    }
+
+    /** 向当前项目的助手会话追加一条前端产生的对话记录，保证刷新后仍能还原完整交互。 */
+    public Mono<Void> appendMessage(ScriptDtos.AppendAgentMessageRequest request) {
+        String messageId = UUID.randomUUID().toString();
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> ensureSessionId(userId, request.projectId()))
+                .flatMap(sessionId -> "user".equals(request.role())
+                        ? sessionService.appendUserMessage(sessionId, messageId, request.text().trim())
+                        : sessionService.appendAssistantMessage(sessionId, messageId, request.text().trim(), request.meta()));
+    }
+
+    /** 取消正在执行的剧本助手流式回合。 */
+    public Mono<Void> cancelChat(ScriptDtos.CancelAgentChatRequest request) {
+        if (agenticRunner == null) {
+            return Mono.empty();
+        }
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> repository.getProject(userId, request.projectId())
+                        .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "剧本项目不存在")))
+                        .then(agenticRunner.cancelTurn(userId, request.sessionId())));
     }
 
     /**
@@ -152,6 +228,9 @@ public class ScriptChatAgentService {
     public Mono<ScriptDtos.AgentChatResponse> chat(ScriptDtos.AgentChatRequest request) {
         return currentUserProvider.currentUserId().flatMap(userId -> ensureSessionId(userId, request.projectId())
                 .flatMap(sessionId -> {
+                    TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+                    TokenBillingContext billingContext = new TokenBillingContext(
+                            userId, "script", "剧本编剧助手对话", sessionId, accumulator);
                     Mono<Optional<ScriptDtos.EpisodeDetail>> episodeMono = StringUtils.hasText(request.selectedEpisodeId())
                             ? scriptService.getEpisode(request.projectId(), request.selectedEpisodeId())
                                     .map(Optional::of)
@@ -162,7 +241,7 @@ public class ScriptChatAgentService {
                             episodeMono,
                             sessionService.getSessionHistory(userId, sessionId).onErrorReturn(List.of()),
                             sessionService.getSessionSkillIds(userId, sessionId).onErrorReturn(List.of()),
-                            resolveModel(request.model()))
+                            resolveModel(request.model(), billingContext))
                             .flatMap(tuple -> {
                                 ScriptDtos.ProjectDetail project = tuple.getT1();
                                 Optional<ScriptDtos.EpisodeDetail> selectedEpisode = tuple.getT2();
@@ -188,7 +267,7 @@ public class ScriptChatAgentService {
                                             return persistSkills
                                                     .then(sessionService.appendUserMessage(sessionId, userMsgId, request.message().trim()))
                                                     .then(invokeAgent(userId, sessionId, model, agentInput, resolvedSkills.combinedSystemPrompt()))
-                                                    .flatMap(turn -> persistTurnResult(sessionId, project, request, mapping, turn));
+                                                    .flatMap(turn -> persistTurnResult(sessionId, project, request, mapping, turn, accumulator.snapshot()));
                                         });
                             });
                 }));
@@ -204,12 +283,10 @@ public class ScriptChatAgentService {
                                 .thenReturn(session.id()))));
     }
 
-    /** 解析指定文本模型或回退到平台默认文本模型。 */
-    private Mono<Model> resolveModel(String selectedModel) {
-        if (StringUtils.hasText(selectedModel)) {
-            return modelFactory.resolveTextModel(selectedModel).map(AgentScopeModelFactory.TextModelSelection::agentModel);
-        }
-        return modelFactory.defaultTextModel();
+    /** 解析指定文本模型或回退到平台默认文本模型，并绑定按 Token 计费。 */
+    private Mono<Model> resolveModel(String selectedModel, TokenBillingContext billingContext) {
+        return modelFactory.resolveBillableTextModel(selectedModel, billingContext)
+                .map(AgentScopeModelFactory.TextModelSelection::agentModel);
     }
 
     /** 调用 AgentScope 获取编剧助手结构化回复。 */
@@ -236,7 +313,8 @@ public class ScriptChatAgentService {
             ScriptDtos.ProjectDetail project,
             ScriptDtos.AgentChatRequest request,
             RefMapping mapping,
-            ScriptChatContracts.AgentTurnResult turn) {
+            ScriptChatContracts.AgentTurnResult turn,
+            TokenUsageSummary tokenUsage) {
         String reply = StringUtils.hasText(turn.reply()) ? turn.reply().trim() : "已收到你的想法，可以告诉我更具体的方向，或点击下方卡片确认写入或生成草稿。";
         List<ScriptDtos.AgentProposedWrite> proposedWrites = mapProposedWrites(turn.proposedWrites(), project);
         java.util.Set<String> proposedSections = proposedWrites.stream()
@@ -249,8 +327,11 @@ public class ScriptChatAgentService {
         meta.put("kind", "scriptAgent");
         meta.put("recommendations", recommendations);
         meta.put("proposedWrites", proposedWrites);
+        if (tokenUsage != null) {
+            meta.put("tokenUsage", tokenUsage);
+        }
         return sessionService.appendAssistantMessage(sessionId, assistantMsgId, reply, meta.toJSONString())
-                .thenReturn(new ScriptDtos.AgentChatResponse(sessionId, assistantMsgId, reply, recommendations, proposedWrites));
+                .thenReturn(new ScriptDtos.AgentChatResponse(sessionId, assistantMsgId, reply, recommendations, proposedWrites, tokenUsage));
     }
 
     /** 校验并整理待确认结构化写入提案，同时检测当前项目已有内容的覆盖情况。 */

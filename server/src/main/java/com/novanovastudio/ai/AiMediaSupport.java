@@ -253,11 +253,28 @@ public class AiMediaSupport {
      * @return Mono<UploadedMediaResponse> 媒体响应
      */
     public Mono<PersistenceDtos.UploadedMediaResponse> storeGeneratedMediaUrl(Long userId, String kind, String sourceUrl, String mimeType, Integer width, Integer height, Integer durationMs) {
+        return storeGeneratedMediaUrl(userId, kind, sourceUrl, mimeType, width, height, durationMs, null);
+    }
+
+    /**
+     * 将上游生成媒体下载并转存全站默认对象存储，同时保留原始链接；遇 HTTP 401/403 且提供鉴权令牌时自动携带 Bearer Token 重试。
+     *
+     * @param userId Long 用户ID
+     * @param kind String 媒体类型
+     * @param sourceUrl String 第三方返回的媒体URL
+     * @param mimeType String MIME类型
+     * @param width Integer 宽度
+     * @param height Integer 高度
+     * @param durationMs Integer 时长毫秒
+     * @param bearerToken String 可选渠道鉴权令牌，仅在无鉴权下载报 401/403 时使用
+     * @return Mono<UploadedMediaResponse> 媒体响应
+     */
+    public Mono<PersistenceDtos.UploadedMediaResponse> storeGeneratedMediaUrl(Long userId, String kind, String sourceUrl, String mimeType, Integer width, Integer height, Integer durationMs, String bearerToken) {
         if (!isHttpUrl(sourceUrl)) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.generatedMediaURLMustUseHTTPOrHTTPS")));
         }
         String trimmedUrl = sourceUrl.trim();
-        return downloadAndStoreGeneratedMedia(userId, kind, trimmedUrl, mimeType, width, height, durationMs)
+        return downloadAndStoreGeneratedMedia(userId, kind, trimmedUrl, mimeType, width, height, durationMs, bearerToken)
                 .onErrorResume(error -> {
                     log.error("AI生成媒体转存对象存储失败，回退登记原始链接: userId={}, kind={}, sourceUrl={}",
                             userId, kind, sanitizeMediaUrlForLog(trimmedUrl), error);
@@ -310,14 +327,21 @@ public class AiMediaSupport {
      * @param durationMs Integer 时长毫秒
      * @return Mono<UploadedMediaResponse> 媒体响应
      */
-    private Mono<PersistenceDtos.UploadedMediaResponse> downloadAndStoreGeneratedMedia(Long userId, String kind, String sourceUrl, String mimeType, Integer width, Integer height, Integer durationMs) {
+    private Mono<PersistenceDtos.UploadedMediaResponse> downloadAndStoreGeneratedMedia(Long userId, String kind, String sourceUrl, String mimeType, Integer width, Integer height, Integer durationMs, String bearerToken) {
         String resolvedMimeType = AiTaskParameterReader.firstNonEmpty(mimeType,
                 AiTaskTypes.VIDEO.equals(kind) ? "video/mp4" : "image/png");
         if (AiTaskTypes.VIDEO.equals(kind)) {
-            return storeRemoteVideoFile(userId, sourceUrl, resolvedMimeType, durationMs);
+            return storeRemoteVideoFile(userId, sourceUrl, resolvedMimeType, durationMs, bearerToken);
         }
         // 图片转存必须有时限：上游媒体站被限速时会一直读不完，任务只能等到轮询超时。
         return aiHttpClient.downloadRemoteBinary(sourceUrl, resolvedMimeType, IMAGE_TRANSFER_TIMEOUT)
+                .onErrorResume(error -> {
+                    if (isAuthRejected(error) && StringUtils.hasText(bearerToken)) {
+                        log.info("上游媒体下载被拒绝，携带渠道鉴权重试转存: kind={}, sourceUrl={}", kind, sanitizeMediaUrlForLog(sourceUrl));
+                        return aiHttpClient.downloadRemoteBinaryWithBearer(sourceUrl, resolvedMimeType, IMAGE_TRANSFER_TIMEOUT, bearerToken);
+                    }
+                    return Mono.error(error);
+                })
                 .flatMap(binary -> storeGeneratedMedia(userId, kind, "generated." + fileExtension(binary.mimeType(), "bin"),
                         binary, width, height, durationMs, sourceUrl));
     }
@@ -329,19 +353,37 @@ public class AiMediaSupport {
      * @param sourceUrl String 第三方视频地址
      * @param mimeType String 默认MIME类型
      * @param durationMs Integer 时长毫秒
+     * @param bearerToken String 可选渠道鉴权令牌
      * @return Mono<UploadedMediaResponse> 媒体响应
      */
-    private Mono<PersistenceDtos.UploadedMediaResponse> storeRemoteVideoFile(Long userId, String sourceUrl, String mimeType, Integer durationMs) {
+    private Mono<PersistenceDtos.UploadedMediaResponse> storeRemoteVideoFile(Long userId, String sourceUrl, String mimeType, Integer durationMs, String bearerToken) {
+        long maximumBytes = maximumGeneratedVideoBytes();
         return Mono.usingWhen(
                 Mono.fromCallable(() -> Files.createTempFile("novanova-generated-video-", ".mp4"))
                         .subscribeOn(Schedulers.boundedElastic()),
-                file -> aiHttpClient.downloadRemoteMediaToFile(sourceUrl, mimeType, file, maximumGeneratedVideoBytes())
+                file -> aiHttpClient.downloadRemoteMediaToFile(sourceUrl, mimeType, file, maximumBytes)
+                        .onErrorResume(error -> {
+                            if (isAuthRejected(error) && StringUtils.hasText(bearerToken)) {
+                                log.info("上游媒体下载被拒绝，携带渠道鉴权重试转存: kind={}, sourceUrl={}", AiTaskTypes.VIDEO, sanitizeMediaUrlForLog(sourceUrl));
+                                return aiHttpClient.downloadRemoteMediaToFileWithBearer(sourceUrl, mimeType, file, maximumBytes, bearerToken);
+                            }
+                            return Mono.error(error);
+                        })
                         .flatMap(downloaded -> persistenceService.storeGeneratedMediaFileForUser(userId, AiTaskTypes.VIDEO,
                                 "generated." + fileExtension(downloaded.mimeType(), "mp4"), downloaded.mimeType(), file,
                                 null, null, durationMs, sourceUrl)),
                 this::deleteTemporaryFile,
                 (file, error) -> deleteTemporaryFile(file),
                 file -> deleteTemporaryFile(file));
+    }
+
+    /** 判断下载异常是否因上游返回 HTTP 401/403 鉴权拒绝。 */
+    private static boolean isAuthRejected(Throwable error) {
+        if (!(error instanceof AiProviderException providerException) || providerException.getDetails() == null) {
+            return false;
+        }
+        Integer status = providerException.getDetails().httpStatus();
+        return Integer.valueOf(401).equals(status) || Integer.valueOf(403).equals(status);
     }
 
     /**

@@ -8,6 +8,8 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentScopeAgentFactory;
 import com.novanovastudio.agent.AgentScopeModelFactory;
+import com.novanovastudio.agent.TokenBillingContext;
+import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
@@ -73,9 +75,6 @@ public class ScriptAgentService {
     /** 剧本领域服务。 */
     private final ScriptService scriptService;
 
-    /** 剧本AI动作定价服务，扣费前按动作取价。 */
-    private final ScriptAiActionPricingService pricingService;
-
     /** Agent结构化返回校验器。 */
     private final Validator validator;
 
@@ -97,8 +96,27 @@ public class ScriptAgentService {
      */
     public <T> Mono<T> callWholeBookUnit(Long userId, String operationId, String modelValue,
                                          Map<String, Object> input, Class<T> resultType) {
+        return callWholeBookUnit(userId, operationId, modelValue, input, resultType,
+                new TokenBillingContext(userId, "script", "全书改编生成", operationId, new TokenUsageAccumulator()));
+    }
+
+    /**
+     * 复用剧本Agent与强类型结构化输出，并绑定调用方提供的 Token 实时计费上下文。
+     *
+     * @param userId Long 发起用户
+     * @param operationId String 持久化单元身份
+     * @param modelValue String 文本模型
+     * @param input Map&lt;String,Object&gt; 已校验容量的单元输入
+     * @param resultType Class&lt;T&gt; 结构化结果类型
+     * @param billingContext TokenBillingContext Token 计费上下文
+     * @param <T> 结果类型
+     * @return Mono&lt;T&gt; 模型结果
+     */
+    public <T> Mono<T> callWholeBookUnit(Long userId, String operationId, String modelValue,
+                                         Map<String, Object> input, Class<T> resultType,
+                                         TokenBillingContext billingContext) {
         validateContextSize(input, "episode");
-        return modelFactory.resolveTextModel(modelValue)
+        return modelFactory.resolveBillableTextModel(modelValue, billingContext)
                 .flatMap(model -> callAgent(userId, operationId, model, input, resultType));
     }
 
@@ -152,9 +170,37 @@ public class ScriptAgentService {
      * @param jobId String 所属任务标识，单次生成时为空
      * @return Mono&lt;AiDraft&gt; 已保存并关联任务的草稿
      */
+    /**
+     * 沿用结构化生成扩展点，按实际 Token 消耗实时扣费（支持传入外层任务的实扣累加回调）。
+     *
+     * @param request GenerateRequest 当前生成请求
+     * @param snapshot ProjectSnapshot 正式项目快照
+     * @param facts List&lt;Fact&gt; 本批事实
+     * @param prepaid boolean 兼容参数，不再影响实时 Token 计费
+     * @param jobId String 所属任务标识，单次生成时为空
+     * @return Mono&lt;AiDraft&gt; 已保存并关联任务的草稿
+     */
     public Mono<ScriptDtos.AiDraft> generateAdaptationDraft(NovelAdaptationDtos.GenerateRequest request,
                                                           ScriptDtos.ProjectSnapshot snapshot,
                                                           List<NovelAdaptationDtos.Fact> facts, boolean prepaid, String jobId) {
+        return generateAdaptationDraft(request, snapshot, facts, prepaid, jobId, null);
+    }
+
+    /**
+     * 沿用结构化生成扩展点，按实际 Token 消耗实时扣费并在生成后触发实扣金额回调。
+     *
+     * @param request GenerateRequest 当前生成请求
+     * @param snapshot ProjectSnapshot 正式项目快照
+     * @param facts List&lt;Fact&gt; 本批事实
+     * @param prepaid boolean 兼容参数
+     * @param jobId String 所属任务标识，单次生成时为空
+     * @param onCharged java.util.function.Consumer&lt;BigDecimal&gt; 每次底层模型实扣后的回调
+     * @return Mono&lt;AiDraft&gt; 已保存并关联任务的草稿
+     */
+    public Mono<ScriptDtos.AiDraft> generateAdaptationDraft(NovelAdaptationDtos.GenerateRequest request,
+                                                          ScriptDtos.ProjectSnapshot snapshot,
+                                                          List<NovelAdaptationDtos.Fact> facts, boolean prepaid,
+                                                          String jobId, java.util.function.Consumer<BigDecimal> onCharged) {
         // 概览、人物与关系、世界观与地点、故事大纲四个阶段的目标类型与阶段同名，其余阶段沿用原有动作类型。
         String targetType = switch (request.stage()) {
             case "overview", "characters", "world", "outline" -> request.stage();
@@ -193,24 +239,29 @@ public class ScriptAgentService {
                         ? "证据少于3条的次要条目只填写名称、身份与简介，其余设定字段留空，不得编造。" : "");
         ScriptDtos.GenerateDraftRequest draftRequest = new ScriptDtos.GenerateDraftRequest(request.projectId(),
                 request.expectedRevision(), actionType, targetType, targetId, instruction, request.model(), episodeSeconds);
-        return currentUserProvider.currentUserId().flatMap(userId -> modelFactory.resolveTextModel(request.model())
-                .flatMap(model -> executeChargedOperation(userId, model.ownerTeamId(), prepaid ? BigDecimal.ZERO : model.creditCost(), "小说改编草稿生成", operationId ->
-                        callDraftAgent(userId, operationId, model, draftRequest, context)
-                                .doOnNext(generated -> ScriptDurationBudget.applyEpisodeDuration(
-                                        generated == null ? null : generated.draftData(), targetType, episodeSeconds, true))
-                                .flatMap(generated -> validateGeneratedDraft(generated, actionType, targetType, targetId, snapshot))
-                                .flatMap(data -> {
-                                    Mono<ScriptDtos.AiDraft> save = scriptService.saveAiDraft(userId,
-                                                    request.projectId(), request.expectedRevision(),
-                                                    "novelAdaptation" + request.stage(), targetType, targetId,
-                                                    instruction, model.modelValue(), prepaid ? BigDecimal.ZERO : model.creditCost(), sourceData, data)
-                                            .flatMap(draft -> novelAdaptationRepository.saveDraft(draft.id(),
-                                                    request.projectId(), request.stage(), request.settings(), facts)
-                                                    .then(jobId == null ? Mono.<Void>empty() : novelAdaptationRepository.attachJob(draft.id(), jobId))
-                                                    .thenReturn(draft));
-                                    return novelAdaptationRepository.requireCurrentFacts(request.projectId(), facts)
-                                            .then(transactionalOperator.transactional(save));
-                                }))));
+        String operationId = UUID.randomUUID().toString();
+        TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+        return currentUserProvider.currentUserId().flatMap(userId -> {
+            TokenBillingContext billingContext = new TokenBillingContext(
+                    userId, "script", "小说改编草稿生成", operationId, accumulator, onCharged);
+            return modelFactory.resolveBillableTextModel(request.model(), billingContext)
+                    .flatMap(model -> callDraftAgent(userId, operationId, model, draftRequest, context)
+                            .doOnNext(generated -> ScriptDurationBudget.applyEpisodeDuration(
+                                    generated == null ? null : generated.draftData(), targetType, episodeSeconds, true))
+                            .flatMap(generated -> validateGeneratedDraft(generated, actionType, targetType, targetId, snapshot))
+                            .flatMap(data -> {
+                                Mono<ScriptDtos.AiDraft> save = scriptService.saveAiDraft(userId,
+                                                request.projectId(), request.expectedRevision(),
+                                                "novelAdaptation" + request.stage(), targetType, targetId,
+                                                instruction, model.modelValue(), accumulator.totalConsumedCredits(), sourceData, data)
+                                        .flatMap(draft -> novelAdaptationRepository.saveDraft(draft.id(),
+                                                request.projectId(), request.stage(), request.settings(), facts)
+                                                .then(jobId == null ? Mono.<Void>empty() : novelAdaptationRepository.attachJob(draft.id(), jobId))
+                                                .thenReturn(draft.withTokenUsage(accumulator.snapshot())));
+                                return novelAdaptationRepository.requireCurrentFacts(request.projectId(), facts)
+                                        .then(transactionalOperator.transactional(save));
+                            }));
+        });
     }
 
     /**
@@ -257,20 +308,27 @@ public class ScriptAgentService {
         context.put("script", snapshot);
         context.put("confirmedFacts", facts);
         validateContextSize(context, "project");
-        return currentUserProvider.currentUserId().flatMap(userId -> modelFactory.resolveTextModel(request.model())
-                .flatMap(model -> executeChargedOperation(userId, model.ownerTeamId(), model.creditCost(), "小说改编深入一致性检查", operationId -> {
-                    Map<String, Object> input = new LinkedHashMap<>();
-                    input.put("requestType", "analysis");
-                    input.put("scopeType", "project");
-                    input.put("instruction", "对照confirmedFacts检查人物设定、关系、时间、地点及剧情因果。"
-                            + "仅指出可定位且有依据的潜在冲突；改编创作不是自动错误，供用户人工判断。");
-                    input.put("context", context);
-                    return callAgent(userId, operationId, model, input, ScriptDtos.GeneratedAnalysis.class)
-                            .map(generated -> validateAnalysis(generated, snapshot, "project", null))
-                            .flatMap(generated -> novelAdaptationRepository.requireCurrentFacts(request.projectId(), facts)
-                                    .then(scriptService.saveAnalysisReport(userId, request.projectId(), "project", null,
-                                            model.modelValue(), model.creditCost(), request.expectedRevision(), generated)));
-                })));
+        String operationId = UUID.randomUUID().toString();
+        TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+        return currentUserProvider.currentUserId().flatMap(userId -> {
+            TokenBillingContext billingContext = new TokenBillingContext(
+                    userId, "script", "小说改编深入一致性检查", operationId, accumulator);
+            return modelFactory.resolveBillableTextModel(request.model(), billingContext)
+                    .flatMap(model -> {
+                        Map<String, Object> input = new LinkedHashMap<>();
+                        input.put("requestType", "analysis");
+                        input.put("scopeType", "project");
+                        input.put("instruction", "对照confirmedFacts检查人物设定、关系、时间、地点及剧情因果。"
+                                + "仅指出可定位且有依据的潜在冲突；改编创作不是自动错误，供用户人工判断。");
+                        input.put("context", context);
+                        return callAgent(userId, operationId, model, input, ScriptDtos.GeneratedAnalysis.class)
+                                .map(generated -> validateAnalysis(generated, snapshot, "project", null))
+                                .flatMap(generated -> novelAdaptationRepository.requireCurrentFacts(request.projectId(), facts)
+                                        .then(scriptService.saveAnalysisReport(userId, request.projectId(), "project", null,
+                                                model.modelValue(), accumulator.totalConsumedCredits(), request.expectedRevision(), generated))
+                                        .map(report -> report.withTokenUsage(accumulator.snapshot())));
+                    });
+        });
     }
 
     /**
@@ -295,23 +353,25 @@ public class ScriptAgentService {
                     boolean forceDuration = request.episodeDurationSeconds() != null && request.episodeDurationSeconds() > 0;
                     ScriptDtos.GenerateDraftRequest effectiveRequest = withDurationBudgetInstruction(
                             request, episodeSeconds);
-                    return modelFactory.resolveTextModel(request.model())
-                            .flatMap(model -> pricingService.requireCredits(model.modelConfigId(), request.actionType())
-                                    .flatMap(credits -> executeChargedOperation(
-                                            userId, model.ownerTeamId(), credits, "剧本AI草稿生成", operationId -> callDraftAgent(
-                                                    userId, operationId, model, effectiveRequest, context)
-                                                    .doOnNext(generated -> {
-                                                        if (Set.of("episodePlan", "episodeDraft").contains(request.actionType())) {
-                                                            ScriptDurationBudget.applyEpisodeDuration(
-                                                                    generated == null ? null : generated.draftData(),
-                                                                    request.targetType(), episodeSeconds, forceDuration);
-                                                        }
-                                                    })
-                                                    .flatMap(generated -> validateGeneratedDraft(generated, request.actionType(),
-                                                            request.targetType(), request.targetId(), snapshot))
-                                                    .flatMap(draftData -> scriptService.saveAiDraft(userId, request.projectId(),
-                                                            request.expectedRevision(), request.actionType(), request.targetType(), request.targetId(),
-                                                            effectiveRequest.instruction(), model.modelValue(), credits, sourceData, draftData)))));
+                    String operationId = UUID.randomUUID().toString();
+                    TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+                    TokenBillingContext billingContext = new TokenBillingContext(
+                            userId, "script", "剧本AI草稿生成", operationId, accumulator);
+                    return modelFactory.resolveBillableTextModel(request.model(), billingContext)
+                            .flatMap(model -> callDraftAgent(userId, operationId, model, effectiveRequest, context)
+                                    .doOnNext(generated -> {
+                                        if (Set.of("episodePlan", "episodeDraft").contains(request.actionType())) {
+                                            ScriptDurationBudget.applyEpisodeDuration(
+                                                    generated == null ? null : generated.draftData(),
+                                                    request.targetType(), episodeSeconds, forceDuration);
+                                        }
+                                    })
+                                    .flatMap(generated -> validateGeneratedDraft(generated, request.actionType(),
+                                            request.targetType(), request.targetId(), snapshot))
+                                    .flatMap(draftData -> scriptService.saveAiDraft(userId, request.projectId(),
+                                            request.expectedRevision(), request.actionType(), request.targetType(), request.targetId(),
+                                            effectiveRequest.instruction(), model.modelValue(), accumulator.totalConsumedCredits(), sourceData, draftData)
+                                            .map(draft -> draft.withTokenUsage(accumulator.snapshot()))));
                 }));
     }
 
@@ -346,39 +406,6 @@ public class ScriptAgentService {
      */
     public Mono<ScriptDtos.MutationResult> applyAiDraft(ScriptDtos.ApplyAiDraftRequest request) {
         return scriptService.applyAiDraft(request);
-    }
-
-    /**
-     * 执行一次需要扣费的同步Agent操作，失败时全额退款。
-     *
-     * @param userId Long 当前用户ID
-     * @param credits int 本次扣除积分
-     * @param operationName String 业务操作名称
-     * @param operation Function&lt;String, Mono&lt;T&gt;&gt; 实际Agent调用
-     * @param <T> 业务结果类型
-     * @return Mono&lt;T&gt; Agent业务结果
-     */
-    private <T> Mono<T> executeChargedOperation(Long userId, long ownerTeamId, BigDecimal credits, String operationName,
-                                                  Function<String, Mono<T>> operation) {
-        String operationId = UUID.randomUUID().toString();
-        AtomicBoolean charged = new AtomicBoolean(false);
-        return creditService.chargeOperation(userId, operationId, credits, operationName)
-                .then(Mono.defer(() -> {
-                    charged.set(CreditAmounts.of(credits).compareTo(CreditAmounts.of(0)) > 0);
-                    log.info("开始执行剧本Agent操作: operationId={}, userId={}, operationName={}, credits={}",
-                            operationId, userId, operationName, credits);
-                    return operation.apply(operationId);
-                }))
-                .doOnSuccess(ignored -> log.info("剧本Agent操作完成: operationId={}, userId={}, operationName={}",
-                        operationId, userId, operationName))
-                .onErrorResume(exception -> {
-                    if (!charged.get()) return Mono.error(exception);
-                    log.error("剧本Agent操作失败，准备全额退款: operationId={}, userId={}, operationName={}",
-                            operationId, userId, operationName, exception);
-                    return creditService.refundOperation(userId, operationId, operationName)
-                            .doOnSuccess(ignored -> log.info("剧本Agent操作退款完成: operationId={}, userId={}", operationId, userId))
-                            .then(Mono.error(exception));
-                }).contextWrite(context -> context.put(com.novanovastudio.security.TeamScope.WALLET_KEY, ownerTeamId));
     }
 
     /**
@@ -555,7 +582,12 @@ public class ScriptAgentService {
         if (Set.of("overview", "outline", "characters", "world", "episodes").contains(targetType)) return snapshot;
         ScriptDtos.EpisodeDetail episode = findTargetEpisode(snapshot, targetType, targetId);
         Map<String, Object> context = new LinkedHashMap<>();
-        context.put("project", snapshot.project());
+        // 局部目标只带项目骨架：小说改编项目的事件、关系、世界观条目动辄数百条，会把上下文撑爆。
+        // 地点必须保留，场次的 locationId 需要靠它建立短序号映射。
+        ScriptDtos.ProjectDetail full = snapshot.project();
+        context.put("project", new ScriptDtos.ProjectDetail(full.id(), full.sourceType(), full.overview(), full.outlineSections(),
+                List.of(), full.characters(), List.of(), full.worldSetting(), List.of(), full.locations(), full.episodes(), full.stage(),
+                full.completionRate(), full.productionStarted(), full.revision(), full.createdAt(), full.updatedAt(), full.coverUrl()));
         context.put("episode", episode);
         context.put("target", scriptService.targetSnapshot(snapshot, targetType, targetId));
         return context;

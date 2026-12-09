@@ -49,6 +49,17 @@ public final class VideoGenerationConstraintSupport {
      */
     public static void validateConfiguration(String mode, VideoGenerationConstraints constraints, List<String> capabilities,
             VideoBillingConfiguration billing) {
+        boolean upscale = VideoGenerationMode.VIDEO_UPSCALE.equals(mode);
+        if (upscale) {
+            if (constraints == null || constraints.minimumDurationSeconds() == null || constraints.maximumDurationSeconds() == null) {
+                throw invalid("business.videoConstraintsIncomplete", mode);
+            }
+            if (constraints.minimumDurationSeconds() < 1 || constraints.maximumDurationSeconds() < constraints.minimumDurationSeconds()) {
+                throw invalid("business.videoConstraintsInvalid", mode);
+            }
+            validateBillingDurationRange(mode, constraints, billing);
+            return;
+        }
         if (constraints == null || constraints.minimumDurationSeconds() == null || constraints.maximumDurationSeconds() == null
                 || constraints.minimumImageCount() == null || constraints.maximumImageCount() == null
                 || constraints.supportedAspectRatios() == null || constraints.supportedAspectRatios().isEmpty()
@@ -62,12 +73,7 @@ public final class VideoGenerationConstraintSupport {
                 || constraints.audioOutput() != null && !VideoAudioSupport.CONFIGURABLE.contains(constraints.audioOutput())) {
             throw invalid("business.videoConstraintsInvalid", mode);
         }
-        int billingMinimum = billing == null || billing.minimumDurationSeconds() == null ? 1 : billing.minimumDurationSeconds();
-        Integer billingMaximum = billing == null ? null : billing.effectiveMaximumDurationSeconds();
-        int effectiveMaximum = billingMaximum == null ? constraints.maximumDurationSeconds() : Math.min(billingMaximum, constraints.maximumDurationSeconds());
-        if (Math.max(billingMinimum, constraints.minimumDurationSeconds()) > effectiveMaximum) {
-            throw invalid("business.videoConstraintsBillingConflict", mode);
-        }
+        validateBillingDurationRange(mode, constraints, billing);
         boolean reference = VideoGenerationMode.REFERENCE_TO_VIDEO.equals(mode);
         if (VideoGenerationMode.TEXT_TO_VIDEO.equals(mode) && (constraints.minimumImageCount() != 0 || constraints.maximumImageCount() != 0)
                 || VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO.equals(mode) && (constraints.minimumImageCount() != 2 || constraints.maximumImageCount() != 2)
@@ -81,6 +87,22 @@ public final class VideoGenerationConstraintSupport {
                     || (long) constraints.maximumImageCount() + constraints.maximumVideoCount() + constraints.maximumAudioCount() < 1) {
                 throw invalid("business.videoConstraintsReferenceConflict", mode);
             }
+        }
+    }
+
+    /**
+     * 校验模式时长配置与计费时长区间的交集是否有效。
+     *
+     * @param mode        String 视频生成模式
+     * @param constraints VideoGenerationConstraints 模式限制
+     * @param billing     VideoBillingConfiguration 计费配置
+     */
+    private static void validateBillingDurationRange(String mode, VideoGenerationConstraints constraints, VideoBillingConfiguration billing) {
+        int billingMinimum = billing == null || billing.minimumDurationSeconds() == null ? 1 : billing.minimumDurationSeconds();
+        Integer billingMaximum = billing == null ? null : billing.effectiveMaximumDurationSeconds();
+        int effectiveMaximum = billingMaximum == null ? constraints.maximumDurationSeconds() : Math.min(billingMaximum, constraints.maximumDurationSeconds());
+        if (Math.max(billingMinimum, constraints.minimumDurationSeconds()) > effectiveMaximum) {
+            throw invalid("business.videoConstraintsBillingConflict", mode);
         }
     }
 
@@ -106,6 +128,12 @@ public final class VideoGenerationConstraintSupport {
         int maximum = billingMaximum == null ? constraints.maximumDurationSeconds() : Math.min(constraints.maximumDurationSeconds(), billingMaximum);
         if (seconds < minimum || seconds > maximum) {
             throw invalid("business.videoConstraintDurationRange", minimum, maximum, seconds);
+        }
+        if (VideoGenerationMode.VIDEO_UPSCALE.equals(mode)) {
+            if (images > 0 || audios > 0 || videos != 1) {
+                throw invalid("business.videoUpscaleRequiresExactlyOneVideo");
+            }
+            return;
         }
         if (size == null || !constraints.supportedAspectRatios().contains(size)) {
             throw invalid("business.videoConstraintAspectRatio", String.join("、", constraints.supportedAspectRatios()), size);

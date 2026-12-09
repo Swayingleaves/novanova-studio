@@ -74,7 +74,6 @@ if (!(Test-Path -LiteralPath .env)) {
 | `REDIS_HOST` / `REDIS_PORT` | 本机 Redis 的地址和端口。 |
 | `REDIS_PASSWORD` / `REDIS_DATABASE` | Redis 密码和逻辑数据库编号；默认 Compose Redis 不启用认证，密码留空。连接自行启用认证的 Redis 时填写其密码。 |
 | 支付配置 | 支付宝和微信支付在管理后台「支付配置」中维护，不再从本机环境变量读取。 |
-| `AI_TASK_POLLING_INTERVAL_SECONDS` | 所有 AI 异步任务状态轮询间隔（服务端渠道、内部等待、视频合成恢复和前端状态查询），单位为秒，必须大于 0，默认 `3`。 |
 
 支付宝电脑网站支付的本地联调在管理后台「支付配置」填写完整的沙箱密钥。通知地址不能使用 `localhost` 或内网地址，必须通过公网域名或受信任的公网隧道转发到 `/api/v1/payment/alipay/notify`；同步回跳指向 `/api/v1/payment/alipay/return`。同步回跳不会直接入账，服务端只有在异步通知验签或交易查询核对应用标识、订单号、金额和交易状态后才会发放平台积分。生产环境不要把应用私钥提交到 Git 或写入日志。
 
@@ -119,9 +118,7 @@ if (!(Test-Path -LiteralPath web/.env.local)) {
 | 配置项 | 说明 |
 | --- | --- |
 | `NEXT_PUBLIC_SERVER_URL` | 必填，设置为服务端地址，默认为 `http://127.0.0.1:8080`。 |
-| `NEXT_PUBLIC_CREDIT_STORE_URL` | 可选，发卡网站地址；未配置时购买积分页面显示“没有配置发卡网站”。 |
-| `NEXT_PUBLIC_ICP_RECORD_NUMBER` | 可选，前端页脚展示的 ICP 备案号。 |
-| `NEXT_PUBLIC_GITHUB_URL` | 可选，前端展示的项目 GitHub 仓库地址。 |
+| 发卡网与页头页尾 | 发卡网站地址、GitHub 仓库地址、ICP 备案号与首页页脚文案已改为管理后台「配置与用户偏好 → 发卡网配置 / 页头和页尾」中配置。 |
 
 `NEXT_PUBLIC_*` 变量会暴露给浏览器，不能用于保存密钥或其他敏感信息。
 

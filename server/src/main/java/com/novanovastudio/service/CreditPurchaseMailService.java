@@ -42,15 +42,6 @@ import reactor.core.scheduler.Schedulers;
 @Slf4j
 public class CreditPurchaseMailService {
 
-    /** 邮件品牌名称，与登录验证码及密码重置邮件保持一致。 */
-    private static final String MAIL_BRAND_NAME = "Novanova Studio";
-
-    /** 邮件品牌图标地址，与登录验证码及密码重置邮件保持一致。 */
-    private static final String MAIL_BRAND_LOGO_URL = "https://www.novanovastudio.cn/logo/novanovastudio-108x108.png";
-
-    /** 邮件默认站点链接。 */
-    private static final String DEFAULT_SITE_URL = "https://www.novanovastudio.cn";
-
     /** 不可收信的隐私中转邮箱域名后缀。 */
     private static final String PRIVATE_RELAY_SUFFIX = ".privaterelay.appleid.com";
 
@@ -77,6 +68,9 @@ public class CreditPurchaseMailService {
 
     /** 积分订单仓储。 */
     private final CreditPurchaseRepository purchaseRepository;
+
+    /** 平台站点配置服务。 */
+    private final SiteSettingsService siteSettingsService;
 
     /**
      * 异步触发积分购买成功通知邮件，不阻塞支付结算链路。
@@ -131,22 +125,45 @@ public class CreditPurchaseMailService {
             log.info("用户未绑定可收信邮箱，跳过积分购买成功邮件: orderNo={}, userId={}", order.orderNo(), user.getId());
             return Mono.empty();
         }
-        String html = buildPurchaseSuccessEmailHtml(order, user, balanceAfter);
-        return Mono.fromRunnable(() -> {
-            try {
-                MimeMessage message = mailSender.createMimeMessage();
-                MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
-                PlatformJavaMailSender.applyFrom(helper, emailSettings.fromEmail(), emailSettings.fromName());
-                helper.setTo(email);
-                helper.setSubject(MAIL_BRAND_NAME + " 积分购买成功通知");
-                helper.setText(html, true);
-                mailSender.send(message);
-                log.info("积分购买成功邮件已发送: orderNo={}, userId={}, email={}", order.orderNo(), user.getId(), email);
-            } catch (MessagingException | RuntimeException exception) {
-                log.error("发送积分购买成功邮件失败: orderNo={}, userId={}, email={}, 异常类型={}",
-                        order.orderNo(), user.getId(), email, exception.getClass().getName(), exception);
-            }
-        }).subscribeOn(Schedulers.boundedElastic()).then();
+        return siteSettingsService.resolveMailBrand()
+                .flatMap(brand -> {
+                    String html = buildPurchaseSuccessEmailHtml(order, user, balanceAfter, brand);
+                    return Mono.fromRunnable(() -> {
+                        try {
+                            MimeMessage message = mailSender.createMimeMessage();
+                            MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
+                            PlatformJavaMailSender.applyFrom(helper, emailSettings.fromEmail(), emailSettings.fromName());
+                            helper.setTo(email);
+                            helper.setSubject(brand.brandName() + " 积分购买成功通知");
+                            helper.setText(html, true);
+                            mailSender.send(message);
+                            log.info("积分购买成功邮件已发送: orderNo={}, userId={}, email={}",
+                                    order.orderNo(), user.getId(), email);
+                        } catch (MessagingException | RuntimeException exception) {
+                            log.error("发送积分购买成功邮件失败: orderNo={}, userId={}, email={}, 异常类型={}",
+                                    order.orderNo(), user.getId(), email, exception.getClass().getName(), exception);
+                        }
+                    }).subscribeOn(Schedulers.boundedElastic()).then();
+                });
+    }
+
+    /**
+     * 构建积分购买成功通知邮件 HTML 正文（使用当前运行时默认品牌）。
+     *
+     * @param order        Order 已支付订单信息
+     * @param user         User 购买用户
+     * @param balanceAfter BigDecimal 入账后的可用积分余额
+     * @return String HTML 邮件正文
+     */
+    String buildPurchaseSuccessEmailHtml(CreditPurchaseRepository.Order order, User user, BigDecimal balanceAfter) {
+        String configuredBaseUrl = properties == null || properties.getApp() == null
+                ? null
+                : properties.getApp().getFrontendBaseUrl();
+        return buildPurchaseSuccessEmailHtml(
+                order,
+                user,
+                balanceAfter,
+                SiteSettingsService.buildResolvedMailBrand(null, configuredBaseUrl));
     }
 
     /**
@@ -155,9 +172,14 @@ public class CreditPurchaseMailService {
      * @param order        Order 已支付订单信息
      * @param user         User 购买用户
      * @param balanceAfter BigDecimal 入账后的可用积分余额
+     * @param brand        ResolvedMailBrand 站点品牌信息
      * @return String HTML 邮件正文
      */
-    String buildPurchaseSuccessEmailHtml(CreditPurchaseRepository.Order order, User user, BigDecimal balanceAfter) {
+    String buildPurchaseSuccessEmailHtml(
+            CreditPurchaseRepository.Order order,
+            User user,
+            BigDecimal balanceAfter,
+            SiteSettingsService.ResolvedMailBrand brand) {
         String nickname = firstNonEmpty(user.getNickname(), user.getUsername(), user.getEmail());
         String account = firstNonEmpty(user.getUsername(), user.getEmail(), nickname);
         BigDecimal baseCredits = order.baseCredits() != null && order.baseCredits().signum() > 0
@@ -175,8 +197,10 @@ public class CreditPurchaseMailService {
         OffsetDateTime paidTime = order.paidAt() != null ? order.paidAt() : OffsetDateTime.now();
         String paidAtText = paidTime.atZoneSameInstant(DISPLAY_TIME_ZONE).format(PAID_AT_FORMATTER);
         String balanceText = formatCredits(balanceAfter != null ? balanceAfter : safeAmount(user.getCreditBalance()));
-        String siteUrl = resolveSiteUrl();
-        String creditsUrl = siteUrl + "/credits";
+        String siteUrl = brand.siteUrl();
+        String creditsUrl = siteUrl.isEmpty() ? "/credits" : siteUrl + "/credits";
+        String homeUrl = siteUrl.isEmpty() ? "/" : siteUrl;
+        String brandName = brand.brandName();
 
         String bodyHtml = """
                 <p style="margin:0 0 24px;font-size:15px;line-height:1.75;color:#262626;">
@@ -210,14 +234,16 @@ public class CreditPurchaseMailService {
                 HtmlUtils.htmlEscape(account),
                 HtmlUtils.htmlEscape(paidAtText),
                 balanceText,
-                SystemEmailTemplate.primaryButton(siteUrl, "前往工作台"),
+                SystemEmailTemplate.primaryButton(homeUrl, "前往工作台"),
                 HtmlUtils.htmlEscape(creditsUrl),
-                MAIL_BRAND_NAME
+                HtmlUtils.htmlEscape(brandName)
         );
         return SystemEmailTemplate.render(
-                MAIL_BRAND_NAME + " 积分购买成功通知",
+                brandName + " 积分购买成功通知",
                 "您的积分已到账（+" + totalCreditsText + " 积分）",
-                bodyHtml);
+                bodyHtml,
+                brandName,
+                brand.brandLogoUrl());
     }
 
     private String buildCreditBreakdownText(BigDecimal baseCredits, BigDecimal productBonus, BigDecimal firstBonus) {
@@ -248,18 +274,6 @@ public class CreditPurchaseMailService {
             return false;
         }
         return !NON_DELIVERABLE_DOMAINS.contains(domain);
-    }
-
-    private String resolveSiteUrl() {
-        String baseUrl = properties.getApp() == null ? null : properties.getApp().getFrontendBaseUrl();
-        if (!StringUtils.hasText(baseUrl)) {
-            return DEFAULT_SITE_URL;
-        }
-        String trimmed = baseUrl.trim();
-        while (trimmed.endsWith("/")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1);
-        }
-        return trimmed.isEmpty() ? DEFAULT_SITE_URL : trimmed;
     }
 
     private String formatPaymentMethod(String paymentMethod) {

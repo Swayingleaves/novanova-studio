@@ -577,6 +577,10 @@ public class NovanovaProperties {
         @Valid
         private TencentCos tencentCos = new TencentCos();
 
+        /** 本地文件存储配置 */
+        @Valid
+        private LocalStorage localStorage = new LocalStorage();
+
         /**
          * 获取预签名读地址有效期配置。
          *
@@ -602,6 +606,51 @@ public class NovanovaProperties {
          */
         public TencentCos getTencentCos() {
             return tencentCos;
+        }
+
+        /**
+         * 获取本地文件存储配置。
+         *
+         * @return LocalStorage 本地文件存储配置
+         */
+        public LocalStorage getLocalStorage() {
+            return localStorage;
+        }
+
+        /**
+         * 设置本地文件存储配置。
+         *
+         * @param localStorage LocalStorage 本地文件存储配置
+         */
+        public void setLocalStorage(LocalStorage localStorage) {
+            this.localStorage = localStorage;
+        }
+
+        /**
+         * 本地文件存储配置。
+         */
+        public static class LocalStorage {
+
+            /** 本地存储根目录路径，所有上传对象和缩略图缓存均限制在该目录下 */
+            private String rootDir = "./volume/storage";
+
+            /**
+             * 获取本地存储根目录路径。
+             *
+             * @return String 本地存储根目录路径
+             */
+            public String getRootDir() {
+                return rootDir;
+            }
+
+            /**
+             * 设置本地存储根目录路径。
+             *
+             * @param rootDir String 本地存储根目录路径
+             */
+            public void setRootDir(String rootDir) {
+                this.rootDir = rootDir;
+            }
         }
 
         /**
@@ -1430,12 +1479,6 @@ public class NovanovaProperties {
             /** 分镜资产图片提示词模板文件路径 */
             private String imageStoryboardAssetFile = "";
 
-            /** 智能短剧导演Agent文件路径 */
-            private String agentDramaFile = "";
-
-            /** 智能短剧提示词Agent文件路径 */
-            private String agentDramaMediaFile = "";
-
             /**
              * 获取图片提示词优化文件路径。
              *
@@ -1650,42 +1693,6 @@ public class NovanovaProperties {
              */
             public void setImageStoryboardAssetFile(String imageStoryboardAssetFile) {
                 this.imageStoryboardAssetFile = imageStoryboardAssetFile;
-            }
-
-            /**
-             * 获取智能短剧导演Agent文件路径。
-             *
-             * @return String 智能短剧导演Agent文件路径
-             */
-            public String getAgentDramaFile() {
-                return agentDramaFile;
-            }
-
-            /**
-             * 设置智能短剧导演Agent文件路径。
-             *
-             * @param agentDramaFile String 智能短剧导演Agent文件路径
-             */
-            public void setAgentDramaFile(String agentDramaFile) {
-                this.agentDramaFile = agentDramaFile;
-            }
-
-            /**
-             * 获取智能短剧提示词Agent文件路径。
-             *
-             * @return String 智能短剧提示词Agent文件路径
-             */
-            public String getAgentDramaMediaFile() {
-                return agentDramaMediaFile;
-            }
-
-            /**
-             * 设置智能短剧提示词Agent文件路径。
-             *
-             * @param agentDramaMediaFile String 智能短剧提示词Agent文件路径
-             */
-            public void setAgentDramaMediaFile(String agentDramaMediaFile) {
-                this.agentDramaMediaFile = agentDramaMediaFile;
             }
 
         }
