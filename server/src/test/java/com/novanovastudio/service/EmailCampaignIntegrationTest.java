@@ -69,6 +69,8 @@ class EmailCampaignIntegrationTest {
     private TransactionalOperator transactions;
     /** 实际群发业务服务。 */
     private EmailCampaignService service;
+    /** 站点配置服务模拟对象。 */
+    private SiteSettingsService siteSettingsService;
     /** 实际派发器。 */
     private EmailCampaignDispatcher dispatcher;
     /** 测试独立全局限制。 */
@@ -109,8 +111,16 @@ class EmailCampaignIntegrationTest {
         media = mock(PersistenceService.class);
         sender = mock(JavaMailSender.class);
         when(sender.createMimeMessage()).thenAnswer(ignored -> new MimeMessage(Session.getInstance(new Properties())));
-        service = new EmailCampaignService(repository, new CurrentUserProvider(), media, limits, runtimeProperties, transactions);
-        dispatcher = new EmailCampaignDispatcher(repository, limits, runtimeProperties, sender, transactions);
+        siteSettingsService = mock(SiteSettingsService.class);
+        when(siteSettingsService.resolveMailBrand()).thenReturn(Mono.just(
+                new SiteSettingsService.ResolvedMailBrand(
+                        "NanAI Studio",
+                        "https://nanai.tv/api/v1/media/brand.png",
+                        "https://nanai.tv")));
+        service = new EmailCampaignService(
+                repository, new CurrentUserProvider(), media, limits, runtimeProperties, transactions, siteSettingsService);
+        dispatcher = new EmailCampaignDispatcher(
+                repository, limits, runtimeProperties, sender, transactions, siteSettingsService);
     }
 
     /** 验证全部有邮箱用户包含禁用用户且排除无邮箱用户，提交后名单保持不变。 */
@@ -315,7 +325,8 @@ class EmailCampaignIntegrationTest {
         for (var item : firstBatch) {
             run(repository.finishDelivery(item.deliveryId(), "sent", null));
         }
-        var secondDispatcher = new EmailCampaignDispatcher(repository, limits, runtimeProperties, sender, transactions);
+        var secondDispatcher = new EmailCampaignDispatcher(
+                repository, limits, runtimeProperties, sender, transactions, siteSettingsService);
         run(Mono.when(dispatcher.dispatch(), secondDispatcher.dispatch()));
         verify(sender, times(1)).send(any(MimeMessage.class));
         assertEquals(3, run(repository.countDeliveries(campaign.id(), "sent")));
@@ -345,7 +356,8 @@ class EmailCampaignIntegrationTest {
         assertEquals(0, run(repository.countDeliveries(campaign.id(), "sending")));
         assertTrue(run(service.listDeliveries(campaign.id(), 1, 20, "failed")).deliveries().getFirst().errorMessage().contains("认证失败"));
         run(dispatcher.dispatch());
-        var restartedDispatcher = new EmailCampaignDispatcher(repository, limits, runtimeProperties, sender, transactions);
+        var restartedDispatcher = new EmailCampaignDispatcher(
+                repository, limits, runtimeProperties, sender, transactions, siteSettingsService);
         run(restartedDispatcher.dispatch());
         verify(sender, times(2)).send(any(MimeMessage.class));
     }
@@ -426,7 +438,8 @@ class EmailCampaignIntegrationTest {
         var campaign = run(service.createCampaign(request("selected", List.of(80002L), "<p>结果保存失败</p>")));
         var failingRepository = spy(repository);
         doReturn(Mono.error(new IllegalStateException("模拟数据库写入中断"))).when(failingRepository).finishDelivery(anyLong(), anyString(), nullable(String.class));
-        var failingDispatcher = new EmailCampaignDispatcher(failingRepository, limits, runtimeProperties, sender, transactions);
+        var failingDispatcher = new EmailCampaignDispatcher(
+                failingRepository, limits, runtimeProperties, sender, transactions, siteSettingsService);
         run(failingDispatcher.dispatch());
         assertEquals(1, run(repository.countDeliveries(campaign.id(), "sending")));
         run(dispatcher.dispatch());

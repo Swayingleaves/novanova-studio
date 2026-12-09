@@ -58,6 +58,8 @@ public class EmailCampaignService {
     private final NovanovaProperties properties;
     /** 任务与全部快照共用事务。 */
     private final TransactionalOperator transactionalOperator;
+    /** 平台站点配置服务。 */
+    private final SiteSettingsService siteSettingsService;
 
     /**
      * 返回群发配置与邮件配置就绪状态。
@@ -75,8 +77,13 @@ public class EmailCampaignService {
      * @return 最终邮件文档
      */
     public Mono<EmailCampaignDtos.Preview> previewContent(EmailCampaignDtos.PreviewRequest request) {
-        return requirePlatformAdministrator().map(user -> new EmailCampaignDtos.Preview(
-                EmailCampaignContentRenderer.render(EmailCampaignContentRenderer.clean(request.bodyHtml()).body().html())));
+        return requirePlatformAdministrator()
+                .then(siteSettingsService.resolveMailBrand())
+                .map(brand -> new EmailCampaignDtos.Preview(
+                        EmailCampaignContentRenderer.render(
+                                EmailCampaignContentRenderer.clean(request.bodyHtml()).body().html(),
+                                brand.brandName(),
+                                brand.brandLogoUrl())));
     }
 
     /**
@@ -160,7 +167,10 @@ public class EmailCampaignService {
      */
     public Mono<EmailCampaignDtos.Detail> getDetail(long campaignId) {
         return requirePlatformAdministrator().then(requireCampaign(campaignId)).flatMap(campaign ->
-                Mono.zip(repository.getContent(campaignId), repository.listImages(campaignId).collectList())
+                Mono.zip(
+                                repository.getContent(campaignId),
+                                repository.listImages(campaignId).collectList(),
+                                siteSettingsService.resolveMailBrand())
                         .map(result -> {
                             Document document = Jsoup.parseBodyFragment(result.getT1().bodyHtml());
                             document.outputSettings().prettyPrint(false);
@@ -169,7 +179,12 @@ public class EmailCampaignService {
                                         .forEach(element -> element.attr("src", "data:" + image.mimeType() + ";base64," + Base64.getEncoder().encodeToString(image.data())));
                             }
                             String bodyHtml = document.body().html();
-                            return new EmailCampaignDtos.Detail(campaign, bodyHtml, result.getT1().fromEmail(), EmailCampaignContentRenderer.render(bodyHtml));
+                            SiteSettingsService.ResolvedMailBrand brand = result.getT3();
+                            return new EmailCampaignDtos.Detail(
+                                    campaign,
+                                    bodyHtml,
+                                    result.getT1().fromEmail(),
+                                    EmailCampaignContentRenderer.render(bodyHtml, brand.brandName(), brand.brandLogoUrl()));
                         }));
     }
 
