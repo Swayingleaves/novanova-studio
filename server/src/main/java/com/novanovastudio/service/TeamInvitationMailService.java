@@ -30,10 +30,6 @@ import reactor.core.scheduler.Schedulers;
 @RequiredArgsConstructor
 @Slf4j
 public class TeamInvitationMailService {
-    /** 邮件品牌名称，与密码重置邮件保持一致。 */
-    private static final String MAIL_BRAND_NAME = "Novanova Studio";
-    /** 邮件品牌图标地址，与密码重置邮件保持一致。 */
-    private static final String MAIL_BRAND_LOGO_URL = "https://www.novanovastudio.cn/logo/novanovastudio-108x108.png";
     /** 邀请有效期天数，与 team_invitations.expires_at 的 7 天保持一致。 */
     public static final int INVITATION_VALID_DAYS = 7;
 
@@ -41,6 +37,8 @@ public class TeamInvitationMailService {
     private final JavaMailSender mailSender;
     /** 项目业务配置。 */
     private final NovanovaProperties properties;
+    /** 平台站点配置服务。 */
+    private final SiteSettingsService siteSettingsService;
 
     /**
      * 建邀请前做纯内存校验，配置缺失时立即失败，不占用事务与团队行锁。
@@ -63,22 +61,26 @@ public class TeamInvitationMailService {
      */
     public Mono<Void> send(String email, String teamName, String inviterName, UUID invitationId) {
         String invitationUrl = invitationUrl(invitationId);
-        return Mono.fromRunnable(() -> {
-            try {
-                MimeMessage message = mailSender.createMimeMessage();
-                MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
-                NovanovaProperties.RuntimeEmailSettings emailSettings = properties.emailSettings();
-                PlatformJavaMailSender.applyFrom(helper, emailSettings.fromEmail(), emailSettings.fromName());
-                helper.setTo(email);
-                helper.setSubject(MAIL_BRAND_NAME + " 团队邀请");
-                helper.setText(buildInvitationEmailHtml(teamName, inviterName, invitationUrl), true);
-                mailSender.send(message);
-                log.info("团队邀请邮件已发送：邮箱={}, invitationId={}", email, invitationId);
-            } catch (MessagingException | RuntimeException exception) {
-                log.error("发送团队邀请邮件失败，邮箱={}, invitationId={}, 异常类型={}", email, invitationId, exception.getClass().getName());
-                throw new BusinessException(ErrorCode.SYSTEM_ERROR, SystemMessage.of("business.failedToSendTeamInvitationEmail"));
-            }
-        }).subscribeOn(Schedulers.boundedElastic()).then();
+        return siteSettingsService.resolveMailBrand()
+                .flatMap(brand -> Mono.fromRunnable(() -> {
+                    try {
+                        MimeMessage message = mailSender.createMimeMessage();
+                        MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
+                        NovanovaProperties.RuntimeEmailSettings emailSettings = properties.emailSettings();
+                        PlatformJavaMailSender.applyFrom(helper, emailSettings.fromEmail(), emailSettings.fromName());
+                        helper.setTo(email);
+                        helper.setSubject(brand.brandName() + " 团队邀请");
+                        helper.setText(buildInvitationEmailHtml(teamName, inviterName, invitationUrl, brand), true);
+                        mailSender.send(message);
+                        log.info("团队邀请邮件已发送：邮箱={}, invitationId={}", email, invitationId);
+                    } catch (MessagingException | RuntimeException exception) {
+                        log.error("发送团队邀请邮件失败，邮箱={}, invitationId={}, 异常类型={}",
+                                email, invitationId, exception.getClass().getName());
+                        throw new BusinessException(
+                                ErrorCode.SYSTEM_ERROR,
+                                SystemMessage.of("business.failedToSendTeamInvitationEmail"));
+                    }
+                }).subscribeOn(Schedulers.boundedElastic()).then());
     }
 
     /**
@@ -134,9 +136,14 @@ public class TeamInvitationMailService {
      * @param teamName String 团队名称
      * @param inviterName String 邀请人昵称
      * @param invitationUrl String 邀请链接
+     * @param brand ResolvedMailBrand 站点品牌信息
      * @return String HTML邮件正文
      */
-    private String buildInvitationEmailHtml(String teamName, String inviterName, String invitationUrl) {
+    private String buildInvitationEmailHtml(
+            String teamName,
+            String inviterName,
+            String invitationUrl,
+            SiteSettingsService.ResolvedMailBrand brand) {
         String safeTeamName = org.springframework.web.util.HtmlUtils.htmlEscape(teamName);
         String safeInviterName = org.springframework.web.util.HtmlUtils.htmlEscape(inviterName);
         String bodyHtml = """
@@ -155,8 +162,10 @@ public class TeamInvitationMailService {
                 org.springframework.web.util.HtmlUtils.htmlEscape(invitationUrl)
         );
         return SystemEmailTemplate.render(
-                MAIL_BRAND_NAME + " 团队邀请",
+                brand.brandName() + " 团队邀请",
                 "邀请您加入团队「" + teamName + "」",
-                bodyHtml);
+                bodyHtml,
+                brand.brandName(),
+                brand.brandLogoUrl());
     }
 }

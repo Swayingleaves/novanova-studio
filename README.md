@@ -4,7 +4,7 @@
   <img src="logo/novanovastudio.png" width="112" alt="Novanova Studio Logo">
 </p>
 
-<h1 align="center">Novanova Studio</h1>
+<h1 align="center">Novanova Studio -> NanaiTv</h1>
 
 <p align="center">
   <strong>Agent 驱动的一站式 AI 视觉创作、无限画布与漫剧 / 短剧全流程开源平台</strong>

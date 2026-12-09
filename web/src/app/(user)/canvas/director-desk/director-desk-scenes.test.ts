@@ -17,7 +17,7 @@ test("每种内置布景都有可站立的地面和高于人的构件", () => {
     }
 });
 
-function placed(kind: CanvasDirectorDeskObject["kind"], x: number, z: number, id = kind, scenePreset?: CanvasDirectorDeskObject["scenePreset"]): Pick<CanvasDirectorDeskObject, "id" | "kind" | "scenePreset" | "transform"> {
+function placed(kind: CanvasDirectorDeskObject["kind"], x: number, z: number, id: string = kind, scenePreset?: CanvasDirectorDeskObject["scenePreset"]): Pick<CanvasDirectorDeskObject, "id" | "kind" | "scenePreset" | "transform"> {
     return { id, kind, ...(scenePreset ? { scenePreset } : {}), transform: { position: { x, y: 0, z }, rotation: { x: 0, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 } } };
 }
 

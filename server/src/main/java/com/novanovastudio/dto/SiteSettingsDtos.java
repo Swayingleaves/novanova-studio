@@ -45,6 +45,9 @@ public final class SiteSettingsDtos {
      * 平台站点配置响应。
      *
      * @param creditStoreUrl String 发卡网站地址，未配置时为 null
+     * @param brandName String 平台品牌名称，默认为 Novanova Studio
+     * @param brandLogoUrl String 平台品牌图标地址，未配置时为 null
+     * @param brandIntroduction String 平台品牌简介/副标题，留空时为空字符串
      * @param githubUrl String 页头展示的项目 GitHub 仓库地址，未配置时为 null
      * @param icpRecordNumber String 前端页脚展示的 ICP 备案号，未配置时为 null
      * @param footerBrandText String 前端首页页脚左侧品牌文案，留空时为空字符串
@@ -53,6 +56,9 @@ public final class SiteSettingsDtos {
      */
     public record SiteSettings(
             String creditStoreUrl,
+            String brandName,
+            String brandLogoUrl,
+            String brandIntroduction,
             String githubUrl,
             String icpRecordNumber,
             String footerBrandText,
@@ -72,8 +78,11 @@ public final class SiteSettingsDtos {
     }
 
     /**
-     * 保存平台页头与页尾配置请求。
+     * 保存平台站点品牌与页头页尾配置请求。
      *
+     * @param brandName String 平台品牌名称，必填
+     * @param brandLogoUrl String 平台品牌图标地址，可为空
+     * @param brandIntroduction String 平台品牌简介/副标题，可为空
      * @param githubUrl String 页头展示的项目 GitHub 仓库地址，可为空
      * @param icpRecordNumber String 页脚展示的 ICP 备案号，可为空
      * @param footerBrandText String 页脚左侧品牌文案，可为空
@@ -81,6 +90,9 @@ public final class SiteSettingsDtos {
      * @param footerLinkGroups List<FooterLinkGroup> 页脚自定义链接分组列表，可为空
      */
     public record SaveHeaderFooterSettingsRequest(
+            String brandName,
+            String brandLogoUrl,
+            String brandIntroduction,
             String githubUrl,
             String icpRecordNumber,
             String footerBrandText,

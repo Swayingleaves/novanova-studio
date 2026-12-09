@@ -5938,7 +5938,7 @@ function CanvasWorkspacePage() {
 
     const handleGenerateNodePrompt = useCallback(
         (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, onResult: (prompt: string) => void, styleIds: number[] = []) => {
-            if (mode === "text") return;
+            if (mode === "text" || mode === "audio") return;
             void optimizePrompt({ operationId: nodeId, generationType: mode, prompt, generationStyleIds: styleIds, onSuccess: onResult });
         },
         [optimizePrompt],

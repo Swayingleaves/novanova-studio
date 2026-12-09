@@ -738,9 +738,15 @@ class UserServiceTest {
                 .thenAnswer(invocation -> invocation.getArgument(0));
         OnlineUserService onlineUserService = mock(OnlineUserService.class);
         when(onlineUserService.countOnlineUsers()).thenReturn(Mono.just(0L));
+        SiteSettingsService siteSettingsService = mock(SiteSettingsService.class);
+        when(siteSettingsService.resolveMailBrand()).thenReturn(Mono.just(
+                new SiteSettingsService.ResolvedMailBrand(
+                        "Novanova Studio",
+                        "https://www.novanovastudio.cn/logo/novanovastudio-108x108.png",
+                        "https://www.novanovastudio.cn")));
         UserService service = new UserService(userRepository, passwordEncoder, tokenService, currentUserProvider,
                 com.novanovastudio.MediaAccessTestSupport.echo(), passwordLoginLockService, properties, new EmailRegistrationPolicy(properties),
-                mailSender, creditService, invitationService, eventPublisher, transactionalOperator, onlineUserService);
+                mailSender, creditService, invitationService, eventPublisher, transactionalOperator, onlineUserService, siteSettingsService);
         return new TestContext(service, userRepository, passwordEncoder, tokenService, currentUserProvider, passwordLoginLockService, properties, mailSender, creditService, invitationService, eventPublisher);
     }
 

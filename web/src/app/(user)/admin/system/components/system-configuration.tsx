@@ -100,7 +100,9 @@ import { getVideoExportSettings, saveVideoExportSettings } from "@/services/api/
 import { getClientDownloadSettings, saveClientDownloadSettings, type ClientDownloadSettings } from "@/services/api/client-download-settings";
 import { getSiteSettings, saveCreditStoreSettings, saveHeaderFooterSettings, type SaveHeaderFooterSettingsRequest } from "@/services/api/site-settings";
 import { DEFAULT_SITE_SETTINGS, normalizeSiteSettings, useSiteSettingsStore } from "@/features/site-settings/stores/use-site-settings-store";
-import { HomepageFooter } from "@/features/homepage/components/homepage-footer";
+import { HomepageFooter, resolveSafeFooterAssetSrc } from "@/features/homepage/components/homepage-footer";
+import { uploadImage } from "@/features/storage/services/image-storage";
+import { platformBrand as defaultPlatformBrand } from "@/features/team/space-brand";
 import {
     FOOTER_GROUP_LIMIT,
     FOOTER_ITEMS_PER_GROUP_LIMIT,
@@ -483,6 +485,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
     const [creditStoreBaselineUrl, setCreditStoreBaselineUrl] = useState<string>("");
     const [draftCreditStoreUrl, setDraftCreditStoreUrl] = useState<string>("");
     const [headerFooterBaseline, setHeaderFooterBaseline] = useState<SaveHeaderFooterSettingsRequest>({
+        brandName: DEFAULT_SITE_SETTINGS.brandName,
+        brandLogoUrl: null,
+        brandIntroduction: "",
         githubUrl: null,
         icpRecordNumber: null,
         footerBrandText: DEFAULT_SITE_SETTINGS.footerBrandText,
@@ -490,12 +495,17 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         footerLinkGroups: [],
     });
     const [draftHeaderFooter, setDraftHeaderFooter] = useState<SaveHeaderFooterSettingsRequest>({
+        brandName: DEFAULT_SITE_SETTINGS.brandName,
+        brandLogoUrl: null,
+        brandIntroduction: "",
         githubUrl: null,
         icpRecordNumber: null,
         footerBrandText: DEFAULT_SITE_SETTINGS.footerBrandText,
         footerCopyrightText: DEFAULT_SITE_SETTINGS.footerCopyrightText,
         footerLinkGroups: [],
     });
+    const brandLogoInputRef = useRef<HTMLInputElement>(null);
+    const [uploadingBrandLogo, setUploadingBrandLogo] = useState(false);
     const [editingModelConfig, setEditingModelConfig] = useState<ServerModelConfig | null>(null);
     const [modelPicker, setModelPicker] = useState<{ capability: ModelCapability; mode: "options" | "default" } | null>(null);
     const [editingCustomBodyParameters, setEditingCustomBodyParameters] = useState("{}");
@@ -609,6 +619,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                 setCreditStoreBaselineUrl(normalizedSite.creditStoreUrl || "");
                 setDraftCreditStoreUrl(normalizedSite.creditStoreUrl || "");
                 const headerFooterSnapshot: SaveHeaderFooterSettingsRequest = {
+                    brandName: normalizedSite.brandName,
+                    brandLogoUrl: normalizedSite.brandLogoUrl,
+                    brandIntroduction: normalizedSite.brandIntroduction,
                     githubUrl: normalizedSite.githubUrl,
                     icpRecordNumber: normalizedSite.icpRecordNumber,
                     footerBrandText: normalizedSite.footerBrandText,
@@ -659,6 +672,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         (draftClientDownload.windowsUrl?.trim() || null) !== (clientDownloadBaseline.windowsUrl?.trim() || null);
     const creditStoreDirty = draftCreditStoreUrl.trim() !== creditStoreBaselineUrl.trim();
     const headerFooterDirty =
+        draftHeaderFooter.brandName.trim() !== headerFooterBaseline.brandName.trim() ||
+        (draftHeaderFooter.brandLogoUrl?.trim() || null) !== (headerFooterBaseline.brandLogoUrl?.trim() || null) ||
+        draftHeaderFooter.brandIntroduction.trim() !== headerFooterBaseline.brandIntroduction.trim() ||
         (draftHeaderFooter.githubUrl?.trim() || null) !== (headerFooterBaseline.githubUrl?.trim() || null) ||
         (draftHeaderFooter.icpRecordNumber?.trim() || null) !== (headerFooterBaseline.icpRecordNumber?.trim() || null) ||
         draftHeaderFooter.footerBrandText.trim() !== headerFooterBaseline.footerBrandText.trim() ||
@@ -1305,7 +1321,32 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         return translate(keys[issue]);
     };
 
+    const handleBrandLogoFileSelected = async (file: File | undefined) => {
+        if (!file) return;
+        setUploadingBrandLogo(true);
+        try {
+            const uploaded = await uploadImage(file);
+            setDraftHeaderFooter((current) => ({ ...current, brandLogoUrl: uploaded.url }));
+        } catch (error) {
+            message.error(
+                error instanceof Error ? error.message : translate("administration.footerLinkImageUploadFailed"),
+            );
+        } finally {
+            setUploadingBrandLogo(false);
+        }
+    };
+
     const saveHeaderFooterConfigSettings = async () => {
+        const brandName = draftHeaderFooter.brandName.trim();
+        if (!brandName) {
+            message.error(translate("administration.brandNameRequired"));
+            return;
+        }
+        const brandLogoUrl = draftHeaderFooter.brandLogoUrl?.trim() || null;
+        if (brandLogoUrl && !resolveSafeFooterAssetSrc(brandLogoUrl)) {
+            message.error(translate("administration.brandLogoUrlInvalid"));
+            return;
+        }
         const githubUrl = draftHeaderFooter.githubUrl?.trim() || null;
         if (githubUrl && !isValidHttpUrl(githubUrl)) {
             message.error(translate("administration.githubUrlInvalid"));
@@ -1320,6 +1361,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         try {
             const saved = normalizeSiteSettings(
                 await saveHeaderFooterSettings({
+                    brandName,
+                    brandLogoUrl,
+                    brandIntroduction: draftHeaderFooter.brandIntroduction.trim(),
                     githubUrl,
                     icpRecordNumber: draftHeaderFooter.icpRecordNumber?.trim() || null,
                     footerBrandText: draftHeaderFooter.footerBrandText.trim(),
@@ -1329,6 +1373,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             );
             useSiteSettingsStore.getState().setSettings(saved);
             const nextHeaderFooter: SaveHeaderFooterSettingsRequest = {
+                brandName: saved.brandName,
+                brandLogoUrl: saved.brandLogoUrl,
+                brandIntroduction: saved.brandIntroduction,
                 githubUrl: saved.githubUrl,
                 icpRecordNumber: saved.icpRecordNumber,
                 footerBrandText: saved.footerBrandText,
@@ -2524,6 +2571,105 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             {translate("administration.headerFooterConfig")}
                                         </div>
                                         <div className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">{translate("administration.headerFooterConfigHint")}</div>
+
+                                        <input
+                                            ref={brandLogoInputRef}
+                                            type="file"
+                                            accept="image/*"
+                                            hidden
+                                            onChange={(event) => {
+                                                const file = event.target.files?.[0];
+                                                event.target.value = "";
+                                                void handleBrandLogoFileSelected(file);
+                                            }}
+                                        />
+
+                                        <div className="mt-5 border-t border-[var(--studio-line)] pt-4">
+                                            <div className="mb-3 text-xs font-semibold uppercase tracking-wide text-[var(--studio-muted)]">
+                                                {translate("administration.brandSettingsSection")}
+                                            </div>
+                                            <div className="space-y-4">
+                                                <Form.Item
+                                                    label={<span className="block">{translate("administration.brandNameLabel")}</span>}
+                                                    extra={translate("administration.brandNameHint")}
+                                                    className="mb-0"
+                                                >
+                                                    <Input
+                                                        maxLength={100}
+                                                        placeholder={translate("administration.brandNamePlaceholder")}
+                                                        value={draftHeaderFooter.brandName}
+                                                        disabled={isSaving}
+                                                        onChange={(event) =>
+                                                            setDraftHeaderFooter((current) => ({
+                                                                ...current,
+                                                                brandName: event.target.value,
+                                                            }))
+                                                        }
+                                                    />
+                                                </Form.Item>
+                                                <Form.Item
+                                                    label={<span className="block">{translate("administration.brandLogoUrlLabel")}</span>}
+                                                    extra={translate("administration.brandLogoUrlHint")}
+                                                    className="mb-0"
+                                                >
+                                                    <div className="flex items-center gap-2.5">
+                                                        <div className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-md border border-[var(--studio-line)] bg-[var(--studio-panel)] p-1">
+                                                            <img
+                                                                src={
+                                                                    resolveSafeFooterAssetSrc(draftHeaderFooter.brandLogoUrl) ||
+                                                                    defaultPlatformBrand.logoUrl
+                                                                }
+                                                                alt=""
+                                                                aria-hidden="true"
+                                                                className="size-full object-contain"
+                                                            />
+                                                        </div>
+                                                        <Space.Compact className="flex-1">
+                                                            <Input
+                                                                maxLength={1024}
+                                                                allowClear
+                                                                placeholder={translate("administration.brandLogoUrlPlaceholder")}
+                                                                value={draftHeaderFooter.brandLogoUrl || ""}
+                                                                disabled={isSaving || uploadingBrandLogo}
+                                                                onChange={(event) =>
+                                                                    setDraftHeaderFooter((current) => ({
+                                                                        ...current,
+                                                                        brandLogoUrl: event.target.value || null,
+                                                                    }))
+                                                                }
+                                                            />
+                                                            <Button
+                                                                icon={<Upload className="size-3.5" />}
+                                                                loading={uploadingBrandLogo}
+                                                                disabled={isSaving}
+                                                                onClick={() => brandLogoInputRef.current?.click()}
+                                                            >
+                                                                {translate("administration.brandLogoUploadButton")}
+                                                            </Button>
+                                                        </Space.Compact>
+                                                    </div>
+                                                </Form.Item>
+                                                <Form.Item
+                                                    label={<span className="block">{translate("administration.brandIntroductionLabel")}</span>}
+                                                    extra={translate("administration.brandIntroductionHint")}
+                                                    className="mb-0"
+                                                >
+                                                    <Input
+                                                        maxLength={300}
+                                                        allowClear
+                                                        placeholder={translate("administration.brandIntroductionPlaceholder")}
+                                                        value={draftHeaderFooter.brandIntroduction}
+                                                        disabled={isSaving}
+                                                        onChange={(event) =>
+                                                            setDraftHeaderFooter((current) => ({
+                                                                ...current,
+                                                                brandIntroduction: event.target.value,
+                                                            }))
+                                                        }
+                                                    />
+                                                </Form.Item>
+                                            </div>
+                                        </div>
 
                                         <div className="mt-5 border-t border-[var(--studio-line)] pt-4">
                                             <div className="mb-3 text-xs font-semibold uppercase tracking-wide text-[var(--studio-muted)]">

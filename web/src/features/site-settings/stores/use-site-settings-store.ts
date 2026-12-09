@@ -6,6 +6,9 @@ import { getSiteSettings, type FooterLinkGroup, type FooterLinkItem, type SiteSe
 
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
     creditStoreUrl: null,
+    brandName: "Novanova Studio",
+    brandLogoUrl: null,
+    brandIntroduction: "",
     githubUrl: null,
     icpRecordNumber: null,
     footerBrandText: "Novanova Studio",
@@ -45,6 +48,9 @@ export function normalizeFooterLinkGroups(raw: unknown): FooterLinkGroup[] {
 export function normalizeSiteSettings(raw: Partial<SiteSettings> | null | undefined): SiteSettings {
     return {
         creditStoreUrl: raw?.creditStoreUrl?.trim() || null,
+        brandName: raw?.brandName?.trim() || DEFAULT_SITE_SETTINGS.brandName,
+        brandLogoUrl: raw?.brandLogoUrl?.trim() || null,
+        brandIntroduction: typeof raw?.brandIntroduction === "string" ? raw.brandIntroduction.trim() : "",
         githubUrl: raw?.githubUrl?.trim() || null,
         icpRecordNumber: raw?.icpRecordNumber?.trim() || null,
         footerBrandText: typeof raw?.footerBrandText === "string" ? raw.footerBrandText.trim() : DEFAULT_SITE_SETTINGS.footerBrandText,
@@ -56,6 +62,8 @@ export function normalizeSiteSettings(raw: Partial<SiteSettings> | null | undefi
 type SiteSettingsStore = {
     settings: SiteSettings;
     loaded: boolean;
+    /** 用首屏服务端预取配置灌入全局状态（仅在尚未加载时写入，避免覆盖客户端更新）。 */
+    hydrate: (settings: Partial<SiteSettings> | null | undefined) => void;
     /** 重新读取平台站点配置，失败时保留上一次结果。 */
     refresh: (force?: boolean) => Promise<void>;
     /** 保存成功后立即同步到全局状态，避免等待下一次刷新。 */
@@ -69,6 +77,11 @@ let lastLoadedAt = 0;
 export const useSiteSettingsStore = create<SiteSettingsStore>()((set, get) => ({
     settings: DEFAULT_SITE_SETTINGS,
     loaded: false,
+    hydrate: (settings) => {
+        if (!settings || get().loaded) return;
+        lastLoadedAt = Date.now();
+        set({ settings: normalizeSiteSettings(settings), loaded: true });
+    },
     refresh: async (force = false) => {
         if (!force && get().loaded && Date.now() - lastLoadedAt < 5000) return;
         if (inFlightRefresh) return inFlightRefresh;

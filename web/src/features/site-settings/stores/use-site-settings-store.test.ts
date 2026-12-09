@@ -5,10 +5,13 @@ const { DEFAULT_SITE_SETTINGS, normalizeFooterLinkGroups, normalizeSiteSettings 
     new URL("./use-site-settings-store.ts", import.meta.url).href
 );
 
-test("normalizeSiteSettings 保留管理员清空的页脚文案且规范化空白链接", () => {
+test("normalizeSiteSettings 保留管理员清空的页脚文案且规范化空白链接和品牌字段", () => {
     assert.deepEqual(
         normalizeSiteSettings({
             creditStoreUrl: "   ",
+            brandName: "  NanAI Studio  ",
+            brandLogoUrl: "  /api/v1/media/logo.png  ",
+            brandIntroduction: "  AI 视觉创作平台  ",
             githubUrl: "  https://github.com/Swayingleaves/novanova-studio  ",
             icpRecordNumber: "  京ICP备2025118934号 ",
             footerBrandText: "",
@@ -29,6 +32,9 @@ test("normalizeSiteSettings 保留管理员清空的页脚文案且规范化空�
         }),
         {
             creditStoreUrl: null,
+            brandName: "NanAI Studio",
+            brandLogoUrl: "/api/v1/media/logo.png",
+            brandIntroduction: "AI 视觉创作平台",
             githubUrl: "https://github.com/Swayingleaves/novanova-studio",
             icpRecordNumber: "京ICP备2025118934号",
             footerBrandText: "",

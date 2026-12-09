@@ -23,6 +23,15 @@ public final class PlatformSiteSettingsRecords {
         /** 发卡网站地址 */
         private String creditStoreUrl;
 
+        /** 平台品牌名称 */
+        private String brandName;
+
+        /** 平台品牌图标地址 */
+        private String brandLogoUrl;
+
+        /** 平台品牌简介/副标题 */
+        private String brandIntroduction;
+
         /** 页头展示的项目 GitHub 仓库地址 */
         private String githubUrl;
 

@@ -62,7 +62,7 @@ type CanvasNodeHoverToolbarProps = {
     onInfo: (node: CanvasNode) => void;
     onDecreaseFont: (node: CanvasNode) => void;
     onIncreaseFont: (node: CanvasNode) => void;
-    onViewText: (node: CanvasNode) => void;
+    onViewText?: (node: CanvasNode) => void;
     onUpload: (node: CanvasNode) => void;
     onUploadObjectStorage: (node: CanvasNode) => void;
     onDownload: (node: CanvasNode) => void;
@@ -152,7 +152,7 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
         onDownload: props.onDownload,
         onDecreaseFont: props.onDecreaseFont,
         onIncreaseFont: props.onIncreaseFont,
-        onViewText: props.onViewImage,
+        onViewText: props.onViewText ?? props.onViewImage,
         onUpload: props.onUpload,
         onGenerateStoryboardVideos: props.onGenerateStoryboardVideos,
         onTrim: props.onTrim,
@@ -166,7 +166,7 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
         active: tool.active,
         onClick: tool.onClick,
     }));
-    const moreActions = hasImage ? imageActions.filter((action) => action.id === "resize" || action.id === "crop") : [];
+    const moreActions: ToolbarAction[] = hasImage ? imageActions.filter((action) => action.id === "resize" || action.id === "crop") : [];
     if (hasImage) {
         moreActions.push({
             id: "repaint",

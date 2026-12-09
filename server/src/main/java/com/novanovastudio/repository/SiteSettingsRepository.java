@@ -27,7 +27,8 @@ public class SiteSettingsRepository {
      */
     public Mono<PlatformSiteSettingsRecords.SiteSettingsRecord> findSingleton() {
         return databaseClient.sql("""
-                        SELECT credit_store_url, github_url, icp_record_number,
+                        SELECT credit_store_url, brand_name, brand_logo_url, brand_introduction,
+                               github_url, icp_record_number,
                                footer_brand_text, footer_copyright_text,
                                footer_link_groups::text AS footer_link_groups,
                                created_at, updated_at
@@ -51,7 +52,8 @@ public class SiteSettingsRepository {
                         ON CONFLICT (id) DO UPDATE SET
                             credit_store_url = EXCLUDED.credit_store_url,
                             updated_at = CURRENT_TIMESTAMP
-                        RETURNING credit_store_url, github_url, icp_record_number,
+                        RETURNING credit_store_url, brand_name, brand_logo_url, brand_introduction,
+                                  github_url, icp_record_number,
                                   footer_brand_text, footer_copyright_text,
                                   footer_link_groups::text AS footer_link_groups,
                                   created_at, updated_at
@@ -61,8 +63,11 @@ public class SiteSettingsRepository {
     }
 
     /**
-     * 更新平台页头与页尾配置并返回最新落库记录。
+     * 更新平台站点品牌与页头页尾配置并返回最新落库记录。
      *
+     * @param brandName String 平台品牌名称
+     * @param brandLogoUrl String 平台品牌图标地址
+     * @param brandIntroduction String 平台品牌简介/副标题
      * @param githubUrl String GitHub 仓库地址
      * @param icpRecordNumber String ICP 备案号
      * @param footerBrandText String 页脚左侧品牌文案
@@ -71,6 +76,9 @@ public class SiteSettingsRepository {
      * @return Mono<SiteSettingsRecord> 更新后的配置记录
      */
     public Mono<PlatformSiteSettingsRecords.SiteSettingsRecord> upsertHeaderFooterSettings(
+            String brandName,
+            String brandLogoUrl,
+            String brandIntroduction,
             String githubUrl,
             String icpRecordNumber,
             String footerBrandText,
@@ -78,23 +86,32 @@ public class SiteSettingsRepository {
             String footerLinkGroupsJson) {
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                         INSERT INTO platform_site_settings(
-                            id, github_url, icp_record_number, footer_brand_text,
+                            id, brand_name, brand_logo_url, brand_introduction,
+                            github_url, icp_record_number, footer_brand_text,
                             footer_copyright_text, footer_link_groups
                         )
-                        VALUES (1, :githubUrl, :icpRecordNumber, :footerBrandText,
+                        VALUES (1, :brandName, :brandLogoUrl, :brandIntroduction,
+                                :githubUrl, :icpRecordNumber, :footerBrandText,
                                 :footerCopyrightText, :footerLinkGroups::jsonb)
                         ON CONFLICT (id) DO UPDATE SET
+                            brand_name = EXCLUDED.brand_name,
+                            brand_logo_url = EXCLUDED.brand_logo_url,
+                            brand_introduction = EXCLUDED.brand_introduction,
                             github_url = EXCLUDED.github_url,
                             icp_record_number = EXCLUDED.icp_record_number,
                             footer_brand_text = EXCLUDED.footer_brand_text,
                             footer_copyright_text = EXCLUDED.footer_copyright_text,
                             footer_link_groups = EXCLUDED.footer_link_groups,
                             updated_at = CURRENT_TIMESTAMP
-                        RETURNING credit_store_url, github_url, icp_record_number,
+                        RETURNING credit_store_url, brand_name, brand_logo_url, brand_introduction,
+                                  github_url, icp_record_number,
                                   footer_brand_text, footer_copyright_text,
                                   footer_link_groups::text AS footer_link_groups,
                                   created_at, updated_at
                         """);
+        spec = spec.bind("brandName", brandName);
+        spec = R2dbcBindings.bindNullable(spec, "brandLogoUrl", brandLogoUrl, String.class);
+        spec = spec.bind("brandIntroduction", brandIntroduction);
         spec = R2dbcBindings.bindNullable(spec, "githubUrl", githubUrl, String.class);
         spec = R2dbcBindings.bindNullable(spec, "icpRecordNumber", icpRecordNumber, String.class);
         spec = spec.bind("footerBrandText", footerBrandText);
@@ -113,6 +130,9 @@ public class SiteSettingsRepository {
         PlatformSiteSettingsRecords.SiteSettingsRecord record =
                 new PlatformSiteSettingsRecords.SiteSettingsRecord();
         record.setCreditStoreUrl(row.get("credit_store_url", String.class));
+        record.setBrandName(row.get("brand_name", String.class));
+        record.setBrandLogoUrl(row.get("brand_logo_url", String.class));
+        record.setBrandIntroduction(row.get("brand_introduction", String.class));
         record.setGithubUrl(row.get("github_url", String.class));
         record.setIcpRecordNumber(row.get("icp_record_number", String.class));
         record.setFooterBrandText(row.get("footer_brand_text", String.class));

@@ -3,7 +3,7 @@
 import { Modal } from "antd";
 
 import { useTranslation } from "@/features/locale/use-translation";
-import { platformBrand } from "@/features/team/space-brand";
+import { usePlatformBrand } from "@/features/team/use-space-brand";
 
 import type { InstallGuideKind } from "../install-policy";
 import { usePwaStore } from "../use-pwa-store";
@@ -11,6 +11,7 @@ import { usePwaStore } from "../use-pwa-store";
 /** 手动安装引导弹窗（PRD 4.6.2）：不支持原生安装弹窗的平台按 guideKind 展示菜单路径 */
 export function InstallGuideModal() {
     const translate = useTranslation();
+    const platformBrand = usePlatformBrand();
     const guideOpen = usePwaStore((state) => state.guideOpen);
     const guideKind = usePwaStore((state) => state.guideKind);
     const setGuideOpen = usePwaStore((state) => state.setGuideOpen);

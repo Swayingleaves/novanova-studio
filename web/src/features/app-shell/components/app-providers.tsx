@@ -20,8 +20,10 @@ import { InsufficientCreditsModal } from "@/features/credits/insufficient-credit
 import { TeamBoundary } from "@/features/team/components/team-boundary";
 import { TeamSwitcherModal } from "@/features/team/components/team-switcher-modal";
 import { useTeamSwitcherStore } from "@/features/team/stores/use-team-switcher-store";
-import { useSpaceBrand } from "@/features/team/use-space-brand";
+import { usePlatformBrand, useSpaceBrand } from "@/features/team/use-space-brand";
 import { synchronizeDocumentBrand } from "@/features/team/space-brand";
+import { useSiteSettingsStore } from "@/features/site-settings/stores/use-site-settings-store";
+import type { SiteSettings } from "@/services/api/site-settings";
 import { ClientRootInit } from "@/features/app-shell/components/client-root-init";
 import { PwaProvider } from "@/features/pwa/components/pwa-provider";
 import { getAntThemeConfig } from "@/shared/lib/app-theme";
@@ -44,15 +46,21 @@ export function AppProviders({
     initialLocale,
     initialThemePreference,
     initialResolvedTheme,
+    initialSiteSettings,
 }: {
     children: ReactNode;
     initialLocale: WebsiteLocale;
     initialThemePreference: ThemePreference;
     initialResolvedTheme: ResolvedTheme;
+    initialSiteSettings?: SiteSettings | null;
 }) {
+    if (initialSiteSettings) {
+        useSiteSettingsStore.getState().hydrate(initialSiteSettings);
+    }
     const selectedLocale = useLanguageStore((state) => state.locale);
     const teamSwitcherOpen = useTeamSwitcherStore((state) => state.open);
     const brand = useSpaceBrand();
+    const platformBrand = usePlatformBrand();
     const pathname = usePathname();
     const documentLocale = pathname.match(/^\/docs\/(zh-cn|en)(?:\/|$)/)?.[1];
     const locale = isWebsiteLocale(documentLocale) ? documentLocale : selectedLocale ?? initialLocale;
@@ -61,11 +69,15 @@ export function AppProviders({
         document.documentElement.dataset.language = locale;
         dayjs.locale(locale);
         synchronizeDocumentBrand(brand, pathname, {
-            description: websiteMessages[locale].website.description,
+            description: platformBrand.introduction || websiteMessages[locale].website.description,
             editionsTitle: websiteMessages[locale].editions.compareEditionsNovanovaStudio,
             editionsDescription: websiteMessages[locale].editions.compareEnterpriseFeaturesAcrossNovanovaStudioEditions,
-        });
-    }, [brand, locale, pathname]);
+        }, platformBrand);
+    }, [brand, locale, pathname, platformBrand]);
+
+    useEffect(() => {
+        void useSiteSettingsStore.getState().refresh();
+    }, []);
 
     useEffect(() => {
         // 根布局会被客户端导航复用，显式文档路径始终同步到当前浏览器偏好。

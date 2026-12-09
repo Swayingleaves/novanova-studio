@@ -3,7 +3,9 @@ package com.novanovastudio.service;
 import com.alibaba.fastjson2.JSON;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.common.SystemEmailTemplate;
 import com.novanovastudio.common.SystemMessage;
+import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.SiteSettingsDtos;
 import com.novanovastudio.entity.PlatformSiteSettingsRecords;
 import com.novanovastudio.repository.SiteSettingsRepository;
@@ -31,6 +33,12 @@ public class SiteSettingsService {
     /** 链接字段最大长度。 */
     private static final int MAX_URL_LENGTH = 1024;
 
+    /** 平台品牌名称最大长度。 */
+    static final int MAX_BRAND_NAME_LENGTH = 100;
+
+    /** 平台品牌简介最大长度。 */
+    static final int MAX_BRAND_INTRODUCTION_LENGTH = 300;
+
     /** ICP 备案号最大长度。 */
     private static final int MAX_ICP_RECORD_LENGTH = 128;
 
@@ -49,6 +57,12 @@ public class SiteSettingsService {
     /** 页脚链接条目名称最大长度。 */
     static final int MAX_FOOTER_ITEM_LABEL_LENGTH = 80;
 
+    /** 默认平台品牌名称。 */
+    static final String DEFAULT_BRAND_NAME = "Novanova Studio";
+
+    /** 邮件默认位图图标站内路径（邮件客户端不渲染 SVG）。 */
+    static final String DEFAULT_MAIL_LOGO_PATH = "/logo/novanovastudio-108x108.png";
+
     /** 默认页脚左侧品牌文案。 */
     static final String DEFAULT_FOOTER_BRAND_TEXT = "Novanova Studio";
 
@@ -61,16 +75,93 @@ public class SiteSettingsService {
     /** 当前登录用户提供器。 */
     private final CurrentUserProvider currentUserProvider;
 
+    /** 平台运行时配置。 */
+    private final NovanovaProperties properties;
+
     /**
-     * 公开读取平台站点配置；数据库未记录时返回默认页脚文案与空外链配置。
+     * 系统通知邮件使用的品牌解析结果。
+     *
+     * @param brandName String 品牌名称
+     * @param brandLogoUrl String 完整品牌图标地址
+     * @param siteUrl String 站点公开根地址（无尾斜杠，未配置时为空字符串）
+     */
+    public record ResolvedMailBrand(
+            String brandName,
+            String brandLogoUrl,
+            String siteUrl
+    ) {
+    }
+
+    /**
+     * 公开读取平台站点配置；数据库未记录时返回默认品牌与页脚文案及空外链配置。
      *
      * @return Mono<SiteSettings> 平台站点配置
      */
     public Mono<SiteSettingsDtos.SiteSettings> getSettings() {
         return repository.findSingleton()
                 .map(SiteSettingsService::toDto)
-                .defaultIfEmpty(new SiteSettingsDtos.SiteSettings(
-                        null, null, null, DEFAULT_FOOTER_BRAND_TEXT, DEFAULT_FOOTER_COPYRIGHT_TEXT, List.of()));
+                .defaultIfEmpty(defaultSiteSettings());
+    }
+
+    /**
+     * 解析系统通知邮件使用的品牌名称、公网图标地址与站点根地址。
+     * <p>
+     * 站点配置读取失败时自动降级为默认品牌，确保发信链路不受阻断。
+     *
+     * @return Mono<ResolvedMailBrand> 邮件品牌信息
+     */
+    public Mono<ResolvedMailBrand> resolveMailBrand() {
+        String configuredBaseUrl = properties == null || properties.getApp() == null
+                ? null
+                : properties.getApp().getFrontendBaseUrl();
+        String siteUrl = trimTrailingSlashes(configuredBaseUrl);
+        return getSettings()
+                .onErrorReturn(defaultSiteSettings())
+                .map(settings -> buildResolvedMailBrand(settings, siteUrl));
+    }
+
+    /**
+     * 根据站点配置和站点根地址拼装邮件品牌信息。
+     *
+     * @param settings SiteSettings 站点配置
+     * @param siteUrl String 规范化后的站点根地址（无尾斜杠）
+     * @return ResolvedMailBrand 解析后的邮件品牌信息
+     */
+    static ResolvedMailBrand buildResolvedMailBrand(SiteSettingsDtos.SiteSettings settings, String siteUrl) {
+        String normalizedSiteUrl = trimTrailingSlashes(siteUrl);
+        String brandName = settings != null && settings.brandName() != null && !settings.brandName().isBlank()
+                ? settings.brandName().trim()
+                : DEFAULT_BRAND_NAME;
+        String rawLogoUrl = settings == null ? null : settings.brandLogoUrl();
+        String trimmedLogoUrl = rawLogoUrl == null ? "" : rawLogoUrl.trim();
+        String resolvedLogoUrl;
+        if (trimmedLogoUrl.startsWith("http://") || trimmedLogoUrl.startsWith("https://")) {
+            resolvedLogoUrl = trimmedLogoUrl;
+        } else if (trimmedLogoUrl.startsWith("/")) {
+            resolvedLogoUrl = normalizedSiteUrl.isEmpty() ? trimmedLogoUrl : normalizedSiteUrl + trimmedLogoUrl;
+        } else {
+            resolvedLogoUrl = normalizedSiteUrl.isEmpty()
+                    ? SystemEmailTemplate.BRAND_LOGO_URL
+                    : normalizedSiteUrl + DEFAULT_MAIL_LOGO_PATH;
+        }
+        return new ResolvedMailBrand(brandName, resolvedLogoUrl, normalizedSiteUrl);
+    }
+
+    private static SiteSettingsDtos.SiteSettings defaultSiteSettings() {
+        return new SiteSettingsDtos.SiteSettings(
+                null, DEFAULT_BRAND_NAME, null, "", null, null,
+                DEFAULT_FOOTER_BRAND_TEXT, DEFAULT_FOOTER_COPYRIGHT_TEXT, List.of());
+    }
+
+    private static String trimTrailingSlashes(String value) {
+        if (value == null || value.isBlank()) {
+            return "";
+        }
+        String trimmed = value.trim();
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed;
     }
 
     /**
@@ -94,7 +185,7 @@ public class SiteSettingsService {
     }
 
     /**
-     * 平台管理员保存页头与页尾配置。
+     * 平台管理员保存站点品牌与页头页尾配置。
      *
      * @param request SaveHeaderFooterSettingsRequest 保存请求
      * @return Mono<SiteSettings> 保存后的站点配置
@@ -102,6 +193,15 @@ public class SiteSettingsService {
     public Mono<SiteSettingsDtos.SiteSettings> saveHeaderFooterSettings(
             SiteSettingsDtos.SaveHeaderFooterSettingsRequest request) {
         return requirePlatformAdministrator().then(Mono.defer(() -> {
+            String brandName = normalizeRequiredBrandName(request == null ? null : request.brandName());
+            String brandLogoUrl = normalizeFooterAssetUrl(
+                    request == null ? null : request.brandLogoUrl(),
+                    "business.brandLogoUrlTooLong",
+                    "business.brandLogoUrlInvalid");
+            String brandIntroduction = normalizeNonNullText(
+                    request == null ? null : request.brandIntroduction(),
+                    MAX_BRAND_INTRODUCTION_LENGTH,
+                    "business.brandIntroductionTooLong");
             String githubUrl = normalizeHttpUrl(
                     request == null ? null : request.githubUrl(),
                     "business.githubUrlTooLong",
@@ -122,13 +222,19 @@ public class SiteSettingsService {
                     request == null ? null : request.footerLinkGroups());
             String footerLinkGroupsJson = JSON.toJSONString(footerLinkGroups);
             return repository.upsertHeaderFooterSettings(
+                            brandName,
+                            brandLogoUrl,
+                            brandIntroduction,
                             githubUrl,
                             icpRecordNumber,
                             footerBrandText,
                             footerCopyrightText,
                             footerLinkGroupsJson)
                     .doOnNext(record -> log.info(
-                            "保存平台页头和页尾配置成功: hasGithubUrl={}, hasIcpRecordNumber={}, hasFooterBrand={}, hasFooterCopyright={}, footerLinkGroupCount={}",
+                            "保存平台站点品牌与页头页尾配置成功: brandName={}, hasBrandLogoUrl={}, hasBrandIntroduction={}, hasGithubUrl={}, hasIcpRecordNumber={}, hasFooterBrand={}, hasFooterCopyright={}, footerLinkGroupCount={}",
+                            record.getBrandName(),
+                            record.getBrandLogoUrl() != null,
+                            record.getBrandIntroduction() != null && !record.getBrandIntroduction().isEmpty(),
                             record.getGithubUrl() != null,
                             record.getIcpRecordNumber() != null,
                             record.getFooterBrandText() != null && !record.getFooterBrandText().isEmpty(),
@@ -136,6 +242,23 @@ public class SiteSettingsService {
                             footerLinkGroups.size()))
                     .map(SiteSettingsService::toDto);
         }));
+    }
+
+    /**
+     * 规范化并校验必填的平台品牌名称。
+     *
+     * @param rawBrandName String 原始品牌名称
+     * @return String 去空白后的品牌名称
+     */
+    static String normalizeRequiredBrandName(String rawBrandName) {
+        if (rawBrandName == null || rawBrandName.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.brandNameRequired"));
+        }
+        String trimmed = rawBrandName.trim();
+        if (trimmed.length() > MAX_BRAND_NAME_LENGTH) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.brandNameTooLong"));
+        }
+        return trimmed;
     }
 
     /**
@@ -359,8 +482,14 @@ public class SiteSettingsService {
     }
 
     private static SiteSettingsDtos.SiteSettings toDto(PlatformSiteSettingsRecords.SiteSettingsRecord record) {
+        String brandName = record.getBrandName() == null || record.getBrandName().isBlank()
+                ? DEFAULT_BRAND_NAME
+                : record.getBrandName().trim();
         return new SiteSettingsDtos.SiteSettings(
                 record.getCreditStoreUrl(),
+                brandName,
+                record.getBrandLogoUrl(),
+                record.getBrandIntroduction() == null ? "" : record.getBrandIntroduction(),
                 record.getGithubUrl(),
                 record.getIcpRecordNumber(),
                 record.getFooterBrandText() == null ? "" : record.getFooterBrandText(),

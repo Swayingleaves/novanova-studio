@@ -173,4 +173,39 @@ class SiteSettingsServiceTest {
                 () -> SiteSettingsService.normalizeFooterLinkGroups(List.of(
                         new SiteSettingsDtos.FooterLinkGroup("合作伙伴", tooManyItems))));
     }
+
+    /** 品牌名称必填且去空白并限制长度。 */
+    @Test
+    void shouldNormalizeAndValidateBrandName() {
+        Assertions.assertEquals("NanAI", SiteSettingsService.normalizeRequiredBrandName("  NanAI  "));
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeRequiredBrandName(null));
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeRequiredBrandName("   "));
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeRequiredBrandName("a".repeat(101)));
+    }
+
+    /** 邮件品牌解析应支持自定义品牌名、站内相对图标与完整公网图标地址。 */
+    @Test
+    void shouldResolveMailBrandWithConfiguredAndDefaultLogos() {
+        SiteSettingsDtos.SiteSettings customRelative = new SiteSettingsDtos.SiteSettings(
+                null, "NanAI Studio", "/api/v1/media/brand.png", "", null, null, "", "", List.of());
+        SiteSettingsService.ResolvedMailBrand relativeResolved =
+                SiteSettingsService.buildResolvedMailBrand(customRelative, "https://nanai.tv/");
+        Assertions.assertEquals("NanAI Studio", relativeResolved.brandName());
+        Assertions.assertEquals("https://nanai.tv/api/v1/media/brand.png", relativeResolved.brandLogoUrl());
+        Assertions.assertEquals("https://nanai.tv", relativeResolved.siteUrl());
+
+        SiteSettingsDtos.SiteSettings customAbsolute = new SiteSettingsDtos.SiteSettings(
+                null, "NanAI", "https://cdn.nanai.tv/logo.png", "", null, null, "", "", List.of());
+        SiteSettingsService.ResolvedMailBrand absoluteResolved =
+                SiteSettingsService.buildResolvedMailBrand(customAbsolute, "https://nanai.tv");
+        Assertions.assertEquals("https://cdn.nanai.tv/logo.png", absoluteResolved.brandLogoUrl());
+
+        SiteSettingsService.ResolvedMailBrand defaultResolved =
+                SiteSettingsService.buildResolvedMailBrand(null, "https://nanai.tv");
+        Assertions.assertEquals(SiteSettingsService.DEFAULT_BRAND_NAME, defaultResolved.brandName());
+        Assertions.assertEquals("https://nanai.tv/logo/novanovastudio-108x108.png", defaultResolved.brandLogoUrl());
+    }
 }

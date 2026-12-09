@@ -5,7 +5,7 @@ import { Button, Modal, Spin } from "antd";
 import { Download, Laptop, Monitor } from "lucide-react";
 
 import { useTranslation } from "@/features/locale/use-translation";
-import { platformBrand } from "@/features/team/space-brand";
+import { usePlatformBrand } from "@/features/team/use-space-brand";
 import { getClientDownloadSettings, type ClientDownloadSettings } from "@/services/api/client-download-settings";
 
 type ClientDownloadModalProps = {
@@ -24,6 +24,7 @@ const EMPTY_SETTINGS: ClientDownloadSettings = {
  */
 export function ClientDownloadModal({ open, onClose }: ClientDownloadModalProps) {
     const translate = useTranslation();
+    const platformBrand = usePlatformBrand();
     const [loading, setLoading] = useState(false);
     const [settings, setSettings] = useState<ClientDownloadSettings>(EMPTY_SETTINGS);
 

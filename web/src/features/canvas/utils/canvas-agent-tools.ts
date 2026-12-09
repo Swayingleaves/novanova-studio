@@ -39,7 +39,7 @@ export function resolveCanvasAgentTool(name: string, args: Record<string, unknow
             return createGenerationExecution("video", args, true, createId);
         case "canvas_create_generation_flow": {
             const mode = readOptionalGenerationMode(args.mode);
-            return mode ? createGenerationExecution(mode, args, args.autoRun === true, createId) : null;
+            return mode && mode !== "audio" ? createGenerationExecution(mode, args, args.autoRun === true, createId) : null;
         }
         case "canvas_run_generation":
             return createRunGenerationExecution(args);

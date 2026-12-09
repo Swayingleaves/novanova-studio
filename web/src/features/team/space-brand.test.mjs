@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
-import { resolveSpaceBrand, synchronizeDocumentBrand } from "./space-brand.ts";
+import { resolvePlatformBrand, resolveSpaceBrand, synchronizeDocumentBrand } from "./space-brand.ts";
 
 const team = { id: 101, teamSlug: "team1", name: "My 创作团队", logoUrl: "https://example.com/team-logo.svg", introduction: "团队介绍", enabled: true };
 const platformMetadata = { description: "平台介绍", editionsTitle: "Novanova Studio 版本对比", editionsDescription: "产品版本说明" };
@@ -75,6 +75,42 @@ test("浏览器品牌随团队切换、资料修改、清空 Logo 和返回平�
         assert.equal(currentDocument.title, resolveSpaceBrand(null).name);
         assert.equal(description.get("content"), platformMetadata.description);
         assert.equal(icons[0].href, resolveSpaceBrand(null).iconUrl);
+
+        const customPlatform = resolvePlatformBrand({
+            brandName: "  NanAI Studio  ",
+            brandLogoUrl: "  https://cdn.nanai.tv/logo.png  ",
+            brandIntroduction: "  你的 AI 视觉创作平台  ",
+        });
+        assert.equal(customPlatform.name, "NanAI Studio");
+        assert.equal(customPlatform.logoUrl, "https://cdn.nanai.tv/logo.png");
+        assert.equal(customPlatform.iconUrl, "https://cdn.nanai.tv/logo.png");
+        assert.equal(customPlatform.introduction, "你的 AI 视觉创作平台");
+        assert.equal(customPlatform.agentName, "NanAI Studio Agent");
+        assert.equal(customPlatform.isTeam, false);
+
+        const customNoTeam = resolveSpaceBrand(null, {
+            brandName: "NanAI",
+            brandLogoUrl: "/api/v1/media/brand.png",
+            brandIntroduction: "NanAI 创作台",
+        });
+        assert.equal(customNoTeam.name, "NanAI");
+        assert.equal(customNoTeam.logoUrl, "/api/v1/media/brand.png");
+
+        const teamWithoutLogo = resolveSpaceBrand({ ...team, logoUrl: "" }, {
+            brandName: "NanAI",
+            brandLogoUrl: "/api/v1/media/brand.png",
+        });
+        assert.equal(teamWithoutLogo.name, team.name);
+        assert.equal(teamWithoutLogo.logoUrl, "/api/v1/media/brand.png");
+
+        synchronizeDocumentBrand(customNoTeam, "/", platformMetadata, customPlatform);
+        assert.equal(currentDocument.title, "NanAI");
+        assert.equal(description.get("content"), "NanAI 创作台");
+        assert.equal(icons[0].href, "/api/v1/media/brand.png");
+
+        synchronizeDocumentBrand(resolveSpaceBrand(team), "/credits/purchase", platformMetadata, customPlatform);
+        assert.equal(currentDocument.title, "NanAI Studio");
+        assert.equal(icons[0].href, "https://cdn.nanai.tv/logo.png");
     } finally {
         if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument);
         else Reflect.deleteProperty(globalThis, "document");

@@ -14,6 +14,9 @@ export type FooterLinkGroup = {
 
 export type SiteSettings = {
     creditStoreUrl: string | null;
+    brandName: string;
+    brandLogoUrl: string | null;
+    brandIntroduction: string;
     githubUrl: string | null;
     icpRecordNumber: string | null;
     footerBrandText: string;
@@ -22,6 +25,9 @@ export type SiteSettings = {
 };
 
 export type SaveHeaderFooterSettingsRequest = {
+    brandName: string;
+    brandLogoUrl: string | null;
+    brandIntroduction: string;
     githubUrl: string | null;
     icpRecordNumber: string | null;
     footerBrandText: string;
@@ -29,7 +35,7 @@ export type SaveHeaderFooterSettingsRequest = {
     footerLinkGroups: FooterLinkGroup[];
 };
 
-/** 读取平台站点配置（发卡网地址、页头 GitHub 仓库与页脚文案），公开接口且未登录也可访问。 */
+/** 读取平台站点配置（发卡网地址、站点品牌、页头 GitHub 仓库与页脚文案），公开接口且未登录也可访问。 */
 export const getSiteSettings = () =>
     serverGet<SiteSettings>("/platform/getSiteSettings", { auth: false, scope: "platform" });
 

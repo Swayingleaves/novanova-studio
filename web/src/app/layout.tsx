@@ -12,22 +12,25 @@ import React from "react";
 import { getWebsiteLocale } from "@/features/locale/server";
 import { languageTag } from "@/features/locale/locale";
 import { websiteMessages } from "@/features/locale/messages";
-import { resolveSpaceBrand } from "@/features/team/space-brand";
+import { getServerSiteSettings } from "@/features/site-settings/server";
+import { resolvePlatformBrand } from "@/features/team/space-brand";
 
 export async function generateMetadata(): Promise<Metadata> {
-    const locale = await getWebsiteLocale();
-    const platformBrand = resolveSpaceBrand(null);
+    const [locale, siteSettings] = await Promise.all([getWebsiteLocale(), getServerSiteSettings()]);
+    const resolvedBrand = resolvePlatformBrand(siteSettings);
     const editionsPage = (await headers()).get("x-novanova-pathname") === "/editions";
     return {
-        title: editionsPage ? websiteMessages[locale].editions.compareEditionsNovanovaStudio : platformBrand.name,
-        description: editionsPage ? websiteMessages[locale].editions.compareEnterpriseFeaturesAcrossNovanovaStudioEditions : websiteMessages[locale].website.description,
+        title: editionsPage ? websiteMessages[locale].editions.compareEditionsNovanovaStudio : resolvedBrand.name,
+        description: editionsPage
+            ? websiteMessages[locale].editions.compareEnterpriseFeaturesAcrossNovanovaStudioEditions
+            : resolvedBrand.introduction || websiteMessages[locale].website.description,
         // PWA：仅生产构建注入 manifest（产物由 pnpm build 末尾的 generate-pwa.mjs 生成）
         ...(process.env.NODE_ENV === "production" ? { manifest: `${PWA_BASE_PATH}manifest.webmanifest` } : {}),
-        applicationName: platformBrand.name,
+        applicationName: resolvedBrand.name,
         icons: {
-            icon: platformBrand.iconUrl,
-            shortcut: platformBrand.iconUrl,
-            apple: platformBrand.iconUrl,
+            icon: resolvedBrand.iconUrl,
+            shortcut: resolvedBrand.iconUrl,
+            apple: resolvedBrand.iconUrl,
         },
     };
 }
@@ -46,7 +49,7 @@ export default async function RootLayout({
     children: React.ReactNode;
 }>) {
     const cookieStore = await cookies();
-    const initialLocale = await getWebsiteLocale();
+    const [initialLocale, initialSiteSettings] = await Promise.all([getWebsiteLocale(), getServerSiteSettings()]);
     const initialThemePreference = readThemePreferenceFromCookieStore(cookieStore) ?? "dark";
     const initialResolvedTheme = getInitialResolvedTheme(initialThemePreference);
 
@@ -60,7 +63,7 @@ export default async function RootLayout({
             >
                 <ThemeScript preference={initialThemePreference} />
                 <AntdRegistry>
-                    <AppProviders initialLocale={initialLocale} initialThemePreference={initialThemePreference} initialResolvedTheme={initialResolvedTheme}>
+                    <AppProviders initialLocale={initialLocale} initialThemePreference={initialThemePreference} initialResolvedTheme={initialResolvedTheme} initialSiteSettings={initialSiteSettings}>
                         {children}
                     </AppProviders>
                 </AntdRegistry>
