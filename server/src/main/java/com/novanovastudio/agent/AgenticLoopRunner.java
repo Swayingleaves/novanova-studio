@@ -11,8 +11,11 @@ import com.novanovastudio.agent.dto.AgentSession;
 import com.novanovastudio.agent.dto.AgentTimelineItem;
 import com.novanovastudio.agent.dto.AgentWorkspaceDoc;
 import com.novanovastudio.agent.dto.CreationSettings;
+import com.novanovastudio.ai.AiTaskPollingSupport;
+import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.ai.VideoGenerationConstraintSupport;
 import com.novanovastudio.common.SystemMessage;
+import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.PersistenceDtos;
 import com.novanovastudio.dto.TokenUsageSummary;
@@ -39,6 +42,7 @@ import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.message.UserMessage;
+import io.agentscope.core.model.ExecutionConfig;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.tool.Toolkit;
@@ -79,6 +83,7 @@ public class AgenticLoopRunner {
     private final AgentEventEmitter eventEmitter;
     private final AgentExecutionRegistry executionRegistry;
     private PersistenceService persistenceService;
+    private NovanovaProperties properties;
 
     /**
      * 注入持久化服务，用于读取当前项目已启用的渠道与生成模型目录。
@@ -91,6 +96,48 @@ public class AgenticLoopRunner {
     }
 
     /**
+     * 注入服务配置，用于将 ReAct 工具与流式执行超时对齐平台异步任务等待配置。
+     *
+     * @param properties NovanovaProperties 服务配置（单元测试未注入时可为空）
+     */
+    @Autowired(required = false)
+    public void setProperties(NovanovaProperties properties) {
+        this.properties = properties;
+    }
+
+    /**
+     * 计算 ReAct 单次工具调用超时，确保不早于平台视频/图片任务轮询等待上限结束。
+     *
+     * @return Duration 单次工具调用超时时长
+     */
+    Duration resolveToolExecutionTimeout() {
+        Duration minTimeout = Duration.ofMinutes(5);
+        if (properties != null && properties.timeoutSettings() != null) {
+            Duration videoTimeout = AiTaskPollingSupport.taskWaitTimeout(properties, AiTaskTypes.VIDEO);
+            Duration regularTimeout = AiTaskPollingSupport.taskWaitTimeout(properties, AiTaskTypes.IMAGE);
+            Duration maxTaskWait = videoTimeout.compareTo(regularTimeout) >= 0 ? videoTimeout : regularTimeout;
+            Duration pollingBuffer = AiTaskPollingSupport.pollingInterval(properties).multipliedBy(2).plusSeconds(30);
+            Duration configured = maxTaskWait.plus(pollingBuffer);
+            return configured.compareTo(minTimeout) >= 0 ? configured : minTimeout;
+        }
+        NovanovaProperties.RuntimeTimeouts defaults = NovanovaProperties.RuntimeTimeouts.defaults();
+        long maxTaskWaitSeconds = Math.max(defaults.videoTaskWaitTimeoutSeconds(), defaults.taskWaitTimeoutSeconds());
+        Duration fallback = Duration.ofSeconds(maxTaskWaitSeconds)
+                .plusSeconds(defaults.aiTaskPollingIntervalSeconds() * 2L + 30L);
+        return fallback.compareTo(minTimeout) >= 0 ? fallback : minTimeout;
+    }
+
+    /**
+     * 计算 ReAct 外层事件流超时，为工具返回后的模型总结预留缓冲时间。
+     *
+     * @param toolTimeout Duration 单次工具调用超时时长
+     * @return Duration 外层事件流超时时长
+     */
+    Duration resolveLoopStreamTimeout(Duration toolTimeout) {
+        return toolTimeout.plusMinutes(2);
+    }
+
+    /**
      * 执行单轮 ReAct 流式循环，返回完成/等待确认/已取消/失败终态。
      *
      * @param spec LoopSpec 执行参数规格
@@ -98,6 +145,12 @@ public class AgenticLoopRunner {
      */
     public Mono<TurnOutcome> executeLoop(LoopSpec spec) {
         TimelineRecorder recorder = spec.recorder();
+        Duration toolTimeout = resolveToolExecutionTimeout();
+        Duration loopTimeout = resolveLoopStreamTimeout(toolTimeout);
+        ExecutionConfig toolExecutionConfig = ExecutionConfig.builder()
+                .timeout(toolTimeout)
+                .maxAttempts(1)
+                .build();
         AtomicReference<ReActAgent> agentRef = new AtomicReference<>();
         ReActAgent agent = ReActAgent.builder()
                 .name(spec.agentName())
@@ -106,6 +159,7 @@ public class AgenticLoopRunner {
                 .toolkit(spec.toolkit())
                 .stateStore(spec.stateStore())
                 .maxIters(spec.maxIters())
+                .toolExecutionConfig(toolExecutionConfig)
                 .build();
         agentRef.set(agent);
 
@@ -125,7 +179,7 @@ public class AgenticLoopRunner {
                 ? Set.of("ask_user_questions") : spec.dedicatedCardTools();
 
         return agent.streamEvents(spec.inputMsgs(), runtimeContext)
-                .timeout(Duration.ofMinutes(15))
+                .timeout(loopTimeout)
                 .doOnNext(event -> {
                     if (executionRegistry.isCancelRequested(spec.session().id())) {
                         agent.interrupt(runtimeContext);

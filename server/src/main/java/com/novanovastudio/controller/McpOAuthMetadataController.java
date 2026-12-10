@@ -82,15 +82,15 @@ public class McpOAuthMetadataController {
      */
     public static String resolveExternalOrigin(ServerWebExchange exchange, NovanovaProperties properties) {
         var headers = exchange.getRequest().getHeaders();
+        String forwardedProto = firstHeaderValue(headers.getFirst("X-Forwarded-Proto"));
         String forwardedHost = firstHeaderValue(headers.getFirst("X-Forwarded-Host"));
         if (StringUtils.hasText(forwardedHost)) {
-            String forwardedProto = firstHeaderValue(headers.getFirst("X-Forwarded-Proto"));
             String scheme = StringUtils.hasText(forwardedProto) ? forwardedProto : exchange.getRequest().getURI().getScheme();
             return (StringUtils.hasText(scheme) ? scheme : "https") + "://" + forwardedHost;
         }
         String host = firstHeaderValue(headers.getFirst("Host"));
         if (StringUtils.hasText(host)) {
-            String scheme = exchange.getRequest().getURI().getScheme();
+            String scheme = StringUtils.hasText(forwardedProto) ? forwardedProto : exchange.getRequest().getURI().getScheme();
             return (StringUtils.hasText(scheme) ? scheme : "http") + "://" + host;
         }
         String fallback = properties.getApp().getFrontendBaseUrl();
