@@ -40,6 +40,7 @@ class McpControllerTest {
     private OAuthAuthorizationServerService authorizationServerService;
     private AiTaskService aiTaskService;
     private WebTestClient client;
+    private WebTestClient metadataClient;
 
     @BeforeEach
     void setUp() {
@@ -53,6 +54,7 @@ class McpControllerTest {
         McpService mcpService = new McpService(aiTaskService, userRepository, referenceGalleryService, new CurrentUserProvider());
         McpController controller = new McpController(authorizationServerService, mcpService, properties);
         client = WebTestClient.bindToController(controller).build();
+        metadataClient = WebTestClient.bindToController(new McpOAuthMetadataController(properties)).build();
     }
 
     @Test
@@ -137,5 +139,49 @@ class McpControllerTest {
         org.junit.jupiter.api.Assertions.assertEquals(AiTaskSources.MCP_PLUGIN, captor.getValue().generationSource());
         org.junit.jupiter.api.Assertions.assertEquals("image", captor.getValue().taskType());
         org.junit.jupiter.api.Assertions.assertEquals("16:9", captor.getValue().parameters().get("size"));
+    }
+
+    @Test
+    @DisplayName("仅传 Host 与 X-Forwarded-Proto 时元数据应返回 https 站点源")
+    void shouldUseForwardedProtoWithHostHeaderForOAuthMetadata() {
+        metadataClient.get().uri("/.well-known/oauth-protected-resource")
+                .header(HttpHeaders.HOST, "www.nanai.tv")
+                .header("X-Forwarded-Proto", "https")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.resource").isEqualTo("https://www.nanai.tv/mcp")
+                .jsonPath("$.authorization_servers[0]").isEqualTo("https://www.nanai.tv");
+
+        metadataClient.get().uri("/.well-known/oauth-authorization-server")
+                .header(HttpHeaders.HOST, "www.nanai.tv")
+                .header("X-Forwarded-Proto", "https")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.issuer").isEqualTo("https://www.nanai.tv")
+                .jsonPath("$.authorization_endpoint").isEqualTo("https://www.nanai.tv/api/v1/oauth/authorize");
+    }
+
+    @Test
+    @DisplayName("传入 X-Forwarded-Host 与 X-Forwarded-Proto 时元数据应返回对应对外站点源")
+    void shouldUseForwardedHostAndProtoForOAuthMetadata() {
+        metadataClient.get().uri("/.well-known/oauth-protected-resource")
+                .header("X-Forwarded-Host", "www.nanai.tv")
+                .header("X-Forwarded-Proto", "https")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.resource").isEqualTo("https://www.nanai.tv/mcp")
+                .jsonPath("$.authorization_servers[0]").isEqualTo("https://www.nanai.tv");
+
+        metadataClient.get().uri("/.well-known/oauth-authorization-server")
+                .header("X-Forwarded-Host", "www.nanai.tv")
+                .header("X-Forwarded-Proto", "https")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.issuer").isEqualTo("https://www.nanai.tv")
+                .jsonPath("$.authorization_endpoint").isEqualTo("https://www.nanai.tv/api/v1/oauth/authorize");
     }
 }
