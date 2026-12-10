@@ -727,7 +727,7 @@ public class PersistenceService {
     }
 
     /**
-     * 规范化图片模型的1K、2K、4K分辨率价目表。
+     * 规范化图片模型的1K、2K、4K、8K分辨率价目表。
      *
      * @param modelType String 模型类型
      * @param configuration ImageBillingConfiguration 请求价目表

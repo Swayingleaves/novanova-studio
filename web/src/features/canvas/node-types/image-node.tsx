@@ -12,6 +12,7 @@ import { useCanvasTheme } from "../components/canvas-theme-provider";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
 import { WatermarkBadge } from "@/features/watermark/components/watermark-badge";
 import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-button";
+import { IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
 
 const BATCH_COLLAPSE_TRANSITION_MS = 260;
 
@@ -311,8 +312,8 @@ function CollapsedBatchImagePreview({ preview }: { preview: BatchImagePreview })
     return <img src={preview.source} alt="" className="h-full w-full object-contain" draggable={false} onError={() => setFailed(true)} />;
 }
 
-/** 仅展示合法的图片清晰度（1K / 2K / 4K），避免历史脏值（如 480p）误显。 */
+/** 仅展示合法的图片清晰度（1K / 2K / 4K / 8K），避免历史脏值（如 480p）误显。 */
 function readValidImageResolution(value?: string): string {
     const normalized = (value || "").trim().toUpperCase();
-    return normalized === "1K" || normalized === "2K" || normalized === "4K" ? normalized : "";
+    return IMAGE_RESOLUTIONS.includes(normalized as ImageResolution) ? normalized : "";
 }

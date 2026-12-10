@@ -64,9 +64,9 @@ const imageConfig = (patch = {}) => ({
     creditUnit: "generation",
     creditCost: "2",
     convertImageSizeToPixels: true,
-    imageSizeMappings: { "1:1": { "1K": "1024x1024", "2K": "2048x2048" } },
+    imageSizeMappings: { "1:1": { "1K": "1024x1024", "2K": "2048x2048", "8K": "8192x8192" } },
     videoBillingConfiguration: null,
-    imageBillingConfiguration: { resolutionPrices: { "1K": "2", "2K": "5" } },
+    imageBillingConfiguration: { resolutionPrices: { "1K": "2", "2K": "5", "8K": "18" } },
     customModelConfig: {
         "text-to-image": group({ requestPath: "/v1/images", asyncQuery: true, queryPath: "/v1/tasks/{{taskId}}" }),
     },
@@ -133,7 +133,8 @@ test("图片配置保留尺寸映射与异步查询开关", () => {
     assert.equal(result.ok, true);
     assert.equal(result.patch.creditCost, "2");
     assert.equal(result.patch.imageBillingConfiguration.resolutionPrices["2K"], "5");
-    assert.deepEqual(result.patch.imageSizeMappings["1:1"], { "1K": "1024x1024", "2K": "2048x2048" });
+    assert.equal(result.patch.imageBillingConfiguration.resolutionPrices["8K"], "18");
+    assert.deepEqual(result.patch.imageSizeMappings["1:1"], { "1K": "1024x1024", "2K": "2048x2048", "8K": "8192x8192" });
     assert.equal(result.patch.customModelConfig["text-to-image"].asyncQuery, true);
     assert.equal(result.patch.videoBillingConfiguration, null);
 });

@@ -11,6 +11,7 @@ import com.novanovastudio.agent.dto.AgentWorkspaceDoc;
 import com.novanovastudio.agent.dto.CreationPlan;
 import com.novanovastudio.agent.dto.CreationSettings;
 import com.novanovastudio.agent.dto.CreationTask;
+import com.novanovastudio.ai.AiImageSizeSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.CreditAmounts;
 import com.novanovastudio.repository.AgentPlanRepository;
@@ -217,7 +218,7 @@ public class CanvasAgenticTools {
         taskProps.put("referenceNodeIds", arrayProp("需连线作为参考图的现有画布节点ID列表", prop("string", "节点ID")));
         taskProps.put("size", prop("string", "画幅尺寸（如 9:16、16:9、1:1）"));
         taskProps.put("quality", prop("string", "画质参数（如 standard / high）"));
-        taskProps.put("imageResolution", enumProp("图片分辨率", List.of("1K", "2K", "4K")));
+        taskProps.put("imageResolution", enumProp("图片分辨率", AiImageSizeSupport.RESOLUTIONS));
         taskProps.put("seconds", prop("string", "视频时长秒数（如 5、10、15）"));
 
         Map<String, Object> params = schema(Map.of(

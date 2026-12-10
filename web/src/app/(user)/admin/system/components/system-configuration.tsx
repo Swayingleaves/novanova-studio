@@ -3261,7 +3261,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                         <div className="border-t border-[var(--studio-line)] pt-3">
                                             <div className="text-sm font-semibold">{translate("appShell.imageResolutionPricing")}</div>
                                             <div className="mt-0.5 text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.imageResolutionPricingHint")}</div>
-                                            <div className="mt-2.5 grid grid-cols-3 gap-3">
+                                            <div className="mt-2.5 grid grid-cols-2 gap-3 sm:grid-cols-4">
                                                 {IMAGE_RESOLUTIONS.map((resolution) => (
                                                     <label key={resolution} className="block">
                                                         <span className="mb-1 block text-xs text-[var(--studio-muted)]">{resolution}</span>

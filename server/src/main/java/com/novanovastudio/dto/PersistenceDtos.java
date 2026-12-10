@@ -163,7 +163,7 @@ public final class PersistenceDtos {
      *
      * @param convertImageSizeToPixels Boolean 图片size是否按分辨率转换为像素尺寸，默认关闭
      * @param imageSizeMappings Map<String, Map<String, String>> 图片比例与档位的像素映射，null使用系统默认表
-     * @param imageBillingConfiguration ImageBillingConfiguration 图片1K、2K、4K分辨率价目表，null沿用模型单价
+     * @param imageBillingConfiguration ImageBillingConfiguration 图片1K、2K、4K、8K分辨率价目表，null沿用模型单价
      * @param enabled Boolean 模型是否开启，关闭后不出现在用户的模型下拉选择中
      * @param description String 模型说明，为空时不展示
      * @param successRateStats ModelSuccessRateStats 最近统计窗口内的模型调用成功率，无调用记录时为null

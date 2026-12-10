@@ -125,7 +125,7 @@ export function resolveModelOptionPrice(
         return fallback ? buildPriceRangeBadge([fallback], unit) : null;
     }
 
-    // 2. 图片模型：若配置了 1K/2K/4K 分辨率价目表，展示价格区间并在悬停提示各档明细。
+    // 2. 图片模型：若配置了 1K/2K/4K/8K 分辨率价目表，展示价格区间并在悬停提示各档明细。
     if (effectiveType === "image") {
         const resolutionEntries: Array<[string, ReturnType<typeof creditAmount>]> = [];
         if (costEntry?.resolutionPrices) {

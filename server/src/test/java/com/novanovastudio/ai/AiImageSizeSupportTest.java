@@ -55,7 +55,7 @@ class AiImageSizeSupportTest {
         Assertions.assertEquals("1152x2048", AiImageSizeSupport.resolveSize(parameters, true));
         Assertions.assertEquals("9:16", parameters.get("size"));
         Assertions.assertEquals("1152x2048", AiImageSizeSupport.resolveSize(Map.of("size", "9:16", "resolution", ""), true));
-        Assertions.assertEquals("1024x1024", AiImageSizeSupport.resolveSize(Map.of("size", "1024x1024", "resolution", "8K"), true));
+        Assertions.assertEquals("1024x1024", AiImageSizeSupport.resolveSize(Map.of("size", "1024x1024", "resolution", "16K"), true));
         Assertions.assertEquals("", AiImageSizeSupport.resolveSize(null, true));
         Assertions.assertEquals("", AiImageSizeSupport.resolveSize(Map.of("size", "auto"), true));
         Assertions.assertEquals("", AiImageSizeSupport.resolveSize(Map.of("size", "auto"), false));
@@ -72,18 +72,23 @@ class AiImageSizeSupportTest {
         Assertions.assertThrows(BusinessException.class, () -> AiImageSizeSupport.resolveSize(Map.of("size", ratio), true));
     }
 
-    /** 开启转换后不支持的清晰度不能被自动替换。 */
+    /** 开启转换后不支持的清晰度不能被自动替换，未配置8K默认像素时也应明确报错。 */
     @Test
     void shouldRejectUnsupportedResolution() {
         Assertions.assertThrows(BusinessException.class,
+                () -> AiImageSizeSupport.resolveSize(Map.of("size", "9:16", "resolution", "16K"), true));
+        BusinessException missingMapping = Assertions.assertThrows(BusinessException.class,
                 () -> AiImageSizeSupport.resolveSize(Map.of("size", "9:16", "resolution", "8K"), true));
+        Assertions.assertEquals("business.imageSizeMappingNotConfigured", missingMapping.getSystemMessage().key());
     }
 
-    /** 自定义表只影响当前模型，缺失档位明确报错，不回退系统默认值。 */
+    /** 自定义表支持8K且只影响当前模型，缺失档位明确报错，不回退系统默认值。 */
     @Test
     void shouldUseCustomMappingsWithoutFillingMissingSizes() {
-        Map<String, Map<String, String>> custom = AiImageSizeSupport.normalizeMappings(Map.of("1:1", Map.of("4K", "4096 × 4096")));
+        Map<String, Map<String, String>> custom = AiImageSizeSupport.normalizeMappings(
+                Map.of("1:1", Map.of("4K", "4096 × 4096", "8K", "8192 × 8192")));
         Assertions.assertEquals("4096x4096", AiImageSizeSupport.resolveSize(Map.of("size", "1:1", "resolution", "4K"), true, custom));
+        Assertions.assertEquals("8192x8192", AiImageSizeSupport.resolveSize(Map.of("size", "1:1", "resolution", "8K"), true, custom));
         Assertions.assertEquals("2880x2880", AiImageSizeSupport.resolveSize(Map.of("size", "1:1", "resolution", "4K"), true));
         BusinessException exception = Assertions.assertThrows(BusinessException.class,
                 () -> AiImageSizeSupport.resolveSize(Map.of("size", "1:1", "resolution", "2K"), true, custom));
@@ -112,7 +117,7 @@ class AiImageSizeSupportTest {
         Assertions.assertThrows(BusinessException.class,
                 () -> AiImageSizeSupport.normalizeMappings(Map.of("0:1", Map.of("1K", "1024x1024"))));
         Assertions.assertThrows(BusinessException.class,
-                () -> AiImageSizeSupport.normalizeMappings(Map.of("1:1", Map.of("8K", "1024x1024"))));
+                () -> AiImageSizeSupport.normalizeMappings(Map.of("1:1", Map.of("16K", "1024x1024"))));
         Assertions.assertThrows(UnsupportedOperationException.class,
                 () -> AiImageSizeSupport.defaultMappings().get("1:1").put("4K", "4096x4096"));
         Assertions.assertEquals(13, AiImageSizeSupport.defaultMappings().size());

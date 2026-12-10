@@ -10,6 +10,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { estimateComicDramaGeneration } from "@/services/api/comic-drama";
+import { IMAGE_RESOLUTIONS } from "@/features/generation/lib/image-size-mappings";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { assetImageShapeHint, defaultAssetGenSize, getAssetGenSizeOptions } from "../lib/asset-image-options";
 import {
@@ -194,7 +195,7 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
                                 setResolution(val);
                                 rememberAssetSettings({ resolution: val });
                             }}
-                            options={[{ value: "1K", label: "1K" }, { value: "2K", label: "2K" }, { value: "4K", label: "4K" }]}
+                            options={IMAGE_RESOLUTIONS.map((value) => ({ value, label: value }))}
                         />
                     </div>
                     <div>

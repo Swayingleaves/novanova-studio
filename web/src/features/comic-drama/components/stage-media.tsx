@@ -70,7 +70,7 @@ type MediaSettingsState = {
     size: string;
     /** 图片画质 low | medium | high */
     quality: string;
-    /** 图片清晰度 1K | 2K | 4K */
+    /** 图片清晰度 1K | 2K | 4K | 8K */
     imageResolution: string;
     /** 视频清晰度，如 720p / 1080p */
     vquality: string;

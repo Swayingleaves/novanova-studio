@@ -2034,7 +2034,7 @@ public class AiTaskService {
      * 解析图片请求的清晰度档位，未指定或auto时按默认2K计费。
      *
      * @param parameters Map<String, Object> 任务参数
-     * @return String 1K、2K或4K
+     * @return String 1K、2K、4K或8K
      */
     private String imageResolution(Map<String, Object> parameters) {
         String value = AiTaskParameterReader.parameterText(parameters, "resolution", "");

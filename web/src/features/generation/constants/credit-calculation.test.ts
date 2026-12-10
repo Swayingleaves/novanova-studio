@@ -6,7 +6,7 @@ import { requestCreditCost } from "./credit-calculation.ts";
 const modelCosts = [
     { model: "image-model", taskType: "image" as const, credits: 3, unit: "generation" as const },
     { model: "text-model", taskType: "text" as const, credits: 4, unit: "generation" as const },
-    { model: "priced-image-model", taskType: "image" as const, credits: 3, unit: "generation" as const, resolutionPrices: { "1K": 1, "2K": 4, "4K": 9 } },
+    { model: "priced-image-model", taskType: "image" as const, credits: 3, unit: "generation" as const, resolutionPrices: { "1K": 1, "2K": 4, "4K": 9, "8K": 16 } },
 ];
 
 test("图片模型按生成数量计费", () => {
@@ -16,10 +16,11 @@ test("图片模型按生成数量计费", () => {
 test("配置分辨率价目表的图片模型按所选清晰度取价", () => {
     assert.equal(requestCreditCost({ modelCosts, model: "priced-image-model", taskType: "image", count: 2, resolution: "2K" }), "8");
     assert.equal(requestCreditCost({ modelCosts, model: "priced-image-model", taskType: "image", count: 1, resolution: "4k" }), "9");
+    assert.equal(requestCreditCost({ modelCosts, model: "priced-image-model", taskType: "image", count: 2, resolution: "8K" }), "32");
 });
 
 test("未配置的清晰度回退到模型单价", () => {
-    assert.equal(requestCreditCost({ modelCosts, model: "priced-image-model", taskType: "image", count: 1, resolution: "8K" }), "3");
+    assert.equal(requestCreditCost({ modelCosts, model: "priced-image-model", taskType: "image", count: 1, resolution: "16K" }), "3");
     assert.equal(requestCreditCost({ modelCosts, model: "priced-image-model", taskType: "image", count: 1 }), "3");
     assert.equal(requestCreditCost({ modelCosts, model: "image-model", taskType: "image", count: 1, resolution: "2K" }), "3");
 });

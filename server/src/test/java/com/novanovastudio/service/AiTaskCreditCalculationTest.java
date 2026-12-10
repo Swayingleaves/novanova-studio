@@ -95,11 +95,15 @@ class AiTaskCreditCalculationTest {
         var configuration = new com.novanovastudio.dto.ImageBillingConfiguration(Map.of(
                 "1K", java.math.BigDecimal.ONE,
                 "2K", java.math.BigDecimal.valueOf(4),
-                "4K", java.math.BigDecimal.valueOf(9)));
+                "4K", java.math.BigDecimal.valueOf(9),
+                "8K", java.math.BigDecimal.valueOf(16)));
         var credits = calculate(new AiTaskDtos.CreateAiTaskRequest("image", "生成图片", "channel::model",
                 Map.of("count", 2, "resolution", "4K"), List.of(), List.of(), "imagePage"), 7, "generation", configuration);
+        var credits8k = calculate(new AiTaskDtos.CreateAiTaskRequest("image", "生成图片", "channel::model",
+                Map.of("count", 2, "resolution", "8K"), List.of(), List.of(), "imagePage"), 7, "generation", configuration);
 
         Assertions.assertEquals(0, java.math.BigDecimal.valueOf(18).compareTo(credits));
+        Assertions.assertEquals(0, java.math.BigDecimal.valueOf(32).compareTo(credits8k));
     }
 
     /** 配置了价目表但缺少所选清晰度时必须报错，不能静默回退模型单价。 */
