@@ -110,21 +110,36 @@
     </tr>
   </thead>
   <tbody>
-    <tr>
-      <td align="center" width="33%">
-        <img src="github_images/sponsor/yyzs.png" alt="优云智算" width="220" />
-      </td>
-      <td align="left" width="67%">
-        <a href="https://www.compshare.cn/video-studio?ytag=GPU_YY_YX_git_novanova-studio">https://www.compshare.cn/video-studio?ytag=GPU_YY_YX_git_novanova-studio</a><br>
-        优云智算提供高性价比 H3 视频生成服务，涵盖文生视频、首尾帧及全能参考。支持最长 30s 视频、4K 画质，768P 仅 0.08 元/秒。支持 API 调用、企业高并发、自助开票。通过专属链接注册，即可领取免费赠送额度。
-      </td>
-    </tr>
-    <tr>
+      <tr>
+        <td align="center" width="33%">
+          <img src="github_images/sponsor/yyzs.png" alt="优云智算" width="220" />
+        </td>
+        <td align="left" width="67%">
+          <a href="https://www.compshare.cn/video-studio?ytag=GPU_YY_YX_git_novanova-studio">https://www.compshare.cn/video-studio?ytag=GPU_YY_YX_git_novanova-studio</a><br>
+          优云智算提供高性价比 H3 视频生成服务，涵盖文生视频、首尾帧及全能参考。支持最长 30s 视频、4K 画质，768P 仅 0.08 元/秒。支持 API 调用、企业高并发、自助开票。通过专属链接注册，即可领取免费赠送额度。
+        </td>
+      </tr>
+      <tr>
+        <tr>
+          <td align="center" width="33%">
+            <img src="github_images/sponsor/mt.jpg" alt="优云智算" width="220" />
+          </td>
+          <td align="left" width="67%">
+            <br>
+            MiniMax H3 视频生成 API｜秘塔科技 <br>
+            秘塔科技提供高性价比的 MiniMax H3 视频生成服务：<br>
+            视频生成1分钱一秒，我们准备了8000张GPU支撑服务：<br>
+            768P 低至0.01元/秒，1080P 低至0.016元/秒。<br>
+            支持直出30秒视频、API 兼容 OpenAI 协议、ComfyUI，比本地部署还便宜。<br>
+            🎁通过 <a href="https://metaso.cn/minimax-h3/?s=novanova-studio">novanova-studio专属链接注册</a>，即可领取赠送额度及专属优惠。
+          </td>
+        </tr>
+        <tr>
           <td align="center" width="33%">
             <img src="logo/novanovastudio-108x108.png" alt="Novanova Studio" width="108" />
           </td>
           <td align="left" width="67%">
-            <a href="https://api.novanovastudio.cn">https://api.novanovastudio.cn</a><br>
+            <a href="https://api.nanai.tv">https://api.nanai.tv</a><br>
             <b>nana 官方 API</b><br>
             seedance2.0、wan3.0 渠道超低折扣；官链返回~
           </td>
@@ -295,16 +310,20 @@ Docker 部署会自动执行 Flyway 迁移：
   <thead>
     <tr>
       <th align="center">联系作者（备注来意）</th>
-      <th align="center">加入微信交流群（群满可加作者拉群）</th>
+      <th align="center">加入微信交流群2（群满可加作者拉群）</th>
+      <th align="center">加入微信交流群3（群满可加作者拉群）</th>
     </tr>
   </thead>
   <tbody>
     <tr>
-      <td align="center" width="50%">
+      <td align="center" width="33%">
         <img src="github_images/wechat_me.png" alt="作者微信二维码" width="200" />
       </td>
-      <td align="center" width="50%">
+      <td align="center" width="33%">
         <img src="github_images/wechat-group4.png" alt="Novanova Studio 交流群二维码" width="200" />
+      </td>
+      <td align="center" width="33%">
+        <img src="github_images/wx_3g.png" alt="Novanova Studio 交流群二维码2" width="200" />
       </td>
     </tr>
   </tbody>
