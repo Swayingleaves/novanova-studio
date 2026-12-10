@@ -77,6 +77,13 @@ export function AppProviders({
 
     useEffect(() => {
         void useSiteSettingsStore.getState().refresh();
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === "visible") {
+                void useSiteSettingsStore.getState().refreshIfStale();
+            }
+        };
+        document.addEventListener("visibilitychange", handleVisibilityChange);
+        return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
     }, []);
 
     useEffect(() => {

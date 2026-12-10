@@ -11,12 +11,17 @@ import com.novanovastudio.entity.PlatformSiteSettingsRecords;
 import com.novanovastudio.repository.SiteSettingsRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.security.TeamScope;
+import com.novanovastudio.storage.MediaAccessService;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
@@ -78,6 +83,9 @@ public class SiteSettingsService {
     /** 平台运行时配置。 */
     private final NovanovaProperties properties;
 
+    /** 私有存储桶读地址签发与去签名服务。 */
+    private final MediaAccessService mediaAccessService;
+
     /**
      * 系统通知邮件使用的品牌解析结果。
      *
@@ -94,13 +102,16 @@ public class SiteSettingsService {
 
     /**
      * 公开读取平台站点配置；数据库未记录时返回默认品牌与页脚文案及空外链配置。
+     * <p>
+     * 私有对象存储内的品牌图标与页脚图标/二维码会自动重签为有效预览地址。
      *
      * @return Mono<SiteSettings> 平台站点配置
      */
     public Mono<SiteSettingsDtos.SiteSettings> getSettings() {
         return repository.findSingleton()
                 .map(SiteSettingsService::toDto)
-                .defaultIfEmpty(defaultSiteSettings());
+                .defaultIfEmpty(defaultSiteSettings())
+                .flatMap(settings -> signSettings(settings, MediaAccessService.Purpose.PREVIEW));
     }
 
     /**
@@ -115,7 +126,10 @@ public class SiteSettingsService {
                 ? null
                 : properties.getApp().getFrontendBaseUrl();
         String siteUrl = trimTrailingSlashes(configuredBaseUrl);
-        return getSettings()
+        return repository.findSingleton()
+                .map(SiteSettingsService::toDto)
+                .defaultIfEmpty(defaultSiteSettings())
+                .flatMap(settings -> signSettings(settings, MediaAccessService.Purpose.THIRD_PARTY))
                 .onErrorReturn(defaultSiteSettings())
                 .map(settings -> buildResolvedMailBrand(settings, siteUrl));
     }
@@ -180,7 +194,8 @@ public class SiteSettingsService {
             return repository.upsertCreditStoreUrl(creditStoreUrl)
                     .doOnNext(record -> log.info("保存平台发卡网配置成功: hasCreditStoreUrl={}",
                             record.getCreditStoreUrl() != null))
-                    .map(SiteSettingsService::toDto);
+                    .map(SiteSettingsService::toDto)
+                    .flatMap(settings -> signSettings(settings, MediaAccessService.Purpose.PREVIEW));
         }));
     }
 
@@ -194,10 +209,6 @@ public class SiteSettingsService {
             SiteSettingsDtos.SaveHeaderFooterSettingsRequest request) {
         return requirePlatformAdministrator().then(Mono.defer(() -> {
             String brandName = normalizeRequiredBrandName(request == null ? null : request.brandName());
-            String brandLogoUrl = normalizeFooterAssetUrl(
-                    request == null ? null : request.brandLogoUrl(),
-                    "business.brandLogoUrlTooLong",
-                    "business.brandLogoUrlInvalid");
             String brandIntroduction = normalizeNonNullText(
                     request == null ? null : request.brandIntroduction(),
                     MAX_BRAND_INTRODUCTION_LENGTH,
@@ -218,29 +229,43 @@ public class SiteSettingsService {
                     request == null ? null : request.footerCopyrightText(),
                     MAX_FOOTER_TEXT_LENGTH,
                     "business.footerCopyrightTextTooLong");
-            List<SiteSettingsDtos.FooterLinkGroup> footerLinkGroups = normalizeFooterLinkGroups(
-                    request == null ? null : request.footerLinkGroups());
-            String footerLinkGroupsJson = JSON.toJSONString(footerLinkGroups);
-            return repository.upsertHeaderFooterSettings(
-                            brandName,
-                            brandLogoUrl,
-                            brandIntroduction,
-                            githubUrl,
-                            icpRecordNumber,
-                            footerBrandText,
-                            footerCopyrightText,
-                            footerLinkGroupsJson)
-                    .doOnNext(record -> log.info(
-                            "保存平台站点品牌与页头页尾配置成功: brandName={}, hasBrandLogoUrl={}, hasBrandIntroduction={}, hasGithubUrl={}, hasIcpRecordNumber={}, hasFooterBrand={}, hasFooterCopyright={}, footerLinkGroupCount={}",
-                            record.getBrandName(),
-                            record.getBrandLogoUrl() != null,
-                            record.getBrandIntroduction() != null && !record.getBrandIntroduction().isEmpty(),
-                            record.getGithubUrl() != null,
-                            record.getIcpRecordNumber() != null,
-                            record.getFooterBrandText() != null && !record.getFooterBrandText().isEmpty(),
-                            record.getFooterCopyrightText() != null && !record.getFooterCopyrightText().isEmpty(),
-                            footerLinkGroups.size()))
-                    .map(SiteSettingsService::toDto);
+            String rawBrandLogoUrl = request == null ? null : request.brandLogoUrl();
+            List<SiteSettingsDtos.FooterLinkGroup> rawGroups =
+                    request == null ? null : request.footerLinkGroups();
+            return stripOwnedAssetUrls(rawBrandLogoUrl, rawGroups)
+                    .flatMap(stripped -> {
+                        String brandLogoUrl = normalizeFooterAssetUrl(
+                                stripped.brandLogoUrl(),
+                                "business.brandLogoUrlTooLong",
+                                "business.brandLogoUrlInvalid");
+                        List<SiteSettingsDtos.FooterLinkGroup> footerLinkGroups =
+                                normalizeFooterLinkGroups(stripped.footerLinkGroups());
+                        String footerLinkGroupsJson = JSON.toJSONString(footerLinkGroups);
+                        return repository.upsertHeaderFooterSettings(
+                                        brandName,
+                                        brandLogoUrl,
+                                        brandIntroduction,
+                                        githubUrl,
+                                        icpRecordNumber,
+                                        footerBrandText,
+                                        footerCopyrightText,
+                                        footerLinkGroupsJson)
+                                .doOnNext(record -> log.info(
+                                        "保存平台站点品牌与页头页尾配置成功: brandName={}, hasBrandLogoUrl={}, hasBrandIntroduction={}, hasGithubUrl={}, hasIcpRecordNumber={}, hasFooterBrand={}, hasFooterCopyright={}, footerLinkGroupCount={}",
+                                        record.getBrandName(),
+                                        record.getBrandLogoUrl() != null,
+                                        record.getBrandIntroduction() != null
+                                                && !record.getBrandIntroduction().isEmpty(),
+                                        record.getGithubUrl() != null,
+                                        record.getIcpRecordNumber() != null,
+                                        record.getFooterBrandText() != null
+                                                && !record.getFooterBrandText().isEmpty(),
+                                        record.getFooterCopyrightText() != null
+                                                && !record.getFooterCopyrightText().isEmpty(),
+                                        footerLinkGroups.size()))
+                                .map(SiteSettingsService::toDto)
+                                .flatMap(settings -> signSettings(settings, MediaAccessService.Purpose.PREVIEW));
+                    });
         }));
     }
 
@@ -530,6 +555,152 @@ public class SiteSettingsService {
             log.warn("解析页脚自定义链接分组 JSON 失败，已降级为空列表: {}", exception.getMessage());
             return List.of();
         }
+    }
+
+    private Mono<StrippedAssetUrls> stripOwnedAssetUrls(
+            String brandLogoUrl,
+            List<SiteSettingsDtos.FooterLinkGroup> footerLinkGroups) {
+        Set<String> httpUrls = new LinkedHashSet<>();
+        collectHttpAssetUrl(brandLogoUrl, httpUrls);
+        if (footerLinkGroups != null) {
+            for (SiteSettingsDtos.FooterLinkGroup group : footerLinkGroups) {
+                if (group == null || group.items() == null) {
+                    continue;
+                }
+                for (SiteSettingsDtos.FooterLinkItem item : group.items()) {
+                    if (item == null) {
+                        continue;
+                    }
+                    collectHttpAssetUrl(item.iconUrl(), httpUrls);
+                    collectHttpAssetUrl(item.qrCodeUrl(), httpUrls);
+                }
+            }
+        }
+        if (httpUrls.isEmpty()) {
+            return Mono.just(new StrippedAssetUrls(brandLogoUrl, footerLinkGroups));
+        }
+        return Flux.fromIterable(httpUrls)
+                .concatMap(url -> mediaAccessService.stripOwnedSignature(url)
+                        .map(stripped -> Map.entry(url, stripped)))
+                .collectMap(Map.Entry::getKey, Map.Entry::getValue)
+                .map(strippedMap -> {
+                    String nextBrandLogo = replaceMappedUrl(brandLogoUrl, strippedMap);
+                    if (footerLinkGroups == null || footerLinkGroups.isEmpty()) {
+                        return new StrippedAssetUrls(nextBrandLogo, footerLinkGroups);
+                    }
+                    List<SiteSettingsDtos.FooterLinkGroup> nextGroups = new ArrayList<>(footerLinkGroups.size());
+                    for (SiteSettingsDtos.FooterLinkGroup group : footerLinkGroups) {
+                        if (group == null) {
+                            nextGroups.add(null);
+                            continue;
+                        }
+                        if (group.items() == null) {
+                            nextGroups.add(group);
+                            continue;
+                        }
+                        List<SiteSettingsDtos.FooterLinkItem> nextItems = new ArrayList<>(group.items().size());
+                        for (SiteSettingsDtos.FooterLinkItem item : group.items()) {
+                            if (item == null) {
+                                nextItems.add(null);
+                                continue;
+                            }
+                            nextItems.add(new SiteSettingsDtos.FooterLinkItem(
+                                    item.label(),
+                                    item.url(),
+                                    replaceMappedUrl(item.iconUrl(), strippedMap),
+                                    replaceMappedUrl(item.qrCodeUrl(), strippedMap)));
+                        }
+                        nextGroups.add(new SiteSettingsDtos.FooterLinkGroup(group.title(), nextItems));
+                    }
+                    return new StrippedAssetUrls(nextBrandLogo, nextGroups);
+                });
+    }
+
+    private Mono<SiteSettingsDtos.SiteSettings> signSettings(
+            SiteSettingsDtos.SiteSettings settings,
+            MediaAccessService.Purpose purpose) {
+        if (settings == null || mediaAccessService == null) {
+            return Mono.justOrEmpty(settings);
+        }
+        Set<String> assetUrls = new LinkedHashSet<>();
+        collectHttpAssetUrl(settings.brandLogoUrl(), assetUrls);
+        if (settings.footerLinkGroups() != null) {
+            for (SiteSettingsDtos.FooterLinkGroup group : settings.footerLinkGroups()) {
+                if (group == null || group.items() == null) {
+                    continue;
+                }
+                for (SiteSettingsDtos.FooterLinkItem item : group.items()) {
+                    if (item == null) {
+                        continue;
+                    }
+                    collectHttpAssetUrl(item.iconUrl(), assetUrls);
+                    collectHttpAssetUrl(item.qrCodeUrl(), assetUrls);
+                }
+            }
+        }
+        if (assetUrls.isEmpty()) {
+            return Mono.just(settings);
+        }
+        return mediaAccessService.signUrls(assetUrls, purpose)
+                .onErrorReturn(Map.of())
+                .map(signedMap -> {
+                    if (signedMap.isEmpty()) {
+                        return settings;
+                    }
+                    String signedBrandLogoUrl = replaceMappedUrl(settings.brandLogoUrl(), signedMap);
+                    List<SiteSettingsDtos.FooterLinkGroup> signedGroups = settings.footerLinkGroups();
+                    if (signedGroups != null && !signedGroups.isEmpty()) {
+                        List<SiteSettingsDtos.FooterLinkGroup> rebuiltGroups = new ArrayList<>(signedGroups.size());
+                        for (SiteSettingsDtos.FooterLinkGroup group : signedGroups) {
+                            List<SiteSettingsDtos.FooterLinkItem> rebuiltItems = new ArrayList<>(group.items().size());
+                            for (SiteSettingsDtos.FooterLinkItem item : group.items()) {
+                                rebuiltItems.add(new SiteSettingsDtos.FooterLinkItem(
+                                        item.label(),
+                                        item.url(),
+                                        replaceMappedUrl(item.iconUrl(), signedMap),
+                                        replaceMappedUrl(item.qrCodeUrl(), signedMap)));
+                            }
+                            rebuiltGroups.add(new SiteSettingsDtos.FooterLinkGroup(
+                                    group.title(),
+                                    List.copyOf(rebuiltItems)));
+                        }
+                        signedGroups = List.copyOf(rebuiltGroups);
+                    }
+                    return new SiteSettingsDtos.SiteSettings(
+                            settings.creditStoreUrl(),
+                            settings.brandName(),
+                            signedBrandLogoUrl,
+                            settings.brandIntroduction(),
+                            settings.githubUrl(),
+                            settings.icpRecordNumber(),
+                            settings.footerBrandText(),
+                            settings.footerCopyrightText(),
+                            signedGroups);
+                });
+    }
+
+    private static void collectHttpAssetUrl(String rawUrl, Set<String> target) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return;
+        }
+        String trimmed = rawUrl.trim();
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            target.add(trimmed);
+        }
+    }
+
+    private static String replaceMappedUrl(String rawUrl, Map<String, String> mapped) {
+        if (rawUrl == null || rawUrl.isBlank() || mapped.isEmpty()) {
+            return rawUrl;
+        }
+        String trimmed = rawUrl.trim();
+        return mapped.getOrDefault(trimmed, rawUrl);
+    }
+
+    private record StrippedAssetUrls(
+            String brandLogoUrl,
+            List<SiteSettingsDtos.FooterLinkGroup> footerLinkGroups
+    ) {
     }
 
     /**

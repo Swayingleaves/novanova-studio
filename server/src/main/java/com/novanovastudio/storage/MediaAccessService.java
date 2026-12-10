@@ -227,6 +227,24 @@ public class MediaAccessService {
     }
 
     /**
+     * 剥离本系统对象存储地址的临时签名查询参数，非本系统对象存储地址原样返回。
+     *
+     * @param url String 原始地址
+     * @return Mono&lt;String&gt; 适合持久化存储的稳定地址
+     */
+    public Mono<String> stripOwnedSignature(String url) {
+        if (!isHttpUrl(url)) {
+            return Mono.just(url == null ? "" : url);
+        }
+        String clean = stripQuery(url);
+        return configs().map(list -> match(clean, list).isPresent() ? clean : url)
+                .onErrorResume(error -> {
+                    log.warn("剥离对象存储临时签名参数失败，保留原始地址", error);
+                    return Mono.just(url);
+                });
+    }
+
+    /**
      * 递归替换 JSON 中本系统对象存储的历史公开地址，便于画布、素材、生成记录等快照直接返回可用地址。
      *
      * @param json JSONObject 快照

@@ -1,11 +1,27 @@
 package com.novanovastudio.service;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.alibaba.fastjson2.JSON;
 import com.novanovastudio.common.BusinessException;
+import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.SiteSettingsDtos;
+import com.novanovastudio.entity.PlatformSiteSettingsRecords;
+import com.novanovastudio.repository.SiteSettingsRepository;
+import com.novanovastudio.security.CurrentUser;
+import com.novanovastudio.security.CurrentUserProvider;
+import com.novanovastudio.storage.MediaAccessService;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Mono;
 
 /**
  * 平台站点配置服务测试。
@@ -220,5 +236,93 @@ class SiteSettingsServiceTest {
         Assertions.assertTrue(html.contains("感谢您选择 NanAI Studio"));
         Assertions.assertTrue(html.contains("© NanAI Studio"));
         Assertions.assertFalse(html.contains("Novanova Studio"));
+    }
+
+    /** 读取站点配置时应为私有存储内的品牌图标与页脚图标/二维码重签有效预览地址，外链与站内路径保持原样。 */
+    @Test
+    void shouldSignPrivateStorageAssetsWhenGettingSettings() {
+        SiteSettingsRepository repository = mock(SiteSettingsRepository.class);
+        CurrentUserProvider currentUserProvider = mock(CurrentUserProvider.class);
+        NovanovaProperties properties = new NovanovaProperties();
+        MediaAccessService mediaAccessService = mock(MediaAccessService.class);
+
+        String expiredLogoUrl = "https://nanaitv-1253318092.cos.ap-chongqing.myqcloud.com/nanai-tv/images/logo.png?sign=expired";
+        String freshLogoUrl = "https://nanaitv-1253318092.cos.ap-chongqing.myqcloud.com/nanai-tv/images/logo.png?sign=fresh";
+        String qrUrl = "https://nanaitv-1253318092.cos.ap-chongqing.myqcloud.com/nanai-tv/images/qr.png";
+        String freshQrUrl = qrUrl + "?sign=fresh-qr";
+
+        PlatformSiteSettingsRecords.SiteSettingsRecord record = new PlatformSiteSettingsRecords.SiteSettingsRecord();
+        record.setBrandName("NanaiTV");
+        record.setBrandLogoUrl(expiredLogoUrl);
+        record.setBrandIntroduction("创作平台");
+        record.setFooterBrandText("NanaiTV");
+        record.setFooterCopyrightText("© 2026");
+        record.setFooterLinkGroupsJson(JSON.toJSONString(List.of(
+                new SiteSettingsDtos.FooterLinkGroup("联系我们", List.of(
+                        new SiteSettingsDtos.FooterLinkItem("微信", null, "/logo/wx.png", qrUrl),
+                        new SiteSettingsDtos.FooterLinkItem("官网", "https://nanai.tv", "https://external.example.com/icon.png", null))))));
+
+        when(repository.findSingleton()).thenReturn(Mono.just(record));
+        when(mediaAccessService.signUrls(any(), eq(MediaAccessService.Purpose.PREVIEW)))
+                .thenReturn(Mono.just(Map.of(
+                        expiredLogoUrl, freshLogoUrl,
+                        qrUrl, freshQrUrl,
+                        "https://external.example.com/icon.png", "https://external.example.com/icon.png")));
+
+        SiteSettingsService service = new SiteSettingsService(
+                repository, currentUserProvider, properties, mediaAccessService);
+        SiteSettingsDtos.SiteSettings settings = service.getSettings().block();
+
+        Assertions.assertNotNull(settings);
+        Assertions.assertEquals(freshLogoUrl, settings.brandLogoUrl());
+        Assertions.assertEquals("/logo/wx.png", settings.footerLinkGroups().get(0).items().get(0).iconUrl());
+        Assertions.assertEquals(freshQrUrl, settings.footerLinkGroups().get(0).items().get(0).qrCodeUrl());
+        Assertions.assertEquals("https://external.example.com/icon.png", settings.footerLinkGroups().get(0).items().get(1).iconUrl());
+    }
+
+    /** 保存品牌与页头页尾配置前应剥离私有对象存储临时签名参数，并返回新签发的预览地址。 */
+    @Test
+    void shouldStripOwnedSignaturesOnSaveAndReturnSignedLogo() {
+        SiteSettingsRepository repository = mock(SiteSettingsRepository.class);
+        CurrentUserProvider currentUserProvider = mock(CurrentUserProvider.class);
+        NovanovaProperties properties = new NovanovaProperties();
+        MediaAccessService mediaAccessService = mock(MediaAccessService.class);
+
+        String signedInputLogo = "https://nanaitv-1253318092.cos.ap-chongqing.myqcloud.com/nanai-tv/images/logo.png?sign=old-temp";
+        String cleanLogo = "https://nanaitv-1253318092.cos.ap-chongqing.myqcloud.com/nanai-tv/images/logo.png";
+        String resinedLogo = cleanLogo + "?sign=new-temp";
+
+        when(currentUserProvider.currentUser()).thenReturn(Mono.just(
+                new CurrentUser(1L, "admin@admin.com", "admin", 1)));
+        when(mediaAccessService.stripOwnedSignature(signedInputLogo)).thenReturn(Mono.just(cleanLogo));
+        when(repository.upsertHeaderFooterSettings(
+                eq("NanaiTV"), eq(cleanLogo), eq(""), eq(null), eq(null),
+                eq("NanaiTV"), eq("© 2026"), anyString()))
+                .thenAnswer(invocation -> {
+                    PlatformSiteSettingsRecords.SiteSettingsRecord saved =
+                            new PlatformSiteSettingsRecords.SiteSettingsRecord();
+                    saved.setBrandName("NanaiTV");
+                    saved.setBrandLogoUrl(cleanLogo);
+                    saved.setBrandIntroduction("");
+                    saved.setFooterBrandText("NanaiTV");
+                    saved.setFooterCopyrightText("© 2026");
+                    saved.setFooterLinkGroupsJson("[]");
+                    return Mono.just(saved);
+                });
+        when(mediaAccessService.signUrls(any(), eq(MediaAccessService.Purpose.PREVIEW)))
+                .thenReturn(Mono.just(Map.of(cleanLogo, resinedLogo)));
+
+        SiteSettingsService service = new SiteSettingsService(
+                repository, currentUserProvider, properties, mediaAccessService);
+        SiteSettingsDtos.SiteSettings saved = service.saveHeaderFooterSettings(
+                new SiteSettingsDtos.SaveHeaderFooterSettingsRequest(
+                        "NanaiTV", signedInputLogo, "", null, null, "NanaiTV", "© 2026", List.of()))
+                .block();
+
+        verify(repository).upsertHeaderFooterSettings(
+                eq("NanaiTV"), eq(cleanLogo), eq(""), eq(null), eq(null),
+                eq("NanaiTV"), eq("© 2026"), anyString());
+        Assertions.assertNotNull(saved);
+        Assertions.assertEquals(resinedLogo, saved.brandLogoUrl());
     }
 }
