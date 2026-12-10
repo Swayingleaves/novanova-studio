@@ -66,6 +66,8 @@ type SiteSettingsStore = {
     hydrate: (settings: Partial<SiteSettings> | null | undefined) => void;
     /** 重新读取平台站点配置，失败时保留上一次结果。 */
     refresh: (force?: boolean) => Promise<void>;
+    /** 距离上次加载超过指定毫秒数时静默刷新，用于保持私有存储预签名图标地址长期有效。 */
+    refreshIfStale: (maxAgeMs?: number) => Promise<void>;
     /** 保存成功后立即同步到全局状态，避免等待下一次刷新。 */
     setSettings: (settings: SiteSettings) => void;
 };
@@ -97,6 +99,11 @@ export const useSiteSettingsStore = create<SiteSettingsStore>()((set, get) => ({
             }
         })();
         return inFlightRefresh;
+    },
+    refreshIfStale: async (maxAgeMs = 20 * 60 * 1000) => {
+        if (!get().loaded || Date.now() - lastLoadedAt >= maxAgeMs) {
+            return get().refresh(true);
+        }
     },
     setSettings: (settings) => {
         lastLoadedAt = Date.now();

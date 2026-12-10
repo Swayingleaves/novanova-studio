@@ -4,7 +4,7 @@
   <img src="logo/novanovastudio.png" width="112" alt="Novanova Studio Logo">
 </p>
 
-<h1 align="center">Novanova Studio</h1>
+<h1 align="center">Novanova Studio -> NanaiTV</h1>
 
 <p align="center">
   <strong>An Agent-Powered Open-Source Platform for AI Visual Creation, Infinite Canvas, and AI Drama Production</strong>
@@ -27,14 +27,14 @@
 <p align="center">
   <a href="#-quick-start-in-3-minutes">🚀 Quick Start</a> ·
   <a href="#-feature-showcase">🎨 Showcase</a> ·
-  <a href="https://www.novanovastudio.cn/docs/en">📖 Docs</a> ·
-  <a href="https://www.novanovastudio.cn/">🌐 Live Site</a> ·
+  <a href="https://nanai.tv/docs/en">📖 Docs</a> ·
+  <a href="https://nanai.tv/">🌐 Live Site</a> ·
   <a href="#-contact--community">💬 Community</a>
 </p>
 
 > [!NOTE]
-> **Online Demo Notice** (The main domain is currently undergoing ICP re-filing in China and may be temporarily unavailable; local deployment via Docker Compose takes ~3 minutes):
-> - Live Demo: [novanovastudio.cn](https://www.novanovastudio.cn/)
+> **Online Demo**:
+> - Live Demo: [nanai.tv](https://nanai.tv/)
 
 <p align="center">
   <img src="github_images/homepage2-compressed.webp" alt="Novanova Studio Workbench">
@@ -262,7 +262,7 @@ Once running, open `http://127.0.0.1:5554` (update default admin credentials, `A
 
 ## 📚 Documentation & Links
 
-- 📖 **Documentation Portal**: [novanovastudio.cn/docs/en](https://www.novanovastudio.cn/docs/en) (MDX source in [`docs/`](docs/))
+- 📖 **Documentation Portal**: [nanai.tv/docs/en](https://nanai.tv/docs/en) (MDX source in [`docs/`](docs/))
 - 🧩 **Engineering & API Docs**: [docs-api/](docs-api/)
 - 🧭 **Product Overview**: [PRODUCT.md](PRODUCT.md)
 - 📄 **License**: [MIT License](LICENSE)
