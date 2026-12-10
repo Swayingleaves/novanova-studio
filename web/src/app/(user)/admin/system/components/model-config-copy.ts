@@ -34,6 +34,8 @@ export const CUSTOM_GROUP_FIELDS: readonly CustomGroupField[] = [
     "queryResponseExample",
     "queryResultPath",
     "resultUrlPrefix",
+    "requestHeaders",
+    "queryHeaders",
     "videoGenerationConstraints",
 ];
 
@@ -73,6 +75,9 @@ function copyableModes(config: Pick<ServerModelConfig, "modelType">): readonly C
 /** 判断文本字段和嵌套的视频限制对象是否实际填写。 */
 function hasCustomGroupFieldValue(value: unknown, field: CustomGroupField) {
     if (field === "videoGenerationConstraints") return CONSTRAINT_FIELDS.some((item) => hasConstraintValue(value as VideoGenerationConstraints | null | undefined, item));
+    if (field === "requestHeaders" || field === "queryHeaders") {
+        return Boolean(value && typeof value === "object" && !Array.isArray(value) && Object.keys(value as Record<string, string>).length > 0);
+    }
     return typeof value === "string" ? value.trim() !== "" : value !== null && value !== undefined;
 }
 

@@ -24,6 +24,8 @@ export function videoAudioOutput(apiFormat: string, model: string): VideoAudioOu
             return "always";
         case "seedance":
             return seedanceAudioOutput(name);
+        case "dashscope":
+            return dashScopeAudioOutput(name);
         case "evolink":
         case "newapi":
             return name.includes("seedance") ? seedanceAudioOutput(name) : alwaysAudible(name) ? "always" : "unknown";
@@ -63,6 +65,12 @@ export function videoAudioParameter(config: AiConfig, model?: string, mode?: Vid
 function seedanceAudioOutput(name: string): VideoAudioOutput {
     if (SEEDANCE_SILENT.test(name)) return "none";
     return SEEDANCE_AUDIBLE.test(name) ? "switchable" : "unknown";
+}
+
+function dashScopeAudioOutput(name: string): VideoAudioOutput {
+    if (/\bwan2[-.]?[12](?:[-.]|$)/.test(name)) return "none";
+    if (/\bwan2[-.]?[567](?:[-.]|$)/.test(name)) return "switchable";
+    return "unknown";
 }
 
 /** 中转渠道上认得出、固定带声的模型族：Agnes、H3、Sora。 */

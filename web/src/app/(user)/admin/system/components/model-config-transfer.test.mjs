@@ -50,8 +50,8 @@ const videoConfig = (patch = {}) => ({
     modelIcon: "seedance",
     isCustomModel: true,
     customModelConfig: {
-        "text-to-video": group({ requestPath: "/v1/videos", requestTemplate: "{\"prompt\":\"{{prompt}}\"}", videoGenerationConstraints: { minimumDurationSeconds: 5, maximumDurationSeconds: 10, minimumImageCount: 0, maximumImageCount: 0, supportedAspectRatios: ["16:9", "auto"] } }),
-        "image-to-video": group({ requestPath: "/v1/videos", asyncQuery: true, queryPath: "/v1/tasks/{{taskId}}" }),
+        "text-to-video": group({ requestPath: "/v1/videos", requestTemplate: "{\"prompt\":\"{{prompt}}\"}", requestHeaders: { "X-Custom-Submit": "1" }, videoGenerationConstraints: { minimumDurationSeconds: 5, maximumDurationSeconds: 10, minimumImageCount: 0, maximumImageCount: 0, supportedAspectRatios: ["16:9", "auto"] } }),
+        "image-to-video": group({ requestPath: "/v1/videos", asyncQuery: true, queryPath: "/v1/tasks/{{taskId}}", queryHeaders: { "X-Custom-Query": "2" } }),
         "reference-to-video": group({ requestPath: "/should-be-dropped" }),
     },
     ...patch,
@@ -91,7 +91,9 @@ test("视频配置导出后可以完整导入", () => {
     assert.equal(result.patch.creditUnit, "second");
     assert.equal(result.patch.videoBillingConfiguration.modePrices["text-to-video"]["1080p"], "6");
     assert.equal(result.patch.customModelConfig["text-to-video"].requestPath, "/v1/videos");
+    assert.deepEqual(result.patch.customModelConfig["text-to-video"].requestHeaders, { "X-Custom-Submit": "1" });
     assert.equal(result.patch.customModelConfig["image-to-video"].asyncQuery, true);
+    assert.deepEqual(result.patch.customModelConfig["image-to-video"].queryHeaders, { "X-Custom-Query": "2" });
     assert.equal(result.patch.customModelConfig["text-to-video"].videoGenerationConstraints.maximumDurationSeconds, 10);
     assert.deepEqual(result.patch.customBodyParameters, { seed: 1 });
     assert.equal(result.summary.capabilityCount, 2);

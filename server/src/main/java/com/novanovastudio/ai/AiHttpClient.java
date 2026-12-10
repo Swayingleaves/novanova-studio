@@ -435,6 +435,21 @@ public class AiHttpClient {
      * @return Mono<JSONObject> 响应JSON
      */
     public Mono<JSONObject> sendBearerJsonUrlRequest(AiTaskDtos.AiChannelConfig channel, String method, String url, Object payload) {
+        return sendBearerJsonUrlRequest(channel, method, url, payload, null);
+    }
+
+    /**
+     * 发送带Bearer鉴权与自定义请求头的完整URL JSON请求
+     *
+     * @param channel AiChannelConfig 渠道配置
+     * @param method String HTTP方法
+     * @param url String 完整URL
+     * @param payload Object 请求体
+     * @param customHeaders Map<String, String> 附加自定义请求头，可为null
+     * @return Mono<JSONObject> 响应JSON
+     */
+    public Mono<JSONObject> sendBearerJsonUrlRequest(AiTaskDtos.AiChannelConfig channel, String method, String url,
+                                                     Object payload, Map<String, String> customHeaders) {
         return Mono.defer(() -> {
             String normalizedMethod = normalizeRequestMethod(method);
             return ensureProviderRequestAccepted(normalizedMethod).then(callBlocking(() -> {
@@ -442,10 +457,14 @@ public class AiHttpClient {
                 throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.serverAIChannelHasNoAPIKey"));
             }
             String jsonBody = "POST".equals(normalizedMethod) ? AiJsonUtils.toJson(payload) : "";
+            if (customHeaders != null && !customHeaders.isEmpty()) {
+                log.info("AI请求附加自定义请求头: {} {} headers={}", normalizedMethod, url, sanitizeHeadersForLog(customHeaders));
+            }
             HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofMinutes(10))
                     .header("Authorization", "Bearer " + channel.apiKey().trim())
                     .header("Content-Type", "application/json");
+            applyCustomHeaders(builder, customHeaders);
             applyRequestMethod(builder, normalizedMethod, jsonBody);
             HttpResponse<String> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
@@ -470,6 +489,23 @@ public class AiHttpClient {
      */
     public Mono<GeneratedBinary> sendBearerBinaryUrlRequest(AiTaskDtos.AiChannelConfig channel, String method, String url,
                                                             Object payload, String defaultMimeType) {
+        return sendBearerBinaryUrlRequest(channel, method, url, payload, defaultMimeType, null);
+    }
+
+    /**
+     * 发送带Bearer鉴权与自定义请求头的完整URL请求并读取响应字节，用于自定义音频模型直接返回音频。
+     *
+     * @param channel AiChannelConfig 渠道配置
+     * @param method String HTTP方法
+     * @param url String 完整URL
+     * @param payload Object 请求体
+     * @param defaultMimeType String 响应未声明类型时使用的MIME
+     * @param customHeaders Map<String, String> 附加自定义请求头，可为null
+     * @return Mono<GeneratedBinary> 响应字节
+     */
+    public Mono<GeneratedBinary> sendBearerBinaryUrlRequest(AiTaskDtos.AiChannelConfig channel, String method, String url,
+                                                            Object payload, String defaultMimeType,
+                                                            Map<String, String> customHeaders) {
         return Mono.defer(() -> {
             String normalizedMethod = normalizeRequestMethod(method);
             return ensureProviderRequestAccepted(normalizedMethod).then(callBlocking(() -> {
@@ -477,11 +513,13 @@ public class AiHttpClient {
                     throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.serverAIChannelHasNoAPIKey"));
                 }
                 String jsonBody = "POST".equals(normalizedMethod) ? AiJsonUtils.toJson(payload) : "";
-                log.info("AI请求: {} {} body={}", normalizedMethod, url, jsonBody.length() > 10000 ? jsonBody.substring(0, 10000) + "..." : jsonBody);
+                log.info("AI请求: {} {} headers={} body={}", normalizedMethod, url, sanitizeHeadersForLog(customHeaders),
+                        jsonBody.length() > 10000 ? jsonBody.substring(0, 10000) + "..." : jsonBody);
                 HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
                         .timeout(Duration.ofMinutes(10))
                         .header("Authorization", "Bearer " + channel.apiKey().trim())
                         .header("Content-Type", "application/json");
+                applyCustomHeaders(builder, customHeaders);
                 applyRequestMethod(builder, normalizedMethod, jsonBody);
                 HttpResponse<byte[]> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
                 if (response.statusCode() < 200 || response.statusCode() >= 300) {
@@ -494,6 +532,49 @@ public class AiHttpClient {
                 return new GeneratedBinary(response.body(), mimeType);
             }));
         });
+    }
+
+    /**
+     * 将自定义请求头写入 HTTP 请求构建器，允许覆盖默认请求头。
+     *
+     * @param builder HttpRequest.Builder 请求构建器
+     * @param customHeaders Map<String, String> 自定义请求头映射
+     */
+    private static void applyCustomHeaders(HttpRequest.Builder builder, Map<String, String> customHeaders) {
+        if (customHeaders == null || customHeaders.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, String> entry : customHeaders.entrySet()) {
+            if (!StringUtils.hasText(entry.getKey())) {
+                continue;
+            }
+            String value = entry.getValue() == null ? "" : entry.getValue().trim();
+            builder.setHeader(entry.getKey().trim(), value);
+        }
+    }
+
+    /**
+     * 对日志中的请求头做脱敏处理，隐藏鉴权与密钥字段的值。
+     *
+     * @param customHeaders Map<String, String> 原始请求头映射
+     * @return Map<String, String> 脱敏后的请求头映射
+     */
+    private static Map<String, String> sanitizeHeadersForLog(Map<String, String> customHeaders) {
+        if (customHeaders == null || customHeaders.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> sanitized = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : customHeaders.entrySet()) {
+            String key = entry.getKey();
+            if (!StringUtils.hasText(key)) {
+                continue;
+            }
+            String lowerKey = key.trim().toLowerCase(Locale.ROOT);
+            boolean sensitive = lowerKey.contains("authorization") || lowerKey.contains("api-key")
+                    || lowerKey.contains("token") || lowerKey.contains("secret") || lowerKey.contains("cookie");
+            sanitized.put(key.trim(), sensitive ? "***" : (entry.getValue() == null ? "" : entry.getValue().trim()));
+        }
+        return sanitized;
     }
 
     /**
@@ -1061,11 +1142,63 @@ public class AiHttpClient {
             throw new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.aPIFormatIsRequired"));
         }
         String normalizedFormat = apiFormat.trim().toLowerCase(Locale.ROOT);
-        Set<String> supportedFormats = Set.of("openai", "openrouter", "nana", "newapi", "evolink", "gemini", "anthropic", "agnes", "seedance", "minimax", "custom");
+        Set<String> supportedFormats = Set.of("openai", "openrouter", "nana", "newapi", "evolink", "gemini", "anthropic", "agnes", "seedance", "minimax", "dashscope", "custom");
         if (!supportedFormats.contains(normalizedFormat)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.unsupportedAPIFormat", normalizedFormat));
         }
         return normalizedFormat;
+    }
+
+    /**
+     * 规范化阿里云百炼 DashScope 根地址，去掉尾部的 /、/api/v1 或兼容模式路径。
+     *
+     * @param baseUrl String 渠道基础地址
+     * @return String 纯根地址，例如 https://dashscope.aliyuncs.com
+     */
+    public static String normalizeDashScopeBaseUrl(String baseUrl) {
+        String normalizedBase = baseUrl == null ? "" : baseUrl.trim().replaceAll("/+$", "");
+        String lower = normalizedBase.toLowerCase(Locale.ROOT);
+        if (lower.endsWith("/compatible-mode/v1")) {
+            normalizedBase = normalizedBase.substring(0, normalizedBase.length() - "/compatible-mode/v1".length());
+        } else if (lower.endsWith("/compatible-mode")) {
+            normalizedBase = normalizedBase.substring(0, normalizedBase.length() - "/compatible-mode".length());
+        } else if (lower.endsWith("/api/v1")) {
+            normalizedBase = normalizedBase.substring(0, normalizedBase.length() - "/api/v1".length());
+        }
+        return normalizedBase;
+    }
+
+    /**
+     * 构建阿里云百炼 DashScope 原生接口地址。
+     * <p>
+     * 支持传入根域名（如 https://dashscope.aliyuncs.com）、带 /api/v1 的地址、地域工作空间地址或误带兼容模式后缀的地址。
+     *
+     * @param baseUrl String 渠道基础地址
+     * @param apiPath String 原生接口路径（以 / 开头，不含 /api/v1 前缀）
+     * @return String 完整原生请求地址
+     */
+    public static String buildDashScopeUrl(String baseUrl, String apiPath) {
+        String normalizedBase = normalizeDashScopeBaseUrl(baseUrl);
+        String normalizedPath = StringUtils.hasText(apiPath) ? (apiPath.startsWith("/") ? apiPath : "/" + apiPath) : "";
+        return normalizedBase + "/api/v1" + normalizedPath;
+    }
+
+    /**
+     * 构建阿里云百炼 DashScope 兼容模型列表查询地址。
+     *
+     * @param baseUrl String 渠道基础地址
+     * @return String 完整模型列表接口地址
+     */
+    private static String buildDashScopeModelsUrl(String baseUrl) {
+        String trimmed = baseUrl == null ? "" : baseUrl.trim().replaceAll("/+$", "");
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.endsWith("/compatible-mode/v1")) {
+            return trimmed + "/models";
+        }
+        if (lower.endsWith("/compatible-mode")) {
+            return trimmed + "/v1/models";
+        }
+        return normalizeDashScopeBaseUrl(trimmed) + "/compatible-mode/v1/models";
     }
 
     /**
@@ -1084,6 +1217,7 @@ public class AiHttpClient {
             case "gemini" -> buildGeminiUrl(baseUrl, "/models");
             case "anthropic" -> buildAnthropicUrl(baseUrl, "/v1/models");
             case "minimax" -> stripApiVersion(baseUrl) + "/v1/models";
+            case "dashscope" -> buildDashScopeModelsUrl(baseUrl);
             case "nana" -> buildAiUrl(buildNanaBaseUrl(baseUrl), "/models");
             default -> buildAiUrl(baseUrl, "/models");
         };

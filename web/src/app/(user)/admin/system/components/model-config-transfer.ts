@@ -207,9 +207,25 @@ function parseGroup(raw: Record<string, unknown>, video: boolean): CustomModelGr
     };
     const resultUrlPrefix = readText(raw.resultUrlPrefix);
     if (resultUrlPrefix) group.resultUrlPrefix = resultUrlPrefix;
+    const requestHeaders = parseCustomHeaders(raw.requestHeaders);
+    if (requestHeaders) group.requestHeaders = requestHeaders;
+    const queryHeaders = parseCustomHeaders(raw.queryHeaders);
+    if (queryHeaders) group.queryHeaders = queryHeaders;
     if (typeof raw.asyncQuery === "boolean") group.asyncQuery = raw.asyncQuery;
     if (video) group.videoGenerationConstraints = parseConstraints(raw.videoGenerationConstraints);
     return group;
+}
+
+/** 解析自定义请求头对象，过滤空白键或非字符串项，空对象返回 undefined。 */
+function parseCustomHeaders(value: unknown): Record<string, string> | undefined {
+    if (!isRecord(value)) return undefined;
+    const headers: Record<string, string> = {};
+    for (const [rawKey, rawValue] of Object.entries(value)) {
+        const key = rawKey.trim();
+        if (!key || typeof rawValue !== "string") continue;
+        headers[key] = rawValue.trim();
+    }
+    return Object.keys(headers).length ? headers : undefined;
 }
 
 /** 解析视频模式的素材与时长限制，未知比例直接丢弃。 */

@@ -29,6 +29,8 @@ export function customConfigFieldLabels(translate: ReturnType<typeof useTranslat
         queryResponseExample: translate("appShell.queryResponseExample"),
         queryResultPath: translate("appShell.queryResultPath"),
         resultUrlPrefix: translate("appShell.resultUrlPrefix"),
+        requestHeaders: translate("appShell.requestHeaders"),
+        queryHeaders: translate("appShell.queryHeaders"),
         audioResponseFormat: translate("appShell.audioResponseFormat"),
         audioResultDelivery: translate("appShell.audioResultDelivery"),
     };

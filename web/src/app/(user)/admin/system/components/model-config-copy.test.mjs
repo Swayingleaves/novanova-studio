@@ -280,3 +280,23 @@ test("复制与自动填充同步处理 resultUrlPrefix 字段", () => {
     const rows = planCustomConfigAutoFill(config({}), source, "text-to-video");
     assert.deepEqual(rows.find((row) => row.mode === "video-upscale").fillableFields, ["requestPath", "resultUrlPrefix"]);
 });
+
+test("复制与自动填充同步处理 requestHeaders 与 queryHeaders 字段", () => {
+    const source = config({
+        modelName: "video-a",
+        modelType: "video",
+        capabilities: ["image-to-video"],
+        customModelConfig: {
+            "image-to-video": group({
+                requestPath: "/v1/videos",
+                requestHeaders: { "X-DashScope-Async": "enable" },
+                queryHeaders: { "X-Query": "1" },
+            }),
+        },
+    });
+    const rows = planCustomConfigAutoFill(config({}), source, "text-to-video");
+    assert.deepEqual(rows.find((row) => row.mode === "image-to-video").fillableFields, ["requestPath", "requestHeaders", "queryHeaders"]);
+    const filled = applyCustomConfigAutoFill(config({}), "text-to-video", source.customModelConfig["image-to-video"]);
+    assert.deepEqual(filled.config.customModelConfig["text-to-video"].requestHeaders, { "X-DashScope-Async": "enable" });
+    assert.deepEqual(filled.config.customModelConfig["text-to-video"].queryHeaders, { "X-Query": "1" });
+});

@@ -57,4 +57,6 @@ test("固定有声与不能出声不给请求字段，内置渠道仍按模型�
     assert.equal(videoAudioOutput("seedance", "seedance-2.5"), "switchable");
     assert.equal(videoAudioOutput("seedance", "seedance-1.0-pro"), "none");
     assert.equal(videoAudioOutput("agnes", "agnes-video-2.5-flash"), "always");
+    assert.equal(videoAudioOutput("dashscope", "wan2.6-t2v"), "switchable");
+    assert.equal(videoAudioOutput("dashscope", "wan2.1-t2v-turbo"), "none");
 });

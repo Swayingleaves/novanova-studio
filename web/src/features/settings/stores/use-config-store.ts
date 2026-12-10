@@ -22,7 +22,7 @@ import type { TextBillingConfiguration } from "@/shared/lib/token-billing";
 
 export type { OffPeakPricingConfiguration, PeakTimeWindow, StoryBibleCapacityConfiguration, TextBillingConfiguration } from "@/shared/lib/token-billing";
 
-export type ApiCallFormat = "openai" | "openrouter" | "nana" | "newapi" | "evolink" | "gemini" | "agnes" | "anthropic" | "seedance" | "minimax" | "custom";
+export type ApiCallFormat = "openai" | "openrouter" | "nana" | "newapi" | "evolink" | "gemini" | "agnes" | "anthropic" | "seedance" | "minimax" | "dashscope" | "custom";
 export type ModelCapability = "image" | "video" | "text" | "audio";
 export type ModelCreditUnit = "generation" | "second" | "token";
 export type VideoGenerationMode = "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale";
@@ -74,6 +74,10 @@ export type CustomModelGroupConfig = {
     audioResultDelivery?: "binary" | "json" | null;
     /** 可选结果地址前缀：当接口返回相对路径而非 http(s):// 地址时，自动拼接此域名前缀。 */
     resultUrlPrefix?: string | null;
+    /** 提交请求附加的自定义 HTTP 请求头。 */
+    requestHeaders?: Record<string, string> | null;
+    /** 异步查询轮询附加的自定义 HTTP 请求头。 */
+    queryHeaders?: Record<string, string> | null;
     videoGenerationConstraints?: VideoGenerationConstraints | null;
 };
 export type VideoModelBillingConfiguration = {
@@ -468,6 +472,7 @@ export function defaultBaseUrlForApiFormat(apiFormat: ApiCallFormat) {
     if (apiFormat === "anthropic") return "https://api.anthropic.com/v1";
     if (apiFormat === "seedance") return "https://ark.cn-beijing.volces.com/api/v3";
     if (apiFormat === "minimax") return "https://api.minimaxi.com";
+    if (apiFormat === "dashscope") return "https://dashscope.aliyuncs.com";
     if (apiFormat === "agnes") return "";
     if (apiFormat === "custom") return "";
     return "https://api.openai.com/v1";
@@ -833,7 +838,7 @@ function parseModelOption(value: string) {
 }
 
 function normalizeApiFormat(value: unknown): ApiCallFormat {
-    if (value === "openrouter" || value === "nana" || value === "newapi" || value === "evolink" || value === "gemini" || value === "agnes" || value === "anthropic" || value === "seedance" || value === "minimax" || value === "custom") return value;
+    if (value === "openrouter" || value === "nana" || value === "newapi" || value === "evolink" || value === "gemini" || value === "agnes" || value === "anthropic" || value === "seedance" || value === "minimax" || value === "dashscope" || value === "custom") return value;
     return "openai";
 }
 
