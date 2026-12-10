@@ -208,4 +208,17 @@ class SiteSettingsServiceTest {
         Assertions.assertEquals(SiteSettingsService.DEFAULT_BRAND_NAME, defaultResolved.brandName());
         Assertions.assertEquals("https://nanai.tv/logo/novanovastudio-108x108.png", defaultResolved.brandLogoUrl());
     }
+
+    /** 群发邮件渲染模板应随站点品牌名与图标地址动态渲染。 */
+    @Test
+    void shouldRenderEmailCampaignWithCustomBrand() {
+        String html = EmailCampaignContentRenderer.render(
+                "<p>欢迎使用</p>",
+                "NanAI Studio",
+                "https://nanai.tv/api/v1/media/brand.png");
+        Assertions.assertTrue(html.contains("https://nanai.tv/api/v1/media/brand.png"));
+        Assertions.assertTrue(html.contains("感谢您选择 NanAI Studio"));
+        Assertions.assertTrue(html.contains("© NanAI Studio"));
+        Assertions.assertFalse(html.contains("Novanova Studio"));
+    }
 }

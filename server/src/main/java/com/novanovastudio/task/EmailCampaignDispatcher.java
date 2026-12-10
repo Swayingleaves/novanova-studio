@@ -6,6 +6,7 @@ import com.novanovastudio.config.PlatformJavaMailSender;
 import com.novanovastudio.entity.EmailCampaignRecords;
 import com.novanovastudio.repository.EmailCampaignRepository;
 import com.novanovastudio.service.EmailCampaignContentRenderer;
+import com.novanovastudio.service.SiteSettingsService;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -45,6 +46,8 @@ public class EmailCampaignDispatcher {
     private final JavaMailSender mailSender;
     /** 只在领取与记录结果时使用短事务。 */
     private final TransactionalOperator transactionalOperator;
+    /** 平台站点配置服务。 */
+    private final SiteSettingsService siteSettingsService;
     /** 防止同一实例重复启动派发循环，跨实例并发上限由数据库控制。 */
     private final AtomicBoolean dispatching = new AtomicBoolean();
 
@@ -112,7 +115,9 @@ public class EmailCampaignDispatcher {
     private Mono<Void> sendClaimed(EmailCampaignRecords.Dispatch dispatch, ImageBatch imageBatch) {
         Mono<SendResult> sendMono = imageBatch == null || imageBatch.failed()
                 ? Mono.just(new SendResult("failed", "邮件图片读取失败，未开始发送", false))
-                : Mono.fromCallable(() -> send(dispatch, imageBatch.images())).subscribeOn(Schedulers.boundedElastic());
+                : siteSettingsService.resolveMailBrand().flatMap(brand ->
+                        Mono.fromCallable(() -> send(dispatch, imageBatch.images(), brand))
+                                .subscribeOn(Schedulers.boundedElastic()));
         return sendMono.flatMap(result -> repository.lockControl(false)
                         .then(repository.finishDelivery(dispatch.deliveryId(), result.status(), result.errorMessage()))
                         // 认证失败影响整批发送；与单封失败结果在同一事务内取消剩余收件人，防止其他实例继续领取。
@@ -131,16 +136,22 @@ public class EmailCampaignDispatcher {
      * 给单一收件人发送一封包含内嵌图片的邮件。
      * @param dispatch 邮件内容快照
      * @param images 图片快照
+     * @param brand 站点邮件品牌信息
      * @return 发送状态，发送结果不明确时禁止自动重试
      */
-    private SendResult send(EmailCampaignRecords.Dispatch dispatch, List<EmailCampaignRecords.Image> images) {
+    private SendResult send(
+            EmailCampaignRecords.Dispatch dispatch,
+            List<EmailCampaignRecords.Image> images,
+            SiteSettingsService.ResolvedMailBrand brand) {
         try {
             var message = mailSender.createMimeMessage();
             var helper = new MimeMessageHelper(message, !images.isEmpty(), "UTF-8");
             PlatformJavaMailSender.applyFrom(helper, dispatch.fromEmail(), runtimeProperties.emailSettings().fromName());
             helper.setTo(dispatch.email());
             helper.setSubject(dispatch.subject());
-            helper.setText(EmailCampaignContentRenderer.render(dispatch.bodyHtml()), true);
+            helper.setText(
+                    EmailCampaignContentRenderer.render(dispatch.bodyHtml(), brand.brandName(), brand.brandLogoUrl()),
+                    true);
             for (var image : images) helper.addInline(image.contentId(), new ByteArrayResource(image.data()), image.mimeType());
             mailSender.send(message);
             return new SendResult("sent", null, false);
