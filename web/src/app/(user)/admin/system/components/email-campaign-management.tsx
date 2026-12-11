@@ -7,6 +7,7 @@ import { Alert, App, Button, Checkbox, Descriptions, Drawer, Form, Input, InputN
 import { Copy, MailPlus, RefreshCw, RotateCcw, Send, Settings } from "lucide-react";
 import { useCopyRichText } from "@/shared/hooks/use-copy-rich-text";
 import { uploadImage } from "@/features/storage/services/image-storage";
+import { emailHtmlToMarkdown, stripEmailInlineStyles } from "./email-editor-extensions";
 import {
     cancelEmailCampaign, createEmailCampaign, getEmailCampaign, getEmailCampaignDetail, getEmailCampaignSettings,
     getEmailServiceSettings, listEmailCampaigns, listEmailDeliveries, listEmailRecipientUsers, listEmailDomains, previewEmailCampaignContent,
@@ -432,7 +433,7 @@ export function EmailCampaignManagement() {
                         </div> },
                         { key: "content", label: "邮件内容", children: <div className="space-y-3">
                             <div className="flex justify-end"><Button icon={<Copy size={16} aria-hidden="true" />} disabled={!detailQuery.data?.bodyHtml}
-                                onClick={() => detailQuery.data && void copyRichText(detailQuery.data.bodyHtml)}>复制邮件内容</Button></div>
+                                onClick={() => detailQuery.data && void copyRichText(stripEmailInlineStyles(detailQuery.data.bodyHtml), emailHtmlToMarkdown(detailQuery.data.bodyHtml))}>复制邮件内容</Button></div>
                             <iframe title="已发送邮件内容" sandbox="" className="h-[500px] w-full rounded-lg border border-[var(--studio-line)]" srcDoc={previewDocument(detailQuery.data.documentHtml)} />
                         </div> },
                     ]} />
