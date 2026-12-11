@@ -136,7 +136,7 @@
         </tr>
         <tr>
           <td align="center">
-            <a href="https://hiapi.ai/invite/nanai-tv?utm_source=github&utm_medium=sponsor&utm_campaign=novanova-studio"><img src="github_images/sponsor/hiapi.png" alt="HiAPI" width="220" /></a>
+            <img src="github_images/sponsor/hiapi.png" alt="HiAPI" width="220" />
           </td>
           <td align="left">
             <a href="https://hiapi.ai/invite/nanai-tv?utm_source=github&utm_medium=sponsor&utm_campaign=novanova-studio">https://hiapi.ai</a><br>
