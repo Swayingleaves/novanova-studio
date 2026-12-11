@@ -26,3 +26,4 @@ videos
 server/target
 server/config/wechatpay/
 **/node_modules
+web/public/reference-gallery

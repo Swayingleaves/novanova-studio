@@ -135,6 +135,17 @@
           </td>
         </tr>
         <tr>
+          <td align="center">
+            <a href="https://hiapi.ai/invite/nanai-tv?utm_source=github&utm_medium=sponsor&utm_campaign=novanova-studio"><img src="github_images/sponsor/hiapi.png" alt="HiAPI" width="220" /></a>
+          </td>
+          <td align="left">
+            <a href="https://hiapi.ai/invite/nanai-tv?utm_source=github&utm_medium=sponsor&utm_campaign=novanova-studio">https://hiapi.ai</a><br>
+            <b>HiAPI｜短剧全流程模型 API：一个 Key，低价出图 + 多模型全齐</b><br>
+            <b>定妆/分镜出图</b>：Nano Banana 2.1 低至 &#36;0.011/张，另有 GPT Image 2.6、Seedream。<b>短剧视频模型</b>：Vidu、Kling 多图参考生视频，锁住跨镜头角色一致；OmniHuman、HeyGen 数字人对口型，直出对白镜头；Veo、Runway 扛起高质量关键镜头。按量付费、无月费，任务失败自动退额度。<br>
+            🎁 Novanova 用户专享：通过<a href="https://hiapi.ai/invite/nanai-tv?utm_source=github&utm_medium=sponsor&utm_campaign=novanova-studio">专属链接</a>注册送 200 积分，首充在官网最高 12% 加赠的基础上，再多送 5%。
+          </td>
+        </tr>
+        <tr>
           <td align="center" width="33%">
             <img src="logo/novanovastudio-108x108.png" alt="Novanova Studio" width="108" />
           </td>

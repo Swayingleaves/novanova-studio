@@ -118,6 +118,7 @@ services:
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - ./logs/web:/app/logs
+      - ${WEB_REFERENCE_GALLERY_DIRECTORY:-./web/public/reference-gallery}:/app/web/public/reference-gallery:ro
     depends_on:
       - server
     restart: unless-stopped
