@@ -1540,7 +1540,11 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             updateDraftObjectStorage(storageId, { lastTestedAt: result.uploadedAt });
             setTestedObjectStorageId(storageId);
             setObjectStorageTestUrl(result.url);
-            message.success(translate("appShell.storageTestSucceededSaveToRecordTestTime"));
+            if (result.anonymousCheckStatus === "allowed" || (storage.provider !== "localStorage" && result.readCheckStatus === "skipped")) {
+                message.warning(result.message || translate("appShell.storageTestSucceededSaveToRecordTestTime"));
+            } else {
+                message.success(result.message || translate("appShell.storageTestSucceededSaveToRecordTestTime"));
+            }
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("appShell.objectStorageTestFailed"));
         } finally {

@@ -680,8 +680,19 @@ public final class PersistenceDtos {
      * @param bytes Long 文件大小
      * @param mimeType String MIME类型
      * @param uploadedAt String 上传时间
+     * @param readCheckStatus String 读取探测状态（passed/skipped）
+     * @param anonymousCheckStatus String 匿名读取探测状态（blocked/allowed/skipped）
+     * @param message String 连通性与权限探测说明
      */
-    public record ObjectStorageFile(String provider, String url, String key, String bucket, String region, Long bytes, String mimeType, String uploadedAt) {
+    public record ObjectStorageFile(String provider, String url, String key, String bucket, String region, Long bytes,
+                                    String mimeType, String uploadedAt, String readCheckStatus,
+                                    String anonymousCheckStatus, String message) {
+
+        /** 保持旧调用方 8 参数构造，普通上传不附带连通性探测诊断字段。 */
+        public ObjectStorageFile(String provider, String url, String key, String bucket, String region, Long bytes,
+                                 String mimeType, String uploadedAt) {
+            this(provider, url, key, bucket, region, bytes, mimeType, uploadedAt, null, null, null);
+        }
     }
 
     /**

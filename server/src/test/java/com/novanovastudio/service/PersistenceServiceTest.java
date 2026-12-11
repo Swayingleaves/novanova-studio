@@ -405,6 +405,81 @@ class PersistenceServiceTest {
     }
 
     /**
+     * 非 COS 存储测试匿名访问时应使用该服务商实际返回的地址，不得拼接 myqcloud.com。
+     */
+    @Test
+    void shouldUseProviderPublicUrlForNonCosStorageProbeAndReportStatuses() throws Exception {
+        PersistenceDtos.ObjectStorageConfig config = new PersistenceDtos.ObjectStorageConfig(
+                "aliyunOss", "ak", "sk", "demo-bucket", "cn-hangzhou",
+                "https://oss-cn-hangzhou.aliyuncs.com", "novanova-studio", "", "oss-1", "阿里云OSS", "", false);
+        when(objectStorageService.putObject(
+                org.mockito.ArgumentMatchers.eq(config),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.eq("text/plain;charset=utf-8")))
+                .thenReturn("https://demo-bucket.oss-cn-hangzhou.aliyuncs.com/novanova-studio/files/test.txt");
+        when(objectStorageService.createReadUrl(
+                org.mockito.ArgumentMatchers.eq(config),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq(false),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn("https://demo-bucket.oss-cn-hangzhou.aliyuncs.com/novanova-studio/files/test.txt?x-oss-signature=sig");
+
+        PersistenceService spyService = org.mockito.Mockito.spy(service);
+        org.mockito.Mockito.doReturn(200).when(spyService).httpStatus(
+                org.mockito.ArgumentMatchers.contains("x-oss-signature=sig"), org.mockito.ArgumentMatchers.eq("GET"));
+        org.mockito.Mockito.doReturn(403).when(spyService).httpStatus(
+                org.mockito.ArgumentMatchers.eq("https://demo-bucket.oss-cn-hangzhou.aliyuncs.com/novanova-studio/files/test.txt"),
+                org.mockito.ArgumentMatchers.eq("HEAD"));
+
+        PersistenceDtos.ObjectStorageFile result = spyService.testObjectStorage(config).block();
+
+        Assertions.assertNotNull(result);
+        Assertions.assertEquals("passed", result.readCheckStatus());
+        Assertions.assertEquals("blocked", result.anonymousCheckStatus());
+        verify(spyService, org.mockito.Mockito.never()).httpStatus(
+                org.mockito.ArgumentMatchers.contains("myqcloud.com"), org.mockito.ArgumentMatchers.anyString());
+        verify(objectStorageService).deletePrivateObject(org.mockito.ArgumentMatchers.eq(config), org.mockito.ArgumentMatchers.anyString());
+    }
+
+    /**
+     * 预签名读取失败或返回非 200 状态时，testObjectStorage 应明确报错且仍清理测试文件。
+     */
+    @Test
+    void shouldFailWhenPresignedReadProbeReturnsNon200AndCleanUpTestObject() throws Exception {
+        PersistenceDtos.ObjectStorageConfig config = new PersistenceDtos.ObjectStorageConfig(
+                "aliyunOss", "ak", "sk", "demo-bucket", "cn-hangzhou",
+                "https://oss-cn-hangzhou.aliyuncs.com", "novanova-studio", "", "oss-1", "阿里云OSS", "", false);
+        when(objectStorageService.putObject(
+                org.mockito.ArgumentMatchers.eq(config),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.eq("text/plain;charset=utf-8")))
+                .thenReturn("https://demo-bucket.oss-cn-hangzhou.aliyuncs.com/novanova-studio/files/test.txt");
+        when(objectStorageService.createReadUrl(
+                org.mockito.ArgumentMatchers.eq(config),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq(false),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn("https://demo-bucket.oss-cn-hangzhou.aliyuncs.com/novanova-studio/files/test.txt?x-oss-signature=sig");
+
+        PersistenceService spyService = org.mockito.Mockito.spy(service);
+        org.mockito.Mockito.doReturn(403).when(spyService).httpStatus(
+                org.mockito.ArgumentMatchers.contains("x-oss-signature=sig"), org.mockito.ArgumentMatchers.eq("GET"));
+
+        BusinessException exception = Assertions.assertThrows(BusinessException.class,
+                () -> spyService.testObjectStorage(config).block());
+        Assertions.assertTrue(exception.getMessage().contains("HTTP 403"));
+        verify(objectStorageService).deletePrivateObject(org.mockito.ArgumentMatchers.eq(config), org.mockito.ArgumentMatchers.anyString());
+    }
+
+    /**
      * renameGenerationLogTitle 应在记录不存在时返回异常。
      */
     @Test

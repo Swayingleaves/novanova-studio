@@ -2015,10 +2015,10 @@ public class PersistenceService {
     /**
      * 测试当前请求提供的对象存储配置。
      * <p>
-     * 测试上传不依赖已保存的默认对象存储，也不会创建媒体记录；同时检查预签名读取可用并提示匿名读取状态。
+     * 测试上传不依赖已保存的默认对象存储，也不会创建媒体记录；按实际服务商返回地址检查预签名读取并验证匿名读取是否已拦截。
      *
      * @param config ObjectStorageConfig 当前待测试的对象存储配置
-     * @return Mono<ObjectStorageFile> 测试文件的对象存储信息
+     * @return Mono<ObjectStorageFile> 测试文件的对象存储信息与检查结果
      */
     public Mono<PersistenceDtos.ObjectStorageFile> testObjectStorage(PersistenceDtos.ObjectStorageConfig config) {
         String mimeType = "text/plain;charset=utf-8";
@@ -2030,46 +2030,87 @@ public class PersistenceService {
                 : buildObjectKey(config, "file", "object-storage-test.txt", mimeType);
         return Mono.fromCallable(() -> {
                     String publicUrl = objectStorageService.putObject(config, key, new java.io.ByteArrayInputStream(data), data.length, mimeType);
-                    String signedUrl = null;
-                    try {
-                        signedUrl = objectStorageService.createReadUrl(config, key, "object-storage-test.txt", mimeType, false,
-                                java.time.Instant.now().plusSeconds(300));
-                    } catch (RuntimeException exception) {
-                        log.warn("对象存储测试上传成功但预签名失败: provider={}, bucket={}", config.provider(), config.bucket(), exception);
-                    }
                     if (localStorage) {
                         // 本地存储测试不做容器公网回环探测，保留覆盖写的测试文件供管理员直接点击链接验证。
-                        return StringUtils.hasText(signedUrl) ? signedUrl : publicUrl;
+                        String signedUrl = null;
+                        try {
+                            signedUrl = objectStorageService.createReadUrl(config, key, "object-storage-test.txt", mimeType, false,
+                                    java.time.Instant.now().plusSeconds(300));
+                        } catch (RuntimeException exception) {
+                            log.warn("本地对象存储预签名生成失败: key={}", key, exception);
+                        }
+                        String url = StringUtils.hasText(signedUrl) ? signedUrl : publicUrl;
+                        return new PersistenceDtos.ObjectStorageFile(
+                                config.provider(), url, key, config.bucket(), config.region(),
+                                (long) data.length, mimeType, formatTime(testedAt),
+                                "skipped", "skipped", "本地存储测试上传成功");
                     }
                     try {
-                        if (StringUtils.hasText(signedUrl)) {
+                        String signedUrl;
+                        try {
+                            signedUrl = objectStorageService.createReadUrl(config, key, "object-storage-test.txt", mimeType, false,
+                                    java.time.Instant.now().plusSeconds(300));
+                        } catch (RuntimeException exception) {
+                            log.warn("对象存储测试上传成功但预签名失败: provider={}, bucket={}", config.provider(), config.bucket(), exception);
+                            throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
+                                    "对象存储测试上传成功，但生成预签名读取地址失败，请检查密钥、地域和域名配置");
+                        }
+                        if (!StringUtils.hasText(signedUrl)) {
+                            return new PersistenceDtos.ObjectStorageFile(
+                                    config.provider(), publicUrl, key, config.bucket(), config.region(),
+                                    (long) data.length, mimeType, formatTime(testedAt),
+                                    "skipped", "skipped", "上传成功，当前未生成预签名地址，读取探测已跳过");
+                        }
+                        String readCheckStatus = "skipped";
+                        String anonymousCheckStatus = "skipped";
+                        String message;
+                        try {
                             int signedStatus = httpStatus(signedUrl, "GET");
                             if (signedStatus != 200) {
                                 log.warn("对象存储预签名地址暂不可用: provider={}, bucket={}, status={}", config.provider(), config.bucket(), signedStatus);
+                                throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
+                                        "对象存储测试上传成功，但预签名读取返回 HTTP " + signedStatus + "，请检查域名、桶权限与签名配置");
                             }
-                            String anonymousUrl = StringUtils.hasText(config.publicBaseUrl())
-                                    ? config.publicBaseUrl().replaceAll("/+$", "") + "/" + key
-                                    : "https://" + config.bucket().trim() + ".cos." + config.region().trim() + ".myqcloud.com/" + key;
-                            int anonymousStatus = httpStatus(anonymousUrl, "HEAD");
-                            if (anonymousStatus != 403) {
-                                log.warn("对象存储仍允许匿名读取: provider={}, bucket={}, status={}", config.provider(), config.bucket(), anonymousStatus);
+                            readCheckStatus = "passed";
+                            String anonymousUrl = publicUrl == null ? "" : publicUrl.split("\\?", 2)[0];
+                            if (StringUtils.hasText(anonymousUrl)) {
+                                int anonymousStatus = httpStatus(anonymousUrl, "HEAD");
+                                if (anonymousStatus == 403) {
+                                    anonymousCheckStatus = "blocked";
+                                    message = "上传、预签名读取和私有权限校验全部通过（匿名读取已拒绝）";
+                                    log.info("对象存储已拒绝匿名读取: provider={}, bucket={}", config.provider(), config.bucket());
+                                } else {
+                                    anonymousCheckStatus = "allowed";
+                                    message = "上传与预签名读取成功，但匿名访问返回 HTTP " + anonymousStatus + "（存储桶可能仍允许公开读取）";
+                                    log.warn("对象存储仍允许匿名读取: provider={}, bucket={}, status={}", config.provider(), config.bucket(), anonymousStatus);
+                                }
                             } else {
-                                log.info("对象存储已拒绝匿名读取: provider={}, bucket={}", config.provider(), config.bucket());
+                                message = "上传与预签名读取成功，未获取到公开地址，匿名读取探测已跳过";
                             }
+                        } catch (BusinessException exception) {
+                            throw exception;
+                        } catch (RuntimeException | java.io.IOException | InterruptedException exception) {
+                            if (exception instanceof InterruptedException) {
+                                Thread.currentThread().interrupt();
+                            }
+                            log.warn("对象存储读取探测跳过: provider={}, bucket={}", config.provider(), config.bucket(), exception);
+                            message = "上传与预签名生成成功，但当前服务网络无法回连存储域名，读取探测已跳过";
                         }
-                    } catch (RuntimeException | java.io.IOException exception) {
-                        // 测试上传只做尽力而为的读取探测，部署环境无法回连自有域名时不阻断保存配置。
-                        log.warn("对象存储读取探测跳过: provider={}, bucket={}", config.provider(), config.bucket(), exception);
+                        return new PersistenceDtos.ObjectStorageFile(
+                                config.provider(), signedUrl, key, config.bucket(), config.region(),
+                                (long) data.length, mimeType, formatTime(testedAt),
+                                readCheckStatus, anonymousCheckStatus, message);
                     } finally {
                         // 连通性测试对象随即删除，避免未保存的配置留下无人计量的测试文件。
-                        objectStorageService.deletePrivateObject(config, key);
+                        try {
+                            objectStorageService.deletePrivateObject(config, key);
+                        } catch (RuntimeException exception) {
+                            log.warn("清理对象存储连通性测试对象失败: provider={}, key={}", config.provider(), key, exception);
+                        }
                     }
-                    return StringUtils.hasText(signedUrl) ? signedUrl : publicUrl;
                 }).subscribeOn(Schedulers.boundedElastic())
-                .map(url -> {
-                    log.info("对象存储测试上传成功: provider={}, bucket={}, region={}, key={}", config.provider(), config.bucket(), config.region(), key);
-                    return new PersistenceDtos.ObjectStorageFile(config.provider(), url, key, config.bucket(), config.region(), (long) data.length, mimeType, formatTime(testedAt));
-                })
+                .doOnSuccess(file -> log.info("对象存储测试完成: provider={}, bucket={}, region={}, key={}, readCheck={}, anonymousCheck={}",
+                        config.provider(), config.bucket(), config.region(), key, file.readCheckStatus(), file.anonymousCheckStatus()))
                 .doOnError(error -> log.error("对象存储测试上传失败: provider={}, bucket={}, region={}", config.provider(), config.bucket(), config.region(), error));
     }
 
@@ -2080,7 +2121,7 @@ public class PersistenceService {
      * @param method String 请求方法
      * @return int 响应状态码
      */
-    private int httpStatus(String url, String method) throws java.io.IOException, InterruptedException {
+    int httpStatus(String url, String method) throws java.io.IOException, InterruptedException {
         var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
                 .timeout(java.time.Duration.ofSeconds(10))
                 .method(method, java.net.http.HttpRequest.BodyPublishers.noBody())

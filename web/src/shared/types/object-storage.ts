@@ -24,4 +24,7 @@ export type ObjectStorageFile = {
     bytes: number;
     mimeType: string;
     uploadedAt: string;
+    readCheckStatus?: "passed" | "skipped";
+    anonymousCheckStatus?: "blocked" | "allowed" | "skipped";
+    message?: string;
 };
