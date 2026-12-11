@@ -1,8 +1,5 @@
 package com.novanovastudio.logging;
 
-import com.alibaba.fastjson2.JSON;
-import com.alibaba.fastjson2.JSONArray;
-import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.entity.ApiAccessLog;
 import com.novanovastudio.repository.ApiAccessLogRepository;
 import com.novanovastudio.security.ClientAddressResolver;
@@ -12,9 +9,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import lombok.extern.slf4j.Slf4j;
 import org.reactivestreams.Publisher;
@@ -34,8 +29,6 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilter;
 import org.springframework.web.server.WebFilterChain;
-import org.springframework.web.util.UriComponents;
-import org.springframework.web.util.UriComponentsBuilder;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -52,15 +45,6 @@ public class ApiAccessLogWebFilter implements WebFilter {
 
     /** 最大日志正文长度 */
     private static final int MAX_BODY_LENGTH = 20_000;
-
-    /** 日志脱敏占位文本 */
-    private static final String MASKED_VALUE = "[已脱敏]";
-
-    /** 查询参数中的敏感字段 */
-    private static final Set<String> SENSITIVE_QUERY_FIELDS = Set.of("code", "cardcode", "state", "logincode", "token", "access_token", "refresh_token", "id_token", "error_description", "session_state");
-
-    /** JSON 正文中的敏感字段 */
-    private static final Set<String> SENSITIVE_BODY_FIELDS = Set.of("password", "currentpassword", "newpassword", "smtppassword", "privatekey", "publickey", "apiv3key", "code", "cardcode", "logincode", "clientsecret", "client_secret", "token", "access_token", "refresh_token");
 
     /** SSE 订阅接口路径（长连接流式响应，不能缓冲） */
     private static final String SSE_TASK_SUBSCRIBE_PATH = "/api/v1/ai/task/subscribe";
@@ -293,31 +277,7 @@ public class ApiAccessLogWebFilter implements WebFilter {
      * @return String 脱敏后的请求 URL
      */
     private String sanitizedUrl(ServerWebExchange exchange) {
-        UriComponents components = UriComponentsBuilder.fromUri(exchange.getRequest().getURI()).build();
-        if (components.getQueryParams().isEmpty()) {
-            return components.toUriString();
-        }
-        UriComponentsBuilder builder = UriComponentsBuilder.fromUri(exchange.getRequest().getURI()).replaceQuery(null);
-        components.getQueryParams().forEach((name, values) -> appendSanitizedQueryParameters(builder, name, values));
-        return builder.build().toUriString();
-    }
-
-    /**
-     * 添加脱敏后的查询参数。
-     *
-     * @param builder UriComponentsBuilder URI 构建器
-     * @param name    String 查询参数名称
-     * @param values  List<String> 查询参数值
-     */
-    private void appendSanitizedQueryParameters(UriComponentsBuilder builder, String name, List<String> values) {
-        String normalizedName = name.toLowerCase(Locale.ROOT);
-        if (values.isEmpty()) {
-            builder.queryParam(name);
-            return;
-        }
-        for (String value : values) {
-            builder.queryParam(name, SENSITIVE_QUERY_FIELDS.contains(normalizedName) ? MASKED_VALUE : value);
-        }
+        return LogSanitizer.sanitizeUrl(exchange.getRequest().getURI());
     }
 
     /**
@@ -328,41 +288,6 @@ public class ApiAccessLogWebFilter implements WebFilter {
      * @return String 脱敏后的请求正文
      */
     private String sanitizeBody(String body, MediaType contentType) {
-        if (contentType != null && MediaType.APPLICATION_FORM_URLENCODED.includes(contentType)) {
-            return FormLogSanitizer.sanitize(body, SENSITIVE_BODY_FIELDS, MASKED_VALUE);
-        }
-        if (contentType == null || !contentType.toString().toLowerCase(Locale.ROOT).contains("json")) {
-            return body;
-        }
-        try {
-            Object jsonValue = JSON.parse(body);
-            sanitizeJsonValue(jsonValue);
-            return JSON.toJSONString(jsonValue);
-        } catch (RuntimeException exception) {
-            return "[JSON请求体解析失败，内容已省略]";
-        }
-    }
-
-    /**
-     * 递归脱敏 JSON 对象和数组。
-     *
-     * @param value Object JSON 节点
-     */
-    private void sanitizeJsonValue(Object value) {
-        if (value instanceof JSONObject jsonObject) {
-            // 带到期时间的文件链接等同短期访问凭证，不将签名写入接口日志。
-            if (jsonObject.containsKey("expiresAt") && jsonObject.get("url") instanceof String) jsonObject.put("url", MASKED_VALUE);
-            for (var entry : jsonObject.entrySet()) {
-                if (SENSITIVE_BODY_FIELDS.contains(entry.getKey().toLowerCase(Locale.ROOT))) {
-                    entry.setValue(MASKED_VALUE);
-                } else {
-                    sanitizeJsonValue(entry.getValue());
-                }
-            }
-            return;
-        }
-        if (value instanceof JSONArray jsonArray) {
-            jsonArray.forEach(this::sanitizeJsonValue);
-        }
+        return LogSanitizer.sanitizeBody(body, contentType);
     }
 }

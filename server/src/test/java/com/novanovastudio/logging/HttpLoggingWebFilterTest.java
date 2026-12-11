@@ -235,4 +235,58 @@ class HttpLoggingWebFilterTest {
             assertTrue(sanitized.contains("https://example.com/oauth/app"));
         }
     }
+
+    /** 渠道 API 密钥和对象存储 AccessKey/SecretKey 在两类日志中都必须被脱敏。 */
+    @Test
+    @DisplayName("渠道API密钥与对象存储凭据会被脱敏")
+    void shouldSanitizeChannelAndObjectStorageSecretsInBothLogs() {
+        String body = "{\"name\":\"主渠道\",\"apiKey\":\"ISSUE_DEMO_CHANNEL_KEY\",\"objectStorage\":{\"provider\":\"aliyunOss\",\"accessKey\":\"ISSUE_DEMO_AK\",\"secretKey\":\"ISSUE_DEMO_SK\",\"bucket\":\"demo-bucket\"}}";
+        var applicationFilter = new HttpLoggingWebFilter();
+        var accessFilter = new ApiAccessLogWebFilter(org.mockito.Mockito.mock(com.novanovastudio.repository.ApiAccessLogRepository.class),
+                new com.novanovastudio.security.CurrentUserProvider(), org.mockito.Mockito.mock(com.novanovastudio.security.ClientAddressResolver.class));
+        String applicationLog = applicationFilter.sanitizeBody(body, MediaType.APPLICATION_JSON);
+        String accessLog = org.springframework.test.util.ReflectionTestUtils.invokeMethod(accessFilter, "sanitizeBody", body, MediaType.APPLICATION_JSON);
+        for (String sanitized : java.util.List.of(applicationLog, accessLog)) {
+            assertFalse(sanitized.contains("ISSUE_DEMO_CHANNEL_KEY"));
+            assertFalse(sanitized.contains("ISSUE_DEMO_AK"));
+            assertFalse(sanitized.contains("ISSUE_DEMO_SK"));
+            assertTrue(sanitized.contains("主渠道"));
+            assertTrue(sanitized.contains("demo-bucket"));
+            assertTrue(sanitized.contains("[已脱敏]"));
+        }
+    }
+
+    /** URL 查询参数和 JSON 内嵌素材链接中的云存储签名参数会被脱敏，普通地址保留。 */
+    @Test
+    @DisplayName("云存储签名查询参数与内嵌签名链接会被脱敏")
+    void shouldSanitizeSignedMediaUrlsInQueryAndBody() {
+        var applicationFilter = new HttpLoggingWebFilter();
+        var accessFilter = new ApiAccessLogWebFilter(org.mockito.Mockito.mock(com.novanovastudio.repository.ApiAccessLogRepository.class),
+                new com.novanovastudio.security.CurrentUserProvider(), org.mockito.Mockito.mock(com.novanovastudio.security.ClientAddressResolver.class));
+
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.get("/api/v1/media/preview?q-signature=cos-secret&x-oss-signature=oss-secret&X-Amz-Signature=s3-secret&OSSAccessKeyId=ak123&token=qn-tok&e=1799999999&key=demo.png").build()
+        );
+        String sanitizedUrl = applicationFilter.sanitizedUrl(exchange);
+        String accessSanitizedUrl = org.springframework.test.util.ReflectionTestUtils.invokeMethod(accessFilter, "sanitizedUrl", exchange);
+        for (String url : java.util.List.of(sanitizedUrl, accessSanitizedUrl)) {
+            assertFalse(url.contains("cos-secret"));
+            assertFalse(url.contains("oss-secret"));
+            assertFalse(url.contains("s3-secret"));
+            assertFalse(url.contains("ak123"));
+            assertFalse(url.contains("qn-tok"));
+            assertFalse(url.contains("1799999999"));
+            assertTrue(url.contains("key=demo.png"));
+        }
+
+        String body = "{\"coverUrl\":\"https://cdn.example.com/a.png?OSSAccessKeyId=ak-in-body&Signature=sig-in-body&width=400\",\"publicUrl\":\"https://cdn.example.com/public.png?width=400\"}";
+        String applicationLog = applicationFilter.sanitizeBody(body, MediaType.APPLICATION_JSON);
+        String accessLog = org.springframework.test.util.ReflectionTestUtils.invokeMethod(accessFilter, "sanitizeBody", body, MediaType.APPLICATION_JSON);
+        for (String sanitized : java.util.List.of(applicationLog, accessLog)) {
+            assertFalse(sanitized.contains("ak-in-body"));
+            assertFalse(sanitized.contains("sig-in-body"));
+            assertTrue(sanitized.contains("width=400"));
+            assertTrue(sanitized.contains("https://cdn.example.com/public.png?width=400"));
+        }
+    }
 }
