@@ -138,6 +138,25 @@ class CreditPurchaseServiceTest {
         assertEquals(32, generatedOrderNo.getValue().length());
     }
 
+    /** 支付渠道未完成配置时应直接失败且不得先落库创建待支付订单。 */
+    @Test
+    void shouldRejectOrderCreationWhenPaymentProviderNotConfigured() {
+        CreditPurchaseRepository.Product product = product(7L, "20", "5", "2.00", true);
+        when(purchaseRepository.findProduct(7L)).thenReturn(Mono.just(product));
+        org.mockito.Mockito.doThrow(new BusinessException(ErrorCode.BUSINESS_ERROR, "支付宝支付尚未完成配置"))
+                .when(provider).ensureConfigured();
+
+        StepVerifier.create(purchaseService.createOrder(new PaymentDtos.CreateCreditOrderRequest(7L, "alipay")))
+                .expectErrorSatisfies(error -> {
+                    BusinessException ex = (BusinessException) error;
+                    assertEquals(ErrorCode.BUSINESS_ERROR, ex.getCode());
+                })
+                .verify();
+
+        verify(purchaseRepository, never()).createOrder(anyString(), anyLong(), anyLong(), any(), any(), any(), anyString(), any());
+        verify(provider, never()).createPayment(any());
+    }
+
     /** 已支付或已关闭的订单不得重新签发支付地址。 */
     @Test
     void shouldRejectReissuingPaymentForUnpaidClosedOrder() {

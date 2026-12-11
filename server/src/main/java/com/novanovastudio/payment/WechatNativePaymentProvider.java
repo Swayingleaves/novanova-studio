@@ -72,6 +72,14 @@ public class WechatNativePaymentProvider implements PaymentProvider {
     }
 
     /**
+     * 校验微信支付是否已完成配置。
+     */
+    @Override
+    public void ensureConfigured() {
+        requireConfigured();
+    }
+
+    /**
      * 使用服务端订单快照创建微信支付二维码链接。
      * @param order 平台订单及固定金额、有效期
      * @return 未经改写的微信二维码链接

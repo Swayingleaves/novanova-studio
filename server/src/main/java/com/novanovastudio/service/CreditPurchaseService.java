@@ -187,6 +187,7 @@ public class CreditPurchaseService {
                                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "积分商品不存在"))))))
                 .flatMap(tuple -> {
                     PaymentProvider provider = providerRegistry.require(paymentMethod);
+                    provider.ensureConfigured();
                     Long userId = tuple.getT1();
                     CreditPurchaseRepository.Product product = tuple.getT2();
                     if (!product.enabled()) throw new BusinessException(ErrorCode.BUSINESS_ERROR, "积分商品已停用");
