@@ -717,6 +717,9 @@ public class AiHttpClient {
                 if (!StringUtils.hasText(apiKey)) {
                     throw new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.aPIKeyIsRequired"));
                 }
+                if ("dashscope".equals(normalizedFormat)) {
+                    return fetchDashScopeChannelModels(uri, apiKey);
+                }
                 HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(uri)
                         .timeout(Duration.ofSeconds(30))
                         .header("Accept", "application/json")
@@ -1184,21 +1187,83 @@ public class AiHttpClient {
     }
 
     /**
-     * 构建阿里云百炼 DashScope 兼容模型列表查询地址。
+     * 分页拉取阿里云百炼 DashScope 原生模型列表（GET /api/v1/models）。
      *
-     * @param baseUrl String 渠道基础地址
-     * @return String 完整模型列表接口地址
+     * @param baseModelsUri URI 不含分页参数的 /api/v1/models 基础地址
+     * @param apiKey String 渠道 API Key
+     * @return ChannelModelsResult 去重排序后的全部模型名称
      */
-    private static String buildDashScopeModelsUrl(String baseUrl) {
-        String trimmed = baseUrl == null ? "" : baseUrl.trim().replaceAll("/+$", "");
-        String lower = trimmed.toLowerCase(Locale.ROOT);
-        if (lower.endsWith("/compatible-mode/v1")) {
-            return trimmed + "/models";
+    private ChannelModelsResult fetchDashScopeChannelModels(URI baseModelsUri, String apiKey) {
+        final int pageSize = 100;
+        final int maxPages = 50;
+        TreeSet<String> models = new TreeSet<>();
+        int totalFetched = 0;
+        for (int pageNo = 1; pageNo <= maxPages; pageNo++) {
+            String separator = baseModelsUri.getQuery() == null ? "?" : "&";
+            URI pageUri = URI.create(baseModelsUri + separator + "page_no=" + pageNo + "&page_size=" + pageSize);
+            HttpRequest request = HttpRequest.newBuilder(pageUri)
+                    .timeout(Duration.ofSeconds(30))
+                    .header("Accept", "application/json")
+                    .header("Authorization", "Bearer " + apiKey.trim())
+                    .GET()
+                    .build();
+            try {
+                log.info("渠道模型拉取请求: apiFormat=dashscope, url={}, headers=Accept=application/json, Authorization=Bearer ***", pageUri);
+                HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                String responseBody = response.body() == null ? "" : response.body();
+                String safeResponseBody = sanitizeModelResponse(responseBody, apiKey);
+                log.info("渠道模型拉取响应: apiFormat=dashscope, url={}, status={}, body={}", pageUri,
+                        response.statusCode(), abbreviateModelResponse(safeResponseBody));
+                if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                    throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
+                            SystemMessage.of("business.failedToFetchModelsHTTP", response.statusCode(), readModelErrorMessage(safeResponseBody)));
+                }
+                JSONObject json;
+                try {
+                    json = JSON.parseObject(responseBody);
+                } catch (Exception exception) {
+                    throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.channelModelListIsNotValidJSON"));
+                }
+                if (json == null) {
+                    throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.channelModelListIsNotValidJSON"));
+                }
+                String errorCode = json.getString("code");
+                if (StringUtils.hasText(errorCode)) {
+                    String errorMessage = AiTaskParameterReader.firstNonEmpty(json.getString("message"), errorCode);
+                    throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, sanitizeModelResponse(errorMessage, apiKey));
+                }
+                JSONObject output = json.getJSONObject("output");
+                JSONArray pageModels = output == null ? null : output.getJSONArray("models");
+                if (pageModels == null) {
+                    throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.invalidChannelModelListFormat"));
+                }
+                for (Object item : pageModels) {
+                    if (!(item instanceof JSONObject modelObj)) {
+                        continue;
+                    }
+                    String modelName = AiTaskParameterReader.firstNonEmpty(modelObj.getString("model"), modelObj.getString("id"));
+                    if (StringUtils.hasText(modelName)) {
+                        models.add(modelName.trim());
+                    }
+                }
+                totalFetched += pageModels.size();
+                int total = output.getIntValue("total", -1);
+                if (pageModels.isEmpty() || pageModels.size() < pageSize || (total >= 0 && totalFetched >= total)) {
+                    break;
+                }
+            } catch (BusinessException exception) {
+                throw exception;
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.modelRequestInterrupted"));
+            } catch (Exception exception) {
+                throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.failedToFetchModels", exception.getMessage()));
+            }
         }
-        if (lower.endsWith("/compatible-mode")) {
-            return trimmed + "/v1/models";
+        if (models.isEmpty()) {
+            throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.channelReturnedNoAvailableModels"));
         }
-        return normalizeDashScopeBaseUrl(trimmed) + "/compatible-mode/v1/models";
+        return new ChannelModelsResult(new ArrayList<>(models), Map.of());
     }
 
     /**
@@ -1217,7 +1282,7 @@ public class AiHttpClient {
             case "gemini" -> buildGeminiUrl(baseUrl, "/models");
             case "anthropic" -> buildAnthropicUrl(baseUrl, "/v1/models");
             case "minimax" -> stripApiVersion(baseUrl) + "/v1/models";
-            case "dashscope" -> buildDashScopeModelsUrl(baseUrl);
+            case "dashscope" -> buildDashScopeUrl(baseUrl, "/models");
             case "nana" -> buildAiUrl(buildNanaBaseUrl(baseUrl), "/models");
             default -> buildAiUrl(baseUrl, "/models");
         };
@@ -1322,6 +1387,9 @@ public class AiHttpClient {
             String baseMessage = readBaseResponseMessage(response);
             if (StringUtils.hasText(baseMessage)) {
                 return baseMessage;
+            }
+            if (response != null && StringUtils.hasText(response.getString("message"))) {
+                return response.getString("message");
             }
             if (response != null && StringUtils.hasText(response.getString("msg"))) {
                 return response.getString("msg");

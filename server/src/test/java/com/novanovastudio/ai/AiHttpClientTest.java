@@ -327,6 +327,55 @@ class AiHttpClientTest {
     /**
      * JSON请求必须拒绝未支持的HTTP方法，不能静默降级为GET。
      */
+    /**
+     * DashScope 原生格式应请求 /api/v1/models（无 /compatible-mode 前缀），并支持分页解析 output.models[].model。
+     *
+     * @throws IOException 本地测试服务创建失败时抛出
+     */
+    @Test
+    void shouldFetchDashScopeNativeModelsWithPagination() throws IOException {
+        java.util.List<String> requestedPaths = new java.util.ArrayList<>();
+        java.util.List<String> requestedQueries = new java.util.ArrayList<>();
+        AtomicReference<String> authorization = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            requestedPaths.add(exchange.getRequestURI().getPath());
+            requestedQueries.add(exchange.getRequestURI().getQuery());
+            authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            String query = exchange.getRequestURI().getQuery() == null ? "" : exchange.getRequestURI().getQuery();
+            String responseBody;
+            if (query.contains("page_no=1")) {
+                StringBuilder firstPageModels = new StringBuilder();
+                for (int index = 0; index < 100; index++) {
+                    if (index > 0) firstPageModels.append(",");
+                    firstPageModels.append("{\"model\":\"").append(index == 0 ? "wan3.0-t2v" : "qwen-model-" + index).append("\"}");
+                }
+                responseBody = "{\"request_id\":\"req-1\",\"output\":{\"total\":101,\"page_no\":1,\"page_size\":100,\"models\":[" + firstPageModels + "]}}";
+            } else {
+                responseBody = "{\"request_id\":\"req-2\",\"output\":{\"total\":101,\"page_no\":2,\"page_size\":100,\"models\":[{\"model\":\"qwen-plus\"},{\"model\":\"wan3.0-t2v\"}]}}";
+            }
+            byte[] body = responseBody.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json; charset=UTF-8");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            List<String> models = new AiHttpClient().fetchChannelModels(baseUrl(server) + "/api/v1", "ds-secret", "dashscope").block();
+
+            Assertions.assertNotNull(models);
+            Assertions.assertEquals(101, models.size());
+            Assertions.assertTrue(models.contains("wan3.0-t2v"));
+            Assertions.assertTrue(models.contains("qwen-plus"));
+            Assertions.assertEquals(List.of("/api/v1/models", "/api/v1/models"), requestedPaths);
+            Assertions.assertEquals(List.of("page_no=1&page_size=100", "page_no=2&page_size=100"), requestedQueries);
+            Assertions.assertEquals("Bearer ds-secret", authorization.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     @Test
     void shouldRejectUnsupportedJsonRequestMethod() {
         AiTaskDtos.AiChannelConfig channel = new AiTaskDtos.AiChannelConfig(
