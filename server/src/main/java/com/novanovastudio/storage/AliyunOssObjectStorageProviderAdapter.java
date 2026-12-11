@@ -14,6 +14,7 @@ import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.PersistenceDtos;
 import java.io.InputStream;
 import java.net.URI;
+import java.util.Locale;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -89,12 +90,10 @@ public class AliyunOssObjectStorageProviderAdapter implements ObjectStorageProvi
      */
     private String presign(PersistenceDtos.ObjectStorageConfig config, String key, String fileName, String mimeType, boolean download, java.time.Instant expiresAt, String process) {
         validate(config);
-        ClientBuilderConfiguration clientConfiguration = new ClientBuilderConfiguration();
-        clientConfiguration.setSignatureVersion(SignVersion.V4);
-        OSS client = OSSClientBuilder.create().credentialsProvider(new DefaultCredentialProvider(config.accessKey(), config.secretKey()))
-                .clientConfiguration(clientConfiguration).region(config.region()).endpoint(config.endpoint()).build();
+        EndpointTarget readTarget = resolveReadEndpoint(config);
+        OSS client = createClient(config, readTarget.endpoint(), readTarget.supportCname());
         try {
-            var request = new com.aliyun.oss.model.GeneratePresignedUrlRequest(config.bucket(), key, com.aliyun.oss.HttpMethod.GET);
+            var request = new com.aliyun.oss.model.GeneratePresignedUrlRequest(config.bucket().trim(), key, com.aliyun.oss.HttpMethod.GET);
             request.setExpiration(java.util.Date.from(expiresAt));
             if (org.springframework.util.StringUtils.hasText(process)) {
                 request.setProcess(process);
@@ -121,12 +120,9 @@ public class AliyunOssObjectStorageProviderAdapter implements ObjectStorageProvi
     @Override
     public boolean verifyPrivateBucket(PersistenceDtos.ObjectStorageConfig config) {
         validate(config);
-        ClientBuilderConfiguration clientConfiguration = new ClientBuilderConfiguration();
-        clientConfiguration.setSignatureVersion(SignVersion.V4);
-        OSS client = OSSClientBuilder.create().credentialsProvider(new DefaultCredentialProvider(config.accessKey(), config.secretKey()))
-                .clientConfiguration(clientConfiguration).region(config.region()).endpoint(config.endpoint()).build();
+        OSS client = createClient(config);
         try {
-            return client.getBucketAcl(config.bucket()).getCannedACL() == CannedAccessControlList.Private;
+            return client.getBucketAcl(config.bucket().trim()).getCannedACL() == CannedAccessControlList.Private;
         } catch (RuntimeException exception) {
             log.error("验证阿里云OSS私有空间失败: bucket={}", config.bucket(), exception);
             throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, "无法验证阿里云OSS私有访问，请检查对象存储配置");
@@ -143,8 +139,8 @@ public class AliyunOssObjectStorageProviderAdapter implements ObjectStorageProvi
     @Override
     public void deletePrivateObject(PersistenceDtos.ObjectStorageConfig config, String key) {
         validate(config);
-        OSS client = new OSSClientBuilder().build(config.endpoint(), config.accessKey(), config.secretKey());
-        try { client.deleteObject(config.bucket(), key); }
+        OSS client = createClient(config);
+        try { client.deleteObject(config.bucket().trim(), key); }
         finally { client.shutdown(); }
     }
 
@@ -164,12 +160,12 @@ public class AliyunOssObjectStorageProviderAdapter implements ObjectStorageProvi
     @Override
     public void putPrivateObject(PersistenceDtos.ObjectStorageConfig config, String key, java.nio.file.Path file, String mimeType) {
         validate(config);
-        OSS client = new OSSClientBuilder().build(config.endpoint(), config.accessKey(), config.secretKey());
+        OSS client = createClient(config);
         try {
             ObjectMetadata metadata = new ObjectMetadata();
             metadata.setContentType(mimeType);
             metadata.setObjectAcl(com.aliyun.oss.model.CannedAccessControlList.Private);
-            var request = new com.aliyun.oss.model.PutObjectRequest(config.bucket(), key, file.toFile());
+            var request = new com.aliyun.oss.model.PutObjectRequest(config.bucket().trim(), key, file.toFile());
             request.setMetadata(metadata);
             client.putObject(request);
         } catch (RuntimeException exception) {
@@ -210,14 +206,7 @@ public class AliyunOssObjectStorageProviderAdapter implements ObjectStorageProvi
     @Override
     public String putObject(PersistenceDtos.ObjectStorageConfig config, String key, InputStream inputStream, long contentLength, String mimeType) {
         validate(config);
-        ClientBuilderConfiguration clientConfiguration = new ClientBuilderConfiguration();
-        clientConfiguration.setSignatureVersion(SignVersion.V4);
-        OSS client = OSSClientBuilder.create()
-                .credentialsProvider(new DefaultCredentialProvider(config.accessKey().trim(), config.secretKey().trim()))
-                .clientConfiguration(clientConfiguration)
-                .region(config.region().trim())
-                .endpoint(config.endpoint().trim())
-                .build();
+        OSS client = createClient(config);
         try {
             ObjectMetadata metadata = new ObjectMetadata();
             metadata.setContentLength(contentLength);
@@ -235,13 +224,98 @@ public class AliyunOssObjectStorageProviderAdapter implements ObjectStorageProvi
     }
 
     /**
+     * 使用主配置 Endpoint 构造统一 V4 签名的 OSS 客户端。
+     *
+     * @param config ObjectStorageConfig 对象存储配置
+     * @return OSS 客户端实例
+     */
+    private OSS createClient(PersistenceDtos.ObjectStorageConfig config) {
+        String endpoint = config.endpoint().trim();
+        return createClient(config, endpoint, !isStandardOssEndpoint(config, endpoint));
+    }
+
+    /**
+     * 使用指定 Endpoint 与 CNAME 开关构造统一 V4 签名的 OSS 客户端。
+     *
+     * @param config ObjectStorageConfig 对象存储配置
+     * @param endpoint String 目标 Endpoint
+     * @param supportCname boolean 是否启用自定义域名（CNAME）模式
+     * @return OSS 客户端实例
+     */
+    private OSS createClient(PersistenceDtos.ObjectStorageConfig config, String endpoint, boolean supportCname) {
+        ClientBuilderConfiguration clientConfiguration = new ClientBuilderConfiguration();
+        clientConfiguration.setSignatureVersion(SignVersion.V4);
+        clientConfiguration.setSupportCname(supportCname);
+        return OSSClientBuilder.create()
+                .credentialsProvider(new DefaultCredentialProvider(config.accessKey().trim(), config.secretKey().trim()))
+                .clientConfiguration(clientConfiguration)
+                .region(config.region().trim())
+                .endpoint(endpoint.trim())
+                .build();
+    }
+
+    /**
+     * 解析预签名读取应使用的 Endpoint 与 CNAME 标志。
+     * <p>
+     * 配置了无子路径的访问基础地址时优先用于签发读链接；否则沿用主 Endpoint，并对非标准 OSS 域名启用 CNAME。
+     *
+     * @param config ObjectStorageConfig 对象存储配置
+     * @return EndpointTarget 读取签名目标
+     */
+    private EndpointTarget resolveReadEndpoint(PersistenceDtos.ObjectStorageConfig config) {
+        if (StringUtils.hasText(config.publicBaseUrl())) {
+            URI publicUri = URI.create(config.publicBaseUrl().trim());
+            String path = publicUri.getPath();
+            if (path == null || path.isEmpty() || "/".equals(path)) {
+                String base = publicUri.getScheme() + "://" + publicUri.getRawAuthority();
+                return new EndpointTarget(base, !isStandardOssEndpoint(config, base));
+            }
+        }
+        String endpoint = config.endpoint().trim();
+        return new EndpointTarget(endpoint, !isStandardOssEndpoint(config, endpoint));
+    }
+
+    /**
+     * 判断地址是否为阿里云标准区域 Endpoint（非自定义域名且非已拼接桶名的域名）。
+     *
+     * @param config ObjectStorageConfig 对象存储配置
+     * @param endpoint String 待判断地址
+     * @return boolean 是否为标准区域 Endpoint
+     */
+    boolean isStandardOssEndpoint(PersistenceDtos.ObjectStorageConfig config, String endpoint) {
+        URI uri = URI.create(endpoint.trim());
+        String host = uri.getHost();
+        if (!StringUtils.hasText(host)) {
+            return false;
+        }
+        String normalizedHost = host.toLowerCase(Locale.ROOT);
+        String bucketPrefix = StringUtils.hasText(config.bucket()) ? config.bucket().trim().toLowerCase(Locale.ROOT) + "." : "";
+        if (!bucketPrefix.isEmpty() && normalizedHost.startsWith(bucketPrefix)) {
+            return false;
+        }
+        return normalizedHost.endsWith(".aliyuncs.com") && normalizedHost.startsWith("oss-");
+    }
+
+    /**
      * 根据公开Endpoint构建默认访问基础地址。
      *
      * @param config ObjectStorageConfig 对象存储配置
      * @return String 默认公开访问基础地址
      */
-    private String defaultPublicBaseUrl(PersistenceDtos.ObjectStorageConfig config) {
+    String defaultPublicBaseUrl(PersistenceDtos.ObjectStorageConfig config) {
         URI endpoint = URI.create(config.endpoint().trim());
-        return endpoint.getScheme() + "://" + config.bucket().trim() + "." + endpoint.getHost();
+        if (!isStandardOssEndpoint(config, config.endpoint())) {
+            return endpoint.getScheme() + "://" + endpoint.getRawAuthority();
+        }
+        return endpoint.getScheme() + "://" + config.bucket().trim() + "." + endpoint.getRawAuthority();
+    }
+
+    /**
+     * 读取签名的 Endpoint 与 CNAME 选项。
+     *
+     * @param endpoint String 签名域名
+     * @param supportCname boolean 是否启用 CNAME
+     */
+    private record EndpointTarget(String endpoint, boolean supportCname) {
     }
 }
