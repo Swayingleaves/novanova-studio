@@ -5,18 +5,14 @@ import com.novanovastudio.repository.ApiAccessLogRepository;
 import com.novanovastudio.security.ClientAddressResolver;
 import com.novanovastudio.security.CurrentUser;
 import com.novanovastudio.security.CurrentUserProvider;
-import java.nio.charset.Charset;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 import lombok.extern.slf4j.Slf4j;
 import org.reactivestreams.Publisher;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.core.io.buffer.DataBuffer;
-import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
@@ -25,7 +21,6 @@ import org.springframework.http.server.reactive.ServerHttpRequestDecorator;
 import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.http.server.reactive.ServerHttpResponseDecorator;
 import org.springframework.stereotype.Component;
-import org.springframework.util.StringUtils;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilter;
 import org.springframework.web.server.WebFilterChain;
@@ -42,9 +37,6 @@ import reactor.core.scheduler.Schedulers;
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 20)
 public class ApiAccessLogWebFilter implements WebFilter {
-
-    /** 最大日志正文长度 */
-    private static final int MAX_BODY_LENGTH = 20_000;
 
     /** SSE 订阅接口路径（长连接流式响应，不能缓冲） */
     private static final String SSE_TASK_SUBSCRIBE_PATH = "/api/v1/ai/task/subscribe";
@@ -102,63 +94,52 @@ public class ApiAccessLogWebFilter implements WebFilter {
                                 .doFinally(signal -> persistAsync(uidHolder.get(), exchange, start, requestBody, null));
                     }
                     if (withoutBody) {
-                        AtomicReference<String> errorHolder = new AtomicReference<>();
-                        ServerWebExchange decorated = exchange.mutate().response(decorateResponse(exchange, errorHolder)).build();
+                        RequestBodyCapture errorCapture = new RequestBodyCapture(RequestBodyCapture.MAX_CAPTURE_BYTES);
+                        ServerWebExchange decorated = exchange.mutate().response(decorateResponse(exchange, errorCapture)).build();
                         return chain.filter(decorated)
-                                .doFinally(signal -> persistAsync(uidHolder.get(), exchange, start, "", errorHolder.get()));
+                                .doFinally(signal -> persistAsync(uidHolder.get(), exchange, start, "",
+                                        errorCapture.formatErrorSummary(exchange.getResponse().getHeaders().getContentType())));
                     }
-                    // 有请求体的方法：读取并重新装饰请求，再装饰响应以捕获失败正文。
-                    return DataBufferUtils.join(request.getBody())
-                            .defaultIfEmpty(exchange.getResponse().bufferFactory().wrap(new byte[0]))
-                            .flatMap(requestBuffer -> {
-                                byte[] requestBytes = new byte[requestBuffer.readableByteCount()];
-                                requestBuffer.read(requestBytes);
-                                DataBufferUtils.release(requestBuffer);
-                                AtomicReference<String> errorHolder = new AtomicReference<>();
-                                String requestBody = bodyText(requestBytes, request.getHeaders().getContentType(), request.getHeaders().getFirst("Content-Encoding"));
-                                ServerHttpRequestDecorator requestDecorator = new ServerHttpRequestDecorator(request) {
-                                    @Override
-                                    public Flux<DataBuffer> getBody() {
-                                        return Flux.just(exchange.getResponse().bufferFactory().wrap(requestBytes));
-                                    }
-                                };
-                                ServerWebExchange decorated = exchange.mutate()
-                                        .request(requestDecorator)
-                                        .response(decorateResponse(exchange, errorHolder))
-                                        .build();
-                                return chain.filter(decorated)
-                                        .doFinally(signal -> persistAsync(uidHolder.get(), exchange, start, requestBody, errorHolder.get()));
-                            });
+                    // 优先复用 HttpLoggingWebFilter 已挂载的限长采样器，避免重复缓冲；独立调用时退回本地流式采样。
+                    RequestBodyCapture existingCapture = exchange.getAttribute(HttpLoggingWebFilter.REQUEST_BODY_CAPTURE_ATTRIBUTE);
+                    RequestBodyCapture requestCapture = existingCapture != null
+                            ? existingCapture : new RequestBodyCapture(RequestBodyCapture.MAX_CAPTURE_BYTES);
+                    RequestBodyCapture errorCapture = new RequestBodyCapture(RequestBodyCapture.MAX_CAPTURE_BYTES);
+                    ServerWebExchange.Builder builder = exchange.mutate().response(decorateResponse(exchange, errorCapture));
+                    if (existingCapture == null) {
+                        builder.request(new ServerHttpRequestDecorator(request) {
+                            @Override
+                            public Flux<DataBuffer> getBody() {
+                                return super.getBody().doOnNext(requestCapture::append);
+                            }
+                        });
+                    }
+                    return chain.filter(builder.build())
+                            .doFinally(signal -> persistAsync(
+                                    uidHolder.get(),
+                                    exchange,
+                                    start,
+                                    requestCapture.formatRequestSummary(
+                                            request.getHeaders().getContentType(),
+                                            request.getHeaders().getFirst("Content-Encoding")),
+                                    errorCapture.formatErrorSummary(exchange.getResponse().getHeaders().getContentType())));
                 }));
     }
 
     /**
-     * 装饰响应：仅当状态码 >= 400 时才缓冲响应体，成功响应直接透传，避免 WebFlux 提前提交。
+     * 装饰响应：仅当状态码 >= 400 时流式采样错误响应体，避免完整缓冲大响应。
      *
-     * @param exchange   ServerWebExchange 当前请求交换对象
-     * @param errorHolder AtomicReference 错误正文暂存
+     * @param exchange     ServerWebExchange 当前请求交换对象
+     * @param errorCapture RequestBodyCapture 错误正文采样器
      * @return ServerHttpResponse 装饰后的响应
      */
-    private ServerHttpResponse decorateResponse(ServerWebExchange exchange, AtomicReference<String> errorHolder) {
+    private ServerHttpResponse decorateResponse(ServerWebExchange exchange, RequestBodyCapture errorCapture) {
         return new ServerHttpResponseDecorator(exchange.getResponse()) {
             @Override
             public Mono<Void> writeWith(Publisher<? extends DataBuffer> body) {
                 HttpStatusCode status = getDelegate().getStatusCode();
                 if (status != null && status.value() >= 400) {
-                    return DataBufferUtils.join(body)
-                            .defaultIfEmpty(exchange.getResponse().bufferFactory().wrap(new byte[0]))
-                            .flatMap(joined -> {
-                                byte[] bytes = new byte[joined.readableByteCount()];
-                                joined.read(bytes);
-                                DataBufferUtils.release(joined);
-                                MediaType contentType = getDelegate().getHeaders().getContentType();
-                                if (!isTextResponse(contentType)) {
-                                    errorHolder.set("[非文本错误响应体已省略, size=" + bytes.length + "]");
-                                } else {
-                                    errorHolder.set(truncate(sanitizeBody(new String(bytes, StandardCharsets.UTF_8), contentType)));
-                                }
-                                return super.writeWith(Mono.just(exchange.getResponse().bufferFactory().wrap(bytes)));
-                            });
+                    return super.writeWith(Flux.from(body).doOnNext(errorCapture::append));
                 }
                 return super.writeWith(body);
             }
@@ -194,33 +175,6 @@ public class ApiAccessLogWebFilter implements WebFilter {
     }
 
     /**
-     * 转换正文文本（脱敏 + 截断）。
-     *
-     * @param bytes     byte[] 正文字节
-     * @param contentType MediaType 内容类型
-     * @param encoding  String 编码
-     * @return String 正文文本
-     */
-    private String bodyText(byte[] bytes, MediaType contentType, String encoding) {
-        if (bytes == null || bytes.length == 0) {
-            return "";
-        }
-        if (!isTextResponse(contentType)) {
-            return "[非文本请求体已省略, size=" + bytes.length + "]";
-        }
-        // Content-Encoding 表示压缩编码（gzip/br 等），不能作为字符集名；压缩正文无法直接解码，仅记录占位符。
-        if (StringUtils.hasText(encoding) && !"identity".equalsIgnoreCase(encoding)) {
-            return "[请求体已压缩(encoding=" + encoding + ")，内容已省略]";
-        }
-        // 字符集取自 Content-Type 的 charset 参数，缺省按 UTF-8；避免对不可信头做 Charset.forName 抛异常。
-        Charset charset = contentType != null && contentType.getCharset() != null
-                ? contentType.getCharset()
-                : StandardCharsets.UTF_8;
-        String body = sanitizeBody(new String(bytes, charset), contentType);
-        return truncate(body);
-    }
-
-    /**
      * 判断是否为 multipart 请求。
      *
      * @param mediaType MediaType 内容类型
@@ -238,36 +192,6 @@ public class ApiAccessLogWebFilter implements WebFilter {
      */
     private boolean isMethodWithoutBody(HttpMethod method) {
         return method == HttpMethod.GET || method == HttpMethod.HEAD || method == HttpMethod.OPTIONS || method == HttpMethod.DELETE;
-    }
-
-    /**
-     * 截断过长文本。
-     *
-     * @param body String 原始文本
-     * @return String 截断后的文本
-     */
-    private String truncate(String body) {
-        if (body == null) {
-            return null;
-        }
-        if (body.length() <= MAX_BODY_LENGTH) {
-            return body;
-        }
-        return body.substring(0, MAX_BODY_LENGTH) + "...[内容已截断, 原长度=" + body.length() + "]";
-    }
-
-    /**
-     * 判断是否为文本响应。
-     *
-     * @param mediaType MediaType 内容类型
-     * @return boolean 是否为文本响应
-     */
-    private boolean isTextResponse(MediaType mediaType) {
-        if (mediaType == null) {
-            return true;
-        }
-        String value = mediaType.toString().toLowerCase(Locale.ROOT);
-        return value.contains("json") || value.contains("xml") || value.startsWith("text/") || value.contains("form");
     }
 
     /**

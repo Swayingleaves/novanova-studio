@@ -289,4 +289,93 @@ class HttpLoggingWebFilterTest {
             assertTrue(sanitized.contains("https://cdn.example.com/public.png?width=400"));
         }
     }
+
+    /** 正常 JSON 请求串联经过两层日志过滤器时共享采样、透传完整正文并完成脱敏。 */
+    @Test
+    @DisplayName("两层日志过滤器共享请求体采样并透传完整正文")
+    void shouldShareRequestBodyCaptureAcrossBothFilters() {
+        var applicationFilter = new HttpLoggingWebFilter();
+        var logRepository = org.mockito.Mockito.mock(com.novanovastudio.repository.ApiAccessLogRepository.class);
+        var savedLog = new AtomicReference<com.novanovastudio.entity.ApiAccessLog>();
+        org.mockito.Mockito.when(logRepository.insert(org.mockito.ArgumentMatchers.any())).thenAnswer(invocation -> {
+            savedLog.set(invocation.getArgument(0));
+            return reactor.core.publisher.Mono.just(1L);
+        });
+        var addressResolver = org.mockito.Mockito.mock(com.novanovastudio.security.ClientAddressResolver.class);
+        org.mockito.Mockito.when(addressResolver.resolve(org.mockito.ArgumentMatchers.any())).thenReturn("127.0.0.1");
+        var accessFilter = new ApiAccessLogWebFilter(logRepository, new com.novanovastudio.security.CurrentUserProvider(), addressResolver);
+
+        String payload = "{\"bucket\":\"demo\",\"secretKey\":\"ISSUE_DEMO_SK\"}";
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/api/v1/config/objectStorage/save")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(payload)
+        );
+        AtomicReference<String> downstreamBody = new AtomicReference<>();
+
+        applicationFilter.filter(exchange, appExchange ->
+                accessFilter.filter(appExchange, accessExchange ->
+                        org.springframework.core.io.buffer.DataBufferUtils.join(accessExchange.getRequest().getBody())
+                                .doOnNext(buf -> {
+                                    byte[] bytes = new byte[buf.readableByteCount()];
+                                    buf.read(bytes);
+                                    org.springframework.core.io.buffer.DataBufferUtils.release(buf);
+                                    downstreamBody.set(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+                                })
+                                .then()
+                )
+        ).block();
+
+        assertEquals(payload, downstreamBody.get());
+        RequestBodyCapture capture = exchange.getAttribute(HttpLoggingWebFilter.REQUEST_BODY_CAPTURE_ATTRIBUTE);
+        assertTrue(capture != null);
+        String summary = capture.formatRequestSummary(MediaType.APPLICATION_JSON, null);
+        assertFalse(summary.contains("ISSUE_DEMO_SK"));
+        assertTrue(summary.contains("[已脱敏]"));
+        org.mockito.Mockito.verify(logRepository, org.mockito.Mockito.timeout(2000)).insert(org.mockito.ArgumentMatchers.any());
+        assertFalse(savedLog.get().getRequestBody().contains("ISSUE_DEMO_SK"));
+        assertTrue(savedLog.get().getRequestBody().contains("[已脱敏]"));
+    }
+
+    /** 超过采样上限的大请求不完整缓冲正文，日志省略摘要且业务链路仍收到全部字节。 */
+    @Test
+    @DisplayName("超长请求体在日志中省略摘要且业务流收到完整字节")
+    void shouldOmitOversizedRequestBodySummaryWithoutBreakingStream() {
+        var applicationFilter = new HttpLoggingWebFilter();
+        var logRepository = org.mockito.Mockito.mock(com.novanovastudio.repository.ApiAccessLogRepository.class);
+        var savedLog = new AtomicReference<com.novanovastudio.entity.ApiAccessLog>();
+        org.mockito.Mockito.when(logRepository.insert(org.mockito.ArgumentMatchers.any())).thenAnswer(invocation -> {
+            savedLog.set(invocation.getArgument(0));
+            return reactor.core.publisher.Mono.just(1L);
+        });
+        var addressResolver = org.mockito.Mockito.mock(com.novanovastudio.security.ClientAddressResolver.class);
+        org.mockito.Mockito.when(addressResolver.resolve(org.mockito.ArgumentMatchers.any())).thenReturn("127.0.0.1");
+        var accessFilter = new ApiAccessLogWebFilter(logRepository, new com.novanovastudio.security.CurrentUserProvider(), addressResolver);
+
+        String largePad = "a".repeat(128 * 1024);
+        String payload = "{\"secretKey\":\"ISSUE_DEMO_LARGE_SK\",\"content\":\"" + largePad + "\"}";
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/api/v1/canvas/saveProject")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(payload)
+        );
+        AtomicReference<Integer> downstreamLength = new AtomicReference<>(0);
+
+        applicationFilter.filter(exchange, appExchange ->
+                accessFilter.filter(appExchange, accessExchange ->
+                        org.springframework.core.io.buffer.DataBufferUtils.join(accessExchange.getRequest().getBody())
+                                .doOnNext(buf -> {
+                                    downstreamLength.set(buf.readableByteCount());
+                                    org.springframework.core.io.buffer.DataBufferUtils.release(buf);
+                                })
+                                .then()
+                )
+        ).block();
+
+        assertEquals(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length, downstreamLength.get());
+        org.mockito.Mockito.verify(logRepository, org.mockito.Mockito.timeout(2000)).insert(org.mockito.ArgumentMatchers.any());
+        String loggedBody = savedLog.get().getRequestBody();
+        assertTrue(loggedBody.contains("请求体超过采样上限已省略"));
+        assertFalse(loggedBody.contains("ISSUE_DEMO_LARGE_SK"));
+    }
 }
