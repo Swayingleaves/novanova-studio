@@ -1513,7 +1513,7 @@ export async function getCanvasProject<T>(id: string) {
 }
 
 export function saveCanvasProject(project: unknown) {
-    return serverPost("/canvas/saveProject", { project });
+    return serverPost<{ revision?: number }>("/canvas/saveProject", { project });
 }
 
 export function deleteCanvasProjects(ids: string[]) {

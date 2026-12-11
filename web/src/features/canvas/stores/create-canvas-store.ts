@@ -75,6 +75,7 @@ export function createCanvasStore(dependencies: CreateCanvasStoreDependencies) {
                     ...source.identity,
                     id: dependencies.createId(),
                     updatedAt: now,
+                    revision: undefined,
                 },
             };
             set((state) => ({ documents: [document, ...state.documents] }));

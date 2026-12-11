@@ -270,7 +270,7 @@ class PersistenceServiceTest {
     }
 
     /**
-     * saveProject 应从画布身份分组读取项目 ID 和标题。
+     * saveProject 应从画布身份分组读取项目 ID 和标题，并在新建时返回初始版本号 1。
      */
     @Test
     void shouldSaveProjectMetadataFromIdentity() {
@@ -280,16 +280,68 @@ class PersistenceServiceTest {
         JSONObject project = new JSONObject();
         project.put("identity", identity);
         when(currentUserProvider.currentUserId()).thenReturn(Mono.just(9L));
-        when(repository.saveProject(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
+        when(repository.insertProjectIfAbsent(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.just(1L));
 
-        service.saveProject(project).block();
+        Long revision = service.saveProjectWithRevision(project).block();
 
+        Assertions.assertEquals(1L, revision);
         ArgumentCaptor<PersistenceRecords.SnapshotRecord> captor = ArgumentCaptor.forClass(PersistenceRecords.SnapshotRecord.class);
-        verify(repository).saveProject(captor.capture());
+        verify(repository).insertProjectIfAbsent(captor.capture());
         PersistenceRecords.SnapshotRecord record = captor.getValue();
         Assertions.assertEquals("canvas-1", record.getId());
         Assertions.assertEquals("测试画布", record.getTitle());
         Assertions.assertEquals("canvas-1", JSON.parseObject(record.getData()).getJSONObject("identity").getString("id"));
+    }
+
+    /**
+     * 携带当前版本号更新画布应返回递增后的新版本号；携带旧版本号应抛出版本冲突异常。
+     */
+    @Test
+    void shouldRejectStaleRevisionAndReturnIncrementedRevision() {
+        JSONObject identity = new JSONObject();
+        identity.put("id", "canvas-2");
+        identity.put("title", "测试画布");
+        identity.put("revision", 2L);
+        JSONObject project = new JSONObject();
+        project.put("identity", identity);
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(9L));
+        when(repository.updateProjectWithRevision(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(2L)))
+                .thenReturn(Mono.just(3L));
+
+        Long updatedRevision = service.saveProjectWithRevision(project).block();
+        Assertions.assertEquals(3L, updatedRevision);
+
+        identity.put("revision", 1L);
+        when(repository.updateProjectWithRevision(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(1L)))
+                .thenReturn(Mono.empty());
+        when(repository.findProjectState(9L, "canvas-2"))
+                .thenReturn(Mono.just(new PersistenceRepository.ProjectState(1, 3L)));
+
+        BusinessException exception = Assertions.assertThrows(BusinessException.class,
+                () -> service.saveProjectWithRevision(project).block());
+        Assertions.assertEquals(com.novanovastudio.common.ErrorCode.DATA_CONFLICT, exception.getCode());
+    }
+
+    /**
+     * 已删除画布收到旧窗口迟到保存时应拒绝并保持软删除状态。
+     */
+    @Test
+    void shouldRejectLateSaveForDeletedProject() {
+        JSONObject identity = new JSONObject();
+        identity.put("id", "canvas-deleted");
+        identity.put("title", "已删除画布");
+        identity.put("revision", 1L);
+        JSONObject project = new JSONObject();
+        project.put("identity", identity);
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(9L));
+        when(repository.updateProjectWithRevision(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(1L)))
+                .thenReturn(Mono.empty());
+        when(repository.findProjectState(9L, "canvas-deleted"))
+                .thenReturn(Mono.just(new PersistenceRepository.ProjectState(0, 1L)));
+
+        BusinessException exception = Assertions.assertThrows(BusinessException.class,
+                () -> service.saveProjectWithRevision(project).block());
+        Assertions.assertEquals(com.novanovastudio.common.ErrorCode.RESOURCE_NOT_FOUND, exception.getCode());
     }
 
     /**

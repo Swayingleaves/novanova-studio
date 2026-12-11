@@ -488,6 +488,14 @@ public final class PersistenceDtos {
     }
 
     /**
+     * 保存画布项目响应
+     *
+     * @param revision Long 保存后的修订版本号
+     */
+    public record SaveProjectResponse(Long revision) {
+    }
+
+    /**
      * 画布项目响应
      *
      * @param project JSONObject 画布项目JSON

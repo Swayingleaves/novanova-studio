@@ -1399,7 +1399,8 @@ public class PersistenceService {
         return currentUserProvider.currentUserId()
                 .flatMapMany(userId -> repository.listProjects(userId)
                         .concatMap(record -> sharedCopyMediaAccessService.document(userId, parseJson(record.getData()))
-                                .flatMap(document -> mediaAccessService.signJson(document, MediaAccessService.Purpose.PREVIEW))))
+                                .flatMap(document -> mediaAccessService.signJson(document, MediaAccessService.Purpose.PREVIEW))
+                                .map(document -> injectProjectRevision(document, record.getRevision()))))
                 .collectList();
     }
 
@@ -1413,20 +1414,36 @@ public class PersistenceService {
         // 查询时同时限定用户ID和项目ID，避免跨用户读取。
         return currentUserProvider.currentUserId()
                 .flatMap(userId -> repository.getProject(userId, id)
-                        .flatMap(record -> sharedCopyMediaAccessService.document(userId, parseJson(record.getData())))
-                        .flatMap(document -> mediaAccessService.signJson(document, MediaAccessService.Purpose.PREVIEW)))
+                        .flatMap(record -> sharedCopyMediaAccessService.document(userId, parseJson(record.getData()))
+                                .flatMap(document -> mediaAccessService.signJson(document, MediaAccessService.Purpose.PREVIEW))
+                                .map(document -> injectProjectRevision(document, record.getRevision()))))
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.canvasNotFound"))));
     }
 
     /**
-     * 保存画布项目
+     * 保存画布项目（兼容仅需完成信号的内部调用方）。
      *
      * @param project JSONObject 画布项目JSON
      * @return Mono<Void> 操作结果
      */
     public Mono<Void> saveProject(JSONObject project) {
-        // 画布项目元数据统一从 identity 分组读取，再按用户维度执行 UPSERT 保存。
+        return saveProjectWithRevision(project).then();
+    }
+
+    /**
+     * 保存画布项目并返回最新修订版本号，拒绝旧版本覆盖与已删除画布迟到保存。
+     *
+     * @param project JSONObject 画布项目JSON
+     * @return Mono<Long> 保存后的修订版本号
+     */
+    public Mono<Long> saveProjectWithRevision(JSONObject project) {
+        // 画布项目元数据统一从 identity 分组读取，按是否携带版本号分流新建与乐观锁更新。
         SnapshotMetadata metadata = parseCanvasProjectMetadata(project);
+        JSONObject identity = project.getJSONObject("identity");
+        Long expectedRevision = identity == null ? null : identity.getLong("revision");
+        if (expectedRevision != null && expectedRevision < 1L) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "画布版本号无效"));
+        }
         return currentUserProvider.currentUserId().flatMap(userId -> {
             PersistenceRecords.SnapshotRecord record = new PersistenceRecords.SnapshotRecord();
             record.setId(metadata.id());
@@ -1434,9 +1451,62 @@ public class PersistenceService {
             record.setTitle(metadata.title());
             record.setData(toJson(project));
             return repository.findProjectData(userId, metadata.id()).defaultIfEmpty("")
-                    .flatMap(previous -> repository.saveProject(record).thenReturn(previous))
-                    .flatMap(previous -> releaseRemovedMedia(userId, previous, record.getData()));
+                    .flatMap(previous -> saveProjectWithOptimisticLock(userId, record, expectedRevision)
+                            .flatMap(newRevision -> releaseRemovedMedia(userId, previous, record.getData()).thenReturn(newRevision)));
         });
+    }
+
+    /**
+     * 执行新建或乐观锁更新，未命中时区分已删除与版本冲突。
+     *
+     * @param userId Long 用户ID
+     * @param record SnapshotRecord 画布项目记录
+     * @param expectedRevision Long 期望修订版本号，为空表示首次新建
+     * @return Mono<Long> 最新修订版本号
+     */
+    private Mono<Long> saveProjectWithOptimisticLock(Long userId, PersistenceRecords.SnapshotRecord record, Long expectedRevision) {
+        Mono<Long> writeOperation = expectedRevision == null
+                ? repository.insertProjectIfAbsent(record)
+                : repository.updateProjectWithRevision(record, expectedRevision);
+        return writeOperation.switchIfEmpty(Mono.defer(() -> resolveCanvasSaveConflict(userId, record.getId(), expectedRevision == null)));
+    }
+
+    /**
+     * 查询画布当前状态并返回准确的冲突或已删除异常。
+     *
+     * @param userId Long 用户ID
+     * @param projectId String 画布项目ID
+     * @param creating boolean 是否为新建操作
+     * @return Mono<Long> 总是返回错误信号
+     */
+    private Mono<Long> resolveCanvasSaveConflict(Long userId, String projectId, boolean creating) {
+        return repository.findProjectState(userId, projectId)
+                .flatMap(state -> {
+                    if (state.status() != null && state.status() == 0) {
+                        return Mono.<Long>error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "画布已删除，无法保存"));
+                    }
+                    return Mono.<Long>error(new BusinessException(ErrorCode.DATA_CONFLICT, "画布已在其他窗口更新，请刷新后重试"));
+                })
+                .switchIfEmpty(Mono.defer(() -> Mono.error(creating
+                        ? new BusinessException(ErrorCode.DATA_CONFLICT, "画布已在其他窗口更新，请刷新后重试")
+                        : new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "画布已删除或不存在，无法保存"))));
+    }
+
+    /**
+     * 将数据库权威修订号注入返回的画布文档身份分组中。
+     *
+     * @param document JSONObject 画布文档
+     * @param revision Long 修订版本号
+     * @return JSONObject 注入版本号后的画布文档
+     */
+    private JSONObject injectProjectRevision(JSONObject document, Long revision) {
+        if (document != null && revision != null) {
+            JSONObject identity = document.getJSONObject("identity");
+            if (identity != null) {
+                identity.put("revision", revision);
+            }
+        }
+        return document;
     }
 
     /**

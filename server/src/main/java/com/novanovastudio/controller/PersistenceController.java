@@ -327,11 +327,12 @@ public class PersistenceController {
      * 保存画布项目
      *
      * @param request SaveProjectRequest 请求
-     * @return Mono<ApiResponse<String>> 响应
+     * @return Mono<ApiResponse<SaveProjectResponse>> 含最新修订号的响应
      */
     @PostMapping("/canvas/saveProject")
-    public Mono<ApiResponse<String>> saveProject(@Valid @RequestBody PersistenceDtos.SaveProjectRequest request) {
-        return persistenceService.saveProject(request.project()).thenReturn(ApiResponse.ok("ok"));
+    public Mono<ApiResponse<PersistenceDtos.SaveProjectResponse>> saveProject(@Valid @RequestBody PersistenceDtos.SaveProjectRequest request) {
+        return persistenceService.saveProjectWithRevision(request.project())
+                .map(revision -> ApiResponse.ok(new PersistenceDtos.SaveProjectResponse(revision)));
     }
 
     /**

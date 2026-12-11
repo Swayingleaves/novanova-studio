@@ -680,11 +680,11 @@ public class PersistenceRepository {
     public Flux<PersistenceRecords.SnapshotRecord> listProjects(Long userId) {
         // 只返回未软删除的项目，并按更新时间倒序排列。
         return databaseClient.sql("""
-                SELECT id, team_id, user_id, NULL AS record_type, title, project_data::text AS record_data, status, created_at, updated_at
+                SELECT id, team_id, user_id, NULL AS record_type, title, project_data::text AS record_data, status, revision, created_at, updated_at
                 FROM canvas_projects
                 WHERE user_id = :userId AND status = 1
                 ORDER BY updated_at DESC
-                """).bind("userId", userId).map((row, metadata) -> RowMappers.snapshot(row)).all();
+                """).bind("userId", userId).map((row, metadata) -> RowMappers.projectSnapshot(row)).all();
     }
 
     /**
@@ -697,34 +697,82 @@ public class PersistenceRepository {
     public Mono<PersistenceRecords.SnapshotRecord> getProject(Long userId, String id) {
         // 项目详情同时限定用户ID和项目ID。
         return databaseClient.sql("""
-                SELECT id, team_id, user_id, NULL AS record_type, title, project_data::text AS record_data, status, created_at, updated_at
+                SELECT id, team_id, user_id, NULL AS record_type, title, project_data::text AS record_data, status, revision, created_at, updated_at
                 FROM canvas_projects
                 WHERE user_id = :userId AND id = :id AND status = 1
-                """).bind("userId", userId).bind("id", id).map((row, metadata) -> RowMappers.snapshot(row)).one();
+                """).bind("userId", userId).bind("id", id).map((row, metadata) -> RowMappers.projectSnapshot(row)).one();
     }
 
     /**
-     * 保存画布项目
+     * 新建画布项目（已存在同 ID 记录时不覆盖）。
      *
      * @param record SnapshotRecord 画布项目
-     * @return Mono<Void> 操作结果
+     * @return Mono<Long> 新建成功返回初始版本号 1，冲突返回空
      */
-    public Mono<Void> saveProject(PersistenceRecords.SnapshotRecord record) {
-        // 项目保存使用UPSERT，并通过WHERE限制只更新同一用户的记录。
+    public Mono<Long> insertProjectIfAbsent(PersistenceRecords.SnapshotRecord record) {
         return databaseClient.sql("""
-                INSERT INTO canvas_projects(id, user_id, title, project_data, status)
-                VALUES (:id, :userId, :title, CAST(:data AS jsonb), 1)
-                ON CONFLICT (id) DO UPDATE
-                SET title = EXCLUDED.title, project_data = EXCLUDED.project_data, status = 1, updated_at = CURRENT_TIMESTAMP
-                WHERE canvas_projects.user_id = EXCLUDED.user_id
+                INSERT INTO canvas_projects(id, user_id, title, project_data, status, revision)
+                VALUES (:id, :userId, :title, CAST(:data AS jsonb), 1, 1)
+                ON CONFLICT (id) DO NOTHING
+                RETURNING revision
                 """)
                 .bind("id", record.getId())
                 .bind("userId", record.getUserId())
                 .bind("title", record.getTitle())
                 .bind("data", record.getData())
-                .fetch()
-                .rowsUpdated()
-                .then();
+                .map((row, metadata) -> row.get("revision", Long.class))
+                .one();
+    }
+
+    /**
+     * 按期望版本号更新未删除的画布项目，并递增修订号。
+     *
+     * @param record SnapshotRecord 画布项目
+     * @param expectedRevision long 客户端持有的修订版本号
+     * @return Mono<Long> 更新成功返回递增后的版本号，未命中（已删除或版本冲突）返回空
+     */
+    public Mono<Long> updateProjectWithRevision(PersistenceRecords.SnapshotRecord record, long expectedRevision) {
+        return databaseClient.sql("""
+                UPDATE canvas_projects
+                SET title = :title, project_data = CAST(:data AS jsonb), revision = revision + 1, updated_at = CURRENT_TIMESTAMP
+                WHERE id = :id AND user_id = :userId AND status = 1 AND revision = :expectedRevision
+                RETURNING revision
+                """)
+                .bind("id", record.getId())
+                .bind("userId", record.getUserId())
+                .bind("title", record.getTitle())
+                .bind("data", record.getData())
+                .bind("expectedRevision", expectedRevision)
+                .map((row, metadata) -> row.get("revision", Long.class))
+                .one();
+    }
+
+    /**
+     * 查询画布项目的当前状态与版本号（不过滤已删除记录，用于区分已删除与版本冲突）。
+     *
+     * @param userId Long 用户ID
+     * @param id String 项目ID
+     * @return Mono<ProjectState> 当前项目状态，不存在返回空
+     */
+    public Mono<ProjectState> findProjectState(Long userId, String id) {
+        return databaseClient.sql("""
+                SELECT status, revision
+                FROM canvas_projects
+                WHERE user_id = :userId AND id = :id
+                """)
+                .bind("userId", userId)
+                .bind("id", id)
+                .map((row, metadata) -> new ProjectState(row.get("status", Integer.class), row.get("revision", Long.class)))
+                .one();
+    }
+
+    /**
+     * 画布项目状态快照。
+     *
+     * @param status Integer 状态（1 正常，0 已软删除）
+     * @param revision Long 修订版本号
+     */
+    public record ProjectState(Integer status, Long revision) {
     }
 
     /**

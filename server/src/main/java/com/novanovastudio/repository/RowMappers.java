@@ -240,6 +240,18 @@ public final class RowMappers {
     }
 
     /**
+     * 映射带修订版本号的画布项目快照行。
+     *
+     * @param row Row 数据库行
+     * @return SnapshotRecord 画布项目快照实体
+     */
+    public static PersistenceRecords.SnapshotRecord projectSnapshot(Row row) {
+        PersistenceRecords.SnapshotRecord record = snapshot(row);
+        record.setRevision(row.get("revision", Long.class));
+        return record;
+    }
+
+    /**
      * 映射生成记录行。
      *
      * @param row Row 数据库行

@@ -3,13 +3,41 @@ import { nanoid } from "nanoid";
 import { createCanvasDocumentPersistence } from "../services/canvas-document-persistence";
 import { createCanvasDocumentSaveScheduler } from "../services/canvas-document-save-scheduler";
 import { createCanvasStore } from "./create-canvas-store";
+import type { CanvasDocument } from "../types";
 
 const persistence = createCanvasDocumentPersistence();
 let storeReference: ReturnType<typeof createCanvasStore>;
 
+async function saveAndSyncRevision(document: CanvasDocument) {
+    const latestRevision = storeReference
+        ?.getState()
+        .documents.find((item) => item.identity.id === document.identity.id)?.identity.revision;
+    const payload =
+        latestRevision !== undefined && latestRevision !== document.identity.revision
+            ? { ...document, identity: { ...document.identity, revision: latestRevision } }
+            : document;
+    const result = await persistence.saveDocument(payload);
+    storeReference?.setState((state) => {
+        const nextErrors = { ...state.saveErrors };
+        delete nextErrors[document.identity.id];
+        return {
+            saveErrors: nextErrors,
+            documents:
+                typeof result?.revision === "number"
+                    ? state.documents.map((item) =>
+                          item.identity.id === document.identity.id
+                              ? { ...item, identity: { ...item.identity, revision: result.revision } }
+                              : item,
+                      )
+                    : state.documents,
+        };
+    });
+    return result;
+}
+
 const saveScheduler = createCanvasDocumentSaveScheduler({
     delayMilliseconds: 400,
-    saveDocument: persistence.saveDocument,
+    saveDocument: saveAndSyncRevision,
     onError: (documentId, error) => {
         const message = error instanceof Error ? error.message : String(error);
         console.error("保存画布文档失败", { documentId, error });
@@ -47,7 +75,7 @@ export async function saveCanvasBeforeTeamSwitch() {
     if (!state.hydrated) return;
     for (const document of state.documents) {
         saveScheduler.cancel(document.identity.id);
-        await persistence.saveDocument(document);
+        await saveAndSyncRevision(document);
     }
     if (Object.keys(state.saveErrors).length) throw new Error("画布存在保存错误，请处理后再切换空间");
 }
