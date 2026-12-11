@@ -93,6 +93,27 @@ class PromptLibraryServiceTest {
     }
 
     /**
+     * 创建提示词时应过滤语言徽章等非真实预览封面，正常图片链接予以保留。
+     */
+    @Test
+    void shouldStripBadgeCoverUrlAndKeepRealCoverUrl() {
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(7L));
+        when(repository.createPrompt(any())).thenReturn(Mono.just(12L));
+
+        PromptLibraryDtos.CreatePromptRequest badgeRequest = new PromptLibraryDtos.CreatePromptRequest(
+                "徽章封面", "正文", "图片", List.of("风格"),
+                "https://img.shields.io/badge/Language-EN-blue", "", "", 1, 10);
+        service.createPrompt(badgeRequest).block();
+        verify(repository).createPrompt(argThat(record -> "徽章封面".equals(record.getTitle()) && "".equals(record.getCoverUrl())));
+
+        PromptLibraryDtos.CreatePromptRequest realRequest = new PromptLibraryDtos.CreatePromptRequest(
+                "真实封面", "正文", "图片", List.of("风格"),
+                "https://cdn.example.com/preview.png", "", "", 1, 10);
+        service.createPrompt(realRequest).block();
+        verify(repository).createPrompt(argThat(record -> "真实封面".equals(record.getTitle()) && "https://cdn.example.com/preview.png".equals(record.getCoverUrl())));
+    }
+
+    /**
      * 构造启用提示词记录。
      *
      * @return PromptRecord 提示词记录
