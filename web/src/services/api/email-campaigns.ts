@@ -110,3 +110,9 @@ export function listEmailDeliveries(campaignId: number, page: number, status?: E
 
 /** 取消还未派发的邮件。 */
 export const cancelEmailCampaign = (campaignId: number) => serverPost("/admin/email/cancelCampaign", { campaignId });
+
+export type EmailCampaignRetryResult = { retriedCount: number; campaign: EmailCampaign };
+
+/** 重试群发任务中发送失败的记录；不传 deliveryId 时重试该任务全部失败记录。 */
+export const retryFailedEmailDeliveries = (campaignId: number, deliveryId?: number) =>
+    serverPost<EmailCampaignRetryResult>("/admin/email/retryFailedDeliveries", deliveryId === undefined ? { campaignId } : { campaignId, deliveryId });

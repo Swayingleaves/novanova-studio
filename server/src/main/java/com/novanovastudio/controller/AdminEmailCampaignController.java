@@ -144,4 +144,16 @@ public class AdminEmailCampaignController {
     public Mono<ApiResponse<String>> cancelCampaign(@Valid @RequestBody EmailCampaignDtos.CampaignRequest request) {
         return service.cancelCampaign(request.campaignId()).thenReturn(ApiResponse.ok("ok"));
     }
+
+    /**
+     * 重试群发任务中发送失败的记录（单条或全部）。
+     *
+     * @param request 重试请求，包含任务主键与可选记录主键
+     * @return 重试结果，包含入队条数与最新任务汇总
+     */
+    @PostMapping("/retryFailedDeliveries")
+    public Mono<ApiResponse<EmailCampaignDtos.RetryResult>> retryFailedDeliveries(
+            @Valid @RequestBody EmailCampaignDtos.RetryFailedRequest request) {
+        return service.retryFailedDeliveries(request.campaignId(), request.deliveryId()).map(ApiResponse::ok);
+    }
 }
