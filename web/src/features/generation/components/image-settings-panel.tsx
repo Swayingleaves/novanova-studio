@@ -5,7 +5,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { type MouseEvent, type ReactNode, useMemo } from "react";
 import { ConfigProvider } from "antd";
-import { IMAGE_ASPECT_RATIOS } from "@/features/generation/lib/image-size-mappings";
+import { IMAGE_ASPECT_RATIOS, IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
 
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
 import type { AiConfig } from "@/features/settings/stores/use-config-store";
@@ -29,8 +29,7 @@ const createQualityPresets = (translator: typeof translate = translate) => ([
     { value: "high", get label() { return translator("generation.highQuality_f31c44"); } },
 ]);
 
-/** 图片清晰度选项。 */
-const RESOLUTION_PRESETS = ["1K", "2K", "4K"] as const;
+/** 图片清晰度选项使用全局 IMAGE_RESOLUTIONS。 */
 
 /** 宽高比预设。 */
 type RatioPreset = {
@@ -78,8 +77,8 @@ export function ImageSettingsPanel({
                 </Field>
 
                 <Field label={translate("generation.resolution")} theme={theme}>
-                    <ChipRow columns={3} theme={theme}>
-                        {RESOLUTION_PRESETS.map((resolution) => (
+                    <ChipRow columns={IMAGE_RESOLUTIONS.length} theme={theme}>
+                        {IMAGE_RESOLUTIONS.map((resolution) => (
                             <Chip key={resolution} active={imageResolution === resolution} theme={theme} onMouseDown={stopDown} onClick={() => onConfigChange("imageResolution", resolution)}>
                                 {resolution}
                             </Chip>
@@ -226,9 +225,9 @@ export function normalizeImageGenerationCount(value: string | number): 1 | 2 | 4
     return count === 2 || count === 4 ? count : 1;
 }
 
-function normalizeImageResolution(value: string): (typeof RESOLUTION_PRESETS)[number] {
+function normalizeImageResolution(value: string): ImageResolution {
     const normalized = value.toUpperCase();
-    return RESOLUTION_PRESETS.includes(normalized as (typeof RESOLUTION_PRESETS)[number]) ? (normalized as (typeof RESOLUTION_PRESETS)[number]) : "2K";
+    return IMAGE_RESOLUTIONS.includes(normalized as ImageResolution) ? (normalized as ImageResolution) : "2K";
 }
 
 function stopDown(event: MouseEvent) {

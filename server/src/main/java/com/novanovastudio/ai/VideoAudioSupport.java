@@ -91,10 +91,28 @@ public final class VideoAudioSupport {
         return switch (lower(apiFormat)) {
             case "agnes", "minimax", "wenew" -> ALWAYS;
             case "seedance" -> seedanceOutput(name);
+            case "dashscope" -> dashScopeOutput(name);
             case "evolink", "newapi" -> name.contains("seedance") ? seedanceOutput(name) : alwaysAudible(name) ? ALWAYS : UNKNOWN;
             case "openai" -> alwaysAudible(name) ? ALWAYS : UNKNOWN;
             default -> UNKNOWN;
         };
+    }
+
+    /**
+     * 阿里云百炼万相视频声音能力：wan2.5/2.6/2.7 系列支持 audio 开关，wan2.1/2.2 为无声模型。
+     *
+     * @param model String 模型名
+     * @return String none / switchable / unknown
+     */
+    public static String dashScopeOutput(String model) {
+        String name = lower(model);
+        if (name.matches(".*\\bwan2[-.]?[12](?:[-.]|$).*")) {
+            return NONE;
+        }
+        if (name.matches(".*\\bwan2[-.]?[567](?:[-.]|$).*")) {
+            return SWITCHABLE;
+        }
+        return UNKNOWN;
     }
 
     /**

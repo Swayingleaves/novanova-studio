@@ -4,6 +4,7 @@ import { nanoid } from "nanoid";
 
 import { getCanvasNodeTemplate } from "../constants";
 import type { CanvasGenerationMode, CanvasPoint } from "../types";
+import { IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
 import type { VideoGenerationMode } from "@/features/settings/stores/use-config-store";
 import type { CanvasAgentOp } from "./canvas-agent-ops";
 
@@ -337,10 +338,10 @@ function readStyleSnapshots(value: unknown): import("@/services/api/server").Gen
     );
 }
 
-/** 仅接受合法图片清晰度（1K / 2K / 4K），避免模型误填视频分辨率（如 480p / 720p）导致生图失败。 */
-function readImageResolution(value: unknown): "1K" | "2K" | "4K" | undefined {
+/** 仅接受合法图片清晰度（1K / 2K / 4K / 8K），避免模型误填视频分辨率（如 480p / 720p）导致生图失败。 */
+function readImageResolution(value: unknown): ImageResolution | undefined {
     const text = readString(value)?.toUpperCase();
-    if (text === "1K" || text === "2K" || text === "4K") return text;
+    if (text && IMAGE_RESOLUTIONS.includes(text as ImageResolution)) return text as ImageResolution;
     return undefined;
 }
 

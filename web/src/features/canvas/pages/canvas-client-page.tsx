@@ -30,6 +30,7 @@ import { cancelAiTask, clipAudioMedia, createAiTask, getAiTaskInfo, listSkills, 
 import { cancelCompositionTask, composeVideo, waitVideoCompositionTask, type VideoCompositionTask } from "@/services/api/video-composition";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
+import { IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
 import { normalizeVideoGenerationCount } from "@/features/generation/components/video-settings-panel";
 import { availableVideoModelsForMode, availableVideoResolutions, quoteVideoGeneration, reconcileVideoSettingsForModel, resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
 import { normalizeUpscaleVideoSeconds, probeVideoDurationSeconds } from "@/features/generation/lib/video-duration";
@@ -8135,8 +8136,7 @@ function buildGenerationConfig(config: AiConfig, node: CanvasDomainNode | undefi
     const savedAudioModel = node && isAudioNode(node) ? node.content.model : "";
     const model = normalizeModelOptionValue(generation?.model || savedAudioModel || defaultModel || config.model || defaultConfig.model, config.channels);
     const rawImageResolution = node && isImageNode(node) ? (node.generation.resolution || "").trim().toUpperCase() : "";
-    const validNodeImageResolution =
-        rawImageResolution === "1K" || rawImageResolution === "2K" || rawImageResolution === "4K" ? rawImageResolution : "";
+    const validNodeImageResolution = IMAGE_RESOLUTIONS.includes(rawImageResolution as ImageResolution) ? rawImageResolution : "";
     return {
         ...config,
         model,

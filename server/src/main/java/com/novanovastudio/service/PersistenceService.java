@@ -43,6 +43,8 @@ import java.io.InputStream;
 import java.net.URI;
 import java.net.URLConnection;
 import java.nio.file.Files;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -725,7 +727,7 @@ public class PersistenceService {
     }
 
     /**
-     * 规范化图片模型的1K、2K、4K分辨率价目表。
+     * 规范化图片模型的1K、2K、4K、8K分辨率价目表。
      *
      * @param modelType String 模型类型
      * @param configuration ImageBillingConfiguration 请求价目表
@@ -933,9 +935,32 @@ public class PersistenceService {
                     group.containsKey("asyncQuery") ? group.getBoolean("asyncQuery") : null,
                     group.getString("audioResponseFormat"),
                     group.getString("audioResultDelivery"),
-                    group.getString("resultUrlPrefix")));
+                    group.getString("resultUrlPrefix"),
+                    parseCustomHeaders(group.getJSONObject("requestHeaders")),
+                    parseCustomHeaders(group.getJSONObject("queryHeaders"))));
         }
         return Map.copyOf(result);
+    }
+
+    /**
+     * 解析数据库保存的自定义请求头映射，空对象返回 null 以保持草稿与服务端一致。
+     *
+     * @param headers JSONObject 原始请求头 JSON 对象
+     * @return Map<String, String> 非空请求头映射，未配置时为 null
+     */
+    private static Map<String, String> parseCustomHeaders(JSONObject headers) {
+        if (headers == null || headers.isEmpty()) {
+            return null;
+        }
+        Map<String, String> result = new LinkedHashMap<>();
+        for (String name : headers.keySet()) {
+            if (!StringUtils.hasText(name)) {
+                continue;
+            }
+            String value = headers.getString(name);
+            result.put(name.trim(), value == null ? "" : value);
+        }
+        return result.isEmpty() ? null : Collections.unmodifiableMap(result);
     }
 
     /**
@@ -1019,6 +1044,8 @@ public class PersistenceService {
             if (resultUrlPrefix != null && !isHttpEndpointUrl(resultUrlPrefix)) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.resultUrlPrefixMustBeHttpUrl", key));
             }
+            Map<String, String> requestHeaders = normalizeCustomHeaders(group.requestHeaders(), key);
+            Map<String, String> queryHeaders = normalizeCustomHeaders(group.queryHeaders(), key);
             normalized.put(key, new PersistenceDtos.CustomModelGroupConfig(
                     requestPath, requestMethod, group.requestModelName(), group.requestTemplate(), group.aiRequestPrompt(),
                     group.responseExample(), group.resultPath(),
@@ -1027,7 +1054,7 @@ public class PersistenceService {
                     group.queryResponseExample(), group.queryResultPath(), videoModel ? group.videoGenerationConstraints() : null,
                     // 同步态不落键，避免前端草稿与服务端回包在 null/false 之间反复判定为脏配置
                     asyncEnabled ? Boolean.TRUE : null,
-                    audioResponseFormat, audioResultDelivery, resultUrlPrefix));
+                    audioResponseFormat, audioResultDelivery, resultUrlPrefix, requestHeaders, queryHeaders));
         }
         // 启用的每个视频模式都必须配置，不能只遍历已提交的分组而遗漏整组缺失。
         if (videoModel) {
@@ -1045,6 +1072,67 @@ public class PersistenceService {
             }
         }
         return Map.copyOf(normalized);
+    }
+
+    /**
+     * 校验并规范化自定义请求头：校验 HTTP token 名称与换行注入，全空映射返回 null。
+     *
+     * @param headers Map<String, String> 原始请求头映射
+     * @param mode String 当前能力或模式名称
+     * @return Map<String, String> 规范化后的请求头映射，未配置时返回 null
+     */
+    private static Map<String, String> normalizeCustomHeaders(Map<String, String> headers, String mode) {
+        if (headers == null || headers.isEmpty()) {
+            return null;
+        }
+        Map<String, String> normalized = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            String rawKey = entry.getKey() == null ? "" : entry.getKey().trim();
+            String rawValue = entry.getValue() == null ? "" : entry.getValue().trim();
+            if (rawKey.isEmpty() && rawValue.isEmpty()) {
+                continue;
+            }
+            if (rawKey.isEmpty()) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.customHeaderNameRequired", mode));
+            }
+            if (!isValidHttpHeaderName(rawKey) || containsLineBreak(rawValue)) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.customHeaderInvalid", mode, rawKey));
+            }
+            normalized.put(rawKey, rawValue);
+        }
+        return normalized.isEmpty() ? null : Collections.unmodifiableMap(normalized);
+    }
+
+    /**
+     * 判断请求头名称是否符合 HTTP header-name (token) 字符规范且不含换行符。
+     *
+     * @param name String 请求头名称
+     * @return boolean 合法时返回 true
+     */
+    private static boolean isValidHttpHeaderName(String name) {
+        if (!StringUtils.hasText(name)) {
+            return false;
+        }
+        for (int index = 0; index < name.length(); index++) {
+            char ch = name.charAt(index);
+            boolean valid = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+                    || ch == '!' || ch == '#' || ch == '$' || ch == '%' || ch == '&' || ch == '\'' || ch == '*'
+                    || ch == '+' || ch == '-' || ch == '.' || ch == '^' || ch == '_' || ch == '`' || ch == '|' || ch == '~';
+            if (!valid) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 判断文本是否包含回车或换行符，防止 HTTP 请求头注入。
+     *
+     * @param value String 请求头值
+     * @return boolean 包含换行符时返回 true
+     */
+    private static boolean containsLineBreak(String value) {
+        return value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0;
     }
 
     /**

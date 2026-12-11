@@ -81,6 +81,8 @@ public final class PersistenceDtos {
      * @param audioResponseFormat String 音频返回格式，mp3、pcm或wav；非音频模型为null
      * @param audioResultDelivery String 音频结果交付方式：binary为响应体直接是音频，json为按结果路径从JSON取出地址或内容；非音频模型为null
      * @param resultUrlPrefix String 可选结果地址前缀：当接口返回相对路径（如/v1/tasks/...）而非http(s)://完整地址时自动拼接，默认为空
+     * @param requestHeaders Map<String, String> 提交请求附加的自定义HTTP请求头，为空时不附加
+     * @param queryHeaders Map<String, String> 异步查询轮询附加的自定义HTTP请求头，为空时不附加
      */
     public record CustomModelGroupConfig(String requestPath, String requestMethod, String requestModelName,
                                          String requestTemplate, String aiRequestPrompt, String responseExample,
@@ -88,7 +90,23 @@ public final class PersistenceDtos {
                                          String queryRequestTemplate, String aiQueryPrompt, String queryResponseExample,
                                          String queryResultPath, VideoGenerationConstraints videoGenerationConstraints,
                                          Boolean asyncQuery, String audioResponseFormat, String audioResultDelivery,
-                                         String resultUrlPrefix) {
+                                         String resultUrlPrefix, Map<String, String> requestHeaders,
+                                         Map<String, String> queryHeaders) {
+        /**
+         * 兼容尚未配置自定义请求头的调用配置。
+         */
+        public CustomModelGroupConfig(String requestPath, String requestMethod, String requestModelName,
+                String requestTemplate, String aiRequestPrompt, String responseExample, String resultPath,
+                String queryPath, String queryMethod, String queryRequestTemplate, String aiQueryPrompt,
+                String queryResponseExample, String queryResultPath, VideoGenerationConstraints videoGenerationConstraints,
+                Boolean asyncQuery, String audioResponseFormat, String audioResultDelivery,
+                String resultUrlPrefix) {
+            this(requestPath, requestMethod, requestModelName, requestTemplate, aiRequestPrompt, responseExample,
+                    resultPath, queryPath, queryMethod, queryRequestTemplate, aiQueryPrompt, queryResponseExample,
+                    queryResultPath, videoGenerationConstraints, asyncQuery, audioResponseFormat, audioResultDelivery,
+                    resultUrlPrefix, null, null);
+        }
+
         /**
          * 兼容尚未配置结果地址前缀的调用配置。
          */
@@ -145,7 +163,7 @@ public final class PersistenceDtos {
      *
      * @param convertImageSizeToPixels Boolean 图片size是否按分辨率转换为像素尺寸，默认关闭
      * @param imageSizeMappings Map<String, Map<String, String>> 图片比例与档位的像素映射，null使用系统默认表
-     * @param imageBillingConfiguration ImageBillingConfiguration 图片1K、2K、4K分辨率价目表，null沿用模型单价
+     * @param imageBillingConfiguration ImageBillingConfiguration 图片1K、2K、4K、8K分辨率价目表，null沿用模型单价
      * @param enabled Boolean 模型是否开启，关闭后不出现在用户的模型下拉选择中
      * @param description String 模型说明，为空时不展示
      * @param successRateStats ModelSuccessRateStats 最近统计窗口内的模型调用成功率，无调用记录时为null

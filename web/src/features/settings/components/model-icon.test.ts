@@ -12,6 +12,11 @@ test("resolveModelIcon 为 MiniMax 渠道和模型显示 MiniMax 图标", () => 
     assert.equal(resolveModelIcon("MiniMax-H3"), "/icons/minimax.svg");
 });
 
+test("resolveModelIcon 为阿里云百炼 DashScope 原生渠道显示 Qwen 图标", () => {
+    assert.equal(resolveModelIcon("custom-model", "dashscope"), "/icons/qwen.svg");
+    assert.equal(isMonochromeModelIcon("custom-model", "dashscope"), false);
+});
+
 test("resolveModelIcon 为 Seedance 渠道和模型显示字节跳动图标", () => {
     assert.equal(resolveModelIcon("custom-video-model", "seedance"), "/icons/bytedance.svg");
     assert.equal(resolveModelIcon("doubao-seedance-1.5-pro"), "/icons/bytedance.svg");

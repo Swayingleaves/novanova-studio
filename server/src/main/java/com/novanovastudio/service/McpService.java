@@ -369,7 +369,7 @@ public class McpService {
                                 "prompt", prop("string", "Detailed visual prompt for the image"),
                                 "model", prop("string", "Model value from list_models (uses default model if omitted)"),
                                 "aspectRatio", prop("string", "Optional aspect ratio or size, e.g. '16:9', '1:1', '9:16'"),
-                                "resolution", prop("string", "Optional resolution tier configured for the model, e.g. '1K', '2K', '4K'"),
+                                "resolution", prop("string", "Optional resolution tier configured for the model, e.g. '1K', '2K', '4K', '8K'"),
                                 "referenceUrls", arrayProp("Optional list of reference image URLs for image-to-image")
                         ), List.of("prompt"))),
                 tool("generate_video",

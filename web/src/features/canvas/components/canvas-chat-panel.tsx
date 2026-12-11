@@ -664,7 +664,7 @@ export function CanvasChatPanel({
                     onRefreshSkills={onRefreshSkills}
                     contextUsagePercent={contextUsagePercent}
                     contextUsage={computedContextUsageDetail}
-                    left={<ModelPicker config={config} value={model} onChange={onModelChange} capability="text" showChannel={false} className="h-7 min-w-0! max-w-[116px] @[420px]:max-w-[144px] px-2" placeholder={translate("canvas.selectTextModel")} onMissingConfig={onMissingConfig} />}
+                    left={<ModelPicker config={config} value={model} onChange={onModelChange} capability="text" showChannel={false} collapseToIconWhenNarrow placeholder={translate("canvas.selectTextModel")} onMissingConfig={onMissingConfig} />}
                 />
             </div>
             <CreationSettingsModal open={modelSettingsOpen} title={translate("canvas.modelSettings")} onClose={() => {

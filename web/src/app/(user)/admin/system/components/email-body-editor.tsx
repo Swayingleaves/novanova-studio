@@ -6,7 +6,7 @@ import { App, Button, Dropdown, Input, Segmented, Tooltip, Upload } from "antd";
 import { Bold, ChevronDown, Copy, Heading2, ImagePlus, Italic, List, ListOrdered, Redo2, Table2, Undo2 } from "lucide-react";
 import { uploadImage } from "@/features/storage/services/image-storage";
 import { useCopyRichText } from "@/shared/hooks/use-copy-rich-text";
-import { emailEditorExtensions } from "./email-editor-extensions";
+import { emailEditorExtensions, stripEmailInlineStyles } from "./email-editor-extensions";
 import styles from "./email-body-editor.module.css";
 
 type EditorProperties = {
@@ -31,6 +31,7 @@ export function EmailBodyEditor({ value = "", onChange, onUploadingChange, disab
         shouldRerenderOnTransaction: true,
         editorProps: {
             attributes: { role: "textbox", "aria-label": "邮件正文", "aria-multiline": "true" },
+            transformPastedHTML: (html) => stripEmailInlineStyles(html),
             handlePaste: (_view, event): boolean => {
                 const html = event.clipboardData?.getData("text/html") || "";
                 if (!html || !new DOMParser().parseFromString(html, "text/html").querySelector('img[src^="data:"]')) return false;
@@ -79,7 +80,7 @@ export function EmailBodyEditor({ value = "", onChange, onUploadingChange, disab
         setUploading(true);
         onUploadingChange(true);
         try {
-            const document = new DOMParser().parseFromString(html, "text/html");
+            const document = new DOMParser().parseFromString(stripEmailInlineStyles(html), "text/html");
             let imageCount = document.querySelectorAll("img").length;
             editor.state.doc.descendants(node => { if (node.type.name === "image") imageCount++; });
             editor.state.doc.nodesBetween(editor.state.selection.from, editor.state.selection.to, node => { if (node.type.name === "image") imageCount--; });
@@ -161,7 +162,7 @@ export function EmailBodyEditor({ value = "", onChange, onUploadingChange, disab
                     <span className="px-2 text-xs text-[var(--studio-muted)]">最多10张，合计不超过10MB</span>
                 </>}
                 <Button type="text" icon={<Copy size={16} aria-hidden="true" />} disabled={!editor || editor.isEmpty || disabled || uploading}
-                    onClick={() => editor && void copyRichText(editor.getHTML())}>复制邮件内容</Button>
+                    onClick={() => editor && void copyRichText(editor.getHTML(), editor.getMarkdown())}>复制邮件内容</Button>
             </div>
             {inputMode === "markdown" ? <Input.TextArea aria-label="Markdown 邮件正文" value={markdown} disabled={!editor || disabled || uploading}
                 autoSize={{ minRows: 12, maxRows: 24 }} variant="borderless" className="font-mono!"

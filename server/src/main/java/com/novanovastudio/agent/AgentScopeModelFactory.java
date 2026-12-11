@@ -24,6 +24,7 @@ import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ToolSchema;
 import io.agentscope.extensions.model.anthropic.AnthropicChatModel;
+import io.agentscope.extensions.model.dashscope.DashScopeChatModel;
 import io.agentscope.extensions.model.gemini.GeminiChatModel;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
 import java.util.List;
@@ -478,6 +479,10 @@ public class AgentScopeModelFactory {
             case "anthropic" -> AnthropicChatModel.builder()
                     .apiKey(channel.apiKey()).baseUrl(channel.baseUrl()).modelName(modelName).stream(true)
                     .defaultOptions(anthropicGenerateOptions(thinkingEnabled, reasoningEffort, customBodyParameters)).build();
+            case "dashscope" -> DashScopeChatModel.builder()
+                    .apiKey(channel.apiKey()).baseUrl(AiHttpClient.normalizeDashScopeBaseUrl(channel.baseUrl()))
+                    .modelName(modelName).stream(true).enableThinking(thinkingEnabled)
+                    .defaultOptions(dashScopeGenerateOptions(thinkingEnabled, reasoningEffort, customBodyParameters)).build();
             default -> throw new IllegalStateException("AgentScope暂不支持该文本渠道格式: " + channel.apiFormat());
         };
     }
@@ -517,6 +522,23 @@ public class AgentScopeModelFactory {
         if (thinkingEnabled) {
             int budgetTokens = ThinkingEffortSupport.anthropicThinkingBudget(reasoningEffort);
             builder.additionalBodyParam("thinking", Map.of("type", "enabled", "budget_tokens", budgetTokens));
+        }
+        return builder.build();
+    }
+
+    /**
+     * 构建DashScope原生文本调用的思考与扩展请求体参数。
+     *
+     * @param thinkingEnabled boolean 是否开启思考模式
+     * @param reasoningEffort String 思考强度
+     * @param customBodyParameters JSONObject 自定义JSON请求体参数
+     * @return GenerateOptions AgentScope生成参数
+     */
+    private GenerateOptions dashScopeGenerateOptions(boolean thinkingEnabled, String reasoningEffort, JSONObject customBodyParameters) {
+        GenerateOptions.Builder builder = GenerateOptions.builder()
+                .additionalBodyParams(customBodyParameters == null ? Map.of() : customBodyParameters);
+        if (thinkingEnabled) {
+            ThinkingEffortSupport.geminiThinkingBudget(reasoningEffort).ifPresent(builder::thinkingBudget);
         }
         return builder.build();
     }

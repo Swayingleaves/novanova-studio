@@ -51,6 +51,8 @@ type ModelPickerProps = {
     showRealName?: boolean;
     /** 是否在名称后附带渠道名，工具栏等空间紧张的位置传 false。 */
     showChannel?: boolean;
+    /** 容器较窄时是否折叠为仅显示模型图标（依赖外层 `@container` 宽度响应）。 */
+    collapseToIconWhenNarrow?: boolean;
 };
 
 export function ModelPicker({
@@ -65,6 +67,7 @@ export function ModelPicker({
     modelOptions,
     showRealName = false,
     showChannel = true,
+    collapseToIconWhenNarrow = false,
 }: ModelPickerProps) {
     const translate = useTranslation();
     const { message } = App.useApp();
@@ -127,19 +130,24 @@ export function ModelPicker({
                     data-state={open ? "open" : "closed"}
                     className={cn(
                         "canvas-composer-model-picker flex h-8 w-fit max-w-full cursor-pointer items-center justify-between gap-2 rounded-full border border-input bg-transparent px-3 text-sm! font-normal text-foreground! shadow-sm transition-colors outline-none select-none",
-                        fullWidth ? "w-full min-w-0 justify-start" : "min-w-[9rem] justify-start",
+                        fullWidth
+                            ? "w-full min-w-0 justify-start"
+                            : collapseToIconWhenNarrow
+                              ? "size-7 min-w-0! shrink-0 justify-center gap-0 px-0 @[460px]:w-auto @[460px]:max-w-[168px] @[460px]:justify-start @[460px]:gap-1.5 @[460px]:px-2.5"
+                              : "min-w-[9rem] justify-start",
                         "focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/20",
                         "data-[state=open]:border-ring data-[state=open]:ring-2 data-[state=open]:ring-ring/20",
                         className,
                     )}
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
+                    aria-label={current ? triggerLabel(current) : placeholder}
                     title={current ? triggerLabel(current) : placeholder}
                 >
                     <ModelIcon config={config} model={current} />
-                    <span className="canvas-model-picker-text min-w-0 flex-1 truncate text-left">{current ? triggerLabel(current) : placeholder}</span>
-                    {current ? <ModelSuccessRateIndicator stats={config.modelSuccessRateStats?.[current.trim()]} compact /> : null}
-                    <ChevronDown className="pointer-events-none size-4 shrink-0 text-muted-foreground" />
+                    <span className={cn("canvas-model-picker-text min-w-0 flex-1 truncate text-left", collapseToIconWhenNarrow && "hidden @[460px]:inline")}>{current ? triggerLabel(current) : placeholder}</span>
+                    {current ? <ModelSuccessRateIndicator stats={config.modelSuccessRateStats?.[current.trim()]} compact className={collapseToIconWhenNarrow ? "hidden @[460px]:inline-flex" : undefined} /> : null}
+                    <ChevronDown className={cn("pointer-events-none size-4 shrink-0 text-muted-foreground", collapseToIconWhenNarrow && "hidden @[460px]:block")} />
                 </button>
             </PopoverPrimitive.Trigger>
             {open ? (
@@ -273,7 +281,7 @@ function ModelPriceBadge({ price }: { price: ModelOptionPriceBadge }) {
 }
 
 /** 模型最近调用成功率指示灯与百分比展示，无调用记录时不渲染。 */
-function ModelSuccessRateIndicator({ stats, compact = false }: { stats?: ModelSuccessRateStats; compact?: boolean }) {
+function ModelSuccessRateIndicator({ stats, compact = false, className }: { stats?: ModelSuccessRateStats; compact?: boolean; className?: string }) {
     const translate = useTranslation();
     if (!stats || stats.totalCount <= 0) return null;
     const rate = Math.max(0, Math.min(100, Math.round(stats.successRate)));
@@ -291,6 +299,7 @@ function ModelSuccessRateIndicator({ stats, compact = false }: { stats?: ModelSu
             className={cn(
                 "inline-flex shrink-0 items-center gap-1 text-xs! font-medium tabular-nums",
                 SUCCESS_RATE_TEXT_CLASS[tone],
+                className,
             )}
         >
             <span className={cn("size-2 shrink-0 rounded-full", SUCCESS_RATE_DOT_CLASS[tone])} aria-hidden="true" />

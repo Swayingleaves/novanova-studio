@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createEmailCampaign, listEmailDomains, listEmailRecipientUsers } from "./email-campaigns";
+import { createEmailCampaign, listEmailDomains, listEmailRecipientUsers, retryFailedEmailDeliveries } from "./email-campaigns";
 
 test("搜索支持多后缀，手动勾选不提交筛选条件，全选提交完整筛选而无需逐页传用户", async () => {
     const requests: Array<{ url: URL; body: unknown }> = [];
@@ -28,6 +28,14 @@ test("搜索支持多后缀，手动勾选不提交筛选条件，全选提交�
         await createEmailCampaign(selectAllPayload);
         assert.deepEqual(requests[4].body, selectAllPayload);
         assert.equal(requests[4].url.pathname, "/api/v1/admin/email/createCampaign");
+
+        await retryFailedEmailDeliveries(12);
+        assert.equal(requests[5].url.pathname, "/api/v1/admin/email/retryFailedDeliveries");
+        assert.deepEqual(requests[5].body, { campaignId: 12 });
+
+        await retryFailedEmailDeliveries(12, 88);
+        assert.equal(requests[6].url.pathname, "/api/v1/admin/email/retryFailedDeliveries");
+        assert.deepEqual(requests[6].body, { campaignId: 12, deliveryId: 88 });
     } finally {
         globalThis.fetch = previousFetch;
     }

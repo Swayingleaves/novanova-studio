@@ -269,6 +269,12 @@ const createApiFormatOptions = (translator: typeof translate = translate): Array
     { label: "MiniMax", value: "minimax" },
     {
         get label() {
+            return translator("appShell.dashscopeNative");
+        },
+        value: "dashscope",
+    },
+    {
+        get label() {
             return translator("appShell.custom");
         },
         value: "custom",
@@ -3255,7 +3261,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                         <div className="border-t border-[var(--studio-line)] pt-3">
                                             <div className="text-sm font-semibold">{translate("appShell.imageResolutionPricing")}</div>
                                             <div className="mt-0.5 text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.imageResolutionPricingHint")}</div>
-                                            <div className="mt-2.5 grid grid-cols-3 gap-3">
+                                            <div className="mt-2.5 grid grid-cols-2 gap-3 sm:grid-cols-4">
                                                 {IMAGE_RESOLUTIONS.map((resolution) => (
                                                     <label key={resolution} className="block">
                                                         <span className="mb-1 block text-xs text-[var(--studio-muted)]">{resolution}</span>
@@ -3805,7 +3811,13 @@ function normalizeModelConfigForSave(config: ServerModelConfig): ServerModelConf
               }
             : config.videoBillingConfiguration;
     // 自定义模型配置只保留已勾选能力的键，避免残留未启用能力的模板。
-    const customModelConfig = config.isCustomModel ? Object.fromEntries(Object.entries(config.customModelConfig || {}).filter(([mode]) => mode !== "audio-input" && supportedCapabilities.has(mode) && capabilities.includes(mode))) : {};
+    const customModelConfig = config.isCustomModel
+        ? Object.fromEntries(
+              Object.entries(config.customModelConfig || {})
+                  .filter(([mode]) => mode !== "audio-input" && supportedCapabilities.has(mode) && capabilities.includes(mode))
+                  .map(([mode, group]) => [mode, normalizeCustomModelGroupForSave(group)]),
+          )
+        : {};
     return {
         ...config,
         capabilities,
@@ -4179,6 +4191,98 @@ const customTemplatePlaceholderOptions = [
     { label: "{{responseFormat}}", value: "{{responseFormat}}" },
 ];
 
+/** 清理自定义模型分组内全空的请求头映射，避免保存空对象造成草稿脏比对。 */
+function normalizeCustomHeadersForSave(headers: Record<string, string> | null | undefined): Record<string, string> | undefined {
+    if (!headers) return undefined;
+    const entries = Object.entries(headers)
+        .map(([key, value]) => [key.trim(), value.trim()] as const)
+        .filter(([key, value]) => key !== "" || value !== "");
+    return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
+function normalizeCustomModelGroupForSave(group: CustomModelGroupConfig): CustomModelGroupConfig {
+    return {
+        ...group,
+        requestHeaders: normalizeCustomHeadersForSave(group.requestHeaders),
+        queryHeaders: normalizeCustomHeadersForSave(group.queryHeaders),
+    };
+}
+
+/** 自定义模型请求头键值对列表编辑器。 */
+type CustomHeaderRow = { id: string; key: string; value: string };
+
+function headersRecordToRows(headers: Record<string, string> | null | undefined): CustomHeaderRow[] {
+    return Object.entries(headers || {}).map(([key, value]) => ({ id: nanoid(), key, value }));
+}
+
+function serializeHeaderRows(rows: CustomHeaderRow[]): Record<string, string> | undefined {
+    const entries = rows
+        .map((row) => [row.key.trim(), row.value.trim()] as const)
+        .filter(([key, value]) => key !== "" || value !== "");
+    return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
+function CustomHeadersEditor({ label, hint, headers, onChange }: { label: string; hint: string; headers: Record<string, string> | null | undefined; onChange: (headers: Record<string, string> | undefined) => void }) {
+    const translate = useTranslation();
+    const externalKey = JSON.stringify(headers || null);
+    const [rows, setRows] = useState<CustomHeaderRow[]>(() => headersRecordToRows(headers));
+    const syncedExternalKeyRef = useRef(externalKey);
+
+    useEffect(() => {
+        if (syncedExternalKeyRef.current === externalKey) return;
+        syncedExternalKeyRef.current = externalKey;
+        const currentSerialized = JSON.stringify(serializeHeaderRows(rows) || null);
+        if (currentSerialized !== externalKey) {
+            setRows(headersRecordToRows(headers));
+        }
+    }, [externalKey, headers, rows]);
+
+    const commitRows = (nextRows: CustomHeaderRow[]) => {
+        setRows(nextRows);
+        const serialized = serializeHeaderRows(nextRows);
+        syncedExternalKeyRef.current = JSON.stringify(serialized || null);
+        onChange(serialized);
+    };
+
+    return (
+        <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+                <div className="text-xs text-[var(--studio-muted)]">{label}</div>
+                <Button size="small" icon={<Plus className="size-3.5" />} onClick={() => setRows((previous) => [...previous, { id: nanoid(), key: "", value: "" }])}>
+                    {translate("appShell.addCustomHeader")}
+                </Button>
+            </div>
+            {rows.length ? (
+                <div className="space-y-1.5">
+                    {rows.map((row) => (
+                        <div key={row.id} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto] items-center gap-2">
+                            <Input
+                                value={row.key}
+                                placeholder={translate("appShell.headerNamePlaceholder")}
+                                onChange={(event) => commitRows(rows.map((item) => (item.id === row.id ? { ...item, key: event.target.value } : item)))}
+                            />
+                            <Input
+                                value={row.value}
+                                placeholder={translate("appShell.headerValuePlaceholder")}
+                                onChange={(event) => commitRows(rows.map((item) => (item.id === row.id ? { ...item, value: event.target.value } : item)))}
+                            />
+                            <Button
+                                size="small"
+                                danger
+                                type="text"
+                                icon={<Trash2 className="size-3.5" />}
+                                aria-label={translate("appShell.delete")}
+                                onClick={() => commitRows(rows.filter((item) => item.id !== row.id))}
+                            />
+                        </div>
+                    ))}
+                </div>
+            ) : null}
+            <p className="text-xs text-[var(--studio-muted)]">{hint}</p>
+        </div>
+    );
+}
+
 /** 用同一模型的其他模式补全当前模式的空字段。 */
 function AutoFillButton({ onClick }: { onClick: () => void }) {
     const translate = useTranslation();
@@ -4246,6 +4350,12 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                     <Select value={current.requestMethod} options={customRequestMethodOptions} className="w-full" onChange={(value: "GET" | "POST") => update({ requestMethod: value })} />
                 </div>
             </div>
+            <CustomHeadersEditor
+                label={translate("appShell.customRequestHeaders")}
+                hint={translate("appShell.customRequestHeadersHint")}
+                headers={current.requestHeaders}
+                onChange={(requestHeaders) => update({ requestHeaders })}
+            />
             {isAudio ? (
                 <div className="grid gap-3 md:grid-cols-2">
                     <div>
@@ -4353,6 +4463,12 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                             <Select value={current.queryMethod} options={customQueryMethodOptions} className="w-full" onChange={(value: "GET" | "POST") => update({ queryMethod: value })} />
                         </div>
                     </div>
+                    <CustomHeadersEditor
+                        label={translate("appShell.customQueryHeaders")}
+                        hint={translate("appShell.customQueryHeadersHint")}
+                        headers={current.queryHeaders}
+                        onChange={(queryHeaders) => update({ queryHeaders })}
+                    />
                     {queryIsPost ? (
                         <div className="space-y-2">
                             <div className="rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-2.5">
@@ -4433,6 +4549,7 @@ function apiFormatLabel(apiFormat: ApiCallFormat) {
     if (apiFormat === "anthropic") return "Anthropic";
     if (apiFormat === "seedance") return "Seedance";
     if (apiFormat === "minimax") return "MiniMax";
+    if (apiFormat === "dashscope") return translate("appShell.dashscopeNative");
     if (apiFormat === "custom") return translate("appShell.custom");
     return "OpenAI";
 }

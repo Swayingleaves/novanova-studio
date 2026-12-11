@@ -239,7 +239,7 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
     /**
      * 判断模型是否使用Gemini/Nano Banana参数语义。
      * <p>
-     * 该系列用 quality 表示分辨率档位（1K/2K/4K），没有 resolution 与 n 参数，size 只接受比例枚举。
+     * 该系列用 quality 表示分辨率档位（1K/2K/4K/8K），没有 resolution 与 n 参数，size 只接受比例枚举。
      *
      * @param model String 模型名称
      * @return boolean 是否使用Gemini参数语义
@@ -253,7 +253,7 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
      * 读取图片清晰度档位，缺省或auto时按供应商默认的2K。
      *
      * @param parameters Map<String, Object> 任务参数
-     * @return String 1K、2K或4K
+     * @return String 1K、2K、4K或8K
      */
     private static String imageResolution(Map<String, Object> parameters) {
         String value = AiTaskParameterReader.parameterText(parameters, "resolution", "");

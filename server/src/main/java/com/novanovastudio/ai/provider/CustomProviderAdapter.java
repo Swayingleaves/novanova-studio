@@ -205,7 +205,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         String url = resolveCustomUrl(context.channel().baseUrl(), group.requestPath(), null);
         String mimeType = mimeForSpeechFormat(format);
         return resolveSubmitBody(context, group, List.of(), List.of(), List.of())
-                .flatMap(body -> sendBinaryAudio(context, method, url, body, mimeType, "text-to-speech"))
+                .flatMap(body -> sendBinaryAudio(context, method, url, body, mimeType, "text-to-speech", group.requestHeaders()))
                 .flatMap(binary -> acceptBinaryAudioOrPoll(context, group, binary, format, asyncEnabled));
     }
 
@@ -242,7 +242,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                             if (Boolean.TRUE.equals(cancelRequested)) {
                                 return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.taskCanceled")));
                             }
-                            return bodyMono.flatMap(body -> sendBinaryAudio(context, method, queryUrl, body, mimeType, "text-to-speech")
+                            return bodyMono.flatMap(body -> sendBinaryAudio(context, method, queryUrl, body, mimeType, "text-to-speech", group.queryHeaders())
                                     .retryWhen(Retry.max(2).filter(CustomProviderAdapter::isTransientNetworkError))
                                     .flatMap(binary -> {
                                         if (!looksLikeJson(binary)) {
@@ -264,10 +264,12 @@ public class CustomProviderAdapter implements AiProviderAdapter {
     }
 
     private Mono<GeneratedBinary> sendBinaryAudio(AiTaskExecutionContext context, String method, String url, JSONObject body,
-                                                  String mimeType, String mode) {
+                                                  String mimeType, String mode, Map<String, String> customHeaders) {
         log.info("自定义模型音频请求: taskId={}, mode={}, method={}, url={}, body={}", context.task().getId(), mode, method, url,
                 abbreviate(body == null ? "" : body.toJSONString()));
-        Mono<GeneratedBinary> request = aiHttpClient.sendBearerBinaryUrlRequest(context.channel(), method, url, body, mimeType);
+        Mono<GeneratedBinary> request = hasCustomHeaders(customHeaders)
+                ? aiHttpClient.sendBearerBinaryUrlRequest(context.channel(), method, url, body, mimeType, customHeaders)
+                : aiHttpClient.sendBearerBinaryUrlRequest(context.channel(), method, url, body, mimeType);
         if ("POST".equals(method)) {
             return request;
         }
@@ -486,7 +488,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         return bodyMono.flatMap(body -> {
                     log.info("自定义模型提交请求: taskId={}, taskType={}, mode={}, method={}, url={}, body={}", context.task().getId(), taskKind,
                             mode, method, url, abbreviate(body == null ? "" : body.toJSONString()));
-                    Mono<JSONObject> request = Mono.defer(() -> aiHttpClient.sendBearerJsonUrlRequest(context.channel(), method, url, body));
+                    Mono<JSONObject> request = Mono.defer(() -> sendBearerJsonRequest(context, method, url, body, group.requestHeaders()));
                     if ("POST".equals(method)) {
                         return request;
                     }
@@ -594,7 +596,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                             return bodyMono.flatMap(body -> {
                                         log.info("自定义模型查询轮询第{}次: taskId={}, providerTaskId={}, method={}, url={}, body={}",
                                                 attempt + 1, context.task().getId(), taskId, method, queryUrl, abbreviate(body == null ? "" : body.toJSONString()));
-                                        return aiHttpClient.sendBearerJsonUrlRequest(context.channel(), method, queryUrl, body)
+                                        return sendBearerJsonRequest(context, method, queryUrl, body, group.queryHeaders())
                                                 // GOAWAY/连接重置等瞬态IO错误重发新连接即可恢复，不放大为任务失败
                                                 .retryWhen(Retry.max(2).filter(CustomProviderAdapter::isTransientNetworkError))
                                                 .doOnNext(response -> lastResponse.set(response))
@@ -629,6 +631,18 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                 .switchIfEmpty(Mono.defer(() -> extractWithAgent(context, taskKind,
                         lastResponse.get() == null ? new JSONObject() : lastResponse.get())));
         return context.updateRunningProgress(lastProgress.get()).then(polling);
+    }
+
+    /** 仅当配置了非空自定义请求头时调用带请求头重载，避免影响未配置自定义头时的既有调用方式。 */
+    private Mono<JSONObject> sendBearerJsonRequest(AiTaskExecutionContext context, String method, String url,
+                                                     JSONObject body, Map<String, String> customHeaders) {
+        return hasCustomHeaders(customHeaders)
+                ? aiHttpClient.sendBearerJsonUrlRequest(context.channel(), method, url, body, customHeaders)
+                : aiHttpClient.sendBearerJsonUrlRequest(context.channel(), method, url, body);
+    }
+
+    private static boolean hasCustomHeaders(Map<String, String> customHeaders) {
+        return customHeaders != null && !customHeaders.isEmpty();
     }
 
     /**

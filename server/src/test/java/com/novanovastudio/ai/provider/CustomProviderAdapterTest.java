@@ -928,4 +928,47 @@ class CustomProviderAdapterTest {
         Assertions.assertEquals("https://storage.example/upscaled-auth.mp4", result.getJSONObject("item").getString("url"));
         verify(aiHttpClient).downloadRemoteMediaToFileWithBearer(eq(expectedDownloadUrl), eq("video/mp4"), any(Path.class), anyLong(), eq("secret-key"));
     }
+
+    /** 自定义模型应把提交请求头与查询请求头分别透传到提交和异步轮询请求中。 */
+    @Test
+    void shouldForwardCustomRequestAndQueryHeaders() {
+        shortenPollingInterval();
+        Map<String, String> submitHeaders = Map.of("X-DashScope-Async", "enable", "X-Custom-Token", "submit-secret");
+        Map<String, String> queryHeaders = Map.of("X-Poll-Token", "poll-secret");
+        when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://provider.example/submit"), any(), eq(submitHeaders)))
+                .thenReturn(Mono.just(JSON.parseObject("{\"task_id\":\"job-h1\"}")));
+        when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("GET"), eq("https://provider.example/tasks/job-h1"), any(), eq(queryHeaders)))
+                .thenReturn(Mono.just(JSON.parseObject("{\"url\":\"https://cdn.example/out.png\"}")));
+        when(persistenceService.storeGeneratedMediaForUser(eq(1L), eq(AiTaskTypes.IMAGE), eq("generated.png"), eq("image/png"),
+                any(byte[].class), isNull(), isNull(), isNull(), eq("https://cdn.example/out.png")))
+                .thenReturn(Mono.just(mediaResponse("https://cdn.example/out.png", "https://cdn.example/out.png", "image/png")));
+        when(aiHttpClient.downloadRemoteBinary(eq("https://cdn.example/out.png"), eq("image/png"), any()))
+                .thenReturn(Mono.just(new GeneratedBinary(new byte[] {1, 2, 3}, "image/png")));
+        when(persistenceService.storeGeneratedMediaForUser(eq(1L), eq(AiTaskTypes.IMAGE), eq("generated.png"), eq("image/png"),
+                any(byte[].class), isNull(), isNull(), isNull()))
+                .thenReturn(Mono.just(mediaResponse("https://cdn.example/out.png", "https://cdn.example/out.png", "image/png")));
+
+        AiGenerationTask task = new AiGenerationTask();
+        task.setId("custom-header-task");
+        task.setUserId(1L);
+        task.setTaskType(AiTaskTypes.IMAGE);
+        var group = new PersistenceDtos.CustomModelGroupConfig(
+                "https://provider.example/submit", "POST", "my-model",
+                "{\"prompt\":\"{{prompt}}\"}",
+                null, null, "task_id", "https://provider.example/tasks/{{taskId}}", "GET",
+                null, null, null, "url", null, Boolean.TRUE, null, null, null,
+                submitHeaders, queryHeaders);
+        var context = new AiTaskExecutionContext(task,
+                new AiTaskDtos.AiChannelConfig("custom-channel", "自定义渠道", "https://provider.example/v1", "key", "custom", List.of()),
+                "my-model", false, "", new JSONObject(),
+                new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.IMAGE, "test", "my-model",
+                        Map.of(), List.of(), List.of(), "imagePage"),
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty(), true,
+                Map.of("text-to-image", group), false, null);
+
+        JSONObject result = adapter.execute(context).block();
+        Assertions.assertEquals("https://cdn.example/out.png", result.getJSONArray("item") != null ? result.getJSONArray("item").getJSONObject(0).getString("url") : result.getJSONObject("item").getString("url"));
+        verify(aiHttpClient).sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://provider.example/submit"), any(), eq(submitHeaders));
+        verify(aiHttpClient).sendBearerJsonUrlRequest(any(), eq("GET"), eq("https://provider.example/tasks/job-h1"), any(), eq(queryHeaders));
+    }
 }

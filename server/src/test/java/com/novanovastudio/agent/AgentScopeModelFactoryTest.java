@@ -12,6 +12,7 @@ import com.novanovastudio.service.PersistenceService;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.extensions.model.anthropic.AnthropicChatModel;
+import io.agentscope.extensions.model.dashscope.DashScopeChatModel;
 import io.agentscope.extensions.model.gemini.GeminiChatModel;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
 import java.lang.reflect.Field;
@@ -38,17 +39,21 @@ class AgentScopeModelFactoryTest {
         when(adapterRegistry.normalizeApiFormat("openai")).thenReturn("openai");
         when(adapterRegistry.normalizeApiFormat("gemini")).thenReturn("gemini");
         when(adapterRegistry.normalizeApiFormat("anthropic")).thenReturn("anthropic");
+        when(adapterRegistry.normalizeApiFormat("dashscope")).thenReturn("dashscope");
         AgentScopeModelFactory factory = new AgentScopeModelFactory(null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
 
         Model openAi = factory.createModel(channel("openai", "gpt-test"));
         Model gemini = factory.createModel(channel("gemini", "gemini-test"));
         Model anthropic = factory.createModel(channel("anthropic", "claude-test"));
+        Model dashScope = factory.createModel(channel("dashscope", "qwen-plus"));
 
         Assertions.assertInstanceOf(GeminiChatModel.class, gemini);
         Assertions.assertInstanceOf(AnthropicChatModel.class, anthropic);
+        Assertions.assertInstanceOf(DashScopeChatModel.class, dashScope);
         Assertions.assertEquals("gpt-test", openAi.getModelName());
         Assertions.assertEquals("gemini-test", gemini.getModelName());
         Assertions.assertEquals("claude-test", anthropic.getModelName());
+        Assertions.assertEquals("qwen-plus", dashScope.getModelName());
         Assertions.assertFalse(openAi.supportsNativeStructuredOutput());
     }
 

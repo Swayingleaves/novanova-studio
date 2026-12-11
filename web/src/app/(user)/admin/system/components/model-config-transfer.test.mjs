@@ -50,8 +50,8 @@ const videoConfig = (patch = {}) => ({
     modelIcon: "seedance",
     isCustomModel: true,
     customModelConfig: {
-        "text-to-video": group({ requestPath: "/v1/videos", requestTemplate: "{\"prompt\":\"{{prompt}}\"}", videoGenerationConstraints: { minimumDurationSeconds: 5, maximumDurationSeconds: 10, minimumImageCount: 0, maximumImageCount: 0, supportedAspectRatios: ["16:9", "auto"] } }),
-        "image-to-video": group({ requestPath: "/v1/videos", asyncQuery: true, queryPath: "/v1/tasks/{{taskId}}" }),
+        "text-to-video": group({ requestPath: "/v1/videos", requestTemplate: "{\"prompt\":\"{{prompt}}\"}", requestHeaders: { "X-Custom-Submit": "1" }, videoGenerationConstraints: { minimumDurationSeconds: 5, maximumDurationSeconds: 10, minimumImageCount: 0, maximumImageCount: 0, supportedAspectRatios: ["16:9", "auto"] } }),
+        "image-to-video": group({ requestPath: "/v1/videos", asyncQuery: true, queryPath: "/v1/tasks/{{taskId}}", queryHeaders: { "X-Custom-Query": "2" } }),
         "reference-to-video": group({ requestPath: "/should-be-dropped" }),
     },
     ...patch,
@@ -64,9 +64,9 @@ const imageConfig = (patch = {}) => ({
     creditUnit: "generation",
     creditCost: "2",
     convertImageSizeToPixels: true,
-    imageSizeMappings: { "1:1": { "1K": "1024x1024", "2K": "2048x2048" } },
+    imageSizeMappings: { "1:1": { "1K": "1024x1024", "2K": "2048x2048", "8K": "8192x8192" } },
     videoBillingConfiguration: null,
-    imageBillingConfiguration: { resolutionPrices: { "1K": "2", "2K": "5" } },
+    imageBillingConfiguration: { resolutionPrices: { "1K": "2", "2K": "5", "8K": "18" } },
     customModelConfig: {
         "text-to-image": group({ requestPath: "/v1/images", asyncQuery: true, queryPath: "/v1/tasks/{{taskId}}" }),
     },
@@ -91,7 +91,9 @@ test("视频配置导出后可以完整导入", () => {
     assert.equal(result.patch.creditUnit, "second");
     assert.equal(result.patch.videoBillingConfiguration.modePrices["text-to-video"]["1080p"], "6");
     assert.equal(result.patch.customModelConfig["text-to-video"].requestPath, "/v1/videos");
+    assert.deepEqual(result.patch.customModelConfig["text-to-video"].requestHeaders, { "X-Custom-Submit": "1" });
     assert.equal(result.patch.customModelConfig["image-to-video"].asyncQuery, true);
+    assert.deepEqual(result.patch.customModelConfig["image-to-video"].queryHeaders, { "X-Custom-Query": "2" });
     assert.equal(result.patch.customModelConfig["text-to-video"].videoGenerationConstraints.maximumDurationSeconds, 10);
     assert.deepEqual(result.patch.customBodyParameters, { seed: 1 });
     assert.equal(result.summary.capabilityCount, 2);
@@ -131,7 +133,8 @@ test("图片配置保留尺寸映射与异步查询开关", () => {
     assert.equal(result.ok, true);
     assert.equal(result.patch.creditCost, "2");
     assert.equal(result.patch.imageBillingConfiguration.resolutionPrices["2K"], "5");
-    assert.deepEqual(result.patch.imageSizeMappings["1:1"], { "1K": "1024x1024", "2K": "2048x2048" });
+    assert.equal(result.patch.imageBillingConfiguration.resolutionPrices["8K"], "18");
+    assert.deepEqual(result.patch.imageSizeMappings["1:1"], { "1K": "1024x1024", "2K": "2048x2048", "8K": "8192x8192" });
     assert.equal(result.patch.customModelConfig["text-to-image"].asyncQuery, true);
     assert.equal(result.patch.videoBillingConfiguration, null);
 });

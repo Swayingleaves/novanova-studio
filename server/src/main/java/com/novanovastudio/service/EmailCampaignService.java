@@ -218,6 +218,44 @@ public class EmailCampaignService {
     }
 
     /**
+     * 重试群发任务中状态为 failed 的发送记录，使其重新进入发送队列。
+     *
+     * @param campaignId 群发任务主键
+     * @param deliveryId 可选单条发送记录主键；为空时重试该任务全部发送失败记录
+     * @return Mono<EmailCampaignDtos.RetryResult> 重试条数与更新后的任务汇总
+     */
+    public Mono<EmailCampaignDtos.RetryResult> retryFailedDeliveries(long campaignId, Long deliveryId) {
+        return requirePlatformAdministrator().then(Mono.defer(() -> {
+            if (!properties.emailSettings().configured()) {
+                return Mono.error(invalid("请先配置邮件服务器与发件人地址"));
+            }
+            return repository.lockControl(false)
+                    .then(requireCampaign(campaignId))
+                    .flatMap(campaign -> {
+                        boolean inactive = !"queued".equals(campaign.status()) && !"running".equals(campaign.status());
+                        Mono<Long> retryMono = inactive
+                                ? repository.countActive().flatMap(active -> active >= campaignProperties.getMaximumActiveCampaigns()
+                                        ? Mono.error(invalid("群发队列已满，请等待已有任务完成"))
+                                        : repository.retryFailedDeliveries(campaignId, deliveryId))
+                                : repository.retryFailedDeliveries(campaignId, deliveryId);
+                        return retryMono;
+                    })
+                    .flatMap(retriedCount -> {
+                        if (retriedCount == null || retriedCount <= 0) {
+                            return Mono.error(invalid(deliveryId == null
+                                    ? "当前没有可重试的发送失败记录"
+                                    : "该发送记录不存在或不是发送失败状态"));
+                        }
+                        return requireCampaign(campaignId)
+                                .map(updated -> new EmailCampaignDtos.RetryResult(retriedCount, updated));
+                    })
+                    .as(transactionalOperator::transactional)
+                    .doOnSuccess(result -> log.info("重试发送失败邮件记录: campaignId={}, deliveryId={}, retriedCount={}",
+                            campaignId, deliveryId, result.retriedCount()));
+        }));
+    }
+
+    /**
      * 限定平台管理员与平台空间，团队管理员不能使用全站群发能力。
      * @return 当前平台管理员
      */

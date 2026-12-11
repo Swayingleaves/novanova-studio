@@ -16,6 +16,7 @@ import { ModelPicker } from "@/features/settings/components/model-picker";
 import { listSkills, type SkillOption } from "@/services/api/server";
 import { defaultConfig, normalizeModelOptionValue, useEffectiveConfig, type AiConfig } from "@/features/settings/stores/use-config-store";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
+import { IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
 import { normalizeVideoGenerationCount } from "@/features/generation/components/video-settings-panel";
 import { modelCreditBalance } from "@/features/team/credit-balance";
 import { CreditCostDisplay, requestCreditCost } from "@/features/generation/constants/credits";
@@ -933,7 +934,7 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNode, mode: CanvasN
     const savedAudioModel = isAudioNode(node) ? node.content.model : "";
     const model = normalizeModelOptionValue(generation?.model || savedAudioModel || defaultModel || globalConfig.model || defaultConfig.model, globalConfig.channels);
     const rawImageResolution = isImageNode(node) ? (node.generation.resolution || "").trim().toUpperCase() : "";
-    const validImageResolution = rawImageResolution === "1K" || rawImageResolution === "2K" || rawImageResolution === "4K" ? rawImageResolution : "";
+    const validImageResolution = IMAGE_RESOLUTIONS.includes(rawImageResolution as ImageResolution) ? rawImageResolution : "";
     return {
         ...globalConfig,
         model,

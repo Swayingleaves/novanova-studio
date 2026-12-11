@@ -77,11 +77,11 @@ public class ImageProfile extends AbstractTaskProfile {
         return List.of(
             new AgentTool("generate_image",
                 "根据文字描述生成图片。prompt 必须使用用户本轮输入框原文，不得扩写或改写；size 为图片尺寸，resolution 为图片清晰度，model 为生图模型名，均从用户设置中获取。",
-                JSON.parseObject("{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"},\"size\":{\"type\":\"string\"},\"resolution\":{\"type\":\"string\",\"enum\":[\"1K\",\"2K\",\"4K\"]},\"quality\":{\"type\":\"string\",\"enum\":[\"low\",\"medium\",\"high\"]},\"model\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10,\"default\":1}},\"required\":[\"prompt\",\"size\",\"resolution\",\"model\"],\"additionalProperties\":false}"),
+                JSON.parseObject("{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"},\"size\":{\"type\":\"string\"},\"resolution\":{\"type\":\"string\",\"enum\":[\"1K\",\"2K\",\"4K\",\"8K\"]},\"quality\":{\"type\":\"string\",\"enum\":[\"low\",\"medium\",\"high\"]},\"model\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10,\"default\":1}},\"required\":[\"prompt\",\"size\",\"resolution\",\"model\"],\"additionalProperties\":false}"),
                 false),
             new AgentTool("edit_image",
                 "基于已有图片进行编辑或生成变体。prompt 必须使用用户本轮输入框原文，不得扩写或改写；resolution 必须使用用户设置中的图片清晰度；未传参考图时服务端自动使用最近一张历史图片。",
-                JSON.parseObject("{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"},\"size\":{\"type\":\"string\"},\"resolution\":{\"type\":\"string\",\"enum\":[\"1K\",\"2K\",\"4K\"]},\"quality\":{\"type\":\"string\",\"enum\":[\"low\",\"medium\",\"high\"]},\"model\":{\"type\":\"string\"}},\"required\":[\"prompt\",\"resolution\"],\"additionalProperties\":false}"),
+                JSON.parseObject("{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"},\"size\":{\"type\":\"string\"},\"resolution\":{\"type\":\"string\",\"enum\":[\"1K\",\"2K\",\"4K\",\"8K\"]},\"quality\":{\"type\":\"string\",\"enum\":[\"low\",\"medium\",\"high\"]},\"model\":{\"type\":\"string\"}},\"required\":[\"prompt\",\"resolution\"],\"additionalProperties\":false}"),
                 false),
             new AgentTool("query_history",
                 "查询当前用户最近的生成任务记录。",

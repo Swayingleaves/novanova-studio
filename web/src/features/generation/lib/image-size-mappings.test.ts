@@ -32,9 +32,9 @@ test("模型尺寸表深拷贝且恢复默认不会影响其他模型", () => {
     assert.equal(cloneImageSizeMappings(first)["1:1"]["4K"], "4096x4096");
 });
 
-test("自定义尺寸可规范化乘号，未填档位保持未配置", () => {
-    const mappings = normalizeImageSizeMappings({ "1:1": { "1K": " 1024 × 1024 ", "2K": "2048 X 2048", "4K": "" } });
-    assert.deepEqual(mappings, { "1:1": { "1K": "1024x1024", "2K": "2048x2048" } });
+test("自定义尺寸可规范化乘号，支持8K且未填档位保持未配置", () => {
+    const mappings = normalizeImageSizeMappings({ "1:1": { "1K": " 1024 × 1024 ", "2K": "2048 X 2048", "4K": "", "8K": "8192 × 8192" } });
+    assert.deepEqual(mappings, { "1:1": { "1K": "1024x1024", "2K": "2048x2048", "8K": "8192x8192" } });
     assert.deepEqual(normalizeImageSizeMappings({}), {});
     for (const pixels of ["0x1024", "-1x1024", "1.5x1024", "1024", "1024:1024"]) {
         assert.throws(() => normalizeImageSizeMappings({ "1:1": { "4K": pixels } }));

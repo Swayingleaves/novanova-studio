@@ -826,7 +826,7 @@ export function ComicDramaAgentPanel({
                         onChange={setModel}
                         capability="text"
                         showChannel={false}
-                        className="h-7 min-w-0 max-w-[168px] px-2.5"
+                        collapseToIconWhenNarrow
                         placeholder={translate("canvas.selectTextModel")}
                     />
                 }

@@ -9,3 +9,4 @@ bun-debug.log*
 .env
 .env.example
 !.env.example
+public/reference-gallery

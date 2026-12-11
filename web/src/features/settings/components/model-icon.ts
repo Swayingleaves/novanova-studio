@@ -12,6 +12,7 @@ export function resolveModelIcon(model: string, apiFormat?: ApiCallFormat): stri
     if (apiFormat === "agnes") return "/icons/agnes.svg";
     if (apiFormat === "seedance") return "/icons/bytedance.svg";
     if (apiFormat === "minimax") return "/icons/minimax.svg";
+    if (apiFormat === "dashscope") return "/icons/qwen.svg";
 
     const name = model.toLowerCase();
     if (name.includes("qwen") || /(?:^|[^a-z0-9])wan(?:x)?(?=$|[^a-z0-9]|\d)/.test(name)) return "/icons/qwen.svg";

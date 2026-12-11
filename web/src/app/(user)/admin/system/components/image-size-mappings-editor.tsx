@@ -43,7 +43,7 @@ export function ImageSizeMappingsEditor({ value, onChange }: { value: ImageSizeM
                         size="small"
                         rowKey="ratio"
                         pagination={false}
-                        scroll={{ x: 500, y: 360 }}
+                        scroll={{ x: 620, y: 360 }}
                         dataSource={ratios.map((ratio) => ({ ratio }))}
                         columns={[
                             { title: translate("generation.aspectRatio"), dataIndex: "ratio", width: 70 },

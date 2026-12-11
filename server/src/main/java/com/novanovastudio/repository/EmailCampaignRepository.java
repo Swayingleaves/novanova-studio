@@ -338,6 +338,34 @@ public class EmailCampaignRepository {
     }
 
     /**
+     * 将指定群发任务中状态为 failed 的收件记录重新置回 queued，并同步恢复已完成或已取消的任务为 queued 以便派发器继续消费。
+     *
+     * @param campaignId 群发任务主键
+     * @param deliveryId 可选单条发送记录主键；为空时重试该任务全部失败记录
+     * @return Mono<Long> 本次重新入队的记录条数
+     */
+    public Mono<Long> retryFailedDeliveries(long campaignId, Long deliveryId) {
+        String sql = "UPDATE email_deliveries SET status = 'queued', error_message = NULL, started_at = NULL, finished_at = NULL "
+                + "WHERE campaign_id = :campaignId AND status = 'failed'"
+                + (deliveryId == null ? "" : " AND id = :deliveryId");
+        var query = databaseClient.sql(sql).bind("campaignId", campaignId);
+        if (deliveryId != null) {
+            query = query.bind("deliveryId", deliveryId);
+        }
+        return query.fetch().rowsUpdated()
+                .flatMap(retriedCount -> {
+                    if (retriedCount == null || retriedCount <= 0) {
+                        return Mono.just(0L);
+                    }
+                    return databaseClient.sql("UPDATE email_campaigns SET status = 'queued', finished_at = NULL WHERE id = :campaignId AND status IN ('completed', 'cancelled')")
+                            .bind("campaignId", campaignId)
+                            .fetch()
+                            .rowsUpdated()
+                            .thenReturn(retriedCount);
+                });
+    }
+
+    /**
      * @param row 数据库任务汇总行
      * @return 管理页面任务汇总
      */

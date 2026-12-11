@@ -1,6 +1,6 @@
 import { translateMessage as translate } from "@/features/locale/translate";
 
-export const IMAGE_RESOLUTIONS = ["1K", "2K", "4K"] as const;
+export const IMAGE_RESOLUTIONS = ["1K", "2K", "4K", "8K"] as const;
 export type ImageResolution = (typeof IMAGE_RESOLUTIONS)[number];
 export type ImageSizeMappings = Record<string, Partial<Record<ImageResolution, string>>>;
 

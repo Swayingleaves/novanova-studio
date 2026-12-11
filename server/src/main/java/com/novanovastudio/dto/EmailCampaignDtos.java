@@ -53,6 +53,22 @@ public final class EmailCampaignDtos {
     public record CampaignRequest(@NotNull @Positive Long campaignId) { }
 
     /**
+     * 重试发送失败记录请求。
+     *
+     * @param campaignId 群发任务主键
+     * @param deliveryId 可选单条发送记录主键；为空时重试该任务全部发送失败记录
+     */
+    public record RetryFailedRequest(@NotNull @Positive Long campaignId, @Positive Long deliveryId) { }
+
+    /**
+     * 重试发送失败记录结果。
+     *
+     * @param retriedCount 本次重新入队的失败记录条数
+     * @param campaign 更新后的任务汇总
+     */
+    public record RetryResult(long retriedCount, Campaign campaign) { }
+
+    /**
      * @param configured 邮件连接与发件人配置是否齐全
      * @param fromEmail 发件人邮箱
      * @param fromName 发件人名称

@@ -4,13 +4,14 @@ import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, App, Button, Checkbox, Descriptions, Drawer, Form, Input, InputNumber, Modal, Radio, Select, Skeleton, Table, Tabs, Tag, type TableProps } from "antd";
-import { Copy, MailPlus, RefreshCw, Send, Settings } from "lucide-react";
+import { Copy, MailPlus, RefreshCw, RotateCcw, Send, Settings } from "lucide-react";
 import { useCopyRichText } from "@/shared/hooks/use-copy-rich-text";
 import { uploadImage } from "@/features/storage/services/image-storage";
+import { emailHtmlToMarkdown, stripEmailInlineStyles } from "./email-editor-extensions";
 import {
     cancelEmailCampaign, createEmailCampaign, getEmailCampaign, getEmailCampaignDetail, getEmailCampaignSettings,
     getEmailServiceSettings, listEmailCampaigns, listEmailDeliveries, listEmailRecipientUsers, listEmailDomains, previewEmailCampaignContent,
-    updateEmailServiceSettings,
+    retryFailedEmailDeliveries, updateEmailServiceSettings,
     type CreateEmailCampaign, type EmailCampaign, type EmailDelivery, type EmailDeliveryStatus, type EmailRecipientUser, type UpdateEmailServiceSettings,
 } from "@/services/api/email-campaigns";
 
@@ -61,6 +62,8 @@ export function EmailCampaignManagement() {
     const [selectedCampaignId, setSelectedCampaignId] = useState<number | null>(null);
     const [deliveryPage, setDeliveryPage] = useState(1);
     const [deliveryStatus, setDeliveryStatus] = useState<EmailDeliveryStatus>();
+    const [retryingAllFailed, setRetryingAllFailed] = useState(false);
+    const [retryingDeliveryId, setRetryingDeliveryId] = useState<number | null>(null);
     const requestIdentity = useRef<{ signature: string; requestId: string } | null>(null);
     const recipientMode = Form.useWatch("recipientMode", form);
     const bodyHtml = Form.useWatch("bodyHtml", form) || "";
@@ -232,6 +235,42 @@ export function EmailCampaignManagement() {
         },
     });
 
+    /** 重试当前任务单条发送失败记录。 */
+    const retrySingleDelivery = async (delivery: EmailDelivery) => {
+        if (selectedCampaignId === null || retryingAllFailed || retryingDeliveryId !== null || !settings?.configured) return;
+        setRetryingDeliveryId(delivery.id);
+        try {
+            const result = await retryFailedEmailDeliveries(selectedCampaignId, delivery.id);
+            message.success(`已将 ${result.retriedCount} 条失败记录重新加入发送队列`);
+            refresh();
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "重试发送失败");
+        } finally {
+            setRetryingDeliveryId(null);
+        }
+    };
+
+    /** 一键重试当前任务全部发送失败记录。 */
+    const retryAllFailedDeliveries = (campaign: EmailCampaign) => modal.confirm({
+        title: "重试全部失败邮件？",
+        content: `将当前任务中 ${campaign.failedCount} 条“发送失败”的记录重新加入发送队列并按发件配置派发，已发送成功的记录不会重复发送。`,
+        okText: "确认重试",
+        cancelText: "取消",
+        onOk: async () => {
+            setRetryingAllFailed(true);
+            try {
+                const result = await retryFailedEmailDeliveries(campaign.id);
+                message.success(`已将 ${result.retriedCount} 条失败记录重新加入发送队列`);
+                refresh();
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "重试失败记录出错");
+                throw error;
+            } finally {
+                setRetryingAllFailed(false);
+            }
+        },
+    });
+
     const columns: TableProps<EmailCampaign>["columns"] = [
         { title: "邮件主题", dataIndex: "subject", width: 260, ellipsis: true },
         { title: "收件范围", width: 140, render: (_, campaign) => `${campaign.recipientMode === "all" ? "全部有邮箱用户" : "指定用户"} · ${campaign.recipientCount}人` },
@@ -245,6 +284,26 @@ export function EmailCampaignManagement() {
         { title: "发送状态", width: 155, render: (_, delivery) => <Tag color={delivery.status === "sent" ? "success" : delivery.status === "failed" ? "error" : delivery.status === "unknown" ? "warning" : "default"}>{deliveryLabels[delivery.status]}</Tag> },
         { title: "结果说明", dataIndex: "errorMessage", width: 280, render: value => value || "—" },
         { title: "处理时间", width: 175, render: (_, delivery) => formatTime(delivery.finishedAt || delivery.startedAt) },
+        {
+            title: "操作",
+            width: 90,
+            fixed: "right",
+            render: (_, delivery) =>
+                delivery.status === "failed" ? (
+                    <Button
+                        size="small"
+                        type="link"
+                        icon={<RotateCcw size={13} aria-hidden="true" />}
+                        loading={retryingDeliveryId === delivery.id}
+                        disabled={!settings?.configured || retryingAllFailed || (retryingDeliveryId !== null && retryingDeliveryId !== delivery.id)}
+                        onClick={() => void retrySingleDelivery(delivery)}
+                    >
+                        重试
+                    </Button>
+                ) : (
+                    "—"
+                ),
+        },
     ];
     const detailCampaign = summaryQuery.data || detailQuery.data?.campaign;
 
@@ -353,13 +412,28 @@ export function EmailCampaignManagement() {
                     ]} />
                     <Tabs items={[
                         { key: "records", label: "收件人状态", children: <div className="space-y-4">
-                            <div className="flex flex-wrap items-center justify-between gap-3"><Select allowClear placeholder="全部发送状态" aria-label="筛选发送状态" className="w-48" value={deliveryStatus} options={Object.entries(deliveryLabels).map(([value, label]) => ({ value, label }))} onChange={value => { setDeliveryStatus(value); setDeliveryPage(1); }} /><Button icon={<RefreshCw size={16} aria-hidden="true" />} onClick={refresh}>刷新</Button></div>
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                                <Select allowClear placeholder="全部发送状态" aria-label="筛选发送状态" className="w-48" value={deliveryStatus} options={Object.entries(deliveryLabels).map(([value, label]) => ({ value, label }))} onChange={value => { setDeliveryStatus(value); setDeliveryPage(1); }} />
+                                <div className="flex items-center gap-2">
+                                    {detailCampaign.failedCount > 0 ? (
+                                        <Button
+                                            icon={<RotateCcw size={15} aria-hidden="true" />}
+                                            loading={retryingAllFailed}
+                                            disabled={!settings?.configured || retryingDeliveryId !== null}
+                                            onClick={() => retryAllFailedDeliveries(detailCampaign)}
+                                        >
+                                            {`重试失败（${detailCampaign.failedCount}）`}
+                                        </Button>
+                                    ) : null}
+                                    <Button icon={<RefreshCw size={16} aria-hidden="true" />} onClick={refresh}>刷新</Button>
+                                </div>
+                            </div>
                             {deliveriesQuery.isError && <Alert type="error" title="收件人记录加载失败" action={<Button onClick={() => void deliveriesQuery.refetch()}>重试</Button>} />}
                             <Table<EmailDelivery> rowKey="id" size="small" tableLayout="fixed" columns={deliveryColumns} dataSource={deliveriesQuery.data?.deliveries || []} loading={deliveriesQuery.isPending} scroll={{ x: 820 }} pagination={{ current: deliveryPage, pageSize: 20, total: deliveriesQuery.data?.total || 0, showSizeChanger: false, onChange: setDeliveryPage }} />
                         </div> },
                         { key: "content", label: "邮件内容", children: <div className="space-y-3">
                             <div className="flex justify-end"><Button icon={<Copy size={16} aria-hidden="true" />} disabled={!detailQuery.data?.bodyHtml}
-                                onClick={() => detailQuery.data && void copyRichText(detailQuery.data.bodyHtml)}>复制邮件内容</Button></div>
+                                onClick={() => detailQuery.data && void copyRichText(stripEmailInlineStyles(detailQuery.data.bodyHtml), emailHtmlToMarkdown(detailQuery.data.bodyHtml))}>复制邮件内容</Button></div>
                             <iframe title="已发送邮件内容" sandbox="" className="h-[500px] w-full rounded-lg border border-[var(--studio-line)]" srcDoc={previewDocument(detailQuery.data.documentHtml)} />
                         </div> },
                     ]} />

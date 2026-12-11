@@ -13,6 +13,7 @@ import { Bot, Check, Copy, ExternalLink, ImagePlus, Layers, Plus, RefreshCw, Spa
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { estimateComicDramaGeneration, listComicDramaAssetVersions, readComicDramaMediaUrl } from "@/services/api/comic-drama";
+import { IMAGE_RESOLUTIONS } from "@/features/generation/lib/image-size-mappings";
 import { AssetFormDrawer } from "./asset-form-drawer";
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
 import { assetImageShapeHint, defaultAssetGenSize, getAssetGenSizeOptions } from "../lib/asset-image-options";
@@ -861,11 +862,7 @@ export function StageAssets() {
                                         setGenResolution(val);
                                         rememberSingleAssetSettings({ resolution: val });
                                     }}
-                                    options={[
-                                        { value: "1K", label: "1K" },
-                                        { value: "2K", label: "2K" },
-                                        { value: "4K", label: "4K" },
-                                    ]}
+                                    options={IMAGE_RESOLUTIONS.map((value) => ({ value, label: value }))}
                                 />
                             </div>
                             <div>
