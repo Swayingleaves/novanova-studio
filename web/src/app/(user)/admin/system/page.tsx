@@ -178,6 +178,7 @@ export default function AdminSystemPage() {
                 { key: "configuration:models", label: translate("appShell.myModels"), tab: "configuration", sub: "models" },
                 { key: "configuration:credits", label: translate("appShell.creditSettings"), tab: "configuration", sub: "credits" },
                 { key: "configuration:creditProducts", label: translate("credits.creditProducts"), tab: "configuration", sub: "creditProducts" },
+                ...(!team ? [{ key: "configuration:imagePasses", label: "生图畅享卡", tab: "configuration", sub: "imagePasses" }] : []),
                 { key: "configuration:invitationReward", label: translate("appShell.referralReward"), tab: "configuration", sub: "invitationReward" },
                 { key: "configuration:checkIn", label: translate("appShell.checkInCredits"), tab: "configuration", sub: "checkIn" },
                 { key: "configuration:firstPurchaseBonus", label: translate("appShell.firstPurchaseBonus"), tab: "configuration", sub: "firstPurchaseBonus" },

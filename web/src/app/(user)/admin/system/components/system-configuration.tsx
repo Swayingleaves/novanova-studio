@@ -115,7 +115,7 @@ import {
 } from "./footer-link-groups-editor";
 import { useVideoExportSettingsStore } from "@/features/comic-drama/stores/use-video-export-settings-store";
 
-export type ConfigurationTabKey = "channels" | "models" | "credits" | "creditProducts" | "invitationReward" | "checkIn" | "firstPurchaseBonus" | "objectStorage" | "timeouts" | "modelStats" | "community" | "externalLink" | "videoExport" | "clientDownload" | "creditStore" | "headerFooter";
+export type ConfigurationTabKey = "channels" | "models" | "credits" | "creditProducts" | "imagePasses" | "invitationReward" | "checkIn" | "firstPurchaseBonus" | "objectStorage" | "timeouts" | "modelStats" | "community" | "externalLink" | "videoExport" | "clientDownload" | "creditStore" | "headerFooter";
 
 const isValidHttpUrl = (value: string) => {
     try {
@@ -2813,7 +2813,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                 </Form>
                             ),
                         },
-                    ].filter((item) => !team || !["credits", "creditProducts", "invitationReward", "checkIn", "firstPurchaseBonus", "community", "externalLink", "timeouts", "modelStats", "videoExport", "clientDownload", "creditStore", "headerFooter"].includes(item.key))}
+                    ].filter((item) => !team || !["credits", "creditProducts", "imagePasses", "invitationReward", "checkIn", "firstPurchaseBonus", "community", "externalLink", "timeouts", "modelStats", "videoExport", "clientDownload", "creditStore", "headerFooter"].includes(item.key))}
                 />
             )}
             {modelPicker && modelPickerGroup ? (

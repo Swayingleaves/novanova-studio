@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { App, Button, Empty, Form, Input, InputNumber, Modal, Select, Switch, Tabs, Table, Tag } from "antd";
 import { Ban, CalendarPlus, Gift, Pencil, Plus, Search, Sparkles } from "lucide-react";
 import { creditText, type CreditAmount } from "@/shared/lib/credit-amounts";
-import { formatImagePassScopeSummary } from "@/features/credits/image-pass";
+import { formatImagePassBriefScope, partitionImagePassAllowedModels } from "@/features/credits/image-pass";
+import { ImagePassRuleModal, type ImagePassRuleDetail } from "@/features/credits/image-pass-rule-modal";
 import { modelOptionLabelWithRealName, selectableModelsByCapability, useConfigStore } from "@/features/settings/stores/use-config-store";
 import { formatCreditTime } from "@/app/(user)/credits/credit-page-utils";
 import {
@@ -66,6 +67,7 @@ const PASS_STATUS_META: Record<string, { color: string; label: string }> = {
  */
 export function ImagePassManagement() {
     const { message, modal } = App.useApp();
+    const configHydrated = useConfigStore((state) => state.hydrated);
     const config = useConfigStore((state) => state.config);
     const [activeSubTab, setActiveSubTab] = useState<"products" | "userPasses">("products");
 
@@ -91,6 +93,7 @@ export function ImagePassManagement() {
     const [extendForm] = Form.useForm<ExtendFormValues>();
     const [extendingPass, setExtendingPass] = useState<ServerAdminUserImagePassItem | null>(null);
     const [extendSaving, setExtendSaving] = useState(false);
+    const [ruleDetail, setRuleDetail] = useState<ImagePassRuleDetail | null>(null);
 
     const productsQuery = useQuery({
         queryKey: ["admin-image-pass-products"],
@@ -115,12 +118,30 @@ export function ImagePassManagement() {
         enabled: grantModalOpen,
     });
 
+    const availableImageModels = useMemo(
+        () => (configHydrated ? selectableModelsByCapability(config, "image") : undefined),
+        [configHydrated, config],
+    );
+    const availableModelSet = useMemo(() => new Set(availableImageModels || []), [availableImageModels]);
     const imageModelOptions = selectableModelsByCapability(config, "image").map((model) => ({
         value: model,
         label: modelOptionLabelWithRealName(config, model),
     }));
-
-    const modelLabelResolver = (model: string) => modelOptionLabelWithRealName(config, model);
+    const selectedAllowedModels = Form.useWatch("allowedModels", productForm) || [];
+    const unavailableSelectedModels = useMemo(
+        () => (configHydrated ? selectedAllowedModels.filter((model) => Boolean(model) && !availableModelSet.has(model)) : []),
+        [configHydrated, selectedAllowedModels, availableModelSet],
+    );
+    const selectModelOptions = useMemo(
+        () => [
+            ...imageModelOptions,
+            ...unavailableSelectedModels.map((model) => ({
+                value: model,
+                label: `${modelOptionLabelWithRealName(config, model)}（已下线）`,
+            })),
+        ],
+        [imageModelOptions, unavailableSelectedModels, config],
+    );
 
     const openCreateProduct = () => {
         setEditingProduct(null);
@@ -334,12 +355,38 @@ export function ImagePassManagement() {
                                         {
                                             title: "适用范围",
                                             key: "scope",
-                                            width: 240,
-                                            render: (_, record) => (
-                                                <span className="text-xs text-[var(--studio-muted)]">
-                                                    {formatImagePassScopeSummary(record, modelLabelResolver)}
-                                                </span>
-                                            ),
+                                            width: 260,
+                                            render: (_, record) => {
+                                                const partitioned = partitionImagePassAllowedModels(record.allowedModels, availableImageModels);
+                                                return (
+                                                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--studio-muted)]">
+                                                        <span>{formatImagePassBriefScope(record, availableImageModels)}</span>
+                                                        {partitioned.unavailableModels.length > 0 ? (
+                                                            <Tag color="warning" className="m-0">
+                                                                含 {partitioned.unavailableModels.length} 个已下线
+                                                            </Tag>
+                                                        ) : null}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                setRuleDetail({
+                                                                    name: record.name,
+                                                                    description: record.description,
+                                                                    priceAmount: record.priceAmount,
+                                                                    durationDays: record.durationDays,
+                                                                    dailyLimit: record.dailyLimit,
+                                                                    allowedModels: record.allowedModels,
+                                                                    maxResolution: record.maxResolution,
+                                                                    bonusCredits: record.bonusCredits,
+                                                                })
+                                                            }
+                                                            className="cursor-pointer text-xs! font-medium text-[var(--studio-action)]! hover:underline"
+                                                        >
+                                                            查看详情
+                                                        </button>
+                                                    </div>
+                                                );
+                                            },
                                         },
                                         {
                                             title: "附赠积分",
@@ -465,12 +512,37 @@ export function ImagePassManagement() {
                                         {
                                             title: "适用范围",
                                             key: "scope",
-                                            width: 210,
-                                            render: (_, record) => (
-                                                <span className="text-xs text-[var(--studio-muted)]">
-                                                    {formatImagePassScopeSummary(record, modelLabelResolver)}
-                                                </span>
-                                            ),
+                                            width: 250,
+                                            render: (_, record) => {
+                                                const partitioned = partitionImagePassAllowedModels(record.allowedModels, availableImageModels);
+                                                return (
+                                                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--studio-muted)]">
+                                                        <span>{formatImagePassBriefScope(record, availableImageModels)}</span>
+                                                        {partitioned.unavailableModels.length > 0 ? (
+                                                            <Tag color="warning" className="m-0">
+                                                                含 {partitioned.unavailableModels.length} 个已下线
+                                                            </Tag>
+                                                        ) : null}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                setRuleDetail({
+                                                                    name: record.productName,
+                                                                    dailyLimit: record.dailyLimit,
+                                                                    usedToday: record.usedToday,
+                                                                    remainingToday: Math.max(0, record.dailyLimit - record.usedToday),
+                                                                    allowedModels: record.allowedModels,
+                                                                    maxResolution: record.maxResolution,
+                                                                    expiresAt: record.expiresAt,
+                                                                })
+                                                            }
+                                                            className="cursor-pointer text-xs! font-medium text-[var(--studio-action)]! hover:underline"
+                                                        >
+                                                            查看详情
+                                                        </button>
+                                                    </div>
+                                                );
+                                            },
                                         },
                                         {
                                             title: "状态",
@@ -560,14 +632,36 @@ export function ImagePassManagement() {
                         </Form.Item>
                     </div>
                     <div className="grid gap-4 md:grid-cols-2">
-                        <Form.Item name="allowedModels" label="适用图片模型（留空表示全部）">
+                        <Form.Item
+                            name="allowedModels"
+                            label="适用图片模型（留空表示全部）"
+                            extra={
+                                unavailableSelectedModels.length > 0 ? (
+                                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-500">
+                                        <span>当前包含 {unavailableSelectedModels.length} 个已下线模型</span>
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                productForm.setFieldValue(
+                                                    "allowedModels",
+                                                    selectedAllowedModels.filter((item) => availableModelSet.has(item)),
+                                                )
+                                            }
+                                            className="cursor-pointer text-xs! font-medium text-[var(--studio-action)]! hover:underline"
+                                        >
+                                            一键清理已下线模型
+                                        </button>
+                                    </div>
+                                ) : undefined
+                            }
+                        >
                             <Select
                                 mode="multiple"
                                 allowClear
                                 showSearch
                                 optionFilterProp="label"
                                 placeholder="留空表示适用所有图片模型"
-                                options={imageModelOptions}
+                                options={selectModelOptions}
                                 className="w-full!"
                             />
                         </Form.Item>
@@ -650,6 +744,13 @@ export function ImagePassManagement() {
                     </Form.Item>
                 </Form>
             </Modal>
+
+            <ImagePassRuleModal
+                open={Boolean(ruleDetail)}
+                detail={ruleDetail}
+                showUnavailableModels
+                onClose={() => setRuleDetail(null)}
+            />
         </div>
     );
 }

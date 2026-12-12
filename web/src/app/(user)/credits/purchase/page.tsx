@@ -5,16 +5,17 @@ import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import { useTranslation } from "@/features/locale/use-translation";
 
 import { Alert, App, Button, Empty, Modal, QRCode, Skeleton, Tag } from "antd";
-import { ArrowLeft, CheckCircle2, Clock, ExternalLink, Gift, LoaderCircle, QrCode, ScanLine, ShoppingCart, Sparkles, Ticket, XCircle } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Clock, ExternalLink, Gift, Info, LoaderCircle, QrCode, ScanLine, ShoppingCart, Sparkles, Ticket, XCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { acknowledgeFirstPurchaseBonus, cancelCreditOrder, createCreditPurchaseOrder, createImagePassOrder, getCreditPurchaseOrderStatus, getCreditPurchasePayment, getCurrentUserInfo, getFirstPurchaseBonusStatus, listCreditProducts, listImagePassProducts } from "@/services/api/server";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { firstPurchaseBonusCredits, firstPurchaseBonusYuan, firstPurchaseEffectiveBonus, firstPurchaseTotalCredits, isExactBonusYuan } from "@/features/credits/first-purchase-bonus";
-import { formatImagePassScopeSummary } from "@/features/credits/image-pass";
+import { formatImagePassBriefScope, partitionImagePassAllowedModels } from "@/features/credits/image-pass";
+import { ImagePassRuleModal, type ImagePassRuleDetail } from "@/features/credits/image-pass-rule-modal";
 import { invalidateMyImagePass, useMyImagePass } from "@/features/credits/use-my-image-pass";
-import { modelOptionLabel, useConfigStore } from "@/features/settings/stores/use-config-store";
+import { selectableModelsByCapability, useConfigStore, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { useSpaceBrand } from "@/features/team/use-space-brand";
 import Link, { useSearchParams } from "@/shared/lib/team-navigation";
 import { cn } from "@/shared/lib/utils";
@@ -61,8 +62,18 @@ export default function CreditPurchasePage() {
         void useSiteSettingsStore.getState().refresh();
     }, []);
     const queryClient = useQueryClient();
-    const modelConfig = useConfigStore((state) => state.config);
+    const configHydrated = useConfigStore((state) => state.hydrated);
+    const modelConfig = useEffectiveConfig();
+    const availableImageModels = useMemo(
+        () => (configHydrated ? selectableModelsByCapability(modelConfig, "image") : undefined),
+        [configHydrated, modelConfig],
+    );
+    const isImagePassUnavailable = (passProduct: { allowedModels?: string[] | null }) => {
+        const partitioned = partitionImagePassAllowedModels(passProduct.allowedModels, availableImageModels);
+        return !partitioned.unlimited && partitioned.activeModels.length === 0;
+    };
     const [selectedChoice, setSelectedChoice] = useState<{ kind: "credit" | "image_pass"; id: number } | null>(null);
+    const [ruleModalDetail, setRuleModalDetail] = useState<ImagePassRuleDetail | null>(null);
     const [paymentMethod, setPaymentMethod] = useState<"alipay" | "wechat">("alipay");
     const [orderPaymentMethod, setOrderPaymentMethod] = useState("alipay");
     const submittingRef = useRef(false);
@@ -144,10 +155,16 @@ export default function CreditPurchasePage() {
         if (selectedChoice !== null) return;
         if (products.length) {
             setSelectedChoice({ kind: "credit", id: products[0].id });
-        } else if (imagePassProducts.length) {
-            setSelectedChoice({ kind: "image_pass", id: imagePassProducts[0].id });
+        } else {
+            const firstAvailablePass = imagePassProducts.find((item) => {
+                const blocked = Boolean(myPass?.hasActivePass && myPass.productId !== item.id);
+                return !blocked && !isImagePassUnavailable(item);
+            });
+            if (firstAvailablePass) {
+                setSelectedChoice({ kind: "image_pass", id: firstAvailablePass.id });
+            }
         }
-    }, [products, imagePassProducts, selectedChoice]);
+    }, [products, imagePassProducts, selectedChoice, myPass, availableImageModels]);
 
     useEffect(() => {
         const returnedOrderNo = searchParams.get("orderNo") || "";
@@ -211,6 +228,7 @@ export default function CreditPurchasePage() {
     const submitOrder = async () => {
         if (submittingRef.current) return;
         if (!selectedProduct && !selectedImagePassProduct) return;
+        if (selectedImagePassProduct && isImagePassUnavailable(selectedImagePassProduct)) return;
         submittingRef.current = true;
         setSubmitting(true);
         try {
@@ -444,6 +462,24 @@ export default function CreditPurchasePage() {
                                     <span className="font-semibold">当前生效：{myPass.productName}</span>
                                     <span>· 今日剩余 {myPass.remainingToday} / {myPass.dailyLimit} 张</span>
                                     {myPass.expiresAt ? <span>· 到期 {new Date(myPass.expiresAt).toLocaleDateString("zh-CN")}</span> : null}
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            setRuleModalDetail({
+                                                name: myPass.productName || "生图畅享卡",
+                                                dailyLimit: myPass.dailyLimit,
+                                                usedToday: myPass.usedToday,
+                                                remainingToday: myPass.remainingToday,
+                                                allowedModels: myPass.allowedModels,
+                                                maxResolution: myPass.maxResolution,
+                                                expiresAt: myPass.expiresAt,
+                                            })
+                                        }
+                                        className="ml-1 inline-flex cursor-pointer items-center gap-1 text-xs! font-medium text-[var(--studio-action)]! hover:underline"
+                                    >
+                                        <Info className="size-3.5" aria-hidden />
+                                        规则详情
+                                    </button>
                                 </div>
                             ) : null}
                         </div>
@@ -453,61 +489,94 @@ export default function CreditPurchasePage() {
                                     const selected = selectedChoice?.kind === "image_pass" && selectedChoice.id === passProduct.id;
                                     const isRenewal = Boolean(myPass?.hasActivePass && myPass.productId === passProduct.id);
                                     const blockedByOtherActive = Boolean(myPass?.hasActivePass && myPass.productId !== passProduct.id);
+                                    const noAvailableModels = isImagePassUnavailable(passProduct);
+                                    const cardDisabled = blockedByOtherActive || noAvailableModels;
                                     const giftCredits = creditAmount(passProduct.bonusCredits || 0);
-                                    const scopeSummary = formatImagePassScopeSummary(
-                                        passProduct,
-                                        (modelKey) => modelOptionLabel(modelConfig, modelKey),
-                                    );
+                                    const briefScope = formatImagePassBriefScope(passProduct, availableImageModels);
                                     return (
-                                        <button
+                                        <div
                                             key={passProduct.id}
-                                            type="button"
-                                            disabled={blockedByOtherActive}
+                                            role="button"
+                                            tabIndex={cardDisabled ? -1 : 0}
+                                            aria-disabled={cardDisabled}
                                             aria-pressed={selected}
-                                            onClick={() => setSelectedChoice({ kind: "image_pass", id: passProduct.id })}
+                                            onClick={() => {
+                                                if (!cardDisabled) {
+                                                    setSelectedChoice({ kind: "image_pass", id: passProduct.id });
+                                                }
+                                            }}
+                                            onKeyDown={(event) => {
+                                                if (event.target !== event.currentTarget || cardDisabled) return;
+                                                if (event.key === "Enter" || event.key === " ") {
+                                                    event.preventDefault();
+                                                    setSelectedChoice({ kind: "image_pass", id: passProduct.id });
+                                                }
+                                            }}
                                             className={cn(
                                                 "group relative flex min-h-[200px] flex-col overflow-visible rounded-[20px] border-2 p-6 pt-7 text-left transition duration-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--studio-action)]",
-                                                blockedByOtherActive
+                                                cardDisabled
                                                     ? "cursor-not-allowed border-[var(--studio-line)] bg-[var(--studio-surface)] opacity-60"
                                                     : selected
-                                                      ? "border-[var(--studio-action)] bg-[var(--studio-surface-soft)] shadow-[0_0_0_1px_var(--studio-action),0_0_28px_color-mix(in_srgb,var(--studio-action)_38%,transparent)]"
-                                                      : "border-[var(--studio-line-strong)] bg-[var(--studio-surface)] hover:border-[var(--studio-action)] hover:shadow-[0_0_22px_color-mix(in_srgb,var(--studio-action)_24%,transparent)]",
+                                                      ? "cursor-pointer border-[var(--studio-action)] bg-[var(--studio-surface-soft)] shadow-[0_0_0_1px_var(--studio-action),0_0_28px_color-mix(in_srgb,var(--studio-action)_38%,transparent)]"
+                                                      : "cursor-pointer border-[var(--studio-line-strong)] bg-[var(--studio-surface)] hover:border-[var(--studio-action)] hover:shadow-[0_0_22px_color-mix(in_srgb,var(--studio-action)_24%,transparent)]",
                                             )}
                                         >
                                             {isRenewal ? (
-                                                <span className="absolute -top-3.5 right-4 z-10 inline-flex items-center gap-1 rounded-full border border-[var(--studio-action)] bg-[var(--studio-action)] px-3.5 py-1 text-xs! font-semibold text-[var(--studio-action-foreground)]!">
+                                                <span className="absolute -top-3.5 right-4 z-10 inline-flex items-center gap-1 rounded-full border border-[var(--studio-action)] bg-[var(--studio-action)] px-3.5 py-1 text-xs font-semibold text-[var(--studio-action-foreground)]">
                                                     续费顺延 +{passProduct.durationDays} 天
                                                 </span>
                                             ) : giftCredits.gt(0) ? (
-                                                <span className="absolute -top-3.5 right-4 z-10 inline-flex items-center gap-1 rounded-full border border-[var(--studio-action)] bg-[var(--studio-action)] px-3.5 py-1 text-xs! font-semibold text-[var(--studio-action-foreground)]!">
+                                                <span className="absolute -top-3.5 right-4 z-10 inline-flex items-center gap-1 rounded-full border border-[var(--studio-action)] bg-[var(--studio-action)] px-3.5 py-1 text-xs font-semibold text-[var(--studio-action-foreground)]">
                                                     <Gift className="size-3.5" aria-hidden />
                                                     附赠 {creditText(giftCredits)} 积分
                                                 </span>
                                             ) : null}
                                             <div className="flex items-start justify-between gap-3">
                                                 <div>
-                                                    <div className="text-lg! font-bold text-[var(--studio-ink)]!">{passProduct.name}</div>
-                                                    <div className="mt-1 text-sm! text-[var(--studio-muted)]!">
+                                                    <div className="text-lg font-bold text-[var(--studio-ink)]">{passProduct.name}</div>
+                                                    <div className="mt-1 text-sm text-[var(--studio-muted)]">
                                                         有效期 {passProduct.durationDays} 天 · 每日上限 {passProduct.dailyLimit} 张
                                                     </div>
                                                 </div>
-                                                {selected ? <CheckCircle2 className="mt-1 size-5 shrink-0 text-[var(--studio-action)]" aria-label={translate("credits.selected")} /> : null}
+                                                {selected && !cardDisabled ? <CheckCircle2 className="mt-1 size-5 shrink-0 text-[var(--studio-action)]" aria-label={translate("credits.selected")} /> : null}
                                             </div>
                                             {passProduct.description ? (
-                                                <p className="mt-3 line-clamp-2 text-xs! leading-5 text-[var(--studio-muted)]!">
+                                                <p className="mt-3 line-clamp-2 text-xs leading-5 text-[var(--studio-muted)]">
                                                     {passProduct.description}
                                                 </p>
                                             ) : null}
-                                            <div className="mt-3 text-xs! text-[var(--studio-text)]!">
-                                                适用范围：{scopeSummary}
+                                            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--studio-text)]">
+                                                <span>适用范围：{briefScope}</span>
+                                                <button
+                                                    type="button"
+                                                    onClick={(event) => {
+                                                        event.stopPropagation();
+                                                        setRuleModalDetail({
+                                                            name: passProduct.name,
+                                                            description: passProduct.description,
+                                                            priceAmount: passProduct.priceAmount,
+                                                            durationDays: passProduct.durationDays,
+                                                            dailyLimit: passProduct.dailyLimit,
+                                                            allowedModels: passProduct.allowedModels,
+                                                            maxResolution: passProduct.maxResolution,
+                                                            bonusCredits: passProduct.bonusCredits,
+                                                        });
+                                                    }}
+                                                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-xs! font-medium text-[var(--studio-action)]! hover:underline"
+                                                >
+                                                    <Info className="size-3.5" aria-hidden />
+                                                    规则详情
+                                                </button>
                                             </div>
                                             <div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-4">
-                                                <span className="text-2xl! font-bold tabular-nums text-[var(--studio-action)]!">¥ {passProduct.priceAmount}</span>
-                                                {blockedByOtherActive ? (
-                                                    <span className="text-xs! text-[var(--studio-muted)]!">当前卡到期后可更换</span>
+                                                <span className="text-2xl font-bold tabular-nums text-[var(--studio-action)]">¥ {passProduct.priceAmount}</span>
+                                                {noAvailableModels ? (
+                                                    <span className="text-xs text-[var(--studio-muted)]">适用模型暂不可用</span>
+                                                ) : blockedByOtherActive ? (
+                                                    <span className="text-xs text-[var(--studio-muted)]">当前卡到期后可更换</span>
                                                 ) : null}
                                             </div>
-                                        </button>
+                                        </div>
                                     );
                                 })}
                             </div>
@@ -563,7 +632,14 @@ export default function CreditPurchasePage() {
                                     })
                                   : translate("credits.selectProductFirst")}
                         </div>
-                        <Button type="primary" size="large" disabled={(!selectedProduct && !selectedImagePassProduct) || submitting} loading={submitting} icon={submitting ? <LoaderCircle className="size-4" /> : <ShoppingCart className="size-4" />} onClick={() => void submitOrder()}>
+                        <Button
+                            type="primary"
+                            size="large"
+                            disabled={(!selectedProduct && !selectedImagePassProduct) || Boolean(selectedImagePassProduct && isImagePassUnavailable(selectedImagePassProduct)) || submitting}
+                            loading={submitting}
+                            icon={submitting ? <LoaderCircle className="size-4" /> : <ShoppingCart className="size-4" />}
+                            onClick={() => void submitOrder()}
+                        >
                             {translate("credits.goToPay")}
                         </Button>
                     </div>
@@ -692,6 +768,12 @@ export default function CreditPurchasePage() {
                         }}
                     />
                 ) : null}
+
+                <ImagePassRuleModal
+                    open={Boolean(ruleModalDetail)}
+                    detail={ruleModalDetail}
+                    onClose={() => setRuleModalDetail(null)}
+                />
             </div>
         </main>
     );

@@ -55,6 +55,48 @@ export function isImagePassCoveringRequest(
     return true;
 }
 
+/** 按当前可用模型列表拆分畅享卡配置的适用模型，过滤已删除/下线的模型。 */
+export type PartitionedImagePassModels = {
+    /** 未限制具体模型（对全部可用图片模型生效）。 */
+    unlimited: boolean;
+    /** 当前仍在线可用的适用模型。 */
+    activeModels: string[];
+    /** 原配置中存在、但当前已删除或不可用的模型。 */
+    unavailableModels: string[];
+};
+
+/** 拆分畅享卡的适用模型为「当前可用」与「已下线」。availableModels 未就绪时不判定下线。 */
+export function partitionImagePassAllowedModels(
+    allowedModels?: string[] | null,
+    availableModels?: readonly string[] | null,
+): PartitionedImagePassModels {
+    const configured: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of allowedModels || []) {
+        const model = raw?.trim();
+        if (!model || seen.has(model)) continue;
+        seen.add(model);
+        configured.push(model);
+    }
+    if (configured.length === 0) {
+        return { unlimited: true, activeModels: [], unavailableModels: [] };
+    }
+    if (!availableModels) {
+        return { unlimited: false, activeModels: configured, unavailableModels: [] };
+    }
+    const availableSet = new Set(availableModels);
+    const activeModels: string[] = [];
+    const unavailableModels: string[] = [];
+    for (const model of configured) {
+        if (availableSet.has(model)) {
+            activeModels.push(model);
+        } else {
+            unavailableModels.push(model);
+        }
+    }
+    return { unlimited: false, activeModels, unavailableModels };
+}
+
 /** 格式化生图畅享卡适用范围文案（模型与最高分辨率）。 */
 export function formatImagePassScopeSummary(
     scope: { allowedModels?: string[] | null; maxResolution?: string | null },
@@ -70,6 +112,21 @@ export function formatImagePassScopeSummary(
                     .slice(0, 2)
                     .map((m) => (resolveModelLabel ? resolveModelLabel(m) : m))
                     .join("、")} 等 ${models.length} 个模型`;
+    const resolutionText = scope.maxResolution ? `最高 ${scope.maxResolution}` : "不限分辨率";
+    return `${modelText} · ${resolutionText}`;
+}
+
+/** 格式化生图畅享卡卡片精简摘要（自动剔除已下线模型计数；全被删除时不误显示为全部模型）。 */
+export function formatImagePassBriefScope(
+    scope: { allowedModels?: string[] | null; maxResolution?: string | null },
+    availableModels?: readonly string[] | null,
+): string {
+    const { unlimited, activeModels } = partitionImagePassAllowedModels(scope.allowedModels, availableModels);
+    const modelText = unlimited
+        ? "全部图片模型"
+        : activeModels.length > 0
+          ? `指定 ${activeModels.length} 个模型`
+          : "暂无可用适用模型";
     const resolutionText = scope.maxResolution ? `最高 ${scope.maxResolution}` : "不限分辨率";
     return `${modelText} · ${resolutionText}`;
 }
