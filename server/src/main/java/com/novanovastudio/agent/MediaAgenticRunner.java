@@ -122,12 +122,14 @@ public class MediaAgenticRunner {
                         .flatMap(tuple -> {
                             Model model = tuple.getT1();
                             ConfiguredModelCatalog catalog = tuple.getT2();
-                            List<Msg> inputMsgs = buildFreshMessages(session, request, catalog);
+                            List<AgentChatRequest.Attachment> effectiveAttachments = resolveEffectiveAttachments(
+                                    session, request, StringUtils.hasText(skillCtx.prompt()));
+                            List<Msg> inputMsgs = buildFreshMessages(session, request, catalog, effectiveAttachments);
                             CanvasSessionStateStore stateStore = new CanvasSessionStateStore(
                                     String.valueOf(userId), session.id(), null);
                             return executeLoop(userId, session, request, requestId, model,
                                     skillCtx.prompt(), skillCtx.snapshot(), catalog, stateStore,
-                                    inputMsgs, false);
+                                    inputMsgs, effectiveAttachments, false);
                         }));
     }
 
@@ -177,11 +179,13 @@ public class MediaAgenticRunner {
                         .flatMap(tuple -> {
                             Model model = tuple.getT1();
                             ConfiguredModelCatalog catalog = tuple.getT2();
+                            List<AgentChatRequest.Attachment> effectiveAttachments = resolveEffectiveAttachments(
+                                    updatedSession, effectiveRequest, StringUtils.hasText(skillCtx.prompt()));
                             CanvasSessionStateStore stateStore = new CanvasSessionStateStore(
                                     String.valueOf(userId), session.id(), suspended.agentStateJson());
                             return executeLoop(userId, updatedSession, effectiveRequest, requestId, model,
                                     skillCtx.prompt(), skillCtx.snapshot(), catalog, stateStore,
-                                    List.of(resumeMsg), manualApproved);
+                                    List.of(resumeMsg), effectiveAttachments, manualApproved);
                         }));
     }
 
@@ -196,12 +200,13 @@ public class MediaAgenticRunner {
             ConfiguredModelCatalog catalog,
             CanvasSessionStateStore stateStore,
             List<Msg> inputMsgs,
+            List<AgentChatRequest.Attachment> effectiveAttachments,
             boolean manualApproved) {
         boolean isVideo = CreationEntrySource.VIDEO_PAGE.equals(request.entrySource());
         TimelineRecorder recorder = new TimelineRecorder(
                 session.timeline() == null ? List.of() : session.timeline(), requestId);
         Toolkit toolkit = buildToolkit(
-                userId, session.id(), request, isVideo, catalog, skillSnapshot, manualApproved);
+                userId, session.id(), request, isVideo, catalog, skillSnapshot, effectiveAttachments, manualApproved);
         String sysPrompt = buildSystemPrompt(isVideo, skillPrompt);
         LoopSpec spec = new LoopSpec(
                 isVideo ? "video-agent" : "image-agent",
@@ -222,7 +227,7 @@ public class MediaAgenticRunner {
                 "已达到最大推理步数上限（" + MAX_ITERS + " 步），请查看当前生成结果。",
                 "已达到本轮最大执行步数，请查看当前生成结果。",
                 null,
-                request.attachments());
+                effectiveAttachments);
         return loopRunner.executeLoop(spec).map(CanvasAgenticRunner.TurnOutcome::from);
     }
 
@@ -233,6 +238,7 @@ public class MediaAgenticRunner {
             boolean isVideo,
             ConfiguredModelCatalog catalog,
             Map<String, Object> skillSnapshot,
+            List<AgentChatRequest.Attachment> effectiveAttachments,
             boolean allowModelOverride) {
         Toolkit toolkit = new Toolkit(ToolkitConfig.builder().parallel(true).build());
         AgenticLoopRunner.registerAskUserQuestionsSchema(toolkit);
@@ -263,8 +269,8 @@ public class MediaAgenticRunner {
                         return attachRuntimeSnapshots(mergedArgs, request.creationSettings(), isVideo ? "video" : "image", skillSnapshot)
                                 .flatMap(effectiveArgs -> {
                                     eventEmitter.emit(userId, AgentEvent.toolExecute(sessionId, callId, toolDef.name(), effectiveArgs));
-                                    List<AgentChatRequest.Attachment> attachments = request.attachments() == null
-                                            ? List.of() : request.attachments();
+                                    List<AgentChatRequest.Attachment> attachments = effectiveAttachments == null
+                                            ? List.of() : effectiveAttachments;
                                     return profile.executeTool(
                                                     userId, toolDef.name(), effectiveArgs, request.message(),
                                                     attachments, eventEmitter, sessionId, callId)
@@ -447,10 +453,22 @@ public class MediaAgenticRunner {
         return builder.toString();
     }
 
+    /** 技能多轮对话中：若当前轮次点击快捷按钮未重新上传附件，自动沿用本会话最近一次用户上传的参考素材。 */
+    private static List<AgentChatRequest.Attachment> resolveEffectiveAttachments(
+            AgentSession session,
+            AgentChatRequest request,
+            boolean hasSkill) {
+        if (request.attachments() != null && !request.attachments().isEmpty()) {
+            return request.attachments();
+        }
+        return hasSkill ? AgenticLoopRunner.extractLatestSessionAttachments(session) : List.of();
+    }
+
     private List<Msg> buildFreshMessages(
             AgentSession session,
             AgentChatRequest request,
-            ConfiguredModelCatalog catalog) {
+            ConfiguredModelCatalog catalog,
+            List<AgentChatRequest.Attachment> effectiveAttachments) {
         List<Msg> msgs = AgenticLoopRunner.buildHistoryMessages(session, request.message(), MAX_HISTORY_TURNS);
         StringBuilder currentUserContent = new StringBuilder(request.message() == null ? "" : request.message());
         if (request.attachments() != null && !request.attachments().isEmpty()) {
@@ -458,8 +476,13 @@ public class MediaAgenticRunner {
                     .append(request.attachments().size())
                     .append("）】\n")
                     .append(JSON.toJSONString(request.attachments()));
+        } else if (effectiveAttachments != null && !effectiveAttachments.isEmpty()) {
+            currentUserContent.append("\n\n【本会话已上传的参考素材（attachmentCount=")
+                    .append(effectiveAttachments.size())
+                    .append("，来自前序对话，生图或生视频时将自动沿用）】\n")
+                    .append(JSON.toJSONString(effectiveAttachments));
         } else {
-            currentUserContent.append("\n\n【本轮参考素材状态】attachmentCount=0（本轮未附带参考图片或视频）");
+            currentUserContent.append("\n\n【本轮参考素材状态】attachmentCount=0（本轮及历史均未附带参考图片或视频）");
         }
         if (request.creationSettings() != null) {
             currentUserContent.append("\n\n【当前页面生成约束（请沿用这些默认参数）】\n")

@@ -840,17 +840,33 @@ export default function ImagePage() {
         setPendingQuestion(null);
 
         const isNewConversation = !activeIdRef.current && chatMessagesRef.current.length === 0;
+        const currentAttachments = imageReferenceAttachments(references);
+        const previousAttachments = imageReferenceAttachments(latestRound?.references || []);
+        const attachments = selectGenerationAttachments(text, currentAttachments, previousAttachments);
+        const chatAttachments = attachments.map((attachment, index) => ({
+            id: `ref-${index}-${attachment.url || attachment.storageKey || "unknown"}`,
+            name: attachment.name,
+            url: attachment.url,
+            type: attachment.type,
+        }));
         // Add user message to chat
         setChatMessages((prev) => {
-            const next = [...prev, { id: nanoid(), role: "user" as const, text, generationStyles: selectedStyles, skill: selectedSkill }];
+            const next = [
+                ...prev,
+                {
+                    id: nanoid(),
+                    role: "user" as const,
+                    text,
+                    ...(chatAttachments.length ? { attachments: chatAttachments } : {}),
+                    generationStyles: selectedStyles,
+                    skill: selectedSkill,
+                },
+            ];
             chatMessagesRef.current = next;
             return next;
         });
 
         // Send via Agent SSE — chat model resolved server-side from user config
-        const currentAttachments = imageReferenceAttachments(references);
-        const previousAttachments = imageReferenceAttachments(latestRound?.references || []);
-        const attachments = selectGenerationAttachments(text, currentAttachments, previousAttachments);
         await sendMessage(text, attachments.length ? attachments : undefined, agentCreationSettings);
         if (passCovered) {
             void invalidateMyImagePass(queryClient);

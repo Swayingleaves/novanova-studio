@@ -506,6 +506,45 @@ public class AgenticLoopRunner {
                 .build();
     }
 
+    /** 从单条会话消息的 meta JSON 解析参考素材列表。 */
+    public static List<AgentChatRequest.Attachment> extractMessageAttachments(AgentMessage msg) {
+        if (msg == null || !StringUtils.hasText(msg.meta())) {
+            return List.of();
+        }
+        try {
+            JSONObject obj = JSON.parseObject(msg.meta());
+            if (obj == null) {
+                return List.of();
+            }
+            List<AgentChatRequest.Attachment> list = obj.getList("attachments", AgentChatRequest.Attachment.class);
+            if (list == null || list.isEmpty()) {
+                return List.of();
+            }
+            return list.stream().filter(item -> item != null).toList();
+        } catch (Exception exception) {
+            return List.of();
+        }
+    }
+
+    /** 从会话历史（由近及远）读取最近一轮用户上传的参考素材列表。 */
+    public static List<AgentChatRequest.Attachment> extractLatestSessionAttachments(AgentSession session) {
+        if (session == null || session.messages() == null || session.messages().isEmpty()) {
+            return List.of();
+        }
+        List<AgentMessage> messages = session.messages();
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            AgentMessage msg = messages.get(i);
+            if (msg == null || !"user".equals(msg.role())) {
+                continue;
+            }
+            List<AgentChatRequest.Attachment> extracted = extractMessageAttachments(msg);
+            if (!extracted.isEmpty()) {
+                return extracted;
+            }
+        }
+        return List.of();
+    }
+
     /** 读取已有会话消息转换为 AgentScope Msg 历史（跳过刚入库的当前用户消息以避免重复）。 */
     public static List<Msg> buildHistoryMessages(AgentSession session, String currentUserMessage, int maxHistoryTurns) {
         List<Msg> msgs = new ArrayList<>();
@@ -520,7 +559,11 @@ public class AgenticLoopRunner {
             AgentMessage msg = persisted.get(i);
             if (!StringUtils.hasText(msg.text())) continue;
             if ("user".equals(msg.role())) {
-                msgs.add(UserMessage.builder().content(List.of(TextBlock.builder().text(msg.text()).build())).build());
+                List<AgentChatRequest.Attachment> msgAttachments = extractMessageAttachments(msg);
+                String text = msgAttachments.isEmpty()
+                        ? msg.text()
+                        : msg.text() + "\n[本轮附带参考素材数量: " + msgAttachments.size() + "]";
+                msgs.add(UserMessage.builder().content(List.of(TextBlock.builder().text(text).build())).build());
             } else if ("assistant".equals(msg.role())) {
                 msgs.add(AssistantMessage.builder().content(List.of(TextBlock.builder().text(msg.text()).build())).build());
             }

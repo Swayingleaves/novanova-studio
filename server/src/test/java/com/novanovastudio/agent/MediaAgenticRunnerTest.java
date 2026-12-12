@@ -1,9 +1,11 @@
 package com.novanovastudio.agent;
 
 import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.dto.AgentChatRequest;
 import com.novanovastudio.agent.dto.AgentChoice;
 import com.novanovastudio.agent.dto.AgentEvent;
+import com.novanovastudio.agent.dto.AgentMessage;
 import com.novanovastudio.agent.dto.AgentSession;
 import com.novanovastudio.agent.dto.AgentTimelineItem;
 import com.novanovastudio.agent.dto.AgentTool;
@@ -390,6 +392,117 @@ class MediaAgenticRunnerTest {
         Assertions.assertEquals("上传图片", outcome.choices().get(0).label());
         Assertions.assertNull(outcome.choices().get(1).action());
         Assertions.assertEquals("没有参考图，从零定制", outcome.choices().get(1).value());
+    }
+
+    @Test
+    void shouldInheritSessionAttachmentsAcrossSkillTurnsAndPassToGenerateImage() {
+        AtomicReference<List<Msg>> turn2Messages = new AtomicReference<>();
+        AtomicInteger callSeq = new AtomicInteger(0);
+        String confirmedPrompt = "角色设定参考图，同一角色的四视角组合展示，超宽幅横向排版，所有视角为同一个人。";
+
+        Model fakeModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                int step = callSeq.incrementAndGet();
+                if (step == 1) {
+                    turn2Messages.set(messages);
+                    return Flux.just(ChatResponse.builder()
+                            .id("media-inherit-1")
+                            .content(List.of(toolUse("call-inherit-1", AgenticLoopRunner.PRESENT_CHOICES_TOOL, Map.of(
+                                    "message", confirmedPrompt,
+                                    "choices", List.of(Map.of("label", "确认生成", "value", confirmedPrompt))))))
+                            .build());
+                }
+                if (step == 2) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("media-inherit-2")
+                            .content(List.of(toolUse("call-gen-inherit", "generate_image", Map.of("prompt", confirmedPrompt))))
+                            .build());
+                }
+                return Flux.just(ChatResponse.builder()
+                        .id("media-inherit-3")
+                        .content(List.of(TextBlock.builder().text("已按原图生成人物四视图。").build()))
+                        .build());
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-free-inherit-model";
+            }
+        };
+
+        Harness harness = newHarness(fakeModel);
+        SkillRecords.SkillRecord fourViewSkill = new SkillRecords.SkillRecord();
+        fourViewSkill.setId(8L);
+        fourViewSkill.setName("人物四视图");
+        fourViewSkill.setTargetType(SkillRecords.TYPE_IMAGE);
+        fourViewSkill.setSkillMode(SkillRecords.MODE_WORKFLOW);
+        fourViewSkill.setSystemPrompt("你是「人物四视角设定图」技能。");
+        fourViewSkill.setAspectRatio("16:9");
+        Mockito.when(harness.skillPromptAssembler.parseRequestedSkillIds(Mockito.any(), Mockito.eq("8")))
+                .thenReturn(List.of(8L));
+        Mockito.when(harness.skillPromptAssembler.resolveEffectiveSkillIds(Mockito.eq(List.of(8L)), Mockito.anyList()))
+                .thenReturn(List.of(8L));
+        Mockito.when(harness.skillPromptAssembler.resolve(1L, CreationEntrySource.IMAGE_PAGE, List.of(8L), false))
+                .thenReturn(Mono.just(new SkillPromptAssembler.ResolvedSkills(
+                        fourViewSkill, List.of(), List.of(fourViewSkill), "你是「人物四视角设定图」技能。")));
+        Mockito.when(harness.imageProfile.tools()).thenReturn(List.of(
+                new AgentTool("generate_image", "生成图片",
+                        JSON.parseObject("{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"}}}"), false)));
+
+        AgentChatRequest.Attachment turn1Attachment = new AgentChatRequest.Attachment(
+                "https://cdn.example.com/character.png", "image/png", "生成结果 1", "image:8e8b34a0", null);
+        String turn1Meta = JSONObject.of("attachments", List.of(turn1Attachment)).toJSONString();
+        AgentSession sessionAfterTurn1 = new AgentSession(
+                "image-sess-inherit", 1L, "人物四视图", CreationEntrySource.IMAGE_PAGE,
+                List.of(
+                        new AgentMessage("u1", "user", "据图片生成人物的四视图", turn1Meta, null, null, null, null, null, OffsetDateTime.now()),
+                        new AgentMessage("a1", "assistant", "已收到参考图。请问是否需要调整？", null, null, null, null, null, null, OffsetDateTime.now())),
+                List.of(8L), List.of(), null, OffsetDateTime.now(), OffsetDateTime.now());
+
+        // Turn 2: 点击快捷按钮发送纯文本（request.attachments 为空），必须沿用 Turn 1 的参考图
+        AgentChatRequest turn2Request = new AgentChatRequest(
+                "image-sess-inherit", CreationEntrySource.IMAGE_PAGE, "按原图，不做调整",
+                null, List.of(), List.of(), List.of(), null, "8");
+        CanvasAgenticRunner.TurnOutcome turn2Outcome = harness.runner
+                .runTurn(1L, sessionAfterTurn1, turn2Request, "req-inherit-2")
+                .block();
+
+        Assertions.assertNotNull(turn2Outcome);
+        Assertions.assertEquals(1, turn2Outcome.choices().size());
+        String turn2PromptText = turn2Messages.get().stream()
+                .flatMap(m -> m.getContent().stream())
+                .filter(b -> b instanceof TextBlock)
+                .map(b -> ((TextBlock) b).getText())
+                .reduce("", (a, b) -> a + "\n" + b);
+        Assertions.assertTrue(turn2PromptText.contains("[本轮附带参考素材数量: 1]"));
+        Assertions.assertTrue(turn2PromptText.contains("attachmentCount=1"));
+        Assertions.assertTrue(turn2PromptText.contains("image:8e8b34a0"));
+
+        // 后续生图轮次（request.attachments 依然为空）调用 generate_image 时也必须带上 Turn 1 的参考图
+        Mockito.when(harness.imageProfile.executeTool(
+                        Mockito.eq(1L),
+                        Mockito.eq("generate_image"),
+                        Mockito.anyMap(),
+                        Mockito.anyString(),
+                        Mockito.argThat(list -> list != null && list.size() == 1 && "image:8e8b34a0".equals(list.getFirst().storageKey())),
+                        Mockito.any(),
+                        Mockito.eq("image-sess-inherit"),
+                        Mockito.anyString()))
+                .thenReturn(Mono.just(new ToolResult(true, "生成完成", Map.of(
+                        "taskId", "task-inherit-img", "taskType", "image", "chargedCredits", "5",
+                        "urls", List.of("https://cdn.example.com/4view.png")))));
+
+        AgentChatRequest genRequest = new AgentChatRequest(
+                "image-sess-inherit", CreationEntrySource.IMAGE_PAGE, "已确认模型配置",
+                null, List.of(), List.of(), List.of(), null, "8");
+        CanvasAgenticRunner.TurnOutcome genOutcome = harness.runner
+                .runTurn(1L, sessionAfterTurn1, genRequest, "req-inherit-3")
+                .block();
+
+        Assertions.assertNotNull(genOutcome);
+        Assertions.assertEquals("success", genOutcome.status());
+        Assertions.assertTrue(genOutcome.message().contains("四视图"));
     }
 
     private Harness newHarness(Model fakeModel) {

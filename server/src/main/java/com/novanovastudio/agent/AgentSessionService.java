@@ -118,7 +118,20 @@ public class AgentSessionService {
      * @return Mono<Void>
      */
     public Mono<Void> appendUserMessage(String sessionId, String messageId, String text) {
-        return repository.appendMessage(sessionId, new AgentMessage(messageId, "user", text, null, null, null, null,
+        return appendUserMessage(sessionId, messageId, text, null);
+    }
+
+    /**
+     * 追加用户消息并记录附加元数据（如参考素材快照），便于多轮技能状态机跨轮次继承附件。
+     *
+     * @param sessionId String 会话ID
+     * @param messageId String 消息ID
+     * @param text      String 消息文本
+     * @param meta      String 附加信息JSON，可为空
+     * @return Mono<Void>
+     */
+    public Mono<Void> appendUserMessage(String sessionId, String messageId, String text, String meta) {
+        return repository.appendMessage(sessionId, new AgentMessage(messageId, "user", text, meta, null, null, null,
                 null, null, OffsetDateTime.now()));
     }
 
