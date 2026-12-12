@@ -27,16 +27,30 @@ export type OffPeakPricingConfiguration = {
     cacheWriteCreditsPerMillion?: CreditAmount | null;
 };
 
+/** 按完整输入长度阶梯定价档位（当单次调用总输入 Token 严格大于 minInputTokens 时全量命中）。 */
+export type InputLengthPricingTier = {
+    minInputTokens: number;
+    inputCreditsPerMillion: CreditAmount;
+    outputCreditsPerMillion: CreditAmount;
+    cachedInputCreditsPerMillion?: CreditAmount | null;
+    cacheWriteCreditsPerMillion?: CreditAmount | null;
+    offPeakInputCreditsPerMillion?: CreditAmount | null;
+    offPeakOutputCreditsPerMillion?: CreditAmount | null;
+    offPeakCachedInputCreditsPerMillion?: CreditAmount | null;
+    offPeakCacheWriteCreditsPerMillion?: CreditAmount | null;
+};
+
 /** 当前计费时段类型。 */
 export type TextBillingPeriod = "standard" | "peak" | "off_peak";
 
-/** 按时刻解析后的生效计费单价。 */
+/** 按时刻与输入长度解析后的生效计费单价。 */
 export type ResolvedTextBillingRate = {
     period: TextBillingPeriod;
     inputCreditsPerMillion: CreditAmount;
     outputCreditsPerMillion: CreditAmount;
     cachedInputCreditsPerMillion: CreditAmount | null;
     cacheWriteCreditsPerMillion: CreditAmount | null;
+    matchedMinInputTokens?: number | null;
 };
 
 /** 文本模型按 Token 实时计费配置（单位：积分 / 100 万 Token）。 */
@@ -47,6 +61,8 @@ export type TextBillingConfiguration = {
     cacheWriteCreditsPerMillion?: CreditAmount | null;
     storyBibleCapacity?: StoryBibleCapacityConfiguration | null;
     offPeakPricing?: OffPeakPricingConfiguration | null;
+    maxContextWindowTokens?: number | null;
+    inputLengthTiers?: InputLengthPricingTier[] | null;
 };
 
 /** 单次对话、草稿或任务返回的 Token 与积分消耗汇总。 */
@@ -97,7 +113,25 @@ export function createTextBillingConfiguration(): TextBillingConfiguration {
         cacheWriteCreditsPerMillion: null,
         storyBibleCapacity: null,
         offPeakPricing: null,
+        maxContextWindowTokens: null,
+        inputLengthTiers: null,
     };
+}
+
+/** 按 1K = 1,000 格式化上下文窗口或阶梯阈值（如 272000 -> "272K"，1000000 -> "1M"）。 */
+export function formatContextWindowTokens(tokens: number | null | undefined): string {
+    if (tokens === null || tokens === undefined) return "";
+    const safe = Math.floor(Number(tokens));
+    if (!Number.isFinite(safe) || safe <= 0) return "";
+    if (safe >= 1_000_000) {
+        const m = safe / 1_000_000;
+        return `${Number.isInteger(m) ? m : m.toFixed(1).replace(/\.0$/, "")}M`;
+    }
+    if (safe >= 1_000) {
+        const k = safe / 1_000;
+        return `${Number.isInteger(k) ? k : k.toFixed(1).replace(/\.0$/, "")}K`;
+    }
+    return String(safe);
 }
 
 /** 构造默认 DeepSeek 峰谷规则（空闲单价按当前高峰基准单价的 50% 预填）。 */
@@ -223,6 +257,37 @@ function normalizeOffPeakPricingConfiguration(
     };
 }
 
+function normalizeInputLengthTiers(
+    raw: InputLengthPricingTier[] | null | undefined,
+    offPeakEnabled: boolean,
+): InputLengthPricingTier[] | null {
+    if (!raw?.length) {
+        return null;
+    }
+    const sorted = [...raw]
+        .filter((tier) => tier && Number.isFinite(Number(tier.minInputTokens)) && Number(tier.minInputTokens) > 0)
+        .map((tier) => ({
+            minInputTokens: Math.floor(Number(tier.minInputTokens)),
+            inputCreditsPerMillion: creditText(tier.inputCreditsPerMillion ?? 0),
+            outputCreditsPerMillion: creditText(tier.outputCreditsPerMillion ?? 0),
+            cachedInputCreditsPerMillion: normalizeNullableRate(tier.cachedInputCreditsPerMillion),
+            cacheWriteCreditsPerMillion: normalizeNullableRate(tier.cacheWriteCreditsPerMillion),
+            offPeakInputCreditsPerMillion: offPeakEnabled ? normalizeNullableRate(tier.offPeakInputCreditsPerMillion) : null,
+            offPeakOutputCreditsPerMillion: offPeakEnabled ? normalizeNullableRate(tier.offPeakOutputCreditsPerMillion) : null,
+            offPeakCachedInputCreditsPerMillion: offPeakEnabled ? normalizeNullableRate(tier.offPeakCachedInputCreditsPerMillion) : null,
+            offPeakCacheWriteCreditsPerMillion: offPeakEnabled ? normalizeNullableRate(tier.offPeakCacheWriteCreditsPerMillion) : null,
+        }))
+        .sort((a, b) => a.minInputTokens - b.minInputTokens);
+    const deduped: InputLengthPricingTier[] = [];
+    const seen = new Set<number>();
+    for (const tier of sorted) {
+        if (seen.has(tier.minInputTokens)) continue;
+        seen.add(tier.minInputTokens);
+        deduped.push(tier);
+    }
+    return deduped.length ? deduped : null;
+}
+
 /** 归一化服务端返回的文本模型 Token 计费配置。 */
 export function normalizeTextBillingConfiguration(
     configuration: TextBillingConfiguration | null | undefined,
@@ -248,23 +313,20 @@ export function normalizeTextBillingConfiguration(
                 ? Math.floor(capacity.maximumSupplementCalls) : null,
         }
         : null;
+    const offPeakPricing = normalizeOffPeakPricingConfiguration(configuration.offPeakPricing);
+    const maxContextWindowTokens =
+        configuration.maxContextWindowTokens != null && Number(configuration.maxContextWindowTokens) > 0
+            ? Math.floor(Number(configuration.maxContextWindowTokens))
+            : null;
     return {
         inputCreditsPerMillion: creditText(configuration.inputCreditsPerMillion ?? 0),
         outputCreditsPerMillion: creditText(configuration.outputCreditsPerMillion ?? 0),
-        cachedInputCreditsPerMillion:
-            configuration.cachedInputCreditsPerMillion !== null &&
-            configuration.cachedInputCreditsPerMillion !== undefined &&
-            String(configuration.cachedInputCreditsPerMillion).trim() !== ""
-                ? creditText(configuration.cachedInputCreditsPerMillion)
-                : null,
-        cacheWriteCreditsPerMillion:
-            configuration.cacheWriteCreditsPerMillion !== null &&
-            configuration.cacheWriteCreditsPerMillion !== undefined &&
-            String(configuration.cacheWriteCreditsPerMillion).trim() !== ""
-                ? creditText(configuration.cacheWriteCreditsPerMillion)
-                : null,
+        cachedInputCreditsPerMillion: normalizeNullableRate(configuration.cachedInputCreditsPerMillion),
+        cacheWriteCreditsPerMillion: normalizeNullableRate(configuration.cacheWriteCreditsPerMillion),
         storyBibleCapacity: normalizedCapacity,
-        offPeakPricing: normalizeOffPeakPricingConfiguration(configuration.offPeakPricing),
+        offPeakPricing,
+        maxContextWindowTokens,
+        inputLengthTiers: normalizeInputLengthTiers(configuration.inputLengthTiers, Boolean(offPeakPricing?.enabled)),
     };
 }
 
@@ -332,40 +394,89 @@ function normalizeNullableRate(value: CreditAmount | null | undefined): CreditAm
     return creditText(value);
 }
 
-/** 按给定时刻解析文本模型当前生效的计费时段与四项单价。 */
+function matchInputLengthTier(
+    tiers: InputLengthPricingTier[] | null | undefined,
+    inputTokens: number,
+): InputLengthPricingTier | null {
+    if (!tiers?.length || !Number.isFinite(inputTokens) || inputTokens <= 0) {
+        return null;
+    }
+    let best: InputLengthPricingTier | null = null;
+    for (const tier of tiers) {
+        if (!tier || !Number.isFinite(Number(tier.minInputTokens)) || Number(tier.minInputTokens) <= 0) {
+            continue;
+        }
+        if (inputTokens > tier.minInputTokens && (!best || tier.minInputTokens > best.minInputTokens)) {
+            best = tier;
+        }
+    }
+    return best;
+}
+
+/** 按给定时刻与输入长度解析文本模型当前生效的计费时段与四项单价。 */
 export function resolveActiveTextBillingRate(
     billing: TextBillingConfiguration | null | undefined,
     now: Date = new Date(),
+    inputTokens = 0,
 ): ResolvedTextBillingRate {
+    const offPeak = billing?.offPeakPricing;
+    const period: TextBillingPeriod = !offPeak?.enabled
+        ? "standard"
+        : isPeakAtDate(offPeak, now)
+            ? "peak"
+            : "off_peak";
+
+    const matchedTier = matchInputLengthTier(billing?.inputLengthTiers, inputTokens);
+    if (matchedTier) {
+        const tierInput = creditText(matchedTier.inputCreditsPerMillion ?? 0);
+        const tierOutput = creditText(matchedTier.outputCreditsPerMillion ?? 0);
+        const tierCached = normalizeNullableRate(matchedTier.cachedInputCreditsPerMillion);
+        const tierCacheWrite = normalizeNullableRate(matchedTier.cacheWriteCreditsPerMillion);
+        if (period === "off_peak") {
+            const offPeakIn = normalizeNullableRate(matchedTier.offPeakInputCreditsPerMillion);
+            const offPeakOut = normalizeNullableRate(matchedTier.offPeakOutputCreditsPerMillion);
+            const offPeakCached = normalizeNullableRate(matchedTier.offPeakCachedInputCreditsPerMillion);
+            const offPeakWrite = normalizeNullableRate(matchedTier.offPeakCacheWriteCreditsPerMillion);
+            return {
+                period,
+                inputCreditsPerMillion: offPeakIn ?? tierInput,
+                outputCreditsPerMillion: offPeakOut ?? tierOutput,
+                cachedInputCreditsPerMillion: offPeakCached ?? (offPeakIn !== null ? offPeakIn : tierCached),
+                cacheWriteCreditsPerMillion: offPeakWrite ?? tierCacheWrite,
+                matchedMinInputTokens: matchedTier.minInputTokens,
+            };
+        }
+        return {
+            period,
+            inputCreditsPerMillion: tierInput,
+            outputCreditsPerMillion: tierOutput,
+            cachedInputCreditsPerMillion: tierCached,
+            cacheWriteCreditsPerMillion: tierCacheWrite,
+            matchedMinInputTokens: matchedTier.minInputTokens,
+        };
+    }
+
     const baseInput = creditText(billing?.inputCreditsPerMillion ?? 0);
     const baseOutput = creditText(billing?.outputCreditsPerMillion ?? 0);
     const baseCached = normalizeNullableRate(billing?.cachedInputCreditsPerMillion);
     const baseCacheWrite = normalizeNullableRate(billing?.cacheWriteCreditsPerMillion);
-    const offPeak = billing?.offPeakPricing;
-    if (!offPeak?.enabled) {
+    if (period === "off_peak" && offPeak) {
         return {
-            period: "standard",
-            inputCreditsPerMillion: baseInput,
-            outputCreditsPerMillion: baseOutput,
-            cachedInputCreditsPerMillion: baseCached,
-            cacheWriteCreditsPerMillion: baseCacheWrite,
-        };
-    }
-    if (isPeakAtDate(offPeak, now)) {
-        return {
-            period: "peak",
-            inputCreditsPerMillion: baseInput,
-            outputCreditsPerMillion: baseOutput,
-            cachedInputCreditsPerMillion: baseCached,
-            cacheWriteCreditsPerMillion: baseCacheWrite,
+            period: "off_peak",
+            inputCreditsPerMillion: creditText(offPeak.inputCreditsPerMillion ?? 0),
+            outputCreditsPerMillion: creditText(offPeak.outputCreditsPerMillion ?? 0),
+            cachedInputCreditsPerMillion: normalizeNullableRate(offPeak.cachedInputCreditsPerMillion),
+            cacheWriteCreditsPerMillion: normalizeNullableRate(offPeak.cacheWriteCreditsPerMillion),
+            matchedMinInputTokens: null,
         };
     }
     return {
-        period: "off_peak",
-        inputCreditsPerMillion: creditText(offPeak.inputCreditsPerMillion ?? 0),
-        outputCreditsPerMillion: creditText(offPeak.outputCreditsPerMillion ?? 0),
-        cachedInputCreditsPerMillion: normalizeNullableRate(offPeak.cachedInputCreditsPerMillion),
-        cacheWriteCreditsPerMillion: normalizeNullableRate(offPeak.cacheWriteCreditsPerMillion),
+        period,
+        inputCreditsPerMillion: baseInput,
+        outputCreditsPerMillion: baseOutput,
+        cachedInputCreditsPerMillion: baseCached,
+        cacheWriteCreditsPerMillion: baseCacheWrite,
+        matchedMinInputTokens: null,
     };
 }
 
@@ -389,13 +500,25 @@ function hasPositiveRateValues(rate: {
     );
 }
 
-/** 判断文本模型是否配置了任何正数 Token 单价（含启用中的空闲时段单价）。 */
+/** 判断文本模型是否配置了任何正数 Token 单价（含启用中的空闲时段单价与输入长度阶梯单价）。 */
 export function hasPositiveTextBillingRate(
     billing: TextBillingConfiguration | null | undefined,
 ): boolean {
     if (!billing) return false;
     if (hasPositiveRateValues(billing)) return true;
-    return Boolean(billing.offPeakPricing?.enabled && hasPositiveRateValues(billing.offPeakPricing));
+    const offPeakEnabled = Boolean(billing.offPeakPricing?.enabled);
+    if (offPeakEnabled && hasPositiveRateValues(billing.offPeakPricing!)) return true;
+    return Boolean(
+        billing.inputLengthTiers?.some((tier) =>
+            hasPositiveRateValues(tier) ||
+            (offPeakEnabled && hasPositiveRateValues({
+                inputCreditsPerMillion: tier.offPeakInputCreditsPerMillion ?? tier.inputCreditsPerMillion,
+                outputCreditsPerMillion: tier.offPeakOutputCreditsPerMillion ?? tier.outputCreditsPerMillion,
+                cachedInputCreditsPerMillion: tier.offPeakCachedInputCreditsPerMillion ?? tier.cachedInputCreditsPerMillion,
+                cacheWriteCreditsPerMillion: tier.offPeakCacheWriteCreditsPerMillion ?? tier.cacheWriteCreditsPerMillion,
+            })),
+        ),
+    );
 }
 
 /** 从 modelCosts 列表中查找指定模型的文本 Token 计费配置。 */
@@ -434,19 +557,12 @@ export function formatOffPeakScheduleSummary(
     return `${tzLabel} ${daysText} ${windowsText} 高峰，其余空闲`;
 }
 
-/** 格式化每百万 Token 积分单价展示文案（支持高峰/空闲分时段前缀）。 */
-export function formatTextBillingRate(
-    billing: TextBillingConfiguration | null | undefined,
-    now: Date = new Date(),
-): string {
-    if (!billing) {
-        return "免费";
-    }
-    const resolved = resolveActiveTextBillingRate(billing, now);
-    const prefix = resolved.period === "peak" ? "高峰 · " : resolved.period === "off_peak" ? "空闲 · " : "";
-    if (!hasPositiveRateValues(resolved)) {
-        return `${prefix}免费`;
-    }
+function formatRateNumbers(resolved: {
+    inputCreditsPerMillion: CreditAmount;
+    outputCreditsPerMillion: CreditAmount;
+    cachedInputCreditsPerMillion?: CreditAmount | null;
+    cacheWriteCreditsPerMillion?: CreditAmount | null;
+}): string {
     const inputText = creditText(resolved.inputCreditsPerMillion || 0);
     const outputText = creditText(resolved.outputCreditsPerMillion || 0);
     const cachedText =
@@ -461,7 +577,52 @@ export function formatTextBillingRate(
         String(resolved.cacheWriteCreditsPerMillion).trim() !== ""
             ? ` · 缓存写入 ${creditText(resolved.cacheWriteCreditsPerMillion)}`
             : "";
-    return `${prefix}输入 ${inputText} / 输出 ${outputText}${cachedText}${cacheWriteText} 积分 / 100万 Token`;
+    return `输入 ${inputText} / 输出 ${outputText}${cachedText}${cacheWriteText}`;
+}
+
+/** 格式化按输入长度阶梯单价摘要（如 ">272K：输入 4 / 输出 30"）。 */
+export function formatInputLengthTiersSummary(
+    billing: TextBillingConfiguration | null | undefined,
+    now: Date = new Date(),
+): string {
+    const tiers = (billing?.inputLengthTiers || [])
+        .filter((tier) => tier && Number(tier.minInputTokens) > 0)
+        .sort((a, b) => a.minInputTokens - b.minInputTokens);
+    if (!tiers.length) return "";
+    return tiers
+        .map((tier) => {
+            const active = resolveActiveTextBillingRate(billing, now, tier.minInputTokens + 1);
+            const rateText = hasPositiveRateValues(active) ? formatRateNumbers(active) : "免费";
+            return `>${formatContextWindowTokens(tier.minInputTokens)}：${rateText}`;
+        })
+        .join("；");
+}
+
+/** 格式化每百万 Token 积分单价展示文案（支持高峰/空闲分时段前缀及输入长度阶梯）。 */
+export function formatTextBillingRate(
+    billing: TextBillingConfiguration | null | undefined,
+    now: Date = new Date(),
+): string {
+    if (!billing) {
+        return "免费";
+    }
+    const tiers = (billing.inputLengthTiers || [])
+        .filter((tier) => tier && Number(tier.minInputTokens) > 0)
+        .sort((a, b) => a.minInputTokens - b.minInputTokens);
+    const resolved = resolveActiveTextBillingRate(billing, now, 0);
+    const prefix = resolved.period === "peak" ? "高峰 · " : resolved.period === "off_peak" ? "空闲 · " : "";
+    if (!tiers.length) {
+        if (!hasPositiveRateValues(resolved)) {
+            return `${prefix}免费`;
+        }
+        return `${prefix}${formatRateNumbers(resolved)} 积分 / 100万 Token`;
+    }
+    if (!hasPositiveTextBillingRate(billing)) {
+        return `${prefix}免费`;
+    }
+    const baseLabel = `≤${formatContextWindowTokens(tiers[0].minInputTokens)} ${hasPositiveRateValues(resolved) ? formatRateNumbers(resolved) : "免费"}`;
+    const tierSummary = formatInputLengthTiersSummary(billing, now);
+    return `${prefix}${baseLabel}；${tierSummary} 积分 / 100万 Token`;
 }
 
 /** 格式化 Token 数量（例如 1,250 或 12.5k）。 */

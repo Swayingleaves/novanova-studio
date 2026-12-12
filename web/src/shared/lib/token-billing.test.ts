@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
     createDeepSeekOffPeakPricing,
+    formatContextWindowTokens,
     formatEstimatedCreditRange,
     formatOffPeakScheduleSummary,
     formatTextBillingRate,
@@ -74,6 +75,8 @@ test("可选缓存费率与故事知识库容量配置归一化正确", () => {
             maximumSupplementCalls: 5,
         },
         offPeakPricing: null,
+        maxContextWindowTokens: null,
+        inputLengthTiers: null,
     });
 });
 
@@ -233,5 +236,95 @@ test("分时段高级计费解析、DeepSeek预设与归一化准确", () => {
     assert.equal(
         formatOffPeakScheduleSummary(deepseek.offPeakPricing),
         "北京时间 周一至周五 09:00-12:00、14:00-18:00 高峰，其余空闲",
+    );
+});
+
+test("最大上下文窗口与输入长度阶梯定价（含分时段组合）解析、归一化与格式化正确", () => {
+    assert.equal(formatContextWindowTokens(272000), "272K");
+    assert.equal(formatContextWindowTokens(1000000), "1M");
+    assert.equal(formatContextWindowTokens(1500000), "1.5M");
+
+    const tiered = {
+        inputCreditsPerMillion: "2",
+        outputCreditsPerMillion: "12",
+        cachedInputCreditsPerMillion: "0.4",
+        maxContextWindowTokens: 1_000_000,
+        offPeakPricing: {
+            enabled: true,
+            timezone: "Asia/Shanghai",
+            peakDaysOfWeek: [1, 2, 3, 4, 5],
+            peakWindows: [{ start: "09:00", end: "12:00" }],
+            inputCreditsPerMillion: "1",
+            outputCreditsPerMillion: "6",
+            cachedInputCreditsPerMillion: "0.2",
+        },
+        inputLengthTiers: [
+            {
+                minInputTokens: 512_000,
+                inputCreditsPerMillion: "8",
+                outputCreditsPerMillion: "60",
+            },
+            {
+                minInputTokens: 272_000,
+                inputCreditsPerMillion: "4",
+                outputCreditsPerMillion: "30",
+                cachedInputCreditsPerMillion: "0.8",
+                offPeakInputCreditsPerMillion: "2",
+                offPeakOutputCreditsPerMillion: "15",
+            },
+        ],
+    };
+
+    const normalized = normalizeTextBillingConfiguration(tiered);
+    assert.equal(normalized?.maxContextWindowTokens, 1_000_000);
+    assert.deepEqual(
+        normalized?.inputLengthTiers?.map((t) => t.minInputTokens),
+        [272_000, 512_000],
+    );
+
+    const peakDate = new Date("2026-12-07T10:30:00+08:00");
+    const offPeakDate = new Date("2026-12-07T20:00:00+08:00");
+
+    assert.equal(resolveActiveTextBillingRate(tiered, peakDate, 272_000).matchedMinInputTokens, null);
+    assert.equal(resolveActiveTextBillingRate(tiered, peakDate, 272_000).inputCreditsPerMillion, "2");
+
+    const hit272Peak = resolveActiveTextBillingRate(tiered, peakDate, 272_001);
+    assert.equal(hit272Peak.period, "peak");
+    assert.equal(hit272Peak.matchedMinInputTokens, 272_000);
+    assert.equal(hit272Peak.inputCreditsPerMillion, "4");
+    assert.equal(hit272Peak.outputCreditsPerMillion, "30");
+
+    const hit272OffPeak = resolveActiveTextBillingRate(tiered, offPeakDate, 272_001);
+    assert.equal(hit272OffPeak.period, "off_peak");
+    assert.equal(hit272OffPeak.inputCreditsPerMillion, "2");
+    assert.equal(hit272OffPeak.outputCreditsPerMillion, "15");
+    assert.equal(hit272OffPeak.cachedInputCreditsPerMillion, "2");
+
+    assert.equal(resolveActiveTextBillingRate(tiered, peakDate, 600_000).matchedMinInputTokens, 512_000);
+
+    // 基准档免费但阶梯档位收费时，hasPositiveTextBillingRate 仍为 true
+    assert.equal(
+        hasPositiveTextBillingRate({
+            inputCreditsPerMillion: "0",
+            outputCreditsPerMillion: "0",
+            inputLengthTiers: [
+                { minInputTokens: 272_000, inputCreditsPerMillion: "4", outputCreditsPerMillion: "30" },
+            ],
+        }),
+        true,
+    );
+
+    assert.equal(
+        formatTextBillingRate(
+            {
+                inputCreditsPerMillion: "2",
+                outputCreditsPerMillion: "12",
+                inputLengthTiers: [
+                    { minInputTokens: 272_000, inputCreditsPerMillion: "4", outputCreditsPerMillion: "30" },
+                ],
+            },
+            peakDate,
+        ),
+        "≤272K 输入 2 / 输出 12；>272K：输入 4 / 输出 30 积分 / 100万 Token",
     );
 });

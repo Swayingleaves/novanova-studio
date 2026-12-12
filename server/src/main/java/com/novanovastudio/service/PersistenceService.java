@@ -799,7 +799,90 @@ public class PersistenceService {
                 ? null : StoryBibleSupport.validateQuickConfiguration(configuration.storyBibleCapacity());
         TextBillingConfiguration.OffPeakPricing offPeakPricing =
                 normalizeOffPeakPricing(configuration.offPeakPricing());
-        return new TextBillingConfiguration(inputRate, outputRate, cachedRate, cacheWriteRate, capacity, offPeakPricing);
+        Integer maxContextWindowTokens = normalizeMaxContextWindowTokens(configuration.maxContextWindowTokens());
+        List<TextBillingConfiguration.InputLengthTier> inputLengthTiers = normalizeInputLengthTiers(
+                configuration.inputLengthTiers(),
+                maxContextWindowTokens,
+                offPeakPricing != null && offPeakPricing.isEnabled());
+        return new TextBillingConfiguration(
+                inputRate,
+                outputRate,
+                cachedRate,
+                cacheWriteRate,
+                capacity,
+                offPeakPricing,
+                maxContextWindowTokens,
+                inputLengthTiers);
+    }
+
+    /** 校验文本模型最大上下文窗口 Token 数：可空，非空时必须在 [1_000, 100_000_000] 区间。 */
+    private Integer normalizeMaxContextWindowTokens(Integer maxContextWindowTokens) {
+        if (maxContextWindowTokens == null) {
+            return null;
+        }
+        if (maxContextWindowTokens < 1_000 || maxContextWindowTokens > 100_000_000) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "最大上下文窗口必须在 1,000 至 100,000,000 Token 之间");
+        }
+        return maxContextWindowTokens;
+    }
+
+    /** 校验并按阈值升序规范化输入长度阶梯定价配置；为空时返回 null。 */
+    private List<TextBillingConfiguration.InputLengthTier> normalizeInputLengthTiers(
+            List<TextBillingConfiguration.InputLengthTier> raw,
+            Integer maxContextWindowTokens,
+            boolean offPeakEnabled) {
+        if (raw == null || raw.isEmpty()) {
+            return null;
+        }
+        List<TextBillingConfiguration.InputLengthTier> normalized = new ArrayList<>(raw.size());
+        Set<Integer> seenThresholds = new HashSet<>();
+        for (int index = 0; index < raw.size(); index++) {
+            TextBillingConfiguration.InputLengthTier tier = raw.get(index);
+            if (tier == null || tier.minInputTokens() == null) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "输入长度阶梯第 " + (index + 1) + " 档缺少输入阈值");
+            }
+            int threshold = tier.minInputTokens();
+            if (threshold < 1_000) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "输入长度阶梯阈值不能小于 1,000 Token");
+            }
+            if (maxContextWindowTokens != null && threshold >= maxContextWindowTokens) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "输入长度阶梯阈值必须小于最大上下文窗口");
+            }
+            if (!seenThresholds.add(threshold)) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "输入长度阶梯阈值不能重复");
+            }
+            String tierPrefix = "输入长度阶梯(>" + TextBillingConfiguration.formatTokenThreshold(threshold) + ")";
+            BigDecimal inputRate = normalizeTokenCreditRate(tier.inputCreditsPerMillion(), tierPrefix + "输入Token单价");
+            BigDecimal outputRate = normalizeTokenCreditRate(tier.outputCreditsPerMillion(), tierPrefix + "输出Token单价");
+            BigDecimal cachedRate = tier.cachedInputCreditsPerMillion() == null
+                    ? null : normalizeTokenCreditRate(tier.cachedInputCreditsPerMillion(), tierPrefix + "缓存命中输入Token单价");
+            BigDecimal cacheWriteRate = tier.cacheWriteCreditsPerMillion() == null
+                    ? null : normalizeTokenCreditRate(tier.cacheWriteCreditsPerMillion(), tierPrefix + "缓存写入Token单价");
+            BigDecimal offPeakInputRate = offPeakEnabled && tier.offPeakInputCreditsPerMillion() != null
+                    ? normalizeTokenCreditRate(tier.offPeakInputCreditsPerMillion(), tierPrefix + "空闲输入Token单价")
+                    : null;
+            BigDecimal offPeakOutputRate = offPeakEnabled && tier.offPeakOutputCreditsPerMillion() != null
+                    ? normalizeTokenCreditRate(tier.offPeakOutputCreditsPerMillion(), tierPrefix + "空闲输出Token单价")
+                    : null;
+            BigDecimal offPeakCachedRate = offPeakEnabled && tier.offPeakCachedInputCreditsPerMillion() != null
+                    ? normalizeTokenCreditRate(tier.offPeakCachedInputCreditsPerMillion(), tierPrefix + "空闲缓存命中输入Token单价")
+                    : null;
+            BigDecimal offPeakCacheWriteRate = offPeakEnabled && tier.offPeakCacheWriteCreditsPerMillion() != null
+                    ? normalizeTokenCreditRate(tier.offPeakCacheWriteCreditsPerMillion(), tierPrefix + "空闲缓存写入Token单价")
+                    : null;
+            normalized.add(new TextBillingConfiguration.InputLengthTier(
+                    threshold,
+                    inputRate,
+                    outputRate,
+                    cachedRate,
+                    cacheWriteRate,
+                    offPeakInputRate,
+                    offPeakOutputRate,
+                    offPeakCachedRate,
+                    offPeakCacheWriteRate));
+        }
+        normalized.sort(Comparator.comparingInt(TextBillingConfiguration.InputLengthTier::minInputTokens));
+        return List.copyOf(normalized);
     }
 
     /** 校验并规范化高级分时段计费配置；未启用时统一返回 null 保持存储整洁。 */

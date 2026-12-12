@@ -455,4 +455,99 @@ class TextTokenBillingServiceTest {
         assertEquals(300L, summary.cacheWriteTokens());
         assertTrue(reasonCaptor.getValue().contains("缓存写入 300"));
     }
+
+    @Test
+    void shouldApplyInputLengthTiersWithFullHitAndOffPeakCombination() {
+        TextBillingConfiguration.InputLengthTier tier272k = new TextBillingConfiguration.InputLengthTier(
+                272_000,
+                new BigDecimal("4"),
+                new BigDecimal("30"),
+                new BigDecimal("0.8"),
+                new BigDecimal("5"),
+                new BigDecimal("2"),
+                new BigDecimal("15"),
+                null, // 留空且配置了空闲输入单价 -> 回退空闲输入单价 2
+                null); // 留空 -> 回退本档高峰缓存写入单价 5
+        TextBillingConfiguration.InputLengthTier tier512k = new TextBillingConfiguration.InputLengthTier(
+                512_000,
+                new BigDecimal("8"),
+                new BigDecimal("60"),
+                new BigDecimal("1.6"),
+                null);
+        TextBillingConfiguration config = new TextBillingConfiguration(
+                new BigDecimal("2"),
+                new BigDecimal("12"),
+                new BigDecimal("0.4"),
+                new BigDecimal("2.5"),
+                null,
+                new TextBillingConfiguration.OffPeakPricing(
+                        true,
+                        "Asia/Shanghai",
+                        List.of(1, 2, 3, 4, 5),
+                        List.of(new TextBillingConfiguration.PeakWindow("09:00", "12:00")),
+                        new BigDecimal("1"),
+                        new BigDecimal("6"),
+                        new BigDecimal("0.2"),
+                        new BigDecimal("1.2")),
+                1_000_000,
+                List.of(tier512k, tier272k));
+
+        Instant peakInstant = Instant.parse("2026-12-07T02:00:00Z"); // 周一 10:00 CST（高峰）
+        Instant offPeakInstant = Instant.parse("2026-12-07T12:00:00Z"); // 周一 20:00 CST（空闲）
+
+        // 1. 完整输入 == 272_000（<= 272K）命中基准档
+        // (172_000*2 + 50_000*0.4 + 50_000*2.5 + 10_000*12) / 1_000_000 = (344_000 + 20_000 + 125_000 + 120_000) / 1_000_000 = 0.609000
+        assertEquals(0, CreditAmounts.of("0.609").compareTo(
+                billingService.calculateCredits(272_000L, 10_000L, 50_000L, 50_000L, config, peakInstant)));
+
+        // 2. 完整输入 == 272_001（> 272K）全量命中 >272K 档位（高峰）
+        // (172_001*4 + 50_000*0.8 + 50_000*5 + 10_000*30) / 1_000_000 = (688_004 + 40_000 + 250_000 + 300_000) / 1_000_000 = 1.278004
+        assertEquals(0, CreditAmounts.of("1.278004").compareTo(
+                billingService.calculateCredits(272_001L, 10_000L, 50_000L, 50_000L, config, peakInstant)));
+
+        // 3. 空闲时段命中 >272K 档位，且验证空闲缓存命中回退空闲输入单价(2)与空闲缓存写入回退高峰缓存写入(5)
+        // (172_001*2 + 50_000*2 + 50_000*5 + 10_000*15) / 1_000_000 = (344_002 + 100_000 + 250_000 + 150_000) / 1_000_000 = 0.844002
+        assertEquals(0, CreditAmounts.of("0.844002").compareTo(
+                billingService.calculateCredits(272_001L, 10_000L, 50_000L, 50_000L, config, offPeakInstant)));
+
+        // 4. 完整输入 == 600_000（> 512K）命中最高满足档位 >512K
+        // 高峰：(600_000*8 + 10_000*60) / 1_000_000 = 5.400000
+        assertEquals(0, CreditAmounts.of("5.4").compareTo(
+                billingService.calculateCredits(600_000L, 10_000L, 0L, 0L, config, peakInstant)));
+
+        // 5. estimateRange 跨阈值预估：min=200_000 走基准档，max=300_000 走 >272K 档
+        TextTokenBillingService peakService = new TextTokenBillingService(
+                creditService, Clock.fixed(peakInstant, ZoneId.of("Asia/Shanghai")));
+        var estimate = peakService.estimateRange(200_000L, 300_000L, 10_000L, 10_000L, config);
+        // min: (200_000*2 + 10_000*12)/1e6 = 0.52; max: (300_000*4 + 10_000*30)/1e6 = 1.50
+        assertEquals(0, CreditAmounts.of("0.52").compareTo(estimate.estimatedMinCredits()));
+        assertEquals(0, CreditAmounts.of("1.5").compareTo(estimate.estimatedMaxCredits()));
+
+        // 6. settleCall 流水备注携带 >272K 长上下文
+        org.mockito.ArgumentCaptor<String> reasonCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        when(creditService.chargeTokenUsage(
+                eq(31L), eq("cfg-tier"), eq("gpt-5"), eq("script"),
+                reasonCaptor.capture(), anyString(), any(),
+                anyLong(), anyLong(), anyLong(), anyLong(), anyBoolean()))
+                .thenReturn(Mono.just(CreditAmounts.of("1.2")));
+        TokenBillingContext ctx = new TokenBillingContext(31L, "script", "剧本分析", "req-tier", new TokenUsageAccumulator());
+        peakService.settleCall(ctx, "cfg-tier", "gpt-5", config, 272_001L, 10_000L, 0L, 0L, false).block();
+        assertTrue(reasonCaptor.getValue().contains("高峰时段"));
+        assertTrue(reasonCaptor.getValue().contains(">272K 长上下文"));
+
+        // 7. 基准档免费但 >272K 收费时，requirePositiveBalance 仍生效
+        TextBillingConfiguration freeBasePaidLong = new TextBillingConfiguration(
+                BigDecimal.ZERO, BigDecimal.ZERO, null, null, null, null, 1_000_000, List.of(tier272k));
+        assertTrue(freeBasePaidLong.hasPositiveRate());
+        when(creditService.requirePositiveBalance(32L, "cfg-long", "剧本分析")).thenReturn(Mono.empty());
+        StepVerifier.create(peakService.requirePositiveBalance(32L, "cfg-long", freeBasePaidLong, "剧本分析"))
+                .verifyComplete();
+        verify(creditService).requirePositiveBalance(32L, "cfg-long", "剧本分析");
+
+        // 8. Fastjson2 往返序列化保留最大上下文窗口与阶梯列表
+        String json = JSON.toJSONString(config);
+        TextBillingConfiguration parsed = JSON.parseObject(json, TextBillingConfiguration.class);
+        assertEquals(1_000_000, parsed.maxContextWindowTokens());
+        assertEquals(2, parsed.inputLengthTiers().size());
+    }
 }

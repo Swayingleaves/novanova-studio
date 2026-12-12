@@ -66,7 +66,7 @@ public class TextTokenBillingService {
      */
     public Mono<Void> requirePositiveBalance(Long userId, String modelConfigId,
                                              TextBillingConfiguration billing, String operationName) {
-        if (billing == null || !billing.resolveRatesAt(clock.instant()).hasPositiveRate()) {
+        if (billing == null || !billing.hasPositiveRateAt(clock.instant())) {
             return Mono.empty();
         }
         return creditService.requirePositiveBalance(userId, modelConfigId, operationName);
@@ -132,11 +132,11 @@ public class TextTokenBillingService {
         if (billing == null) {
             return CreditAmounts.of(0);
         }
-        TextBillingConfiguration.ResolvedRates rates = billing.resolveRatesAt(at);
+        long safeInput = Math.max(0L, inputTokens);
+        TextBillingConfiguration.ResolvedRates rates = billing.resolveRatesAt(at, safeInput);
         if (!rates.hasPositiveRate()) {
             return CreditAmounts.of(0);
         }
-        long safeInput = Math.max(0L, inputTokens);
         long safeOutput = Math.max(0L, outputTokens);
         long safeCached = Math.min(safeInput, Math.max(0L, cachedTokens));
         long safeCacheWrite = Math.min(safeInput - safeCached, Math.max(0L, cacheWriteTokens));
@@ -220,15 +220,16 @@ public class TextTokenBillingService {
         long safeCached = Math.min(safeInput, Math.max(0L, cachedTokens));
         long safeCacheWrite = Math.min(safeInput - safeCached, Math.max(0L, cacheWriteTokens));
         Instant now = clock.instant();
-        TextBillingConfiguration.ResolvedRates rates = billing == null ? null : billing.resolveRatesAt(now);
+        TextBillingConfiguration.ResolvedRates rates = billing == null ? null : billing.resolveRatesAt(now, safeInput);
         TextBillingConfiguration.BillingPeriod period =
                 rates == null ? TextBillingConfiguration.BillingPeriod.STANDARD : rates.period();
+        Integer matchedMinInputTokens = rates == null ? null : rates.matchedMinInputTokens();
         BigDecimal billedCredits = calculateCredits(safeInput, safeOutput, safeCached, safeCacheWrite, billing, now);
         if (billedCredits.compareTo(BigDecimal.ZERO) <= 0) {
             recordMetrics(context, safeInput, safeOutput, safeCached, safeCacheWrite, estimated, BigDecimal.ZERO);
-            log.info("文本模型Token统计(免费或零金额): userId={}, source={}, operation={}, model={}, period={}, input={}, output={}, cached={}, cacheWrite={}, estimated={}",
+            log.info("文本模型Token统计(免费或零金额): userId={}, source={}, operation={}, model={}, period={}, tierThreshold={}, input={}, output={}, cached={}, cacheWrite={}, estimated={}",
                     context.userId(), context.generationSource(), context.operationName(), modelName, period,
-                    safeInput, safeOutput, safeCached, safeCacheWrite, estimated);
+                    matchedMinInputTokens, safeInput, safeOutput, safeCached, safeCacheWrite, estimated);
             return Mono.just(CreditAmounts.of(0));
         }
         TokenUsageSummary prev = context.accumulator() == null ? null : context.accumulator().ledgerSnapshot();
@@ -240,7 +241,7 @@ public class TextTokenBillingService {
         boolean anyEstimated = (prev != null && prev.estimated()) || estimated;
         String reason = buildTransactionReason(
                 context.operationName(), totalInput, totalOutput, totalCached, totalCacheWrite,
-                anyEstimated, totalCalls, period);
+                anyEstimated, totalCalls, period, matchedMinInputTokens);
         String billingReference = (context.billingReference() != null && !context.billingReference().isBlank())
                 ? context.billingReference()
                 : ("token:" + UUID.randomUUID());
@@ -255,9 +256,9 @@ public class TextTokenBillingService {
                     if (safeCharged.compareTo(BigDecimal.ZERO) > 0 && context.onCharged() != null) {
                         context.onCharged().accept(safeCharged);
                     }
-                    log.info("文本模型Token扣费完成: userId={}, source={}, operation={}, operationId={}, model={}, period={}, input={}, output={}, cached={}, cacheWrite={}, estimated={}, billedCredits={}, actualCharged={}",
+                    log.info("文本模型Token扣费完成: userId={}, source={}, operation={}, operationId={}, model={}, period={}, tierThreshold={}, input={}, output={}, cached={}, cacheWrite={}, estimated={}, billedCredits={}, actualCharged={}",
                             context.userId(), context.generationSource(), context.operationName(), context.operationId(),
-                            modelName, period, safeInput, safeOutput, safeCached, safeCacheWrite, estimated,
+                            modelName, period, matchedMinInputTokens, safeInput, safeOutput, safeCached, safeCacheWrite, estimated,
                             CreditAmounts.text(billedCredits), CreditAmounts.text(safeCharged));
                 });
     }
@@ -271,7 +272,8 @@ public class TextTokenBillingService {
 
     private String buildTransactionReason(String operationName, long inputTokens, long outputTokens,
                                           long cachedTokens, long cacheWriteTokens, boolean estimated, long callCount,
-                                          TextBillingConfiguration.BillingPeriod period) {
+                                          TextBillingConfiguration.BillingPeriod period,
+                                          Integer matchedMinInputTokens) {
         String name = (operationName == null || operationName.isBlank()) ? "文本模型调用" : operationName.trim();
         StringBuilder sb = new StringBuilder(name).append("（");
         if (callCount > 1) {
@@ -295,6 +297,9 @@ public class TextTokenBillingService {
             sb.append("，高峰时段");
         } else if (period == TextBillingConfiguration.BillingPeriod.OFF_PEAK) {
             sb.append("，空闲时段");
+        }
+        if (matchedMinInputTokens != null && matchedMinInputTokens > 0) {
+            sb.append("，>").append(TextBillingConfiguration.formatTokenThreshold(matchedMinInputTokens)).append(" 长上下文");
         }
         sb.append("）");
         return sb.toString();

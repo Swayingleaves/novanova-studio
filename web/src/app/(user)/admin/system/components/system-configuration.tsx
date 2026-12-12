@@ -2,8 +2,9 @@
 
 import { creditText } from "@/shared/lib/credit-amounts";
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
-import { createTextBillingConfiguration, DEFAULT_STORY_BIBLE_CAPACITY, formatTextBillingRate, normalizeTextBillingConfiguration } from "@/shared/lib/token-billing";
+import { createTextBillingConfiguration, DEFAULT_STORY_BIBLE_CAPACITY, formatContextWindowTokens, formatTextBillingRate, normalizeTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { findOffPeakPricingIssue, TextOffPeakPricingEditor } from "./text-off-peak-pricing-editor";
+import { findInputLengthTiersIssue, TextInputLengthTiersEditor } from "./text-input-length-tiers-editor";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 import { currentLanguageTag } from "@/features/locale/translate";
@@ -965,7 +966,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         }
         for (const configuration of draftModelConfigs) {
             if (configuration.modelType !== "text") continue;
-            const issue = findOffPeakPricingIssue(configuration.textBillingConfiguration);
+            const issue =
+                findOffPeakPricingIssue(configuration.textBillingConfiguration) ||
+                findInputLengthTiersIssue(configuration.textBillingConfiguration);
             if (issue) {
                 openModelConfigEditor(configuration);
                 message.error(issue);
@@ -3122,7 +3125,81 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             />
                                         </label>
                                     </div>
+                                    <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] p-3">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div>
+                                                <div className="text-sm font-semibold">最大上下文窗口（可选）</div>
+                                                <div className="text-xs text-[var(--studio-muted)]">
+                                                    1K = 1,000；留空时仅作展示默认值，故事知识库未单独覆写时自动复用此窗口
+                                                </div>
+                                            </div>
+                                            <div className="flex flex-wrap items-center gap-1">
+                                                {[
+                                                    { label: "128K", tokens: 128_000 },
+                                                    { label: "200K", tokens: 200_000 },
+                                                    { label: "272K", tokens: 272_000 },
+                                                    { label: "1M", tokens: 1_000_000 },
+                                                ].map((preset) => (
+                                                    <Button
+                                                        key={preset.label}
+                                                        size="small"
+                                                        type={editingModelConfig.textBillingConfiguration?.maxContextWindowTokens === preset.tokens ? "primary" : "default"}
+                                                        onClick={() => {
+                                                            const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                            updateEditingModelConfig({
+                                                                textBillingConfiguration: {
+                                                                    ...current,
+                                                                    maxContextWindowTokens: preset.tokens,
+                                                                },
+                                                            });
+                                                        }}
+                                                    >
+                                                        {preset.label}
+                                                    </Button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                        <div className="mt-2.5 flex flex-wrap items-center gap-3">
+                                            <label className="block min-w-[240px] flex-1">
+                                                <span className="sr-only">最大上下文窗口 Token 数</span>
+                                                <InputNumber
+                                                    min={1000}
+                                                    precision={0}
+                                                    suffix="Tokens"
+                                                    placeholder="留空不限制（例如 272000 或 1000000）"
+                                                    className="w-full!"
+                                                    value={editingModelConfig.textBillingConfiguration?.maxContextWindowTokens ?? undefined}
+                                                    onChange={(value) => {
+                                                        const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                        updateEditingModelConfig({
+                                                            textBillingConfiguration: {
+                                                                ...current,
+                                                                maxContextWindowTokens:
+                                                                    value === null || value === undefined ? null : Math.floor(Number(value)),
+                                                            },
+                                                        });
+                                                    }}
+                                                />
+                                            </label>
+                                            {editingModelConfig.textBillingConfiguration?.maxContextWindowTokens ? (
+                                                <span className="text-xs font-medium text-[var(--studio-muted)] tabular-nums">
+                                                    约 {formatContextWindowTokens(editingModelConfig.textBillingConfiguration.maxContextWindowTokens)}（
+                                                    {editingModelConfig.textBillingConfiguration.maxContextWindowTokens.toLocaleString("en-US")} tokens）
+                                                </span>
+                                            ) : null}
+                                        </div>
+                                    </div>
                                     <TextOffPeakPricingEditor
+                                        value={editingModelConfig.textBillingConfiguration || createTextBillingConfiguration()}
+                                        onChange={(next) =>
+                                            updateEditingModelConfig({
+                                                creditUnit: "token",
+                                                creditCost: "0",
+                                                textBillingConfiguration: next,
+                                            })
+                                        }
+                                    />
+                                    <TextInputLengthTiersEditor
                                         value={editingModelConfig.textBillingConfiguration || createTextBillingConfiguration()}
                                         onChange={(next) =>
                                             updateEditingModelConfig({
@@ -3167,7 +3244,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                 min={1000}
                                                                 precision={0}
                                                                 className="w-full!"
-                                                                placeholder={String(DEFAULT_STORY_BIBLE_CAPACITY.contextWindowTokens)}
+                                                                placeholder={String(editingModelConfig.textBillingConfiguration?.maxContextWindowTokens || DEFAULT_STORY_BIBLE_CAPACITY.contextWindowTokens)}
                                                                 value={editingModelConfig.textBillingConfiguration?.storyBibleCapacity?.contextWindowTokens ?? undefined}
                                                                 onChange={(value) => {
                                                                     const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();

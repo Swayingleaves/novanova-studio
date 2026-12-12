@@ -2,7 +2,7 @@ import { modelOptionChannel, type AiConfig, type ModelCapability, type VideoGene
 import { SEEDANCE_REFERENCE_LIMITS } from "@/features/generation/lib/seedance-video";
 import { resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
 import { creditAmount, creditText, type CreditAmount } from "@/shared/lib/credit-amounts";
-import { formatOffPeakScheduleSummary, formatTextBillingRate, hasPositiveTextBillingRate, resolveActiveTextBillingRate } from "@/shared/lib/token-billing";
+import { formatContextWindowTokens, formatOffPeakScheduleSummary, formatTextBillingRate, hasPositiveTextBillingRate, resolveActiveTextBillingRate } from "@/shared/lib/token-billing";
 
 export type ModelChannelGroup = {
     channelId: string;
@@ -83,7 +83,7 @@ function parseValidCreditAmount(value: CreditAmount | null | undefined) {
  * 解析模型在选择器中的价格展示文案，支持图片分辨率分档、视频模式/分辨率分档以及按次/按秒计费。
  */
 export function resolveModelOptionPrice(
-    config: Pick<AiConfig, "modelCosts" | "videoModelBillingConfigurations">,
+    config: Partial<Pick<AiConfig, "modelCosts" | "videoModelBillingConfigurations">>,
     model: string,
     capability?: ModelCapability,
 ): ModelOptionPriceBadge | null {
@@ -144,19 +144,28 @@ export function resolveModelOptionPrice(
     // 3. 文本模型：按每百万 Token 费率展示，未配置或单价全为 0 时显示免费；开启分时段计费时展示当前时段单价。
     if (effectiveType === "text") {
         const textBilling = costEntry?.textBillingConfiguration;
+        const contextLabel = textBilling?.maxContextWindowTokens
+            ? formatContextWindowTokens(textBilling.maxContextWindowTokens)
+            : "";
+        const contextSummary = contextLabel ? `最大上下文 ${contextLabel} · ` : "";
         if (!hasPositiveTextBillingRate(textBilling) || !textBilling) {
-            return { label: "免费", title: "免费使用（0 积分）", isFree: true };
+            return {
+                label: "免费",
+                title: contextSummary ? `${contextSummary}免费使用（0 积分）` : "免费使用（0 积分）",
+                isFree: true,
+            };
         }
-        const activeRate = resolveActiveTextBillingRate(textBilling);
+        const activeRate = resolveActiveTextBillingRate(textBilling, new Date(), 0);
         const inText = creditText(activeRate.inputCreditsPerMillion || 0);
         const outText = creditText(activeRate.outputCreditsPerMillion || 0);
         const periodLabel = activeRate.period === "peak" ? "高峰 " : activeRate.period === "off_peak" ? "空闲 " : "";
+        const hasTiers = Boolean(textBilling.inputLengthTiers?.some((tier) => tier && tier.minInputTokens > 0));
         const scheduleSummary = textBilling.offPeakPricing?.enabled
             ? ` · ${formatOffPeakScheduleSummary(textBilling.offPeakPricing)}`
             : "";
         return {
-            label: `${periodLabel}${inText}/${outText} · 1M${periodLabel ? "" : " Token"}`,
-            title: `${formatTextBillingRate(textBilling)}（按实际消耗实时结算${scheduleSummary}）`,
+            label: `${periodLabel}${inText}/${outText} · 1M${hasTiers ? " 起" : periodLabel ? "" : " Token"}`,
+            title: `${contextSummary}${formatTextBillingRate(textBilling)}（按实际消耗实时结算${scheduleSummary}）`,
             isFree: false,
         };
     }
@@ -208,20 +217,52 @@ export type ModelOptionSpecs = {
     maxVideoCount: number;
     /** 支持输入的最大音频数量 */
     maxAudioCount: number;
+    /** 文本模型最大上下文窗口标签，如 "上下文 1M" */
+    contextWindowLabel?: string | null;
+    /** 文本模型输入长度阶梯定价提示，如 ">272K 阶梯价" */
+    inputTierHint?: string | null;
 };
 
 const BUILTIN_VIDEO_MAX_AUDIO_COUNT = 3;
 
 /**
- * 解析模型在选择器中的规格能力摘要：最大时长以及支持输入的图片、视频、音频数量上限。
+ * 解析模型在选择器中的规格能力摘要：视频模型展示时长与媒体输入上限；文本模型展示上下文窗口与阶梯价提示。
  */
 export function resolveModelOptionSpecs(
-    config: Pick<AiConfig, "videoModelBillingConfigurations">,
+    config: Partial<Pick<AiConfig, "videoModelBillingConfigurations" | "modelCosts">>,
     model: string,
     capability?: ModelCapability,
 ): ModelOptionSpecs | null {
     const trimmed = model.trim();
     if (!trimmed) return null;
+
+    if (capability === "text") {
+        const costEntry =
+            config.modelCosts?.find((item) => item.model === trimmed && item.taskType === "text")
+            || config.modelCosts?.find((item) => item.model === trimmed);
+        const textBilling = costEntry?.textBillingConfiguration;
+        const contextLabel = textBilling?.maxContextWindowTokens
+            ? formatContextWindowTokens(textBilling.maxContextWindowTokens)
+            : "";
+        const tiers = (textBilling?.inputLengthTiers || [])
+            .filter((tier) => tier && Number(tier.minInputTokens) > 0)
+            .sort((a, b) => a.minInputTokens - b.minInputTokens);
+        const firstTierLabel = tiers.length ? formatContextWindowTokens(tiers[0].minInputTokens) : "";
+        if (!contextLabel && !firstTierLabel) {
+            return null;
+        }
+        return {
+            maxDurationLabel: null,
+            maxImageCount: 0,
+            maxVideoCount: 0,
+            maxAudioCount: 0,
+            contextWindowLabel: contextLabel ? `上下文 ${contextLabel}` : null,
+            inputTierHint: firstTierLabel
+                ? (tiers.length > 1 ? `>${firstTierLabel} 等${tiers.length}档阶梯` : `>${firstTierLabel} 阶梯价`)
+                : null,
+        };
+    }
+
     if (capability && capability !== "video") return null;
 
     const entry = config.videoModelBillingConfigurations?.find((item) => item.model === trimmed);

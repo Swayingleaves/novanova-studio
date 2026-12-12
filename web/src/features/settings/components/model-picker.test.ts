@@ -176,3 +176,65 @@ test("模型选择器正确解析视频模型的最大时长和图片/视频/音
     });
     assert.equal(resolveModelOptionSpecs(config, "ch-a::seedance-2.5", "image"), null);
 });
+
+test("模型选择器正确解析文本模型的最大上下文窗口与输入长度阶梯价信息", () => {
+    const config = {
+        modelCosts: [
+            {
+                model: "ch-a::gpt-5",
+                taskType: "text" as const,
+                credits: "0",
+                unit: "token" as const,
+                textBillingConfiguration: {
+                    inputCreditsPerMillion: "2",
+                    outputCreditsPerMillion: "12",
+                    maxContextWindowTokens: 1_000_000,
+                    inputLengthTiers: [
+                        {
+                            minInputTokens: 272_000,
+                            inputCreditsPerMillion: "4",
+                            outputCreditsPerMillion: "30",
+                        },
+                    ],
+                },
+            },
+            {
+                model: "ch-a::deepseek-free",
+                taskType: "text" as const,
+                credits: "0",
+                unit: "token" as const,
+                textBillingConfiguration: {
+                    inputCreditsPerMillion: "0",
+                    outputCreditsPerMillion: "0",
+                    maxContextWindowTokens: 128_000,
+                },
+            },
+        ],
+    };
+
+    const paidPrice = resolveModelOptionPrice(config, "ch-a::gpt-5", "text");
+    assert.equal(paidPrice?.label, "2/12 · 1M 起");
+    assert.ok(paidPrice?.title.includes("最大上下文 1M"));
+    assert.ok(paidPrice?.title.includes(">272K"));
+
+    assert.deepEqual(resolveModelOptionSpecs(config, "ch-a::gpt-5", "text"), {
+        maxDurationLabel: null,
+        maxImageCount: 0,
+        maxVideoCount: 0,
+        maxAudioCount: 0,
+        contextWindowLabel: "上下文 1M",
+        inputTierHint: ">272K 阶梯价",
+    });
+
+    const freePrice = resolveModelOptionPrice(config, "ch-a::deepseek-free", "text");
+    assert.equal(freePrice?.label, "免费");
+    assert.ok(freePrice?.title.includes("最大上下文 128K"));
+    assert.deepEqual(resolveModelOptionSpecs(config, "ch-a::deepseek-free", "text"), {
+        maxDurationLabel: null,
+        maxImageCount: 0,
+        maxVideoCount: 0,
+        maxAudioCount: 0,
+        contextWindowLabel: "上下文 128K",
+        inputTierHint: null,
+    });
+});

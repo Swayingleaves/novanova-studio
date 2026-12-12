@@ -50,19 +50,28 @@ public final class StoryBibleSupport {
     }
 
     /**
-     * 解析分析容量配置：优先采用模型Token计费配置中的容量覆盖，未配置项使用系统默认值。
+     * 解析分析容量配置：优先采用故事知识库容量覆写；其中上下文窗口未单独覆写时自动复用模型最大上下文窗口，最后回退系统默认值。
      *
      * @param billing TextBillingConfiguration 模型文本计费配置，可为空
      * @return QuickConfiguration 生效容量配置
      */
     public static StoryBibleDtos.QuickConfiguration resolveQuickConfiguration(TextBillingConfiguration billing) {
+        int modelContextWindow = billing != null
+                && billing.maxContextWindowTokens() != null
+                && billing.maxContextWindowTokens() > 0
+                ? billing.maxContextWindowTokens()
+                : DEFAULT_CONTEXT_WINDOW_TOKENS;
         StoryBibleDtos.QuickConfiguration override = billing == null ? null : billing.storyBibleCapacity();
         if (override == null) {
-            return defaultQuickConfiguration();
+            return new StoryBibleDtos.QuickConfiguration(
+                    modelContextWindow,
+                    DEFAULT_MAXIMUM_INPUT_CHARACTERS,
+                    DEFAULT_MAXIMUM_OUTPUT_TOKENS,
+                    DEFAULT_MAXIMUM_SUPPLEMENT_CALLS);
         }
         return new StoryBibleDtos.QuickConfiguration(
                 override.contextWindowTokens() != null && override.contextWindowTokens() > 0
-                        ? override.contextWindowTokens() : DEFAULT_CONTEXT_WINDOW_TOKENS,
+                        ? override.contextWindowTokens() : modelContextWindow,
                 override.maximumInputCharacters() != null && override.maximumInputCharacters() > 0
                         ? override.maximumInputCharacters() : DEFAULT_MAXIMUM_INPUT_CHARACTERS,
                 override.maximumOutputTokens() != null && override.maximumOutputTokens() > 0

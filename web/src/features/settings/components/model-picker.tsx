@@ -3,7 +3,7 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useId, useMemo, useState } from "react";
-import { AudioLines, Check, ChevronDown, ChevronRight, Clapperboard, Clock, Image as ImageIcon, Video, Zap } from "lucide-react";
+import { AudioLines, Check, ChevronDown, ChevronRight, Clapperboard, Clock, Image as ImageIcon, Layers, Maximize2, Video, Zap } from "lucide-react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { App } from "antd";
 
@@ -308,16 +308,26 @@ function ModelSuccessRateIndicator({ stats, compact = false, className }: { stat
     );
 }
 
-/** 展示视频模型的最大时长以及支持输入的图片、视频、音频数量上限。 */
+/** 展示模型规格标签：文本模型展示上下文窗口与阶梯价提示，视频模型展示最大时长及媒体输入上限。 */
 function ModelSpecsBadges({ specs }: { specs: ModelOptionSpecs }) {
-    const items: Array<{ key: string; icon: React.ReactNode; label: string; active: boolean }> = [
-        ...(specs.maxDurationLabel
-            ? [{ key: "duration", icon: <Clock className="size-3 shrink-0" aria-hidden="true" />, label: specs.maxDurationLabel, active: true }]
-            : []),
-        { key: "image", icon: <ImageIcon className="size-3 shrink-0" aria-hidden="true" />, label: `图 ${specs.maxImageCount}`, active: specs.maxImageCount > 0 },
-        { key: "video", icon: <Video className="size-3 shrink-0" aria-hidden="true" />, label: `视频 ${specs.maxVideoCount}`, active: specs.maxVideoCount > 0 },
-        { key: "audio", icon: <AudioLines className="size-3 shrink-0" aria-hidden="true" />, label: `音频 ${specs.maxAudioCount}`, active: specs.maxAudioCount > 0 },
-    ];
+    const items: Array<{ key: string; icon: React.ReactNode; label: string; active: boolean }> =
+        specs.contextWindowLabel || specs.inputTierHint
+            ? [
+                ...(specs.contextWindowLabel
+                    ? [{ key: "context", icon: <Maximize2 className="size-3 shrink-0" aria-hidden="true" />, label: specs.contextWindowLabel, active: true }]
+                    : []),
+                ...(specs.inputTierHint
+                    ? [{ key: "tier", icon: <Layers className="size-3 shrink-0" aria-hidden="true" />, label: specs.inputTierHint, active: true }]
+                    : []),
+            ]
+            : [
+                ...(specs.maxDurationLabel
+                    ? [{ key: "duration", icon: <Clock className="size-3 shrink-0" aria-hidden="true" />, label: specs.maxDurationLabel, active: true }]
+                    : []),
+                { key: "image", icon: <ImageIcon className="size-3 shrink-0" aria-hidden="true" />, label: `图 ${specs.maxImageCount}`, active: specs.maxImageCount > 0 },
+                { key: "video", icon: <Video className="size-3 shrink-0" aria-hidden="true" />, label: `视频 ${specs.maxVideoCount}`, active: specs.maxVideoCount > 0 },
+                { key: "audio", icon: <AudioLines className="size-3 shrink-0" aria-hidden="true" />, label: `音频 ${specs.maxAudioCount}`, active: specs.maxAudioCount > 0 },
+            ];
     return (
         <span className="mt-1 flex flex-wrap items-center gap-1 pl-7">
             {items.map((item) => (

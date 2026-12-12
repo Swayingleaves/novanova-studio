@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.dto.StoryBibleDtos;
+import com.novanovastudio.dto.TextBillingConfiguration;
+import java.math.BigDecimal;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -116,5 +118,30 @@ class StoryBibleSupportTest {
     void shouldNormalizeNames() {
         assertEquals("约翰史密斯", StoryBibleSupport.normalize(" 约翰·史密斯 "));
         assertEquals("tom", StoryBibleSupport.normalize("Tom"));
+    }
+
+    /**
+     * 故事知识库未单独覆写上下文窗口时，自动复用文本模型配置的最大上下文窗口；显式覆写时优先用覆写值。
+     */
+    @Test
+    void shouldReuseModelMaxContextWindowWhenStoryBibleContextNotOverridden() {
+        TextBillingConfiguration withModelWindow = new TextBillingConfiguration(
+                BigDecimal.ONE, BigDecimal.TEN, null, null, null, null, 272_000, null);
+        StoryBibleDtos.QuickConfiguration resolved = StoryBibleSupport.resolveQuickConfiguration(withModelWindow);
+        assertEquals(272_000, resolved.contextWindowTokens());
+        assertEquals(StoryBibleSupport.DEFAULT_MAXIMUM_INPUT_CHARACTERS, resolved.maximumInputCharacters());
+
+        TextBillingConfiguration withOverride = new TextBillingConfiguration(
+                BigDecimal.ONE,
+                BigDecimal.TEN,
+                null,
+                null,
+                new StoryBibleDtos.QuickConfiguration(128_000, 40_000, 8_192, 5),
+                null,
+                1_000_000,
+                null);
+        StoryBibleDtos.QuickConfiguration overridden = StoryBibleSupport.resolveQuickConfiguration(withOverride);
+        assertEquals(128_000, overridden.contextWindowTokens());
+        assertEquals(40_000, overridden.maximumInputCharacters());
     }
 }
