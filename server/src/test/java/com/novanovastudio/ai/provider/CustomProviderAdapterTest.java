@@ -971,4 +971,76 @@ class CustomProviderAdapterTest {
         verify(aiHttpClient).sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://provider.example/submit"), any(), eq(submitHeaders));
         verify(aiHttpClient).sendBearerJsonUrlRequest(any(), eq("GET"), eq("https://provider.example/tasks/job-h1"), any(), eq(queryHeaders));
     }
+
+    /** 轮询返回 RUNNING 且提前附带预构造 url 时，必须继续轮询直到任务完成后再下载媒体。 */
+    @Test
+    void shouldKeepPollingWhenRunningResponseContainsPrefilledUrl() {
+        shortenPollingInterval();
+        String expectedDownloadUrl = "https://api.ll2.cn/v1/tasks/task_running_1/artifacts/video/content";
+        when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://api.ll2.cn/v1/videos"), any()))
+                .thenReturn(Mono.just(JSON.parseObject("{\"id\":\"task_running_1\"}")));
+        when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("GET"), eq("https://api.ll2.cn/v1/tasks/task_running_1"), any()))
+                .thenReturn(Mono.just(JSON.parseObject("{\"id\":\"task_running_1\",\"status\":\"RUNNING\",\"url\":\"/v1/tasks/task_running_1/artifacts/video/content\"}")))
+                .thenReturn(Mono.just(JSON.parseObject("{\"id\":\"task_running_1\",\"status\":\"SUCCEEDED\",\"url\":\"/v1/tasks/task_running_1/artifacts/video/content\"}")));
+        when(aiHttpClient.downloadRemoteMediaToFile(eq(expectedDownloadUrl), eq("video/mp4"), any(Path.class), anyLong()))
+                .thenReturn(Mono.just(new AiHttpClient.RemoteMediaFile(24L, "video/mp4")));
+        when(persistenceService.storeGeneratedMediaFileForUser(eq(1L), eq(AiTaskTypes.VIDEO), eq("generated.mp4"), eq("video/mp4"),
+                any(Path.class), isNull(), isNull(), isNull(), eq(expectedDownloadUrl)))
+                .thenReturn(Mono.just(mediaResponse("https://storage.example/final.mp4", expectedDownloadUrl, "video/mp4")));
+
+        AiGenerationTask task = new AiGenerationTask();
+        task.setId("custom-running-url-task");
+        task.setUserId(1L);
+        task.setTaskType(AiTaskTypes.VIDEO);
+        var group = new PersistenceDtos.CustomModelGroupConfig(
+                "https://api.ll2.cn/v1/videos", "POST", "auto-hd", "{}",
+                null, null, "id", "https://api.ll2.cn/v1/tasks/{{taskId}}", "GET",
+                null, null, null, "url", null, Boolean.TRUE, null, null, "https://api.ll2.cn");
+        var context = new AiTaskExecutionContext(task,
+                new AiTaskDtos.AiChannelConfig("custom-channel", "自定义渠道", "https://api.ll2.cn/v1", "secret-key", "custom", List.of()),
+                "auto-hd", false, "", new JSONObject(),
+                new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.VIDEO, "test", "auto-hd",
+                        Map.of(), List.of(), List.of(), "videoPage"),
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty(), true,
+                Map.of("text-to-video", group), false, null);
+
+        JSONObject result = adapter.execute(context).block();
+        Assertions.assertEquals("https://storage.example/final.mp4", result.getJSONObject("item").getString("url"));
+        verify(aiHttpClient, org.mockito.Mockito.times(2))
+                .sendBearerJsonUrlRequest(any(), eq("GET"), eq("https://api.ll2.cn/v1/tasks/task_running_1"), any());
+        verify(aiHttpClient, org.mockito.Mockito.times(1))
+                .downloadRemoteMediaToFile(eq(expectedDownloadUrl), eq("video/mp4"), any(Path.class), anyLong());
+    }
+
+    /** 轮询返回 FAILED 且附带预构造 url 时，应直接终止任务失败而不是发起媒体下载。 */
+    @Test
+    void shouldFailImmediatelyWhenTaskStatusIsFailedEvenWithPrefilledUrl() {
+        shortenPollingInterval();
+        when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://api.ll2.cn/v1/videos"), any()))
+                .thenReturn(Mono.just(JSON.parseObject("{\"id\":\"task_failed_1\"}")));
+        when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("GET"), eq("https://api.ll2.cn/v1/tasks/task_failed_1"), any()))
+                .thenReturn(Mono.just(JSON.parseObject("{\"id\":\"task_failed_1\",\"status\":\"FAILED\",\"fail_reason\":\"内容违规\",\"url\":\"/v1/tasks/task_failed_1/artifacts/video/content\"}")));
+
+        AiGenerationTask task = new AiGenerationTask();
+        task.setId("custom-failed-url-task");
+        task.setUserId(1L);
+        task.setTaskType(AiTaskTypes.VIDEO);
+        var group = new PersistenceDtos.CustomModelGroupConfig(
+                "https://api.ll2.cn/v1/videos", "POST", "auto-hd", "{}",
+                null, null, "id", "https://api.ll2.cn/v1/tasks/{{taskId}}", "GET",
+                null, null, null, "url", null, Boolean.TRUE, null, null, "https://api.ll2.cn");
+        var context = new AiTaskExecutionContext(task,
+                new AiTaskDtos.AiChannelConfig("custom-channel", "自定义渠道", "https://api.ll2.cn/v1", "secret-key", "custom", List.of()),
+                "auto-hd", false, "", new JSONObject(),
+                new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.VIDEO, "test", "auto-hd",
+                        Map.of(), List.of(), List.of(), "videoPage"),
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty(), true,
+                Map.of("text-to-video", group), false, null);
+
+        com.novanovastudio.common.BusinessException error = Assertions.assertThrows(
+                com.novanovastudio.common.BusinessException.class,
+                () -> adapter.execute(context).block());
+        Assertions.assertTrue(error.getMessage().contains("内容违规"));
+        verify(aiHttpClient, never()).downloadRemoteMediaToFileWithBearer(anyString(), anyString(), any(), anyLong(), anyString());
+    }
 }
