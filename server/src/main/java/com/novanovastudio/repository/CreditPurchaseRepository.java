@@ -166,14 +166,55 @@ public class CreditPurchaseRepository {
                                    BigDecimal priceAmount, String paymentMethod, OffsetDateTime expiresAt) {
         return databaseClient.sql("""
                 INSERT INTO credit_purchase_orders(order_no, user_id, product_id, base_credits, credits, price_amount,
-                    wallet_team_id, payment_method, status, expires_at)
-                VALUES (:orderNo, :userId, :productId, :baseCredits, :credits, :priceAmount, 0, :paymentMethod, 'pending', :expiresAt)
+                    wallet_team_id, payment_method, status, expires_at, product_type)
+                VALUES (:orderNo, :userId, :productId, :baseCredits, :credits, :priceAmount, 0, :paymentMethod, 'pending', :expiresAt, 'credit')
                 RETURNING id, order_no, user_id, product_id, credits, price_amount, wallet_team_id, payment_method, status,
-                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits
+                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits,
+                    product_type, image_pass_product_id, product_name
                 """)
                 .bind("orderNo", orderNo).bind("userId", userId).bind("productId", productId).bind("baseCredits", baseCredits)
                 .bind("credits", credits).bind("priceAmount", priceAmount).bind("paymentMethod", paymentMethod).bind("expiresAt", expiresAt)
                 .map((row, metadata) -> order(row)).one();
+    }
+
+    /**
+     * 创建生图畅享卡待支付订单。
+     *
+     * @param orderNo String 平台订单号
+     * @param userId Long 用户标识
+     * @param imagePassProductId Long 生图畅享卡商品标识
+     * @param productName String 商品名称快照
+     * @param bonusCredits BigDecimal 附赠积分快照
+     * @param priceAmount BigDecimal 金额快照
+     * @param paymentMethod String 支付方式
+     * @param expiresAt OffsetDateTime 过期时间
+     * @return Mono<Order> 创建后的订单
+     */
+    public Mono<Order> createImagePassOrder(String orderNo, Long userId, Long imagePassProductId, String productName,
+                                            BigDecimal bonusCredits, BigDecimal priceAmount,
+                                            String paymentMethod, OffsetDateTime expiresAt) {
+        BigDecimal safeBonus = bonusCredits == null ? BigDecimal.ZERO : bonusCredits;
+        return databaseClient.sql("""
+                INSERT INTO credit_purchase_orders(
+                    order_no, user_id, product_id, image_pass_product_id, product_type, product_name,
+                    base_credits, credits, price_amount, wallet_team_id, payment_method, status, expires_at)
+                VALUES (
+                    :orderNo, :userId, NULL, :imagePassProductId, 'image_pass', :productName,
+                    0, :credits, :priceAmount, 0, :paymentMethod, 'pending', :expiresAt)
+                RETURNING id, order_no, user_id, product_id, credits, price_amount, wallet_team_id, payment_method, status,
+                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits,
+                    product_type, image_pass_product_id, product_name
+                """)
+                .bind("orderNo", orderNo)
+                .bind("userId", userId)
+                .bind("imagePassProductId", imagePassProductId)
+                .bind("productName", productName)
+                .bind("credits", safeBonus)
+                .bind("priceAmount", priceAmount)
+                .bind("paymentMethod", paymentMethod)
+                .bind("expiresAt", expiresAt)
+                .map((row, metadata) -> order(row))
+                .one();
     }
 
     /**
@@ -186,7 +227,8 @@ public class CreditPurchaseRepository {
     public Mono<Order> findOrder(String orderNo, Long userId) {
         return databaseClient.sql("""
                 SELECT id, order_no, user_id, product_id, credits, price_amount, wallet_team_id, payment_method, status,
-                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits
+                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits,
+                    product_type, image_pass_product_id, product_name
                 FROM credit_purchase_orders
                 WHERE order_no = :orderNo AND user_id = :userId
                 """)
@@ -203,7 +245,8 @@ public class CreditPurchaseRepository {
     public Mono<Order> findOrder(String orderNo) {
         return databaseClient.sql("""
                 SELECT id, order_no, user_id, product_id, credits, price_amount, wallet_team_id, payment_method, status,
-                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits
+                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits,
+                    product_type, image_pass_product_id, product_name
                 FROM credit_purchase_orders
                 WHERE order_no = :orderNo
                 """)
@@ -221,7 +264,8 @@ public class CreditPurchaseRepository {
     public Mono<List<Order>> listPendingWechatOrders(long afterId, OffsetDateTime scanBefore, int limit) {
         return databaseClient.sql("""
                 SELECT id, order_no, user_id, product_id, credits, price_amount, wallet_team_id, payment_method, status,
-                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits
+                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits,
+                    product_type, image_pass_product_id, product_name
                 FROM credit_purchase_orders
                 WHERE status = 'pending' AND payment_method = 'wechat' AND wallet_team_id = 0
                     AND id > :afterId AND created_at <= :scanBefore
@@ -242,7 +286,8 @@ public class CreditPurchaseRepository {
     public Mono<List<Order>> listOrders(Long userId, int limit) {
         return databaseClient.sql("""
                 SELECT id, order_no, user_id, product_id, credits, price_amount, wallet_team_id, payment_method, status,
-                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits
+                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits,
+                    product_type, image_pass_product_id, product_name
                 FROM credit_purchase_orders
                 WHERE user_id = :userId AND wallet_team_id = 0
                 ORDER BY created_at DESC, id DESC
@@ -340,6 +385,8 @@ public class CreditPurchaseRepository {
                        (purchase_orders.credits + purchase_orders.first_purchase_bonus_credits) AS change_amount,
                        purchase_orders.price_amount,
                        purchase_orders.payment_method,
+                       purchase_orders.product_type,
+                       purchase_orders.product_name,
                        COALESCE(purchase_orders.paid_at, purchase_orders.created_at) AS paid_at,
                        CASE WHEN transactions.balance_after IS NULL THEN NULL
                             ELSE transactions.balance_after + purchase_orders.first_purchase_bonus_credits END AS balance_after
@@ -370,7 +417,9 @@ public class CreditPurchaseRepository {
                             amountText(row.get("price_amount", BigDecimal.class)),
                             row.get("payment_method", String.class),
                             row.get("balance_after", BigDecimal.class),
-                            row.get("paid_at", OffsetDateTime.class).toString());
+                            row.get("paid_at", OffsetDateTime.class).toString(),
+                            row.get("product_type", String.class),
+                            row.get("product_name", String.class));
                 })
                 .all();
     }
@@ -439,7 +488,8 @@ public class CreditPurchaseRepository {
                 SET status = 'processing', provider_trade_no = :providerTradeNo, updated_at = CURRENT_TIMESTAMP
                 WHERE order_no = :orderNo AND status IN ('pending', 'closed', 'cancelled')
                 RETURNING id, order_no, user_id, product_id, credits, price_amount, wallet_team_id, payment_method, status,
-                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits
+                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits,
+                    product_type, image_pass_product_id, product_name
                 """)
                 .bind("orderNo", orderNo).bind("providerTradeNo", providerTradeNo)
                 .map((row, metadata) -> order(row)).one();
@@ -463,7 +513,7 @@ public class CreditPurchaseRepository {
     }
 
     /**
-     * 判定并记录首充赠送：仅当该用户没有其他已支付订单时写入赠送积分。
+     * 判定并记录首充赠送：仅当该用户没有其他已支付积分购买订单时写入赠送积分（购买生图畅享卡不触发且不消耗首充资格）。
      *
      * @param userId Long 下单用户标识
      * @param orderNo String 当前结算的订单号
@@ -475,10 +525,12 @@ public class CreditPurchaseRepository {
                 UPDATE credit_purchase_orders
                 SET first_purchase_bonus_credits = :bonus, updated_at = CURRENT_TIMESTAMP
                 WHERE order_no = :orderNo
+                  AND product_type = 'credit'
                   AND :bonus > 0
                   AND NOT EXISTS (
                       SELECT 1 FROM credit_purchase_orders prior
-                      WHERE prior.user_id = :userId AND prior.status = 'paid' AND prior.order_no <> :orderNo)
+                      WHERE prior.user_id = :userId AND prior.product_type = 'credit'
+                        AND prior.status = 'paid' AND prior.order_no <> :orderNo)
                 RETURNING first_purchase_bonus_credits
                 """)
                 .bind("bonus", bonusCredits)
@@ -489,15 +541,16 @@ public class CreditPurchaseRepository {
     }
 
     /**
-     * 判断用户是否已有已支付订单。
+     * 判断用户是否已有已支付的积分购买订单（不含生图畅享卡订单）。
      *
      * @param userId Long 用户标识
-     * @return Mono<Boolean> 是否存在已支付订单
+     * @return Mono<Boolean> 是否存在已支付积分购买订单
      */
     public Mono<Boolean> hasPaidPurchaseOrder(Long userId) {
         return databaseClient.sql("""
                 SELECT EXISTS(SELECT 1 FROM credit_purchase_orders
-                    WHERE user_id = :userId AND wallet_team_id = 0 AND status = 'paid') AS purchased
+                    WHERE user_id = :userId AND wallet_team_id = 0
+                      AND product_type = 'credit' AND status = 'paid') AS purchased
                 """)
                 .bind("userId", userId)
                 .map((row, metadata) -> Boolean.TRUE.equals(row.get("purchased", Boolean.class)))
@@ -517,7 +570,8 @@ public class CreditPurchaseRepository {
                 SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
                 WHERE order_no = :orderNo AND user_id = :userId AND status = 'pending'
                 RETURNING id, order_no, user_id, product_id, credits, price_amount, wallet_team_id, payment_method, status,
-                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits
+                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits,
+                    product_type, image_pass_product_id, product_name
                 """)
                 .bind("orderNo", orderNo).bind("userId", userId)
                 .map((row, metadata) -> order(row)).one();
@@ -610,11 +664,15 @@ public class CreditPurchaseRepository {
      * @return Order 订单
      */
     private Order order(io.r2dbc.spi.Row row) {
+        String productType = row.get("product_type", String.class);
         return new Order(row.get("id", Long.class), row.get("order_no", String.class), row.get("user_id", Long.class),
                 row.get("product_id", Long.class), row.get("credits", BigDecimal.class), row.get("price_amount", BigDecimal.class),
                 row.get("wallet_team_id", Long.class), row.get("payment_method", String.class), row.get("status", String.class), row.get("provider_trade_no", String.class),
                 row.get("expires_at", OffsetDateTime.class), row.get("paid_at", OffsetDateTime.class), row.get("created_at", OffsetDateTime.class),
-                row.get("first_purchase_bonus_credits", BigDecimal.class), row.get("base_credits", BigDecimal.class));
+                row.get("first_purchase_bonus_credits", BigDecimal.class), row.get("base_credits", BigDecimal.class),
+                productType == null || productType.isBlank() ? "credit" : productType,
+                row.get("image_pass_product_id", Long.class),
+                row.get("product_name", String.class));
     }
 
     /** 积分商品。 */
@@ -629,9 +687,22 @@ public class CreditPurchaseRepository {
         }
     }
 
-    /** 积分购买订单。 */
+    /** 积分或生图畅享卡购买订单。 */
     public record Order(Long id, String orderNo, Long userId, Long productId, BigDecimal credits, BigDecimal priceAmount,
                         Long walletTeamId, String paymentMethod, String status, String providerTradeNo, OffsetDateTime expiresAt,
-                        OffsetDateTime paidAt, OffsetDateTime createdAt, BigDecimal firstPurchaseBonusCredits, BigDecimal baseCredits) {
+                        OffsetDateTime paidAt, OffsetDateTime createdAt, BigDecimal firstPurchaseBonusCredits, BigDecimal baseCredits,
+                        String productType, Long imagePassProductId, String productName) {
+        /** 兼容不包含商品类型与名称的十五参数构造器。 */
+        public Order(Long id, String orderNo, Long userId, Long productId, BigDecimal credits, BigDecimal priceAmount,
+                     Long walletTeamId, String paymentMethod, String status, String providerTradeNo, OffsetDateTime expiresAt,
+                     OffsetDateTime paidAt, OffsetDateTime createdAt, BigDecimal firstPurchaseBonusCredits, BigDecimal baseCredits) {
+            this(id, orderNo, userId, productId, credits, priceAmount, walletTeamId, paymentMethod, status, providerTradeNo,
+                    expiresAt, paidAt, createdAt, firstPurchaseBonusCredits, baseCredits, "credit", null, null);
+        }
+
+        /** 是否为生图畅享卡订单。 */
+        public boolean isImagePassOrder() {
+            return "image_pass".equals(productType);
+        }
     }
 }

@@ -167,6 +167,18 @@ OAuth2 第三方登录（Google、linux.do）的启用状态与凭据从 `.env` 
 
 结算在原有事务内按固定顺序执行：先用 `SELECT ... FOR UPDATE` 锁定用户平台钱包，使同一用户的多笔订单串行化；再 `NOT EXISTS` 判定是否存在其他已支付订单；命中则按「首充额度 − 商品自带赠送」补差额，落 `first_purchase_bonus_credits`，并在主入账后追加 `first_purchase_bonus` 流水。赠送与主入账同事务，任一步失败整体回滚，由支付宝重试与订单查单补偿。配置读写接口为 `GET/POST /api/v1/config/credit/getFirstPurchaseBonusSettings`、`updateFirstPurchaseBonusSettings`（管理员），用户侧查询与确认接口为 `GET /api/v1/payment/credit/getFirstPurchaseBonusStatus`、`POST /api/v1/payment/credit/acknowledgeFirstPurchaseBonus`。
 
+## 生图畅享卡 / 权益包（V146 / 社区版 V147）
+
+生图畅享卡支持后台配置多档位周期包（如月卡/季卡），仅在平台个人空间生效；购买和续费复用现有支付宝/微信收银台与收入统计，但不触发也不消耗积分「首充赠送」资格。
+
+| 表 / 变更 | 作用 | 关键字段、约束与索引 |
+| --- | --- | --- |
+| `image_pass_products` | 生图畅享卡商品配置 | `name`、`description`、`price_amount`、`duration_days`、`daily_limit`、`allowed_models`（`JSONB` 允许模型数组，空数组不限）、`max_resolution`（`1K`/`2K`/`4K`/`8K`，为空不限）、`bonus_credits`（可选附赠积分）、`sort_order`、`enabled`；平台作用域 RLS |
+| `user_image_passes` | 用户持有的生图畅享卡 | 快照商品名称、每日上限、模型与分辨率范围；`status` 为 `active`/`expired`/`revoked`；`source` 为 `purchase`/`admin_grant`；部分唯一索引 `uk_user_image_passes_active_user(user_id) WHERE status = 'active'` 保证每名用户最多 1 张生效卡；同款复购顺延有效期，不同款未到期前拦截下单 |
+| `user_image_pass_daily_usages` | 每日额度消耗统计 | `(pass_id, usage_date)` 唯一（`usage_date` 为北京时间 `Asia/Shanghai` 自然日），通过 `INSERT ... ON CONFLICT ... WHERE used_count + count <= daily_limit` 原子扣减 |
+| `image_pass_task_consumptions` | 生图任务扣减与退还幂等记录 | 主键 `task_id`，`status` 为 `consumed` 或 `refunded`，保证任务失败或未发往供应商取消时幂等退还当日张数 |
+| `credit_purchase_orders`（扩展） | 兼容多商品订单 | 新增 `product_type`（`credit`/`image_pass`）、`image_pass_product_id`、`product_name`；`product_id` 允许为空、`credits >= 0` 并校验与 `product_type` 一致；首充统计与抢占仅限 `product_type = 'credit'` |
+
 ## 邮件群发（V65、V66、V67、V126 / 社区版 V127）
 
 | 表 | 作用 | 关键约束与索引 |

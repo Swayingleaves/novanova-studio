@@ -5,13 +5,16 @@ import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import { useTranslation } from "@/features/locale/use-translation";
 
 import { Alert, App, Button, Empty, Modal, QRCode, Skeleton, Tag } from "antd";
-import { ArrowLeft, CheckCircle2, Clock, ExternalLink, Gift, LoaderCircle, QrCode, ScanLine, ShoppingCart, Ticket, WalletCards, XCircle } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Clock, ExternalLink, Gift, LoaderCircle, QrCode, ScanLine, ShoppingCart, Sparkles, Ticket, XCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { acknowledgeFirstPurchaseBonus, cancelCreditOrder, createCreditPurchaseOrder, getCreditPurchaseOrderStatus, getCreditPurchasePayment, getCurrentUserInfo, getFirstPurchaseBonusStatus, listCreditProducts } from "@/services/api/server";
+import { acknowledgeFirstPurchaseBonus, cancelCreditOrder, createCreditPurchaseOrder, createImagePassOrder, getCreditPurchaseOrderStatus, getCreditPurchasePayment, getCurrentUserInfo, getFirstPurchaseBonusStatus, listCreditProducts, listImagePassProducts } from "@/services/api/server";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { firstPurchaseBonusCredits, firstPurchaseBonusYuan, firstPurchaseEffectiveBonus, firstPurchaseTotalCredits, isExactBonusYuan } from "@/features/credits/first-purchase-bonus";
+import { formatImagePassScopeSummary } from "@/features/credits/image-pass";
+import { invalidateMyImagePass, useMyImagePass } from "@/features/credits/use-my-image-pass";
+import { modelOptionLabel, useConfigStore } from "@/features/settings/stores/use-config-store";
 import { useSpaceBrand } from "@/features/team/use-space-brand";
 import Link, { useSearchParams } from "@/shared/lib/team-navigation";
 import { cn } from "@/shared/lib/utils";
@@ -57,7 +60,9 @@ export default function CreditPurchasePage() {
     useEffect(() => {
         void useSiteSettingsStore.getState().refresh();
     }, []);
-    const [selectedProductId, setSelectedProductId] = useState<number | null>(null);
+    const queryClient = useQueryClient();
+    const modelConfig = useConfigStore((state) => state.config);
+    const [selectedChoice, setSelectedChoice] = useState<{ kind: "credit" | "image_pass"; id: number } | null>(null);
     const [paymentMethod, setPaymentMethod] = useState<"alipay" | "wechat">("alipay");
     const [orderPaymentMethod, setOrderPaymentMethod] = useState("alipay");
     const submittingRef = useRef(false);
@@ -88,8 +93,25 @@ export default function CreditPurchasePage() {
         queryFn: listCreditProducts,
         staleTime: 60_000,
     });
+    const imagePassProductsQuery = useQuery({
+        queryKey: ["image-pass-products"],
+        queryFn: listImagePassProducts,
+        enabled: !brand.isTeam,
+        staleTime: 60_000,
+    });
+    const myImagePassQuery = useMyImagePass();
+    const myPass = myImagePassQuery.data;
+
     const products = productsQuery.data?.products || [];
-    const selectedProduct = useMemo(() => products.find((product) => product.id === selectedProductId) || null, [products, selectedProductId]);
+    const imagePassProducts = imagePassProductsQuery.data?.products || [];
+    const selectedProduct = useMemo(
+        () => (selectedChoice?.kind === "credit" ? products.find((product) => product.id === selectedChoice.id) || null : null),
+        [products, selectedChoice],
+    );
+    const selectedImagePassProduct = useMemo(
+        () => (selectedChoice?.kind === "image_pass" ? imagePassProducts.find((product) => product.id === selectedChoice.id) || null : null),
+        [imagePassProducts, selectedChoice],
+    );
     // 商品自带赠送与首充赠送取较大者，摘要与商品卡使用同一口径。
     const selectedEffectiveBonus = selectedProduct ? firstPurchaseEffectiveBonus(selectedProduct.bonusCredits, selectedProduct.priceAmount, bonusPercent) : creditAmount(0);
 
@@ -113,10 +135,19 @@ export default function CreditPurchasePage() {
     const scanPayTitle = translate(isWechatPayment ? "credits.wechatScanPay" : "credits.alipayScanPay");
     // 到账总额包含首充赠送，bonusCredits 为 0 时与订单积分一致。
     const paidTotalCredits = creditAmount(orderStatus?.credits || 0).add(creditAmount(orderStatus?.bonusCredits || 0));
+    const paidIsImagePass = orderStatus?.productType === "image_pass";
+    const paidSuccessText = paidIsImagePass
+        ? `「${orderStatus?.productName || "生图畅享卡"}」已开通生效！${paidTotalCredits.gt(0) ? ` 附赠 ${creditText(paidTotalCredits)} 积分已到账。` : ""}`
+        : translate("credits.paymentSuccessDescription", { value0: creditText(paidTotalCredits) });
 
     useEffect(() => {
-        if (selectedProductId === null && products.length) setSelectedProductId(products[0].id);
-    }, [products, selectedProductId]);
+        if (selectedChoice !== null) return;
+        if (products.length) {
+            setSelectedChoice({ kind: "credit", id: products[0].id });
+        } else if (imagePassProducts.length) {
+            setSelectedChoice({ kind: "image_pass", id: imagePassProducts[0].id });
+        }
+    }, [products, imagePassProducts, selectedChoice]);
 
     useEffect(() => {
         const returnedOrderNo = searchParams.get("orderNo") || "";
@@ -129,10 +160,12 @@ export default function CreditPurchasePage() {
             .then(setUser)
             .catch(() => undefined);
         void bonusQuery.refetch();
+        if (orderStatus.productType === "image_pass") {
+            void invalidateMyImagePass(queryClient);
+        }
         if (notifiedPaidOrderRef.current !== orderStatus.orderNo) {
             notifiedPaidOrderRef.current = orderStatus.orderNo;
-            const total = creditAmount(orderStatus.credits || 0).add(creditAmount(orderStatus.bonusCredits || 0));
-            message.success(translate("credits.paymentSuccessDescription", { value0: creditText(total) }));
+            message.success(paidSuccessText);
         }
         if (!isModalOpen) return;
         const timer = window.setTimeout(() => {
@@ -141,7 +174,7 @@ export default function CreditPurchasePage() {
             setPaymentUrl("");
         }, 1200);
         return () => window.clearTimeout(timer);
-    }, [orderStatus?.status, orderStatus?.orderNo, orderStatus?.credits, orderStatus?.bonusCredits, isModalOpen, setUser, message, translate]);
+    }, [orderStatus?.status, orderStatus?.orderNo, orderStatus?.productType, paidSuccessText, isModalOpen, setUser, message, queryClient]);
 
     // 计算订单过期倒计时
     useEffect(() => {
@@ -176,13 +209,16 @@ export default function CreditPurchasePage() {
     }, [paymentUrl, orderNo]);
 
     const submitOrder = async () => {
-        if (!selectedProduct || submittingRef.current) return;
+        if (submittingRef.current) return;
+        if (!selectedProduct && !selectedImagePassProduct) return;
         submittingRef.current = true;
         setSubmitting(true);
         try {
-            const response = await createCreditPurchaseOrder({ productId: selectedProduct.id, paymentMethod });
+            const response = selectedImagePassProduct
+                ? await createImagePassOrder({ productId: selectedImagePassProduct.id, paymentMethod })
+                : await createCreditPurchaseOrder({ productId: selectedProduct!.id, paymentMethod });
             setOrderNo(response.orderNo);
-            applyPayment(response, selectedProduct.priceAmount);
+            applyPayment(response, selectedImagePassProduct?.priceAmount || selectedProduct?.priceAmount || "");
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("credits.paymentFailed"));
         } finally {
@@ -323,7 +359,7 @@ export default function CreditPurchasePage() {
                     ) : products.length ? (
                         <div className="grid gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3">
                             {products.map((product) => {
-                                const selected = product.id === selectedProductId;
+                                const selected = selectedChoice?.kind === "credit" && selectedChoice.id === product.id;
                                 const productBonus = creditAmount(product.bonusCredits);
                                 const firstBonusCredits = firstPurchaseBonusCredits(product.priceAmount, bonusPercent);
                                 // 商品自带赠送与首充赠送取较大者，不叠加，与后端结算口径一致。
@@ -335,7 +371,7 @@ export default function CreditPurchasePage() {
                                         key={product.id}
                                         type="button"
                                         aria-pressed={selected}
-                                        onClick={() => setSelectedProductId(product.id)}
+                                        onClick={() => setSelectedChoice({ kind: "credit", id: product.id })}
                                         className={cn(
                                             "group relative flex min-h-[190px] flex-col overflow-visible rounded-[20px] border-2 p-6 pt-8 text-left transition duration-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--studio-action)]",
                                             selected
@@ -391,6 +427,94 @@ export default function CreditPurchasePage() {
                     )}
                 </section>
 
+                {!brand.isTeam && (imagePassProducts.length > 0 || myPass?.hasActivePass) ? (
+                    <section className="mt-8 border-t border-[var(--studio-line)] pt-6" aria-labelledby="image-pass-product-title">
+                        <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+                            <div>
+                                <h2 id="image-pass-product-title" className="flex items-center gap-2 text-base font-semibold text-[var(--studio-ink)]">
+                                    <Sparkles className="size-4 text-[var(--studio-primary)]" />
+                                    <span>生图畅享卡</span>
+                                </h2>
+                                <p className="mt-1 text-sm text-[var(--studio-muted)]">
+                                    有效期内每日生图免扣积分（超出当日上限后自动按积分计费），不支持触发/消耗首充赠送
+                                </p>
+                            </div>
+                            {myPass?.hasActivePass ? (
+                                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--studio-primary-line)] bg-[var(--studio-primary-soft)] px-3 py-1.5 text-xs text-[var(--studio-ink)]">
+                                    <span className="font-semibold">当前生效：{myPass.productName}</span>
+                                    <span>· 今日剩余 {myPass.remainingToday} / {myPass.dailyLimit} 张</span>
+                                    {myPass.expiresAt ? <span>· 到期 {new Date(myPass.expiresAt).toLocaleDateString("zh-CN")}</span> : null}
+                                </div>
+                            ) : null}
+                        </div>
+                        {imagePassProducts.length ? (
+                            <div className="grid gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3">
+                                {imagePassProducts.map((passProduct) => {
+                                    const selected = selectedChoice?.kind === "image_pass" && selectedChoice.id === passProduct.id;
+                                    const isRenewal = Boolean(myPass?.hasActivePass && myPass.productId === passProduct.id);
+                                    const blockedByOtherActive = Boolean(myPass?.hasActivePass && myPass.productId !== passProduct.id);
+                                    const giftCredits = creditAmount(passProduct.bonusCredits || 0);
+                                    const scopeSummary = formatImagePassScopeSummary(
+                                        passProduct,
+                                        (modelKey) => modelOptionLabel(modelConfig, modelKey),
+                                    );
+                                    return (
+                                        <button
+                                            key={passProduct.id}
+                                            type="button"
+                                            disabled={blockedByOtherActive}
+                                            aria-pressed={selected}
+                                            onClick={() => setSelectedChoice({ kind: "image_pass", id: passProduct.id })}
+                                            className={cn(
+                                                "group relative flex min-h-[200px] flex-col overflow-visible rounded-[20px] border-2 p-6 pt-7 text-left transition duration-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--studio-action)]",
+                                                blockedByOtherActive
+                                                    ? "cursor-not-allowed border-[var(--studio-line)] bg-[var(--studio-surface)] opacity-60"
+                                                    : selected
+                                                      ? "border-[var(--studio-action)] bg-[var(--studio-surface-soft)] shadow-[0_0_0_1px_var(--studio-action),0_0_28px_color-mix(in_srgb,var(--studio-action)_38%,transparent)]"
+                                                      : "border-[var(--studio-line-strong)] bg-[var(--studio-surface)] hover:border-[var(--studio-action)] hover:shadow-[0_0_22px_color-mix(in_srgb,var(--studio-action)_24%,transparent)]",
+                                            )}
+                                        >
+                                            {isRenewal ? (
+                                                <span className="absolute -top-3.5 right-4 z-10 inline-flex items-center gap-1 rounded-full border border-[var(--studio-action)] bg-[var(--studio-action)] px-3.5 py-1 text-xs! font-semibold text-[var(--studio-action-foreground)]!">
+                                                    续费顺延 +{passProduct.durationDays} 天
+                                                </span>
+                                            ) : giftCredits.gt(0) ? (
+                                                <span className="absolute -top-3.5 right-4 z-10 inline-flex items-center gap-1 rounded-full border border-[var(--studio-action)] bg-[var(--studio-action)] px-3.5 py-1 text-xs! font-semibold text-[var(--studio-action-foreground)]!">
+                                                    <Gift className="size-3.5" aria-hidden />
+                                                    附赠 {creditText(giftCredits)} 积分
+                                                </span>
+                                            ) : null}
+                                            <div className="flex items-start justify-between gap-3">
+                                                <div>
+                                                    <div className="text-lg! font-bold text-[var(--studio-ink)]!">{passProduct.name}</div>
+                                                    <div className="mt-1 text-sm! text-[var(--studio-muted)]!">
+                                                        有效期 {passProduct.durationDays} 天 · 每日上限 {passProduct.dailyLimit} 张
+                                                    </div>
+                                                </div>
+                                                {selected ? <CheckCircle2 className="mt-1 size-5 shrink-0 text-[var(--studio-action)]" aria-label={translate("credits.selected")} /> : null}
+                                            </div>
+                                            {passProduct.description ? (
+                                                <p className="mt-3 line-clamp-2 text-xs! leading-5 text-[var(--studio-muted)]!">
+                                                    {passProduct.description}
+                                                </p>
+                                            ) : null}
+                                            <div className="mt-3 text-xs! text-[var(--studio-text)]!">
+                                                适用范围：{scopeSummary}
+                                            </div>
+                                            <div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-4">
+                                                <span className="text-2xl! font-bold tabular-nums text-[var(--studio-action)]!">¥ {passProduct.priceAmount}</span>
+                                                {blockedByOtherActive ? (
+                                                    <span className="text-xs! text-[var(--studio-muted)]!">当前卡到期后可更换</span>
+                                                ) : null}
+                                            </div>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        ) : null}
+                    </section>
+                ) : null}
+
                 <section className="mt-8 border-t border-[var(--studio-line)] pt-6" aria-labelledby="payment-method-title">
                     <div className="mb-3">
                         <h2 id="payment-method-title" className="text-base font-semibold text-[var(--studio-ink)]">
@@ -428,16 +552,18 @@ export default function CreditPurchasePage() {
                     </div>
                     <div className="mt-5 flex flex-col gap-3 border-t border-[var(--studio-line)] pt-5 sm:flex-row sm:items-center sm:justify-between">
                         <div className="text-sm text-[var(--studio-muted)]">
-                            {selectedProduct
-                                ? translate("credits.selectedProductSummary", {
-                                      value0: creditText(selectedProduct.credits),
-                                      value1: selectedEffectiveBonus.isZero() ? "" : ` + ${creditText(selectedEffectiveBonus)} ${translate("credits.creditsUnit")}`,
-                                      value2: creditText(creditAmount(selectedProduct.credits).add(selectedEffectiveBonus)),
-                                      value3: selectedProduct.priceAmount,
-                                  })
-                                : translate("credits.selectProductFirst")}
+                            {selectedImagePassProduct
+                                ? `已选：${selectedImagePassProduct.name}（${selectedImagePassProduct.durationDays}天 · 每日上限 ${selectedImagePassProduct.dailyLimit} 张${creditAmount(selectedImagePassProduct.bonusCredits || 0).gt(0) ? ` · 附赠 ${creditText(selectedImagePassProduct.bonusCredits)} 积分` : ""}），应付 ¥ ${selectedImagePassProduct.priceAmount}`
+                                : selectedProduct
+                                  ? translate("credits.selectedProductSummary", {
+                                        value0: creditText(selectedProduct.credits),
+                                        value1: selectedEffectiveBonus.isZero() ? "" : ` + ${creditText(selectedEffectiveBonus)} ${translate("credits.creditsUnit")}`,
+                                        value2: creditText(creditAmount(selectedProduct.credits).add(selectedEffectiveBonus)),
+                                        value3: selectedProduct.priceAmount,
+                                    })
+                                  : translate("credits.selectProductFirst")}
                         </div>
-                        <Button type="primary" size="large" disabled={!selectedProduct || submitting} loading={submitting} icon={submitting ? <LoaderCircle className="size-4" /> : <ShoppingCart className="size-4" />} onClick={() => void submitOrder()}>
+                        <Button type="primary" size="large" disabled={(!selectedProduct && !selectedImagePassProduct) || submitting} loading={submitting} icon={submitting ? <LoaderCircle className="size-4" /> : <ShoppingCart className="size-4" />} onClick={() => void submitOrder()}>
                             {translate("credits.goToPay")}
                         </Button>
                     </div>
@@ -467,7 +593,7 @@ export default function CreditPurchasePage() {
                                 </Button>
                             ) : null}
                         </div>
-                        {orderStatus?.status === "paid" ? <p className="mt-3 text-sm text-[var(--studio-action)]">{translate("credits.paymentSuccessDescription", { value0: creditText(paidTotalCredits) })}</p> : null}
+                        {orderStatus?.status === "paid" ? <p className="mt-3 text-sm text-[var(--studio-action)]">{paidSuccessText}</p> : null}
                         {orderStatusQuery.isError ? (
                             <Alert
                                 className="mt-3"
@@ -491,7 +617,7 @@ export default function CreditPurchasePage() {
                             <div className="py-6">
                                 <CheckCircle2 className="mx-auto size-14 text-emerald-500" />
                                 <h3 className="mt-3 text-xl font-bold text-[var(--studio-ink)]">{translate("credits.paymentSuccess")}</h3>
-                                <p className="mt-2 text-sm text-[var(--studio-muted)]">{translate("credits.paymentSuccessDescription", { value0: creditText(paidTotalCredits) })}</p>
+                                <p className="mt-2 text-sm text-[var(--studio-muted)]">{paidSuccessText}</p>
                                 <Button type="primary" className="mt-6 w-full!" onClick={closePaymentModal}>
                                     {translate("credits.closeModal")}
                                 </Button>
@@ -507,7 +633,7 @@ export default function CreditPurchasePage() {
                                     <span className="text-sm font-medium text-[var(--studio-muted)]">{translate("credits.price")}</span>
                                     <div className="mt-0.5 text-3xl font-bold tabular-nums text-[var(--studio-ink)]">
                                         <span className="mr-1 text-xl font-semibold">¥</span>
-                                        {paymentPriceAmount || selectedProduct?.priceAmount}
+                                        {paymentPriceAmount || selectedImagePassProduct?.priceAmount || selectedProduct?.priceAmount}
                                     </div>
                                 </div>
 

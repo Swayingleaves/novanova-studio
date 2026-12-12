@@ -1,5 +1,9 @@
 "use client";
 import { hasInsufficientCredits, showInsufficientCredits } from "@/features/credits/insufficient-credits";
+import { isImagePassCoveringRequest } from "@/features/credits/image-pass";
+import { invalidateMyImagePass, useMyImagePass } from "@/features/credits/use-my-image-pass";
+import { useSpaceBrand } from "@/features/team/use-space-brand";
+import { useQueryClient } from "@tanstack/react-query";
 import { currentLanguageTag } from "@/features/locale/translate";
 import { creditText } from "@/shared/lib/credit-amounts";
 
@@ -225,7 +229,11 @@ export function CanvasNodePromptPanel({
             onConfigChange(node.id, { videoGenerationMode: "reference-to-video" });
         }
     }, [audioModeAllowed, isCustomVideoModel, mode, modelSupportsAudio, node.id, onConfigChange, videoReferenceCounts.audios]);
-    const creditCost =
+    const queryClient = useQueryClient();
+    const spaceBrand = useSpaceBrand();
+    const myPassQuery = useMyImagePass();
+    const myPass = myPassQuery.data;
+    const rawCreditCost =
         mode === "video"
             ? videoQuote?.available
                 ? videoQuote.credits
@@ -237,8 +245,22 @@ export function CanvasNodePromptPanel({
                   count: mode === "image" ? config.count : 1,
                   resolution: mode === "image" ? config.imageResolution : undefined,
               });
+    const imagePassCovered =
+        mode === "image" &&
+        isImagePassCoveringRequest(myPass, {
+            model: config.model,
+            resolution: config.imageResolution,
+            count: Number(config.count) || 1,
+            isTeam: spaceBrand.isTeam,
+        });
+    const creditCost = imagePassCovered ? "0" : rawCreditCost;
+    const imagePassTooltip =
+        imagePassCovered && myPass
+            ? `${myPass.productName}生效中 · 今日剩余 ${myPass.remainingToday} / ${myPass.dailyLimit} 张`
+            : undefined;
 
-    const balanceCheckEnabled = !isRunning && config.modelCosts.some((item) => item.model === config.model && item.taskType === mode);
+    const balanceCheckEnabled =
+        !isRunning && !imagePassCovered && config.modelCosts.some((item) => item.model === config.model && item.taskType === mode);
 
     useEffect(() => {
         setSelectedStyles((persistedSnapshots || []).map((style) => ({ id: style.id, name: style.name, generationType: style.generationType, coverUrl: "", category: "" })));
@@ -376,6 +398,9 @@ export function CanvasNodePromptPanel({
         const usesHistoricalSnapshots = styleSnapshots.length === styleIds.length;
         // 提交后保留编辑器内容：面板展示的始终是节点上的提示词与风格，避免清空后切换节点又被节点数据回填。
         onGenerate(node.id, mode, formatPromptReferenceLabels(text, requiredLabels), usesHistoricalSnapshots ? undefined : styleIds, usesHistoricalSnapshots && styleSnapshots.length ? styleSnapshots : undefined);
+        if (imagePassCovered) {
+            window.setTimeout(() => void invalidateMyImagePass(queryClient), 800);
+        }
     };
 
     const addReferenceFiles = async (files: FileList | null) => {
@@ -802,7 +827,7 @@ export function CanvasNodePromptPanel({
                             />
                         </Tooltip>
                     ) : null}
-                    <Tooltip title={!isRunning && creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : undefined}>
+                    <Tooltip title={!isRunning && creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : !isRunning ? imagePassTooltip : undefined}>
                         <span className="inline-flex shrink-0">
                             <Button
                                 type="primary"
@@ -810,7 +835,7 @@ export function CanvasNodePromptPanel({
                                 danger={isRunning}
                                 disabled={isPromptGenerating || uploadingReference || (!isRunning && (!canSubmit || (mode === "video" && !videoQuote?.available)))}
                                 onClick={() => (isRunning ? onStop(node.id) : submit())}
-                                aria-label={isRunning ? translate("canvas.stopGeneration") : creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : translate("canvas.generateCostsCredits", { value0: creditCost.toLocaleString(currentLanguageTag()) })}
+                                aria-label={isRunning ? translate("canvas.stopGeneration") : imagePassCovered ? "畅享免积分" : creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : translate("canvas.generateCostsCredits", { value0: creditCost.toLocaleString(currentLanguageTag()) })}
                             >
                                 <span className="flex items-center gap-1.5">
                                     {isRunning ? (
@@ -821,7 +846,13 @@ export function CanvasNodePromptPanel({
                                         </>
                                     ) : (
                                         <>
-                                            {creditCost === null ? <span className="text-xs font-medium">{translate("canvas.quoteUnavailable")}</span> : <CreditCostDisplay creditCost={creditCost} className="text-xs font-medium" />}
+                                            {imagePassCovered ? (
+                                                <span className="text-xs font-medium">畅享免积分</span>
+                                            ) : creditCost === null ? (
+                                                <span className="text-xs font-medium">{translate("canvas.quoteUnavailable")}</span>
+                                            ) : (
+                                                <CreditCostDisplay creditCost={creditCost} className="text-xs font-medium" />
+                                            )}
                                             <ArrowUp className="size-4" />
                                         </>
                                     )}

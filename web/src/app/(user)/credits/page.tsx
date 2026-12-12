@@ -11,10 +11,14 @@ import { useMemo, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import dayjs, { type Dayjs } from "dayjs";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Checkbox, DatePicker, Empty, Pagination, Segmented, Select, Skeleton, Table, Tabs, type TableProps } from "antd";
-import { Zap } from "lucide-react";
+import { Alert, Button, Checkbox, DatePicker, Empty, Pagination, Segmented, Select, Skeleton, Table, Tabs, Tag, type TableProps } from "antd";
+import { Sparkles, Zap } from "lucide-react";
 
 import { useUserStore } from "@/features/auth/stores/use-user-store";
+import { formatImagePassScopeSummary } from "@/features/credits/image-pass";
+import { useMyImagePass } from "@/features/credits/use-my-image-pass";
+import { modelOptionLabel, useConfigStore } from "@/features/settings/stores/use-config-store";
+import Link from "@/shared/lib/team-navigation";
 import {
     getCreditOverview,
     listCreditTransactions,
@@ -81,6 +85,9 @@ const createCreditTransactionColumns = (translator: typeof translate = translate
 export default function CreditsPage() {
     const translate = useTranslation();
     const user = useUserStore((state) => state.user);
+    const modelConfig = useConfigStore((state) => state.config);
+    const myPassQuery = useMyImagePass();
+    const myPass = myPassQuery.data;
     const [dateRange, setDateRange] = useState<[Dayjs, Dayjs]>(() => [dayjs().subtract(29, "day").startOf("day"), dayjs().endOf("day")]);
     const [generationType, setGenerationType] = useState<GenerationTypeFilter>("all");
     const [trendUnit, setTrendUnit] = useState<TrendUnit>("day");
@@ -127,10 +134,24 @@ export default function CreditsPage() {
             <header className="flex flex-col gap-5 border-b border-[var(--studio-line)] pb-5 lg:flex-row lg:items-end lg:justify-between">
                 <div>
                     <h1 className="text-2xl font-semibold text-[var(--studio-ink)]">{translate("credits.credits_10939f")}</h1>
-                    <div className="mt-2 inline-flex items-center gap-2 text-sm text-[var(--studio-muted)]">
-                        <Zap className="size-4 fill-current text-[var(--studio-primary)]" />
-                        <span>{translate("credits.availableCredits")}</span>
-                        <strong className="font-semibold tabular-nums text-[var(--studio-ink)]">{formatCredits(user?.creditBalance || 0)}</strong>
+                    <div className="mt-2 flex flex-wrap items-center gap-3 text-sm text-[var(--studio-muted)]">
+                        <span className="inline-flex items-center gap-2">
+                            <Zap className="size-4 fill-current text-[var(--studio-primary)]" />
+                            <span>{translate("credits.availableCredits")}</span>
+                            <strong className="font-semibold tabular-nums text-[var(--studio-ink)]">{formatCredits(user?.creditBalance || 0)}</strong>
+                        </span>
+                        {myPass?.hasActivePass ? (
+                            <span className="inline-flex flex-wrap items-center gap-2 rounded-lg border border-[var(--studio-primary-line)] bg-[var(--studio-primary-soft)] px-3 py-1 text-xs text-[var(--studio-ink)]">
+                                <Sparkles className="size-3.5 text-[var(--studio-primary)]" />
+                                <Tag color="cyan" className="m-0">{myPass.productName}</Tag>
+                                <span className="tabular-nums font-medium">今日剩余 {myPass.remainingToday} / {myPass.dailyLimit} 张</span>
+                                <span>· {formatImagePassScopeSummary(myPass, (modelKey) => modelOptionLabel(modelConfig, modelKey))}</span>
+                                {myPass.expiresAt ? <span>· 到期 {formatCreditTime(myPass.expiresAt)}</span> : null}
+                                <Link href="/credits/purchase" className="font-medium text-[var(--studio-action)] hover:underline">
+                                    续费
+                                </Link>
+                            </span>
+                        ) : null}
                     </div>
                 </div>
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">

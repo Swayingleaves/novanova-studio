@@ -1,4 +1,16 @@
-import { modelOptionChannel, type AiConfig, type ModelCapability, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
+import {
+    modelOptionChannel,
+    modelOptionName,
+    resolveModelRequestConfig,
+    type AiConfig,
+    type ModelCapability,
+    type VideoGenerationMode,
+} from "@/features/settings/stores/use-config-store";
+import {
+    MODEL_ICON_MONOCHROME_KEYS,
+    MODEL_ICON_OPTIONS,
+    resolveModelIconByKey,
+} from "@/features/settings/components/model-icon";
 import { SEEDANCE_REFERENCE_LIMITS } from "@/features/generation/lib/seedance-video";
 import { resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
 import { creditAmount, creditText, type CreditAmount } from "@/shared/lib/credit-amounts";
@@ -49,6 +61,254 @@ export function resolveActiveChannelId(
     }
     const matched = currentModel ? groups.find((group) => group.models.includes(currentModel)) : undefined;
     return matched?.channelId || groups[0].channelId;
+}
+
+export type ModelPickerGroupMode = "channel" | "model";
+
+export type ModelFamilyGroup = {
+    familyId: string;
+    familyName: string;
+    iconPath: string;
+    monochrome: boolean;
+    models: string[];
+};
+
+type ModelFamilyRule = {
+    familyId: string;
+    familyName: string;
+    iconKey?: string;
+    iconPath?: string;
+    monochrome?: boolean;
+    matches: (name: string, apiFormat?: string) => boolean;
+};
+
+const MODEL_FAMILY_RULES: readonly ModelFamilyRule[] = [
+    {
+        familyId: "seedance",
+        familyName: "Seedance",
+        iconPath: "/icons/bytedance.svg",
+        matches: (name, apiFormat) => apiFormat === "seedance" || name.includes("seedance"),
+    },
+    {
+        familyId: "minimax",
+        familyName: "MiniMax",
+        iconPath: "/icons/minimax.svg",
+        matches: (name, apiFormat) => apiFormat === "minimax" || name.includes("minimax") || name.includes("hailuo"),
+    },
+    {
+        familyId: "kling",
+        familyName: "Kling",
+        iconPath: "/icons/kling.svg",
+        matches: (name) => name.includes("kling"),
+    },
+    {
+        familyId: "vidu",
+        familyName: "Vidu",
+        iconPath: "/icons/vidu.svg",
+        matches: (name) => name.includes("vidu"),
+    },
+    {
+        familyId: "wan",
+        familyName: "Wan",
+        iconPath: "/icons/qwen.svg",
+        matches: (name) =>
+            name.includes("happywan") || /(?:^|[^a-z0-9])wan(?:x)?(?=$|[^a-z0-9]|\d)/.test(name),
+    },
+    {
+        familyId: "magi",
+        familyName: "MAGI",
+        iconPath: "/icons/sandai-color.svg",
+        monochrome: true,
+        matches: (name) =>
+            name.includes("sandai")
+            || /(?:^|[^a-z0-9])sand[-.]ai(?=$|[^a-z0-9])/.test(name)
+            || /(?:^|[^a-z0-9])magi(?=$|[^a-z0-9]|\d)/.test(name),
+    },
+    {
+        familyId: "muse",
+        familyName: "Muse",
+        iconPath: "/icons/meta-color.svg",
+        matches: (name) => /(?:^|[^a-z0-9])muse(?=$|[^a-z0-9]|\d)/.test(name),
+    },
+    {
+        familyId: "sora",
+        familyName: "Sora",
+        iconKey: "sora",
+        matches: (name) => /(?:^|[^a-z0-9])sora(?=$|[^a-z0-9]|\d)/.test(name),
+    },
+    {
+        familyId: "veo",
+        familyName: "Veo",
+        iconPath: "/icons/gemini.svg",
+        matches: (name) => /(?:^|[^a-z0-9])veo(?=$|[^a-z0-9]|\d)/.test(name),
+    },
+    {
+        familyId: "flux",
+        familyName: "Flux",
+        iconKey: "flux",
+        matches: (name) => /(?:^|[^a-z0-9])flux(?=$|[^a-z0-9]|\d)/.test(name),
+    },
+    {
+        familyId: "gpt",
+        familyName: "GPT",
+        iconPath: "/icons/openai.svg",
+        monochrome: true,
+        matches: (name) => name.includes("gpt") || name.includes("openai") || name.includes("dall-e") || name.includes("dalle"),
+    },
+    {
+        familyId: "claude",
+        familyName: "Claude",
+        iconPath: "/icons/claude.svg",
+        matches: (name) => name.includes("claude") || name.includes("anthropic"),
+    },
+    {
+        familyId: "gemini",
+        familyName: "Gemini",
+        iconPath: "/icons/gemini.svg",
+        matches: (name) => name.includes("gemini") || name.includes("imagen") || name.includes("banana"),
+    },
+    {
+        familyId: "deepseek",
+        familyName: "DeepSeek",
+        iconPath: "/icons/deepseek.svg",
+        matches: (name) => name.includes("deepseek"),
+    },
+    {
+        familyId: "qwen",
+        familyName: "Qwen",
+        iconPath: "/icons/qwen.svg",
+        matches: (name, apiFormat) => apiFormat === "dashscope" || name.includes("qwen"),
+    },
+    {
+        familyId: "glm",
+        familyName: "GLM",
+        iconPath: "/icons/glm.svg",
+        matches: (name) => name.includes("glm"),
+    },
+    {
+        familyId: "grok",
+        familyName: "Grok",
+        iconPath: "/icons/grok.svg",
+        monochrome: true,
+        matches: (name) => name.includes("grok"),
+    },
+    {
+        familyId: "runway",
+        familyName: "Runway",
+        iconKey: "runway",
+        matches: (name) => name.includes("runway") || /(?:^|[^a-z0-9])gen[-_]?[34](?=$|[^a-z0-9])/.test(name),
+    },
+    {
+        familyId: "luma",
+        familyName: "Luma",
+        iconKey: "luma",
+        matches: (name) => name.includes("luma") || /(?:^|[^a-z0-9])ray[-_]?\d+(?=$|[^a-z0-9])/.test(name),
+    },
+    {
+        familyId: "pika",
+        familyName: "Pika",
+        iconKey: "pika",
+        matches: (name) => /(?:^|[^a-z0-9])pika(?=$|[^a-z0-9]|\d)/.test(name),
+    },
+    {
+        familyId: "agnes",
+        familyName: "Agnes",
+        iconPath: "/icons/agnes.svg",
+        matches: (name, apiFormat) => apiFormat === "agnes" || name.includes("agnes"),
+    },
+];
+
+const OTHER_MODEL_FAMILY_ID = "__other__";
+
+/**
+ * 解析单个模型所属的聚合系列（结合模型真实名、展示名、渠道协议与自定义品牌图标）。
+ */
+export function resolveModelFamily(
+    model: string,
+    config: Partial<Pick<AiConfig, "channels" | "modelDisplayNames" | "modelIcons">>,
+    fallbackName = "其他",
+): Omit<ModelFamilyGroup, "models"> {
+    const trimmed = model.trim();
+    const rawName = modelOptionName(trimmed).toLowerCase();
+    const displayName = (config.modelDisplayNames?.[trimmed] || "").toLowerCase();
+    const combinedName = displayName && displayName !== rawName ? `${rawName} ${displayName}` : rawName;
+    const apiFormat = trimmed ? resolveModelRequestConfig(config as AiConfig, trimmed).apiFormat : undefined;
+
+    for (const rule of MODEL_FAMILY_RULES) {
+        if (rule.matches(combinedName, apiFormat)) {
+            const iconPath = rule.iconPath || (rule.iconKey ? resolveModelIconByKey(rule.iconKey) : "");
+            const monochrome = Boolean(rule.monochrome || (rule.iconKey && MODEL_ICON_MONOCHROME_KEYS.has(rule.iconKey)));
+            return {
+                familyId: rule.familyId,
+                familyName: rule.familyName,
+                iconPath,
+                monochrome,
+            };
+        }
+    }
+
+    const configuredIconKey = config.modelIcons?.[trimmed];
+    if (configuredIconKey && configuredIconKey !== "clapperboard") {
+        const option = MODEL_ICON_OPTIONS.find((item) => item.value === configuredIconKey);
+        if (option && option.path) {
+            return {
+                familyId: `icon:${option.value}`,
+                familyName: option.label,
+                iconPath: option.path,
+                monochrome: MODEL_ICON_MONOCHROME_KEYS.has(option.value),
+            };
+        }
+    }
+
+    return {
+        familyId: OTHER_MODEL_FAMILY_ID,
+        familyName: fallbackName,
+        iconPath: "",
+        monochrome: false,
+    };
+}
+
+/**
+ * 将模型选项按模型系列/品牌聚合，保留首次出现顺序，并将未归类的「其他」置底。
+ */
+export function groupModelOptionsByModelFamily(
+    options: string[],
+    config: Partial<Pick<AiConfig, "channels" | "modelDisplayNames" | "modelIcons">>,
+    fallbackName = "其他",
+): ModelFamilyGroup[] {
+    const groups = new Map<string, ModelFamilyGroup>();
+    for (const model of options) {
+        const family = resolveModelFamily(model, config, fallbackName);
+        const existing = groups.get(family.familyId);
+        if (existing) {
+            existing.models.push(model);
+        } else {
+            groups.set(family.familyId, { ...family, models: [model] });
+        }
+    }
+    const list = [...groups.values()];
+    const otherIndex = list.findIndex((item) => item.familyId === OTHER_MODEL_FAMILY_ID);
+    if (otherIndex >= 0 && otherIndex < list.length - 1) {
+        const [otherGroup] = list.splice(otherIndex, 1);
+        list.push(otherGroup);
+    }
+    return list;
+}
+
+/**
+ * 计算按模型聚合视图下的当前激活系列：优先悬停/点击，其次当前选中模型所属系列，最后回退首个系列。
+ */
+export function resolveActiveModelFamilyId(
+    groups: ModelFamilyGroup[],
+    currentModel: string,
+    preferredFamilyId?: string | null,
+): string {
+    if (!groups.length) return "";
+    if (preferredFamilyId && groups.some((group) => group.familyId === preferredFamilyId)) {
+        return preferredFamilyId;
+    }
+    const matched = currentModel ? groups.find((group) => group.models.includes(currentModel)) : undefined;
+    return matched?.familyId || groups[0].familyId;
 }
 
 export type ModelSuccessRateTone = "green" | "yellow" | "red";

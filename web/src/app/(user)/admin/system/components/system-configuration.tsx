@@ -89,6 +89,7 @@ import { ModelConfigAutoFillModal } from "./model-config-auto-fill-modal";
 import { VideoGenerationConstraintsEditor } from "./video-generation-constraints-editor";
 import { videoConstraintConfigurationIssues } from "@/features/generation/lib/video-generation-constraints";
 import { CreditProductManagement } from "./credit-product-management";
+import { ImagePassManagement } from "./image-pass-management";
 import { CommunityConfigManagement } from "./community-config-management";
 import { communityDraftIssue, communityDraftSignature, createCommunityDrafts, type CommunityConfigDraft } from "../community-config";
 import { saveCommunityConfigs } from "@/services/api/community";
@@ -2108,6 +2109,11 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                             key: "creditProducts",
                             label: translate("credits.creditProducts"),
                             children: <CreditProductManagement />,
+                        },
+                        {
+                            key: "imagePasses",
+                            label: "生图畅享卡",
+                            children: <ImagePassManagement />,
                         },
                         {
                             key: "invitationReward",

@@ -7,15 +7,18 @@ import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.CreditDtos;
+import com.novanovastudio.dto.ImagePassDtos;
 import com.novanovastudio.dto.PaymentDtos;
 import com.novanovastudio.payment.PaymentProvider;
 import com.novanovastudio.payment.PaymentProviderRegistry;
 import com.novanovastudio.repository.CreditPurchaseRepository;
 import com.novanovastudio.repository.CreditRepository;
+import com.novanovastudio.repository.ImagePassRepository;
 import com.novanovastudio.repository.UserRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.security.TeamScope;
 import com.novanovastudio.task.AiTaskEventPublisher;
+import org.springframework.beans.factory.annotation.Autowired;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.net.URI;
@@ -87,6 +90,20 @@ public class CreditPurchaseService {
     private final ReactiveStringRedisTemplate redisTemplate;
     /** 积分购买成功通知邮件服务。 */
     private final CreditPurchaseMailService creditPurchaseMailService;
+
+    /** 生图畅享卡仓储（可选注入，兼容仅测积分的单元测试）。 */
+    @Autowired(required = false)
+    private ImagePassRepository imagePassRepository;
+
+    /** 生图畅享卡业务服务（可选注入，兼容仅测积分的单元测试）。 */
+    @Autowired(required = false)
+    private ImagePassService imagePassService;
+
+    /** 测试用注入生图畅享卡依赖。 */
+    void setImagePassSupport(ImagePassRepository imagePassRepository, ImagePassService imagePassService) {
+        this.imagePassRepository = imagePassRepository;
+        this.imagePassService = imagePassService;
+    }
 
     /**
      * 查询当前用户的首充赠送状态。
@@ -199,6 +216,44 @@ public class CreditPurchaseService {
                                     .map(paymentUrl -> orderResponse(order, paymentUrl)));
                 })
                 .doOnSuccess(response -> log.info("创建积分购买订单成功: orderNo={}, paymentMethod={}", response.orderNo(), response.paymentMethod()));
+    }
+
+    /**
+     * 创建当前用户的生图畅享卡支付订单并生成支付表单。
+     *
+     * @param request CreateImagePassOrderRequest 畅享卡商品与支付方式
+     * @return Mono<CreateCreditOrderResponse> 平台订单和支付表单
+     */
+    public Mono<PaymentDtos.CreateCreditOrderResponse> createImagePassOrder(ImagePassDtos.CreateImagePassOrderRequest request) {
+        if (imagePassRepository == null || imagePassService == null) {
+            return Mono.error(new BusinessException(ErrorCode.SYSTEM_ERROR, "生图畅享卡服务未初始化"));
+        }
+        String paymentMethod = normalizePaymentMethod(request.paymentMethod());
+        return requirePlatform().then(Mono.defer(() -> currentUserProvider.currentUserId().zipWith(
+                        imagePassRepository.findProduct(request.productId())
+                                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "生图畅享卡商品不存在"))))))
+                .flatMap(tuple -> {
+                    PaymentProvider provider = providerRegistry.require(paymentMethod);
+                    provider.ensureConfigured();
+                    Long userId = tuple.getT1();
+                    ImagePassRepository.Product product = tuple.getT2();
+                    if (!product.enabled()) {
+                        return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "生图畅享卡商品已停用"));
+                    }
+                    return imagePassService.validateUserCanPurchaseProduct(userId, product.id())
+                            .then(Mono.defer(() -> {
+                                String orderNo = createOrderNo();
+                                OffsetDateTime expiresAt = OffsetDateTime.now().plusMinutes(ORDER_EXPIRATION_MINUTES);
+                                return purchaseRepository.createImagePassOrder(
+                                                orderNo, userId, product.id(), product.name(),
+                                                product.bonusCredits(), product.priceAmount(), paymentMethod, expiresAt)
+                                        .flatMap(order -> provider.createPayment(new PaymentProvider.PaymentOrder(
+                                                        order.orderNo(), orderSubject(order), order.priceAmount(), order.expiresAt()))
+                                                .map(paymentUrl -> orderResponse(order, paymentUrl)));
+                            }));
+                })
+                .doOnSuccess(response -> log.info("创建生图畅享卡订单成功: orderNo={}, paymentMethod={}",
+                        response.orderNo(), response.paymentMethod()));
     }
 
     /**
@@ -532,7 +587,7 @@ public class CreditPurchaseService {
                                     ? "订单已支付，请刷新查看到账结果" : "订单已超时关闭，请重新下单")));
         }
         return providerRegistry.require(order.paymentMethod())
-                .createPayment(new PaymentProvider.PaymentOrder(order.orderNo(), orderSubject(order.credits()), order.priceAmount(), order.expiresAt()))
+                .createPayment(new PaymentProvider.PaymentOrder(order.orderNo(), orderSubject(order), order.priceAmount(), order.expiresAt()))
                 .map(paymentUrl -> orderResponse(order, paymentUrl));
     }
 
@@ -617,26 +672,56 @@ public class CreditPurchaseService {
                                             .flatMap(claimed -> creditRepository.lockWallet(claimed.userId())
                                                     .flatMap(exists -> Boolean.TRUE.equals(exists) ? Mono.just(claimed)
                                                             : Mono.<CreditPurchaseRepository.Order>error(new BusinessException(ErrorCode.BUSINESS_ERROR, "平台积分账户不存在")))
-                                                    .flatMap(claimedOrder -> creditRepository.changeBalance(claimedOrder.userId(), claimedOrder.credits())
-                                                            .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "平台积分账户不存在")))
-                                                            .flatMap(balance -> creditRepository.createCreditPurchaseTransaction(claimedOrder.userId(), claimedOrder.orderNo(), claimedOrder.credits(), balance,
-                                                                            "购买积分订单：" + claimedOrder.orderNo())
-                                                                    .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "积分购买流水已存在")))
-                                                                    .then(grantFirstPurchaseBonus(claimedOrder, balance)))
+                                                    .flatMap(claimedOrder -> settleClaimedOrder(claimedOrder)
                                                             .flatMap(balance -> purchaseRepository.markOrderPaid(claimedOrder.orderNo(), notification.paidAt())
                                                                     .thenReturn(new SettlementResult(claimedOrder, true, balance))))))
                             .flatMap(result -> result.newlyPaid()
-                                    ? eventPublisher.publish(result.order().userId(), new AiTaskDtos.AiTaskEvent("credit-balance", null, null, result.balanceAfter()))
-                                            .doOnSuccess(ignored -> {
-                                                log.info("积分订单支付入账成功: paymentMethod={}, orderNo={}, userId={}, credits={}, priceAmount={}, balanceAfter={}, providerTradeNo={}",
-                                                        result.order().paymentMethod(), result.order().orderNo(), result.order().userId(),
-                                                        result.order().credits(), result.order().priceAmount(), result.balanceAfter(),
-                                                        notification.providerTradeNo());
-                                                creditPurchaseMailService.sendPurchaseSuccessEmailAsync(result.order().orderNo(), result.balanceAfter());
-                                            })
-                                            .thenReturn(result)
+                                    ? publishSettlementSuccess(result, notification.providerTradeNo())
                                     : Mono.just(result));
                 });
+    }
+
+    private Mono<BigDecimal> settleClaimedOrder(CreditPurchaseRepository.Order claimedOrder) {
+        if (claimedOrder.isImagePassOrder()) {
+            if (imagePassService == null || claimedOrder.imagePassProductId() == null) {
+                return Mono.error(new BusinessException(ErrorCode.SYSTEM_ERROR, "生图畅享卡结算服务不可用"));
+            }
+            Mono<BigDecimal> bonusGrant = claimedOrder.credits() != null && claimedOrder.credits().signum() > 0
+                    ? creditRepository.changeBalance(claimedOrder.userId(), claimedOrder.credits())
+                            .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "平台积分账户不存在")))
+                            .flatMap(balance -> creditRepository.createCreditPurchaseTransaction(
+                                            claimedOrder.userId(), claimedOrder.orderNo(), claimedOrder.credits(), balance,
+                                            "购买生图畅享卡附赠积分：" + claimedOrder.orderNo())
+                                    .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "积分购买流水已存在")))
+                                    .thenReturn(balance))
+                    : creditRepository.getCreditBalance(claimedOrder.userId()).defaultIfEmpty(BigDecimal.ZERO);
+            return imagePassService.activatePassFromOrder(
+                            claimedOrder.userId(), claimedOrder.imagePassProductId(), claimedOrder.orderNo())
+                    .then(bonusGrant);
+        }
+        return creditRepository.changeBalance(claimedOrder.userId(), claimedOrder.credits())
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "平台积分账户不存在")))
+                .flatMap(balance -> creditRepository.createCreditPurchaseTransaction(claimedOrder.userId(), claimedOrder.orderNo(), claimedOrder.credits(), balance,
+                                "购买积分订单：" + claimedOrder.orderNo())
+                        .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "积分购买流水已存在")))
+                        .then(grantFirstPurchaseBonus(claimedOrder, balance)));
+    }
+
+    private Mono<SettlementResult> publishSettlementSuccess(SettlementResult result, String providerTradeNo) {
+        boolean hasCreditGain = !result.order().isImagePassOrder()
+                || (result.order().credits() != null && result.order().credits().signum() > 0);
+        Mono<Void> publishEvent = hasCreditGain && result.balanceAfter() != null
+                ? eventPublisher.publish(result.order().userId(), new AiTaskDtos.AiTaskEvent("credit-balance", null, null, result.balanceAfter()))
+                : Mono.empty();
+        return publishEvent
+                .doOnSuccess(ignored -> {
+                    log.info("订单支付入账成功: productType={}, paymentMethod={}, orderNo={}, userId={}, credits={}, priceAmount={}, balanceAfter={}, providerTradeNo={}",
+                            result.order().productType(), result.order().paymentMethod(), result.order().orderNo(),
+                            result.order().userId(), result.order().credits(), result.order().priceAmount(),
+                            result.balanceAfter(), providerTradeNo);
+                    creditPurchaseMailService.sendPurchaseSuccessEmailAsync(result.order().orderNo(), result.balanceAfter());
+                })
+                .thenReturn(result);
     }
 
     /**
@@ -764,7 +849,10 @@ public class CreditPurchaseService {
      */
     private PaymentDtos.CreditOrderStatusResponse orderStatus(CreditPurchaseRepository.Order order) {
         BigDecimal bonusCredits = order.firstPurchaseBonusCredits() == null ? BigDecimal.ZERO : order.firstPurchaseBonusCredits();
-        return new PaymentDtos.CreditOrderStatusResponse(order.orderNo(), order.credits(), bonusCredits, order.priceAmount().setScale(2).toPlainString(), order.paymentMethod(), order.status(), order.paidAt() == null ? null : order.paidAt().toString());
+        return new PaymentDtos.CreditOrderStatusResponse(order.orderNo(), order.credits(), bonusCredits,
+                order.priceAmount().setScale(2).toPlainString(), order.paymentMethod(), order.status(),
+                order.paidAt() == null ? null : order.paidAt().toString(),
+                order.productType(), order.productName());
     }
 
     /**
@@ -775,7 +863,8 @@ public class CreditPurchaseService {
      */
     private PaymentDtos.CreditOrderItem orderItem(CreditPurchaseRepository.Order order) {
         return new PaymentDtos.CreditOrderItem(order.orderNo(), order.credits(), order.priceAmount().setScale(2).toPlainString(),
-                order.paymentMethod(), order.status(), order.createdAt(), order.expiresAt(), order.paidAt());
+                order.paymentMethod(), order.status(), order.createdAt(), order.expiresAt(), order.paidAt(),
+                order.productType(), order.productName());
     }
 
     /**
@@ -788,6 +877,19 @@ public class CreditPurchaseService {
     private PaymentDtos.CreateCreditOrderResponse orderResponse(CreditPurchaseRepository.Order order, String paymentUrl) {
         return new PaymentDtos.CreateCreditOrderResponse(order.orderNo(), order.paymentMethod(), order.status(), paymentUrl,
                 order.priceAmount().setScale(2).toPlainString(), order.expiresAt());
+    }
+
+    /**
+     * 构造支付页面标题。
+     *
+     * @param order Order 平台订单
+     * @return String 支付页面标题
+     */
+    private String orderSubject(CreditPurchaseRepository.Order order) {
+        if (order != null && order.isImagePassOrder()) {
+            return (order.productName() == null || order.productName().isBlank()) ? "生图畅享卡" : order.productName();
+        }
+        return orderSubject(order == null ? BigDecimal.ZERO : order.credits());
     }
 
     /**

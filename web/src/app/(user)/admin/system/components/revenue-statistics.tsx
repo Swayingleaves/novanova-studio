@@ -109,8 +109,22 @@ export function RevenueStatistics({ userId, startDate, endDate }: RevenueStatist
             title: translate("administration.purchaseType"),
             key: "purchaseType",
             dataIndex: "baseCredits",
-            width: 170,
+            width: 190,
             render: (baseCredits: ServerAdminRevenueRecord["baseCredits"], record) => {
+                if (record.productType === "image_pass") {
+                    const giftCredits = creditAmount(record.credits || 0);
+                    return (
+                        <div>
+                            <div className="flex items-center gap-1.5 text-[var(--studio-ink)]">
+                                <Tag className="m-0" color="cyan">畅享卡</Tag>
+                                <span className="truncate font-medium">{record.productName || "生图畅享卡"}</span>
+                            </div>
+                            {giftCredits.greaterThan(0) ? (
+                                <div className="text-xs text-[var(--studio-muted)]">附赠 {formatCredits(giftCredits.toFixed())} 积分</div>
+                            ) : null}
+                        </div>
+                    );
+                }
                 const productBonus = creditAmount(record.credits).minus(baseCredits);
                 const firstPurchase = creditAmount(record.changeAmount).greaterThan(record.credits);
                 return (

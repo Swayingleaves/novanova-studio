@@ -187,6 +187,10 @@ public class AiTaskService {
     @Autowired
     private VideoWorkflowRegistry videoWorkflowRegistry;
 
+    /** 生图畅享卡服务（可选注入，兼容既有单元测试）。 */
+    @Autowired(required = false)
+    private ImagePassService imagePassService;
+
     /** 模型调用成功率统计服务。 */
     @Autowired(required = false)
     private ModelSuccessRateService modelSuccessRateService;
@@ -618,8 +622,9 @@ public class AiTaskService {
                 task.setProgress(0);
                 task.setRequestData(toTaskRequestSnapshot(preparedRequest, videoBillingQuote, creditCost));
                 task.setResultData("{}");
+                Mono<Void> chargeOrPass = chargeImageTaskWithPassFallback(userId, taskId, preparedRequest, resolvedModel, creditCost);
                 return teamTaskScopeService.usingModel(resolvedModel.modelConfigId(), repository.createTask(task)
-                        .then(creditService.chargeTask(userId, taskId, creditCost, preparedRequest.taskType(), preparedRequest.generationSource()))
+                        .then(chargeOrPass)
                         .then(getTaskResponse(taskId, userId))
                         .flatMap(response -> beforeEnqueue.apply(response).thenReturn(response))
                         .as(transactionalOperator::transactional))
@@ -876,7 +881,7 @@ public class AiTaskService {
                     return repository.cancelActiveTask(taskId, values, forfeitRefund)
                             .flatMap(providerRequestSent -> (Boolean.TRUE.equals(providerRequestSent)
                                     ? Mono.<Void>empty()
-                                    : creditService.refundTask(task.getUserId(), taskId, task.getTaskType()))
+                                    : refundTaskCreditsAndImagePass(task.getUserId(), taskId, task.getTaskType()))
                                     .thenReturn(providerRequestSent))
                             .as(transactionalOperator::transactional)
                             .flatMap(providerRequestSent -> {
@@ -1131,13 +1136,13 @@ public class AiTaskService {
                                     return Mono.just(true);
                                 }
                                 if (!STATUS_CANCELED.equals(status)) {
-                                    return creditService.refundTask(task.getUserId(), taskId, task.getTaskType()).thenReturn(true);
+                                    return refundTaskCreditsAndImagePass(task.getUserId(), taskId, task.getTaskType()).thenReturn(true);
                                 }
                                 // 取消时重新读取标记：供应商请求已经发出则不退款，失败仍按原路径退款。
                                 return repository.getTaskById(taskId)
                                         .flatMap(latest -> Boolean.TRUE.equals(latest.getProviderRequestSent())
                                                 ? Mono.just(true)
-                                                : creditService.refundTask(task.getUserId(), taskId, task.getTaskType()).thenReturn(true));
+                                                : refundTaskCreditsAndImagePass(task.getUserId(), taskId, task.getTaskType()).thenReturn(true));
                             })
                             .as(transactionalOperator::transactional)
                             .flatMap(updated -> {
@@ -1198,9 +1203,35 @@ public class AiTaskService {
         values.put("completed_at", OffsetDateTime.now());
         return repository.updateTaskIfNotTerminal(task.getId(), values, resultData)
                 .flatMap(updated -> Boolean.TRUE.equals(updated)
-                        ? creditService.refundTask(task.getUserId(), task.getId(), task.getTaskType()).thenReturn(true)
+                        ? refundTaskCreditsAndImagePass(task.getUserId(), task.getId(), task.getTaskType()).thenReturn(true)
                         : Mono.just(false))
                 .as(transactionalOperator::transactional);
+    }
+
+    /** 生图任务优先尝试生图畅享卡扣减每日额度，未命中或超额时自动回退按积分扣费。 */
+    private Mono<Void> chargeImageTaskWithPassFallback(Long userId, String taskId,
+                                                       AiTaskDtos.CreateAiTaskRequest request,
+                                                       ResolvedModel resolvedModel, BigDecimal creditCost) {
+        if (!TYPE_IMAGE.equals(request.taskType()) || imagePassService == null
+                || creditCost == null || creditCost.signum() <= 0) {
+            return creditService.chargeTask(userId, taskId, creditCost, request.taskType(), request.generationSource());
+        }
+        String modelKey = resolvedModel.channel().id() + "::" + resolvedModel.model();
+        String resolution = imageResolution(request.parameters());
+        int count = imageCount(request.parameters());
+        return imagePassService.tryConsumeForImageTask(userId, taskId, modelKey, resolution, count)
+                .flatMap(consumed -> Boolean.TRUE.equals(consumed)
+                        ? Mono.empty()
+                        : creditService.chargeTask(userId, taskId, creditCost, request.taskType(), request.generationSource()));
+    }
+
+    /** 退还任务占用的积分与生图畅享卡每日额度（均具备幂等性）。 */
+    private Mono<Void> refundTaskCreditsAndImagePass(Long userId, String taskId, String taskType) {
+        Mono<Void> creditRefund = creditService.refundTask(userId, taskId, taskType);
+        if (!TYPE_IMAGE.equals(taskType) || imagePassService == null) {
+            return creditRefund;
+        }
+        return creditRefund.then(imagePassService.refundForImageTask(taskId));
     }
 
     /**

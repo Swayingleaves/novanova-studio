@@ -134,7 +134,9 @@ public class CreditPurchaseMailService {
                             MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
                             PlatformJavaMailSender.applyFrom(helper, emailSettings.fromEmail(), emailSettings.fromName());
                             helper.setTo(email);
-                            helper.setSubject(brand.brandName() + " 积分购买成功通知");
+                            helper.setSubject(order.isImagePassOrder()
+                                    ? brand.brandName() + " 生图畅享卡开通成功通知"
+                                    : brand.brandName() + " 积分购买成功通知");
                             helper.setText(html, true);
                             mailSender.send(message);
                             log.info("积分购买成功邮件已发送: orderNo={}, userId={}, email={}",
@@ -182,6 +184,66 @@ public class CreditPurchaseMailService {
             SiteSettingsService.ResolvedMailBrand brand) {
         String nickname = firstNonEmpty(user.getNickname(), user.getUsername(), user.getEmail());
         String account = firstNonEmpty(user.getUsername(), user.getEmail(), nickname);
+        String priceText = safeAmount(order.priceAmount()).setScale(2, RoundingMode.HALF_UP).toPlainString();
+        String paymentMethodText = formatPaymentMethod(order.paymentMethod());
+        OffsetDateTime paidTime = order.paidAt() != null ? order.paidAt() : OffsetDateTime.now();
+        String paidAtText = paidTime.atZoneSameInstant(DISPLAY_TIME_ZONE).format(PAID_AT_FORMATTER);
+        String balanceText = formatCredits(balanceAfter != null ? balanceAfter : safeAmount(user.getCreditBalance()));
+        String siteUrl = brand.siteUrl();
+        String creditsUrl = siteUrl.isEmpty() ? "/credits" : siteUrl + "/credits";
+        String homeUrl = siteUrl.isEmpty() ? "/" : siteUrl;
+        String brandName = brand.brandName();
+
+        if (order.isImagePassOrder()) {
+            String passName = firstNonEmpty(order.productName(), "生图畅享卡");
+            BigDecimal giftCredits = safeAmount(order.credits()).max(BigDecimal.ZERO);
+            String giftText = giftCredits.signum() > 0
+                    ? "，同时附赠 <strong>" + HtmlUtils.htmlEscape(formatCredits(giftCredits)) + " 积分</strong>已发放至您的账户"
+                    : "";
+            String bodyHtml = """
+                    <p style="margin:0 0 24px;font-size:15px;line-height:1.75;color:#262626;">
+                        您好，%s，您购买的 <strong>%s</strong> 订单 <span style="font-family:monospace;color:#0a0a0a;">%s</span>（¥ %s · %s）已支付成功%s。权益已自动开通或顺延，您可前往「积分与账单」或生图页面查看今日剩余额度。
+                    </p>
+                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="border-collapse:collapse;margin:0 0 28px;border-top:1px solid #ececec;font-size:13px;">
+                        <tr>
+                            <td style="padding:10px 0;border-bottom:1px solid #ececec;color:#737373;">开通账号</td>
+                            <td align="right" style="padding:10px 0;border-bottom:1px solid #ececec;color:#111111;">%s</td>
+                        </tr>
+                        <tr>
+                            <td style="padding:10px 0;border-bottom:1px solid #ececec;color:#737373;">支付时间</td>
+                            <td align="right" style="padding:10px 0;border-bottom:1px solid #ececec;color:#111111;">%s</td>
+                        </tr>
+                        <tr>
+                            <td style="padding:10px 0;border-bottom:1px solid #ececec;color:#737373;">当前可用积分</td>
+                            <td align="right" style="padding:10px 0;border-bottom:1px solid #ececec;color:#0a0a0a;font-weight:600;">%s 积分</td>
+                        </tr>
+                    </table>
+                    %s
+                    <p style="margin:0;font-size:13px;line-height:1.7;color:#525252;">
+                        需要核对权益或订单详情？请点击<a href="%s" style="color:#111111;text-decoration:underline;">查看个人账户</a>，或直接登录 %s 使用。
+                    </p>
+                    """.formatted(
+                    HtmlUtils.htmlEscape(nickname),
+                    HtmlUtils.htmlEscape(passName),
+                    HtmlUtils.htmlEscape(order.orderNo()),
+                    HtmlUtils.htmlEscape(priceText),
+                    HtmlUtils.htmlEscape(paymentMethodText),
+                    giftText,
+                    HtmlUtils.htmlEscape(account),
+                    HtmlUtils.htmlEscape(paidAtText),
+                    balanceText,
+                    SystemEmailTemplate.primaryButton(homeUrl, "前往工作台"),
+                    HtmlUtils.htmlEscape(creditsUrl),
+                    HtmlUtils.htmlEscape(brandName)
+            );
+            return SystemEmailTemplate.render(
+                    brandName + " 生图畅享卡开通成功通知",
+                    "您的「" + passName + "」已生效",
+                    bodyHtml,
+                    brandName,
+                    brand.brandLogoUrl());
+        }
+
         BigDecimal baseCredits = order.baseCredits() != null && order.baseCredits().signum() > 0
                 ? order.baseCredits()
                 : safeAmount(order.credits());
@@ -192,15 +254,6 @@ public class CreditPurchaseMailService {
 
         String totalCreditsText = formatCredits(totalCredits);
         String breakdownText = buildCreditBreakdownText(baseCredits, productBonus, firstBonus);
-        String priceText = safeAmount(order.priceAmount()).setScale(2, RoundingMode.HALF_UP).toPlainString();
-        String paymentMethodText = formatPaymentMethod(order.paymentMethod());
-        OffsetDateTime paidTime = order.paidAt() != null ? order.paidAt() : OffsetDateTime.now();
-        String paidAtText = paidTime.atZoneSameInstant(DISPLAY_TIME_ZONE).format(PAID_AT_FORMATTER);
-        String balanceText = formatCredits(balanceAfter != null ? balanceAfter : safeAmount(user.getCreditBalance()));
-        String siteUrl = brand.siteUrl();
-        String creditsUrl = siteUrl.isEmpty() ? "/credits" : siteUrl + "/credits";
-        String homeUrl = siteUrl.isEmpty() ? "/" : siteUrl;
-        String brandName = brand.brandName();
 
         String bodyHtml = """
                 <p style="margin:0 0 24px;font-size:15px;line-height:1.75;color:#262626;">
