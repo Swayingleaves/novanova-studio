@@ -1485,7 +1485,7 @@ function NotificationManagement() {
             setBannerModalMode(null);
             setBannerEditId(null);
             await loadNotifications();
-            void useNotificationStore.getState().loadBanners();
+            void useNotificationStore.getState().loadBanners({ force: true });
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存横幅通知失败");
         } finally {
@@ -1552,7 +1552,7 @@ function NotificationManagement() {
                     await publishAdminNotification(id);
                     message.success(translate("administration.announcementPublished"));
                     await loadNotifications();
-                    void useNotificationStore.getState().loadBanners();
+                    void useNotificationStore.getState().loadBanners({ force: true });
                 } catch (error) {
                     message.error(error instanceof Error ? error.message : translate("administration.failedToPublishAnnouncement"));
                 }

@@ -85,7 +85,7 @@ export default function TeamsPage() {
                             <p className="studio-title break-all">{invitation.name}</p>
                             <p className="studio-subtitle mt-1 text-sm">{invitation.memberRole === "administrator" ? "主管理员" : "成员"}邀请，有效期至 {new Date(invitation.expiresAt).toLocaleString("zh-CN")}</p>
                         </div>
-                        <Button className="self-start sm:shrink-0 sm:self-auto" loading={busy} onClick={async () => { setBusy(true); try { await acceptInvitation(invitation.id); await Promise.all([teams.refetch(), invitations.refetch()]); void useNotificationStore.getState().loadNotifications(); if (highlightId === invitation.id) { warnedRef.current = true; setHighlightId(""); } message.success("已加入团队"); } catch (error) { message.error(error instanceof Error ? error.message : "接受失败"); } finally { setBusy(false); } }}>接受邀请</Button>
+                        <Button className="self-start sm:shrink-0 sm:self-auto" loading={busy} onClick={async () => { setBusy(true); try { await acceptInvitation(invitation.id); await Promise.all([teams.refetch(), invitations.refetch()]); void useNotificationStore.getState().loadNotifications({ force: true }); if (highlightId === invitation.id) { warnedRef.current = true; setHighlightId(""); } message.success("已加入团队"); } catch (error) { message.error(error instanceof Error ? error.message : "接受失败"); } finally { setBusy(false); } }}>接受邀请</Button>
                     </li>)}
                 </ul> : <Empty description="暂无邀请" />}
             </Skeleton>

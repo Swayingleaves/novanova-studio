@@ -41,10 +41,6 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts }: User
     const gitHubStyle = iconStyle;
     const showCanvasSecondaryActions = variant !== "canvas";
 
-    useEffect(() => {
-        if (user) void loadNotifications();
-    }, [user, loadNotifications]);
-
     const logout = async () => {
         if (!await confirmPageNavigation()) return;
         try {

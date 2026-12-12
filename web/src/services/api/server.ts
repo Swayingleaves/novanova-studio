@@ -2330,9 +2330,8 @@ function ensureAiTaskEventSource() {
     const creditPromptScope = useInsufficientCreditsStore.getState().scope;
     aiTaskEventSource = source;
     source.addEventListener("wallet-change", () => {
-        void import("./team")
-            .then((module) => module.getWalletBalances())
-            .then((wallets) => useTeamStore.getState().setWallets(wallets))
+        void import("@/features/credits/refresh-wallets")
+            .then((module) => module.refreshCreditWallets({ force: true }))
             .catch((error) => console.error("刷新积分钱包失败", error));
     });
     source.addEventListener("task", (event) => {
