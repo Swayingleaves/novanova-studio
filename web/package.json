@@ -8,7 +8,7 @@
         "dev": "next dev --turbo -H 0.0.0.0 -p 5555",
         "build": "pnpm icons:sync && pnpm docs:validate && next build && pnpm pwa:generate",
         "icons:sync": "node ./scripts/sync-lobe-icons.mjs",
-        "postinstall": "node ./scripts/sync-lobe-icons.mjs",
+        "postinstall": "node --input-type=module -e \"import fs from 'node:fs'; if (fs.existsSync('./scripts/sync-lobe-icons.mjs')) await import('./scripts/sync-lobe-icons.mjs');\"",
         "docs:validate": "node ./src/features/docs/validate-docs.mjs",
         "pwa:generate": "node ./scripts/generate-pwa.mjs",
         "pwa:icons": "node ./scripts/generate-pwa-icons.mjs",
