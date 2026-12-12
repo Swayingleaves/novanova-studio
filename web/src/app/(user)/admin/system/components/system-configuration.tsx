@@ -2046,7 +2046,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                                 </div>
                                                                                 <div className="flex shrink-0 items-center gap-3">
                                                                                     <div className="hidden items-center gap-2 text-xs text-[var(--studio-muted)] md:flex">
-                                                                                        {billingSummary ? <span>{billingSummary}</span> : null}
+                                                                                        {billingSummary ? <span className="tabular-nums">{billingSummary}</span> : null}
                                                                                         {modelConfig.capabilities.length ? (
                                                                                             <span className="rounded bg-[var(--studio-surface-soft)] px-1.5 py-0.5">
                                                                                                 {translate("appShell.capabilityCount", { value0: modelConfig.capabilities.length })}
@@ -4038,6 +4038,24 @@ function formatModelBillingSummary(config: ServerModelConfig, translator: typeof
         const max = resolveBillingMaximumDurationSeconds(billing);
         const range = max === null ? `${min}${translator("appShell.s")}+` : `${min}~${max}${translator("appShell.s")}`;
         return `${unitLabel} · ${range}`;
+    }
+    if (config.modelType === "image") {
+        const resolutionPrices = config.imageBillingConfiguration?.resolutionPrices;
+        if (resolutionPrices) {
+            const configured = IMAGE_RESOLUTIONS.flatMap((resolution) => {
+                const raw = resolutionPrices[resolution];
+                if (raw === null || raw === undefined || String(raw).trim() === "") return [];
+                return [`${resolution} ${creditText(raw)}`];
+            });
+            if (configured.length) {
+                const resolutionSummary = `${configured.join(" / ")} ${translator("appShell.creditsRun")}`;
+                const baseCost = creditText(config.creditCost || 0);
+                if (Number(baseCost) > 0 && configured.length < IMAGE_RESOLUTIONS.length) {
+                    return `${resolutionSummary}（默认 ${baseCost}）`;
+                }
+                return resolutionSummary;
+            }
+        }
     }
     const cost = creditText(config.creditCost || 0);
     return `${cost} ${translator("appShell.creditsRun")}`;
