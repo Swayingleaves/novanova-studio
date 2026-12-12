@@ -33,6 +33,21 @@ test("免费与付费文本模型的 Token 费率格式化准确", () => {
     };
     assert.equal(hasPositiveTextBillingRate(paid), true);
     assert.equal(formatTextBillingRate(paid), "输入 5 / 输出 15 · 缓存 1.25 积分 / 100万 Token");
+
+    const paidWithCacheWrite = {
+        ...paid,
+        cacheWriteCreditsPerMillion: "6.25",
+    };
+    assert.equal(formatTextBillingRate(paidWithCacheWrite), "输入 5 / 输出 15 · 缓存 1.25 · 缓存写入 6.25 积分 / 100万 Token");
+
+    const cacheWriteOnly = {
+        inputCreditsPerMillion: 0,
+        outputCreditsPerMillion: 0,
+        cachedInputCreditsPerMillion: null,
+        cacheWriteCreditsPerMillion: "3",
+    };
+    assert.equal(hasPositiveTextBillingRate(cacheWriteOnly), true);
+    assert.equal(formatTextBillingRate(cacheWriteOnly), "输入 0 / 输出 0 · 缓存写入 3 积分 / 100万 Token");
 });
 
 test("可选缓存费率与故事知识库容量配置归一化正确", () => {
@@ -51,6 +66,7 @@ test("可选缓存费率与故事知识库容量配置归一化正确", () => {
         inputCreditsPerMillion: "2.5",
         outputCreditsPerMillion: "10",
         cachedInputCreditsPerMillion: null,
+        cacheWriteCreditsPerMillion: null,
         storyBibleCapacity: {
             contextWindowTokens: null,
             maximumInputCharacters: 45000,
@@ -135,23 +151,26 @@ test("分时段高级计费解析、DeepSeek预设与归一化准确", () => {
         inputCreditsPerMillion: "2",
         outputCreditsPerMillion: "8",
         cachedInputCreditsPerMillion: "0.04",
+        cacheWriteCreditsPerMillion: "3",
         offPeakPricing: createDeepSeekOffPeakPricing({
             inputCreditsPerMillion: "2",
             outputCreditsPerMillion: "8",
             cachedInputCreditsPerMillion: "0.04",
+            cacheWriteCreditsPerMillion: "3",
         }),
     };
 
     assert.equal(deepseek.offPeakPricing.inputCreditsPerMillion, "1");
     assert.equal(deepseek.offPeakPricing.outputCreditsPerMillion, "4");
     assert.equal(deepseek.offPeakPricing.cachedInputCreditsPerMillion, "0.02");
+    assert.equal(deepseek.offPeakPricing.cacheWriteCreditsPerMillion, "1.5");
 
     // 2026-12-07 周一北京时间 10:30 高峰
     const weekdayPeak = new Date("2026-12-07T10:30:00+08:00");
     assert.equal(resolveActiveTextBillingRate(deepseek, weekdayPeak).period, "peak");
     assert.equal(
         formatTextBillingRate(deepseek, weekdayPeak),
-        "高峰 · 输入 2 / 输出 8 · 缓存 0.04 积分 / 100万 Token",
+        "高峰 · 输入 2 / 输出 8 · 缓存 0.04 · 缓存写入 3 积分 / 100万 Token",
     );
 
     // 周一 12:00（午间空闲，右开边界）与 18:00（晚间空闲）
@@ -159,8 +178,15 @@ test("分时段高级计费解析、DeepSeek预设与归一化准确", () => {
     assert.equal(resolveActiveTextBillingRate(deepseek, lunchOffPeak).period, "off_peak");
     assert.equal(
         formatTextBillingRate(deepseek, lunchOffPeak),
-        "空闲 · 输入 1 / 输出 4 · 缓存 0.02 积分 / 100万 Token",
+        "空闲 · 输入 1 / 输出 4 · 缓存 0.02 · 缓存写入 1.5 积分 / 100万 Token",
     );
+
+    // 未配置缓存写入时，DeepSeek 预设保持 null
+    assert.equal(createDeepSeekOffPeakPricing({
+        inputCreditsPerMillion: "2",
+        outputCreditsPerMillion: "8",
+        cachedInputCreditsPerMillion: "0.04",
+    }).cacheWriteCreditsPerMillion, null);
     const eveningOffPeak = new Date("2026-12-07T18:00:00+08:00");
     assert.equal(resolveActiveTextBillingRate(deepseek, eveningOffPeak).period, "off_peak");
 

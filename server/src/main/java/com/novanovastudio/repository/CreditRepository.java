@@ -574,6 +574,7 @@ public class CreditRepository {
      * @param inputTokens long 本次输入 Token 数
      * @param outputTokens long 本次输出 Token 数
      * @param cachedTokens long 本次缓存命中输入 Token 数
+     * @param cacheWriteTokens long 本次缓存写入输入 Token 数
      * @param tokenEstimated boolean 是否由字符估算
      * @return Mono<Long> 新建或更新后的流水ID
      */
@@ -581,17 +582,17 @@ public class CreditRepository {
                                                    BigDecimal balanceAfter, String reason, String generationSource,
                                                    String modelName, String modelConfigId,
                                                    long inputTokens, long outputTokens, long cachedTokens,
-                                                   boolean tokenEstimated) {
+                                                   long cacheWriteTokens, boolean tokenEstimated) {
         return Mono.deferContextual(context -> {
             long walletTeamId = context.getOrDefault(TeamScope.WALLET_KEY, 0L);
             DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                     INSERT INTO user_credit_transactions(team_id, wallet_team_id, beneficiary_team_id, user_id,
                         transaction_type, generation_source, model_name, resource_id,
-                        input_tokens, output_tokens, cached_tokens, token_estimated,
+                        input_tokens, output_tokens, cached_tokens, cache_write_tokens, token_estimated,
                         billing_reference, change_amount, balance_after, reason)
                     VALUES (current_team_id(), :walletTeamId, :walletTeamId, :userId,
                         'token_charge', :generationSource, :modelName, :resourceId,
-                        :inputTokens, :outputTokens, :cachedTokens, :tokenEstimated,
+                        :inputTokens, :outputTokens, :cachedTokens, :cacheWriteTokens, :tokenEstimated,
                         :billingReference, :changeAmount, :balanceAfter, :reason)
                     ON CONFLICT (billing_reference) WHERE billing_reference IS NOT NULL
                     DO UPDATE SET
@@ -600,6 +601,7 @@ public class CreditRepository {
                         input_tokens = COALESCE(user_credit_transactions.input_tokens, 0) + COALESCE(EXCLUDED.input_tokens, 0),
                         output_tokens = COALESCE(user_credit_transactions.output_tokens, 0) + COALESCE(EXCLUDED.output_tokens, 0),
                         cached_tokens = COALESCE(user_credit_transactions.cached_tokens, 0) + COALESCE(EXCLUDED.cached_tokens, 0),
+                        cache_write_tokens = COALESCE(user_credit_transactions.cache_write_tokens, 0) + COALESCE(EXCLUDED.cache_write_tokens, 0),
                         token_estimated = COALESCE(user_credit_transactions.token_estimated, false) OR COALESCE(EXCLUDED.token_estimated, false),
                         reason = EXCLUDED.reason,
                         created_at = CURRENT_TIMESTAMP
@@ -612,6 +614,7 @@ public class CreditRepository {
                     .bind("inputTokens", inputTokens)
                     .bind("outputTokens", outputTokens)
                     .bind("cachedTokens", cachedTokens)
+                    .bind("cacheWriteTokens", cacheWriteTokens)
                     .bind("tokenEstimated", tokenEstimated)
                     .bind("billingReference", billingReference)
                     .bind("changeAmount", changeAmount)
@@ -885,6 +888,7 @@ public class CreditRepository {
                        credit_transactions.input_tokens,
                        credit_transactions.output_tokens,
                        credit_transactions.cached_tokens,
+                       credit_transactions.cache_write_tokens,
                        credit_transactions.token_estimated,
                        COALESCE(tasks.task_type, CASE WHEN credit_transactions.transaction_type = 'token_charge' THEN 'text' ELSE NULL END) AS generation_type,
                        COALESCE(NULLIF(credit_transactions.model_name, ''), tasks.model) AS model
@@ -921,6 +925,7 @@ public class CreditRepository {
                             row.get("input_tokens", Long.class),
                             row.get("output_tokens", Long.class),
                             row.get("cached_tokens", Long.class),
+                            row.get("cache_write_tokens", Long.class),
                             row.get("token_estimated", Boolean.class));
                 })
                 .all();
@@ -1132,6 +1137,7 @@ public class CreditRepository {
                        credit_transactions.input_tokens,
                        credit_transactions.output_tokens,
                        credit_transactions.cached_tokens,
+                       credit_transactions.cache_write_tokens,
                        credit_transactions.token_estimated,
                        COALESCE(tasks.task_type, CASE WHEN credit_transactions.transaction_type = 'token_charge' THEN 'text' ELSE NULL END) AS generation_type,
                        COALESCE(NULLIF(credit_transactions.model_name, ''), tasks.model) AS model
@@ -1159,6 +1165,7 @@ public class CreditRepository {
                             row.get("input_tokens", Long.class),
                             row.get("output_tokens", Long.class),
                             row.get("cached_tokens", Long.class),
+                            row.get("cache_write_tokens", Long.class),
                             row.get("token_estimated", Boolean.class));
                 })
                 .all();

@@ -98,6 +98,11 @@ export function TextOffPeakPricingEditor({ value, onChange }: Props) {
             current.cachedInputCreditsPerMillion !== undefined &&
             String(current.cachedInputCreditsPerMillion).trim() !== "" &&
             creditAmount(current.cachedInputCreditsPerMillion).gt(0);
+        const hasExistingCacheWrite =
+            current.cacheWriteCreditsPerMillion !== null &&
+            current.cacheWriteCreditsPerMillion !== undefined &&
+            String(current.cacheWriteCreditsPerMillion).trim() !== "" &&
+            creditAmount(current.cacheWriteCreditsPerMillion).gt(0);
         updateOffPeak({
             timezone: "Asia/Shanghai",
             peakDaysOfWeek: [...DEEPSEEK_PEAK_DAYS],
@@ -107,6 +112,9 @@ export function TextOffPeakPricingEditor({ value, onChange }: Props) {
             cachedInputCreditsPerMillion: hasExistingCached
                 ? current.cachedInputCreditsPerMillion
                 : presetRates.cachedInputCreditsPerMillion,
+            cacheWriteCreditsPerMillion: hasExistingCacheWrite
+                ? current.cacheWriteCreditsPerMillion
+                : presetRates.cacheWriteCreditsPerMillion,
         });
     };
 
@@ -163,7 +171,7 @@ export function TextOffPeakPricingEditor({ value, onChange }: Props) {
                         </Button>
                     </div>
 
-                    <div className="grid gap-4 md:grid-cols-3">
+                    <div className="grid gap-4 md:grid-cols-2">
                         <label className="block">
                             <span className="mb-1.5 block text-sm font-semibold">空闲输入单价</span>
                             <InputNumber<string>
@@ -207,6 +215,32 @@ export function TextOffPeakPricingEditor({ value, onChange }: Props) {
                                 onChange={(val) =>
                                     updateOffPeak({
                                         cachedInputCreditsPerMillion:
+                                            val === null || val === undefined || String(val).trim() === ""
+                                                ? null
+                                                : creditText(val),
+                                    })
+                                }
+                            />
+                        </label>
+                        <label className="block">
+                            <span className="mb-1.5 block text-sm font-semibold">空闲缓存写入单价（可选）</span>
+                            <InputNumber<string>
+                                min="0"
+                                stringMode
+                                precision={6}
+                                suffix="积分 / 100万 Token"
+                                placeholder="留空表示不计此项"
+                                className="w-full!"
+                                value={
+                                    offPeak.cacheWriteCreditsPerMillion !== null &&
+                                    offPeak.cacheWriteCreditsPerMillion !== undefined &&
+                                    String(offPeak.cacheWriteCreditsPerMillion).trim() !== ""
+                                        ? creditText(offPeak.cacheWriteCreditsPerMillion)
+                                        : undefined
+                                }
+                                onChange={(val) =>
+                                    updateOffPeak({
+                                        cacheWriteCreditsPerMillion:
                                             val === null || val === undefined || String(val).trim() === ""
                                                 ? null
                                                 : creditText(val),

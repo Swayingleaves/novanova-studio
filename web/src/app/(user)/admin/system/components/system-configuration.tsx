@@ -3000,7 +3000,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             用于剧本创作、漫剧创作、画布 Agent/对话与短剧创作；单价设为 0 表示免费调用。图片生成与视频生成页面的文本对话固定免费。
                                         </p>
                                     </div>
-                                    <div className="grid gap-4 md:grid-cols-3">
+                                    <div className="grid gap-4 md:grid-cols-2">
                                         <label className="block">
                                             <span className="mb-1.5 block text-sm font-semibold">
                                                 {editingModelConfig.textBillingConfiguration?.offPeakPricing?.enabled ? "高峰输入单价" : "输入单价"}
@@ -3077,6 +3077,42 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                         textBillingConfiguration: {
                                                             ...current,
                                                             cachedInputCreditsPerMillion:
+                                                                value === null || value === undefined || String(value).trim() === ""
+                                                                    ? null
+                                                                    : creditText(value),
+                                                        },
+                                                    });
+                                                }}
+                                            />
+                                        </label>
+                                        <label className="block">
+                                            <span className="mb-1.5 block text-sm font-semibold">
+                                                {editingModelConfig.textBillingConfiguration?.offPeakPricing?.enabled
+                                                    ? "高峰缓存写入单价（可选）"
+                                                    : "缓存写入单价（可选）"}
+                                            </span>
+                                            <InputNumber<string>
+                                                min="0"
+                                                stringMode
+                                                precision={6}
+                                                suffix="积分 / 100万 Token"
+                                                placeholder="留空表示不计此项"
+                                                className="w-full!"
+                                                value={
+                                                    editingModelConfig.textBillingConfiguration?.cacheWriteCreditsPerMillion !== null &&
+                                                    editingModelConfig.textBillingConfiguration?.cacheWriteCreditsPerMillion !== undefined &&
+                                                    String(editingModelConfig.textBillingConfiguration?.cacheWriteCreditsPerMillion).trim() !== ""
+                                                        ? creditText(editingModelConfig.textBillingConfiguration.cacheWriteCreditsPerMillion)
+                                                        : undefined
+                                                }
+                                                onChange={(value) => {
+                                                    const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                    updateEditingModelConfig({
+                                                        creditUnit: "token",
+                                                        creditCost: "0",
+                                                        textBillingConfiguration: {
+                                                            ...current,
+                                                            cacheWriteCreditsPerMillion:
                                                                 value === null || value === undefined || String(value).trim() === ""
                                                                     ? null
                                                                     : creditText(value),

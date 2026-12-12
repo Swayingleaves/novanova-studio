@@ -169,6 +169,31 @@ public class CreditService {
                                              String generationSource, String reason, String billingReference,
                                              BigDecimal billedCredits, long inputTokens, long outputTokens,
                                              long cachedTokens, boolean tokenEstimated) {
+        return chargeTokenUsage(userId, modelConfigId, modelName, generationSource, reason, billingReference,
+                billedCredits, inputTokens, outputTokens, cachedTokens, 0L, tokenEstimated);
+    }
+
+    /**
+     * 按 Token 实时扣费（最多扣至可用余额 0）并记录或合并流水。
+     *
+     * @param userId Long 用户ID
+     * @param modelConfigId String 模型配置ID
+     * @param modelName String 模型名称
+     * @param generationSource String 生成来源
+     * @param reason String 流水原因（聚合后的累计文案）
+     * @param billingReference String 合并记账唯一引用
+     * @param billedCredits BigDecimal 本次应扣积分
+     * @param inputTokens long 输入 Token 数
+     * @param outputTokens long 输出 Token 数
+     * @param cachedTokens long 缓存命中输入 Token 数
+     * @param cacheWriteTokens long 缓存写入输入 Token 数
+     * @param tokenEstimated boolean 是否由字符估算
+     * @return Mono<BigDecimal> 本次实际扣除积分
+     */
+    public Mono<BigDecimal> chargeTokenUsage(Long userId, String modelConfigId, String modelName,
+                                             String generationSource, String reason, String billingReference,
+                                             BigDecimal billedCredits, long inputTokens, long outputTokens,
+                                             long cachedTokens, long cacheWriteTokens, boolean tokenEstimated) {
         BigDecimal normalizedBilled = CreditAmounts.of(billedCredits);
         if (normalizedBilled.compareTo(BigDecimal.ZERO) <= 0) {
             return Mono.just(BigDecimal.ZERO);
@@ -183,7 +208,7 @@ public class CreditService {
                             return creditRepository.createTokenChargeTransaction(
                                             userId, billingReference, deducted.negate(), result.balanceAfter(),
                                             reason, generationSource, modelName, modelConfigId,
-                                            inputTokens, outputTokens, cachedTokens, tokenEstimated)
+                                            inputTokens, outputTokens, cachedTokens, cacheWriteTokens, tokenEstimated)
                                     .switchIfEmpty(Mono.error(new IllegalStateException("Token 扣费流水幂等冲突: " + billingReference)))
                                     .thenReturn(deducted);
                         }))
@@ -547,7 +572,7 @@ public class CreditService {
                                         item.generationType(),
                                         resolveModelDisplayName(result.getT1(), item.generationType(), item.model()),
                                         item.generationSource(), item.changeAmount(), item.reason(), item.balanceAfter(), item.invitedUserId(), item.createdAt(),
-                                        item.inputTokens(), item.outputTokens(), item.cachedTokens(), item.tokenEstimated()))
+                                        item.inputTokens(), item.outputTokens(), item.cachedTokens(), item.cacheWriteTokens(), item.tokenEstimated()))
                                 .toList();
                         return new CreditDtos.UserCreditTransactionListResponse(transactions, result.getT3());
                     });

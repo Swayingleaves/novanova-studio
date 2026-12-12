@@ -15,6 +15,7 @@ import java.util.List;
  * @param inputCreditsPerMillion       输入每百万 Token 积分单价（非负，最多六位小数；开启分时段计费时代表高峰时段单价）
  * @param outputCreditsPerMillion      输出每百万 Token 积分单价（非负，最多六位小数；开启分时段计费时代表高峰时段单价）
  * @param cachedInputCreditsPerMillion 缓存命中输入每百万 Token 积分单价，为空时默认同输入单价
+ * @param cacheWriteCreditsPerMillion  缓存写入输入每百万 Token 积分单价，为空时表示无此计费项（按 0 积分计费）
  * @param storyBibleCapacity           可选的故事知识库分批分析容量覆写，为空时使用系统默认值
  * @param offPeakPricing               可选的高级分时段计费配置（默认关闭；开启后命中高峰星期与时段按基准单价，其余按空闲单价）
  * @author   zhenglin.cn.cq@gmail.com
@@ -27,12 +28,14 @@ public record TextBillingConfiguration(
         BigDecimal outputCreditsPerMillion,
         @JSONField(serializeUsing = CreditAmountWriter.class)
         BigDecimal cachedInputCreditsPerMillion,
+        @JSONField(serializeUsing = CreditAmountWriter.class)
+        BigDecimal cacheWriteCreditsPerMillion,
         StoryBibleDtos.QuickConfiguration storyBibleCapacity,
         OffPeakPricing offPeakPricing
 ) {
 
     /**
-     * 兼容不包含分时段计费配置的四参数构造器。
+     * 兼容不包含缓存写入与分时段计费配置的四参数构造器。
      *
      * @param inputCreditsPerMillion       输入单价
      * @param outputCreditsPerMillion      输出单价
@@ -45,7 +48,26 @@ public record TextBillingConfiguration(
             BigDecimal cachedInputCreditsPerMillion,
             StoryBibleDtos.QuickConfiguration storyBibleCapacity
     ) {
-        this(inputCreditsPerMillion, outputCreditsPerMillion, cachedInputCreditsPerMillion, storyBibleCapacity, null);
+        this(inputCreditsPerMillion, outputCreditsPerMillion, cachedInputCreditsPerMillion, null, storyBibleCapacity, null);
+    }
+
+    /**
+     * 兼容不包含缓存写入单价的五参数构造器。
+     *
+     * @param inputCreditsPerMillion       输入单价
+     * @param outputCreditsPerMillion      输出单价
+     * @param cachedInputCreditsPerMillion 缓存命中输入单价
+     * @param storyBibleCapacity           故事知识库容量配置
+     * @param offPeakPricing               分时段计费配置
+     */
+    public TextBillingConfiguration(
+            BigDecimal inputCreditsPerMillion,
+            BigDecimal outputCreditsPerMillion,
+            BigDecimal cachedInputCreditsPerMillion,
+            StoryBibleDtos.QuickConfiguration storyBibleCapacity,
+            OffPeakPricing offPeakPricing
+    ) {
+        this(inputCreditsPerMillion, outputCreditsPerMillion, cachedInputCreditsPerMillion, null, storyBibleCapacity, offPeakPricing);
     }
 
     /**
@@ -149,6 +171,7 @@ public record TextBillingConfiguration(
      * @param inputCreditsPerMillion       空闲时段输入每百万 Token 积分单价
      * @param outputCreditsPerMillion      空闲时段输出每百万 Token 积分单价
      * @param cachedInputCreditsPerMillion 空闲时段缓存命中输入每百万 Token 积分单价，为空时默认同空闲输入单价
+     * @param cacheWriteCreditsPerMillion  空闲时段缓存写入输入每百万 Token 积分单价，为空时表示无此计费项（按 0 积分计费）
      */
     public record OffPeakPricing(
             Boolean enabled,
@@ -160,8 +183,23 @@ public record TextBillingConfiguration(
             @JSONField(serializeUsing = CreditAmountWriter.class)
             BigDecimal outputCreditsPerMillion,
             @JSONField(serializeUsing = CreditAmountWriter.class)
-            BigDecimal cachedInputCreditsPerMillion
+            BigDecimal cachedInputCreditsPerMillion,
+            @JSONField(serializeUsing = CreditAmountWriter.class)
+            BigDecimal cacheWriteCreditsPerMillion
     ) {
+        /** 兼容不包含缓存写入单价的七参数构造器。 */
+        public OffPeakPricing(
+                Boolean enabled,
+                String timezone,
+                List<Integer> peakDaysOfWeek,
+                List<PeakWindow> peakWindows,
+                BigDecimal inputCreditsPerMillion,
+                BigDecimal outputCreditsPerMillion,
+                BigDecimal cachedInputCreditsPerMillion
+        ) {
+            this(enabled, timezone, peakDaysOfWeek, peakWindows,
+                    inputCreditsPerMillion, outputCreditsPerMillion, cachedInputCreditsPerMillion, null);
+        }
         /** 默认时区（北京时间）。 */
         public static final String DEFAULT_TIMEZONE = "Asia/Shanghai";
 
@@ -199,12 +237,20 @@ public record TextBillingConfiguration(
                     : CreditAmounts.of(cachedInputCreditsPerMillion);
         }
 
+        /** 空闲时段有效缓存写入单价，未配置时返回 0。 */
+        public BigDecimal effectiveCacheWriteRate() {
+            return cacheWriteCreditsPerMillion == null
+                    ? BigDecimal.ZERO
+                    : CreditAmounts.of(cacheWriteCreditsPerMillion);
+        }
+
         /** 空闲时段是否存在任何大于 0 的计费单价。 */
         public boolean hasPositiveRate() {
             return effectiveInputRate().compareTo(BigDecimal.ZERO) > 0
                     || effectiveOutputRate().compareTo(BigDecimal.ZERO) > 0
                     || (cachedInputCreditsPerMillion != null
-                    && CreditAmounts.of(cachedInputCreditsPerMillion).compareTo(BigDecimal.ZERO) > 0);
+                    && CreditAmounts.of(cachedInputCreditsPerMillion).compareTo(BigDecimal.ZERO) > 0)
+                    || effectiveCacheWriteRate().compareTo(BigDecimal.ZERO) > 0;
         }
 
         /**
@@ -241,18 +287,31 @@ public record TextBillingConfiguration(
      * @param inputRate       生效输入每百万 Token 积分单价
      * @param outputRate      生效输出每百万 Token 积分单价
      * @param cachedInputRate 生效缓存命中输入每百万 Token 积分单价
+     * @param cacheWriteRate  生效缓存写入输入每百万 Token 积分单价
      */
     public record ResolvedRates(
             BillingPeriod period,
             BigDecimal inputRate,
             BigDecimal outputRate,
-            BigDecimal cachedInputRate
+            BigDecimal cachedInputRate,
+            BigDecimal cacheWriteRate
     ) {
+        /** 兼容不包含缓存写入单价的四参数构造器。 */
+        public ResolvedRates(
+                BillingPeriod period,
+                BigDecimal inputRate,
+                BigDecimal outputRate,
+                BigDecimal cachedInputRate
+        ) {
+            this(period, inputRate, outputRate, cachedInputRate, BigDecimal.ZERO);
+        }
+
         /** 当前生效时段是否存在大于 0 的计费单价。 */
         public boolean hasPositiveRate() {
             return (inputRate != null && inputRate.compareTo(BigDecimal.ZERO) > 0)
                     || (outputRate != null && outputRate.compareTo(BigDecimal.ZERO) > 0)
-                    || (cachedInputRate != null && cachedInputRate.compareTo(BigDecimal.ZERO) > 0);
+                    || (cachedInputRate != null && cachedInputRate.compareTo(BigDecimal.ZERO) > 0)
+                    || (cacheWriteRate != null && cacheWriteRate.compareTo(BigDecimal.ZERO) > 0);
         }
     }
 
@@ -262,7 +321,7 @@ public record TextBillingConfiguration(
      * @return TextBillingConfiguration 免费配置
      */
     public static TextBillingConfiguration zero() {
-        return new TextBillingConfiguration(BigDecimal.ZERO, BigDecimal.ZERO, null, null, null);
+        return new TextBillingConfiguration(BigDecimal.ZERO, BigDecimal.ZERO, null, null, null, null);
     }
 
     /**
@@ -293,10 +352,19 @@ public record TextBillingConfiguration(
     }
 
     /**
+     * 获取有效的缓存写入输入每百万 Token 积分单价，未配置时返回 0。
+     *
+     * @return BigDecimal 缓存写入单价
+     */
+    public BigDecimal effectiveCacheWriteRate() {
+        return cacheWriteCreditsPerMillion == null ? BigDecimal.ZERO : CreditAmounts.of(cacheWriteCreditsPerMillion);
+    }
+
+    /**
      * 按指定时刻解析生效时段与单价。
      *
      * @param instant 待判定时刻，为空时使用当前系统时刻
-     * @return ResolvedRates 生效时段与三项单价
+     * @return ResolvedRates 生效时段与四项单价
      */
     public ResolvedRates resolveRatesAt(Instant instant) {
         if (offPeakPricing == null || !offPeakPricing.isEnabled()) {
@@ -304,20 +372,23 @@ public record TextBillingConfiguration(
                     BillingPeriod.STANDARD,
                     effectiveInputRate(),
                     effectiveOutputRate(),
-                    effectiveCachedInputRate());
+                    effectiveCachedInputRate(),
+                    effectiveCacheWriteRate());
         }
         if (offPeakPricing.isPeakAt(instant)) {
             return new ResolvedRates(
                     BillingPeriod.PEAK,
                     effectiveInputRate(),
                     effectiveOutputRate(),
-                    effectiveCachedInputRate());
+                    effectiveCachedInputRate(),
+                    effectiveCacheWriteRate());
         }
         return new ResolvedRates(
                 BillingPeriod.OFF_PEAK,
                 offPeakPricing.effectiveInputRate(),
                 offPeakPricing.effectiveOutputRate(),
-                offPeakPricing.effectiveCachedInputRate());
+                offPeakPricing.effectiveCachedInputRate(),
+                offPeakPricing.effectiveCacheWriteRate());
     }
 
     /**
@@ -328,7 +399,8 @@ public record TextBillingConfiguration(
     public boolean hasPositiveRate() {
         boolean basePositive = effectiveInputRate().compareTo(BigDecimal.ZERO) > 0
                 || effectiveOutputRate().compareTo(BigDecimal.ZERO) > 0
-                || (cachedInputCreditsPerMillion != null && CreditAmounts.of(cachedInputCreditsPerMillion).compareTo(BigDecimal.ZERO) > 0);
+                || (cachedInputCreditsPerMillion != null && CreditAmounts.of(cachedInputCreditsPerMillion).compareTo(BigDecimal.ZERO) > 0)
+                || effectiveCacheWriteRate().compareTo(BigDecimal.ZERO) > 0;
         return basePositive || (offPeakPricing != null && offPeakPricing.isEnabled() && offPeakPricing.hasPositiveRate());
     }
 }

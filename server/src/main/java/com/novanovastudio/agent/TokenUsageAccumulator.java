@@ -42,6 +42,9 @@ public final class TokenUsageAccumulator {
     /** 累计缓存命中输入 Token 数。 */
     private final AtomicLong cachedTokens = new AtomicLong();
 
+    /** 累计缓存写入输入 Token 数。 */
+    private final AtomicLong cacheWriteTokens = new AtomicLong();
+
     /** 累计调用次数。 */
     private final AtomicInteger callCount = new AtomicInteger();
 
@@ -52,18 +55,33 @@ public final class TokenUsageAccumulator {
     private final AtomicReference<BigDecimal> consumedCredits = new AtomicReference<>(BigDecimal.ZERO);
 
     /**
-     * 累加单次底层模型调用的 Token 消耗与实扣积分。
+     * 累加单次底层模型调用的 Token 消耗与实扣积分（兼容无缓存写入参数调用）。
      *
-     * @param input    long 输入 Token 数
-     * @param output   long 输出 Token 数
-     * @param cached   long 缓存命中输入 Token 数
+     * @param input       long 输入 Token 数
+     * @param output      long 输出 Token 数
+     * @param cached      long 缓存命中输入 Token 数
      * @param isEstimated boolean 是否由字符估算
-     * @param charged  BigDecimal 实际扣费积分
+     * @param charged     BigDecimal 实际扣费积分
      */
     public void record(long input, long output, long cached, boolean isEstimated, BigDecimal charged) {
+        record(input, output, cached, 0L, isEstimated, charged);
+    }
+
+    /**
+     * 累加单次底层模型调用的 Token 消耗与实扣积分。
+     *
+     * @param input       long 输入 Token 数
+     * @param output      long 输出 Token 数
+     * @param cached      long 缓存命中输入 Token 数
+     * @param cacheWrite  long 缓存写入输入 Token 数
+     * @param isEstimated boolean 是否由字符估算
+     * @param charged     BigDecimal 实际扣费积分
+     */
+    public void record(long input, long output, long cached, long cacheWrite, boolean isEstimated, BigDecimal charged) {
         inputTokens.addAndGet(Math.max(0L, input));
         outputTokens.addAndGet(Math.max(0L, output));
         cachedTokens.addAndGet(Math.max(0L, cached));
+        cacheWriteTokens.addAndGet(Math.max(0L, cacheWrite));
         callCount.incrementAndGet();
         if (isEstimated) {
             estimated.set(true);
@@ -72,7 +90,7 @@ public final class TokenUsageAccumulator {
             consumedCredits.accumulateAndGet(charged, BigDecimal::add);
         }
         if (parent != null) {
-            parent.record(input, output, cached, isEstimated, charged);
+            parent.record(input, output, cached, cacheWrite, isEstimated, charged);
         }
     }
 
@@ -94,10 +112,12 @@ public final class TokenUsageAccumulator {
         long in = inputTokens.get();
         long out = outputTokens.get();
         long cached = cachedTokens.get();
+        long cacheWrite = cacheWriteTokens.get();
         return new TokenUsageSummary(
                 in,
                 out,
                 cached,
+                cacheWrite,
                 in + out,
                 callCount.get(),
                 estimated.get(),

@@ -110,4 +110,15 @@ test("Token扣费流水支持文本类型、来源与Token估算明细", () => {
         }),
         "文本 / Agent · 无限画布 · deepseek-chat（共 6 次调用 / 输入 15,000 / 输出 3,200 / 缓存 10,000）",
     );
+    assert.equal(
+        creditTransactionDetail("token_charge", "text", "claude-sonnet", "剧本创作（输入 5000 / 输出 800 tokens / 缓存 1000 / 缓存写入 2500）", {
+            inputTokens: 5000,
+            outputTokens: 800,
+            cachedTokens: 1000,
+            cacheWriteTokens: 2500,
+            tokenEstimated: false,
+            generationSource: "script",
+        }),
+        "文本 / Agent · 剧本创作 · claude-sonnet（输入 5,000 / 输出 800 / 缓存 1,000 / 缓存写入 2,500）",
+    );
 });

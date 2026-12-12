@@ -77,19 +77,19 @@ class CreditServiceTokenChargeTest {
         when(creditRepository.createTokenChargeTransaction(
                 eq(5L), eq("token:ref-1"), eq(capped.negate()), eq(BigDecimal.ZERO),
                 eq("剧本助手"), eq("script"), eq("deepseek-chat"), any(),
-                eq(1200L), eq(300L), eq(100L), eq(false)))
+                eq(1200L), eq(300L), eq(100L), eq(250L), eq(false)))
                 .thenReturn(Mono.just(99L));
 
         StepVerifier.create(creditService.chargeTokenUsage(
                         5L, null, "deepseek-chat", "script", "剧本助手", "token:ref-1",
-                        new BigDecimal("2"), 1200L, 300L, 100L, false))
+                        new BigDecimal("2"), 1200L, 300L, 100L, 250L, false))
                 .expectNextMatches(actual -> actual.compareTo(capped) == 0)
                 .verifyComplete();
 
         verify(creditRepository).createTokenChargeTransaction(
                 eq(5L), eq("token:ref-1"), eq(capped.negate()), eq(BigDecimal.ZERO),
                 eq("剧本助手"), eq("script"), eq("deepseek-chat"), any(),
-                eq(1200L), eq(300L), eq(100L), eq(false));
+                eq(1200L), eq(300L), eq(100L), eq(250L), eq(false));
     }
 
     @Test
@@ -105,6 +105,6 @@ class CreditServiceTokenChargeTest {
 
         verify(creditRepository, never()).createTokenChargeTransaction(
                 anyLong(), anyString(), any(), any(), anyString(), anyString(), anyString(), any(),
-                anyLong(), anyLong(), anyLong(), anyBoolean());
+                anyLong(), anyLong(), anyLong(), anyLong(), anyBoolean());
     }
 }

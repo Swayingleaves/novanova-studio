@@ -793,11 +793,13 @@ public class PersistenceService {
         BigDecimal outputRate = normalizeTokenCreditRate(configuration.outputCreditsPerMillion(), "输出Token单价");
         BigDecimal cachedRate = configuration.cachedInputCreditsPerMillion() == null
                 ? null : normalizeTokenCreditRate(configuration.cachedInputCreditsPerMillion(), "缓存命中输入Token单价");
+        BigDecimal cacheWriteRate = configuration.cacheWriteCreditsPerMillion() == null
+                ? null : normalizeTokenCreditRate(configuration.cacheWriteCreditsPerMillion(), "缓存写入Token单价");
         StoryBibleDtos.QuickConfiguration capacity = configuration.storyBibleCapacity() == null
                 ? null : StoryBibleSupport.validateQuickConfiguration(configuration.storyBibleCapacity());
         TextBillingConfiguration.OffPeakPricing offPeakPricing =
                 normalizeOffPeakPricing(configuration.offPeakPricing());
-        return new TextBillingConfiguration(inputRate, outputRate, cachedRate, capacity, offPeakPricing);
+        return new TextBillingConfiguration(inputRate, outputRate, cachedRate, cacheWriteRate, capacity, offPeakPricing);
     }
 
     /** 校验并规范化高级分时段计费配置；未启用时统一返回 null 保持存储整洁。 */
@@ -866,6 +868,9 @@ public class PersistenceService {
         BigDecimal offPeakCached = raw.cachedInputCreditsPerMillion() == null
                 ? null
                 : normalizeTokenCreditRate(raw.cachedInputCreditsPerMillion(), "空闲时段缓存命中输入Token单价");
+        BigDecimal offPeakCacheWrite = raw.cacheWriteCreditsPerMillion() == null
+                ? null
+                : normalizeTokenCreditRate(raw.cacheWriteCreditsPerMillion(), "空闲时段缓存写入Token单价");
         return new TextBillingConfiguration.OffPeakPricing(
                 true,
                 timezone,
@@ -873,7 +878,8 @@ public class PersistenceService {
                 List.copyOf(dedupedWindows),
                 offPeakInput,
                 offPeakOutput,
-                offPeakCached);
+                offPeakCached,
+                offPeakCacheWrite);
     }
 
     /** 校验单个 Token 百万单价为非负且最多六位小数。 */

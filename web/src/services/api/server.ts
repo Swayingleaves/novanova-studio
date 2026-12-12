@@ -627,6 +627,7 @@ export type ServerUserCreditTransaction = {
     inputTokens?: number | null;
     outputTokens?: number | null;
     cachedTokens?: number | null;
+    cacheWriteTokens?: number | null;
     tokenEstimated?: boolean | null;
 };
 

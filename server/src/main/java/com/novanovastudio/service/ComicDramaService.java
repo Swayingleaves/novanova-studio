@@ -709,6 +709,7 @@ public class ComicDramaService {
         long input = 0L;
         long output = 0L;
         long cached = 0L;
+        long cacheWrite = 0L;
         int calls = 0;
         boolean estimated = false;
         BigDecimal credits = BigDecimal.ZERO;
@@ -720,13 +721,14 @@ public class ComicDramaService {
             input += usage.inputTokens();
             output += usage.outputTokens();
             cached += usage.cachedTokens();
+            cacheWrite += usage.cacheWriteTokens();
             calls += usage.callCount();
             estimated = estimated || usage.estimated();
             if (usage.consumedCredits() != null) {
                 credits = credits.add(usage.consumedCredits());
             }
         }
-        return new TokenUsageSummary(input, output, cached, input + output, calls, estimated, CreditAmounts.of(credits));
+        return new TokenUsageSummary(input, output, cached, cacheWrite, input + output, calls, estimated, CreditAmounts.of(credits));
     }
 
     /** 单镜头批量合成产物；失败时提示词为空并记录失败原因，版本号统一在写库阶段生成。 */

@@ -24,6 +24,7 @@ export type OffPeakPricingConfiguration = {
     inputCreditsPerMillion: CreditAmount;
     outputCreditsPerMillion: CreditAmount;
     cachedInputCreditsPerMillion?: CreditAmount | null;
+    cacheWriteCreditsPerMillion?: CreditAmount | null;
 };
 
 /** 当前计费时段类型。 */
@@ -35,6 +36,7 @@ export type ResolvedTextBillingRate = {
     inputCreditsPerMillion: CreditAmount;
     outputCreditsPerMillion: CreditAmount;
     cachedInputCreditsPerMillion: CreditAmount | null;
+    cacheWriteCreditsPerMillion: CreditAmount | null;
 };
 
 /** 文本模型按 Token 实时计费配置（单位：积分 / 100 万 Token）。 */
@@ -42,6 +44,7 @@ export type TextBillingConfiguration = {
     inputCreditsPerMillion: CreditAmount;
     outputCreditsPerMillion: CreditAmount;
     cachedInputCreditsPerMillion?: CreditAmount | null;
+    cacheWriteCreditsPerMillion?: CreditAmount | null;
     storyBibleCapacity?: StoryBibleCapacityConfiguration | null;
     offPeakPricing?: OffPeakPricingConfiguration | null;
 };
@@ -51,6 +54,7 @@ export type TokenUsageSummary = {
     inputTokens: number;
     outputTokens: number;
     cachedTokens: number;
+    cacheWriteTokens?: number;
     totalTokens: number;
     callCount: number;
     estimated: boolean;
@@ -90,6 +94,7 @@ export function createTextBillingConfiguration(): TextBillingConfiguration {
         inputCreditsPerMillion: "0",
         outputCreditsPerMillion: "0",
         cachedInputCreditsPerMillion: null,
+        cacheWriteCreditsPerMillion: null,
         storyBibleCapacity: null,
         offPeakPricing: null,
     };
@@ -105,6 +110,10 @@ export function createDeepSeekOffPeakPricing(
         base?.cachedInputCreditsPerMillion !== null &&
         base?.cachedInputCreditsPerMillion !== undefined &&
         String(base.cachedInputCreditsPerMillion).trim() !== "";
+    const hasBaseCacheWrite =
+        base?.cacheWriteCreditsPerMillion !== null &&
+        base?.cacheWriteCreditsPerMillion !== undefined &&
+        String(base.cacheWriteCreditsPerMillion).trim() !== "";
     return {
         enabled: true,
         timezone: "Asia/Shanghai",
@@ -114,6 +123,9 @@ export function createDeepSeekOffPeakPricing(
         outputCreditsPerMillion: baseOutput.gt(0) ? creditText(baseOutput.div(2)) : "0",
         cachedInputCreditsPerMillion: hasBaseCached
             ? creditText(creditAmount(base!.cachedInputCreditsPerMillion!).div(2))
+            : null,
+        cacheWriteCreditsPerMillion: hasBaseCacheWrite
+            ? creditText(creditAmount(base!.cacheWriteCreditsPerMillion!).div(2))
             : null,
     };
 }
@@ -202,6 +214,12 @@ function normalizeOffPeakPricingConfiguration(
             String(raw.cachedInputCreditsPerMillion).trim() !== ""
                 ? creditText(raw.cachedInputCreditsPerMillion)
                 : null,
+        cacheWriteCreditsPerMillion:
+            raw.cacheWriteCreditsPerMillion !== null &&
+            raw.cacheWriteCreditsPerMillion !== undefined &&
+            String(raw.cacheWriteCreditsPerMillion).trim() !== ""
+                ? creditText(raw.cacheWriteCreditsPerMillion)
+                : null,
     };
 }
 
@@ -238,6 +256,12 @@ export function normalizeTextBillingConfiguration(
             configuration.cachedInputCreditsPerMillion !== undefined &&
             String(configuration.cachedInputCreditsPerMillion).trim() !== ""
                 ? creditText(configuration.cachedInputCreditsPerMillion)
+                : null,
+        cacheWriteCreditsPerMillion:
+            configuration.cacheWriteCreditsPerMillion !== null &&
+            configuration.cacheWriteCreditsPerMillion !== undefined &&
+            String(configuration.cacheWriteCreditsPerMillion).trim() !== ""
+                ? creditText(configuration.cacheWriteCreditsPerMillion)
                 : null,
         storyBibleCapacity: normalizedCapacity,
         offPeakPricing: normalizeOffPeakPricingConfiguration(configuration.offPeakPricing),
@@ -308,7 +332,7 @@ function normalizeNullableRate(value: CreditAmount | null | undefined): CreditAm
     return creditText(value);
 }
 
-/** 按给定时刻解析文本模型当前生效的计费时段与三项单价。 */
+/** 按给定时刻解析文本模型当前生效的计费时段与四项单价。 */
 export function resolveActiveTextBillingRate(
     billing: TextBillingConfiguration | null | undefined,
     now: Date = new Date(),
@@ -316,6 +340,7 @@ export function resolveActiveTextBillingRate(
     const baseInput = creditText(billing?.inputCreditsPerMillion ?? 0);
     const baseOutput = creditText(billing?.outputCreditsPerMillion ?? 0);
     const baseCached = normalizeNullableRate(billing?.cachedInputCreditsPerMillion);
+    const baseCacheWrite = normalizeNullableRate(billing?.cacheWriteCreditsPerMillion);
     const offPeak = billing?.offPeakPricing;
     if (!offPeak?.enabled) {
         return {
@@ -323,6 +348,7 @@ export function resolveActiveTextBillingRate(
             inputCreditsPerMillion: baseInput,
             outputCreditsPerMillion: baseOutput,
             cachedInputCreditsPerMillion: baseCached,
+            cacheWriteCreditsPerMillion: baseCacheWrite,
         };
     }
     if (isPeakAtDate(offPeak, now)) {
@@ -331,6 +357,7 @@ export function resolveActiveTextBillingRate(
             inputCreditsPerMillion: baseInput,
             outputCreditsPerMillion: baseOutput,
             cachedInputCreditsPerMillion: baseCached,
+            cacheWriteCreditsPerMillion: baseCacheWrite,
         };
     }
     return {
@@ -338,6 +365,7 @@ export function resolveActiveTextBillingRate(
         inputCreditsPerMillion: creditText(offPeak.inputCreditsPerMillion ?? 0),
         outputCreditsPerMillion: creditText(offPeak.outputCreditsPerMillion ?? 0),
         cachedInputCreditsPerMillion: normalizeNullableRate(offPeak.cachedInputCreditsPerMillion),
+        cacheWriteCreditsPerMillion: normalizeNullableRate(offPeak.cacheWriteCreditsPerMillion),
     };
 }
 
@@ -345,6 +373,7 @@ function hasPositiveRateValues(rate: {
     inputCreditsPerMillion: CreditAmount;
     outputCreditsPerMillion: CreditAmount;
     cachedInputCreditsPerMillion?: CreditAmount | null;
+    cacheWriteCreditsPerMillion?: CreditAmount | null;
 }): boolean {
     return (
         creditAmount(rate.inputCreditsPerMillion || 0).greaterThan(0) ||
@@ -352,7 +381,11 @@ function hasPositiveRateValues(rate: {
         (rate.cachedInputCreditsPerMillion !== null &&
             rate.cachedInputCreditsPerMillion !== undefined &&
             String(rate.cachedInputCreditsPerMillion).trim() !== "" &&
-            creditAmount(rate.cachedInputCreditsPerMillion).greaterThan(0))
+            creditAmount(rate.cachedInputCreditsPerMillion).greaterThan(0)) ||
+        (rate.cacheWriteCreditsPerMillion !== null &&
+            rate.cacheWriteCreditsPerMillion !== undefined &&
+            String(rate.cacheWriteCreditsPerMillion).trim() !== "" &&
+            creditAmount(rate.cacheWriteCreditsPerMillion).greaterThan(0))
     );
 }
 
@@ -422,7 +455,13 @@ export function formatTextBillingRate(
         String(resolved.cachedInputCreditsPerMillion).trim() !== ""
             ? ` · 缓存 ${creditText(resolved.cachedInputCreditsPerMillion)}`
             : "";
-    return `${prefix}输入 ${inputText} / 输出 ${outputText}${cachedText} 积分 / 100万 Token`;
+    const cacheWriteText =
+        resolved.cacheWriteCreditsPerMillion !== null &&
+        resolved.cacheWriteCreditsPerMillion !== undefined &&
+        String(resolved.cacheWriteCreditsPerMillion).trim() !== ""
+            ? ` · 缓存写入 ${creditText(resolved.cacheWriteCreditsPerMillion)}`
+            : "";
+    return `${prefix}输入 ${inputText} / 输出 ${outputText}${cachedText}${cacheWriteText} 积分 / 100万 Token`;
 }
 
 /** 格式化 Token 数量（例如 1,250 或 12.5k）。 */

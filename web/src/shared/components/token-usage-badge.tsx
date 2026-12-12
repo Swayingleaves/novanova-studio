@@ -24,6 +24,7 @@ export function TokenUsageBadge({ usage, className }: TokenUsageBadgeProps) {
             <div>输入：{formatTokenCount(usage.inputTokens)} tokens</div>
             <div>输出：{formatTokenCount(usage.outputTokens)} tokens</div>
             {usage.cachedTokens > 0 ? <div>缓存命中：{formatTokenCount(usage.cachedTokens)} tokens</div> : null}
+            {(usage.cacheWriteTokens ?? 0) > 0 ? <div>缓存写入：{formatTokenCount(usage.cacheWriteTokens)} tokens</div> : null}
             <div>调用次数：{usage.callCount} 次</div>
             <div>实际扣费：{credits.greaterThan(0) ? `${creditText(credits)} 积分` : "免费"}</div>
             {usage.estimated ? <div className="opacity-80">上游未返回用量，已按字符数估算</div> : null}

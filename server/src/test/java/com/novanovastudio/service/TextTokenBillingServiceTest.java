@@ -71,12 +71,29 @@ class TextTokenBillingServiceTest {
         assertEquals(0, new BigDecimal("5.000000").compareTo(
                 billingService.calculateCredits(1_000_000L, 500_000L, 400_000L, fallbackConfig)));
 
-        // 显式设置缓存单价 0.5 / 1M
+        // 1. 显式设置缓存命中单价 0.5 / 1M，未设置缓存写入单价（null 表示免费 0 积分且从总输入扣除）
         TextBillingConfiguration cachedConfig = new TextBillingConfiguration(
                 new BigDecimal("2"), new BigDecimal("6"), new BigDecimal("0.5"), null);
         // (600_000*2 + 400_000*0.5 + 500_000*6)/1_000_000 = (1.2 + 0.2 + 3.0) = 4.4
         assertEquals(0, new BigDecimal("4.400000").compareTo(
                 billingService.calculateCredits(1_000_000L, 500_000L, 400_000L, cachedConfig)));
+        // 含 200_000 缓存写入 Token 但未配置单价时：从总输入扣减后按 0 积分免费计费
+        // (400_000*2 + 400_000*0.5 + 200_000*0 + 500_000*6)/1_000_000 = 4.0
+        assertEquals(0, new BigDecimal("4.000000").compareTo(
+                billingService.calculateCredits(1_000_000L, 500_000L, 400_000L, 200_000L, cachedConfig)));
+
+        // 2. 显式设置缓存写入单价 2.5 / 1M
+        TextBillingConfiguration cacheWriteConfig = new TextBillingConfiguration(
+                new BigDecimal("2"), new BigDecimal("6"), new BigDecimal("0.5"), new BigDecimal("2.5"), null, null);
+        // (400_000*2 + 400_000*0.5 + 200_000*2.5 + 500_000*6)/1_000_000 = 0.8 + 0.2 + 0.5 + 3.0 = 4.5
+        assertEquals(0, new BigDecimal("4.500000").compareTo(
+                billingService.calculateCredits(1_000_000L, 500_000L, 400_000L, 200_000L, cacheWriteConfig)));
+
+        // 3. 仅配置缓存写入单价 > 0 时 hasPositiveRate 为 true
+        TextBillingConfiguration writeOnlyConfig = new TextBillingConfiguration(
+                BigDecimal.ZERO, BigDecimal.ZERO, null, new BigDecimal("3"), null, null);
+        assertTrue(writeOnlyConfig.hasPositiveRate());
+        assertTrue(writeOnlyConfig.resolveRatesAt(Instant.now()).hasPositiveRate());
     }
 
     @Test
@@ -87,7 +104,7 @@ class TextTokenBillingServiceTest {
         when(creditService.chargeTokenUsage(
                 eq(7L), eq("cfg-1"), eq("deepseek-chat"), eq("script"),
                 anyString(), anyString(), eq(CreditAmounts.of("0.0234")),
-                eq(1000L), eq(500L), eq(200L), eq(true)))
+                eq(1000L), eq(500L), eq(200L), eq(0L), eq(true)))
                 .thenReturn(Mono.just(CreditAmounts.of("0.015"))); // 余额不足仅实际扣减 0.015
 
         TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
@@ -119,7 +136,7 @@ class TextTokenBillingServiceTest {
                 .verifyComplete();
 
         verify(creditService, never()).chargeTokenUsage(anyLong(), anyString(), anyString(), anyString(),
-                anyString(), anyString(), any(), anyLong(), anyLong(), anyLong(), anyBoolean());
+                anyString(), anyString(), any(), anyLong(), anyLong(), anyLong(), anyLong(), anyBoolean());
         TokenUsageSummary summary = accumulator.snapshot();
         assertEquals(520L, summary.totalTokens());
         assertFalse(summary.estimated());
@@ -135,7 +152,7 @@ class TextTokenBillingServiceTest {
         when(creditService.chargeTokenUsage(
                 eq(9L), eq("cfg-1"), eq("deepseek-chat"), eq("canvas"),
                 reasonCaptor.capture(), refCaptor.capture(), any(),
-                anyLong(), anyLong(), anyLong(), anyBoolean()))
+                anyLong(), anyLong(), anyLong(), anyLong(), anyBoolean()))
                 .thenReturn(Mono.just(CreditAmounts.of("0.01")));
 
         TokenUsageAccumulator turnAcc = new TokenUsageAccumulator();
@@ -184,7 +201,7 @@ class TextTokenBillingServiceTest {
         when(creditService.chargeTokenUsage(
                 eq(8L), eq("cfg-1"), eq("deepseek-chat"), eq("script"),
                 reasonCaptor.capture(), eq("token:story_bible:job-parent"), any(),
-                anyLong(), anyLong(), anyLong(), anyBoolean()))
+                anyLong(), anyLong(), anyLong(), anyLong(), anyBoolean()))
                 .thenReturn(Mono.just(CreditAmounts.of("0.012")))
                 .thenReturn(Mono.just(CreditAmounts.of("0.018")));
 
@@ -312,7 +329,7 @@ class TextTokenBillingServiceTest {
         when(creditService.chargeTokenUsage(
                 eq(11L), eq("cfg-1"), eq("deepseek-flash"), eq("script"),
                 peakReason.capture(), anyString(), any(),
-                anyLong(), anyLong(), anyLong(), anyBoolean()))
+                anyLong(), anyLong(), anyLong(), anyLong(), anyBoolean()))
                 .thenReturn(Mono.just(CreditAmounts.of("0.01")));
         when(creditService.requirePositiveBalance(11L, "cfg-1", "剧本对话")).thenReturn(Mono.empty());
 
@@ -355,7 +372,7 @@ class TextTokenBillingServiceTest {
         when(creditService.chargeTokenUsage(
                 eq(13L), eq("cfg-1"), eq("deepseek-flash"), eq("script"),
                 offPeakReason.capture(), anyString(), any(),
-                anyLong(), anyLong(), anyLong(), anyBoolean()))
+                anyLong(), anyLong(), anyLong(), anyLong(), anyBoolean()))
                 .thenReturn(Mono.just(CreditAmounts.of("0.005")));
         TokenBillingContext offPeakCtx = new TokenBillingContext(13L, "script", "剧本对话", "req-offpeak", new TokenUsageAccumulator());
         offPeakService.settleCall(offPeakCtx, "cfg-1", "deepseek-flash", paidOffPeak, 1000L, 200L, 0L, false).block();
@@ -387,5 +404,55 @@ class TextTokenBillingServiceTest {
                 () -> TextBillingConfiguration.PeakWindow.parseMinutes("09:60", true));
         assertThrows(IllegalArgumentException.class,
                 () -> TextBillingConfiguration.PeakWindow.parseMinutes("9:00", false));
+    }
+
+    @Test
+    void shouldSettleCacheWriteTokensAndRespectOffPeakNullWithoutPeakFallback() {
+        TextBillingConfiguration config = new TextBillingConfiguration(
+                new BigDecimal("10"),
+                new BigDecimal("30"),
+                new BigDecimal("2"),
+                new BigDecimal("12"),
+                null,
+                new TextBillingConfiguration.OffPeakPricing(
+                        true,
+                        "Asia/Shanghai",
+                        List.of(1, 2, 3, 4, 5),
+                        List.of(new TextBillingConfiguration.PeakWindow("09:00", "12:00")),
+                        new BigDecimal("5"),
+                        new BigDecimal("15"),
+                        new BigDecimal("1"),
+                        null)); // 空闲时段未配置缓存写入单价 -> 按 0 积分免费计费
+
+        // 高峰（周一 10:00 CST）：input=1000 (cached=200, cacheWrite=300 -> nonCached=500), output=100
+        // (500*10 + 200*2 + 300*12 + 100*30) / 1_000_000 = (5000+400+3600+3000)/1_000_000 = 0.012000
+        Instant peakInstant = Instant.parse("2026-12-07T02:00:00Z");
+        assertEquals(0, CreditAmounts.of("0.012").compareTo(
+                billingService.calculateCredits(1000L, 100L, 200L, 300L, config, peakInstant)));
+
+        // 空闲（周一 20:00 CST）：cacheWriteRate 为 0，300 cacheWrite 按 0 计费
+        // (500*5 + 200*1 + 300*0 + 100*15) / 1_000_000 = (2500+200+1500)/1_000_000 = 0.004200
+        Instant offPeakInstant = Instant.parse("2026-12-07T12:00:00Z");
+        assertEquals(0, CreditAmounts.of("0.0042").compareTo(
+                billingService.calculateCredits(1000L, 100L, 200L, 300L, config, offPeakInstant)));
+
+        Clock peakClock = Clock.fixed(peakInstant, ZoneId.of("Asia/Shanghai"));
+        TextTokenBillingService peakService = new TextTokenBillingService(creditService, peakClock);
+        org.mockito.ArgumentCaptor<String> reasonCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        when(creditService.chargeTokenUsage(
+                eq(21L), eq("cfg-cw"), eq("claude-sonnet"), eq("script"),
+                reasonCaptor.capture(), anyString(), eq(CreditAmounts.of("0.012")),
+                eq(1000L), eq(100L), eq(200L), eq(300L), eq(false)))
+                .thenReturn(Mono.just(CreditAmounts.of("0.012")));
+
+        TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+        TokenBillingContext ctx = new TokenBillingContext(21L, "script", "剧本润色", "req-cw", accumulator);
+        StepVerifier.create(peakService.settleCall(ctx, "cfg-cw", "claude-sonnet", config, 1000L, 100L, 200L, 300L, false))
+                .expectNextMatches(val -> val.compareTo(CreditAmounts.of("0.012")) == 0)
+                .verifyComplete();
+
+        TokenUsageSummary summary = accumulator.snapshot();
+        assertEquals(300L, summary.cacheWriteTokens());
+        assertTrue(reasonCaptor.getValue().contains("缓存写入 300"));
     }
 }
