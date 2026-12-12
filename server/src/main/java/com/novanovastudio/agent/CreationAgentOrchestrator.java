@@ -708,8 +708,7 @@ public class CreationAgentOrchestrator {
         return runner.runTurn(userId, session, request, active.requestId())
                 .contextWrite(context -> MappedDiagnosticContext.put(
                         context, MappedDiagnosticContext.SESSION_ID, session.id()))
-                .doOnNext(outcome -> active.setCompletion(outcome.status(), outcome.systemMessage()))
-                .then();
+                .flatMap(outcome -> persistMediaAgenticOutcome(userId, session, request, active, outcome));
     }
 
     private Mono<Void> executeMediaAgenticResume(Long userId, AgentSession session, AgentChatRequest request,
@@ -721,8 +720,17 @@ public class CreationAgentOrchestrator {
         return runner.resumeTurn(userId, session, request, active.requestId())
                 .contextWrite(context -> MappedDiagnosticContext.put(
                         context, MappedDiagnosticContext.SESSION_ID, session.id()))
-                .doOnNext(outcome -> active.setCompletion(outcome.status(), outcome.systemMessage()))
-                .then();
+                .flatMap(outcome -> persistMediaAgenticOutcome(userId, session, request, active, outcome));
+    }
+
+    /** 媒体页长程执行携带按钮选项结束时同步写入生成轮次记录，保证刷新页面后可恢复按钮。 */
+    private Mono<Void> persistMediaAgenticOutcome(Long userId, AgentSession session, AgentChatRequest request,
+                                                  ActiveRequestExecution active, CanvasAgenticRunner.TurnOutcome outcome) {
+        active.setCompletion(outcome.status(), outcome.systemMessage());
+        if (outcome.choices() != null && !outcome.choices().isEmpty()) {
+            return saveClarificationRound(userId, session, request, outcome.message(), outcome.choices());
+        }
+        return Mono.empty();
     }
 
     private boolean shouldUseCanvasAgenticRunner(AgentSession session, AgentChatRequest request) {

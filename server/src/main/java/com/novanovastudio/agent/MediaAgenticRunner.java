@@ -58,7 +58,23 @@ public class MediaAgenticRunner {
 
     /** 直接以媒体卡片/追问卡展示在对话流中，不折叠入「已执行 N 个工具」胶囊的工具名。 */
     private static final Set<String> DEDICATED_CARD_TOOLS = Set.of(
-            "generate_image", "edit_image", "generate_video", "edit_video", "ask_user_questions");
+            "generate_image", "edit_image", "generate_video", "edit_video",
+            "ask_user_questions", AgenticLoopRunner.PRESENT_CHOICES_TOOL);
+
+    /** 兼容旧版 CreationPlan 技能提示词与新版多轮 ReAct 工具协议的桥接规范。 */
+    private static final String SKILL_INTERACTION_BRIDGE = """
+            【技能分步交互与工具桥接规范（最高优先级）】
+            当对话加载了技能指令时，技能状态机严格优先于通用直接生图规范，你必须逐轮按技能步骤推进：
+            1. 严禁跳过技能要求的引导步骤、提示词确认步或模型确认步去提前调用生图/生成视频工具。
+            2. 当技能在某一步要求提供可点击选项、快捷按钮、多选选项、上传图片/视频按钮（@ask_user_upload_image / action="upload_image"）、提示词确认按钮（如「确认生成」）或模型设置按钮（@ask_user_model_config / action="ask_user_model_config"）时：
+               - 必须调用 `present_choices` 工具把完整回复文案放进 `message`、把按钮列表放进 `choices`。前端会渲染成气泡下方的真实可点击按钮。
+               - 绝对禁止只用加粗文字、项目符号或纯文本复述按钮名称；也不要在调用 `present_choices` 前重复输出 `message` 正文。
+               - 提示词确认步骤中，「确认生成」按钮的 `value` 必须写入这段完整提示词正文、`action` 留空（除非技能明确要求 `@ask_user_confirm`）。
+            3. 请严格依据本轮上下文中声明的 `attachmentCount` 与历史消息中的参考素材判断用户是否已上传参考图：当 `attachmentCount=0` 且历史也无参考图时，不得假定用户已上传图片。
+            4. 若技能文本中出现旧版规划术语（`clarificationQuestion`、`choices`、`tasks`、`taskType`、`sourcePromptId`、`promptCandidates`、`current`、`style` 等），在当前工作台按以下映射执行：
+               - `clarificationQuestion` + `choices` → 调用 `present_choices(message, choices)`；
+               - 创建生成任务（`tasks` / `taskType=image` 或 `video`）→ 直接调用对应生成工具（`generate_image` / `edit_image` / `generate_video` / `edit_video`），把历史消息中已确认的完整提示词原文作为工具的 `prompt` 参数（当技能提示 `sourcePromptId` 指向带特定前缀如「角色设定参考图」的提示词时，须从历史消息中完整提取该段提示词传给 `prompt`，严禁把「已确认模型配置」「确认生成」等控制语句当作 `prompt`）。
+            """;
 
     private static final String AGENTIC_MEDIA_GUIDE = """
             【图片/视频页多轮 Agent 工作规范】
@@ -220,6 +236,7 @@ public class MediaAgenticRunner {
             boolean allowModelOverride) {
         Toolkit toolkit = new Toolkit(ToolkitConfig.builder().parallel(true).build());
         AgenticLoopRunner.registerAskUserQuestionsSchema(toolkit);
+        AgenticLoopRunner.registerPresentChoicesSchema(toolkit);
         AbstractTaskProfile profile = isVideo ? videoProfile : imageProfile;
         for (var toolDef : profile.tools()) {
             boolean isMediaGenTool = !"query_history".equals(toolDef.name());
@@ -424,7 +441,8 @@ public class MediaAgenticRunner {
                 .append("\n\n")
                 .append(promptService.get(PromptTemplateType.AGENT_USER_ACTIONS));
         if (StringUtils.hasText(skillPrompt)) {
-            builder.append("\n\n【当前加载技能规范与流程指南】\n").append(skillPrompt);
+            builder.append("\n\n").append(SKILL_INTERACTION_BRIDGE)
+                    .append("\n【当前加载技能规范与流程指南】\n").append(skillPrompt);
         }
         return builder.toString();
     }
@@ -436,8 +454,12 @@ public class MediaAgenticRunner {
         List<Msg> msgs = AgenticLoopRunner.buildHistoryMessages(session, request.message(), MAX_HISTORY_TURNS);
         StringBuilder currentUserContent = new StringBuilder(request.message() == null ? "" : request.message());
         if (request.attachments() != null && !request.attachments().isEmpty()) {
-            currentUserContent.append("\n\n【用户随本轮消息提交的参考素材】\n")
+            currentUserContent.append("\n\n【用户随本轮消息提交的参考素材（attachmentCount=")
+                    .append(request.attachments().size())
+                    .append("）】\n")
                     .append(JSON.toJSONString(request.attachments()));
+        } else {
+            currentUserContent.append("\n\n【本轮参考素材状态】attachmentCount=0（本轮未附带参考图片或视频）");
         }
         if (request.creationSettings() != null) {
             currentUserContent.append("\n\n【当前页面生成约束（请沿用这些默认参数）】\n")

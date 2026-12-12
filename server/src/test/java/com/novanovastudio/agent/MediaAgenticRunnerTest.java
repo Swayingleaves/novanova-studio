@@ -2,12 +2,14 @@ package com.novanovastudio.agent;
 
 import com.alibaba.fastjson2.JSON;
 import com.novanovastudio.agent.dto.AgentChatRequest;
+import com.novanovastudio.agent.dto.AgentChoice;
 import com.novanovastudio.agent.dto.AgentEvent;
 import com.novanovastudio.agent.dto.AgentSession;
 import com.novanovastudio.agent.dto.AgentTimelineItem;
 import com.novanovastudio.agent.dto.AgentTool;
 import com.novanovastudio.agent.dto.AgentToolResult.ToolResult;
 import com.novanovastudio.agent.dto.CreationSettings;
+import com.novanovastudio.entity.SkillRecords;
 import com.novanovastudio.service.SkillPromptAssembler;
 import com.novanovastudio.service.SystemPromptTemplateService;
 import io.agentscope.core.message.Msg;
@@ -248,6 +250,148 @@ class MediaAgenticRunnerTest {
         Assertions.assertTrue(resumeOutcome.message().contains("赛博霓虹"));
     }
 
+    @Test
+    void shouldEmitChoiceButtonsViaPresentChoicesWithSkillBridgeAndAttachmentCount() {
+        AtomicReference<List<Msg>> capturedMessages = new AtomicReference<>();
+        AtomicReference<List<ToolSchema>> capturedTools = new AtomicReference<>();
+        String fullPrompt = "角色设定参考图，同一角色的四视角组合展示，超宽幅横向排版，所有视角为同一个人。";
+
+        Model fakeModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                capturedMessages.set(messages);
+                capturedTools.set(tools);
+                return Flux.just(ChatResponse.builder()
+                        .id("media-choice-1")
+                        .content(List.of(toolUse("call-choice-1", AgenticLoopRunner.PRESENT_CHOICES_TOOL, Map.of(
+                                "message", fullPrompt,
+                                "choices", List.of(
+                                        Map.of("label", "确认生成", "value", fullPrompt))))))
+                        .build());
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-free-choice-model";
+            }
+        };
+
+        Harness harness = newHarness(fakeModel);
+        SkillRecords.SkillRecord fourViewSkill = new SkillRecords.SkillRecord();
+        fourViewSkill.setId(8L);
+        fourViewSkill.setName("人物四视图");
+        fourViewSkill.setTargetType(SkillRecords.TYPE_IMAGE);
+        fourViewSkill.setSkillMode(SkillRecords.MODE_WORKFLOW);
+        fourViewSkill.setSystemPrompt("四视图技能规范");
+        fourViewSkill.setAspectRatio("16:9");
+        Mockito.when(harness.skillPromptAssembler.parseRequestedSkillIds(Mockito.any(), Mockito.eq("8")))
+                .thenReturn(List.of(8L));
+        Mockito.when(harness.skillPromptAssembler.resolveEffectiveSkillIds(Mockito.eq(List.of(8L)), Mockito.anyList()))
+                .thenReturn(List.of(8L));
+        Mockito.when(harness.skillPromptAssembler.resolve(1L, CreationEntrySource.IMAGE_PAGE, List.of(8L), false))
+                .thenReturn(Mono.just(new SkillPromptAssembler.ResolvedSkills(
+                        fourViewSkill, List.of(), List.of(fourViewSkill), "你是「人物四视角设定图」技能。")));
+        Mockito.when(harness.imageProfile.tools()).thenReturn(List.of(
+                new AgentTool("generate_image", "生成图片", JSON.parseObject("{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"}}}"), false)));
+
+        AgentChatRequest request = new AgentChatRequest(
+                "image-sess-choice",
+                CreationEntrySource.IMAGE_PAGE,
+                "按原图，不做调整",
+                null,
+                List.of(),
+                List.of(),
+                List.of(),
+                null,
+                "8",
+                null,
+                null,
+                null,
+                "agent",
+                null,
+                null,
+                null);
+
+        CanvasAgenticRunner.TurnOutcome outcome = harness.runner
+                .runTurn(1L, defaultSession("image-sess-choice", CreationEntrySource.IMAGE_PAGE), request, "req-choice-1")
+                .block();
+
+        Assertions.assertNotNull(outcome);
+        Assertions.assertEquals("success", outcome.status());
+        Assertions.assertEquals(fullPrompt, outcome.message());
+        Assertions.assertEquals(1, outcome.choices().size());
+        Assertions.assertEquals(new AgentChoice("确认生成", fullPrompt, false, null), outcome.choices().getFirst());
+
+        // 注册了 present_choices 工具且不发射 tool-batch
+        Assertions.assertTrue(capturedTools.get().stream()
+                .anyMatch(schema -> AgenticLoopRunner.PRESENT_CHOICES_TOOL.equals(schema.getName())));
+        Assertions.assertFalse(harness.emittedEvents.stream().anyMatch(e -> "tool-batch".equals(e.type())));
+
+        // 上下文显式包含 attachmentCount=0 与技能桥接规范
+        String allPromptText = capturedMessages.get().stream()
+                .flatMap(m -> m.getContent().stream())
+                .filter(b -> b instanceof TextBlock)
+                .map(b -> ((TextBlock) b).getText())
+                .reduce("", (a, b) -> a + "\n" + b);
+        Assertions.assertTrue(allPromptText.contains("attachmentCount=0"));
+        Assertions.assertTrue(allPromptText.contains("present_choices"));
+
+        AgentEvent completeEvent = harness.emittedEvents.stream()
+                .filter(e -> "task-complete".equals(e.type()))
+                .findFirst()
+                .orElseThrow();
+        Assertions.assertNotNull(completeEvent.action());
+        Assertions.assertEquals("choice", completeEvent.action().type());
+        Assertions.assertEquals("确认生成", completeEvent.action().options().getFirst().label());
+        Assertions.assertEquals(fullPrompt, completeEvent.action().options().getFirst().value());
+    }
+
+    @Test
+    void shouldNormalizeUploadAndCustomOptionsInPresentChoices() {
+        Model fakeModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                return Flux.just(ChatResponse.builder()
+                        .id("media-choice-2")
+                        .content(List.of(toolUse("call-choice-2", AgenticLoopRunner.PRESENT_CHOICES_TOOL, Map.of(
+                                "message", "请问这次是否使用参考图？",
+                                "choices", List.of(
+                                        Map.of("label", "上传图片", "value", "@ask_user_upload_image", "action", "ask_user_upload_image"),
+                                        Map.of("label", "没有参考图，从零定制", "value", "没有参考图，从零定制"))))))
+                        .build());
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-free-choice-model";
+            }
+        };
+
+        Harness harness = newHarness(fakeModel);
+        Mockito.when(harness.imageProfile.tools()).thenReturn(List.of());
+        AgentChatRequest request = new AgentChatRequest(
+                "image-sess-upload-choice",
+                CreationEntrySource.IMAGE_PAGE,
+                "生成人物的四视图",
+                null,
+                List.of(),
+                List.of(),
+                List.of(),
+                null,
+                null);
+
+        CanvasAgenticRunner.TurnOutcome outcome = harness.runner
+                .runTurn(1L, defaultSession("image-sess-upload-choice", CreationEntrySource.IMAGE_PAGE), request, "req-choice-2")
+                .block();
+
+        Assertions.assertNotNull(outcome);
+        Assertions.assertEquals(2, outcome.choices().size());
+        Assertions.assertEquals(SkillPromptActions.ASK_USER_UPLOAD_IMAGE, outcome.choices().get(0).action());
+        Assertions.assertEquals("上传图片", outcome.choices().get(0).label());
+        Assertions.assertNull(outcome.choices().get(1).action());
+        Assertions.assertEquals("没有参考图，从零定制", outcome.choices().get(1).value());
+    }
+
     private Harness newHarness(Model fakeModel) {
         AgentScopeModelFactory modelFactory = Mockito.mock(AgentScopeModelFactory.class);
         SystemPromptTemplateService promptService = Mockito.mock(SystemPromptTemplateService.class);
@@ -292,7 +436,7 @@ class MediaAgenticRunnerTest {
                 imageProfile, videoProfile);
 
         return new Harness(
-                runner, modelFactory, imageProfile, videoProfile,
+                runner, modelFactory, skillPromptAssembler, imageProfile, videoProfile,
                 sessionService, emittedEvents, suspendedStateRef, timelineRef);
     }
 
@@ -307,6 +451,7 @@ class MediaAgenticRunnerTest {
     private record Harness(
             MediaAgenticRunner runner,
             AgentScopeModelFactory modelFactory,
+            SkillPromptAssembler skillPromptAssembler,
             ImageProfile imageProfile,
             VideoProfile videoProfile,
             AgentSessionService sessionService,

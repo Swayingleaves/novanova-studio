@@ -7,6 +7,7 @@ import com.novanovastudio.agent.AgenticLoopRunner.SuspendedStateSnapshot;
 import com.novanovastudio.agent.AgenticLoopRunner.TimelineRecorder;
 import com.novanovastudio.agent.CanvasAgenticTools.ConfiguredModelOption;
 import com.novanovastudio.agent.dto.AgentChatRequest;
+import com.novanovastudio.agent.dto.AgentChoice;
 import com.novanovastudio.agent.dto.AgentSession;
 import com.novanovastudio.agent.dto.AgentTimelineItem;
 import com.novanovastudio.agent.dto.AgentWorkspaceDoc;
@@ -350,22 +351,30 @@ public class CanvasAgenticRunner {
     public record TurnOutcome(
             String status,
             String message,
-            SystemMessage systemMessage
+            SystemMessage systemMessage,
+            List<AgentChoice> choices
     ) {
+        /** 保留不含交互选项的三参数兼容构造方式。 */
+        public TurnOutcome(String status, String message, SystemMessage systemMessage) {
+            this(status, message, systemMessage, List.of());
+        }
         static TurnOutcome from(AgenticLoopRunner.TurnOutcome outcome) {
-            return new TurnOutcome(outcome.status(), outcome.message(), outcome.systemMessage());
+            return new TurnOutcome(outcome.status(), outcome.message(), outcome.systemMessage(), outcome.choices());
         }
         public static TurnOutcome completed(String status, String message) {
-            return new TurnOutcome(status, message, null);
+            return new TurnOutcome(status, message, null, List.of());
+        }
+        public static TurnOutcome completed(String status, String message, List<AgentChoice> choices) {
+            return new TurnOutcome(status, message, null, choices == null ? List.of() : List.copyOf(choices));
         }
         public static TurnOutcome waitingUser(String message) {
-            return new TurnOutcome("waiting_user", message, null);
+            return new TurnOutcome("waiting_user", message, null, List.of());
         }
         public static TurnOutcome canceled(String message) {
-            return new TurnOutcome("canceled", message, SystemMessage.of("system.taskCanceled"));
+            return new TurnOutcome("canceled", message, SystemMessage.of("system.taskCanceled"), List.of());
         }
         public static TurnOutcome failed(String message) {
-            return new TurnOutcome("failed", message, SystemMessage.of("system.executionFailed", message));
+            return new TurnOutcome("failed", message, SystemMessage.of("system.executionFailed", message), List.of());
         }
     }
 }
