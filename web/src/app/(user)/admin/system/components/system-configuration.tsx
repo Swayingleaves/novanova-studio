@@ -238,11 +238,12 @@ const createCapabilityGroups = (translator: typeof translate = translate): Array
 
 const modelIconSelectOptions = MODEL_ICON_OPTIONS.map((option) => ({
     value: option.value,
+    searchText: `${option.label} ${option.value}`.toLowerCase(),
     label: (
         <span className="inline-flex items-center gap-2">
             {option.path ? (
                 <span className={MODEL_ICON_MONOCHROME_KEYS.has(option.value) ? "model-picker-icon-monochrome inline-flex size-5 shrink-0 items-center justify-center rounded-md" : "inline-flex size-5 shrink-0 items-center justify-center rounded-md"}>
-                    <img src={option.path} alt="" className={option.value === "qwen" ? "model-icon-qwen size-4 rounded-[3px]" : "size-4 rounded-[3px]"} />
+                    <img src={option.path} alt="" loading="lazy" className={option.value === "qwen" ? "model-icon-qwen size-4 rounded-[3px]" : "size-4 rounded-[3px]"} />
                 </span>
             ) : option.value === "clapperboard" ? (
                 <Clapperboard className="size-4 opacity-70" />
@@ -2888,7 +2889,16 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             {translate("appShell.displayIcon")}
                                             <Info className="size-3.5 text-[var(--studio-muted)]" />
                                         </div>
-                                        <Select value={editingModelConfig.modelIcon || ""} options={modelIconSelectOptions} className="w-full" onChange={(modelIcon: string) => updateEditingModelConfig({ modelIcon: modelIcon || null })} />
+                                        <Select
+                                            showSearch
+                                            value={editingModelConfig.modelIcon || ""}
+                                            options={modelIconSelectOptions}
+                                            filterOption={(input, option) =>
+                                                (option?.searchText || "").includes(input.trim().toLowerCase())
+                                            }
+                                            className="w-full!"
+                                            onChange={(modelIcon: string) => updateEditingModelConfig({ modelIcon: modelIcon || null })}
+                                        />
                                         <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.displayIconAutoMatchDetectsItFromModelOr")}</p>
                                     </div>
                                 </div>

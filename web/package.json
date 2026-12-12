@@ -6,7 +6,9 @@
     "packageManager": "pnpm@11.7.0",
     "scripts": {
         "dev": "next dev --turbo -H 0.0.0.0 -p 5555",
-        "build": "pnpm docs:validate && next build && pnpm pwa:generate",
+        "build": "pnpm icons:sync && pnpm docs:validate && next build && pnpm pwa:generate",
+        "icons:sync": "node ./scripts/sync-lobe-icons.mjs",
+        "postinstall": "node ./scripts/sync-lobe-icons.mjs",
         "docs:validate": "node ./src/features/docs/validate-docs.mjs",
         "pwa:generate": "node ./scripts/generate-pwa.mjs",
         "pwa:icons": "node ./scripts/generate-pwa-icons.mjs",
@@ -21,6 +23,7 @@
         "@ant-design/pro-components": "3.0.0-beta.3",
         "@assistant-ui/react": "^0.14.24",
         "@codemirror/lang-json": "^6.0.2",
+        "@lobehub/icons-static-svg": "^1.107.0",
         "@mediapipe/tasks-vision": "^1.2.3",
         "@orama/orama": "^3.1.18",
         "@tanstack/react-query": "^5.100.9",
