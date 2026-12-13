@@ -14,7 +14,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { Alert, App, Button, Checkbox, Collapse, Form, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tabs } from "antd";
 import { nanoid } from "nanoid";
-import { AudioLines, Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, CreditCard, Image, Info, LayoutTemplate, Monitor, Pencil, Plus, RefreshCw, Search, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi, X } from "lucide-react";
+import { AudioLines, Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, CreditCard, Image, Info, LayoutTemplate, Monitor, Pencil, Plus, RefreshCw, Scissors, Search, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi, X } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { canManageCurrentSpace, useTeamStore } from "@/features/team/stores/use-team-store";
@@ -98,7 +98,13 @@ import { ExternalLinkConfigManagement } from "./external-link-config-management"
 import { createExternalLinkDraft, emptyExternalLinkDraft, externalLinkDraftIssue, externalLinkDraftSignature, type ExternalLinkDraft } from "../external-link-config";
 import { saveExternalLinkConfig } from "@/services/api/external-link";
 import { useExternalLinkStore } from "@/features/external-link/stores/use-external-link-store";
-import { getVideoExportSettings, saveVideoExportSettings } from "@/services/api/video-export-settings";
+import {
+    DEFAULT_VIDEO_EXPORT_SETTINGS,
+    getVideoExportSettings,
+    normalizeVideoExportSettings,
+    saveVideoExportSettings,
+    type VideoExportSettings,
+} from "@/services/api/video-export-settings";
 import { getClientDownloadSettings, saveClientDownloadSettings, type ClientDownloadSettings } from "@/services/api/client-download-settings";
 import { getSiteSettings, saveCreditStoreSettings, saveHeaderFooterSettings, type SaveHeaderFooterSettingsRequest } from "@/services/api/site-settings";
 import { DEFAULT_SITE_SETTINGS, normalizeSiteSettings, useSiteSettingsStore } from "@/features/site-settings/stores/use-site-settings-store";
@@ -485,8 +491,8 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
     const [draftExternalLink, setDraftExternalLink] = useState<ExternalLinkDraft>(emptyExternalLinkDraft);
     const [timeoutBaseline, setTimeoutBaseline] = useState<TimeoutSettings>(defaultTimeoutSettings);
     const [draftTimeoutSettings, setDraftTimeoutSettings] = useState<TimeoutSettings>(defaultTimeoutSettings);
-    const [videoExportBaseline, setVideoExportBaseline] = useState<boolean>(true);
-    const [draftVideoExportEnabled, setDraftVideoExportEnabled] = useState<boolean>(true);
+    const [videoExportBaseline, setVideoExportBaseline] = useState<VideoExportSettings>(() => DEFAULT_VIDEO_EXPORT_SETTINGS);
+    const [draftVideoExportSettings, setDraftVideoExportSettings] = useState<VideoExportSettings>(() => DEFAULT_VIDEO_EXPORT_SETTINGS);
     const [modelStatsBaselineDays, setModelStatsBaselineDays] = useState<number>(3);
     const [draftModelStatsDays, setDraftModelStatsDays] = useState<number>(3);
     const [clientDownloadBaseline, setClientDownloadBaseline] = useState<ClientDownloadSettings>({ macIntelUrl: null, macAppleSiliconUrl: null, windowsUrl: null });
@@ -587,7 +593,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             useTeamStore.getState().team ? Promise.resolve() : useCommunityStore.getState().refresh(),
             useTeamStore.getState().team ? Promise.resolve() : useExternalLinkStore.getState().refresh(),
             useTeamStore.getState().team ? Promise.resolve(defaultTimeoutSettings()) : getTimeoutSettings(),
-            useTeamStore.getState().team ? Promise.resolve({ enabled: true }) : getVideoExportSettings(),
+            useTeamStore.getState().team ? Promise.resolve(DEFAULT_VIDEO_EXPORT_SETTINGS) : getVideoExportSettings(),
             useTeamStore.getState().team ? Promise.resolve({ macIntelUrl: null, macAppleSiliconUrl: null, windowsUrl: null }) : getClientDownloadSettings(),
             useTeamStore.getState().team ? Promise.resolve({ successRateWindowDays: 3 }) : getModelStatsSettings(),
             useTeamStore.getState().team ? Promise.resolve(DEFAULT_SITE_SETTINGS) : getSiteSettings(),
@@ -605,10 +611,10 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                 setDraftFirstPurchaseBonusPercent(firstPurchaseBonusSettings.percent);
                 setTimeoutBaseline(timeoutSettings);
                 setDraftTimeoutSettings(timeoutSettings);
-                const videoExportEnabled = videoExportSettings ? Boolean(videoExportSettings.enabled) : true;
-                setVideoExportBaseline(videoExportEnabled);
-                setDraftVideoExportEnabled(videoExportEnabled);
-                useVideoExportSettingsStore.getState().setEnabled(videoExportEnabled);
+                const normalizedVideoExport = normalizeVideoExportSettings(videoExportSettings);
+                setVideoExportBaseline(normalizedVideoExport);
+                setDraftVideoExportSettings(normalizedVideoExport);
+                useVideoExportSettingsStore.getState().setEnabled(normalizedVideoExport.enabled);
                 const normalizedClientDownload: ClientDownloadSettings = {
                     macIntelUrl: clientDownloadSettings?.macIntelUrl || null,
                     macAppleSiliconUrl: clientDownloadSettings?.macAppleSiliconUrl || null,
@@ -674,7 +680,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
     const externalLinkDirty = externalLinkDraftSignature(draftExternalLink) !== externalLinkDraftSignature(externalLinkBaseline);
     const timeoutDirty = timeoutSettingsSignature(draftTimeoutSettings) !== timeoutSettingsSignature(timeoutBaseline);
     const modelStatsDirty = draftModelStatsDays !== modelStatsBaselineDays;
-    const videoExportDirty = draftVideoExportEnabled !== videoExportBaseline;
+    const videoExportDirty = !sameValue(draftVideoExportSettings, videoExportBaseline);
     const clientDownloadDirty =
         (draftClientDownload.macIntelUrl?.trim() || null) !== (clientDownloadBaseline.macIntelUrl?.trim() || null) ||
         (draftClientDownload.macAppleSiliconUrl?.trim() || null) !== (clientDownloadBaseline.macAppleSiliconUrl?.trim() || null) ||
@@ -1236,13 +1242,18 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
     };
 
     const saveVideoExportConfigSettings = async () => {
+        const normalizedDraft = normalizeVideoExportSettings(draftVideoExportSettings);
+        if (normalizedDraft.videoClipMaxUserConcurrency > normalizedDraft.videoClipMaxConcurrency) {
+            message.error(translate("administration.videoClipUserConcurrencyExceedsGlobal"));
+            return;
+        }
         setSavingTab("videoExport");
         try {
-            const saved = await saveVideoExportSettings(draftVideoExportEnabled);
-            const enabled = Boolean(saved.enabled);
-            setVideoExportBaseline(enabled);
-            setDraftVideoExportEnabled(enabled);
-            useVideoExportSettingsStore.getState().setEnabled(enabled);
+            const saved = await saveVideoExportSettings(normalizedDraft);
+            const normalizedSaved = normalizeVideoExportSettings(saved);
+            setVideoExportBaseline(normalizedSaved);
+            setDraftVideoExportSettings(normalizedSaved);
+            useVideoExportSettingsStore.getState().setEnabled(normalizedSaved.enabled);
             message.success(translate("administration.videoExportSettingsSaved"));
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("administration.videoExportSettingsSaveFailed"));
@@ -2453,7 +2464,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                             key: "videoExport",
                             label: translate("administration.videoExportSettings"),
                             children: (
-                                <Form layout="vertical" requiredMark={false} className="max-w-xl">
+                                <Form layout="vertical" requiredMark={false} className="max-w-2xl">
                                     <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
                                         <div className="flex items-center gap-2 text-sm font-semibold">
                                             <Video className="size-4" aria-hidden="true" />
@@ -2466,14 +2477,157 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                 <div className="mt-0.5 text-xs text-[var(--studio-muted)]">{translate("administration.videoExportStoryboardDescription")}</div>
                                             </div>
                                             <Switch
-                                                checked={draftVideoExportEnabled}
+                                                checked={draftVideoExportSettings.enabled}
                                                 checkedChildren={translate("administration.videoExportEnabled")}
                                                 unCheckedChildren={translate("administration.videoExportDisabled")}
                                                 disabled={isSaving}
                                                 aria-label={translate("administration.videoExportStoryboardLabel")}
-                                                onChange={(checked) => setDraftVideoExportEnabled(checked)}
+                                                onChange={(checked) => setDraftVideoExportSettings((prev) => ({ ...prev, enabled: checked }))}
                                             />
                                         </div>
+
+                                        <div className="mt-6 border-t border-[var(--studio-line)] pt-5">
+                                            <div className="flex items-center gap-2 text-sm font-semibold">
+                                                <Scissors className="size-4" aria-hidden="true" />
+                                                {translate("administration.videoClipSettingsTitle")}
+                                            </div>
+                                            <div className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">
+                                                {translate("administration.videoClipSettingsHint")}
+                                            </div>
+
+                                            <div className="mt-4 flex items-center justify-between gap-4 rounded-md border border-[var(--studio-line)] bg-[var(--studio-panel)] px-3.5 py-3">
+                                                <div className="min-w-0">
+                                                    <div className="text-sm font-medium">{translate("administration.videoClipEnabledLabel")}</div>
+                                                    <div className="mt-0.5 text-xs text-[var(--studio-muted)]">{translate("administration.videoClipEnabledDescription")}</div>
+                                                </div>
+                                                <Switch
+                                                    checked={draftVideoExportSettings.videoClipEnabled}
+                                                    checkedChildren={translate("administration.videoExportEnabled")}
+                                                    unCheckedChildren={translate("administration.videoExportDisabled")}
+                                                    disabled={isSaving}
+                                                    aria-label={translate("administration.videoClipEnabledLabel")}
+                                                    onChange={(checked) => setDraftVideoExportSettings((prev) => ({ ...prev, videoClipEnabled: checked }))}
+                                                />
+                                            </div>
+
+                                            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                                <div>
+                                                    <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">
+                                                        {translate("administration.videoClipMaxConcurrencyLabel")}
+                                                    </label>
+                                                    <InputNumber
+                                                        className="w-full!"
+                                                        min={1}
+                                                        max={32}
+                                                        precision={0}
+                                                        disabled={isSaving}
+                                                        value={draftVideoExportSettings.videoClipMaxConcurrency}
+                                                        suffix={translate("administration.videoClipUnitTasks")}
+                                                        onChange={(value) => {
+                                                            if (typeof value === "number" && Number.isFinite(value)) {
+                                                                setDraftVideoExportSettings((prev) => ({ ...prev, videoClipMaxConcurrency: Math.round(value) }));
+                                                            }
+                                                        }}
+                                                    />
+                                                    <div className="mt-1 text-[11px] leading-4 text-[var(--studio-muted)]">
+                                                        {translate("administration.videoClipMaxConcurrencyHint")}
+                                                    </div>
+                                                </div>
+
+                                                <div>
+                                                    <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">
+                                                        {translate("administration.videoClipMaxUserConcurrencyLabel")}
+                                                    </label>
+                                                    <InputNumber
+                                                        className="w-full!"
+                                                        min={1}
+                                                        max={10}
+                                                        precision={0}
+                                                        disabled={isSaving}
+                                                        value={draftVideoExportSettings.videoClipMaxUserConcurrency}
+                                                        suffix={translate("administration.videoClipUnitTasks")}
+                                                        onChange={(value) => {
+                                                            if (typeof value === "number" && Number.isFinite(value)) {
+                                                                setDraftVideoExportSettings((prev) => ({ ...prev, videoClipMaxUserConcurrency: Math.round(value) }));
+                                                            }
+                                                        }}
+                                                    />
+                                                    <div className="mt-1 text-[11px] leading-4 text-[var(--studio-muted)]">
+                                                        {translate("administration.videoClipMaxUserConcurrencyHint")}
+                                                    </div>
+                                                </div>
+
+                                                <div>
+                                                    <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">
+                                                        {translate("administration.videoClipMaxDurationSecondsLabel")}
+                                                    </label>
+                                                    <InputNumber
+                                                        className="w-full!"
+                                                        min={1}
+                                                        max={3600}
+                                                        precision={0}
+                                                        disabled={isSaving}
+                                                        value={draftVideoExportSettings.videoClipMaxDurationSeconds}
+                                                        suffix={translate("administration.videoClipUnitSeconds")}
+                                                        onChange={(value) => {
+                                                            if (typeof value === "number" && Number.isFinite(value)) {
+                                                                setDraftVideoExportSettings((prev) => ({ ...prev, videoClipMaxDurationSeconds: Math.round(value) }));
+                                                            }
+                                                        }}
+                                                    />
+                                                    <div className="mt-1 text-[11px] leading-4 text-[var(--studio-muted)]">
+                                                        {translate("administration.videoClipMaxDurationSecondsHint")}
+                                                    </div>
+                                                </div>
+
+                                                <div>
+                                                    <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">
+                                                        {translate("administration.videoClipFfmpegThreadsLabel")}
+                                                    </label>
+                                                    <InputNumber
+                                                        className="w-full!"
+                                                        min={1}
+                                                        max={32}
+                                                        precision={0}
+                                                        disabled={isSaving}
+                                                        value={draftVideoExportSettings.videoClipFfmpegThreads}
+                                                        suffix={translate("administration.videoClipUnitThreads")}
+                                                        onChange={(value) => {
+                                                            if (typeof value === "number" && Number.isFinite(value)) {
+                                                                setDraftVideoExportSettings((prev) => ({ ...prev, videoClipFfmpegThreads: Math.round(value) }));
+                                                            }
+                                                        }}
+                                                    />
+                                                    <div className="mt-1 text-[11px] leading-4 text-[var(--studio-muted)]">
+                                                        {translate("administration.videoClipFfmpegThreadsHint")}
+                                                    </div>
+                                                </div>
+
+                                                <div>
+                                                    <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">
+                                                        {translate("administration.videoClipTimeoutSecondsLabel")}
+                                                    </label>
+                                                    <InputNumber
+                                                        className="w-full!"
+                                                        min={10}
+                                                        max={1800}
+                                                        precision={0}
+                                                        disabled={isSaving}
+                                                        value={draftVideoExportSettings.videoClipTimeoutSeconds}
+                                                        suffix={translate("administration.videoClipUnitSeconds")}
+                                                        onChange={(value) => {
+                                                            if (typeof value === "number" && Number.isFinite(value)) {
+                                                                setDraftVideoExportSettings((prev) => ({ ...prev, videoClipTimeoutSeconds: Math.round(value) }));
+                                                            }
+                                                        }}
+                                                    />
+                                                    <div className="mt-1 text-[11px] leading-4 text-[var(--studio-muted)]">
+                                                        {translate("administration.videoClipTimeoutSecondsHint")}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+
                                         <Button
                                             type="primary"
                                             className="mt-5"

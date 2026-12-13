@@ -8,7 +8,9 @@ import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.PersistenceDtos;
+import com.novanovastudio.dto.VideoExportSettingsDtos;
 import com.novanovastudio.service.PersistenceService;
+import com.novanovastudio.service.VideoExportSettingsService;
 import com.novanovastudio.storage.MediaAccessService;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -23,6 +25,7 @@ import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -53,8 +56,13 @@ public class VideoClipService {
     private final AiHttpClient aiHttpClient;
     private final PersistenceService persistenceService;
     private final NovanovaProperties properties;
+    private final VideoExportSettingsService videoExportSettingsService;
     /** 同一用户和裁剪区间的并发生成共享一个任务，避免重复转码。 */
     private final ConcurrentMap<String, Mono<PersistenceDtos.UploadedMediaResponse>> inFlightClips = new ConcurrentHashMap<>();
+    /** 全站当前执行中的视频裁剪任务数。 */
+    private final AtomicInteger activeGlobalClips = new AtomicInteger(0);
+    /** 单用户当前执行中的视频裁剪任务数。 */
+    private final ConcurrentMap<Long, AtomicInteger> activeUserClips = new ConcurrentHashMap<>();
 
     /** 视频探测元信息。 */
     record VideoProbe(Integer width, Integer height, long durationMs) {
@@ -75,8 +83,16 @@ public class VideoClipService {
      */
     public Mono<PersistenceDtos.UploadedMediaResponse> clipVideo(Long userId, String storageKey,
                                                                  Long trimStartMs, Long trimEndMs) {
-        return persistenceService.getMediaInfoForUser(userId, storageKey, MediaAccessService.Purpose.THIRD_PARTY)
-                .flatMap(media -> resolveClippedMedia(userId, media, trimStartMs, trimEndMs, MediaAccessService.Purpose.PREVIEW));
+        return videoExportSettingsService.getSettings()
+                .flatMap(settings -> {
+                    if (!settings.videoClipEnabled()) {
+                        return Mono.error(new BusinessException(
+                                ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.videoClipDisabled")));
+                    }
+                    return persistenceService.getMediaInfoForUser(userId, storageKey, MediaAccessService.Purpose.THIRD_PARTY)
+                            .flatMap(media -> resolveClippedMedia(
+                                    userId, media, trimStartMs, trimEndMs, MediaAccessService.Purpose.PREVIEW, settings));
+                });
     }
 
     /** 校验区间并复用或创建裁剪后的派生视频，按目标用途返回媒体响应。 */
@@ -85,7 +101,8 @@ public class VideoClipService {
             PersistenceDtos.UploadedMediaResponse media,
             Long trimStartMs,
             Long trimEndMs,
-            MediaAccessService.Purpose purpose) {
+            MediaAccessService.Purpose purpose,
+            VideoExportSettingsDtos.VideoExportSettings settings) {
         if (!isVideoMimeType(media.mimeType())) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID,
                     SystemMessage.of("business.trimmedVideoMustBeVideoMedia")));
@@ -109,6 +126,12 @@ public class VideoClipService {
                         SystemMessage.of("business.invalidVideoTrimRange")));
             }
         }
+        long effectiveRequestEndMs = recordedDuration > 0 ? Math.min(endMs, recordedDuration) : endMs;
+        long maxDurationSeconds = Math.max(1, settings.videoClipMaxDurationSeconds());
+        if ((effectiveRequestEndMs - startMs) > maxDurationSeconds * 1000L) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID,
+                    SystemMessage.of("business.videoClipDurationExceeded", maxDurationSeconds)));
+        }
         if (!StringUtils.hasText(media.url()) || !isHttpUrl(media.url())) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID,
                     SystemMessage.of("business.sourceVideoHasNoDownloadURL")));
@@ -131,12 +154,90 @@ public class VideoClipService {
                 .switchIfEmpty(Mono.defer(() -> {
                     String requestKey = userId + ":" + derivedKey;
                     Mono<PersistenceDtos.UploadedMediaResponse> generation = inFlightClips.computeIfAbsent(requestKey,
-                            ignored -> createAndStore(userId, media, derivedKey, startMs, endMs).cache());
+                            ignored -> Mono.defer(() -> acquireSlotsAndRun(userId, media, derivedKey, startMs, endMs, settings))
+                                    .cache());
                     return generation.doFinally(signal -> inFlightClips.remove(requestKey, generation))
                             .flatMap(ignored -> persistenceService.getMediaInfoForUser(userId, derivedKey, purpose));
                 }))
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
                         SystemMessage.of("business.trimmedVideoHasNoAccessibleURL"))));
+    }
+
+    /** 申请单用户和全站并发槽位后执行视频裁剪，并在任意终止信号下释放槽位。 */
+    private Mono<PersistenceDtos.UploadedMediaResponse> acquireSlotsAndRun(
+            Long userId,
+            PersistenceDtos.UploadedMediaResponse media,
+            String derivedKey,
+            long startMs,
+            long endMs,
+            VideoExportSettingsDtos.VideoExportSettings settings) {
+        if (!tryAcquireUserSlot(userId, settings.videoClipMaxUserConcurrency())) {
+            return Mono.error(new BusinessException(
+                    ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.videoClipUserConcurrencyExceeded")));
+        }
+        if (!tryAcquireGlobalSlot(settings.videoClipMaxConcurrency())) {
+            releaseUserSlot(userId);
+            return Mono.error(new BusinessException(
+                    ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.videoClipServerBusy")));
+        }
+        return createAndStore(userId, media, derivedKey, startMs, endMs, settings)
+                .doFinally(signal -> releaseSlots(userId));
+    }
+
+    boolean tryAcquireUserSlot(Long userId, int limit) {
+        int max = Math.max(1, limit);
+        boolean[] acquired = {false};
+        activeUserClips.compute(userId, (key, existing) -> {
+            int current = existing == null ? 0 : existing.get();
+            if (current >= max) {
+                return existing;
+            }
+            acquired[0] = true;
+            if (existing == null) {
+                return new AtomicInteger(1);
+            }
+            existing.incrementAndGet();
+            return existing;
+        });
+        return acquired[0];
+    }
+
+    void releaseUserSlot(Long userId) {
+        activeUserClips.computeIfPresent(userId, (key, existing) -> {
+            int remaining = existing.decrementAndGet();
+            return remaining <= 0 ? null : existing;
+        });
+    }
+
+    boolean tryAcquireGlobalSlot(int limit) {
+        int max = Math.max(1, limit);
+        while (true) {
+            int current = activeGlobalClips.get();
+            if (current >= max) {
+                return false;
+            }
+            if (activeGlobalClips.compareAndSet(current, current + 1)) {
+                return true;
+            }
+        }
+    }
+
+    void releaseGlobalSlot() {
+        activeGlobalClips.updateAndGet(current -> Math.max(0, current - 1));
+    }
+
+    void releaseSlots(Long userId) {
+        releaseUserSlot(userId);
+        releaseGlobalSlot();
+    }
+
+    int activeGlobalClipCount() {
+        return activeGlobalClips.get();
+    }
+
+    int activeUserClipCount(Long userId) {
+        AtomicInteger counter = activeUserClips.get(userId);
+        return counter == null ? 0 : counter.get();
     }
 
     /** 创建并保存派生视频，usingWhen 保证临时目录在所有终止信号下清理。 */
@@ -145,7 +246,8 @@ public class VideoClipService {
             PersistenceDtos.UploadedMediaResponse media,
             String derivedKey,
             long startMs,
-            long endMs) {
+            long endMs,
+            VideoExportSettingsDtos.VideoExportSettings settings) {
         log.info("开始创建视频派生媒体: userId={}, sourceStorageKey={}, derivedStorageKey={}, startMs={}, endMs={}",
                 userId, media.storageKey(), derivedKey, startMs, endMs);
         return Mono.usingWhen(
@@ -160,7 +262,7 @@ public class VideoClipService {
                             .flatMap(downloaded -> {
                                 log.info("源视频下载完成: userId={}, storageKey={}, bytes={}, mimeType={}",
                                         userId, media.storageKey(), downloaded.bytes(), downloaded.mimeType());
-                                return Mono.fromCallable(() -> trimWithFfmpeg(input, output, media, startMs, endMs))
+                                return Mono.fromCallable(() -> trimWithFfmpeg(input, output, media, startMs, endMs, settings))
                                         .subscribeOn(Schedulers.boundedElastic());
                             })
                             .flatMap(trimmed -> persistenceService.storeDerivedMediaFileForUser(
@@ -191,7 +293,8 @@ public class VideoClipService {
             Path output,
             PersistenceDtos.UploadedMediaResponse sourceMedia,
             long startMs,
-            long endMs) {
+            long endMs,
+            VideoExportSettingsDtos.VideoExportSettings settings) {
         VideoProbe sourceProbe = probeVideoSafe(input);
         long sourceDurationMs = sourceProbe.durationMs() > 0
                 ? sourceProbe.durationMs()
@@ -201,8 +304,13 @@ public class VideoClipService {
         if (startMs < 0 || clipDurationMs < MINIMUM_CLIP_MS) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidVideoTrimRange"));
         }
+        int maxDurationSeconds = Math.max(1, settings.videoClipMaxDurationSeconds());
+        if (clipDurationMs > maxDurationSeconds * 1000L) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    SystemMessage.of("business.videoClipDurationExceeded", maxDurationSeconds));
+        }
 
-        runFfmpeg(input, output, startMs, clipDurationMs);
+        runFfmpeg(input, output, startMs, clipDurationMs, settings.videoClipFfmpegThreads(), settings.videoClipTimeoutSeconds());
 
         VideoProbe outputProbe = probeVideoSafe(output);
         Integer width = firstPositive(outputProbe.width(), sourceProbe.width(), sourceMedia.width());
@@ -213,8 +321,8 @@ public class VideoClipService {
         return new TrimmedVideoOutput(width, height, durationMs);
     }
 
-    /** 构造帧级精准时间裁剪 FFmpeg 命令。 */
-    List<String> buildFfmpegCommand(Path input, Path output, long startMs, long durationMs) {
+    /** 构造帧级精准时间裁剪 FFmpeg 命令，按配置限制编码线程数。 */
+    List<String> buildFfmpegCommand(Path input, Path output, long startMs, long durationMs, int ffmpegThreads) {
         NovanovaProperties.Ai.VideoComposition composition = videoComposition();
         return List.of(
                 executable(composition.getFfmpegExecutable(), "ffmpeg"),
@@ -224,6 +332,7 @@ public class VideoClipService {
                 "-t", seconds(durationMs),
                 "-map", "0:v:0",
                 "-map", "0:a?",
+                "-threads", String.valueOf(Math.max(1, ffmpegThreads)),
                 "-c:v", "libx264",
                 "-preset", "veryfast",
                 "-crf", "20",
@@ -235,14 +344,14 @@ public class VideoClipService {
     }
 
     /** 执行 FFmpeg 视频裁剪命令。 */
-    private void runFfmpeg(Path input, Path output, long startMs, long durationMs) {
-        List<String> command = buildFfmpegCommand(input, output, startMs, durationMs);
+    private void runFfmpeg(Path input, Path output, long startMs, long durationMs, int ffmpegThreads, int timeoutSeconds) {
+        List<String> command = buildFfmpegCommand(input, output, startMs, durationMs, ffmpegThreads);
         try {
             Process process = new ProcessBuilder(command).start();
             StringBuilder error = new StringBuilder();
             Thread reader = Thread.ofVirtual().start(() -> readError(process, error));
-            long timeoutSeconds = Math.max(1, properties.timeoutSettings().videoCompositionExecutionTimeoutSeconds());
-            boolean completed = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+            long effectiveTimeout = Math.max(10, timeoutSeconds);
+            boolean completed = process.waitFor(effectiveTimeout, TimeUnit.SECONDS);
             if (!completed) {
                 process.destroyForcibly();
                 process.waitFor(5, TimeUnit.SECONDS);
