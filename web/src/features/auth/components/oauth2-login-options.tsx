@@ -60,10 +60,10 @@ export function OAuth2LoginOptions({ redirectPath, invitationCode, onBeforeLogin
     if (providerQuery.isPending) {
         return (
             <OAuth2LoginSection>
-                <div className="flex items-center justify-center gap-3" aria-label={translate("auth.loadingSignInOptions")}>
-                    <Skeleton.Button active className="h-11! w-11! min-w-0! rounded-lg!" />
-                    <Skeleton.Button active className="h-11! w-11! min-w-0! rounded-lg!" />
-                    <Skeleton.Button active className="h-11! w-11! min-w-0! rounded-lg!" />
+                <div className="flex items-center justify-center gap-4" aria-label={translate("auth.loadingSignInOptions")}>
+                    <Skeleton.Button active className="h-11! w-11! min-w-0! rounded-full!" />
+                    <Skeleton.Button active className="h-11! w-11! min-w-0! rounded-full!" />
+                    <Skeleton.Button active className="h-11! w-11! min-w-0! rounded-full!" />
                 </div>
             </OAuth2LoginSection>
         );
@@ -74,17 +74,18 @@ export function OAuth2LoginOptions({ redirectPath, invitationCode, onBeforeLogin
             <OAuth2LoginSection>
                 <div className="space-y-3">
                     {iconProviders.length ? (
-                        <div className="flex flex-wrap items-center justify-center gap-3">
+                        <div className="flex flex-wrap items-center justify-center gap-4">
                             {iconProviders.map((provider) => {
                                 const iconPath = oauth2ProviderIconPath(provider.providerId);
                                 const isLoading = preparingProviderId === provider.providerId;
                                 return (
                                     <Tooltip key={provider.providerId} title={provider.displayName}>
                                         <Button
+                                            type="text"
                                             size="large"
                                             aria-label={provider.displayName}
-                                            className="inline-flex h-11! w-11! min-w-0! items-center justify-center rounded-lg! border-[var(--studio-line)] bg-[var(--studio-panel-solid)] p-0! text-[var(--studio-text)] shadow-none hover:!border-[var(--studio-primary-line)] hover:!bg-[var(--studio-surface-hover)] hover:!text-[var(--studio-ink)] focus-visible:!outline-2 focus-visible:!outline-offset-2 focus-visible:!outline-[var(--studio-primary-line)]"
-                                            icon={isLoading ? undefined : <img src={iconPath} alt="" aria-hidden="true" className="size-5 shrink-0" />}
+                                            className="inline-flex h-11! w-11! min-w-0! items-center justify-center rounded-full! border-0! bg-transparent! p-0! text-[var(--studio-text)] shadow-none! hover:!bg-[var(--studio-surface-hover)] focus-visible:!outline-2 focus-visible:!outline-offset-2 focus-visible:!outline-[var(--studio-primary-line)]"
+                                            icon={isLoading ? undefined : <img src={iconPath} alt="" aria-hidden="true" className="size-6 shrink-0" />}
                                             loading={isLoading}
                                             disabled={Boolean(preparingProviderId)}
                                             onClick={() => void startLogin(provider)}
