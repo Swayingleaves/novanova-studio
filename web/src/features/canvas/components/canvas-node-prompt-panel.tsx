@@ -1355,7 +1355,7 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
                 const ref = refByLabel.get(label);
                 if (!ref) return;
                 const thumbHTML = refChipThumbHTML(ref);
-                const chip = `<span contenteditable="false" data-ref-label="${escapeAttr(label)}" class="prompt-ref-chip" style="display:inline-flex;align-items:center;gap:2px;padding:0 2px 0 5px;margin:0 2px;border-radius:4px;font-size:13px;line-height:1.4;vertical-align:middle;background:rgba(47,128,255,.12);color:#2f80ff;font-weight:500;border:1px solid rgba(47,128,255,.24);user-select:none;white-space:nowrap;cursor:grab;">${thumbHTML}${escapeHTML(label)}<span data-ref-close="" class="ref-chip-close" style="display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;margin-left:1px;border-radius:50%;font-size:12px;line-height:1;cursor:pointer;flex-shrink:0;">×</span></span>`;
+                const chip = `<span contenteditable="false" data-ref-label="${escapeAttr(label)}" data-ref-kind="${escapeAttr(ref.kind)}" class="prompt-ref-chip">${thumbHTML}<span class="prompt-ref-label">${escapeHTML(label)}</span><span data-ref-close="" class="ref-chip-close">×</span></span>`;
                 html = html.replace(new RegExp(escapeRegExp(label), "g"), chip);
             });
             // 末尾为换行时补一个占位 <br>，保证末尾空行在 pre-wrap 下可见且可定位光标
@@ -1588,7 +1588,13 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
         if (dragIndicatorRef.current) dragIndicatorRef.current.style.display = "none";
     }, []);
 
+    const [hoveredChip, setHoveredChip] = useState<{
+        label: string;
+        rect: { left: number; top: number; bottom: number; width: number };
+    } | null>(null);
+
     const handleEditorMouseDown = useCallback((event: React.MouseEvent) => {
+        setHoveredChip(null);
         const target = event.target as HTMLElement;
         // 不拖拽关闭按钮
         if (target.closest("[data-ref-close]")) return;
@@ -1715,6 +1721,7 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
             editor.focus();
 
             // 移除芯片 DOM
+            setHoveredChip(null);
             chip.remove();
 
             // 提取文本并重建，保留原有换行和缩进排版
@@ -1771,6 +1778,19 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
     const [editorHeight, setEditorHeight] = useState(128);
     const [promptModalOpen, setPromptModalOpen] = useState(false);
     promptModalOpenRef.current = promptModalOpen;
+
+    useEffect(() => {
+        const editor = editorRef.current;
+        if (!editor) return;
+        const activeLabel = hoveredChip?.label ?? null;
+        editor.querySelectorAll(".prompt-ref-chip").forEach((chip) => {
+            if (activeLabel && chip.getAttribute("data-ref-label") === activeLabel) {
+                chip.setAttribute("data-ref-highlighted", "true");
+            } else {
+                chip.removeAttribute("data-ref-highlighted");
+            }
+        });
+    }, [hoveredChip?.label, prompt, promptModalOpen]);
     const [fontSize, setFontSize] = useState(() => {
         if (typeof window === "undefined") return 14;
         const stored = Number(window.localStorage.getItem("novanova:canvas_prompt_font_size"));
@@ -1806,12 +1826,44 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
         window.addEventListener("mouseup", onUp);
     }, [editorHeight]);
 
-    const lineHeight = Math.round(fontSize * 1.5);
+    const handleEditorMouseOver = useCallback((event: React.MouseEvent) => {
+        if (dragChipRef.current) return;
+        const chip = (event.target as Element | null)?.closest(".prompt-ref-chip") as HTMLElement | null;
+        if (!chip) {
+            setHoveredChip((current) => (current ? null : current));
+            return;
+        }
+        const label = chip.getAttribute("data-ref-label");
+        if (!label) return;
+        const rect = chip.getBoundingClientRect();
+        setHoveredChip((current) => {
+            if (
+                current &&
+                current.label === label &&
+                Math.abs(current.rect.left - rect.left) < 1 &&
+                Math.abs(current.rect.top - rect.top) < 1
+            ) {
+                return current;
+            }
+            return {
+                label,
+                rect: { left: rect.left, top: rect.top, bottom: rect.bottom, width: rect.width },
+            };
+        });
+    }, []);
+
+    const clearHoveredChip = useCallback(() => {
+        setHoveredChip((current) => (current ? null : current));
+    }, []);
+
+    const lineHeight = Math.round(fontSize * 1.85);
     const setModalOpen = (open: boolean) => {
+        setHoveredChip(null);
         promptModalOpenRef.current = open;
         setPromptModalOpen(open);
         onPromptModalOpenChange?.(open);
     };
+    const hoveredRef = hoveredChip ? refByLabel.get(hoveredChip.label) || null : null;
     const editorNode = (
         <div
             ref={bindEditor}
@@ -1832,6 +1884,9 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
             onMouseDown={handleEditorMouseDown}
             onMouseMove={handleEditorMouseMove}
             onMouseUp={handleEditorMouseUp}
+            onMouseOver={handleEditorMouseOver}
+            onMouseLeave={clearHoveredChip}
+            onScroll={clearHoveredChip}
             onCompositionStart={handleCompositionStart}
             onCompositionEnd={handleCompositionEnd}
         />
@@ -1856,7 +1911,7 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
                     {placeholder}
                 </div>
             ) : null}
-            <style>{".ref-chip-close{opacity:.45}.prompt-ref-chip:hover .ref-chip-close{opacity:1}.ref-chip-close:hover{background:rgba(0,0,0,.12)}"}</style>
+            <style>{PROMPT_REF_CHIP_STYLES}</style>
             {promptModalOpen ? null : editorNode}
             <div
                 className="absolute right-2 top-2 z-20 inline-flex items-center gap-0.5 rounded-md p-0.5"
@@ -1997,21 +2052,96 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
                     {mentionMenu ? cloneElement(mentionMenu, { position: modalMentionAnchor ? { left: modalMentionAnchor.left, top: modalMentionAnchor.top } : null, placement: modalMentionAnchor?.placement || "above" }) : null}
                 </div>
             </Modal>
+            {hoveredChip && hoveredRef ? (
+                <PromptReferencePreviewPopover chipRect={hoveredChip.rect} reference={hoveredRef} theme={theme} />
+            ) : null}
         </div>
     );
 });
 
+const PROMPT_REF_CHIP_STYLES = `
+.prompt-ref-chip{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;margin:0 2px;border-radius:6px;font-size:.88em;line-height:1.35;font-weight:500;vertical-align:-.14em;user-select:none;white-space:nowrap;cursor:grab;border:1px solid rgba(100,116,139,.18);background:rgba(100,116,139,.11);color:#475569;transition:background-color .15s ease,border-color .15s ease,box-shadow .15s ease,filter .15s ease}
+.prompt-ref-chip[data-ref-kind="image"]{background:rgba(37,99,235,.09);color:#1d4ed8;border-color:rgba(37,99,235,.16)}
+.prompt-ref-chip[data-ref-kind="video"]{background:rgba(124,58,237,.09);color:#6d28d9;border-color:rgba(124,58,237,.16)}
+.prompt-ref-chip[data-ref-kind="audio"]{background:rgba(5,150,105,.09);color:#047857;border-color:rgba(5,150,105,.16)}
+:is(html[data-theme="dark"],html[data-theme="purple"]) .prompt-ref-chip{background:rgba(148,163,184,.16);color:#cbd5e1;border-color:rgba(203,213,225,.20)}
+:is(html[data-theme="dark"],html[data-theme="purple"]) .prompt-ref-chip[data-ref-kind="image"]{background:rgba(96,165,250,.14);color:#93c5fd;border-color:rgba(147,197,253,.20)}
+:is(html[data-theme="dark"],html[data-theme="purple"]) .prompt-ref-chip[data-ref-kind="video"]{background:rgba(167,139,250,.15);color:#c4b5fd;border-color:rgba(196,181,253,.20)}
+:is(html[data-theme="dark"],html[data-theme="purple"]) .prompt-ref-chip[data-ref-kind="audio"]{background:rgba(52,211,153,.14);color:#6ee7b7;border-color:rgba(110,231,183,.20)}
+.prompt-ref-chip[data-ref-highlighted="true"]{box-shadow:0 0 0 1.5px currentColor;filter:brightness(1.08)}
+.prompt-ref-chip .ref-chip-close{display:inline-flex;align-items:center;justify-content:center;width:0;height:15px;margin-left:0;border-radius:50%;font-size:12px;line-height:1;opacity:0;overflow:hidden;pointer-events:none;cursor:pointer;flex-shrink:0;transition:width .14s ease,opacity .14s ease,margin-left .14s ease,background-color .14s ease}
+.prompt-ref-chip:hover .ref-chip-close{width:15px;margin-left:2px;opacity:.82;pointer-events:auto}
+.prompt-ref-chip .ref-chip-close:hover{opacity:1;background:rgba(127,127,127,.24)}
+`;
+
+function PromptReferencePreviewPopover({
+    chipRect,
+    reference,
+    theme,
+}: {
+    chipRect: { left: number; top: number; bottom: number; width: number };
+    reference: CanvasResourceReference;
+    theme: CanvasTheme;
+}) {
+    const showBelow = chipRect.top < 180;
+    const viewportWidth = typeof window === "undefined" ? 1280 : window.innerWidth;
+    const left = Math.max(12, Math.min(chipRect.left + chipRect.width / 2 - 110, viewportWidth - 232));
+    const top = showBelow ? chipRect.bottom + 8 : chipRect.top - 8;
+    const showTitle = Boolean(reference.title && reference.title !== reference.label);
+
+    return (
+        <div
+            className="pointer-events-none fixed z-[2000] w-[220px] overflow-hidden rounded-xl border p-2 shadow-xl"
+            style={{
+                left,
+                top,
+                transform: showBelow ? undefined : "translateY(-100%)",
+                background: theme.node.panel,
+                borderColor: theme.node.stroke,
+                color: theme.node.text,
+            }}
+        >
+            {reference.kind === "image" && reference.previewUrl ? (
+                <img
+                    src={reference.previewUrl}
+                    alt={reference.title || reference.label}
+                    className="mb-2 max-h-36 w-full rounded-lg bg-black/5 object-contain"
+                />
+            ) : reference.kind === "video" && reference.previewUrl ? (
+                <video
+                    src={reference.previewUrl}
+                    muted
+                    playsInline
+                    preload="metadata"
+                    className="mb-2 max-h-36 w-full rounded-lg bg-black/80 object-contain"
+                />
+            ) : null}
+            <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="shrink-0 font-medium">{reference.label}</span>
+                {showTitle ? (
+                    <span className="truncate" style={{ color: theme.node.muted }}>
+                        {reference.title}
+                    </span>
+                ) : null}
+            </div>
+        </div>
+    );
+}
+
 function refChipThumbHTML(ref: CanvasResourceReference) {
     if (ref.kind === "image" && ref.previewUrl) {
-        return `<img src="${escapeAttr(ref.previewUrl)}" alt="" style="width:16px;height:16px;border-radius:3px;object-fit:cover;pointer-events:none;" draggable="false" />`;
+        return `<img src="${escapeAttr(ref.previewUrl)}" alt="" style="width:1.15em;height:1.15em;border-radius:3px;object-fit:cover;pointer-events:none;flex-shrink:0;" draggable="false" />`;
     }
-    if (ref.kind === "audio") return `<span style="font-size:10px;flex-shrink:0">${translate("canvas.spanStyleFontSize10pxFlexShrink0Audio")}</span>`;
-    // SVG icons as inline data for reliability
-    if (ref.kind === "video")
-        return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2f80ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>`;
-    if (ref.kind === "image")
-        return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2f80ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`;
-    return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2f80ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`;
+    if (ref.kind === "audio") {
+        return `<svg width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></svg>`;
+    }
+    if (ref.kind === "video") {
+        return `<svg width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>`;
+    }
+    if (ref.kind === "image") {
+        return `<svg width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`;
+    }
+    return `<svg width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`;
 }
 
 function escapeHTML(value: string) {
