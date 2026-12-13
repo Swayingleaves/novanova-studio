@@ -1,11 +1,10 @@
 "use client";
 import { useTranslation } from "@/features/locale/use-translation";
 
-
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { App, Button, Divider, Skeleton } from "antd";
+import { App, Button, Divider, Skeleton, Tooltip } from "antd";
 import { LogIn } from "lucide-react";
 
 import { storeOAuth2Redirect } from "@/features/auth/lib/oauth2-login";
@@ -39,6 +38,8 @@ export function OAuth2LoginOptions({ redirectPath, invitationCode, onBeforeLogin
     const providers = [...(providerQuery.data?.providers || [])]
         .sort((left, right) => (PROVIDER_DISPLAY_ORDER[left.providerId] ?? Number.MAX_SAFE_INTEGER)
             - (PROVIDER_DISPLAY_ORDER[right.providerId] ?? Number.MAX_SAFE_INTEGER));
+    const iconProviders = providers.filter((provider) => Boolean(oauth2ProviderIconPath(provider.providerId)));
+    const customProviders = providers.filter((provider) => !oauth2ProviderIconPath(provider.providerId));
 
     const startLogin = async (provider: OAuth2ProviderInfo) => {
         if (onBeforeLogin && !onBeforeLogin()) return;
@@ -59,9 +60,10 @@ export function OAuth2LoginOptions({ redirectPath, invitationCode, onBeforeLogin
     if (providerQuery.isPending) {
         return (
             <OAuth2LoginSection>
-                <div className="grid grid-cols-2 gap-2" aria-label={translate("auth.loadingSignInOptions")}>
-                    <Skeleton.Button active block size="large" />
-                    <Skeleton.Button active block size="large" />
+                <div className="flex items-center justify-center gap-3" aria-label={translate("auth.loadingSignInOptions")}>
+                    <Skeleton.Button active className="h-11! w-11! min-w-0! rounded-lg!" />
+                    <Skeleton.Button active className="h-11! w-11! min-w-0! rounded-lg!" />
+                    <Skeleton.Button active className="h-11! w-11! min-w-0! rounded-lg!" />
                 </div>
             </OAuth2LoginSection>
         );
@@ -70,24 +72,46 @@ export function OAuth2LoginOptions({ redirectPath, invitationCode, onBeforeLogin
     if (providers.length) {
         return (
             <OAuth2LoginSection>
-                <div className="grid grid-cols-2 gap-2">
-                    {providers.map((provider, index) => {
-                        const spanFullRow = providers.length % 2 === 1 && index === providers.length - 1;
-                        return (
-                            <Button
-                                key={provider.providerId}
-                                size="large"
-                                block
-                                className={`h-11 min-w-0 border-[var(--studio-line)] bg-[var(--studio-panel-solid)] px-2 text-[var(--studio-text)] shadow-none hover:!border-[var(--studio-primary-line)] hover:!bg-[var(--studio-surface-hover)] hover:!text-[var(--studio-ink)] focus-visible:!outline-2 focus-visible:!outline-offset-2 focus-visible:!outline-[var(--studio-primary-line)] ${spanFullRow ? "col-span-2" : ""}`}
-                                icon={providerIcon(provider)}
-                                loading={preparingProviderId === provider.providerId}
-                                disabled={Boolean(preparingProviderId)}
-                                onClick={() => void startLogin(provider)}
-                            >
-                                <span className="truncate">{provider.displayName}</span>
-                            </Button>
-                        );
-                    })}
+                <div className="space-y-3">
+                    {iconProviders.length ? (
+                        <div className="flex flex-wrap items-center justify-center gap-3">
+                            {iconProviders.map((provider) => {
+                                const iconPath = oauth2ProviderIconPath(provider.providerId);
+                                const isLoading = preparingProviderId === provider.providerId;
+                                return (
+                                    <Tooltip key={provider.providerId} title={provider.displayName}>
+                                        <Button
+                                            size="large"
+                                            aria-label={provider.displayName}
+                                            className="inline-flex h-11! w-11! min-w-0! items-center justify-center rounded-lg! border-[var(--studio-line)] bg-[var(--studio-panel-solid)] p-0! text-[var(--studio-text)] shadow-none hover:!border-[var(--studio-primary-line)] hover:!bg-[var(--studio-surface-hover)] hover:!text-[var(--studio-ink)] focus-visible:!outline-2 focus-visible:!outline-offset-2 focus-visible:!outline-[var(--studio-primary-line)]"
+                                            icon={isLoading ? undefined : <img src={iconPath} alt="" aria-hidden="true" className="size-5 shrink-0" />}
+                                            loading={isLoading}
+                                            disabled={Boolean(preparingProviderId)}
+                                            onClick={() => void startLogin(provider)}
+                                        />
+                                    </Tooltip>
+                                );
+                            })}
+                        </div>
+                    ) : null}
+
+                    {customProviders.length ? (
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                            {customProviders.map((provider) => (
+                                <Button
+                                    key={provider.providerId}
+                                    size="middle"
+                                    className="h-10 min-w-0 border-[var(--studio-line)] bg-[var(--studio-panel-solid)] px-3.5 text-[var(--studio-text)] shadow-none hover:!border-[var(--studio-primary-line)] hover:!bg-[var(--studio-surface-hover)] hover:!text-[var(--studio-ink)] focus-visible:!outline-2 focus-visible:!outline-offset-2 focus-visible:!outline-[var(--studio-primary-line)]"
+                                    icon={<LogIn className="size-4" aria-hidden="true" />}
+                                    loading={preparingProviderId === provider.providerId}
+                                    disabled={Boolean(preparingProviderId)}
+                                    onClick={() => void startLogin(provider)}
+                                >
+                                    <span className="max-w-[140px] truncate">{provider.displayName}</span>
+                                </Button>
+                            ))}
+                        </div>
+                    ) : null}
                 </div>
             </OAuth2LoginSection>
         );
@@ -104,11 +128,4 @@ function OAuth2LoginSection({ children }: { children: ReactNode }) {
             {children}
         </div>
     );
-}
-
-function providerIcon(provider: OAuth2ProviderInfo) {
-    const iconPath = oauth2ProviderIconPath(provider.providerId);
-    return iconPath
-        ? <img src={iconPath} alt="" aria-hidden="true" className="size-5 shrink-0" />
-        : <LogIn className="size-4" aria-hidden="true" />;
 }
