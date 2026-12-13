@@ -416,10 +416,16 @@ public class ImagePassRepository {
     public Mono<Long> countAdminPasses(Long userId, String status, String keyword, LocalDate today, OffsetDateTime now) {
         String sql = "SELECT COUNT(*) AS total " + adminPassFromWhere(userId, status, keyword);
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql(sql)
-                .bind("today", today)
-                .bind("now", now);
+                .bind("today", today);
+        if (usesNowFilter(status)) {
+            spec = spec.bind("now", now);
+        }
         spec = bindAdminFilters(spec, userId, status, keyword);
         return spec.map((row, metadata) -> row.get("total", Long.class)).one().defaultIfEmpty(0L);
+    }
+
+    private static boolean usesNowFilter(String status) {
+        return "active".equals(status) || "expired".equals(status);
     }
 
     private static String adminPassFromWhere(Long userId, String status, String keyword) {
