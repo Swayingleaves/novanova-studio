@@ -32,6 +32,18 @@ public class OAuth2CallbackRedirector {
     }
 
     /**
+     * 清理临时会话并重定向到邮箱绑定回调页面。
+     *
+     * @param exchange WebFilterExchange 当前过滤器交换对象
+     * @param bindToken String 一次性待绑定令牌
+     * @return Mono<Void> 重定向完成信号
+     */
+    public Mono<Void> redirectPendingBind(WebFilterExchange exchange, String bindToken) {
+        return invalidateSession(exchange)
+                .then(redirect(exchange, FRONTEND_CALLBACK_PATH + "?bindToken=" + bindToken));
+    }
+
+    /**
      * 清理临时会话并重定向到失败回调页面。
      *
      * @param exchange WebFilterExchange 当前过滤器交换对象

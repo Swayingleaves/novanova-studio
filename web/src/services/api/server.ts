@@ -302,6 +302,14 @@ export type OAuth2AuthorizationPreparation = {
     authorizationPath: string;
 };
 
+/** 首次第三方登录待绑定邮箱的账号摘要 */
+export type OAuth2PendingBindingInfo = {
+    providerId: string;
+    displayName: string;
+    nickname: string;
+    avatar: string;
+};
+
 export type InvitationInfo = {
     invitationCode: string;
 };
@@ -928,6 +936,18 @@ export function prepareOAuth2Authorization(providerId: string, invitationCode?: 
 
 export function exchangeOAuth2LoginCode(loginCode: string) {
     return serverPost<AuthResponse>("/auth/oauth/exchangeLoginCode", { loginCode }, { auth: false });
+}
+
+export function getOAuth2PendingBinding(bindToken: string) {
+    return serverPost<OAuth2PendingBindingInfo>("/auth/oauth/getPendingBinding", { bindToken }, { auth: false });
+}
+
+export function sendOAuth2BindingEmailCode(input: { bindToken: string; email: string }) {
+    return serverPost("/auth/oauth/sendBindingEmailCode", input, { auth: false });
+}
+
+export function completeOAuth2EmailBinding(input: { bindToken: string; email: string; code: string }) {
+    return serverPost<AuthResponse>("/auth/oauth/completeEmailBinding", input, { auth: false });
 }
 
 export function logoutCurrentUser() {

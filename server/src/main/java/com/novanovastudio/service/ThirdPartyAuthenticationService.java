@@ -1,5 +1,7 @@
 package com.novanovastudio.service;
 
+import com.novanovastudio.common.BusinessException;
+import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.entity.User;
 import com.novanovastudio.repository.OAuth2IdentityRepository;
 import com.novanovastudio.repository.UserRepository;
@@ -13,6 +15,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.reactive.TransactionalOperator;
+import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
 /**
@@ -67,6 +70,21 @@ public class ThirdPartyAuthenticationService {
      * @return 已绑定或新创建的本地用户
      */
     public Mono<User> authenticate(String providerId, OAuth2User oauth2User, Long inviterUserId) {
+        return authenticateOrRequireEmailBind(providerId, oauth2User, inviterUserId)
+                .flatMap(outcome -> outcome.user() != null
+                        ? Mono.just(outcome.user())
+                        : Mono.error(new OAuth2LoginException("emailUnavailable", "第三方平台未返回可用邮箱")));
+    }
+
+    /**
+     * 校验第三方身份并解析本地用户；若渠道未返回邮箱且尚未绑定本地用户，则返回待绑定邮箱上下文。
+     *
+     * @param providerId 第三方认证渠道标识
+     * @param oauth2User 第三方用户
+     * @param inviterUserId 可选邀请人用户ID
+     * @return 认证结果（已登录本地用户或待绑定邮箱上下文）
+     */
+    public Mono<AuthenticationOutcome> authenticateOrRequireEmailBind(String providerId, OAuth2User oauth2User, Long inviterUserId) {
         return Mono.defer(() -> {
             ThirdPartyOAuth2Provider provider = providerRegistry.requireEnabled(providerId);
             ThirdPartyUserIdentity identity = provider.resolveIdentity(oauth2User);
@@ -74,10 +92,80 @@ public class ThirdPartyAuthenticationService {
                     .flatMap(binding -> identityRepository.updateBindingProfile(binding.getId(), identity)
                             .then(userRepository.findById(binding.getUserId())
                                     .switchIfEmpty(Mono.error(new OAuth2LoginException("accountUnavailable", "第三方身份绑定的本地用户不存在")))))
-                    .switchIfEmpty(Mono.defer(() -> createOrBindUser(identity, inviterUserId)))
                     .flatMap(this::validateUserStatus)
-                    .doOnNext(user -> log.info("第三方账号认证成功: provider={}, userId={}", identity.providerId(), user.getId()));
+                    .doOnNext(user -> log.info("第三方账号认证成功: provider={}, userId={}", identity.providerId(), user.getId()))
+                    .map(AuthenticationOutcome::authenticated)
+                    .switchIfEmpty(Mono.defer(() -> {
+                        if (!StringUtils.hasText(identity.email())) {
+                            OAuth2PendingBindService.PendingBindContext pendingContext = new OAuth2PendingBindService.PendingBindContext(
+                                    identity.providerId(),
+                                    provider.displayName(),
+                                    identity.providerUserId(),
+                                    identity.nickname(),
+                                    identity.avatar(),
+                                    inviterUserId);
+                            log.info("第三方首次登录未返回邮箱，进入邮箱绑定流程: provider={}", identity.providerId());
+                            return Mono.just(AuthenticationOutcome.pendingEmailBind(pendingContext));
+                        }
+                        return createOrBindUser(identity, inviterUserId)
+                                .flatMap(this::validateUserStatus)
+                                .doOnNext(user -> log.info("第三方账号认证成功: provider={}, userId={}", identity.providerId(), user.getId()))
+                                .map(AuthenticationOutcome::authenticated);
+                    }));
         });
+    }
+
+    /**
+     * 在用户完成邮箱验证码校验后，绑定已有本地账号或创建新账号并登录。
+     *
+     * @param context 待绑定第三方身份上下文
+     * @param normalizedEmail 已验证并规范化的邮箱
+     * @return 本地用户
+     */
+    public Mono<User> bindUserWithVerifiedEmail(OAuth2PendingBindService.PendingBindContext context, String normalizedEmail) {
+        ThirdPartyUserIdentity identity = new ThirdPartyUserIdentity(
+                context.providerId(),
+                context.providerUserId(),
+                normalizedEmail,
+                context.nickname(),
+                context.avatar());
+        return identityRepository.findBinding(identity.providerId(), identity.providerUserId())
+                .flatMap(binding -> identityRepository.updateBindingProfile(binding.getId(), identity)
+                        .then(userRepository.findById(binding.getUserId())
+                                .switchIfEmpty(Mono.error(new OAuth2LoginException("accountUnavailable", "第三方身份绑定的本地用户不存在")))))
+                .switchIfEmpty(Mono.defer(() -> createOrBindUser(identity, context.inviterUserId())))
+                .flatMap(this::validateUserStatus)
+                .doOnNext(user -> log.info("第三方邮箱验证绑定并登录成功: provider={}, userId={}", identity.providerId(), user.getId()))
+                .onErrorMap(OAuth2LoginException.class, exception -> new BusinessException(ErrorCode.BUSINESS_ERROR, exception.getMessage()));
+    }
+
+    /**
+     * 第三方认证阶段结果。
+     *
+     * @param user 已认证的本地用户（需要绑定邮箱时为空）
+     * @param pendingBind 待绑定邮箱上下文（已完成认证时为空）
+     */
+    public record AuthenticationOutcome(User user, OAuth2PendingBindService.PendingBindContext pendingBind) {
+
+        /**
+         * 构造已完成认证的结果。
+         *
+         * @param user 本地用户
+         * @return 认证结果
+         */
+        public static AuthenticationOutcome authenticated(User user) {
+            return new AuthenticationOutcome(user, null);
+        }
+
+        /**
+         * 构造需要补充邮箱验证绑定的结果。
+         *
+         * @param pendingBind 待绑定邮箱上下文
+         * @return 认证结果
+         */
+        public static AuthenticationOutcome pendingEmailBind(OAuth2PendingBindService.PendingBindContext pendingBind) {
+            return new AuthenticationOutcome(null, pendingBind);
+        }
     }
 
     /**

@@ -19,8 +19,11 @@ public final class OAuth2ProviderCatalog {
     /** linux.do 登录渠道定义 */
     public static final ProviderDefinition LINUX_DO = new ProviderDefinition("linuxDo", "LINUX DO", "/api/v1/auth/oauth/callback/linuxDo");
 
+    /** 抖音登录渠道定义 */
+    public static final ProviderDefinition DOUYIN = new ProviderDefinition("douyin", "抖音", "/api/v1/auth/oauth/callback/douyin");
+
     /** 全部内置登录渠道，顺序与后台配置页展示顺序一致 */
-    public static final List<ProviderDefinition> ALL = List.of(GOOGLE, LINUX_DO);
+    public static final List<ProviderDefinition> ALL = List.of(GOOGLE, LINUX_DO, DOUYIN);
 
     /** OAuth2回调路径前缀，标准 OAuth2 自定义渠道按渠道标识拼接 */
     public static final String CALLBACK_PATH_PREFIX = "/api/v1/auth/oauth/callback/";

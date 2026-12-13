@@ -135,6 +135,8 @@ export function OAuthIntegrationManagement() {
     const activeConfigured = activeDraft ? isConfigured(activeDraft) : false;
     const activeDirty = Boolean(activeDraft && activeBaseline && isDirty(activeDraft, activeBaseline));
     const activeProviderId = activeProvider?.provider ?? "";
+    const clientIdLabel = activeProviderId === "douyin" ? translate("administration.oauthClientKey") : translate("administration.oauthClientId");
+    const requiredFieldsHint = activeProviderId === "douyin" ? translate("administration.oauthRequiredWhenEnabledClientKey") : translate("administration.oauthRequiredWhenEnabled");
     const currentOriginRedirectUri = () => `${window.location.origin}${activeProvider?.callbackPath ?? ""}`;
 
     return (
@@ -185,10 +187,10 @@ export function OAuthIntegrationManagement() {
                                 </label>
                             </div>
                         </div>
-                        {activeDraft.enabled && !activeConfigured ? <Alert className="mt-3" type="warning" showIcon title={translate("administration.oauthRequiredWhenEnabled")} /> : null}
+                        {activeDraft.enabled && !activeConfigured ? <Alert className="mt-3" type="warning" showIcon title={requiredFieldsHint} /> : null}
                         <div className="mt-4 grid gap-4 md:grid-cols-2">
                             <label className="block" htmlFor={`oauth-client-id-${activeProviderId}`}>
-                                <span className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">{translate("administration.oauthClientId")}</span>
+                                <span className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">{clientIdLabel}</span>
                                 <Input id={`oauth-client-id-${activeProviderId}`} className="w-full!" value={activeDraft.clientId} maxLength={255} disabled={activeSaving} onChange={(event) => updateDraft(activeProviderId, { clientId: event.target.value })} />
                             </label>
                             <label className="block" htmlFor={`oauth-client-secret-${activeProviderId}`}>

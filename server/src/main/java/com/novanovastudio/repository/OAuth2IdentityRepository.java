@@ -53,13 +53,13 @@ public class OAuth2IdentityRepository {
     public Mono<Void> updateBindingProfile(Long bindingId, ThirdPartyUserIdentity identity) {
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                         UPDATE user_identity_bindings
-                        SET provider_email = :providerEmail,
+                        SET provider_email = COALESCE(NULLIF(:providerEmail, ''), provider_email),
                             provider_nickname = :providerNickname,
                             provider_avatar = :providerAvatar,
                             updated_at = CURRENT_TIMESTAMP
                         WHERE id = :id
                         """)
-                .bind("providerEmail", identity.email())
+                .bind("providerEmail", identity.email() == null ? "" : identity.email())
                 .bind("providerNickname", identity.nickname())
                 .bind("id", bindingId);
         return R2dbcBindings.bindNullable(spec, "providerAvatar", nullableText(identity.avatar()), String.class)

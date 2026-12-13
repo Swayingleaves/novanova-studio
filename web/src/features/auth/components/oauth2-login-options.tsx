@@ -24,6 +24,7 @@ type OAuth2LoginOptionsProps = {
 const PROVIDER_DISPLAY_ORDER: Record<string, number> = {
     google: 0,
     linuxDo: 1,
+    douyin: 2,
 };
 
 export function OAuth2LoginOptions({ redirectPath, invitationCode, onBeforeLogin }: OAuth2LoginOptionsProps) {
@@ -70,20 +71,23 @@ export function OAuth2LoginOptions({ redirectPath, invitationCode, onBeforeLogin
         return (
             <OAuth2LoginSection>
                 <div className="grid grid-cols-2 gap-2">
-                    {providers.map((provider) => (
-                        <Button
-                            key={provider.providerId}
-                            size="large"
-                            block
-                            className={`h-11 min-w-0 border-[var(--studio-line)] bg-[var(--studio-panel-solid)] px-2 text-[var(--studio-text)] shadow-none hover:!border-[var(--studio-primary-line)] hover:!bg-[var(--studio-surface-hover)] hover:!text-[var(--studio-ink)] focus-visible:!outline-2 focus-visible:!outline-offset-2 focus-visible:!outline-[var(--studio-primary-line)] ${providers.length === 1 ? "col-span-2" : ""}`}
-                            icon={providerIcon(provider)}
-                            loading={preparingProviderId === provider.providerId}
-                            disabled={Boolean(preparingProviderId)}
-                            onClick={() => void startLogin(provider)}
-                        >
-                            <span className="truncate">{provider.displayName}</span>
-                        </Button>
-                    ))}
+                    {providers.map((provider, index) => {
+                        const spanFullRow = providers.length % 2 === 1 && index === providers.length - 1;
+                        return (
+                            <Button
+                                key={provider.providerId}
+                                size="large"
+                                block
+                                className={`h-11 min-w-0 border-[var(--studio-line)] bg-[var(--studio-panel-solid)] px-2 text-[var(--studio-text)] shadow-none hover:!border-[var(--studio-primary-line)] hover:!bg-[var(--studio-surface-hover)] hover:!text-[var(--studio-ink)] focus-visible:!outline-2 focus-visible:!outline-offset-2 focus-visible:!outline-[var(--studio-primary-line)] ${spanFullRow ? "col-span-2" : ""}`}
+                                icon={providerIcon(provider)}
+                                loading={preparingProviderId === provider.providerId}
+                                disabled={Boolean(preparingProviderId)}
+                                onClick={() => void startLogin(provider)}
+                            >
+                                <span className="truncate">{provider.displayName}</span>
+                            </Button>
+                        );
+                    })}
                 </div>
             </OAuth2LoginSection>
         );
