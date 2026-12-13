@@ -958,5 +958,19 @@
     "textCopied": "文本已复制",
     "emptyTextContent": "暂无文本内容",
     "emptyCanvasHintTitle": "右键画布开始创作",
-    "emptyCanvasHintDescription": "或使用底部工具栏添加节点、拖拽上传与唤起 Nana 助手"
+    "emptyCanvasHintDescription": "或使用底部工具栏添加节点、拖拽上传与唤起 Nana 助手",
+    "trimIntoNewVideoNode": "裁剪为新视频节点",
+    "trimVideoTitle": "裁剪视频",
+    "trimVideoHint": "拖动时间轴选择保留片段，裁剪后将生成新的视频节点",
+    "videoTrimStart": "开始",
+    "videoTrimEnd": "结束",
+    "videoTrimDuration": "裁剪时长",
+    "videoTrimPlaySelection": "播放选区",
+    "videoTrimPause": "暂停",
+    "videoTrimConfirm": "生成裁剪视频",
+    "videoTrimming": "正在裁剪视频...",
+    "videoTrimmed": "已生成裁剪后的视频节点",
+    "videoTrimFailed": "裁剪视频失败",
+    "videoTrimRequiresUploadedMedia": "当前视频尚未保存到云端存储，请先上传后再裁剪",
+    "videoClipMustBeAtLeast01Seconds": "视频裁剪片段至少需要 0.1 秒"
 }

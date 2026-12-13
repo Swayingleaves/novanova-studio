@@ -2399,6 +2399,26 @@ public class PersistenceService {
      */
     public Mono<PersistenceDtos.UploadedMediaResponse> storeDerivedMediaFileForUser(
             Long userId, String storageKey, String kind, String fileName, String mimeType, Path file, Integer durationMs) {
+        return storeDerivedMediaFileForUser(userId, storageKey, kind, fileName, mimeType, file, null, null, durationMs);
+    }
+
+    /**
+     * 为指定用户保存带固定存储键的派生媒体，支持写入宽高并在视频时自动截取封面。
+     *
+     * @param userId Long 媒体所属用户
+     * @param storageKey String 稳定派生存储键
+     * @param kind String 媒体类型
+     * @param fileName String 文件名
+     * @param mimeType String MIME类型
+     * @param file Path 本地媒体文件
+     * @param width Integer 媒体宽度，可为空
+     * @param height Integer 媒体高度，可为空
+     * @param durationMs Integer 媒体时长，可为空
+     * @return Mono<UploadedMediaResponse> 媒体响应
+     */
+    public Mono<PersistenceDtos.UploadedMediaResponse> storeDerivedMediaFileForUser(
+            Long userId, String storageKey, String kind, String fileName, String mimeType, Path file,
+            Integer width, Integer height, Integer durationMs) {
         return getPlatformObjectStorageConfig().flatMap(objectStorageConfig -> Mono.fromCallable(() -> Files.size(file))
                 .subscribeOn(Schedulers.boundedElastic())
                 .flatMap(bytes -> {
@@ -2406,14 +2426,23 @@ public class PersistenceService {
                     String objectKey = buildObjectKey(objectStorageConfig, normalizedKind, fileName, mimeType);
                     log.info("保存派生媒体到对象存储: userId={}, storageKey={}, objectKey={}, bytes={}, mimeType={}",
                             userId, storageKey, objectKey, bytes, mimeType);
-                    return putObject(objectStorageConfig, objectKey, file, firstNonEmpty(mimeType, "application/octet-stream"),
+                    Mono<String> coverMono = "video".equals(normalizedKind)
+                            ? captureVideoCover(objectStorageConfig, normalizedKind, file)
+                            : Mono.just("");
+                    return Mono.usingWhen(
+                            coverMono,
+                            coverObjectKey -> putObject(objectStorageConfig, objectKey, file, firstNonEmpty(mimeType, "application/octet-stream"),
                                     StorageFileService.describe(firstNonEmpty(fileName, objectKey), normalizedKind, mimeType, "generated"))
-                            .flatMap(publicUrl -> {
-                                PersistenceRecords.MediaFileRecord record = buildMediaRecord(userId, storageKey, normalizedKind, null, publicUrl, objectKey,
-                                        objectStorageConfig, mimeType, bytes, null, null, durationMs, null);
-                                return saveUploadedMedia(record)
-                                        .doOnSuccess(ignored -> log.info("派生媒体记录保存成功: userId={}, storageKey={}, objectKey={}", userId, storageKey, objectKey));
-                            });
+                                    .flatMap(publicUrl -> {
+                                        JSONObject metadata = uploadMediaMetadata(null, normalizedKind, coverObjectKey);
+                                        PersistenceRecords.MediaFileRecord record = buildMediaRecord(userId, storageKey, normalizedKind, null, publicUrl, objectKey,
+                                                objectStorageConfig, mimeType, bytes, width, height, durationMs, metadata);
+                                        return saveUploadedMedia(record)
+                                                .doOnSuccess(ignored -> log.info("派生媒体记录保存成功: userId={}, storageKey={}, objectKey={}", userId, storageKey, objectKey));
+                                    }),
+                            coverObjectKey -> Mono.empty(),
+                            (coverObjectKey, error) -> discardVideoCover(objectStorageConfig.id(), coverObjectKey),
+                            coverObjectKey -> discardVideoCover(objectStorageConfig.id(), coverObjectKey));
                 }));
     }
 

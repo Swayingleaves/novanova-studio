@@ -14,6 +14,7 @@ import com.novanovastudio.dto.PersistenceDtos;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.TimeoutDtos;
 import com.novanovastudio.ai.AudioClipService;
+import com.novanovastudio.ai.VideoClipService;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.security.RequireRole;
 import com.novanovastudio.service.CheckInService;
@@ -60,6 +61,9 @@ public class PersistenceController {
 
     /** 音频裁剪服务 */
     private final AudioClipService audioClipService;
+
+    /** 视频裁剪服务 */
+    private final VideoClipService videoClipService;
 
     /** 当前用户解析器 */
     private final CurrentUserProvider currentUserProvider;
@@ -510,6 +514,20 @@ public class PersistenceController {
             @Valid @RequestBody PersistenceDtos.ClipAudioRequest request) {
         return currentUserProvider.currentUserId()
                 .flatMap(userId -> audioClipService.clipAudio(userId, request.storageKey(), request.trimStartMs(), request.trimEndMs()))
+                .map(ApiResponse::ok);
+    }
+
+    /**
+     * 按起止区间裁剪当前用户的视频媒体，并生成独立的可保存视频文件。
+     *
+     * @param request ClipVideoRequest 视频裁剪请求
+     * @return Mono<ApiResponse<UploadedMediaResponse>> 裁剪后的独立视频媒体信息
+     */
+    @PostMapping("/media/clipVideo")
+    public Mono<ApiResponse<PersistenceDtos.UploadedMediaResponse>> clipVideo(
+            @Valid @RequestBody PersistenceDtos.ClipVideoRequest request) {
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> videoClipService.clipVideo(userId, request.storageKey(), request.trimStartMs(), request.trimEndMs()))
                 .map(ApiResponse::ok);
     }
 

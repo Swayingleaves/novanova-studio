@@ -636,6 +636,19 @@ public final class PersistenceDtos {
     }
 
     /**
+     * 视频时间裁剪请求。
+     *
+     * @param storageKey String 原始视频媒体存储键
+     * @param trimStartMs Long 裁剪起始位置（毫秒）
+     * @param trimEndMs Long 裁剪结束位置（毫秒）
+     */
+    public record ClipVideoRequest(
+            @NotBlank(message = "business.mediaStorageKeyIsRequired") String storageKey,
+            @NotNull Long trimStartMs,
+            @NotNull Long trimEndMs) {
+    }
+
+    /**
      * 批量换取媒体读地址请求。
      *
      * @param storageKeys List&lt;String&gt; 媒体存储键列表

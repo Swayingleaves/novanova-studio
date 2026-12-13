@@ -197,6 +197,13 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
                 onClick: () => props.onUpscaleVideo?.(node),
             });
         }
+        allActions.push({
+            id: "trimVideo",
+            title: translate("canvas.trimIntoNewVideoNode"),
+            label: translate("canvas.crop"),
+            icon: <Scissors className="size-4" />,
+            onClick: () => props.onTrim(node),
+        });
         for (const frame of ["first", "last"] as const) {
             const label = translate(frame === "first" ? "canvas.captureFirstFrame" : "canvas.captureLastFrame");
             const captureKey = `${node.id}:${frame}`;

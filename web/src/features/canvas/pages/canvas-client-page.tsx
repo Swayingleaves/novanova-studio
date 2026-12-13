@@ -26,7 +26,7 @@ import { requestEdit, requestGeneration, requestImageQuestion } from "@/features
 import { requestVideoGeneration, storeGeneratedVideo } from "@/features/generation/api/video";
 import { composeStoryboardPrompts, createStoryboardAssetImageTask, generateStoryboard, readStoryboardAssetImage } from "@/services/api/storyboard";
 import { cancelAiTasksWithRefundPolicy, isSubmittedMediaTask, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
-import { cancelAiTask, clipAudioMedia, createAiTask, getAiTaskInfo, listSkills, markGenerationCancelForfeit, readAiTaskError, subscribeAiTaskDeltas, waitAiTask, type AiTaskErrorDetails, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server";
+import { cancelAiTask, clipAudioMedia, clipVideoMedia, createAiTask, getAiTaskInfo, listSkills, markGenerationCancelForfeit, readAiTaskError, subscribeAiTaskDeltas, waitAiTask, type AiTaskErrorDetails, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server";
 import { cancelCompositionTask, composeVideo, waitVideoCompositionTask, type VideoCompositionTask } from "@/services/api/video-composition";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
@@ -551,6 +551,8 @@ function CanvasWorkspacePage() {
     const repaintRef = useRef<CanvasImageRepaintHandle>(null);
     const [croppingNodeId, setCroppingNodeId] = useState<string | null>(null);
     const [audioTrimNodeId, setAudioTrimNodeId] = useState<string | null>(null);
+    const [videoTrimNodeId, setVideoTrimNodeId] = useState<string | null>(null);
+    const [videoTrimmingNodeId, setVideoTrimmingNodeId] = useState<string | null>(null);
     const [splitNodeId, setSplitNodeId] = useState<string | null>(null);
     const [splittingNodeId, setSplittingNodeId] = useState<string | null>(null);
     const [previewNodeId, setPreviewNodeId] = useState<string | null>(null);
@@ -1918,6 +1920,7 @@ function CanvasWorkspacePage() {
             setInfoNodeId((current) => (current && allIds.has(current) ? null : current));
             setCropNodeId((current) => (current && allIds.has(current) ? null : current));
             setAudioTrimNodeId((current) => (current && allIds.has(current) ? null : current));
+            setVideoTrimNodeId((current) => (current && allIds.has(current) ? null : current));
             setPreviewNodeId((current) => (current && allIds.has(current) ? null : current));
             setRunningNodeId((current) => (current && allIds.has(current) ? null : current));
             setContextMenu((current) => {
@@ -2048,6 +2051,7 @@ function CanvasWorkspacePage() {
         setInfoNodeId(null);
         setCropNodeId(null);
         setAudioTrimNodeId(null);
+        setVideoTrimNodeId(null);
         setPreviewNodeId(null);
         setRunningNodeId(null);
         deselectCanvas();
@@ -2655,6 +2659,76 @@ function CanvasWorkspacePage() {
             requestFocusNodes([childId]);
         },
         [message, requestFocusNodes],
+    );
+
+    /** 将视频按选定起止时间裁剪并在服务端生成新视频节点，原视频保持不变。 */
+    const trimVideoNode = useCallback(
+        async (node: CanvasDomainNode, startMs: number, endMs: number) => {
+            if (!isVideoNode(node) || !node.content.source) return;
+            const storageKey = node.content.storageKey?.trim();
+            if (!storageKey) {
+                message.error(translate("canvas.videoTrimRequiresUploadedMedia"));
+                return;
+            }
+            const roundedStartMs = Math.max(0, Math.round(startMs));
+            const roundedEndMs = Math.round(endMs);
+            if (roundedEndMs - roundedStartMs < 100) {
+                message.error(translate("canvas.videoClipMustBeAtLeast01Seconds"));
+                return;
+            }
+            setVideoTrimmingNodeId(node.id);
+            try {
+                const clipped = await clipVideoMedia({
+                    storageKey,
+                    trimStartMs: roundedStartMs,
+                    trimEndMs: roundedEndMs,
+                });
+                const uploaded: UploadedFile = {
+                    url: clipped.url,
+                    sourceUrl: clipped.sourceUrl,
+                    storageKey: clipped.storageKey,
+                    bytes: clipped.bytes || 0,
+                    mimeType: clipped.mimeType || "video/mp4",
+                    width: clipped.width ?? node.frame.naturalWidth,
+                    height: clipped.height ?? node.frame.naturalHeight,
+                    durationMs: clipped.durationMs ?? (roundedEndMs - roundedStartMs),
+                    objectStorage: clipped.objectStorage,
+                };
+                const size = fitNodeSize(
+                    uploaded.width || node.frame.naturalWidth || 1280,
+                    uploaded.height || node.frame.naturalHeight || 720,
+                    VIDEO_NODE_MAX_WIDTH,
+                    VIDEO_NODE_MAX_HEIGHT,
+                );
+                const position = findNonOverlappingCanvasNodePosition(
+                    nodesRef.current,
+                    { x: node.frame.position.x + node.frame.width + CONNECTED_NODE_GAP, y: node.frame.position.y },
+                    size.width,
+                    size.height,
+                );
+                const childId = nanoid();
+                const child = updateCanvasNodeFrame(
+                    {
+                        ...createCanvasNode("video", position, { ...videoAttributes(uploaded), prompt: node.generation.prompt }),
+                        id: childId,
+                        title: translate("canvas.clip", { value0: node.title || translate("canvas.video") }),
+                    },
+                    { position, ...size },
+                );
+                setNodes((previous) => [...previous, child]);
+                setConnections((previous) => [...previous, createRightToLeftConnection(node.id, childId)]);
+                setSelectedNodeIds(new Set([childId]));
+                setSelectedConnectionId(null);
+                setVideoTrimNodeId(null);
+                requestFocusNodes([childId]);
+                message.success(translate("canvas.videoTrimmed"));
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : translate("canvas.videoTrimFailed"));
+            } finally {
+                setVideoTrimmingNodeId((current) => (current === node.id ? null : current));
+            }
+        },
+        [message, requestFocusNodes, translate],
     );
 
     const createTextNodeFromClipboard = useCallback(
@@ -6665,6 +6739,7 @@ function CanvasWorkspacePage() {
                     finishNodeUpload(id);
                 });
                 setAudioTrimNodeId((current) => (current && allIds.has(current) ? null : current));
+                setVideoTrimNodeId((current) => (current && allIds.has(current) ? null : current));
                 setConnections((currentConnections) => {
                     const remainingConnections = currentConnections.filter((connection) => !allIds.has(connection.source.nodeId) && !allIds.has(connection.target.nodeId));
                     // 撤销后重复的节点删除通知不应生成新历史、清空重做记录。
@@ -6791,7 +6866,10 @@ function CanvasWorkspacePage() {
             onDownload: (n) => downloadNodeImage(n),
             onSaveAsset: (n) => saveNodeAsset(n),
             onCrop: (n) => setCropNodeId(n.id),
-            onTrim: (n) => setAudioTrimNodeId(n.id),
+            onTrim: (n) => {
+                if (isVideoNode(n)) setVideoTrimNodeId(n.id);
+                else setAudioTrimNodeId(n.id);
+            },
             onSplit: (n) => setSplitNodeId(n.id),
             onViewImage: (n) => setPreviewNodeId(n.id),
             onViewVideo: (n) => {
@@ -7324,7 +7402,10 @@ function CanvasWorkspacePage() {
                     onDownload={downloadNodeImage}
                     onSaveAsset={(node) => void saveNodeAsset(node)}
                     onCrop={(node) => setCropNodeId(node.id)}
-                    onTrim={(node) => setAudioTrimNodeId(node.id)}
+                    onTrim={(node) => {
+                        if (isVideoNode(node)) setVideoTrimNodeId(node.id);
+                        else setAudioTrimNodeId(node.id);
+                    }}
                     onSplit={(node) => setSplitNodeId(node.id)}
                     onSplitPreset={(node, rows, columns) => void splitImageNode(node, { rows, columns })}
                     onViewImage={(node) => setPreviewNodeId(node.id)}
@@ -7400,6 +7481,8 @@ function CanvasWorkspacePage() {
                     cropNode={cropNode}
                     cropLoading={Boolean(cropNodeId && croppingNodeId === cropNodeId)}
                     audioTrimNode={audioTrimNodeId ? nodes.find((node) => node.id === audioTrimNodeId) || null : null}
+                    videoTrimNode={videoTrimNodeId ? nodes.find((node) => node.id === videoTrimNodeId) || null : null}
+                    videoTrimLoading={Boolean(videoTrimNodeId && videoTrimmingNodeId === videoTrimNodeId)}
                     splitNode={splitNode}
                     splitLoading={Boolean(splitNodeId && splittingNodeId === splitNodeId)}
                     previewNode={previewNode}
@@ -7431,6 +7514,10 @@ function CanvasWorkspacePage() {
                     onCrop={(node, crop) => void cropImageNode(node, crop)}
                     onCloseAudioTrim={() => setAudioTrimNodeId(null)}
                     onAudioTrim={(node, startMs, endMs) => trimAudioNode(node, startMs, endMs)}
+                    onCloseVideoTrim={() => {
+                        if (!videoTrimmingNodeId) setVideoTrimNodeId(null);
+                    }}
+                    onVideoTrim={(node, startMs, endMs) => void trimVideoNode(node, startMs, endMs)}
                     onCloseSplit={() => {
                         if (!splittingNodeId) setSplitNodeId(null);
                     }}
