@@ -47,5 +47,11 @@
     "availableCredits": "Available credits",
     "registeredAt": "Registered at",
     "lastSignIn": "Last sign-in",
-    "noRecords": "No records"
+    "noRecords": "No records",
+    "linkedAccounts": "Linked accounts",
+    "linkedAccountsDescription": "Third-party sign-in accounts linked to this profile.",
+    "linkedAccountStatus": "Linked",
+    "linkedAt": "Linked {value0}",
+    "noLinkedAccounts": "No third-party accounts linked yet",
+    "failedToLoadLinkedAccounts": "Failed to load linked accounts"
 }

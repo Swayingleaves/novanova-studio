@@ -2,13 +2,17 @@ package com.novanovastudio.service;
 
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.dto.OAuth2Dtos;
 import com.novanovastudio.entity.User;
+import com.novanovastudio.entity.UserIdentityBinding;
 import com.novanovastudio.repository.OAuth2IdentityRepository;
 import com.novanovastudio.repository.UserRepository;
 import com.novanovastudio.security.oauth2.OAuth2LoginException;
+import com.novanovastudio.security.oauth2.OAuth2ProviderCatalog;
 import com.novanovastudio.security.oauth2.ThirdPartyOAuth2Provider;
 import com.novanovastudio.security.oauth2.ThirdPartyOAuth2ProviderRegistry;
 import com.novanovastudio.security.oauth2.ThirdPartyUserIdentity;
+import java.time.format.DateTimeFormatter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
@@ -49,6 +53,37 @@ public class ThirdPartyAuthenticationService {
 
     /** 响应式事务操作器 */
     private final TransactionalOperator transactionalOperator;
+
+    /**
+     * 查询本地用户已关联的第三方账号摘要列表。
+     *
+     * @param userId Long 本地用户ID
+     * @return Mono<OAuth2Dtos.LinkedIdentityListResponse> 已关联第三方账号列表
+     */
+    public Mono<OAuth2Dtos.LinkedIdentityListResponse> listLinkedIdentities(Long userId) {
+        return identityRepository.findBindingsByUserId(userId)
+                .map(this::toLinkedIdentityInfo)
+                .collectList()
+                .map(OAuth2Dtos.LinkedIdentityListResponse::new);
+    }
+
+    /**
+     * 将第三方身份绑定记录转换为脱敏展示摘要。
+     *
+     * @param binding UserIdentityBinding 第三方身份绑定记录
+     * @return OAuth2Dtos.LinkedIdentityInfo 第三方账号展示摘要
+     */
+    private OAuth2Dtos.LinkedIdentityInfo toLinkedIdentityInfo(UserIdentityBinding binding) {
+        String providerId = binding.getProvider();
+        String displayName = providerRegistry.find(providerId)
+                .map(ThirdPartyOAuth2Provider::displayName)
+                .or(() -> OAuth2ProviderCatalog.find(providerId).map(OAuth2ProviderCatalog.ProviderDefinition::displayName))
+                .orElse(providerId);
+        String nickname = binding.getProviderNickname() == null ? "" : binding.getProviderNickname();
+        String avatar = binding.getProviderAvatar() == null ? "" : binding.getProviderAvatar();
+        String linkedAt = binding.getCreatedAt() == null ? "" : binding.getCreatedAt().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
+        return new OAuth2Dtos.LinkedIdentityInfo(providerId, displayName, nickname, avatar, linkedAt);
+    }
 
     /**
      * 校验第三方身份并解析本地用户。

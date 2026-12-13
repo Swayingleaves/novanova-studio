@@ -714,6 +714,38 @@ class UserServiceTest {
         verify(context.userRepository, never()).lockUser(any());
     }
 
+    /** 已有邮箱请求绑定验证码时只发送一次，且不重复触发新邮箱分支。 */
+    @Test
+    @DisplayName("第三方登录绑定已有邮箱只发送一次验证码")
+    void shouldSendOAuthBindEmailCodeOnceForExistingUser() {
+        TestContext context = testContext();
+        User existing = normalUser(8L);
+        existing.setEmail("existing@gmail.com");
+        when(context.userRepository.findByEmail("existing@gmail.com")).thenReturn(Mono.just(existing));
+        when(context.passwordEncoder.encode(org.mockito.ArgumentMatchers.anyString())).thenReturn("hash");
+        when(context.userRepository.createEmailCode(any())).thenReturn(Mono.just(101L));
+        when(context.mailSender.createMimeMessage()).thenReturn(new jakarta.mail.internet.MimeMessage((jakarta.mail.Session) null));
+
+        StepVerifier.create(context.service.sendOAuthBindEmailCode("existing@gmail.com")).verifyComplete();
+
+        verify(context.userRepository, org.mockito.Mockito.times(1)).createEmailCode(any());
+        verify(context.mailSender, org.mockito.Mockito.times(1)).send(any(jakarta.mail.internet.MimeMessage.class));
+    }
+
+    /** 新邮箱请求绑定验证码时仍校验后缀白名单，通过后只发送一次。 */
+    @Test
+    @DisplayName("第三方登录绑定新邮箱校验白名单并只发送一次验证码")
+    void shouldValidateWhitelistAndSendOAuthBindEmailCodeOnceForNewEmail() {
+        TestContext context = testContext();
+        when(context.userRepository.findByEmail("new@blocked.com")).thenReturn(Mono.empty());
+
+        StepVerifier.create(context.service.sendOAuthBindEmailCode("new@blocked.com"))
+                .expectError(BusinessException.class)
+                .verify();
+
+        verify(context.userRepository, never()).createEmailCode(any());
+    }
+
     /**
      * 创建用户服务测试上下文。
      *

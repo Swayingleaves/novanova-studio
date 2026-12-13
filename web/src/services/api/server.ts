@@ -310,6 +310,20 @@ export type OAuth2PendingBindingInfo = {
     avatar: string;
 };
 
+/** 当前用户已关联的第三方账号摘要 */
+export type OAuth2LinkedIdentity = {
+    providerId: string;
+    displayName: string;
+    nickname: string;
+    avatar: string;
+    linkedAt: string;
+};
+
+/** 已关联第三方账号列表响应 */
+export type OAuth2LinkedIdentityListResponse = {
+    identities: OAuth2LinkedIdentity[];
+};
+
 export type InvitationInfo = {
     invitationCode: string;
 };
@@ -972,6 +986,10 @@ export function completeCreationTour(version: number) {
 
 export function getCurrentUserInfo(options?: ServerRequestOptions) {
     return serverGet<ServerUserProfile>("/auth/userInfo", options);
+}
+
+export function listLinkedIdentities() {
+    return serverGet<OAuth2LinkedIdentityListResponse>("/auth/listLinkedIdentities");
 }
 
 export function getInvitationInfo() {

@@ -103,4 +103,24 @@ public final class OAuth2Dtos {
                                               @NotBlank(message = "business.invalidEmailAddress") @Email(message = "business.invalidEmailAddress") String email,
                                               @NotBlank(message = "business.emailCodeIsInvalidOrExpired") String code) {
     }
+
+    /**
+     * 当前用户已关联的第三方账号摘要。
+     *
+     * @param providerId 渠道唯一标识
+     * @param displayName 渠道展示名称
+     * @param nickname 第三方昵称
+     * @param avatar 第三方头像地址
+     * @param linkedAt 关联时间（ISO偏移时间字符串）
+     */
+    public record LinkedIdentityInfo(String providerId, String displayName, String nickname, String avatar, String linkedAt) {
+    }
+
+    /**
+     * 当前用户已关联的第三方账号列表。
+     *
+     * @param identities 已关联第三方账号
+     */
+    public record LinkedIdentityListResponse(List<LinkedIdentityInfo> identities) {
+    }
 }

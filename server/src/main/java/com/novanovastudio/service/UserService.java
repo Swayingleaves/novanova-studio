@@ -424,16 +424,18 @@ public class UserService {
         String email = normalizeBindEmail(rawEmail);
         log.info("发送第三方登录绑定邮箱验证码: email={}, purpose={}", email, CODE_PURPOSE_OAUTH_BIND_EMAIL);
         return userRepository.findByEmail(email)
-                .flatMap(existing -> {
-                    if (!isNormalUser(existing)) {
-                        return Mono.<Void>error(new BusinessException(ErrorCode.AUTH_ERROR, SystemMessage.of("business.accountDisabled")));
+                .map(Optional::of)
+                .defaultIfEmpty(Optional.empty())
+                .flatMap(existingUser -> {
+                    if (existingUser.isPresent()) {
+                        if (!isNormalUser(existingUser.get())) {
+                            return Mono.<Void>error(new BusinessException(ErrorCode.AUTH_ERROR, SystemMessage.of("business.accountDisabled")));
+                        }
+                    } else {
+                        emailRegistrationPolicy.validate(email);
                     }
                     return issueEmailVerificationCode(email, CODE_PURPOSE_OAUTH_BIND_EMAIL);
-                })
-                .switchIfEmpty(Mono.defer(() -> {
-                    emailRegistrationPolicy.validate(email);
-                    return issueEmailVerificationCode(email, CODE_PURPOSE_OAUTH_BIND_EMAIL);
-                }));
+                });
     }
 
     /**

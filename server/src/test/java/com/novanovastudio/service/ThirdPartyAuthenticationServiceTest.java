@@ -248,6 +248,30 @@ class ThirdPartyAuthenticationServiceTest {
     }
 
     /**
+     * 验证查询已关联第三方账号时可以解析渠道展示名与时间信息。
+     */
+    @Test
+    @DisplayName("查询本地用户已关联的抖音等第三方账号列表")
+    void shouldListLinkedIdentitiesForUser() {
+        TestContext context = testContext();
+        UserIdentityBinding douyinBinding = new UserIdentityBinding();
+        douyinBinding.setProvider("douyin");
+        douyinBinding.setProviderNickname("nanai.tv");
+        douyinBinding.setProviderAvatar("https://p11.douyinpic.com/avatar.jpg");
+        douyinBinding.setCreatedAt(java.time.OffsetDateTime.parse("2026-12-13T19:41:00+08:00"));
+        when(context.identityRepository.findBindingsByUserId(8L)).thenReturn(reactor.core.publisher.Flux.just(douyinBinding));
+
+        StepVerifier.create(context.service.listLinkedIdentities(8L))
+                .expectNextMatches(response -> response.identities().size() == 1
+                        && "douyin".equals(response.identities().get(0).providerId())
+                        && "抖音".equals(response.identities().get(0).displayName())
+                        && "nanai.tv".equals(response.identities().get(0).nickname())
+                        && "https://p11.douyinpic.com/avatar.jpg".equals(response.identities().get(0).avatar())
+                        && response.identities().get(0).linkedAt().startsWith("2026-12-13T19:41:00"))
+                .verifyComplete();
+    }
+
+    /**
      * 创建测试依赖上下文。
      *
      * @return TestContext 测试依赖上下文

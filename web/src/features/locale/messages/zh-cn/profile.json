@@ -47,5 +47,11 @@
     "availableCredits": "可用积分",
     "registeredAt": "注册时间",
     "lastSignIn": "最后登录",
-    "noRecords": "暂无记录"
+    "noRecords": "暂无记录",
+    "linkedAccounts": "关联账号",
+    "linkedAccountsDescription": "已关联当前邮箱账号的第三方登录方式，关联后可直接用于快捷登录。",
+    "linkedAccountStatus": "已关联",
+    "linkedAt": "关联于 {value0}",
+    "noLinkedAccounts": "暂未关联第三方登录账号",
+    "failedToLoadLinkedAccounts": "关联账号加载失败"
 }

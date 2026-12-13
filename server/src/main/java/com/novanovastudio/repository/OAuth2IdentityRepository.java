@@ -10,6 +10,7 @@ import java.util.Base64;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
@@ -41,6 +42,23 @@ public class OAuth2IdentityRepository {
                 .bind("providerUserId", providerUserId)
                 .map((row, metadata) -> RowMappers.userIdentityBinding(row))
                 .one();
+    }
+
+    /**
+     * 查询本地用户已绑定的全部第三方身份。
+     *
+     * @param userId Long 本地用户ID
+     * @return Flux<UserIdentityBinding> 第三方身份绑定列表
+     */
+    public Flux<UserIdentityBinding> findBindingsByUserId(Long userId) {
+        return databaseClient.sql("""
+                        SELECT * FROM user_identity_bindings
+                        WHERE user_id = :userId
+                        ORDER BY created_at ASC, id ASC
+                        """)
+                .bind("userId", userId)
+                .map((row, metadata) -> RowMappers.userIdentityBinding(row))
+                .all();
     }
 
     /**

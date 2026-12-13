@@ -6,11 +6,12 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, App, Avatar, Button, Descriptions, Form, Input, Modal, Skeleton } from "antd";
+import { Alert, App, Avatar, Button, Descriptions, Form, Input, Modal, Skeleton, Tag } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { Camera, Copy, LockKeyhole, LogIn, Save } from "lucide-react";
+import { Camera, Copy, Link2, LockKeyhole, LogIn, Save } from "lucide-react";
 
-import { changeCurrentUserPassword, getCurrentUserInfo, getInvitationInfo, updateCurrentUserProfile } from "@/services/api/server";
+import { changeCurrentUserPassword, getCurrentUserInfo, getInvitationInfo, listLinkedIdentities, updateCurrentUserProfile } from "@/services/api/server";
+import { oauth2ProviderIconPath } from "@/features/auth/lib/oauth2-provider-icons";
 import { uploadMediaFile } from "@/features/storage/services/file-storage";
 import { useUserStore, type ServerUserProfile } from "@/features/auth/stores/use-user-store";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
@@ -92,9 +93,85 @@ export default function ProfilePage() {
                     />
                 ) : null}
                 {user && profile && !loading ? <ProfileEditor profile={profile} onProfileUpdated={setProfile} /> : null}
+                {user && profile && !loading ? <LinkedAccountsCard userId={profile.id} /> : null}
                 {user && profile && !loading ? <WatermarkSettingsCard /> : null}
             </div>
         </main>
+    );
+}
+
+/** 展示当前账号已关联的第三方登录渠道（如抖音、Google、LINUX DO）。 */
+function LinkedAccountsCard({ userId }: { userId: number }) {
+    const translate = useTranslation();
+    const linkedQuery = useQuery({
+        queryKey: ["linked-identities", userId],
+        queryFn: listLinkedIdentities,
+        enabled: Boolean(userId),
+    });
+    const identities = linkedQuery.data?.identities ?? [];
+
+    return (
+        <section className="studio-panel-solid rounded-xl border border-[var(--studio-line)] p-5">
+            <div className="min-w-0">
+                <h2 className="text-base font-medium text-[var(--studio-ink)]">{translate("profile.linkedAccounts")}</h2>
+                <p className="mt-1 text-sm text-[var(--studio-muted)]">{translate("profile.linkedAccountsDescription")}</p>
+            </div>
+
+            {linkedQuery.isLoading ? <Skeleton active className="mt-4" paragraph={{ rows: 2 }} title={false} /> : null}
+
+            {linkedQuery.isError ? (
+                <Alert
+                    className="mt-4"
+                    type="error"
+                    showIcon
+                    title={translate("profile.failedToLoadLinkedAccounts")}
+                    action={<Button size="small" onClick={() => void linkedQuery.refetch()}>{translate("profile.retry")}</Button>}
+                />
+            ) : null}
+
+            {!linkedQuery.isLoading && !linkedQuery.isError && identities.length === 0 ? (
+                <p className="mt-4 text-sm text-[var(--studio-muted)]">{translate("profile.noLinkedAccounts")}</p>
+            ) : null}
+
+            {identities.length > 0 ? (
+                <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                    {identities.map((identity) => {
+                        const iconPath = oauth2ProviderIconPath(identity.providerId);
+                        return (
+                            <div
+                                key={`${identity.providerId}-${identity.linkedAt}`}
+                                className="flex items-center justify-between gap-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] px-3.5 py-3"
+                            >
+                                <div className="flex min-w-0 items-center gap-3">
+                                    {identity.avatar ? (
+                                        <Avatar size={36} src={identity.avatar} alt={identity.nickname || identity.displayName} />
+                                    ) : (
+                                        <div className="flex size-9 shrink-0 items-center justify-center rounded-full border border-[var(--studio-line)] bg-[var(--studio-panel)]">
+                                            {iconPath ? <img src={iconPath} alt="" aria-hidden="true" className="size-4" /> : <Link2 className="size-4 text-[var(--studio-muted)]" />}
+                                        </div>
+                                    )}
+                                    <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5">
+                                            {iconPath ? <img src={iconPath} alt="" aria-hidden="true" className="size-3.5 shrink-0" /> : null}
+                                            <span className="text-sm font-medium text-[var(--studio-ink)]">{identity.displayName}</span>
+                                            {identity.nickname ? (
+                                                <span className="truncate text-xs text-[var(--studio-muted)]">· {identity.nickname}</span>
+                                            ) : null}
+                                        </div>
+                                        {identity.linkedAt ? (
+                                            <div className="mt-0.5 text-xs text-[var(--studio-muted)]">
+                                                {translate("profile.linkedAt", { value0: formatProfileTime(identity.linkedAt) })}
+                                            </div>
+                                        ) : null}
+                                    </div>
+                                </div>
+                                <Tag color="success" className="!mr-0 shrink-0">{translate("profile.linkedAccountStatus")}</Tag>
+                            </div>
+                        );
+                    })}
+                </div>
+            ) : null}
+        </section>
     );
 }
 
