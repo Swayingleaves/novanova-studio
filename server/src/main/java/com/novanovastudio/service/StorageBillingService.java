@@ -103,6 +103,17 @@ public class StorageBillingService {
     }
 
     /**
+     * 检查共享引用的物理对象是否仍可用（不限定上传者）。
+     * @param storageId 原存储配置
+     * @param key 实际对象键
+     * @return 原文件可读取的检查信号
+     */
+    public Mono<Void> requireSharedObjectAvailable(String storageId, String key) {
+        return repository.objectExistsAvailable(storageId, key).flatMap(available -> available ? Mono.empty()
+                : Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "原文件已删除或正在删除，请重新上传导入")));
+    }
+
+    /**
      * 统一执行容量预占、上传和真实对象登记。
      * @param config 实际存储配置
      * @param key 对象键

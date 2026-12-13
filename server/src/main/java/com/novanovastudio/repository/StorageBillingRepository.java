@@ -78,6 +78,18 @@ public class StorageBillingRepository {
     }
 
     /**
+     * 检查共享引用的物理对象是否仍存活（不限定上传者）。
+     * @param storageId 存储配置标识
+     * @param objectKey 对象键
+     * @return 是否可用
+     */
+    public Mono<Boolean> objectExistsAvailable(String storageId, String objectKey) {
+        return databaseClient.sql("SELECT EXISTS(SELECT 1 FROM storage_objects WHERE storage_id = :storage AND object_key = :key AND deleted_at IS NULL AND deletion_requested_at IS NULL) available")
+                .bind("storage", storageId).bind("key", objectKey)
+                .map((row, metadata) -> row.get("available", Boolean.class)).one();
+    }
+
+    /**
      * 保存费率版本，不覆盖已开始的历史费率。
      * @param storageId 存储配置
      * @param effectiveAt 生效时间
@@ -270,7 +282,7 @@ public class StorageBillingRepository {
      */
     public Mono<Void> requestMediaDeletion(long userId, java.util.List<String> keys) {
         if (keys.isEmpty()) return Mono.empty();
-        return databaseClient.sql("UPDATE storage_objects objects SET deletion_requested_at = CURRENT_TIMESTAMP FROM media_files media WHERE media.user_id = :userId AND media.storage_key IN (:keys) AND media.team_id = current_team_id() AND objects.team_id = media.team_id AND objects.user_id = media.user_id AND objects.storage_id = media.object_storage_config_id AND objects.deleted_at IS NULL AND (objects.object_key = media.object_storage_key OR objects.object_key = NULLIF(media.metadata->>'coverObjectKey', ''))")
+        return databaseClient.sql("UPDATE storage_objects objects SET deletion_requested_at = CURRENT_TIMESTAMP FROM media_files media WHERE media.user_id = :userId AND media.storage_key IN (:keys) AND COALESCE(media.metadata->>'sharedCopyRef', 'false') <> 'true' AND media.team_id = current_team_id() AND objects.team_id = media.team_id AND objects.user_id = media.user_id AND objects.storage_id = media.object_storage_config_id AND objects.deleted_at IS NULL AND (objects.object_key = media.object_storage_key OR objects.object_key = NULLIF(media.metadata->>'coverObjectKey', ''))")
                 .bind("userId", userId).bind("keys", keys).fetch().rowsUpdated().then();
     }
 

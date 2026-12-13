@@ -1209,10 +1209,13 @@ public class PersistenceRepository {
         return databaseClient.sql("""
                 UPDATE media_files media SET status = 0, updated_at = CURRENT_TIMESTAMP
                 WHERE media.team_id = current_team_id() AND media.user_id = :userId AND media.storage_key IN (:storageKeys)
-                  AND media.status = 1 AND NOT EXISTS (
-                      SELECT 1 FROM storage_objects file
-                      WHERE file.team_id = media.team_id AND file.user_id = media.user_id AND file.deleted_at IS NULL
-                        AND file.storage_id = media.object_storage_config_id AND file.object_key = media.object_storage_key
+                  AND media.status = 1 AND (
+                      COALESCE(media.metadata->>'sharedCopyRef', 'false') = 'true'
+                      OR NOT EXISTS (
+                          SELECT 1 FROM storage_objects file
+                          WHERE file.team_id = media.team_id AND file.user_id = media.user_id AND file.deleted_at IS NULL
+                            AND file.storage_id = media.object_storage_config_id AND file.object_key = media.object_storage_key
+                      )
                   )
                 """).bind("userId", userId).bind("storageKeys", storageKeys).fetch().rowsUpdated().then();
     }
