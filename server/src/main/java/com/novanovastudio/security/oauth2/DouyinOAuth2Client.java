@@ -178,23 +178,23 @@ public class DouyinOAuth2Client {
     }
 
     /**
-     * 解析抖音用户信息响应 JSON。
+     * 解析抖音用户信息响应 JSON，提取 union_id 作为统一用户标识。
      *
      * @param responseBody String 抖音接口响应正文
      * @return OAuth2User 标准化 OAuth2 用户声明
      */
     OAuth2User parseUserInfoResponse(String responseBody) {
         JSONObject data = parseDouyinData(responseBody, "invalid_user_info_response", "抖音用户信息响应解析失败");
-        String openId = data.getString("open_id");
-        if (!StringUtils.hasText(openId)) {
-            throw new OAuth2AuthenticationException(new OAuth2Error("invalid_user_info_response", "抖音用户信息缺少 open_id", null));
+        String unionId = data.getString("union_id");
+        if (!StringUtils.hasText(unionId)) {
+            throw new OAuth2AuthenticationException(new OAuth2Error("invalid_user_info_response", "抖音用户信息缺少 union_id", null));
         }
         Map<String, Object> attributes = new LinkedHashMap<>();
-        attributes.put("open_id", openId.trim());
-        putIfText(attributes, "union_id", data.getString("union_id"));
+        attributes.put("union_id", unionId.trim());
+        putIfText(attributes, "open_id", data.getString("open_id"));
         putIfText(attributes, "nickname", data.getString("nickname"));
         putIfText(attributes, "avatar", data.getString("avatar"));
-        return new DefaultOAuth2User(List.of(new OAuth2UserAuthority(attributes)), attributes, "open_id");
+        return new DefaultOAuth2User(List.of(new OAuth2UserAuthority(attributes)), attributes, "union_id");
     }
 
     /**

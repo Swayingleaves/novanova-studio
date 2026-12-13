@@ -25,14 +25,15 @@ import org.springframework.security.oauth2.core.user.OAuth2User;
 class DouyinOAuth2ProviderTest {
 
     /**
-     * 验证抖音用户信息可以解析为无邮箱的标准身份。
+     * 验证抖音用户信息可以解析为以 union_id 为标识且无邮箱的标准身份。
      */
     @Test
-    @DisplayName("抖音用户信息可以解析为标准身份且邮箱为空")
+    @DisplayName("抖音用户信息可以解析为union_id标识且邮箱为空")
     void shouldResolveDouyinIdentity() {
         DouyinOAuth2Provider provider = provider("https://studio.example.com/api/v1/auth/oauth/callback/douyin");
         OAuth2User user = oauth2User(Map.of(
                 "open_id", "_000abc123",
+                "union_id", "37337302-467d-5d3f-99d2-dc602a2496f6",
                 "nickname", "抖音创作者",
                 "avatar", "https://p3.douyinpic.com/avatar.jpg"
         ));
@@ -40,7 +41,7 @@ class DouyinOAuth2ProviderTest {
         ThirdPartyUserIdentity identity = provider.resolveIdentity(user);
 
         assertEquals("douyin", identity.providerId());
-        assertEquals("_000abc123", identity.providerUserId());
+        assertEquals("37337302-467d-5d3f-99d2-dc602a2496f6", identity.providerUserId());
         assertEquals("", identity.email());
         assertEquals("抖音创作者", identity.nickname());
         assertEquals("https://p3.douyinpic.com/avatar.jpg", identity.avatar());
@@ -54,9 +55,9 @@ class DouyinOAuth2ProviderTest {
     void shouldFallbackAndTruncateNickname() {
         DouyinOAuth2Provider provider = provider("https://studio.example.com/api/v1/auth/oauth/callback/douyin");
 
-        ThirdPartyUserIdentity fallback = provider.resolveIdentity(oauth2User(Map.of("open_id", "_000abc123")));
+        ThirdPartyUserIdentity fallback = provider.resolveIdentity(oauth2User(Map.of("union_id", "union-123")));
         ThirdPartyUserIdentity truncated = provider.resolveIdentity(oauth2User(Map.of(
-                "open_id", "_000abc123",
+                "union_id", "union-123",
                 "nickname", "抖".repeat(80)
         )));
 
@@ -65,19 +66,19 @@ class DouyinOAuth2ProviderTest {
     }
 
     /**
-     * 验证缺少 open_id 或超长头像地址会拒绝登录。
+     * 验证缺少 union_id 或超长头像地址会拒绝登录。
      */
     @Test
-    @DisplayName("抖音缺少open_id或头像过长时拒绝登录")
-    void shouldRejectMissingOpenIdOrOversizedAvatar() {
+    @DisplayName("抖音缺少union_id或头像过长时拒绝登录")
+    void shouldRejectMissingUnionIdOrOversizedAvatar() {
         DouyinOAuth2Provider provider = provider("https://studio.example.com/api/v1/auth/oauth/callback/douyin");
 
-        OAuth2LoginException missingOpenId = assertThrows(OAuth2LoginException.class,
-                () -> provider.resolveIdentity(oauth2User(Map.of("nickname", "抖音用户"))));
+        OAuth2LoginException missingUnionId = assertThrows(OAuth2LoginException.class,
+                () -> provider.resolveIdentity(oauth2User(Map.of("open_id", "_000abc123", "nickname", "抖音用户"))));
         OAuth2LoginException oversizedAvatar = assertThrows(OAuth2LoginException.class,
-                () -> provider.resolveIdentity(oauth2User(Map.of("open_id", "_000abc123", "avatar", "a".repeat(1025)))));
+                () -> provider.resolveIdentity(oauth2User(Map.of("union_id", "union-123", "avatar", "a".repeat(1025)))));
 
-        assertEquals("providerIdentityUnavailable", missingOpenId.getErrorCode());
+        assertEquals("providerIdentityUnavailable", missingUnionId.getErrorCode());
         assertEquals("providerProfileInvalid", oversizedAvatar.getErrorCode());
     }
 
@@ -94,7 +95,7 @@ class DouyinOAuth2ProviderTest {
         assertEquals("douyin", registration.getRegistrationId());
         assertEquals(ClientAuthenticationMethod.CLIENT_SECRET_POST, registration.getClientAuthenticationMethod());
         assertEquals(Set.of("user_info"), registration.getScopes());
-        assertEquals("open_id", registration.getProviderDetails().getUserInfoEndpoint().getUserNameAttributeName());
+        assertEquals("union_id", registration.getProviderDetails().getUserInfoEndpoint().getUserNameAttributeName());
         assertTrue(registration.getProviderDetails().getAuthorizationUri().contains("open.douyin.com/platform/oauth/connect"));
     }
 

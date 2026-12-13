@@ -96,7 +96,7 @@ class DouyinOAuth2ClientTest {
     }
 
     /**
-     * 验证抖音用户信息接口可以提取 open_id、nickname 与 avatar。
+     * 验证抖音用户信息接口可以提取 union_id、nickname 与 avatar。
      */
     @Test
     @DisplayName("解析抖音成功用户信息响应")
@@ -117,13 +117,13 @@ class DouyinOAuth2ClientTest {
 
         OAuth2User user = client.parseUserInfoResponse(json);
 
-        assertEquals("_000openId", user.getName());
+        assertEquals("union-1", user.getName());
         assertEquals("小抖", user.getAttributes().get("nickname"));
         assertEquals("https://example.com/dy.png", user.getAttributes().get("avatar"));
     }
 
     /**
-     * 验证抖音用户信息缺少 open_id 或 error_code 非 0 时拒绝登录。
+     * 验证抖音用户信息缺少 union_id 或 error_code 非 0 时拒绝登录。
      */
     @Test
     @DisplayName("抖音用户信息异常时抛出认证异常")
@@ -131,6 +131,6 @@ class DouyinOAuth2ClientTest {
         DouyinOAuth2Client client = new DouyinOAuth2Client(WebClient.builder());
 
         assertThrows(OAuth2AuthenticationException.class, () -> client.parseUserInfoResponse("{\"data\":{\"error_code\":2100005}}"));
-        assertThrows(OAuth2AuthenticationException.class, () -> client.parseUserInfoResponse("{\"data\":{\"error_code\":0,\"nickname\":\"noId\"}}"));
+        assertThrows(OAuth2AuthenticationException.class, () -> client.parseUserInfoResponse("{\"data\":{\"error_code\":0,\"open_id\":\"_000openId\",\"nickname\":\"noUnionId\"}}"));
     }
 }

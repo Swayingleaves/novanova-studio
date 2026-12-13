@@ -108,27 +108,27 @@ public class DouyinOAuth2Provider implements ThirdPartyOAuth2Provider {
                 .authorizationUri(AUTHORIZATION_URI)
                 .tokenUri(TOKEN_URI)
                 .userInfoUri(USER_INFO_URI)
-                .userNameAttributeName("open_id")
+                .userNameAttributeName("union_id")
                 .clientName(displayName())
                 .build();
     }
 
     /**
-     * 提取抖音用户基础身份资料。
+     * 提取抖音用户基础身份资料，使用 union_id 作为唯一标识。
      * <p>
      * 抖音不返回邮箱，返回空邮箱标识交由登录编排服务判断：已绑定用户直接登录，首次登录用户进入邮箱验证绑定流程。
      *
      * @param user OAuth2User 抖音用户信息
      * @return ThirdPartyUserIdentity 标准化第三方用户身份
-     * @throws OAuth2LoginException open_id 缺失或头像字段超出长度限制时抛出
+     * @throws OAuth2LoginException union_id 缺失或头像字段超出长度限制时抛出
      */
     @Override
     public ThirdPartyUserIdentity resolveIdentity(OAuth2User user) {
-        String openId = claim(user, "open_id");
-        if (!StringUtils.hasText(openId)) {
-            throw new OAuth2LoginException("providerIdentityUnavailable", "抖音用户标识缺失");
+        String unionId = claim(user, "union_id");
+        if (!StringUtils.hasText(unionId)) {
+            throw new OAuth2LoginException("providerIdentityUnavailable", "抖音用户标识(union_id)缺失");
         }
-        if (openId.length() > MAX_PROVIDER_USER_ID_LENGTH) {
+        if (unionId.length() > MAX_PROVIDER_USER_ID_LENGTH) {
             throw new OAuth2LoginException("providerProfileInvalid", "抖音用户标识长度超过系统限制");
         }
         String rawNickname = claim(user, "nickname");
@@ -137,7 +137,7 @@ public class DouyinOAuth2Provider implements ThirdPartyOAuth2Provider {
         if (avatar.length() > MAX_AVATAR_LENGTH) {
             throw new OAuth2LoginException("providerProfileInvalid", "抖音头像地址长度超过系统限制");
         }
-        return new ThirdPartyUserIdentity(providerId(), openId, "", nickname, avatar);
+        return new ThirdPartyUserIdentity(providerId(), unionId, "", nickname, avatar);
     }
 
     /**
