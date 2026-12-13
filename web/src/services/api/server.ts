@@ -992,6 +992,10 @@ export function listLinkedIdentities() {
     return serverGet<OAuth2LinkedIdentityListResponse>("/auth/listLinkedIdentities");
 }
 
+export function unlinkIdentity(providerId: string) {
+    return serverPost("/auth/unlinkIdentity", { providerId });
+}
+
 export function getInvitationInfo() {
     return serverGet<InvitationInfo>("/invitation/getInvitationInfo");
 }

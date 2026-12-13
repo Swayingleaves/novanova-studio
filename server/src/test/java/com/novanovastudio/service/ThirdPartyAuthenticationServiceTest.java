@@ -272,6 +272,48 @@ class ThirdPartyAuthenticationServiceTest {
     }
 
     /**
+     * 验证本地用户拥有可用邮箱时允许解除抖音关联。
+     */
+    @Test
+    @DisplayName("拥有可用邮箱时允许解除第三方账号关联")
+    void shouldUnlinkIdentityWhenUserHasRealEmail() {
+        TestContext context = testContext();
+        User user = normalUser(8L);
+        user.setEmail("user@example.com");
+        UserIdentityBinding douyinBinding = new UserIdentityBinding();
+        douyinBinding.setProvider("douyin");
+        when(context.userRepository.findById(8L)).thenReturn(Mono.just(user));
+        when(context.identityRepository.findBindingsByUserId(8L)).thenReturn(reactor.core.publisher.Flux.just(douyinBinding));
+        when(context.identityRepository.deleteBinding(8L, "douyin")).thenReturn(Mono.just(1L));
+
+        StepVerifier.create(context.service.unlinkIdentity(8L, "douyin")).verifyComplete();
+
+        verify(context.identityRepository).deleteBinding(8L, "douyin");
+    }
+
+    /**
+     * 验证仅剩单一第三方登录方式且无密码无可用邮箱时拒绝解除关联，防止账号锁死。
+     */
+    @Test
+    @DisplayName("唯一登录方式且无邮箱无密码时拒绝解除关联")
+    void shouldRejectUnlinkWhenItIsOnlySignInMethod() {
+        TestContext context = testContext();
+        User user = normalUser(8L);
+        user.setEmail("12345@privaterelay.linux.do");
+        user.setPassword("");
+        UserIdentityBinding linuxDoBinding = new UserIdentityBinding();
+        linuxDoBinding.setProvider("linuxDo");
+        when(context.userRepository.findById(8L)).thenReturn(Mono.just(user));
+        when(context.identityRepository.findBindingsByUserId(8L)).thenReturn(reactor.core.publisher.Flux.just(linuxDoBinding));
+
+        StepVerifier.create(context.service.unlinkIdentity(8L, "linuxDo"))
+                .expectError(com.novanovastudio.common.BusinessException.class)
+                .verify();
+
+        verify(context.identityRepository, never()).deleteBinding(any(), any());
+    }
+
+    /**
      * 创建测试依赖上下文。
      *
      * @return TestContext 测试依赖上下文

@@ -62,6 +62,24 @@ public class OAuth2IdentityRepository {
     }
 
     /**
+     * 删除本地用户在指定渠道上的第三方身份绑定。
+     *
+     * @param userId Long 本地用户ID
+     * @param provider String 第三方认证渠道标识
+     * @return Mono<Long> 删除行数
+     */
+    public Mono<Long> deleteBinding(Long userId, String provider) {
+        return databaseClient.sql("""
+                        DELETE FROM user_identity_bindings
+                        WHERE user_id = :userId AND provider = :provider
+                        """)
+                .bind("userId", userId)
+                .bind("provider", provider)
+                .fetch()
+                .rowsUpdated();
+    }
+
+    /**
      * 更新第三方身份资料快照。
      *
      * @param bindingId Long 绑定记录ID

@@ -2,6 +2,7 @@ package com.novanovastudio.service;
 
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.dto.OAuth2Dtos;
 import com.novanovastudio.entity.User;
 import com.novanovastudio.entity.UserIdentityBinding;
@@ -65,6 +66,45 @@ public class ThirdPartyAuthenticationService {
                 .map(this::toLinkedIdentityInfo)
                 .collectList()
                 .map(OAuth2Dtos.LinkedIdentityListResponse::new);
+    }
+
+    /**
+     * 解除本地用户在指定第三方渠道上的关联关系。
+     * <p>
+     * 仅当用户仍保留至少一种其他可用登录方式（其他已关联渠道、已设置本地密码或可登录的真实邮箱）时允许解绑。
+     *
+     * @param userId Long 本地用户ID
+     * @param rawProviderId String 第三方渠道标识
+     * @return Mono<Void> 解除完成信号
+     */
+    public Mono<Void> unlinkIdentity(Long userId, String rawProviderId) {
+        String providerId = rawProviderId == null ? "" : rawProviderId.trim();
+        if (!StringUtils.hasText(providerId)) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.signInProviderIsRequired")));
+        }
+        return Mono.zip(
+                        userRepository.findById(userId)
+                                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.AUTH_ERROR, SystemMessage.of("business.userNotFound")))),
+                        identityRepository.findBindingsByUserId(userId).collectList())
+                .flatMap(tuple -> {
+                    User user = tuple.getT1();
+                    java.util.List<UserIdentityBinding> bindings = tuple.getT2();
+                    boolean linked = bindings.stream().anyMatch(binding -> providerId.equals(binding.getProvider()));
+                    if (!linked) {
+                        return Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.linkedIdentityNotFound")));
+                    }
+                    boolean hasOtherBindings = bindings.stream().anyMatch(binding -> !providerId.equals(binding.getProvider()));
+                    boolean hasLocalPassword = StringUtils.hasText(user.getPassword());
+                    boolean hasRealEmail = StringUtils.hasText(user.getEmail()) && !UserService.requiresEmailBinding(user.getEmail());
+                    if (!hasOtherBindings && !hasLocalPassword && !hasRealEmail) {
+                        return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.cannotUnlinkOnlySignInMethod")));
+                    }
+                    return identityRepository.deleteBinding(userId, providerId)
+                            .flatMap(deleted -> deleted == 0
+                                    ? Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.linkedIdentityNotFound")))
+                                    : Mono.<Void>empty())
+                            .doOnSuccess(ignored -> log.info("用户解除第三方账号关联: userId={}, provider={}", userId, providerId));
+                });
     }
 
     /**

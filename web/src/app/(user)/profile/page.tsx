@@ -6,11 +6,11 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, App, Avatar, Button, Descriptions, Form, Input, Modal, Skeleton, Tag } from "antd";
+import { Alert, App, Avatar, Button, Descriptions, Form, Input, Modal, Popconfirm, Skeleton, Tag } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { Camera, Copy, Link2, LockKeyhole, LogIn, Save } from "lucide-react";
+import { Camera, Copy, Link2, LockKeyhole, LogIn, Save, Unlink } from "lucide-react";
 
-import { changeCurrentUserPassword, getCurrentUserInfo, getInvitationInfo, listLinkedIdentities, updateCurrentUserProfile } from "@/services/api/server";
+import { changeCurrentUserPassword, getCurrentUserInfo, getInvitationInfo, listLinkedIdentities, unlinkIdentity, updateCurrentUserProfile } from "@/services/api/server";
 import { oauth2ProviderIconPath } from "@/features/auth/lib/oauth2-provider-icons";
 import { uploadMediaFile } from "@/features/storage/services/file-storage";
 import { useUserStore, type ServerUserProfile } from "@/features/auth/stores/use-user-store";
@@ -100,15 +100,30 @@ export default function ProfilePage() {
     );
 }
 
-/** 展示当前账号已关联的第三方登录渠道（如抖音、Google、LINUX DO）。 */
+/** 展示当前账号已关联的第三方登录渠道（如抖音、微信、Google、LINUX DO），并支持解除关联。 */
 function LinkedAccountsCard({ userId }: { userId: number }) {
     const translate = useTranslation();
+    const { message } = App.useApp();
+    const [unlinkingProviderId, setUnlinkingProviderId] = useState("");
     const linkedQuery = useQuery({
         queryKey: ["linked-identities", userId],
         queryFn: listLinkedIdentities,
         enabled: Boolean(userId),
     });
     const identities = linkedQuery.data?.identities ?? [];
+
+    const handleUnlink = async (providerId: string) => {
+        setUnlinkingProviderId(providerId);
+        try {
+            await unlinkIdentity(providerId);
+            await linkedQuery.refetch();
+            message.success(translate("profile.accountUnlinked"));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : translate("profile.failedToUnlinkAccount"));
+        } finally {
+            setUnlinkingProviderId("");
+        }
+    };
 
     return (
         <section className="studio-panel-solid rounded-xl border border-[var(--studio-line)] p-5">
@@ -165,7 +180,28 @@ function LinkedAccountsCard({ userId }: { userId: number }) {
                                         ) : null}
                                     </div>
                                 </div>
-                                <Tag color="success" className="!mr-0 shrink-0">{translate("profile.linkedAccountStatus")}</Tag>
+                                <div className="flex shrink-0 items-center gap-2">
+                                    <Tag color="success" className="!mr-0">{translate("profile.linkedAccountStatus")}</Tag>
+                                    <Popconfirm
+                                        title={translate("profile.unlinkAccountConfirmTitle", { value0: identity.displayName })}
+                                        description={translate("profile.unlinkAccountConfirmDescription")}
+                                        okText={translate("profile.unlinkAccountConfirmOk")}
+                                        cancelText={translate("profile.cancel")}
+                                        okButtonProps={{ danger: true, loading: unlinkingProviderId === identity.providerId }}
+                                        onConfirm={() => handleUnlink(identity.providerId)}
+                                    >
+                                        <Button
+                                            size="small"
+                                            type="text"
+                                            danger
+                                            icon={<Unlink className="size-3.5" aria-hidden="true" />}
+                                            loading={unlinkingProviderId === identity.providerId}
+                                            disabled={Boolean(unlinkingProviderId)}
+                                        >
+                                            {translate("profile.unlinkAccount")}
+                                        </Button>
+                                    </Popconfirm>
+                                </div>
                             </div>
                         );
                     })}

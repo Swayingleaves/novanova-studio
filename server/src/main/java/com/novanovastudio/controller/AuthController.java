@@ -185,6 +185,19 @@ public class AuthController {
     }
 
     /**
+     * 解除当前登录用户已关联的第三方账号。
+     *
+     * @param request UnlinkIdentityRequest 解除关联请求
+     * @return Mono<ApiResponse<String>> 操作响应
+     */
+    @PostMapping("/unlinkIdentity")
+    public Mono<ApiResponse<String>> unlinkIdentity(@Valid @RequestBody OAuth2Dtos.UnlinkIdentityRequest request) {
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> thirdPartyAuthenticationService.unlinkIdentity(userId, request.providerId()))
+                .thenReturn(ApiResponse.ok("ok"));
+    }
+
+    /**
      * 更新当前用户基础资料。
      *
      * @param request UpdateCurrentUserProfileRequest 用户资料请求

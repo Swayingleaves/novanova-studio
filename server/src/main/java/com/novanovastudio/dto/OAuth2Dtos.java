@@ -123,4 +123,12 @@ public final class OAuth2Dtos {
      */
     public record LinkedIdentityListResponse(List<LinkedIdentityInfo> identities) {
     }
+
+    /**
+     * 解除第三方账号关联请求。
+     *
+     * @param providerId 渠道唯一标识
+     */
+    public record UnlinkIdentityRequest(@NotBlank(message = "business.signInProviderIsRequired") String providerId) {
+    }
 }
