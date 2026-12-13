@@ -142,6 +142,178 @@ class ThirdPartyAuthenticationServiceTest {
     }
 
     /**
+     * 验证抖音老用户登录直接放行并保留原绑定邮箱，不进入邮箱绑定流程。
+     */
+    @Test
+    @DisplayName("已绑定抖音账号直接登录不触发待绑定邮箱流程")
+    void shouldLoginExistingDouyinBindingDirectly() {
+        TestContext context = testContext();
+        ThirdPartyOAuth2Provider douyinProvider = mock(ThirdPartyOAuth2Provider.class);
+        ThirdPartyUserIdentity douyinIdentity = new ThirdPartyUserIdentity("douyin", "_000dy", "", "小抖", "https://example.com/a.png");
+        UserIdentityBinding binding = new UserIdentityBinding();
+        binding.setId(9L);
+        binding.setUserId(8L);
+        User user = normalUser(8L);
+        when(context.registry.requireEnabled("douyin")).thenReturn(douyinProvider);
+        when(douyinProvider.displayName()).thenReturn("抖音");
+        when(douyinProvider.resolveIdentity(context.oauth2User)).thenReturn(douyinIdentity);
+        when(context.identityRepository.findBinding("douyin", "_000dy")).thenReturn(Mono.just(binding));
+        when(context.identityRepository.updateBindingProfile(9L, douyinIdentity)).thenReturn(Mono.empty());
+        when(context.userRepository.findById(8L)).thenReturn(Mono.just(user));
+
+        StepVerifier.create(context.service.authenticateOrRequireEmailBind("douyin", context.oauth2User, null))
+                .expectNextMatches(outcome -> user.equals(outcome.user()) && outcome.pendingBind() == null)
+                .verifyComplete();
+
+        verify(context.identityRepository).updateBindingProfile(9L, douyinIdentity);
+    }
+
+    /**
+     * 验证首次登录的无邮箱抖音用户返回待绑定邮箱上下文。
+     */
+    @Test
+    @DisplayName("首次抖音登录无邮箱时返回待绑定上下文")
+    void shouldReturnPendingBindWhenDouyinUserNotBound() {
+        TestContext context = testContext();
+        ThirdPartyOAuth2Provider douyinProvider = mock(ThirdPartyOAuth2Provider.class);
+        ThirdPartyUserIdentity douyinIdentity = new ThirdPartyUserIdentity("douyin", "_000dy", "", "小抖", "https://example.com/a.png");
+        when(context.registry.requireEnabled("douyin")).thenReturn(douyinProvider);
+        when(douyinProvider.displayName()).thenReturn("抖音");
+        when(douyinProvider.resolveIdentity(context.oauth2User)).thenReturn(douyinIdentity);
+        when(context.identityRepository.findBinding("douyin", "_000dy")).thenReturn(Mono.empty());
+
+        StepVerifier.create(context.service.authenticateOrRequireEmailBind("douyin", context.oauth2User, 5L))
+                .expectNextMatches(outcome -> outcome.user() == null
+                        && outcome.pendingBind() != null
+                        && "douyin".equals(outcome.pendingBind().providerId())
+                        && "_000dy".equals(outcome.pendingBind().providerUserId())
+                        && Long.valueOf(5L).equals(outcome.pendingBind().inviterUserId()))
+                .verifyComplete();
+
+        verify(context.identityRepository, never()).upsertBinding(any(), any());
+    }
+
+    /**
+     * 验证首次抖音用户通过邮箱验证后，若邮箱已存在则自动绑定已有账号且不发邀请奖励。
+     */
+    @Test
+    @DisplayName("抖音验证已有邮箱后自动绑定并登录")
+    void shouldBindExistingEmailUserAfterVerification() {
+        TestContext context = testContext();
+        User existingUser = normalUser(12L);
+        var pendingContext = new OAuth2PendingBindService.PendingBindContext(
+                "douyin", "抖音", "_000dy", "小抖", "https://example.com/a.png", 5L);
+        ThirdPartyUserIdentity expectedIdentity = new ThirdPartyUserIdentity(
+                "douyin", "_000dy", "user@example.com", "小抖", "https://example.com/a.png");
+        when(context.identityRepository.findBinding("douyin", "_000dy")).thenReturn(Mono.empty());
+        when(context.userRepository.findByEmail("user@example.com")).thenReturn(Mono.just(existingUser));
+        when(context.identityRepository.upsertBinding(12L, expectedIdentity)).thenReturn(Mono.just(12L));
+
+        StepVerifier.create(context.service.bindUserWithVerifiedEmail(pendingContext, "user@example.com"))
+                .expectNext(existingUser)
+                .verifyComplete();
+
+        verify(context.identityRepository).upsertBinding(12L, expectedIdentity);
+        verify(context.creditService, never()).initializeAccount(any());
+        verify(context.creditService, never()).grantInvitationReward(any(), any());
+    }
+
+    /**
+     * 验证首次抖音用户通过新邮箱验证后创建本地账号、建立绑定并发放邀请奖励。
+     */
+    @Test
+    @DisplayName("抖音验证新邮箱后创建本地用户并绑定")
+    void shouldCreateNewUserAndBindAfterVerification() {
+        TestContext context = testContext();
+        User newUser = normalUser(18L);
+        var pendingContext = new OAuth2PendingBindService.PendingBindContext(
+                "douyin", "抖音", "_000dy", "小抖", "https://example.com/a.png", 5L);
+        ThirdPartyUserIdentity expectedIdentity = new ThirdPartyUserIdentity(
+                "douyin", "_000dy", "new@example.com", "小抖", "https://example.com/a.png");
+        when(context.identityRepository.findBinding("douyin", "_000dy")).thenReturn(Mono.empty());
+        when(context.userRepository.findByEmail("new@example.com")).thenReturn(Mono.empty());
+        when(context.identityRepository.resolveUserByTrustedEmail(eq(expectedIdentity), anyString(), eq(5L)))
+                .thenReturn(Mono.just(new OAuth2IdentityRepository.ResolvedOAuthUser(newUser, true)));
+        when(context.identityRepository.upsertBinding(18L, expectedIdentity)).thenReturn(Mono.just(18L));
+        when(context.creditService.initializeAccount(18L)).thenReturn(Mono.empty());
+        when(context.creditService.grantInvitationReward(5L, 18L)).thenReturn(Mono.empty());
+
+        StepVerifier.create(context.service.bindUserWithVerifiedEmail(pendingContext, "new@example.com"))
+                .expectNext(newUser)
+                .verifyComplete();
+
+        verify(context.creditService).initializeAccount(18L);
+        verify(context.creditService).grantInvitationReward(5L, 18L);
+        verify(context.identityRepository).upsertBinding(18L, expectedIdentity);
+    }
+
+    /**
+     * 验证查询已关联第三方账号时可以解析渠道展示名与时间信息。
+     */
+    @Test
+    @DisplayName("查询本地用户已关联的抖音等第三方账号列表")
+    void shouldListLinkedIdentitiesForUser() {
+        TestContext context = testContext();
+        UserIdentityBinding douyinBinding = new UserIdentityBinding();
+        douyinBinding.setProvider("douyin");
+        douyinBinding.setProviderNickname("nanai.tv");
+        douyinBinding.setProviderAvatar("https://p11.douyinpic.com/avatar.jpg");
+        douyinBinding.setCreatedAt(java.time.OffsetDateTime.parse("2026-12-13T19:41:00+08:00"));
+        when(context.identityRepository.findBindingsByUserId(8L)).thenReturn(reactor.core.publisher.Flux.just(douyinBinding));
+
+        StepVerifier.create(context.service.listLinkedIdentities(8L))
+                .expectNextMatches(response -> response.identities().size() == 1
+                        && "douyin".equals(response.identities().get(0).providerId())
+                        && "抖音".equals(response.identities().get(0).displayName())
+                        && "nanai.tv".equals(response.identities().get(0).nickname())
+                        && "https://p11.douyinpic.com/avatar.jpg".equals(response.identities().get(0).avatar())
+                        && response.identities().get(0).linkedAt().startsWith("2026-12-13T19:41:00"))
+                .verifyComplete();
+    }
+
+    /**
+     * 验证本地用户拥有可用邮箱时允许解除抖音关联。
+     */
+    @Test
+    @DisplayName("拥有可用邮箱时允许解除第三方账号关联")
+    void shouldUnlinkIdentityWhenUserHasRealEmail() {
+        TestContext context = testContext();
+        User user = normalUser(8L);
+        user.setEmail("user@example.com");
+        UserIdentityBinding douyinBinding = new UserIdentityBinding();
+        douyinBinding.setProvider("douyin");
+        when(context.userRepository.findById(8L)).thenReturn(Mono.just(user));
+        when(context.identityRepository.findBindingsByUserId(8L)).thenReturn(reactor.core.publisher.Flux.just(douyinBinding));
+        when(context.identityRepository.deleteBinding(8L, "douyin")).thenReturn(Mono.just(1L));
+
+        StepVerifier.create(context.service.unlinkIdentity(8L, "douyin")).verifyComplete();
+
+        verify(context.identityRepository).deleteBinding(8L, "douyin");
+    }
+
+    /**
+     * 验证仅剩单一第三方登录方式且无密码无可用邮箱时拒绝解除关联，防止账号锁死。
+     */
+    @Test
+    @DisplayName("唯一登录方式且无邮箱无密码时拒绝解除关联")
+    void shouldRejectUnlinkWhenItIsOnlySignInMethod() {
+        TestContext context = testContext();
+        User user = normalUser(8L);
+        user.setEmail("12345@privaterelay.linux.do");
+        user.setPassword("");
+        UserIdentityBinding linuxDoBinding = new UserIdentityBinding();
+        linuxDoBinding.setProvider("linuxDo");
+        when(context.userRepository.findById(8L)).thenReturn(Mono.just(user));
+        when(context.identityRepository.findBindingsByUserId(8L)).thenReturn(reactor.core.publisher.Flux.just(linuxDoBinding));
+
+        StepVerifier.create(context.service.unlinkIdentity(8L, "linuxDo"))
+                .expectError(com.novanovastudio.common.BusinessException.class)
+                .verify();
+
+        verify(context.identityRepository, never()).deleteBinding(any(), any());
+    }
+
+    /**
      * 创建测试依赖上下文。
      *
      * @return TestContext 测试依赖上下文

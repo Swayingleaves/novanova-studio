@@ -5,7 +5,6 @@ import { useTranslation } from "@/features/locale/use-translation";
 import type { ReactNode } from "react";
 import { useEffect } from "react";
 import { App } from "antd";
-import { usePathname } from "@/shared/lib/team-navigation";
 import { usePathname as useBrowserPathname } from "next/navigation";
 
 import { useCanvasStore } from "@/features/canvas/stores/use-canvas-store";
@@ -15,15 +14,15 @@ import { useAssetStore } from "@/features/assets/stores/use-asset-store";
 import { useNotificationStore } from "@/features/notification/stores/use-notification-store";
 import { applyPendingAnnouncementTargetModel } from "@/features/notification/lib/announcement-action";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
-import { getWalletBalances } from "@/services/api/team";
+import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
 import { getCurrentUserInfo, subscribeCreditBalanceEvents } from "@/services/api/server";
 import { canInitializeSpaceBusiness } from "@/features/team/team-entry";
+import { startPageActivityPolling } from "@/shared/lib/page-activity-polling";
 
 export function ClientRootInit({ children }: { children: ReactNode }) {
     const translate = useTranslation();
     const { message } = App.useApp();
-    const pathname = usePathname();
     const sessionHydrated = useUserStore((state) => state.hydrated);
     const hydrateSession = useUserStore((state) => state.hydrateSession);
     const user = useUserStore((state) => state.user);
@@ -82,39 +81,53 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
         return stopTaskSubscribe;
     }, [businessEnabled, hydrateAssets, hydrateConfig, hydrateDocuments, hydrateRunningTasks, message, startTaskSubscribe, stopTaskSubscribe, user]);
 
+    // 钱包余额改由 SSE + 登录/切团队/切回活跃态兜底刷新，取消定时轮询。
     useEffect(() => {
         if (!businessEnabled) return;
-        let active = true;
-        const reload = () => { void getWalletBalances().then((wallets) => { if (active) useTeamStore.getState().setWallets(wallets); }).catch(() => undefined); };
-        reload();
-        const timer = window.setInterval(reload, 30000);
-        return () => { active = false; window.clearInterval(timer); };
-    }, [businessEnabled, user?.id, user?.creditBalance]);
+        if (document.visibilityState === "visible") {
+            void refreshCreditWallets({ force: true }).catch(() => undefined);
+        }
+        return startPageActivityPolling({
+            intervalMs: 0,
+            immediate: false,
+            onTick: () => {
+                void refreshCreditWallets().catch(() => undefined);
+            },
+        });
+    }, [businessEnabled, user?.id, team?.id]);
 
-    // 通知与待接受邀请轮询独立 effect，登录后每30秒刷新。
+    // 通知与待接受邀请：仅在页面可见且未挂机时每 60 秒轮询，切回或恢复交互时刷新。
     useEffect(() => {
         if (!businessEnabled) return;
-        useNotificationStore.getState().loadNotifications();
-        const timer = window.setInterval(() => useNotificationStore.getState().loadNotifications(), 30_000);
-        return () => window.clearInterval(timer);
-    }, [businessEnabled, pathname, user]);
+        const load = (force = false) => {
+            void useNotificationStore.getState().loadNotifications(force ? { force: true } : undefined);
+        };
+        if (document.visibilityState === "visible") {
+            load(true);
+        }
+        return startPageActivityPolling({
+            intervalMs: 60_000,
+            idleTimeoutMs: 10 * 60_000,
+            immediate: false,
+            onTick: () => load(false),
+        });
+    }, [businessEnabled, user?.id, team?.id]);
 
-    // 顶部横幅对未登录用户同样可见：独立加载并随页面可见性/定时刷新。
+    // 顶部横幅对未登录用户同样可见：仅在页面可见且未挂机时每 3 分钟轮询，切回或恢复交互时刷新。
     useEffect(() => {
-        const loadBanners = () => useNotificationStore.getState().loadBanners();
-        void loadBanners();
-        const reloadOnFocus = () => {
-            if (document.visibilityState !== "hidden") void loadBanners();
+        const load = (force = false) => {
+            void useNotificationStore.getState().loadBanners(force ? { force: true } : undefined);
         };
-        const timer = window.setInterval(() => void loadBanners(), 30_000);
-        window.addEventListener("focus", reloadOnFocus);
-        document.addEventListener("visibilitychange", reloadOnFocus);
-        return () => {
-            window.clearInterval(timer);
-            window.removeEventListener("focus", reloadOnFocus);
-            document.removeEventListener("visibilitychange", reloadOnFocus);
-        };
-    }, [pathname, user?.id, team?.id]);
+        if (document.visibilityState === "visible") {
+            load(true);
+        }
+        return startPageActivityPolling({
+            intervalMs: 180_000,
+            idleTimeoutMs: 10 * 60_000,
+            immediate: false,
+            onTick: () => load(false),
+        });
+    }, [user?.id, team?.id]);
 
     return <>{children}</>;
 }

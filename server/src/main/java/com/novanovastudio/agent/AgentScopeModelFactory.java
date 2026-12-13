@@ -23,13 +23,14 @@ import io.agentscope.core.model.ChatUsage;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ToolSchema;
-import io.agentscope.extensions.model.anthropic.AnthropicChatModel;
+import io.agentscope.core.model.transport.HttpTransportFactory;
 import io.agentscope.extensions.model.dashscope.DashScopeChatModel;
 import io.agentscope.extensions.model.gemini.GeminiChatModel;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -267,11 +268,14 @@ public class AgentScopeModelFactory {
                         : Mono.empty();
                 return balanceCheck.thenMany(Flux.defer(() -> {
                     AtomicReference<ChatUsage> latestUsage = new AtomicReference<>();
+                    AtomicLong cacheWriteTokensRef = new AtomicLong(0L);
                     StringBuilder outputChars = new StringBuilder();
                     AtomicBoolean settled = new AtomicBoolean(false);
                     AtomicBoolean errored = new AtomicBoolean(false);
 
                     Flux<ChatResponse> upstream = delegate.stream(messages, tools, options)
+                            .contextWrite(context -> context.put(
+                                    CacheWriteUsageSupport.CACHE_WRITE_TOKENS_CONTEXT_KEY, cacheWriteTokensRef))
                             .doOnNext(response -> {
                                 if (response == null) {
                                     return;
@@ -299,7 +303,7 @@ public class AgentScopeModelFactory {
                                     return;
                                 }
                                 settleStreamUsage(billingContext, modelConfigId, modelName, billing,
-                                        messages, tools, usage, capturedOutput)
+                                        messages, tools, usage, cacheWriteTokensRef.get(), capturedOutput)
                                         .contextWrite(context -> context.putAll(modelContext))
                                         .subscribe(ignored -> { },
                                                 err -> log.error("取消后Token扣费结算失败: modelConfigId={}, operation={}",
@@ -316,7 +320,7 @@ public class AgentScopeModelFactory {
                             capturedOutput = outputChars.toString();
                         }
                         return settleStreamUsage(billingContext, modelConfigId, modelName, billing,
-                                messages, tools, usage, capturedOutput)
+                                messages, tools, usage, cacheWriteTokensRef.get(), capturedOutput)
                                 .contextWrite(context -> context.putAll(modelContext))
                                 .thenMany(Flux.empty());
                     }));
@@ -337,6 +341,7 @@ public class AgentScopeModelFactory {
                                                List<Msg> messages,
                                                List<ToolSchema> tools,
                                                ChatUsage usage,
+                                               long cacheWriteTokens,
                                                String capturedOutput) {
         if (textTokenBillingService == null) {
             return Mono.just(BigDecimal.ZERO);
@@ -352,9 +357,10 @@ public class AgentScopeModelFactory {
                 ? TokenEstimator.estimateTextTokens(capturedOutput)
                 : Math.max(0L, usage.getOutputTokens());
         long cachedTokens = estimated ? 0L : Math.max(0L, usage.getCachedTokens());
+        long safeCacheWriteTokens = estimated ? 0L : Math.max(0L, cacheWriteTokens);
         return textTokenBillingService.settleCall(
                 billingContext, modelConfigId, modelName, billing,
-                inputTokens, outputTokens, cachedTokens, estimated);
+                inputTokens, outputTokens, cachedTokens, safeCacheWriteTokens, estimated);
     }
 
     /**
@@ -465,18 +471,21 @@ public class AgentScopeModelFactory {
         return switch (adapterRegistry.normalizeApiFormat(channel.apiFormat())) {
             case "openai" -> new StructuredOutputFallbackModel(OpenAIChatModel.builder()
                     .apiKey(channel.apiKey()).baseUrl(channel.baseUrl()).endpointPath("/chat/completions")
+                    .httpTransport(CacheWriteUsageSupport.wrapHttpTransport(HttpTransportFactory.getDefault()))
                     .modelName(modelName).stream(true).generateOptions(openAiGenerateOptions(thinkingEnabled, reasoningEffort, customBodyParameters)).build());
             case "openrouter" -> new StructuredOutputFallbackModel(OpenAIChatModel.builder()
                     .apiKey(channel.apiKey()).baseUrl(channel.baseUrl()).endpointPath("/chat/completions")
+                    .httpTransport(CacheWriteUsageSupport.wrapHttpTransport(HttpTransportFactory.getDefault()))
                     .modelName(modelName).stream(true).generateOptions(openRouterGenerateOptions(thinkingEnabled, reasoningEffort, customBodyParameters)).build());
             case "nana" -> new StructuredOutputFallbackModel(OpenAIChatModel.builder()
                     .apiKey(channel.apiKey()).baseUrl(AiHttpClient.buildNanaBaseUrl(channel.baseUrl())).endpointPath("/chat/completions")
+                    .httpTransport(CacheWriteUsageSupport.wrapHttpTransport(HttpTransportFactory.getDefault()))
                     .modelName(modelName).stream(true)
                     .generateOptions(openAiGenerateOptions(thinkingEnabled, reasoningEffort, customBodyParameters)).build());
             case "gemini" -> GeminiChatModel.builder()
                     .apiKey(channel.apiKey()).baseUrl(channel.baseUrl()).modelName(modelName).streamEnabled(true)
                     .defaultOptions(geminiGenerateOptions(thinkingEnabled, reasoningEffort, customBodyParameters)).build();
-            case "anthropic" -> AnthropicChatModel.builder()
+            case "anthropic" -> CacheWriteAwareAnthropicChatModel.builder()
                     .apiKey(channel.apiKey()).baseUrl(channel.baseUrl()).modelName(modelName).stream(true)
                     .defaultOptions(anthropicGenerateOptions(thinkingEnabled, reasoningEffort, customBodyParameters)).build();
             case "dashscope" -> DashScopeChatModel.builder()

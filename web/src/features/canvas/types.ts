@@ -729,6 +729,8 @@ export interface CanvasDocumentIdentity {
     title: string;
     createdAt: string;
     updatedAt: string;
+    /** 服务端乐观锁修订版本号，新建本地文档未落库时为空。 */
+    revision?: number;
 }
 
 export interface CanvasConversation {

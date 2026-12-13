@@ -2,8 +2,9 @@
 
 import { creditText } from "@/shared/lib/credit-amounts";
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
-import { createTextBillingConfiguration, DEFAULT_STORY_BIBLE_CAPACITY, formatTextBillingRate, normalizeTextBillingConfiguration } from "@/shared/lib/token-billing";
+import { createTextBillingConfiguration, DEFAULT_STORY_BIBLE_CAPACITY, formatContextWindowTokens, formatTextBillingRate, normalizeTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { findOffPeakPricingIssue, TextOffPeakPricingEditor } from "./text-off-peak-pricing-editor";
+import { findInputLengthTiersIssue, TextInputLengthTiersEditor } from "./text-input-length-tiers-editor";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 import { currentLanguageTag } from "@/features/locale/translate";
@@ -13,7 +14,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { Alert, App, Button, Checkbox, Collapse, Form, Input, InputNumber, Modal, Segmented, Select, Space, Switch, Tabs } from "antd";
 import { nanoid } from "nanoid";
-import { AudioLines, Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, CreditCard, Image, Info, LayoutTemplate, Monitor, Pencil, Plus, RefreshCw, Search, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi, X } from "lucide-react";
+import { AudioLines, Braces, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, CloudUpload, Copy, CreditCard, Image, Info, LayoutTemplate, Monitor, Pencil, Plus, RefreshCw, Scissors, Search, Sparkles, TextCursorInput, Trash2, Upload, Video, Wifi, X } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { canManageCurrentSpace, useTeamStore } from "@/features/team/stores/use-team-store";
@@ -88,6 +89,7 @@ import { ModelConfigAutoFillModal } from "./model-config-auto-fill-modal";
 import { VideoGenerationConstraintsEditor } from "./video-generation-constraints-editor";
 import { videoConstraintConfigurationIssues } from "@/features/generation/lib/video-generation-constraints";
 import { CreditProductManagement } from "./credit-product-management";
+import { ImagePassManagement } from "./image-pass-management";
 import { CommunityConfigManagement } from "./community-config-management";
 import { communityDraftIssue, communityDraftSignature, createCommunityDrafts, type CommunityConfigDraft } from "../community-config";
 import { saveCommunityConfigs } from "@/services/api/community";
@@ -96,7 +98,13 @@ import { ExternalLinkConfigManagement } from "./external-link-config-management"
 import { createExternalLinkDraft, emptyExternalLinkDraft, externalLinkDraftIssue, externalLinkDraftSignature, type ExternalLinkDraft } from "../external-link-config";
 import { saveExternalLinkConfig } from "@/services/api/external-link";
 import { useExternalLinkStore } from "@/features/external-link/stores/use-external-link-store";
-import { getVideoExportSettings, saveVideoExportSettings } from "@/services/api/video-export-settings";
+import {
+    DEFAULT_VIDEO_EXPORT_SETTINGS,
+    getVideoExportSettings,
+    normalizeVideoExportSettings,
+    saveVideoExportSettings,
+    type VideoExportSettings,
+} from "@/services/api/video-export-settings";
 import { getClientDownloadSettings, saveClientDownloadSettings, type ClientDownloadSettings } from "@/services/api/client-download-settings";
 import { getSiteSettings, saveCreditStoreSettings, saveHeaderFooterSettings, type SaveHeaderFooterSettingsRequest } from "@/services/api/site-settings";
 import { DEFAULT_SITE_SETTINGS, normalizeSiteSettings, useSiteSettingsStore } from "@/features/site-settings/stores/use-site-settings-store";
@@ -113,7 +121,7 @@ import {
 } from "./footer-link-groups-editor";
 import { useVideoExportSettingsStore } from "@/features/comic-drama/stores/use-video-export-settings-store";
 
-export type ConfigurationTabKey = "channels" | "models" | "credits" | "creditProducts" | "invitationReward" | "checkIn" | "firstPurchaseBonus" | "objectStorage" | "timeouts" | "modelStats" | "community" | "externalLink" | "videoExport" | "clientDownload" | "creditStore" | "headerFooter";
+export type ConfigurationTabKey = "channels" | "models" | "credits" | "creditProducts" | "imagePasses" | "invitationReward" | "checkIn" | "firstPurchaseBonus" | "objectStorage" | "timeouts" | "modelStats" | "community" | "externalLink" | "videoExport" | "clientDownload" | "creditStore" | "headerFooter";
 
 const isValidHttpUrl = (value: string) => {
     try {
@@ -237,11 +245,12 @@ const createCapabilityGroups = (translator: typeof translate = translate): Array
 
 const modelIconSelectOptions = MODEL_ICON_OPTIONS.map((option) => ({
     value: option.value,
+    searchText: `${option.label} ${option.value}`.toLowerCase(),
     label: (
         <span className="inline-flex items-center gap-2">
             {option.path ? (
                 <span className={MODEL_ICON_MONOCHROME_KEYS.has(option.value) ? "model-picker-icon-monochrome inline-flex size-5 shrink-0 items-center justify-center rounded-md" : "inline-flex size-5 shrink-0 items-center justify-center rounded-md"}>
-                    <img src={option.path} alt="" className={option.value === "qwen" ? "model-icon-qwen size-4 rounded-[3px]" : "size-4 rounded-[3px]"} />
+                    <img src={option.path} alt="" loading="lazy" className={option.value === "qwen" ? "model-icon-qwen size-4 rounded-[3px]" : "size-4 rounded-[3px]"} />
                 </span>
             ) : option.value === "clapperboard" ? (
                 <Clapperboard className="size-4 opacity-70" />
@@ -482,8 +491,8 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
     const [draftExternalLink, setDraftExternalLink] = useState<ExternalLinkDraft>(emptyExternalLinkDraft);
     const [timeoutBaseline, setTimeoutBaseline] = useState<TimeoutSettings>(defaultTimeoutSettings);
     const [draftTimeoutSettings, setDraftTimeoutSettings] = useState<TimeoutSettings>(defaultTimeoutSettings);
-    const [videoExportBaseline, setVideoExportBaseline] = useState<boolean>(true);
-    const [draftVideoExportEnabled, setDraftVideoExportEnabled] = useState<boolean>(true);
+    const [videoExportBaseline, setVideoExportBaseline] = useState<VideoExportSettings>(() => DEFAULT_VIDEO_EXPORT_SETTINGS);
+    const [draftVideoExportSettings, setDraftVideoExportSettings] = useState<VideoExportSettings>(() => DEFAULT_VIDEO_EXPORT_SETTINGS);
     const [modelStatsBaselineDays, setModelStatsBaselineDays] = useState<number>(3);
     const [draftModelStatsDays, setDraftModelStatsDays] = useState<number>(3);
     const [clientDownloadBaseline, setClientDownloadBaseline] = useState<ClientDownloadSettings>({ macIntelUrl: null, macAppleSiliconUrl: null, windowsUrl: null });
@@ -584,7 +593,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             useTeamStore.getState().team ? Promise.resolve() : useCommunityStore.getState().refresh(),
             useTeamStore.getState().team ? Promise.resolve() : useExternalLinkStore.getState().refresh(),
             useTeamStore.getState().team ? Promise.resolve(defaultTimeoutSettings()) : getTimeoutSettings(),
-            useTeamStore.getState().team ? Promise.resolve({ enabled: true }) : getVideoExportSettings(),
+            useTeamStore.getState().team ? Promise.resolve(DEFAULT_VIDEO_EXPORT_SETTINGS) : getVideoExportSettings(),
             useTeamStore.getState().team ? Promise.resolve({ macIntelUrl: null, macAppleSiliconUrl: null, windowsUrl: null }) : getClientDownloadSettings(),
             useTeamStore.getState().team ? Promise.resolve({ successRateWindowDays: 3 }) : getModelStatsSettings(),
             useTeamStore.getState().team ? Promise.resolve(DEFAULT_SITE_SETTINGS) : getSiteSettings(),
@@ -602,10 +611,10 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                 setDraftFirstPurchaseBonusPercent(firstPurchaseBonusSettings.percent);
                 setTimeoutBaseline(timeoutSettings);
                 setDraftTimeoutSettings(timeoutSettings);
-                const videoExportEnabled = videoExportSettings ? Boolean(videoExportSettings.enabled) : true;
-                setVideoExportBaseline(videoExportEnabled);
-                setDraftVideoExportEnabled(videoExportEnabled);
-                useVideoExportSettingsStore.getState().setEnabled(videoExportEnabled);
+                const normalizedVideoExport = normalizeVideoExportSettings(videoExportSettings);
+                setVideoExportBaseline(normalizedVideoExport);
+                setDraftVideoExportSettings(normalizedVideoExport);
+                useVideoExportSettingsStore.getState().setEnabled(normalizedVideoExport.enabled);
                 const normalizedClientDownload: ClientDownloadSettings = {
                     macIntelUrl: clientDownloadSettings?.macIntelUrl || null,
                     macAppleSiliconUrl: clientDownloadSettings?.macAppleSiliconUrl || null,
@@ -671,7 +680,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
     const externalLinkDirty = externalLinkDraftSignature(draftExternalLink) !== externalLinkDraftSignature(externalLinkBaseline);
     const timeoutDirty = timeoutSettingsSignature(draftTimeoutSettings) !== timeoutSettingsSignature(timeoutBaseline);
     const modelStatsDirty = draftModelStatsDays !== modelStatsBaselineDays;
-    const videoExportDirty = draftVideoExportEnabled !== videoExportBaseline;
+    const videoExportDirty = !sameValue(draftVideoExportSettings, videoExportBaseline);
     const clientDownloadDirty =
         (draftClientDownload.macIntelUrl?.trim() || null) !== (clientDownloadBaseline.macIntelUrl?.trim() || null) ||
         (draftClientDownload.macAppleSiliconUrl?.trim() || null) !== (clientDownloadBaseline.macAppleSiliconUrl?.trim() || null) ||
@@ -965,7 +974,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         }
         for (const configuration of draftModelConfigs) {
             if (configuration.modelType !== "text") continue;
-            const issue = findOffPeakPricingIssue(configuration.textBillingConfiguration);
+            const issue =
+                findOffPeakPricingIssue(configuration.textBillingConfiguration) ||
+                findInputLengthTiersIssue(configuration.textBillingConfiguration);
             if (issue) {
                 openModelConfigEditor(configuration);
                 message.error(issue);
@@ -1231,13 +1242,18 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
     };
 
     const saveVideoExportConfigSettings = async () => {
+        const normalizedDraft = normalizeVideoExportSettings(draftVideoExportSettings);
+        if (normalizedDraft.videoClipMaxUserConcurrency > normalizedDraft.videoClipMaxConcurrency) {
+            message.error(translate("administration.videoClipUserConcurrencyExceedsGlobal"));
+            return;
+        }
         setSavingTab("videoExport");
         try {
-            const saved = await saveVideoExportSettings(draftVideoExportEnabled);
-            const enabled = Boolean(saved.enabled);
-            setVideoExportBaseline(enabled);
-            setDraftVideoExportEnabled(enabled);
-            useVideoExportSettingsStore.getState().setEnabled(enabled);
+            const saved = await saveVideoExportSettings(normalizedDraft);
+            const normalizedSaved = normalizeVideoExportSettings(saved);
+            setVideoExportBaseline(normalizedSaved);
+            setDraftVideoExportSettings(normalizedSaved);
+            useVideoExportSettingsStore.getState().setEnabled(normalizedSaved.enabled);
             message.success(translate("administration.videoExportSettingsSaved"));
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("administration.videoExportSettingsSaveFailed"));
@@ -1540,7 +1556,11 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             updateDraftObjectStorage(storageId, { lastTestedAt: result.uploadedAt });
             setTestedObjectStorageId(storageId);
             setObjectStorageTestUrl(result.url);
-            message.success(translate("appShell.storageTestSucceededSaveToRecordTestTime"));
+            if (result.anonymousCheckStatus === "allowed" || (storage.provider !== "localStorage" && result.readCheckStatus === "skipped")) {
+                message.warning(result.message || translate("appShell.storageTestSucceededSaveToRecordTestTime"));
+            } else {
+                message.success(result.message || translate("appShell.storageTestSucceededSaveToRecordTestTime"));
+            }
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("appShell.objectStorageTestFailed"));
         } finally {
@@ -2037,7 +2057,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                                 </div>
                                                                                 <div className="flex shrink-0 items-center gap-3">
                                                                                     <div className="hidden items-center gap-2 text-xs text-[var(--studio-muted)] md:flex">
-                                                                                        {billingSummary ? <span>{billingSummary}</span> : null}
+                                                                                        {billingSummary ? <span className="tabular-nums">{billingSummary}</span> : null}
                                                                                         {modelConfig.capabilities.length ? (
                                                                                             <span className="rounded bg-[var(--studio-surface-soft)] px-1.5 py-0.5">
                                                                                                 {translate("appShell.capabilityCount", { value0: modelConfig.capabilities.length })}
@@ -2100,6 +2120,11 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                             key: "creditProducts",
                             label: translate("credits.creditProducts"),
                             children: <CreditProductManagement />,
+                        },
+                        {
+                            key: "imagePasses",
+                            label: "生图畅享卡",
+                            children: <ImagePassManagement />,
                         },
                         {
                             key: "invitationReward",
@@ -2439,7 +2464,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                             key: "videoExport",
                             label: translate("administration.videoExportSettings"),
                             children: (
-                                <Form layout="vertical" requiredMark={false} className="max-w-xl">
+                                <Form layout="vertical" requiredMark={false} className="max-w-2xl">
                                     <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
                                         <div className="flex items-center gap-2 text-sm font-semibold">
                                             <Video className="size-4" aria-hidden="true" />
@@ -2452,14 +2477,157 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                 <div className="mt-0.5 text-xs text-[var(--studio-muted)]">{translate("administration.videoExportStoryboardDescription")}</div>
                                             </div>
                                             <Switch
-                                                checked={draftVideoExportEnabled}
+                                                checked={draftVideoExportSettings.enabled}
                                                 checkedChildren={translate("administration.videoExportEnabled")}
                                                 unCheckedChildren={translate("administration.videoExportDisabled")}
                                                 disabled={isSaving}
                                                 aria-label={translate("administration.videoExportStoryboardLabel")}
-                                                onChange={(checked) => setDraftVideoExportEnabled(checked)}
+                                                onChange={(checked) => setDraftVideoExportSettings((prev) => ({ ...prev, enabled: checked }))}
                                             />
                                         </div>
+
+                                        <div className="mt-6 border-t border-[var(--studio-line)] pt-5">
+                                            <div className="flex items-center gap-2 text-sm font-semibold">
+                                                <Scissors className="size-4" aria-hidden="true" />
+                                                {translate("administration.videoClipSettingsTitle")}
+                                            </div>
+                                            <div className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">
+                                                {translate("administration.videoClipSettingsHint")}
+                                            </div>
+
+                                            <div className="mt-4 flex items-center justify-between gap-4 rounded-md border border-[var(--studio-line)] bg-[var(--studio-panel)] px-3.5 py-3">
+                                                <div className="min-w-0">
+                                                    <div className="text-sm font-medium">{translate("administration.videoClipEnabledLabel")}</div>
+                                                    <div className="mt-0.5 text-xs text-[var(--studio-muted)]">{translate("administration.videoClipEnabledDescription")}</div>
+                                                </div>
+                                                <Switch
+                                                    checked={draftVideoExportSettings.videoClipEnabled}
+                                                    checkedChildren={translate("administration.videoExportEnabled")}
+                                                    unCheckedChildren={translate("administration.videoExportDisabled")}
+                                                    disabled={isSaving}
+                                                    aria-label={translate("administration.videoClipEnabledLabel")}
+                                                    onChange={(checked) => setDraftVideoExportSettings((prev) => ({ ...prev, videoClipEnabled: checked }))}
+                                                />
+                                            </div>
+
+                                            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                                <div>
+                                                    <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">
+                                                        {translate("administration.videoClipMaxConcurrencyLabel")}
+                                                    </label>
+                                                    <InputNumber
+                                                        className="w-full!"
+                                                        min={1}
+                                                        max={32}
+                                                        precision={0}
+                                                        disabled={isSaving}
+                                                        value={draftVideoExportSettings.videoClipMaxConcurrency}
+                                                        suffix={translate("administration.videoClipUnitTasks")}
+                                                        onChange={(value) => {
+                                                            if (typeof value === "number" && Number.isFinite(value)) {
+                                                                setDraftVideoExportSettings((prev) => ({ ...prev, videoClipMaxConcurrency: Math.round(value) }));
+                                                            }
+                                                        }}
+                                                    />
+                                                    <div className="mt-1 text-[11px] leading-4 text-[var(--studio-muted)]">
+                                                        {translate("administration.videoClipMaxConcurrencyHint")}
+                                                    </div>
+                                                </div>
+
+                                                <div>
+                                                    <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">
+                                                        {translate("administration.videoClipMaxUserConcurrencyLabel")}
+                                                    </label>
+                                                    <InputNumber
+                                                        className="w-full!"
+                                                        min={1}
+                                                        max={10}
+                                                        precision={0}
+                                                        disabled={isSaving}
+                                                        value={draftVideoExportSettings.videoClipMaxUserConcurrency}
+                                                        suffix={translate("administration.videoClipUnitTasks")}
+                                                        onChange={(value) => {
+                                                            if (typeof value === "number" && Number.isFinite(value)) {
+                                                                setDraftVideoExportSettings((prev) => ({ ...prev, videoClipMaxUserConcurrency: Math.round(value) }));
+                                                            }
+                                                        }}
+                                                    />
+                                                    <div className="mt-1 text-[11px] leading-4 text-[var(--studio-muted)]">
+                                                        {translate("administration.videoClipMaxUserConcurrencyHint")}
+                                                    </div>
+                                                </div>
+
+                                                <div>
+                                                    <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">
+                                                        {translate("administration.videoClipMaxDurationSecondsLabel")}
+                                                    </label>
+                                                    <InputNumber
+                                                        className="w-full!"
+                                                        min={1}
+                                                        max={3600}
+                                                        precision={0}
+                                                        disabled={isSaving}
+                                                        value={draftVideoExportSettings.videoClipMaxDurationSeconds}
+                                                        suffix={translate("administration.videoClipUnitSeconds")}
+                                                        onChange={(value) => {
+                                                            if (typeof value === "number" && Number.isFinite(value)) {
+                                                                setDraftVideoExportSettings((prev) => ({ ...prev, videoClipMaxDurationSeconds: Math.round(value) }));
+                                                            }
+                                                        }}
+                                                    />
+                                                    <div className="mt-1 text-[11px] leading-4 text-[var(--studio-muted)]">
+                                                        {translate("administration.videoClipMaxDurationSecondsHint")}
+                                                    </div>
+                                                </div>
+
+                                                <div>
+                                                    <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">
+                                                        {translate("administration.videoClipFfmpegThreadsLabel")}
+                                                    </label>
+                                                    <InputNumber
+                                                        className="w-full!"
+                                                        min={1}
+                                                        max={32}
+                                                        precision={0}
+                                                        disabled={isSaving}
+                                                        value={draftVideoExportSettings.videoClipFfmpegThreads}
+                                                        suffix={translate("administration.videoClipUnitThreads")}
+                                                        onChange={(value) => {
+                                                            if (typeof value === "number" && Number.isFinite(value)) {
+                                                                setDraftVideoExportSettings((prev) => ({ ...prev, videoClipFfmpegThreads: Math.round(value) }));
+                                                            }
+                                                        }}
+                                                    />
+                                                    <div className="mt-1 text-[11px] leading-4 text-[var(--studio-muted)]">
+                                                        {translate("administration.videoClipFfmpegThreadsHint")}
+                                                    </div>
+                                                </div>
+
+                                                <div>
+                                                    <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">
+                                                        {translate("administration.videoClipTimeoutSecondsLabel")}
+                                                    </label>
+                                                    <InputNumber
+                                                        className="w-full!"
+                                                        min={10}
+                                                        max={1800}
+                                                        precision={0}
+                                                        disabled={isSaving}
+                                                        value={draftVideoExportSettings.videoClipTimeoutSeconds}
+                                                        suffix={translate("administration.videoClipUnitSeconds")}
+                                                        onChange={(value) => {
+                                                            if (typeof value === "number" && Number.isFinite(value)) {
+                                                                setDraftVideoExportSettings((prev) => ({ ...prev, videoClipTimeoutSeconds: Math.round(value) }));
+                                                            }
+                                                        }}
+                                                    />
+                                                    <div className="mt-1 text-[11px] leading-4 text-[var(--studio-muted)]">
+                                                        {translate("administration.videoClipTimeoutSecondsHint")}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+
                                         <Button
                                             type="primary"
                                             className="mt-5"
@@ -2799,7 +2967,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                 </Form>
                             ),
                         },
-                    ].filter((item) => !team || !["credits", "creditProducts", "invitationReward", "checkIn", "firstPurchaseBonus", "community", "externalLink", "timeouts", "modelStats", "videoExport", "clientDownload", "creditStore", "headerFooter"].includes(item.key))}
+                    ].filter((item) => !team || !["credits", "creditProducts", "imagePasses", "invitationReward", "checkIn", "firstPurchaseBonus", "community", "externalLink", "timeouts", "modelStats", "videoExport", "clientDownload", "creditStore", "headerFooter"].includes(item.key))}
                 />
             )}
             {modelPicker && modelPickerGroup ? (
@@ -2881,7 +3049,16 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             {translate("appShell.displayIcon")}
                                             <Info className="size-3.5 text-[var(--studio-muted)]" />
                                         </div>
-                                        <Select value={editingModelConfig.modelIcon || ""} options={modelIconSelectOptions} className="w-full" onChange={(modelIcon: string) => updateEditingModelConfig({ modelIcon: modelIcon || null })} />
+                                        <Select
+                                            showSearch
+                                            value={editingModelConfig.modelIcon || ""}
+                                            options={modelIconSelectOptions}
+                                            filterOption={(input, option) =>
+                                                (option?.searchText || "").includes(input.trim().toLowerCase())
+                                            }
+                                            className="w-full!"
+                                            onChange={(modelIcon: string) => updateEditingModelConfig({ modelIcon: modelIcon || null })}
+                                        />
                                         <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.displayIconAutoMatchDetectsItFromModelOr")}</p>
                                     </div>
                                 </div>
@@ -2996,7 +3173,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             用于剧本创作、漫剧创作、画布 Agent/对话与短剧创作；单价设为 0 表示免费调用。图片生成与视频生成页面的文本对话固定免费。
                                         </p>
                                     </div>
-                                    <div className="grid gap-4 md:grid-cols-3">
+                                    <div className="grid gap-4 md:grid-cols-2">
                                         <label className="block">
                                             <span className="mb-1.5 block text-sm font-semibold">
                                                 {editingModelConfig.textBillingConfiguration?.offPeakPricing?.enabled ? "高峰输入单价" : "输入单价"}
@@ -3081,8 +3258,118 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                 }}
                                             />
                                         </label>
+                                        <label className="block">
+                                            <span className="mb-1.5 block text-sm font-semibold">
+                                                {editingModelConfig.textBillingConfiguration?.offPeakPricing?.enabled
+                                                    ? "高峰缓存写入单价（可选）"
+                                                    : "缓存写入单价（可选）"}
+                                            </span>
+                                            <InputNumber<string>
+                                                min="0"
+                                                stringMode
+                                                precision={6}
+                                                suffix="积分 / 100万 Token"
+                                                placeholder="留空表示不计此项"
+                                                className="w-full!"
+                                                value={
+                                                    editingModelConfig.textBillingConfiguration?.cacheWriteCreditsPerMillion !== null &&
+                                                    editingModelConfig.textBillingConfiguration?.cacheWriteCreditsPerMillion !== undefined &&
+                                                    String(editingModelConfig.textBillingConfiguration?.cacheWriteCreditsPerMillion).trim() !== ""
+                                                        ? creditText(editingModelConfig.textBillingConfiguration.cacheWriteCreditsPerMillion)
+                                                        : undefined
+                                                }
+                                                onChange={(value) => {
+                                                    const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                    updateEditingModelConfig({
+                                                        creditUnit: "token",
+                                                        creditCost: "0",
+                                                        textBillingConfiguration: {
+                                                            ...current,
+                                                            cacheWriteCreditsPerMillion:
+                                                                value === null || value === undefined || String(value).trim() === ""
+                                                                    ? null
+                                                                    : creditText(value),
+                                                        },
+                                                    });
+                                                }}
+                                            />
+                                        </label>
+                                    </div>
+                                    <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] p-3">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div>
+                                                <div className="text-sm font-semibold">最大上下文窗口（可选）</div>
+                                                <div className="text-xs text-[var(--studio-muted)]">
+                                                    1K = 1,000；留空时仅作展示默认值，故事知识库未单独覆写时自动复用此窗口
+                                                </div>
+                                            </div>
+                                            <div className="flex flex-wrap items-center gap-1">
+                                                {[
+                                                    { label: "128K", tokens: 128_000 },
+                                                    { label: "200K", tokens: 200_000 },
+                                                    { label: "272K", tokens: 272_000 },
+                                                    { label: "1M", tokens: 1_000_000 },
+                                                ].map((preset) => (
+                                                    <Button
+                                                        key={preset.label}
+                                                        size="small"
+                                                        type={editingModelConfig.textBillingConfiguration?.maxContextWindowTokens === preset.tokens ? "primary" : "default"}
+                                                        onClick={() => {
+                                                            const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                            updateEditingModelConfig({
+                                                                textBillingConfiguration: {
+                                                                    ...current,
+                                                                    maxContextWindowTokens: preset.tokens,
+                                                                },
+                                                            });
+                                                        }}
+                                                    >
+                                                        {preset.label}
+                                                    </Button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                        <div className="mt-2.5 flex flex-wrap items-center gap-3">
+                                            <label className="block min-w-[240px] flex-1">
+                                                <span className="sr-only">最大上下文窗口 Token 数</span>
+                                                <InputNumber
+                                                    min={1000}
+                                                    precision={0}
+                                                    suffix="Tokens"
+                                                    placeholder="留空不限制（例如 272000 或 1000000）"
+                                                    className="w-full!"
+                                                    value={editingModelConfig.textBillingConfiguration?.maxContextWindowTokens ?? undefined}
+                                                    onChange={(value) => {
+                                                        const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                        updateEditingModelConfig({
+                                                            textBillingConfiguration: {
+                                                                ...current,
+                                                                maxContextWindowTokens:
+                                                                    value === null || value === undefined ? null : Math.floor(Number(value)),
+                                                            },
+                                                        });
+                                                    }}
+                                                />
+                                            </label>
+                                            {editingModelConfig.textBillingConfiguration?.maxContextWindowTokens ? (
+                                                <span className="text-xs font-medium text-[var(--studio-muted)] tabular-nums">
+                                                    约 {formatContextWindowTokens(editingModelConfig.textBillingConfiguration.maxContextWindowTokens)}（
+                                                    {editingModelConfig.textBillingConfiguration.maxContextWindowTokens.toLocaleString("en-US")} tokens）
+                                                </span>
+                                            ) : null}
+                                        </div>
                                     </div>
                                     <TextOffPeakPricingEditor
+                                        value={editingModelConfig.textBillingConfiguration || createTextBillingConfiguration()}
+                                        onChange={(next) =>
+                                            updateEditingModelConfig({
+                                                creditUnit: "token",
+                                                creditCost: "0",
+                                                textBillingConfiguration: next,
+                                            })
+                                        }
+                                    />
+                                    <TextInputLengthTiersEditor
                                         value={editingModelConfig.textBillingConfiguration || createTextBillingConfiguration()}
                                         onChange={(next) =>
                                             updateEditingModelConfig({
@@ -3127,7 +3414,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                 min={1000}
                                                                 precision={0}
                                                                 className="w-full!"
-                                                                placeholder={String(DEFAULT_STORY_BIBLE_CAPACITY.contextWindowTokens)}
+                                                                placeholder={String(editingModelConfig.textBillingConfiguration?.maxContextWindowTokens || DEFAULT_STORY_BIBLE_CAPACITY.contextWindowTokens)}
                                                                 value={editingModelConfig.textBillingConfiguration?.storyBibleCapacity?.contextWindowTokens ?? undefined}
                                                                 onChange={(value) => {
                                                                     const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
@@ -3905,6 +4192,24 @@ function formatModelBillingSummary(config: ServerModelConfig, translator: typeof
         const max = resolveBillingMaximumDurationSeconds(billing);
         const range = max === null ? `${min}${translator("appShell.s")}+` : `${min}~${max}${translator("appShell.s")}`;
         return `${unitLabel} · ${range}`;
+    }
+    if (config.modelType === "image") {
+        const resolutionPrices = config.imageBillingConfiguration?.resolutionPrices;
+        if (resolutionPrices) {
+            const configured = IMAGE_RESOLUTIONS.flatMap((resolution) => {
+                const raw = resolutionPrices[resolution];
+                if (raw === null || raw === undefined || String(raw).trim() === "") return [];
+                return [`${resolution} ${creditText(raw)}`];
+            });
+            if (configured.length) {
+                const resolutionSummary = `${configured.join(" / ")} ${translator("appShell.creditsRun")}`;
+                const baseCost = creditText(config.creditCost || 0);
+                if (Number(baseCost) > 0 && configured.length < IMAGE_RESOLUTIONS.length) {
+                    return `${resolutionSummary}（默认 ${baseCost}）`;
+                }
+                return resolutionSummary;
+            }
+        }
     }
     const cost = creditText(config.creditCost || 0);
     return `${cost} ${translator("appShell.creditsRun")}`;

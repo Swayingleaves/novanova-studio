@@ -188,7 +188,19 @@ public final class CreditDtos {
                                              Long inputTokens,
                                              Long outputTokens,
                                              Long cachedTokens,
+                                             Long cacheWriteTokens,
                                              Boolean tokenEstimated) {
+        /** 兼容不包含缓存写入 Token 的旧构造调用。 */
+        public AdminCreditTransactionItem(Long id, Long userId, String username, String nickname, String email,
+                                          String transactionType, String direction, String generationType, String model,
+                                          String generationSource, BigDecimal changeAmount, String reason,
+                                          BigDecimal balanceAfter, Long invitedUserId, String createdAt,
+                                          Long inputTokens, Long outputTokens, Long cachedTokens, Boolean tokenEstimated) {
+            this(id, userId, username, nickname, email, transactionType, direction, generationType, model,
+                    generationSource, changeAmount, reason, balanceAfter, invitedUserId, createdAt,
+                    inputTokens, outputTokens, cachedTokens, null, tokenEstimated);
+        }
+
         /** 兼容不包含 Token 明细的旧构造调用。 */
         public AdminCreditTransactionItem(Long id, Long userId, String username, String nickname, String email,
                                           String transactionType, String direction, String generationType, String model,
@@ -196,7 +208,7 @@ public final class CreditDtos {
                                           BigDecimal balanceAfter, Long invitedUserId, String createdAt) {
             this(id, userId, username, nickname, email, transactionType, direction, generationType, model,
                     generationSource, changeAmount, reason, balanceAfter, invitedUserId, createdAt,
-                    null, null, null, null);
+                    null, null, null, null, null);
         }
     }
 
@@ -238,13 +250,23 @@ public final class CreditDtos {
                                             Long inputTokens,
                                             Long outputTokens,
                                             Long cachedTokens,
+                                            Long cacheWriteTokens,
                                             Boolean tokenEstimated) {
+        /** 兼容不包含缓存写入 Token 的旧构造调用。 */
+        public UserCreditTransactionItem(Long id, String transactionType, String direction, String generationType,
+                                         String model, String generationSource, BigDecimal changeAmount, String reason,
+                                         BigDecimal balanceAfter, Long invitedUserId, String createdAt,
+                                         Long inputTokens, Long outputTokens, Long cachedTokens, Boolean tokenEstimated) {
+            this(id, transactionType, direction, generationType, model, generationSource, changeAmount, reason,
+                    balanceAfter, invitedUserId, createdAt, inputTokens, outputTokens, cachedTokens, null, tokenEstimated);
+        }
+
         /** 兼容不包含 Token 明细的旧构造调用。 */
         public UserCreditTransactionItem(Long id, String transactionType, String direction, String generationType,
                                          String model, String generationSource, BigDecimal changeAmount, String reason,
                                          BigDecimal balanceAfter, Long invitedUserId, String createdAt) {
             this(id, transactionType, direction, generationType, model, generationSource, changeAmount, reason,
-                    balanceAfter, invitedUserId, createdAt, null, null, null, null);
+                    balanceAfter, invitedUserId, createdAt, null, null, null, null, null);
         }
     }
 
@@ -425,6 +447,8 @@ public final class CreditDtos {
      * @param paymentMethod String 支付渠道：alipay/wechat
      * @param balanceAfter BigDecimal 到账后的余额快照，流水缺失时为空
      * @param paidAt String 支付时间
+     * @param productType String 商品类型：credit / image_pass
+     * @param productName String 商品名称快照
      */
     public record AdminRevenueRecordItem(Long orderId,
                                          String orderNo,
@@ -439,7 +463,17 @@ public final class CreditDtos {
                                          String priceAmount,
                                          String paymentMethod,
                                          @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal balanceAfter,
-                                         String paidAt) {
+                                         String paidAt,
+                                         String productType,
+                                         String productName) {
+        /** 兼容不包含商品类型与名称的十四参数构造器。 */
+        public AdminRevenueRecordItem(Long orderId, String orderNo, Long userId, String username, String nickname,
+                                      String email, BigDecimal baseCredits, BigDecimal credits, BigDecimal bonusCredits,
+                                      BigDecimal changeAmount, String priceAmount, String paymentMethod,
+                                      BigDecimal balanceAfter, String paidAt) {
+            this(orderId, orderNo, userId, username, nickname, email, baseCredits, credits, bonusCredits,
+                    changeAmount, priceAmount, paymentMethod, balanceAfter, paidAt, "credit", null);
+        }
     }
 
     /**

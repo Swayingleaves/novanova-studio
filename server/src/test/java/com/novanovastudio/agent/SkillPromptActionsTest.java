@@ -61,6 +61,32 @@ class SkillPromptActionsTest {
         Assertions.assertSame(plan, SkillPromptActions.normalize(plan));
     }
 
+    @Test
+    void shouldNormalizePresentChoicesWithMixedUploadAndPromptConfirmButtons() {
+        String fullPrompt = "角色设定参考图，同一角色的四视角组合展示，超宽幅横向排版，所有视角为同一个人。";
+        SkillPromptActions.NormalizedReply uploadStep = SkillPromptActions.normalizeChoices(
+                "请问这次是否使用参考图？",
+                List.of(
+                        new AgentChoice("上传图片", "@ask_user_upload_image", false, "upload_image"),
+                        new AgentChoice("没有参考图，从零定制", "没有参考图，从零定制", false, null)));
+
+        Assertions.assertEquals("请问这次是否使用参考图？", uploadStep.text());
+        Assertions.assertEquals(2, uploadStep.choices().size());
+        Assertions.assertEquals("上传图片", uploadStep.choices().get(0).label());
+        Assertions.assertEquals(SkillPromptActions.ASK_USER_UPLOAD_IMAGE, uploadStep.choices().get(0).action());
+        Assertions.assertEquals("没有参考图，从零定制", uploadStep.choices().get(1).label());
+        Assertions.assertEquals("没有参考图，从零定制", uploadStep.choices().get(1).value());
+        Assertions.assertNull(uploadStep.choices().get(1).action());
+
+        SkillPromptActions.NormalizedReply confirmStep = SkillPromptActions.normalizeChoices(
+                fullPrompt,
+                List.of(new AgentChoice("确认生成", fullPrompt, false, null)));
+        Assertions.assertEquals(1, confirmStep.choices().size());
+        Assertions.assertEquals("确认生成", confirmStep.choices().getFirst().label());
+        Assertions.assertEquals(fullPrompt, confirmStep.choices().getFirst().value());
+        Assertions.assertNull(confirmStep.choices().getFirst().action());
+    }
+
     private CreationPlan plan(String question, List<AgentChoice> choices) {
         return new CreationPlan("plan", "技能", "videoPage", "摘要", question, false, null, List.of(), choices);
     }

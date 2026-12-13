@@ -3,14 +3,18 @@ package com.novanovastudio.controller;
 import com.novanovastudio.common.ApiResponse;
 import com.novanovastudio.dto.OAuth2Dtos;
 import com.novanovastudio.dto.UserDtos;
+import com.novanovastudio.security.AuthenticationRateLimitService;
 import com.novanovastudio.security.oauth2.ThirdPartyOAuth2Provider;
 import com.novanovastudio.security.oauth2.ThirdPartyOAuth2ProviderRegistry;
 import com.novanovastudio.service.OAuth2LoginCodeService;
 import com.novanovastudio.service.OAuth2InvitationContextService;
+import com.novanovastudio.service.OAuth2PendingBindService;
+import com.novanovastudio.service.ThirdPartyAuthenticationService;
 import com.novanovastudio.service.UserService;
 import jakarta.validation.Valid;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -38,6 +42,15 @@ public class OAuth2Controller {
 
     /** OAuth2邀请上下文服务 */
     private final OAuth2InvitationContextService invitationContextService;
+
+    /** OAuth2待绑定邮箱上下文服务 */
+    private final OAuth2PendingBindService pendingBindService;
+
+    /** 第三方账号认证服务 */
+    private final ThirdPartyAuthenticationService authenticationService;
+
+    /** 认证接口限流服务 */
+    private final AuthenticationRateLimitService authenticationRateLimitService;
 
     /** 用户服务 */
     private final UserService userService;
@@ -80,6 +93,56 @@ public class OAuth2Controller {
     public Mono<ApiResponse<UserDtos.AuthResponse>> exchangeLoginCode(@Valid @RequestBody OAuth2Dtos.ExchangeLoginCodeRequest request) {
         return loginCodeService.consume(request.loginCode())
                 .flatMap(userService::loginByUserId)
+                .map(ApiResponse::ok);
+    }
+
+    /**
+     * 查询待绑定邮箱的第三方账号信息。
+     *
+     * @param request GetPendingBindingRequest 请求
+     * @return Mono<ApiResponse<PendingBindingResponse>> 第三方账号摘要
+     */
+    @PostMapping("/getPendingBinding")
+    public Mono<ApiResponse<OAuth2Dtos.PendingBindingResponse>> getPendingBinding(@Valid @RequestBody OAuth2Dtos.GetPendingBindingRequest request) {
+        return pendingBindService.peek(request.bindToken())
+                .map(context -> ApiResponse.ok(new OAuth2Dtos.PendingBindingResponse(
+                        context.providerId(),
+                        context.displayName(),
+                        context.nickname(),
+                        context.avatar())));
+    }
+
+    /**
+     * 为第三方首次登录待绑定邮箱发送验证码。
+     *
+     * @param request SendBindingEmailCodeRequest 请求
+     * @param httpRequest ServerHttpRequest HTTP请求
+     * @return Mono<ApiResponse<String>> 操作响应
+     */
+    @PostMapping("/sendBindingEmailCode")
+    public Mono<ApiResponse<String>> sendBindingEmailCode(@Valid @RequestBody OAuth2Dtos.SendBindingEmailCodeRequest request,
+                                                            ServerHttpRequest httpRequest) {
+        return authenticationRateLimitService.checkEmailCode(httpRequest, request.email())
+                .then(pendingBindService.peek(request.bindToken()))
+                .then(userService.sendOAuthBindEmailCode(request.email()))
+                .thenReturn(ApiResponse.ok("ok"));
+    }
+
+    /**
+     * 校验邮箱验证码并完成第三方账号绑定与本地登录。
+     *
+     * @param request CompleteEmailBindingRequest 请求
+     * @return Mono<ApiResponse<UserDtos.AuthResponse>> 本地登录响应
+     */
+    @PostMapping("/completeEmailBinding")
+    public Mono<ApiResponse<UserDtos.AuthResponse>> completeEmailBinding(@Valid @RequestBody OAuth2Dtos.CompleteEmailBindingRequest request) {
+        String normalizedEmail = userService.normalizeBindEmail(request.email());
+        return pendingBindService.peek(request.bindToken())
+                .flatMap(context -> userService.verifyOAuthBindEmailCode(normalizedEmail, request.code())
+                        .flatMap(codeId -> userService.markEmailCodeUsed(codeId)
+                                .then(authenticationService.bindUserWithVerifiedEmail(context, normalizedEmail))))
+                .flatMap(user -> pendingBindService.consume(request.bindToken())
+                        .then(userService.loginByUserId(user.getId())))
                 .map(ApiResponse::ok);
     }
 

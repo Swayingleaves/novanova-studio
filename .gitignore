@@ -38,6 +38,8 @@ volume/
 /web/public/manifest.webmanifest
 /web/public/novanova-sw.js
 /web/public/novanova-offline.html
+/web/public/icons/lobe/
+/web/src/features/settings/components/lobe-icons-manifest.generated.ts
 /videos/project-introduction/
 docker-compose-production.yml
 __pycache__/

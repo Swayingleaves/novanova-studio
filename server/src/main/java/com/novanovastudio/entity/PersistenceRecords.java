@@ -45,6 +45,9 @@ public final class PersistenceRecords {
         /** 状态 */
         private Integer status;
 
+        /** 乐观锁修订版本号（画布项目使用） */
+        private Long revision;
+
         /** 创建时间 */
         private OffsetDateTime createdAt;
 

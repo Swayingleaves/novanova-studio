@@ -81,6 +81,12 @@ public class StorageReferenceRepository {
                 WHERE copy.copy_status = 'preparing' AND copy.updated_at >= CURRENT_TIMESTAMP - INTERVAL '2 hours'
                   AND (copy.media_manifest @> jsonb_build_array(jsonb_build_object('targetStorageId', target.storage_id, 'targetObjectKey', target.object_key))
                        OR copy.media_manifest @> jsonb_build_array(jsonb_build_object('targetStorageId', target.storage_id, 'targetObjectKey', target.cover_key)))
+            ) OR EXISTS (
+                SELECT 1 FROM media_files ref_media
+                WHERE ref_media.status = 1
+                  AND ref_media.object_storage_config_id = target.storage_id
+                  AND ref_media.object_storage_key IN (target.object_key, target.cover_key)
+                  AND (ref_media.team_id <> :teamId OR ref_media.user_id <> :userId)
             )
             """;
 

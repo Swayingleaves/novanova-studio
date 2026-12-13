@@ -237,7 +237,7 @@ export function creditTransactionDetail(
     generationType: ServerAiTaskType | null,
     model: string | null,
     reason: string | null | undefined,
-    tokenMeta?: Pick<ServerUserCreditTransaction, "inputTokens" | "outputTokens" | "cachedTokens" | "tokenEstimated" | "generationSource">,
+    tokenMeta?: Pick<ServerUserCreditTransaction, "inputTokens" | "outputTokens" | "cachedTokens" | "cacheWriteTokens" | "tokenEstimated" | "generationSource">,
 ) {
     if (transactionType === "token_charge") {
         const typeLabel = generationTypeLabel(generationType ?? "text");
@@ -256,6 +256,9 @@ export function creditTransactionDetail(
         );
         if ((tokenMeta?.cachedTokens ?? 0) > 0) {
             tokenParts.push(`缓存 ${Number(tokenMeta?.cachedTokens || 0).toLocaleString("zh-CN")}`);
+        }
+        if ((tokenMeta?.cacheWriteTokens ?? 0) > 0) {
+            tokenParts.push(`缓存写入 ${Number(tokenMeta?.cacheWriteTokens || 0).toLocaleString("zh-CN")}`);
         }
         const suffix = tokenMeta?.tokenEstimated ? " · 估算" : "";
         return `${header}（${tokenParts.join(" / ")}${suffix}）`;

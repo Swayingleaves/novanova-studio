@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.ai.AiHttpClient;
 import com.novanovastudio.common.BusinessException;
@@ -162,8 +163,11 @@ public class SharedWorkMediaService {
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "原素材不属于当前用户或已删除，请重新保存素材后分享")))
                 .flatMap(record -> {
                     if (record.getObjectStorageConfigId() != null && record.getObjectStorageKey() != null) {
-                        // 模型厂商拉取参考素材使用两小时签名地址，复制与预览共用同一读取出口。
-                        return storageBillingService.requireObjectAvailable(userId, record.getObjectStorageConfigId(), record.getObjectStorageKey())
+                        // 模型厂商拉取参考素材使用两小时签名地址，复制与预览共用同一读取出口；共享引用仅校物理对象存活。
+                        Mono<Void> availability = isSharedCopyRef(record.getMetadata())
+                                ? storageBillingService.requireSharedObjectAvailable(record.getObjectStorageConfigId(), record.getObjectStorageKey())
+                                : storageBillingService.requireObjectAvailable(userId, record.getObjectStorageConfigId(), record.getObjectStorageKey());
+                        return availability
                                 .then(mediaAccessService.signObject(record.getObjectStorageConfigId(), record.getObjectStorageKey(),
                                         source.fileName(), source.mimeType(), MediaAccessService.Purpose.THIRD_PARTY, false))
                                 .map(MediaAccessService.Access::url)
@@ -173,6 +177,18 @@ public class SharedWorkMediaService {
                     if (url == null || url.isBlank()) return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "原素材没有可读取地址"));
                     return mediaAccessService.signUrl(url, MediaAccessService.Purpose.THIRD_PARTY);
                 });
+    }
+
+    private static boolean isSharedCopyRef(String rawMetadata) {
+        if (rawMetadata == null || rawMetadata.isBlank()) {
+            return false;
+        }
+        try {
+            JSONObject parsed = JSON.parseObject(rawMetadata);
+            return parsed != null && parsed.getBooleanValue("sharedCopyRef");
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     /**

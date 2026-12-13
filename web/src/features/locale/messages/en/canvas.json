@@ -958,5 +958,19 @@
     "textCopied": "Text copied",
     "emptyTextContent": "No text content",
     "emptyCanvasHintTitle": "Right-click the canvas to start creating",
-    "emptyCanvasHintDescription": "Or use the bottom toolbar to add nodes, drag files to upload, or open Nana Agent"
+    "emptyCanvasHintDescription": "Or use the bottom toolbar to add nodes, drag files to upload, or open Nana Agent",
+    "trimIntoNewVideoNode": "Trim into new video node",
+    "trimVideoTitle": "Trim video",
+    "trimVideoHint": "Drag the timeline to select the clip to keep. Trimming creates a new video node.",
+    "videoTrimStart": "Start",
+    "videoTrimEnd": "End",
+    "videoTrimDuration": "Clip duration",
+    "videoTrimPlaySelection": "Play selection",
+    "videoTrimPause": "Pause",
+    "videoTrimConfirm": "Create trimmed video",
+    "videoTrimming": "Trimming video...",
+    "videoTrimmed": "Created trimmed video node",
+    "videoTrimFailed": "Failed to trim video",
+    "videoTrimRequiresUploadedMedia": "Please upload this video to cloud storage before trimming",
+    "videoClipMustBeAtLeast01Seconds": "Video clip must be at least 0.1 seconds"
 }

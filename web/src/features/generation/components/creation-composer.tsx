@@ -44,6 +44,8 @@ export function CreationComposer({
     queued = false,
     canSubmit,
     creditCost,
+    creditLabel,
+    creditTooltip,
     quoteUnavailableReason,
     compact,
     focusWhenValueSet,
@@ -420,7 +422,9 @@ export function CreationComposer({
                                     title={
                                         !queued && !running && creditCost === null
                                             ? quoteUnavailableReason?.trim() || translate("generation.quoteUnavailableForThisConfiguration")
-                                            : undefined
+                                            : !queued && !running && creditTooltip
+                                              ? creditTooltip
+                                              : undefined
                                     }
                                 >
                                     <span className="inline-flex">
@@ -430,13 +434,19 @@ export function CreationComposer({
                                             className="creation-composer-submit-trigger creation-composer-submit-trigger-cost"
                                             disabled={!canSubmit || requestActive}
                                             onClick={onSubmit}
-                                            aria-label={queued ? translate("generation.queued") : running ? translate("generation.generating") : creditCost === undefined ? translate("generation.generate") : creditCost === null ? quoteUnavailableReason?.trim() || translate("generation.quoteUnavailableForThisConfiguration") : translate("generation.generateCostsCredits", { value0: creditCost.toLocaleString(currentLanguageTag()) })}
+                                            aria-label={queued ? translate("generation.queued") : running ? translate("generation.generating") : creditLabel ? creditLabel : creditCost === undefined ? translate("generation.generate") : creditCost === null ? quoteUnavailableReason?.trim() || translate("generation.quoteUnavailableForThisConfiguration") : translate("generation.generateCostsCredits", { value0: creditCost.toLocaleString(currentLanguageTag()) })}
                                         >
                                             {queued || running ? (
                                                 queued ? translate("generation.queued") : translate("generation.generating")
                                             ) : (
                                                 <>
-                                                    {creditCost === undefined ? null : creditCost === null ? <span className="text-xs font-medium">{translate("generation.quoteUnavailable")}</span> : <CreditCostDisplay creditCost={creditCost} className="text-xs font-medium" />}
+                                                    {creditLabel ? (
+                                                        <span className="text-xs font-medium">{creditLabel}</span>
+                                                    ) : creditCost === undefined ? null : creditCost === null ? (
+                                                        <span className="text-xs font-medium">{translate("generation.quoteUnavailable")}</span>
+                                                    ) : (
+                                                        <CreditCostDisplay creditCost={creditCost} className="text-xs font-medium" />
+                                                    )}
                                                     <ArrowUp className="size-[18px] shrink-0" strokeWidth={2.1} />
                                                 </>
                                             )}

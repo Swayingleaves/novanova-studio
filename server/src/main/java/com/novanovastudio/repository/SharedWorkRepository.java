@@ -198,6 +198,12 @@ public class SharedWorkRepository {
                 SELECT media.* FROM shared_work_media media JOIN shared_works works USING(share_code)
                 WHERE media.cleaned_at IS NULL AND (works.work_status IN ('failed', 'withdrawn')
                     OR (works.work_status = 'preparing' AND works.updated_at < CURRENT_TIMESTAMP - INTERVAL '2 hours'))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM media_files ref_media
+                      WHERE ref_media.status = 1
+                        AND ref_media.object_storage_config_id = media.storage_id
+                        AND ref_media.object_storage_key = media.object_key
+                  )
                 LIMIT 200
                 """, Map.of());
     }

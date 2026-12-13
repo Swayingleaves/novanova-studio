@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { configFromModelConfigs, createModelChannel, normalizeServerModelConfig } from "@/features/settings/stores/use-config-store";
-import { groupModelOptionsByChannel, resolveActiveChannelId, resolveModelOptionPrice, resolveModelOptionSpecs, resolveModelSuccessRateTone } from "@/features/settings/lib/model-picker-groups";
+import {
+    groupModelOptionsByChannel,
+    groupModelOptionsByModelFamily,
+    resolveActiveChannelId,
+    resolveActiveModelFamilyId,
+    resolveModelOptionPrice,
+    resolveModelOptionSpecs,
+    resolveModelSuccessRateTone,
+} from "@/features/settings/lib/model-picker-groups";
 
 test("模型选项按渠道分组并保持渠道和模型原有顺序", () => {
     const channels = [
@@ -175,4 +183,112 @@ test("模型选择器正确解析视频模型的最大时长和图片/视频/音
         maxAudioCount: 0,
     });
     assert.equal(resolveModelOptionSpecs(config, "ch-a::seedance-2.5", "image"), null);
+});
+
+test("模型选择器正确解析文本模型的最大上下文窗口与输入长度阶梯价信息", () => {
+    const config = {
+        modelCosts: [
+            {
+                model: "ch-a::gpt-5",
+                taskType: "text" as const,
+                credits: "0",
+                unit: "token" as const,
+                textBillingConfiguration: {
+                    inputCreditsPerMillion: "2",
+                    outputCreditsPerMillion: "12",
+                    maxContextWindowTokens: 1_000_000,
+                    inputLengthTiers: [
+                        {
+                            minInputTokens: 272_000,
+                            inputCreditsPerMillion: "4",
+                            outputCreditsPerMillion: "30",
+                        },
+                    ],
+                },
+            },
+            {
+                model: "ch-a::deepseek-free",
+                taskType: "text" as const,
+                credits: "0",
+                unit: "token" as const,
+                textBillingConfiguration: {
+                    inputCreditsPerMillion: "0",
+                    outputCreditsPerMillion: "0",
+                    maxContextWindowTokens: 128_000,
+                },
+            },
+        ],
+    };
+
+    const paidPrice = resolveModelOptionPrice(config, "ch-a::gpt-5", "text");
+    assert.equal(paidPrice?.label, "2/12 · 1M 起");
+    assert.ok(paidPrice?.title.includes("最大上下文 1M"));
+    assert.ok(paidPrice?.title.includes(">272K"));
+
+    assert.deepEqual(resolveModelOptionSpecs(config, "ch-a::gpt-5", "text"), {
+        maxDurationLabel: null,
+        maxImageCount: 0,
+        maxVideoCount: 0,
+        maxAudioCount: 0,
+        contextWindowLabel: "上下文 1M",
+        inputTierHint: ">272K 阶梯价",
+    });
+
+    const freePrice = resolveModelOptionPrice(config, "ch-a::deepseek-free", "text");
+    assert.equal(freePrice?.label, "免费");
+    assert.ok(freePrice?.title.includes("最大上下文 128K"));
+    assert.deepEqual(resolveModelOptionSpecs(config, "ch-a::deepseek-free", "text"), {
+        maxDurationLabel: null,
+        maxImageCount: 0,
+        maxVideoCount: 0,
+        maxAudioCount: 0,
+        contextWindowLabel: "上下文 128K",
+        inputTierHint: null,
+    });
+});
+
+test("模型选项按模型系列/品牌自动聚合，并将自定义图标归类、未识别归入其他且置底", () => {
+    const channels = [
+        createModelChannel({ id: "ch-nana", name: "NANA", apiFormat: "nana", models: ["HappyWan-480", "nv-kling4.0-flash", "custom-unknown"] }),
+        createModelChannel({ id: "ch-sponsor", name: "赞助商渠道", apiFormat: "openai", models: ["wan2.2-t2v", "doubao-seedance-1.5-pro", "MiniMax-H3", "gpt-image-1", "custom-mistral-v1"] }),
+    ];
+    const config = {
+        channels,
+        modelDisplayNames: {
+            "ch-nana::HappyWan-480": "HappyWan-480",
+        },
+        modelIcons: {
+            "ch-sponsor::custom-mistral-v1": "mistral",
+        },
+    };
+    const options = [
+        "ch-nana::custom-unknown",
+        "ch-nana::HappyWan-480",
+        "ch-sponsor::wan2.2-t2v",
+        "ch-sponsor::doubao-seedance-1.5-pro",
+        "ch-sponsor::MiniMax-H3",
+        "ch-nana::nv-kling4.0-flash",
+        "ch-sponsor::gpt-image-1",
+        "ch-sponsor::custom-mistral-v1",
+    ];
+
+    const groups = groupModelOptionsByModelFamily(options, config, "其他");
+    assert.deepEqual(
+        groups.map((group) => ({ id: group.familyId, name: group.familyName, models: group.models })),
+        [
+            { id: "wan", name: "Wan", models: ["ch-nana::HappyWan-480", "ch-sponsor::wan2.2-t2v"] },
+            { id: "seedance", name: "Seedance", models: ["ch-sponsor::doubao-seedance-1.5-pro"] },
+            { id: "minimax", name: "MiniMax", models: ["ch-sponsor::MiniMax-H3"] },
+            { id: "kling", name: "Kling", models: ["ch-nana::nv-kling4.0-flash"] },
+            { id: "gpt", name: "GPT", models: ["ch-sponsor::gpt-image-1"] },
+            { id: "icon:mistral", name: "Mistral", models: ["ch-sponsor::custom-mistral-v1"] },
+            { id: "__other__", name: "其他", models: ["ch-nana::custom-unknown"] },
+        ],
+    );
+    assert.equal(groups.find((g) => g.familyId === "gpt")?.monochrome, true);
+    assert.equal(groups.find((g) => g.familyId === "icon:mistral")?.iconPath, "/icons/lobe/mistral-color.svg");
+
+    assert.equal(resolveActiveModelFamilyId(groups, "ch-sponsor::wan2.2-t2v"), "wan");
+    assert.equal(resolveActiveModelFamilyId(groups, "ch-sponsor::wan2.2-t2v", "minimax"), "minimax");
+    assert.equal(resolveActiveModelFamilyId(groups, ""), "wan");
 });

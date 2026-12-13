@@ -15,11 +15,13 @@ import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
+import com.novanovastudio.dto.ImagePassDtos;
 import com.novanovastudio.dto.PaymentDtos;
 import com.novanovastudio.payment.PaymentProvider;
 import com.novanovastudio.payment.PaymentProviderRegistry;
 import com.novanovastudio.repository.CreditPurchaseRepository;
 import com.novanovastudio.repository.CreditRepository;
+import com.novanovastudio.repository.ImagePassRepository;
 import com.novanovastudio.repository.UserRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.security.TeamScope;
@@ -136,6 +138,25 @@ class CreditPurchaseServiceTest {
         ArgumentCaptor<String> generatedOrderNo = ArgumentCaptor.forClass(String.class);
         verify(purchaseRepository).createOrder(generatedOrderNo.capture(), eq(42L), eq(7L), any(), any(), any(), eq("alipay"), any());
         assertEquals(32, generatedOrderNo.getValue().length());
+    }
+
+    /** 支付渠道未完成配置时应直接失败且不得先落库创建待支付订单。 */
+    @Test
+    void shouldRejectOrderCreationWhenPaymentProviderNotConfigured() {
+        CreditPurchaseRepository.Product product = product(7L, "20", "5", "2.00", true);
+        when(purchaseRepository.findProduct(7L)).thenReturn(Mono.just(product));
+        org.mockito.Mockito.doThrow(new BusinessException(ErrorCode.BUSINESS_ERROR, "支付宝支付尚未完成配置"))
+                .when(provider).ensureConfigured();
+
+        StepVerifier.create(purchaseService.createOrder(new PaymentDtos.CreateCreditOrderRequest(7L, "alipay")))
+                .expectErrorSatisfies(error -> {
+                    BusinessException ex = (BusinessException) error;
+                    assertEquals(ErrorCode.BUSINESS_ERROR, ex.getCode());
+                })
+                .verify();
+
+        verify(purchaseRepository, never()).createOrder(anyString(), anyLong(), anyLong(), any(), any(), any(), anyString(), any());
+        verify(provider, never()).createPayment(any());
     }
 
     /** 已支付或已关闭的订单不得重新签发支付地址。 */
@@ -555,5 +576,52 @@ class CreditPurchaseServiceTest {
     /** 清理循环测试中每次结算的 Mockito 交互和桩。 */
     private void resetSettlementMocks() {
         org.mockito.Mockito.clearInvocations(provider, purchaseRepository, creditRepository, eventPublisher);
+    }
+
+    /** 购买生图畅享卡应创建 image_pass 订单、激活权益卡、发放附赠积分，且不触发或不消耗首充赠送。 */
+    @Test
+    void shouldCreateAndSettleImagePassOrderWithoutFirstPurchaseBonus() {
+        ImagePassRepository imagePassRepository = mock(ImagePassRepository.class);
+        ImagePassService imagePassService = mock(ImagePassService.class);
+        purchaseService.setImagePassSupport(imagePassRepository, imagePassService);
+
+        ImagePassRepository.Product passProduct = new ImagePassRepository.Product(
+                9L, "生图畅享月卡", "每日99张", new BigDecimal("99.00"), 30, 99,
+                List.of(), "2K", new BigDecimal("50"), 10, true);
+        CreditPurchaseRepository.Order pendingPassOrder = new CreditPurchaseRepository.Order(
+                10L, "order-pass-1", 42L, null, new BigDecimal("50"), new BigDecimal("99.00"),
+                0L, "wechat", "pending", null, OffsetDateTime.now().plusMinutes(10),
+                null, OffsetDateTime.now(), BigDecimal.ZERO, BigDecimal.ZERO,
+                "image_pass", 9L, "生图畅享月卡");
+
+        when(imagePassRepository.findProduct(9L)).thenReturn(Mono.just(passProduct));
+        when(imagePassService.validateUserCanPurchaseProduct(42L, 9L)).thenReturn(Mono.empty());
+        when(purchaseRepository.createImagePassOrder(anyString(), eq(42L), eq(9L), eq("生图畅享月卡"),
+                eq(new BigDecimal("50")), eq(new BigDecimal("99.00")), eq("wechat"), any(OffsetDateTime.class)))
+                .thenReturn(Mono.just(pendingPassOrder));
+        when(provider.createPayment(any())).thenReturn(Mono.just("weixin://wxpay/bizpayurl?pr=pass"));
+
+        StepVerifier.create(purchaseService.createImagePassOrder(
+                        new ImagePassDtos.CreateImagePassOrderRequest(9L, "wechat"))
+                        .contextWrite(TeamScope.PLATFORM::apply))
+                .expectNextMatches(resp -> "order-pass-1".equals(resp.orderNo()) && "99.00".equals(resp.priceAmount()))
+                .verifyComplete();
+
+        when(provider.verifyNotification(any())).thenReturn(Mono.just(new PaymentProvider.PaymentNotification(
+                "wechat", "app-id", "order-pass-1", new BigDecimal("99.00"), "wx-trade-1", "SUCCESS", OffsetDateTime.now())));
+        when(purchaseRepository.findOrder("order-pass-1")).thenReturn(Mono.just(pendingPassOrder));
+        when(purchaseRepository.claimOrderForSettlement("order-pass-1", "wx-trade-1")).thenReturn(Mono.just(pendingPassOrder));
+        when(imagePassService.activatePassFromOrder(42L, 9L, "order-pass-1")).thenReturn(Mono.empty());
+        when(creditRepository.changeBalance(42L, new BigDecimal("50"))).thenReturn(Mono.just(new BigDecimal("150")));
+        when(creditRepository.createCreditPurchaseTransaction(eq(42L), eq("order-pass-1"), eq(new BigDecimal("50")),
+                eq(new BigDecimal("150")), anyString())).thenReturn(Mono.just(1L));
+        when(purchaseRepository.markOrderPaid(eq("order-pass-1"), any())).thenReturn(Mono.empty());
+
+        StepVerifier.create(purchaseService.handleWechatNotification(Map.of("order", "order-pass-1")))
+                .verifyComplete();
+
+        verify(imagePassService).activatePassFromOrder(42L, 9L, "order-pass-1");
+        verify(creditRepository).changeBalance(42L, new BigDecimal("50"));
+        verify(purchaseRepository, never()).claimFirstPurchaseBonus(anyLong(), anyString(), any());
     }
 }

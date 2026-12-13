@@ -10,6 +10,7 @@ import java.util.Base64;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
@@ -44,6 +45,41 @@ public class OAuth2IdentityRepository {
     }
 
     /**
+     * 查询本地用户已绑定的全部第三方身份。
+     *
+     * @param userId Long 本地用户ID
+     * @return Flux<UserIdentityBinding> 第三方身份绑定列表
+     */
+    public Flux<UserIdentityBinding> findBindingsByUserId(Long userId) {
+        return databaseClient.sql("""
+                        SELECT * FROM user_identity_bindings
+                        WHERE user_id = :userId
+                        ORDER BY created_at ASC, id ASC
+                        """)
+                .bind("userId", userId)
+                .map((row, metadata) -> RowMappers.userIdentityBinding(row))
+                .all();
+    }
+
+    /**
+     * 删除本地用户在指定渠道上的第三方身份绑定。
+     *
+     * @param userId Long 本地用户ID
+     * @param provider String 第三方认证渠道标识
+     * @return Mono<Long> 删除行数
+     */
+    public Mono<Long> deleteBinding(Long userId, String provider) {
+        return databaseClient.sql("""
+                        DELETE FROM user_identity_bindings
+                        WHERE user_id = :userId AND provider = :provider
+                        """)
+                .bind("userId", userId)
+                .bind("provider", provider)
+                .fetch()
+                .rowsUpdated();
+    }
+
+    /**
      * 更新第三方身份资料快照。
      *
      * @param bindingId Long 绑定记录ID
@@ -53,13 +89,13 @@ public class OAuth2IdentityRepository {
     public Mono<Void> updateBindingProfile(Long bindingId, ThirdPartyUserIdentity identity) {
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                         UPDATE user_identity_bindings
-                        SET provider_email = :providerEmail,
+                        SET provider_email = COALESCE(NULLIF(:providerEmail, ''), provider_email),
                             provider_nickname = :providerNickname,
                             provider_avatar = :providerAvatar,
                             updated_at = CURRENT_TIMESTAMP
                         WHERE id = :id
                         """)
-                .bind("providerEmail", identity.email())
+                .bind("providerEmail", identity.email() == null ? "" : identity.email())
                 .bind("providerNickname", identity.nickname())
                 .bind("id", bindingId);
         return R2dbcBindings.bindNullable(spec, "providerAvatar", nullableText(identity.avatar()), String.class)

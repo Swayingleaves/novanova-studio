@@ -488,6 +488,14 @@ public final class PersistenceDtos {
     }
 
     /**
+     * 保存画布项目响应
+     *
+     * @param revision Long 保存后的修订版本号
+     */
+    public record SaveProjectResponse(Long revision) {
+    }
+
+    /**
      * 画布项目响应
      *
      * @param project JSONObject 画布项目JSON
@@ -628,6 +636,19 @@ public final class PersistenceDtos {
     }
 
     /**
+     * 视频时间裁剪请求。
+     *
+     * @param storageKey String 原始视频媒体存储键
+     * @param trimStartMs Long 裁剪起始位置（毫秒）
+     * @param trimEndMs Long 裁剪结束位置（毫秒）
+     */
+    public record ClipVideoRequest(
+            @NotBlank(message = "business.mediaStorageKeyIsRequired") String storageKey,
+            @NotNull Long trimStartMs,
+            @NotNull Long trimEndMs) {
+    }
+
+    /**
      * 批量换取媒体读地址请求。
      *
      * @param storageKeys List&lt;String&gt; 媒体存储键列表
@@ -672,8 +693,19 @@ public final class PersistenceDtos {
      * @param bytes Long 文件大小
      * @param mimeType String MIME类型
      * @param uploadedAt String 上传时间
+     * @param readCheckStatus String 读取探测状态（passed/skipped）
+     * @param anonymousCheckStatus String 匿名读取探测状态（blocked/allowed/skipped）
+     * @param message String 连通性与权限探测说明
      */
-    public record ObjectStorageFile(String provider, String url, String key, String bucket, String region, Long bytes, String mimeType, String uploadedAt) {
+    public record ObjectStorageFile(String provider, String url, String key, String bucket, String region, Long bytes,
+                                    String mimeType, String uploadedAt, String readCheckStatus,
+                                    String anonymousCheckStatus, String message) {
+
+        /** 保持旧调用方 8 参数构造，普通上传不附带连通性探测诊断字段。 */
+        public ObjectStorageFile(String provider, String url, String key, String bucket, String region, Long bytes,
+                                 String mimeType, String uploadedAt) {
+            this(provider, url, key, bucket, region, bytes, mimeType, uploadedAt, null, null, null);
+        }
     }
 
     /**

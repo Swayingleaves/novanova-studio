@@ -302,6 +302,28 @@ export type OAuth2AuthorizationPreparation = {
     authorizationPath: string;
 };
 
+/** 首次第三方登录待绑定邮箱的账号摘要 */
+export type OAuth2PendingBindingInfo = {
+    providerId: string;
+    displayName: string;
+    nickname: string;
+    avatar: string;
+};
+
+/** 当前用户已关联的第三方账号摘要 */
+export type OAuth2LinkedIdentity = {
+    providerId: string;
+    displayName: string;
+    nickname: string;
+    avatar: string;
+    linkedAt: string;
+};
+
+/** 已关联第三方账号列表响应 */
+export type OAuth2LinkedIdentityListResponse = {
+    identities: OAuth2LinkedIdentity[];
+};
+
 export type InvitationInfo = {
     invitationCode: string;
 };
@@ -595,6 +617,8 @@ export type ServerCreditOrderStatus = {
     paymentMethod: string;
     status: "pending" | "processing" | "paid" | "closed" | string;
     paidAt: string | null;
+    productType?: "credit" | "image_pass" | string | null;
+    productName?: string | null;
 };
 
 export type ServerCreditOrderItem = {
@@ -606,6 +630,68 @@ export type ServerCreditOrderItem = {
     createdAt: string;
     expiresAt: string;
     paidAt: string | null;
+    productType?: "credit" | "image_pass" | string | null;
+    productName?: string | null;
+};
+
+export type ServerImagePassProduct = {
+    id: number;
+    name: string;
+    description: string;
+    priceAmount: string;
+    durationDays: number;
+    dailyLimit: number;
+    allowedModels: string[];
+    maxResolution: string | null;
+    bonusCredits: CreditAmount;
+    sortOrder: number;
+    enabled: boolean;
+};
+
+export type ServerImagePassProductList = {
+    products: ServerImagePassProduct[];
+};
+
+export type ServerUserImagePassStatus = {
+    hasActivePass: boolean;
+    passId: number | null;
+    productId: number | null;
+    productName: string | null;
+    dailyLimit: number;
+    usedToday: number;
+    remainingToday: number;
+    allowedModels: string[];
+    maxResolution: string | null;
+    startsAt: string | null;
+    expiresAt: string | null;
+    source: "purchase" | "admin_grant" | string | null;
+    usageDate: string | null;
+};
+
+export type ServerAdminUserImagePassItem = {
+    passId: number;
+    userId: number;
+    username: string;
+    nickname: string | null;
+    email: string;
+    productId: number;
+    productName: string;
+    dailyLimit: number;
+    usedToday: number;
+    allowedModels: string[];
+    maxResolution: string | null;
+    status: "active" | "expired" | "revoked" | string;
+    startsAt: string;
+    expiresAt: string;
+    source: "purchase" | "admin_grant" | string;
+    lastOrderNo: string | null;
+    remark: string | null;
+    createdAt: string;
+};
+
+export type ServerAdminUserImagePassList = {
+    items: ServerAdminUserImagePassItem[];
+    total: number;
 };
 
 export type ServerCreditOrderList = {
@@ -627,6 +713,7 @@ export type ServerUserCreditTransaction = {
     inputTokens?: number | null;
     outputTokens?: number | null;
     cachedTokens?: number | null;
+    cacheWriteTokens?: number | null;
     tokenEstimated?: boolean | null;
 };
 
@@ -733,6 +820,8 @@ export type ServerAdminRevenueRecord = {
     /** 到账后的余额快照，流水缺失时为空。 */
     balanceAfter: CreditAmount | null;
     paidAt: string;
+    productType?: "credit" | "image_pass" | string | null;
+    productName?: string | null;
 };
 
 export type ServerAdminRevenueRecordList = {
@@ -863,6 +952,18 @@ export function exchangeOAuth2LoginCode(loginCode: string) {
     return serverPost<AuthResponse>("/auth/oauth/exchangeLoginCode", { loginCode }, { auth: false });
 }
 
+export function getOAuth2PendingBinding(bindToken: string) {
+    return serverPost<OAuth2PendingBindingInfo>("/auth/oauth/getPendingBinding", { bindToken }, { auth: false });
+}
+
+export function sendOAuth2BindingEmailCode(input: { bindToken: string; email: string }) {
+    return serverPost("/auth/oauth/sendBindingEmailCode", input, { auth: false });
+}
+
+export function completeOAuth2EmailBinding(input: { bindToken: string; email: string; code: string }) {
+    return serverPost<AuthResponse>("/auth/oauth/completeEmailBinding", input, { auth: false });
+}
+
 export function logoutCurrentUser() {
     return serverPost("/auth/logout", {});
 }
@@ -885,6 +986,14 @@ export function completeCreationTour(version: number) {
 
 export function getCurrentUserInfo(options?: ServerRequestOptions) {
     return serverGet<ServerUserProfile>("/auth/userInfo", options);
+}
+
+export function listLinkedIdentities() {
+    return serverGet<OAuth2LinkedIdentityListResponse>("/auth/listLinkedIdentities");
+}
+
+export function unlinkIdentity(providerId: string) {
+    return serverPost("/auth/unlinkIdentity", { providerId });
 }
 
 export function getInvitationInfo() {
@@ -1513,7 +1622,7 @@ export async function getCanvasProject<T>(id: string) {
 }
 
 export function saveCanvasProject(project: unknown) {
-    return serverPost("/canvas/saveProject", { project });
+    return serverPost<{ revision?: number }>("/canvas/saveProject", { project });
 }
 
 export function deleteCanvasProjects(ids: string[]) {
@@ -1636,6 +1745,11 @@ export function uploadRemoteMediaToObjectStorage(storageKey: string) {
 /** 按起止毫秒裁剪已有音频媒体，生成独立的音频存储记录。 */
 export function clipAudioMedia(payload: { storageKey: string; trimStartMs: number; trimEndMs: number }) {
     return serverPost<ServerMediaInfo>("/media/clipAudio", payload);
+}
+
+/** 按起止毫秒裁剪已有视频媒体，生成独立的视频存储记录。 */
+export function clipVideoMedia(payload: { storageKey: string; trimStartMs: number; trimEndMs: number }) {
+    return serverPost<ServerMediaInfo>("/media/clipVideo", payload);
 }
 
 export function deleteServerMedia(storageKeys: string[]) {
@@ -1943,6 +2057,86 @@ export function updateAdminCreditProduct(input: { id: number; credits: CreditAmo
 
 export function updateAdminCreditProductStatus(id: number, enabled: boolean) {
     return serverPost<ServerCreditProduct>("/config/creditProduct/updateCreditProductStatus", { id, enabled }, { scope: "platform" });
+}
+
+export function listImagePassProducts() {
+    return serverGet<ServerImagePassProductList>("/payment/imagePass/listProducts", { scope: "platform" });
+}
+
+export function getMyImagePass(signal?: AbortSignal) {
+    return serverGet<ServerUserImagePassStatus>("/payment/imagePass/getMyPass", { scope: "platform", signal });
+}
+
+export function createImagePassOrder(input: { productId: number; paymentMethod: string }) {
+    return serverPost<ServerCreateCreditOrderResponse>("/payment/imagePass/createOrder", input, { scope: "platform" });
+}
+
+export function listAdminImagePassProducts() {
+    return serverGet<ServerImagePassProduct[]>("/admin/imagePass/listProducts", { scope: "platform" });
+}
+
+export function createAdminImagePassProduct(input: {
+    name: string;
+    description: string;
+    priceAmount: string;
+    durationDays: number;
+    dailyLimit: number;
+    allowedModels: string[];
+    maxResolution: string | null;
+    bonusCredits: CreditAmount;
+    sortOrder: number;
+    enabled: boolean;
+}) {
+    return serverPost<ServerImagePassProduct>("/admin/imagePass/createProduct", input, { scope: "platform" });
+}
+
+export function updateAdminImagePassProduct(input: {
+    id: number;
+    name: string;
+    description: string;
+    priceAmount: string;
+    durationDays: number;
+    dailyLimit: number;
+    allowedModels: string[];
+    maxResolution: string | null;
+    bonusCredits: CreditAmount;
+    sortOrder: number;
+    enabled: boolean;
+}) {
+    return serverPost<ServerImagePassProduct>("/admin/imagePass/updateProduct", input, { scope: "platform" });
+}
+
+export function updateAdminImagePassProductStatus(id: number, enabled: boolean) {
+    return serverPost<ServerImagePassProduct>("/admin/imagePass/updateProductStatus", { id, enabled }, { scope: "platform" });
+}
+
+export function listAdminUserImagePasses(params: {
+    userId?: number;
+    status?: string;
+    keyword?: string;
+    page?: number;
+    pageSize?: number;
+}) {
+    const query = new URLSearchParams({
+        page: String(params.page ?? 1),
+        pageSize: String(params.pageSize ?? 20),
+    });
+    if (params.userId !== undefined) query.set("userId", String(params.userId));
+    if (params.status) query.set("status", params.status);
+    if (params.keyword?.trim()) query.set("keyword", params.keyword.trim());
+    return serverGet<ServerAdminUserImagePassList>(`/admin/imagePass/listUserPasses?${query}`, { scope: "platform" });
+}
+
+export function grantAdminUserImagePass(input: { userId: number; productId: number; durationDays?: number | null; remark?: string | null }) {
+    return serverPost<ServerAdminUserImagePassItem>("/admin/imagePass/grantUserPass", input, { scope: "platform" });
+}
+
+export function extendAdminUserImagePass(input: { passId: number; extraDays: number; remark?: string | null }) {
+    return serverPost<ServerAdminUserImagePassItem>("/admin/imagePass/extendUserPass", input, { scope: "platform" });
+}
+
+export function revokeAdminUserImagePass(input: { passId: number; remark?: string | null }) {
+    return serverPost<ServerAdminUserImagePassItem>("/admin/imagePass/revokeUserPass", input, { scope: "platform" });
 }
 
 export function getInvitationRewardSettings() {
@@ -2329,9 +2523,8 @@ function ensureAiTaskEventSource() {
     const creditPromptScope = useInsufficientCreditsStore.getState().scope;
     aiTaskEventSource = source;
     source.addEventListener("wallet-change", () => {
-        void import("./team")
-            .then((module) => module.getWalletBalances())
-            .then((wallets) => useTeamStore.getState().setWallets(wallets))
+        void import("@/features/credits/refresh-wallets")
+            .then((module) => module.refreshCreditWallets({ force: true }))
             .catch((error) => console.error("刷新积分钱包失败", error));
     });
     source.addEventListener("task", (event) => {

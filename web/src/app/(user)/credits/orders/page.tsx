@@ -1,6 +1,6 @@
 "use client";
 
-import { creditText } from "@/shared/lib/credit-amounts";
+import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 
 import { useTranslation } from "@/features/locale/use-translation";
 
@@ -71,11 +71,20 @@ export default function CreditOrdersPage() {
             ),
         },
         {
-            title: translate("credits.creditsUnit"),
-            dataIndex: "credits",
-            width: 120,
-            align: "right",
-            render: (credits: ServerCreditOrderItem["credits"]) => <span className="font-medium tabular-nums text-[var(--studio-ink)]">{creditText(credits)}</span>,
+            title: "商品内容",
+            key: "productContent",
+            width: 180,
+            render: (_, record) =>
+                record.productType === "image_pass" ? (
+                    <span className="font-medium text-[var(--studio-ink)]">
+                        {record.productName || "生图畅享卡"}
+                        {creditAmount(record.credits || 0).greaterThan(0) ? `（+${creditText(record.credits)} 积分）` : ""}
+                    </span>
+                ) : (
+                    <span className="font-medium tabular-nums text-[var(--studio-ink)]">
+                        {creditText(record.credits)} {translate("credits.creditsUnit")}
+                    </span>
+                ),
         },
         {
             title: translate("credits.price"),

@@ -1,10 +1,12 @@
 package com.novanovastudio.controller;
 
 import com.novanovastudio.common.ApiResponse;
+import com.novanovastudio.dto.OAuth2Dtos;
 import com.novanovastudio.dto.UserDtos;
 import com.novanovastudio.security.AuthenticationRateLimitService;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.service.OnlineUserService;
+import com.novanovastudio.service.ThirdPartyAuthenticationService;
 import com.novanovastudio.service.UserService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -38,6 +40,9 @@ public class AuthController {
 
     /** 在线用户统计服务 */
     private final OnlineUserService onlineUserService;
+
+    /** 第三方账号认证服务 */
+    private final ThirdPartyAuthenticationService thirdPartyAuthenticationService;
 
     /**
      * 发送邮箱验证码
@@ -165,6 +170,31 @@ public class AuthController {
     @GetMapping("/userInfo")
     public Mono<ApiResponse<UserDtos.UserProfile>> userInfo() {
         return userService.userInfo().map(ApiResponse::ok);
+    }
+
+    /**
+     * 查询当前登录用户已关联的第三方账号。
+     *
+     * @return Mono<ApiResponse<OAuth2Dtos.LinkedIdentityListResponse>> 已关联第三方账号列表
+     */
+    @GetMapping("/listLinkedIdentities")
+    public Mono<ApiResponse<OAuth2Dtos.LinkedIdentityListResponse>> listLinkedIdentities() {
+        return currentUserProvider.currentUserId()
+                .flatMap(thirdPartyAuthenticationService::listLinkedIdentities)
+                .map(ApiResponse::ok);
+    }
+
+    /**
+     * 解除当前登录用户已关联的第三方账号。
+     *
+     * @param request UnlinkIdentityRequest 解除关联请求
+     * @return Mono<ApiResponse<String>> 操作响应
+     */
+    @PostMapping("/unlinkIdentity")
+    public Mono<ApiResponse<String>> unlinkIdentity(@Valid @RequestBody OAuth2Dtos.UnlinkIdentityRequest request) {
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> thirdPartyAuthenticationService.unlinkIdentity(userId, request.providerId()))
+                .thenReturn(ApiResponse.ok("ok"));
     }
 
     /**

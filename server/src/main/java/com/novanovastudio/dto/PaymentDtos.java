@@ -157,6 +157,8 @@ public final class PaymentDtos {
      * @param paymentMethod String 支付方式
      * @param status String 订单状态
      * @param paidAt String 支付完成时间
+     * @param productType String 商品类型：credit / image_pass
+     * @param productName String 商品名称
      */
     public record CreditOrderStatusResponse(String orderNo,
                                             @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits,
@@ -164,7 +166,14 @@ public final class PaymentDtos {
                                             String priceAmount,
                                             String paymentMethod,
                                             String status,
-                                            String paidAt) {
+                                            String paidAt,
+                                            String productType,
+                                            String productName) {
+        /** 兼容不包含商品类型与名称的七参数构造器。 */
+        public CreditOrderStatusResponse(String orderNo, BigDecimal credits, BigDecimal bonusCredits,
+                                         String priceAmount, String paymentMethod, String status, String paidAt) {
+            this(orderNo, credits, bonusCredits, priceAmount, paymentMethod, status, paidAt, "credit", null);
+        }
     }
 
     /**
@@ -178,6 +187,8 @@ public final class PaymentDtos {
      * @param createdAt OffsetDateTime 下单时间
      * @param expiresAt OffsetDateTime 支付截止时间
      * @param paidAt OffsetDateTime 支付完成时间
+     * @param productType String 商品类型：credit / image_pass
+     * @param productName String 商品名称
      */
     public record CreditOrderItem(String orderNo,
                                   @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits,
@@ -186,7 +197,14 @@ public final class PaymentDtos {
                                   String status,
                                   OffsetDateTime createdAt,
                                   OffsetDateTime expiresAt,
-                                  OffsetDateTime paidAt) {
+                                  OffsetDateTime paidAt,
+                                  String productType,
+                                  String productName) {
+        /** 兼容不包含商品类型与名称的八参数构造器。 */
+        public CreditOrderItem(String orderNo, BigDecimal credits, String priceAmount, String paymentMethod,
+                               String status, OffsetDateTime createdAt, OffsetDateTime expiresAt, OffsetDateTime paidAt) {
+            this(orderNo, credits, priceAmount, paymentMethod, status, createdAt, expiresAt, paidAt, "credit", null);
+        }
     }
 
     /**

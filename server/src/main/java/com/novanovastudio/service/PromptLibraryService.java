@@ -165,7 +165,7 @@ public class PromptLibraryService {
         record.setPromptContent(normalizedPrompt);
         record.setCategory(normalizedCategory);
         record.setTags(normalizeTags(tags));
-        record.setCoverUrl(normalizeText(coverUrl));
+        record.setCoverUrl(normalizeCoverUrl(coverUrl));
         record.setPreviewContent(normalizeText(preview));
         record.setSourceUrl(normalizeText(sourceUrl));
         record.setStatus(normalizeStatus(status));
@@ -236,6 +236,27 @@ public class PromptLibraryService {
     }
 
     /**
+     * 规范封面地址并过滤语言/状态徽章等非预览图片链接。
+     *
+     * @param coverUrl String 封面地址
+     * @return String 过滤后的封面地址
+     */
+    private String normalizeCoverUrl(String coverUrl) {
+        String normalized = normalizeText(coverUrl);
+        if (normalized.isEmpty()) {
+            return "";
+        }
+        String lower = normalized.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("img.shields.io")
+                || lower.contains("shields.io/badge")
+                || lower.contains("badgen.net")
+                || lower.contains("badge.fury.io")) {
+            return "";
+        }
+        return normalized;
+    }
+
+    /**
      * 转换提示词记录为响应条目，封面和来源地址按预览用途现签。
      *
      * @param record PromptRecord 提示词记录
@@ -243,7 +264,7 @@ public class PromptLibraryService {
      */
     private Mono<PromptLibraryDtos.PromptItem> toItem(PromptLibraryRecords.PromptRecord record) {
         return Mono.zip(
-                        mediaAccessService.signUrl(normalizeText(record.getCoverUrl()), MediaAccessService.Purpose.PREVIEW),
+                        mediaAccessService.signUrl(normalizeCoverUrl(record.getCoverUrl()), MediaAccessService.Purpose.PREVIEW),
                         mediaAccessService.signUrl(normalizeText(record.getSourceUrl()), MediaAccessService.Purpose.PREVIEW))
                 .map(urls -> new PromptLibraryDtos.PromptItem(
                         record.getId(),

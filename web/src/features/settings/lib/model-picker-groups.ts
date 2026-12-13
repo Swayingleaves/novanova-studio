@@ -1,8 +1,20 @@
-import { modelOptionChannel, type AiConfig, type ModelCapability, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
+import {
+    modelOptionChannel,
+    modelOptionName,
+    resolveModelRequestConfig,
+    type AiConfig,
+    type ModelCapability,
+    type VideoGenerationMode,
+} from "@/features/settings/stores/use-config-store";
+import {
+    MODEL_ICON_MONOCHROME_KEYS,
+    MODEL_ICON_OPTIONS,
+    resolveModelIconByKey,
+} from "@/features/settings/components/model-icon";
 import { SEEDANCE_REFERENCE_LIMITS } from "@/features/generation/lib/seedance-video";
 import { resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
 import { creditAmount, creditText, type CreditAmount } from "@/shared/lib/credit-amounts";
-import { formatOffPeakScheduleSummary, formatTextBillingRate, hasPositiveTextBillingRate, resolveActiveTextBillingRate } from "@/shared/lib/token-billing";
+import { formatContextWindowTokens, formatOffPeakScheduleSummary, formatTextBillingRate, hasPositiveTextBillingRate, resolveActiveTextBillingRate } from "@/shared/lib/token-billing";
 
 export type ModelChannelGroup = {
     channelId: string;
@@ -51,6 +63,254 @@ export function resolveActiveChannelId(
     return matched?.channelId || groups[0].channelId;
 }
 
+export type ModelPickerGroupMode = "channel" | "model";
+
+export type ModelFamilyGroup = {
+    familyId: string;
+    familyName: string;
+    iconPath: string;
+    monochrome: boolean;
+    models: string[];
+};
+
+type ModelFamilyRule = {
+    familyId: string;
+    familyName: string;
+    iconKey?: string;
+    iconPath?: string;
+    monochrome?: boolean;
+    matches: (name: string, apiFormat?: string) => boolean;
+};
+
+const MODEL_FAMILY_RULES: readonly ModelFamilyRule[] = [
+    {
+        familyId: "seedance",
+        familyName: "Seedance",
+        iconPath: "/icons/bytedance.svg",
+        matches: (name, apiFormat) => apiFormat === "seedance" || name.includes("seedance"),
+    },
+    {
+        familyId: "minimax",
+        familyName: "MiniMax",
+        iconPath: "/icons/minimax.svg",
+        matches: (name, apiFormat) => apiFormat === "minimax" || name.includes("minimax") || name.includes("hailuo"),
+    },
+    {
+        familyId: "kling",
+        familyName: "Kling",
+        iconPath: "/icons/kling.svg",
+        matches: (name) => name.includes("kling"),
+    },
+    {
+        familyId: "vidu",
+        familyName: "Vidu",
+        iconPath: "/icons/vidu.svg",
+        matches: (name) => name.includes("vidu"),
+    },
+    {
+        familyId: "wan",
+        familyName: "Wan",
+        iconPath: "/icons/qwen.svg",
+        matches: (name) =>
+            name.includes("happywan") || /(?:^|[^a-z0-9])wan(?:x)?(?=$|[^a-z0-9]|\d)/.test(name),
+    },
+    {
+        familyId: "magi",
+        familyName: "MAGI",
+        iconPath: "/icons/sandai-color.svg",
+        monochrome: true,
+        matches: (name) =>
+            name.includes("sandai")
+            || /(?:^|[^a-z0-9])sand[-.]ai(?=$|[^a-z0-9])/.test(name)
+            || /(?:^|[^a-z0-9])magi(?=$|[^a-z0-9]|\d)/.test(name),
+    },
+    {
+        familyId: "muse",
+        familyName: "Muse",
+        iconPath: "/icons/meta-color.svg",
+        matches: (name) => /(?:^|[^a-z0-9])muse(?=$|[^a-z0-9]|\d)/.test(name),
+    },
+    {
+        familyId: "sora",
+        familyName: "Sora",
+        iconKey: "sora",
+        matches: (name) => /(?:^|[^a-z0-9])sora(?=$|[^a-z0-9]|\d)/.test(name),
+    },
+    {
+        familyId: "veo",
+        familyName: "Veo",
+        iconPath: "/icons/gemini.svg",
+        matches: (name) => /(?:^|[^a-z0-9])veo(?=$|[^a-z0-9]|\d)/.test(name),
+    },
+    {
+        familyId: "flux",
+        familyName: "Flux",
+        iconKey: "flux",
+        matches: (name) => /(?:^|[^a-z0-9])flux(?=$|[^a-z0-9]|\d)/.test(name),
+    },
+    {
+        familyId: "gpt",
+        familyName: "GPT",
+        iconPath: "/icons/openai.svg",
+        monochrome: true,
+        matches: (name) => name.includes("gpt") || name.includes("openai") || name.includes("dall-e") || name.includes("dalle"),
+    },
+    {
+        familyId: "claude",
+        familyName: "Claude",
+        iconPath: "/icons/claude.svg",
+        matches: (name) => name.includes("claude") || name.includes("anthropic"),
+    },
+    {
+        familyId: "gemini",
+        familyName: "Gemini",
+        iconPath: "/icons/gemini.svg",
+        matches: (name) => name.includes("gemini") || name.includes("imagen") || name.includes("banana"),
+    },
+    {
+        familyId: "deepseek",
+        familyName: "DeepSeek",
+        iconPath: "/icons/deepseek.svg",
+        matches: (name) => name.includes("deepseek"),
+    },
+    {
+        familyId: "qwen",
+        familyName: "Qwen",
+        iconPath: "/icons/qwen.svg",
+        matches: (name, apiFormat) => apiFormat === "dashscope" || name.includes("qwen"),
+    },
+    {
+        familyId: "glm",
+        familyName: "GLM",
+        iconPath: "/icons/glm.svg",
+        matches: (name) => name.includes("glm"),
+    },
+    {
+        familyId: "grok",
+        familyName: "Grok",
+        iconPath: "/icons/grok.svg",
+        monochrome: true,
+        matches: (name) => name.includes("grok"),
+    },
+    {
+        familyId: "runway",
+        familyName: "Runway",
+        iconKey: "runway",
+        matches: (name) => name.includes("runway") || /(?:^|[^a-z0-9])gen[-_]?[34](?=$|[^a-z0-9])/.test(name),
+    },
+    {
+        familyId: "luma",
+        familyName: "Luma",
+        iconKey: "luma",
+        matches: (name) => name.includes("luma") || /(?:^|[^a-z0-9])ray[-_]?\d+(?=$|[^a-z0-9])/.test(name),
+    },
+    {
+        familyId: "pika",
+        familyName: "Pika",
+        iconKey: "pika",
+        matches: (name) => /(?:^|[^a-z0-9])pika(?=$|[^a-z0-9]|\d)/.test(name),
+    },
+    {
+        familyId: "agnes",
+        familyName: "Agnes",
+        iconPath: "/icons/agnes.svg",
+        matches: (name, apiFormat) => apiFormat === "agnes" || name.includes("agnes"),
+    },
+];
+
+const OTHER_MODEL_FAMILY_ID = "__other__";
+
+/**
+ * 解析单个模型所属的聚合系列（结合模型真实名、展示名、渠道协议与自定义品牌图标）。
+ */
+export function resolveModelFamily(
+    model: string,
+    config: Partial<Pick<AiConfig, "channels" | "modelDisplayNames" | "modelIcons">>,
+    fallbackName = "其他",
+): Omit<ModelFamilyGroup, "models"> {
+    const trimmed = model.trim();
+    const rawName = modelOptionName(trimmed).toLowerCase();
+    const displayName = (config.modelDisplayNames?.[trimmed] || "").toLowerCase();
+    const combinedName = displayName && displayName !== rawName ? `${rawName} ${displayName}` : rawName;
+    const apiFormat = trimmed ? resolveModelRequestConfig(config as AiConfig, trimmed).apiFormat : undefined;
+
+    for (const rule of MODEL_FAMILY_RULES) {
+        if (rule.matches(combinedName, apiFormat)) {
+            const iconPath = rule.iconPath || (rule.iconKey ? resolveModelIconByKey(rule.iconKey) : "");
+            const monochrome = Boolean(rule.monochrome || (rule.iconKey && MODEL_ICON_MONOCHROME_KEYS.has(rule.iconKey)));
+            return {
+                familyId: rule.familyId,
+                familyName: rule.familyName,
+                iconPath,
+                monochrome,
+            };
+        }
+    }
+
+    const configuredIconKey = config.modelIcons?.[trimmed];
+    if (configuredIconKey && configuredIconKey !== "clapperboard") {
+        const option = MODEL_ICON_OPTIONS.find((item) => item.value === configuredIconKey);
+        if (option && option.path) {
+            return {
+                familyId: `icon:${option.value}`,
+                familyName: option.label,
+                iconPath: option.path,
+                monochrome: MODEL_ICON_MONOCHROME_KEYS.has(option.value),
+            };
+        }
+    }
+
+    return {
+        familyId: OTHER_MODEL_FAMILY_ID,
+        familyName: fallbackName,
+        iconPath: "",
+        monochrome: false,
+    };
+}
+
+/**
+ * 将模型选项按模型系列/品牌聚合，保留首次出现顺序，并将未归类的「其他」置底。
+ */
+export function groupModelOptionsByModelFamily(
+    options: string[],
+    config: Partial<Pick<AiConfig, "channels" | "modelDisplayNames" | "modelIcons">>,
+    fallbackName = "其他",
+): ModelFamilyGroup[] {
+    const groups = new Map<string, ModelFamilyGroup>();
+    for (const model of options) {
+        const family = resolveModelFamily(model, config, fallbackName);
+        const existing = groups.get(family.familyId);
+        if (existing) {
+            existing.models.push(model);
+        } else {
+            groups.set(family.familyId, { ...family, models: [model] });
+        }
+    }
+    const list = [...groups.values()];
+    const otherIndex = list.findIndex((item) => item.familyId === OTHER_MODEL_FAMILY_ID);
+    if (otherIndex >= 0 && otherIndex < list.length - 1) {
+        const [otherGroup] = list.splice(otherIndex, 1);
+        list.push(otherGroup);
+    }
+    return list;
+}
+
+/**
+ * 计算按模型聚合视图下的当前激活系列：优先悬停/点击，其次当前选中模型所属系列，最后回退首个系列。
+ */
+export function resolveActiveModelFamilyId(
+    groups: ModelFamilyGroup[],
+    currentModel: string,
+    preferredFamilyId?: string | null,
+): string {
+    if (!groups.length) return "";
+    if (preferredFamilyId && groups.some((group) => group.familyId === preferredFamilyId)) {
+        return preferredFamilyId;
+    }
+    const matched = currentModel ? groups.find((group) => group.models.includes(currentModel)) : undefined;
+    return matched?.familyId || groups[0].familyId;
+}
+
 export type ModelSuccessRateTone = "green" | "yellow" | "red";
 
 /** 根据 0-100 成功率区间映射绿/黄/红三色指示灯（>=80 绿，50-79 黄，<50 红）。 */
@@ -83,7 +343,7 @@ function parseValidCreditAmount(value: CreditAmount | null | undefined) {
  * 解析模型在选择器中的价格展示文案，支持图片分辨率分档、视频模式/分辨率分档以及按次/按秒计费。
  */
 export function resolveModelOptionPrice(
-    config: Pick<AiConfig, "modelCosts" | "videoModelBillingConfigurations">,
+    config: Partial<Pick<AiConfig, "modelCosts" | "videoModelBillingConfigurations">>,
     model: string,
     capability?: ModelCapability,
 ): ModelOptionPriceBadge | null {
@@ -144,19 +404,28 @@ export function resolveModelOptionPrice(
     // 3. 文本模型：按每百万 Token 费率展示，未配置或单价全为 0 时显示免费；开启分时段计费时展示当前时段单价。
     if (effectiveType === "text") {
         const textBilling = costEntry?.textBillingConfiguration;
+        const contextLabel = textBilling?.maxContextWindowTokens
+            ? formatContextWindowTokens(textBilling.maxContextWindowTokens)
+            : "";
+        const contextSummary = contextLabel ? `最大上下文 ${contextLabel} · ` : "";
         if (!hasPositiveTextBillingRate(textBilling) || !textBilling) {
-            return { label: "免费", title: "免费使用（0 积分）", isFree: true };
+            return {
+                label: "免费",
+                title: contextSummary ? `${contextSummary}免费使用（0 积分）` : "免费使用（0 积分）",
+                isFree: true,
+            };
         }
-        const activeRate = resolveActiveTextBillingRate(textBilling);
+        const activeRate = resolveActiveTextBillingRate(textBilling, new Date(), 0);
         const inText = creditText(activeRate.inputCreditsPerMillion || 0);
         const outText = creditText(activeRate.outputCreditsPerMillion || 0);
         const periodLabel = activeRate.period === "peak" ? "高峰 " : activeRate.period === "off_peak" ? "空闲 " : "";
+        const hasTiers = Boolean(textBilling.inputLengthTiers?.some((tier) => tier && tier.minInputTokens > 0));
         const scheduleSummary = textBilling.offPeakPricing?.enabled
             ? ` · ${formatOffPeakScheduleSummary(textBilling.offPeakPricing)}`
             : "";
         return {
-            label: `${periodLabel}${inText}/${outText} · 1M${periodLabel ? "" : " Token"}`,
-            title: `${formatTextBillingRate(textBilling)}（按实际消耗实时结算${scheduleSummary}）`,
+            label: `${periodLabel}${inText}/${outText} · 1M${hasTiers ? " 起" : periodLabel ? "" : " Token"}`,
+            title: `${contextSummary}${formatTextBillingRate(textBilling)}（按实际消耗实时结算${scheduleSummary}）`,
             isFree: false,
         };
     }
@@ -208,20 +477,52 @@ export type ModelOptionSpecs = {
     maxVideoCount: number;
     /** 支持输入的最大音频数量 */
     maxAudioCount: number;
+    /** 文本模型最大上下文窗口标签，如 "上下文 1M" */
+    contextWindowLabel?: string | null;
+    /** 文本模型输入长度阶梯定价提示，如 ">272K 阶梯价" */
+    inputTierHint?: string | null;
 };
 
 const BUILTIN_VIDEO_MAX_AUDIO_COUNT = 3;
 
 /**
- * 解析模型在选择器中的规格能力摘要：最大时长以及支持输入的图片、视频、音频数量上限。
+ * 解析模型在选择器中的规格能力摘要：视频模型展示时长与媒体输入上限；文本模型展示上下文窗口与阶梯价提示。
  */
 export function resolveModelOptionSpecs(
-    config: Pick<AiConfig, "videoModelBillingConfigurations">,
+    config: Partial<Pick<AiConfig, "videoModelBillingConfigurations" | "modelCosts">>,
     model: string,
     capability?: ModelCapability,
 ): ModelOptionSpecs | null {
     const trimmed = model.trim();
     if (!trimmed) return null;
+
+    if (capability === "text") {
+        const costEntry =
+            config.modelCosts?.find((item) => item.model === trimmed && item.taskType === "text")
+            || config.modelCosts?.find((item) => item.model === trimmed);
+        const textBilling = costEntry?.textBillingConfiguration;
+        const contextLabel = textBilling?.maxContextWindowTokens
+            ? formatContextWindowTokens(textBilling.maxContextWindowTokens)
+            : "";
+        const tiers = (textBilling?.inputLengthTiers || [])
+            .filter((tier) => tier && Number(tier.minInputTokens) > 0)
+            .sort((a, b) => a.minInputTokens - b.minInputTokens);
+        const firstTierLabel = tiers.length ? formatContextWindowTokens(tiers[0].minInputTokens) : "";
+        if (!contextLabel && !firstTierLabel) {
+            return null;
+        }
+        return {
+            maxDurationLabel: null,
+            maxImageCount: 0,
+            maxVideoCount: 0,
+            maxAudioCount: 0,
+            contextWindowLabel: contextLabel ? `上下文 ${contextLabel}` : null,
+            inputTierHint: firstTierLabel
+                ? (tiers.length > 1 ? `>${firstTierLabel} 等${tiers.length}档阶梯` : `>${firstTierLabel} 阶梯价`)
+                : null,
+        };
+    }
+
     if (capability && capability !== "video") return null;
 
     const entry = config.videoModelBillingConfigurations?.find((item) => item.model === trimmed);

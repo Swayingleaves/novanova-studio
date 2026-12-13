@@ -8,7 +8,7 @@ export interface CanvasDocumentSaveScheduler {
 
 interface CreateCanvasDocumentSaveSchedulerOptions {
     delayMilliseconds: number;
-    saveDocument: (document: CanvasDocument) => Promise<void>;
+    saveDocument: (document: CanvasDocument) => Promise<{ revision?: number } | void>;
     onError: (documentId: string, error: unknown) => void;
 }
 
@@ -29,7 +29,9 @@ export function createCanvasDocumentSaveScheduler(options: CreateCanvasDocumentS
         const previousSave = activeSaves.get(documentId) || Promise.resolve();
         const currentSave = previousSave
             .catch(() => undefined)
-            .then(() => options.saveDocument(document))
+            .then(async () => {
+                await options.saveDocument(document);
+            })
             .catch((error) => { options.onError(documentId, error); if (propagateError) throw error; })
             .finally(() => {
                 if (activeSaves.get(documentId) === currentSave) activeSaves.delete(documentId);

@@ -1,9 +1,13 @@
 package com.novanovastudio.config;
 
+import com.novanovastudio.security.oauth2.DouyinOAuth2Client;
+import com.novanovastudio.security.oauth2.DouyinOAuth2Provider;
 import com.novanovastudio.security.oauth2.OAuth2LoginFailureHandler;
 import com.novanovastudio.security.oauth2.OAuth2LoginSuccessHandler;
 import com.novanovastudio.security.oauth2.NonPersistentReactiveOidcSessionRegistry;
 import com.novanovastudio.security.oauth2.NonPersistentServerOAuth2AuthorizedClientRepository;
+import com.novanovastudio.security.oauth2.WeChatOAuth2Client;
+import com.novanovastudio.security.oauth2.WeChatOAuth2Provider;
 import java.util.Arrays;
 import java.util.List;
 import org.springframework.context.annotation.Bean;
@@ -12,9 +16,18 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.web.server.ServerHttpSecurity;
+import org.springframework.security.oauth2.client.endpoint.OAuth2AuthorizationCodeGrantRequest;
+import org.springframework.security.oauth2.client.endpoint.ReactiveOAuth2AccessTokenResponseClient;
+import org.springframework.security.oauth2.client.endpoint.WebClientReactiveAuthorizationCodeTokenResponseClient;
 import org.springframework.security.oauth2.client.registration.ReactiveClientRegistrationRepository;
+import org.springframework.security.oauth2.client.userinfo.DefaultReactiveOAuth2UserService;
+import org.springframework.security.oauth2.client.userinfo.OAuth2UserRequest;
+import org.springframework.security.oauth2.client.userinfo.ReactiveOAuth2UserService;
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestCustomizers;
 import org.springframework.security.oauth2.client.web.server.DefaultServerOAuth2AuthorizationRequestResolver;
+import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest;
+import org.springframework.security.oauth2.core.endpoint.OAuth2ParameterNames;
+import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.security.web.server.SecurityWebFilterChain;
 import org.springframework.security.web.server.context.NoOpServerSecurityContextRepository;
 import org.springframework.security.web.server.util.matcher.PathPatternParserServerWebExchangeMatcher;
@@ -56,6 +69,8 @@ public class SecurityConfiguration {
      * @param failureHandler OAuth2LoginFailureHandler OAuth2认证失败处理器
      * @param authorizedClientRepository NonPersistentServerOAuth2AuthorizedClientRepository 非持久化授权客户端仓储
      * @param oidcSessionRegistry NonPersistentReactiveOidcSessionRegistry 非持久化OpenID Connect会话注册表
+     * @param douyinOAuth2Client DouyinOAuth2Client 抖音非标OAuth2客户端
+     * @param weChatOAuth2Client WeChatOAuth2Client 微信非标OAuth2客户端
      * @return SecurityWebFilterChain 安全过滤器链
      */
     @Bean
@@ -64,7 +79,9 @@ public class SecurityConfiguration {
                                                           OAuth2LoginSuccessHandler successHandler,
                                                           OAuth2LoginFailureHandler failureHandler,
                                                           NonPersistentServerOAuth2AuthorizedClientRepository authorizedClientRepository,
-                                                          NonPersistentReactiveOidcSessionRegistry oidcSessionRegistry) {
+                                                          NonPersistentReactiveOidcSessionRegistry oidcSessionRegistry,
+                                                          DouyinOAuth2Client douyinOAuth2Client,
+                                                          WeChatOAuth2Client weChatOAuth2Client) {
         // 关闭跨站请求伪造防护并禁用表单登录，接口鉴权由自定义Token过滤器负责。
         http.csrf(ServerHttpSecurity.CsrfSpec::disable)
                 .cors(cors -> {
@@ -78,8 +95,56 @@ public class SecurityConfiguration {
                         .pathMatchers("/api/v1/health", "/api/v1/auth/sendEmailCode", "/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/auth/requestPasswordReset", "/api/v1/auth/resetPassword", "/api/v1/auth/oauth/**", "/api/v1/oauth/authorize", "/api/v1/oauth/token", "/api/v1/oauth/register", "/api/v1/oauth/getAuthorizationRequest", "/.well-known/**", "/mcp", "/swagger/**", "/swagger-ui/**", "/v3/api-docs/**", "/actuator/health").permitAll()
                         .anyExchange().permitAll());
 
-        configureOAuth2Login(http, clientRegistrationRepository, successHandler, failureHandler, authorizedClientRepository, oidcSessionRegistry);
+        configureOAuth2Login(http, clientRegistrationRepository, successHandler, failureHandler, authorizedClientRepository, oidcSessionRegistry, douyinOAuth2Client, weChatOAuth2Client);
         return http.build();
+    }
+
+    /**
+     * 创建支持抖音与微信非标令牌接口的响应式 OAuth2 令牌客户端。
+     *
+     * @param douyinOAuth2Client DouyinOAuth2Client 抖音非标OAuth2客户端
+     * @param weChatOAuth2Client WeChatOAuth2Client 微信非标OAuth2客户端
+     * @return ReactiveOAuth2AccessTokenResponseClient 响应式OAuth2令牌响应客户端
+     */
+    @Bean
+    public ReactiveOAuth2AccessTokenResponseClient<OAuth2AuthorizationCodeGrantRequest> reactiveOAuth2AccessTokenResponseClient(
+            DouyinOAuth2Client douyinOAuth2Client,
+            WeChatOAuth2Client weChatOAuth2Client) {
+        WebClientReactiveAuthorizationCodeTokenResponseClient defaultClient = new WebClientReactiveAuthorizationCodeTokenResponseClient();
+        return grantRequest -> {
+            String registrationId = grantRequest.getClientRegistration().getRegistrationId();
+            if (DouyinOAuth2Provider.PROVIDER_ID.equals(registrationId)) {
+                return douyinOAuth2Client.exchangeAccessToken(grantRequest);
+            }
+            if (WeChatOAuth2Provider.PROVIDER_ID.equals(registrationId)) {
+                return weChatOAuth2Client.exchangeAccessToken(grantRequest);
+            }
+            return defaultClient.getTokenResponse(grantRequest);
+        };
+    }
+
+    /**
+     * 创建支持抖音与微信非标用户信息接口的响应式 OAuth2 用户服务。
+     *
+     * @param douyinOAuth2Client DouyinOAuth2Client 抖音非标OAuth2客户端
+     * @param weChatOAuth2Client WeChatOAuth2Client 微信非标OAuth2客户端
+     * @return ReactiveOAuth2UserService 响应式OAuth2用户服务
+     */
+    @Bean
+    public ReactiveOAuth2UserService<OAuth2UserRequest, OAuth2User> reactiveOAuth2UserService(
+            DouyinOAuth2Client douyinOAuth2Client,
+            WeChatOAuth2Client weChatOAuth2Client) {
+        DefaultReactiveOAuth2UserService defaultService = new DefaultReactiveOAuth2UserService();
+        return userRequest -> {
+            String registrationId = userRequest.getClientRegistration().getRegistrationId();
+            if (DouyinOAuth2Provider.PROVIDER_ID.equals(registrationId)) {
+                return douyinOAuth2Client.loadUser(userRequest);
+            }
+            if (WeChatOAuth2Provider.PROVIDER_ID.equals(registrationId)) {
+                return weChatOAuth2Client.loadUser(userRequest);
+            }
+            return defaultService.loadUser(userRequest);
+        };
     }
 
     /**
@@ -91,18 +156,44 @@ public class SecurityConfiguration {
      * @param failureHandler OAuth2LoginFailureHandler OAuth2认证失败处理器
      * @param authorizedClientRepository NonPersistentServerOAuth2AuthorizedClientRepository 非持久化授权客户端仓储
      * @param oidcSessionRegistry NonPersistentReactiveOidcSessionRegistry 非持久化OpenID Connect会话注册表
+     * @param douyinOAuth2Client DouyinOAuth2Client 抖音非标OAuth2客户端
+     * @param weChatOAuth2Client WeChatOAuth2Client 微信非标OAuth2客户端
      */
     private void configureOAuth2Login(ServerHttpSecurity http,
                                       ReactiveClientRegistrationRepository clientRegistrationRepository,
                                       OAuth2LoginSuccessHandler successHandler,
                                       OAuth2LoginFailureHandler failureHandler,
                                       NonPersistentServerOAuth2AuthorizedClientRepository authorizedClientRepository,
-                                      NonPersistentReactiveOidcSessionRegistry oidcSessionRegistry) {
+                                      NonPersistentReactiveOidcSessionRegistry oidcSessionRegistry,
+                                      DouyinOAuth2Client douyinOAuth2Client,
+                                      WeChatOAuth2Client weChatOAuth2Client) {
         PathPatternParserServerWebExchangeMatcher authorizationMatcher =
                 new PathPatternParserServerWebExchangeMatcher("/api/v1/auth/oauth/authorize/{registrationId}");
         DefaultServerOAuth2AuthorizationRequestResolver authorizationRequestResolver =
                 new DefaultServerOAuth2AuthorizationRequestResolver(clientRegistrationRepository, authorizationMatcher);
-        authorizationRequestResolver.setAuthorizationRequestCustomizer(OAuth2AuthorizationRequestCustomizers.withPkce());
+        authorizationRequestResolver.setAuthorizationRequestCustomizer(builder -> {
+            OAuth2AuthorizationRequest request = builder.build();
+            Object registrationId = request.getAttributes().get(OAuth2ParameterNames.REGISTRATION_ID);
+            if (DouyinOAuth2Provider.PROVIDER_ID.equals(registrationId)) {
+                builder.authorizationRequestUri(douyinOAuth2Client.buildAuthorizationRequestUri(
+                        request.getAuthorizationUri(),
+                        request.getClientId(),
+                        request.getScopes(),
+                        request.getRedirectUri(),
+                        request.getState()));
+                return;
+            }
+            if (WeChatOAuth2Provider.PROVIDER_ID.equals(registrationId)) {
+                builder.authorizationRequestUri(weChatOAuth2Client.buildAuthorizationRequestUri(
+                        request.getAuthorizationUri(),
+                        request.getClientId(),
+                        request.getScopes(),
+                        request.getRedirectUri(),
+                        request.getState()));
+                return;
+            }
+            OAuth2AuthorizationRequestCustomizers.withPkce().accept(builder);
+        });
 
         PathPatternParserServerWebExchangeMatcher callbackMatcher =
                 new PathPatternParserServerWebExchangeMatcher("/api/v1/auth/oauth/callback/{registrationId}");

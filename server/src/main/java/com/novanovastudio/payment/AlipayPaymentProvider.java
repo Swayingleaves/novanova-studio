@@ -83,6 +83,14 @@ public class AlipayPaymentProvider implements PaymentProvider {
     }
 
     /**
+     * 校验支付宝支付是否已完成配置。
+     */
+    @Override
+    public void ensureConfigured() {
+        requireConfigured();
+    }
+
+    /**
      * 创建支付宝扫码支付页面地址。
      *
      * @param order PaymentOrder 平台订单快照
@@ -208,9 +216,10 @@ public class AlipayPaymentProvider implements PaymentProvider {
     private void requireConfigured() {
         NovanovaProperties.Alipay alipay = properties.getAlipay();
         if (!alipay.isEnabled() || isBlank(alipay.getAppId()) || isBlank(alipay.getPrivateKey()) || isBlank(alipay.getPublicKey())
-                || isBlank(alipay.getNotifyUrl()) || isBlank(alipay.getReturnUrl())) {
+                || isBlank(alipay.getGatewayUrl()) || isBlank(alipay.getNotifyUrl()) || isBlank(alipay.getReturnUrl())) {
             throw new BusinessException(ErrorCode.BUSINESS_ERROR, "支付宝支付尚未完成配置");
         }
+        gatewayHost();
     }
 
     /**

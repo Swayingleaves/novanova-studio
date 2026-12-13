@@ -87,6 +87,12 @@ public class UserService {
     /** 绑定邮箱验证码用途 */
     private static final String CODE_PURPOSE_BIND_EMAIL = "bind_email";
 
+    /** 第三方首次登录绑定邮箱验证码用途 */
+    private static final String CODE_PURPOSE_OAUTH_BIND_EMAIL = "oauth_bind_email";
+
+    /** 邮箱最大长度 */
+    private static final int MAX_EMAIL_LENGTH = 100;
+
     /** LINUX DO 不可收信的隐私中转邮箱后缀 */
     private static final String LINUX_DO_PRIVATE_RELAY_SUFFIX = "@privaterelay.linux.do";
 
@@ -404,6 +410,108 @@ public class UserService {
      */
     public static boolean requiresEmailBinding(String email) {
         return email != null && email.trim().toLowerCase(Locale.ROOT).endsWith(LINUX_DO_PRIVATE_RELAY_SUFFIX);
+    }
+
+    /**
+     * 为第三方首次登录发送邮箱验证码。
+     * <p>
+     * 已有正常状态邮箱跳过白名单校验直接发码；新邮箱需先通过邮箱后缀白名单校验。
+     *
+     * @param rawEmail String 目标邮箱
+     * @return Mono<Void> 发送完成信号
+     */
+    public Mono<Void> sendOAuthBindEmailCode(String rawEmail) {
+        String email = normalizeBindEmail(rawEmail);
+        log.info("发送第三方登录绑定邮箱验证码: email={}, purpose={}", email, CODE_PURPOSE_OAUTH_BIND_EMAIL);
+        return userRepository.findByEmail(email)
+                .map(Optional::of)
+                .defaultIfEmpty(Optional.empty())
+                .flatMap(existingUser -> {
+                    if (existingUser.isPresent()) {
+                        if (!isNormalUser(existingUser.get())) {
+                            return Mono.<Void>error(new BusinessException(ErrorCode.AUTH_ERROR, SystemMessage.of("business.accountDisabled")));
+                        }
+                    } else {
+                        emailRegistrationPolicy.validate(email);
+                    }
+                    return issueEmailVerificationCode(email, CODE_PURPOSE_OAUTH_BIND_EMAIL);
+                });
+    }
+
+    /**
+     * 校验第三方首次登录绑定邮箱的验证码并返回验证码记录 ID。
+     *
+     * @param rawEmail String 目标邮箱
+     * @param rawCode String 用户输入的验证码
+     * @return Mono<Long> 有效的验证码记录 ID
+     */
+    public Mono<Long> verifyOAuthBindEmailCode(String rawEmail, String rawCode) {
+        String email = normalizeBindEmail(rawEmail);
+        String code = rawCode == null ? "" : rawCode.trim();
+        if (!StringUtils.hasText(code)) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.emailCodeIsInvalidOrExpired")));
+        }
+        return userRepository.latestValidEmailCode(email, CODE_PURPOSE_OAUTH_BIND_EMAIL)
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.emailCodeIsInvalidOrExpired"))))
+                .flatMap(codeRecord -> matchesPassword(code, codeRecord.getCodeHash())
+                        .flatMap(matches -> matches
+                                ? Mono.just(codeRecord.getId())
+                                : Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.emailCodeIsInvalidOrExpired")))));
+    }
+
+    /**
+     * 原子标记邮箱验证码已使用，防止同一验证码并发复用。
+     *
+     * @param codeId Long 验证码记录 ID
+     * @return Mono<Void> 标记完成信号
+     */
+    public Mono<Void> markEmailCodeUsed(Long codeId) {
+        return userRepository.markEmailCodeUsed(codeId)
+                .flatMap(updated -> updated == 0
+                        ? Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.emailCodeIsInvalidOrExpired")))
+                        : Mono.empty());
+    }
+
+    /**
+     * 规范化并校验可用于绑定的邮箱地址。
+     *
+     * @param rawEmail String 原始邮箱
+     * @return String 标准化邮箱
+     */
+    public String normalizeBindEmail(String rawEmail) {
+        String email = normalizeEmail(rawEmail);
+        if (email.length() > MAX_EMAIL_LENGTH) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidEmailAddress"));
+        }
+        if (requiresEmailBinding(email)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "请填写可正常收信的常用邮箱，不能使用隐私中转邮箱");
+        }
+        return email;
+    }
+
+    /**
+     * 生成并发送指定用途的邮箱验证码。
+     *
+     * @param email String 标准化邮箱
+     * @param purpose String 验证码用途
+     * @return Mono<Void> 发送完成信号
+     */
+    private Mono<Void> issueEmailVerificationCode(String email, String purpose) {
+        String code = randomNumericCode();
+        return encodePassword(code)
+                .flatMap(codeHash -> {
+                    EmailVerificationCode record = new EmailVerificationCode();
+                    record.setEmail(email);
+                    record.setCodeHash(codeHash);
+                    record.setPurpose(purpose);
+                    record.setSendCount(1);
+                    record.setStatus(0);
+                    record.setExpiresAt(OffsetDateTime.now(ZoneOffset.UTC).plusMinutes(EMAIL_CODE_EXPIRE_MINUTES));
+                    return userRepository.createEmailCode(record)
+                            .flatMap(codeId -> sendEmailVerificationCode(email, code)
+                                    .onErrorResume(exception -> userRepository.markEmailCodeUsed(codeId)
+                                            .then(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.failedToSendVerificationCode", exception.getMessage()))))));
+                });
     }
 
     /**

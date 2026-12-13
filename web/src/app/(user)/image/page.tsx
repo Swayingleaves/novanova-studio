@@ -4,6 +4,10 @@ import { WatermarkBadge } from "@/features/watermark/components/watermark-badge"
 import { useGenerationShareSources } from "@/features/shared-work/use-generation-share-sources";
 import { useInsufficientCreditsPrompt } from "@/features/credits/use-insufficient-credits-prompt";
 import { showInsufficientCredits } from "@/features/credits/insufficient-credits";
+import { isImagePassCoveringRequest } from "@/features/credits/image-pass";
+import { invalidateMyImagePass, useMyImagePass } from "@/features/credits/use-my-image-pass";
+import { useSpaceBrand } from "@/features/team/use-space-brand";
+import { useQueryClient } from "@tanstack/react-query";
 import { currentLanguageTag } from "@/features/locale/translate";
 
 import { translateMessage as translate } from "@/features/locale/translate";
@@ -511,6 +515,9 @@ export default function ImagePage() {
             if (status === "success" && chargedCredits) {
                 void refreshCreditWallets();
             }
+            if (status === "success" || status === "failed" || status === "canceled") {
+                void invalidateMyImagePass(queryClient);
+            }
             setToolCalls((prev) => {
                 const next = prev.map((c) => (c.callId === callId ? { ...c, status, resultMessage: resultMsg, resultData: data } : c));
                 toolCallsRef.current = next;
@@ -644,9 +651,24 @@ export default function ImagePage() {
         },
     });
 
-    const creditCost = requestCreditCost({ modelCosts: effectiveConfig.modelCosts, model, taskType: "image", count: 1, resolution: config.imageResolution });
+    const queryClient = useQueryClient();
+    const spaceBrand = useSpaceBrand();
+    const myPassQuery = useMyImagePass();
+    const myPass = myPassQuery.data;
+    const rawCreditCost = requestCreditCost({ modelCosts: effectiveConfig.modelCosts, model, taskType: "image", count: 1, resolution: config.imageResolution });
+    const passCovered = isImagePassCoveringRequest(myPass, {
+        model,
+        resolution: config.imageResolution,
+        count: 1,
+        isTeam: spaceBrand.isTeam,
+    });
+    const creditCost = passCovered ? "0" : rawCreditCost;
+    const passLabel = passCovered ? "畅享免积分" : null;
+    const passTooltip = passCovered && myPass
+        ? `${myPass.productName}生效中 · 今日剩余 ${myPass.remainingToday} / ${myPass.dailyLimit} 张`
+        : null;
     const creditBalance = useModelCreditBalance("image");
-    const balanceInsufficient = useInsufficientCreditsPrompt({ enabled: effectiveConfig.modelCosts.some((item) => item.model === model && item.taskType === "image"), requiredCredits: creditCost, availableCredits: creditBalance });
+    const balanceInsufficient = useInsufficientCreditsPrompt({ enabled: !passCovered && effectiveConfig.modelCosts.some((item) => item.model === model && item.taskType === "image"), requiredCredits: creditCost, availableCredits: creditBalance });
     const activeConversation = conversations.find((item) => item.id === activeId) || null;
     const currentTaskUsesSkill = skillMarketTaskActive || chatMessages.some((message) => Boolean(message.skill)) || Boolean(activeConversation?.rounds.some((round) => round.skill));
     skillTaskLockedRef.current = currentTaskUsesSkill;
@@ -818,18 +840,37 @@ export default function ImagePage() {
         setPendingQuestion(null);
 
         const isNewConversation = !activeIdRef.current && chatMessagesRef.current.length === 0;
+        const currentAttachments = imageReferenceAttachments(references);
+        const previousAttachments = imageReferenceAttachments(latestRound?.references || []);
+        const attachments = selectGenerationAttachments(text, currentAttachments, previousAttachments);
+        const chatAttachments = attachments.map((attachment, index) => ({
+            id: `ref-${index}-${attachment.url || attachment.storageKey || "unknown"}`,
+            name: attachment.name,
+            url: attachment.url,
+            type: attachment.type,
+        }));
         // Add user message to chat
         setChatMessages((prev) => {
-            const next = [...prev, { id: nanoid(), role: "user" as const, text, generationStyles: selectedStyles, skill: selectedSkill }];
+            const next = [
+                ...prev,
+                {
+                    id: nanoid(),
+                    role: "user" as const,
+                    text,
+                    ...(chatAttachments.length ? { attachments: chatAttachments } : {}),
+                    generationStyles: selectedStyles,
+                    skill: selectedSkill,
+                },
+            ];
             chatMessagesRef.current = next;
             return next;
         });
 
         // Send via Agent SSE — chat model resolved server-side from user config
-        const currentAttachments = imageReferenceAttachments(references);
-        const previousAttachments = imageReferenceAttachments(latestRound?.references || []);
-        const attachments = selectGenerationAttachments(text, currentAttachments, previousAttachments);
         await sendMessage(text, attachments.length ? attachments : undefined, agentCreationSettings);
+        if (passCovered) {
+            void invalidateMyImagePass(queryClient);
+        }
 
         if (isNewConversation) void clearNewConversationDraft("image", userId);
         setPrompt("");
@@ -915,6 +956,9 @@ export default function ImagePage() {
             return next;
         });
         await sendMessage(text, attachments.length ? attachments : undefined, agentCreationSettings);
+        if (passCovered) {
+            void invalidateMyImagePass(queryClient);
+        }
     };
 
     const regenerateRound = async (round: Round) => {
@@ -1545,6 +1589,8 @@ export default function ImagePage() {
                     stopping: isStopping || pendingStopping,
                     focusWhenValueSet: focusInitialPrompt,
                     creditCost,
+                    creditLabel: passLabel,
+                    creditTooltip: passTooltip,
                     onChange: setPrompt,
                     onStyleSelect: (style) => setSelectedStyles([style]),
                     onStyleRemove: (styleId) => setSelectedStyles((current) => current.filter((style) => style.id !== styleId)),

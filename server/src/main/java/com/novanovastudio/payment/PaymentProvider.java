@@ -27,6 +27,14 @@ public interface PaymentProvider {
     String applicationId();
 
     /**
+     * 在创建平台订单前校验支付渠道是否已启用且必要配置完整。
+     * <p>
+     * 校验不通过时应直接抛出业务异常，避免先落库生成无效待支付订单。
+     */
+    default void ensureConfigured() {
+    }
+
+    /**
      * 创建支付页面地址或供前端生成二维码的渠道链接。
      *
      * @param order PaymentOrder 平台订单快照

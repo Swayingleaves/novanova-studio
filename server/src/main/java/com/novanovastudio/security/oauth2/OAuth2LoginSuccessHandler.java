@@ -2,6 +2,7 @@ package com.novanovastudio.security.oauth2;
 
 import com.novanovastudio.service.OAuth2LoginCodeService;
 import com.novanovastudio.service.OAuth2InvitationContextService;
+import com.novanovastudio.service.OAuth2PendingBindService;
 import com.novanovastudio.service.ThirdPartyAuthenticationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -33,6 +34,9 @@ public class OAuth2LoginSuccessHandler implements ServerAuthenticationSuccessHan
     /** OAuth2邀请上下文服务 */
     private final OAuth2InvitationContextService invitationContextService;
 
+    /** OAuth2待绑定邮箱上下文服务 */
+    private final OAuth2PendingBindService pendingBindService;
+
     /** OAuth2回调重定向器 */
     private final OAuth2CallbackRedirector redirector;
 
@@ -52,9 +56,12 @@ public class OAuth2LoginSuccessHandler implements ServerAuthenticationSuccessHan
         String providerId = oauth2Authentication.getAuthorizedClientRegistrationId();
         return webFilterExchange.getExchange().getSession()
                 .flatMap(session -> invitationContextService.consume(providerId, session))
-                .flatMap(inviterUserId -> authenticationService.authenticate(providerId, oauth2User, inviterUserId.orElse(null)))
-                .flatMap(user -> loginCodeService.create(user.getId()))
-                .flatMap(loginCode -> redirector.redirectSuccess(webFilterExchange, loginCode))
+                .flatMap(inviterUserId -> authenticationService.authenticateOrRequireEmailBind(providerId, oauth2User, inviterUserId.orElse(null)))
+                .flatMap(outcome -> outcome.user() != null
+                        ? loginCodeService.create(outcome.user().getId())
+                                .flatMap(loginCode -> redirector.redirectSuccess(webFilterExchange, loginCode))
+                        : pendingBindService.create(outcome.pendingBind())
+                                .flatMap(bindToken -> redirector.redirectPendingBind(webFilterExchange, bindToken)))
                 .onErrorResume(OAuth2LoginException.class, exception -> {
                     log.error("OAuth2账号处理失败: errorCode={}, message={}", exception.getErrorCode(), exception.getMessage());
                     return redirector.redirectFailure(webFilterExchange, exception.getErrorCode());

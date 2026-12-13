@@ -793,11 +793,96 @@ public class PersistenceService {
         BigDecimal outputRate = normalizeTokenCreditRate(configuration.outputCreditsPerMillion(), "输出Token单价");
         BigDecimal cachedRate = configuration.cachedInputCreditsPerMillion() == null
                 ? null : normalizeTokenCreditRate(configuration.cachedInputCreditsPerMillion(), "缓存命中输入Token单价");
+        BigDecimal cacheWriteRate = configuration.cacheWriteCreditsPerMillion() == null
+                ? null : normalizeTokenCreditRate(configuration.cacheWriteCreditsPerMillion(), "缓存写入Token单价");
         StoryBibleDtos.QuickConfiguration capacity = configuration.storyBibleCapacity() == null
                 ? null : StoryBibleSupport.validateQuickConfiguration(configuration.storyBibleCapacity());
         TextBillingConfiguration.OffPeakPricing offPeakPricing =
                 normalizeOffPeakPricing(configuration.offPeakPricing());
-        return new TextBillingConfiguration(inputRate, outputRate, cachedRate, capacity, offPeakPricing);
+        Integer maxContextWindowTokens = normalizeMaxContextWindowTokens(configuration.maxContextWindowTokens());
+        List<TextBillingConfiguration.InputLengthTier> inputLengthTiers = normalizeInputLengthTiers(
+                configuration.inputLengthTiers(),
+                maxContextWindowTokens,
+                offPeakPricing != null && offPeakPricing.isEnabled());
+        return new TextBillingConfiguration(
+                inputRate,
+                outputRate,
+                cachedRate,
+                cacheWriteRate,
+                capacity,
+                offPeakPricing,
+                maxContextWindowTokens,
+                inputLengthTiers);
+    }
+
+    /** 校验文本模型最大上下文窗口 Token 数：可空，非空时必须在 [1_000, 100_000_000] 区间。 */
+    private Integer normalizeMaxContextWindowTokens(Integer maxContextWindowTokens) {
+        if (maxContextWindowTokens == null) {
+            return null;
+        }
+        if (maxContextWindowTokens < 1_000 || maxContextWindowTokens > 100_000_000) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "最大上下文窗口必须在 1,000 至 100,000,000 Token 之间");
+        }
+        return maxContextWindowTokens;
+    }
+
+    /** 校验并按阈值升序规范化输入长度阶梯定价配置；为空时返回 null。 */
+    private List<TextBillingConfiguration.InputLengthTier> normalizeInputLengthTiers(
+            List<TextBillingConfiguration.InputLengthTier> raw,
+            Integer maxContextWindowTokens,
+            boolean offPeakEnabled) {
+        if (raw == null || raw.isEmpty()) {
+            return null;
+        }
+        List<TextBillingConfiguration.InputLengthTier> normalized = new ArrayList<>(raw.size());
+        Set<Integer> seenThresholds = new HashSet<>();
+        for (int index = 0; index < raw.size(); index++) {
+            TextBillingConfiguration.InputLengthTier tier = raw.get(index);
+            if (tier == null || tier.minInputTokens() == null) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "输入长度阶梯第 " + (index + 1) + " 档缺少输入阈值");
+            }
+            int threshold = tier.minInputTokens();
+            if (threshold < 1_000) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "输入长度阶梯阈值不能小于 1,000 Token");
+            }
+            if (maxContextWindowTokens != null && threshold >= maxContextWindowTokens) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "输入长度阶梯阈值必须小于最大上下文窗口");
+            }
+            if (!seenThresholds.add(threshold)) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "输入长度阶梯阈值不能重复");
+            }
+            String tierPrefix = "输入长度阶梯(>" + TextBillingConfiguration.formatTokenThreshold(threshold) + ")";
+            BigDecimal inputRate = normalizeTokenCreditRate(tier.inputCreditsPerMillion(), tierPrefix + "输入Token单价");
+            BigDecimal outputRate = normalizeTokenCreditRate(tier.outputCreditsPerMillion(), tierPrefix + "输出Token单价");
+            BigDecimal cachedRate = tier.cachedInputCreditsPerMillion() == null
+                    ? null : normalizeTokenCreditRate(tier.cachedInputCreditsPerMillion(), tierPrefix + "缓存命中输入Token单价");
+            BigDecimal cacheWriteRate = tier.cacheWriteCreditsPerMillion() == null
+                    ? null : normalizeTokenCreditRate(tier.cacheWriteCreditsPerMillion(), tierPrefix + "缓存写入Token单价");
+            BigDecimal offPeakInputRate = offPeakEnabled && tier.offPeakInputCreditsPerMillion() != null
+                    ? normalizeTokenCreditRate(tier.offPeakInputCreditsPerMillion(), tierPrefix + "空闲输入Token单价")
+                    : null;
+            BigDecimal offPeakOutputRate = offPeakEnabled && tier.offPeakOutputCreditsPerMillion() != null
+                    ? normalizeTokenCreditRate(tier.offPeakOutputCreditsPerMillion(), tierPrefix + "空闲输出Token单价")
+                    : null;
+            BigDecimal offPeakCachedRate = offPeakEnabled && tier.offPeakCachedInputCreditsPerMillion() != null
+                    ? normalizeTokenCreditRate(tier.offPeakCachedInputCreditsPerMillion(), tierPrefix + "空闲缓存命中输入Token单价")
+                    : null;
+            BigDecimal offPeakCacheWriteRate = offPeakEnabled && tier.offPeakCacheWriteCreditsPerMillion() != null
+                    ? normalizeTokenCreditRate(tier.offPeakCacheWriteCreditsPerMillion(), tierPrefix + "空闲缓存写入Token单价")
+                    : null;
+            normalized.add(new TextBillingConfiguration.InputLengthTier(
+                    threshold,
+                    inputRate,
+                    outputRate,
+                    cachedRate,
+                    cacheWriteRate,
+                    offPeakInputRate,
+                    offPeakOutputRate,
+                    offPeakCachedRate,
+                    offPeakCacheWriteRate));
+        }
+        normalized.sort(Comparator.comparingInt(TextBillingConfiguration.InputLengthTier::minInputTokens));
+        return List.copyOf(normalized);
     }
 
     /** 校验并规范化高级分时段计费配置；未启用时统一返回 null 保持存储整洁。 */
@@ -866,6 +951,9 @@ public class PersistenceService {
         BigDecimal offPeakCached = raw.cachedInputCreditsPerMillion() == null
                 ? null
                 : normalizeTokenCreditRate(raw.cachedInputCreditsPerMillion(), "空闲时段缓存命中输入Token单价");
+        BigDecimal offPeakCacheWrite = raw.cacheWriteCreditsPerMillion() == null
+                ? null
+                : normalizeTokenCreditRate(raw.cacheWriteCreditsPerMillion(), "空闲时段缓存写入Token单价");
         return new TextBillingConfiguration.OffPeakPricing(
                 true,
                 timezone,
@@ -873,7 +961,8 @@ public class PersistenceService {
                 List.copyOf(dedupedWindows),
                 offPeakInput,
                 offPeakOutput,
-                offPeakCached);
+                offPeakCached,
+                offPeakCacheWrite);
     }
 
     /** 校验单个 Token 百万单价为非负且最多六位小数。 */
@@ -1399,7 +1488,8 @@ public class PersistenceService {
         return currentUserProvider.currentUserId()
                 .flatMapMany(userId -> repository.listProjects(userId)
                         .concatMap(record -> sharedCopyMediaAccessService.document(userId, parseJson(record.getData()))
-                                .flatMap(document -> mediaAccessService.signJson(document, MediaAccessService.Purpose.PREVIEW))))
+                                .flatMap(document -> mediaAccessService.signJson(document, MediaAccessService.Purpose.PREVIEW))
+                                .map(document -> injectProjectRevision(document, record.getRevision()))))
                 .collectList();
     }
 
@@ -1413,20 +1503,36 @@ public class PersistenceService {
         // 查询时同时限定用户ID和项目ID，避免跨用户读取。
         return currentUserProvider.currentUserId()
                 .flatMap(userId -> repository.getProject(userId, id)
-                        .flatMap(record -> sharedCopyMediaAccessService.document(userId, parseJson(record.getData())))
-                        .flatMap(document -> mediaAccessService.signJson(document, MediaAccessService.Purpose.PREVIEW)))
+                        .flatMap(record -> sharedCopyMediaAccessService.document(userId, parseJson(record.getData()))
+                                .flatMap(document -> mediaAccessService.signJson(document, MediaAccessService.Purpose.PREVIEW))
+                                .map(document -> injectProjectRevision(document, record.getRevision()))))
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.canvasNotFound"))));
     }
 
     /**
-     * 保存画布项目
+     * 保存画布项目（兼容仅需完成信号的内部调用方）。
      *
      * @param project JSONObject 画布项目JSON
      * @return Mono<Void> 操作结果
      */
     public Mono<Void> saveProject(JSONObject project) {
-        // 画布项目元数据统一从 identity 分组读取，再按用户维度执行 UPSERT 保存。
+        return saveProjectWithRevision(project).then();
+    }
+
+    /**
+     * 保存画布项目并返回最新修订版本号，拒绝旧版本覆盖与已删除画布迟到保存。
+     *
+     * @param project JSONObject 画布项目JSON
+     * @return Mono<Long> 保存后的修订版本号
+     */
+    public Mono<Long> saveProjectWithRevision(JSONObject project) {
+        // 画布项目元数据统一从 identity 分组读取，按是否携带版本号分流新建与乐观锁更新。
         SnapshotMetadata metadata = parseCanvasProjectMetadata(project);
+        JSONObject identity = project.getJSONObject("identity");
+        Long expectedRevision = identity == null ? null : identity.getLong("revision");
+        if (expectedRevision != null && expectedRevision < 1L) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "画布版本号无效"));
+        }
         return currentUserProvider.currentUserId().flatMap(userId -> {
             PersistenceRecords.SnapshotRecord record = new PersistenceRecords.SnapshotRecord();
             record.setId(metadata.id());
@@ -1434,9 +1540,62 @@ public class PersistenceService {
             record.setTitle(metadata.title());
             record.setData(toJson(project));
             return repository.findProjectData(userId, metadata.id()).defaultIfEmpty("")
-                    .flatMap(previous -> repository.saveProject(record).thenReturn(previous))
-                    .flatMap(previous -> releaseRemovedMedia(userId, previous, record.getData()));
+                    .flatMap(previous -> saveProjectWithOptimisticLock(userId, record, expectedRevision)
+                            .flatMap(newRevision -> releaseRemovedMedia(userId, previous, record.getData()).thenReturn(newRevision)));
         });
+    }
+
+    /**
+     * 执行新建或乐观锁更新，未命中时区分已删除与版本冲突。
+     *
+     * @param userId Long 用户ID
+     * @param record SnapshotRecord 画布项目记录
+     * @param expectedRevision Long 期望修订版本号，为空表示首次新建
+     * @return Mono<Long> 最新修订版本号
+     */
+    private Mono<Long> saveProjectWithOptimisticLock(Long userId, PersistenceRecords.SnapshotRecord record, Long expectedRevision) {
+        Mono<Long> writeOperation = expectedRevision == null
+                ? repository.insertProjectIfAbsent(record)
+                : repository.updateProjectWithRevision(record, expectedRevision);
+        return writeOperation.switchIfEmpty(Mono.defer(() -> resolveCanvasSaveConflict(userId, record.getId(), expectedRevision == null)));
+    }
+
+    /**
+     * 查询画布当前状态并返回准确的冲突或已删除异常。
+     *
+     * @param userId Long 用户ID
+     * @param projectId String 画布项目ID
+     * @param creating boolean 是否为新建操作
+     * @return Mono<Long> 总是返回错误信号
+     */
+    private Mono<Long> resolveCanvasSaveConflict(Long userId, String projectId, boolean creating) {
+        return repository.findProjectState(userId, projectId)
+                .flatMap(state -> {
+                    if (state.status() != null && state.status() == 0) {
+                        return Mono.<Long>error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "画布已删除，无法保存"));
+                    }
+                    return Mono.<Long>error(new BusinessException(ErrorCode.DATA_CONFLICT, "画布已在其他窗口更新，请刷新后重试"));
+                })
+                .switchIfEmpty(Mono.defer(() -> Mono.error(creating
+                        ? new BusinessException(ErrorCode.DATA_CONFLICT, "画布已在其他窗口更新，请刷新后重试")
+                        : new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "画布已删除或不存在，无法保存"))));
+    }
+
+    /**
+     * 将数据库权威修订号注入返回的画布文档身份分组中。
+     *
+     * @param document JSONObject 画布文档
+     * @param revision Long 修订版本号
+     * @return JSONObject 注入版本号后的画布文档
+     */
+    private JSONObject injectProjectRevision(JSONObject document, Long revision) {
+        if (document != null && revision != null) {
+            JSONObject identity = document.getJSONObject("identity");
+            if (identity != null) {
+                identity.put("revision", revision);
+            }
+        }
+        return document;
     }
 
     /**
@@ -1945,10 +2104,10 @@ public class PersistenceService {
     /**
      * 测试当前请求提供的对象存储配置。
      * <p>
-     * 测试上传不依赖已保存的默认对象存储，也不会创建媒体记录；同时检查预签名读取可用并提示匿名读取状态。
+     * 测试上传不依赖已保存的默认对象存储，也不会创建媒体记录；按实际服务商返回地址检查预签名读取并验证匿名读取是否已拦截。
      *
      * @param config ObjectStorageConfig 当前待测试的对象存储配置
-     * @return Mono<ObjectStorageFile> 测试文件的对象存储信息
+     * @return Mono<ObjectStorageFile> 测试文件的对象存储信息与检查结果
      */
     public Mono<PersistenceDtos.ObjectStorageFile> testObjectStorage(PersistenceDtos.ObjectStorageConfig config) {
         String mimeType = "text/plain;charset=utf-8";
@@ -1960,46 +2119,87 @@ public class PersistenceService {
                 : buildObjectKey(config, "file", "object-storage-test.txt", mimeType);
         return Mono.fromCallable(() -> {
                     String publicUrl = objectStorageService.putObject(config, key, new java.io.ByteArrayInputStream(data), data.length, mimeType);
-                    String signedUrl = null;
-                    try {
-                        signedUrl = objectStorageService.createReadUrl(config, key, "object-storage-test.txt", mimeType, false,
-                                java.time.Instant.now().plusSeconds(300));
-                    } catch (RuntimeException exception) {
-                        log.warn("对象存储测试上传成功但预签名失败: provider={}, bucket={}", config.provider(), config.bucket(), exception);
-                    }
                     if (localStorage) {
                         // 本地存储测试不做容器公网回环探测，保留覆盖写的测试文件供管理员直接点击链接验证。
-                        return StringUtils.hasText(signedUrl) ? signedUrl : publicUrl;
+                        String signedUrl = null;
+                        try {
+                            signedUrl = objectStorageService.createReadUrl(config, key, "object-storage-test.txt", mimeType, false,
+                                    java.time.Instant.now().plusSeconds(300));
+                        } catch (RuntimeException exception) {
+                            log.warn("本地对象存储预签名生成失败: key={}", key, exception);
+                        }
+                        String url = StringUtils.hasText(signedUrl) ? signedUrl : publicUrl;
+                        return new PersistenceDtos.ObjectStorageFile(
+                                config.provider(), url, key, config.bucket(), config.region(),
+                                (long) data.length, mimeType, formatTime(testedAt),
+                                "skipped", "skipped", "本地存储测试上传成功");
                     }
                     try {
-                        if (StringUtils.hasText(signedUrl)) {
+                        String signedUrl;
+                        try {
+                            signedUrl = objectStorageService.createReadUrl(config, key, "object-storage-test.txt", mimeType, false,
+                                    java.time.Instant.now().plusSeconds(300));
+                        } catch (RuntimeException exception) {
+                            log.warn("对象存储测试上传成功但预签名失败: provider={}, bucket={}", config.provider(), config.bucket(), exception);
+                            throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
+                                    "对象存储测试上传成功，但生成预签名读取地址失败，请检查密钥、地域和域名配置");
+                        }
+                        if (!StringUtils.hasText(signedUrl)) {
+                            return new PersistenceDtos.ObjectStorageFile(
+                                    config.provider(), publicUrl, key, config.bucket(), config.region(),
+                                    (long) data.length, mimeType, formatTime(testedAt),
+                                    "skipped", "skipped", "上传成功，当前未生成预签名地址，读取探测已跳过");
+                        }
+                        String readCheckStatus = "skipped";
+                        String anonymousCheckStatus = "skipped";
+                        String message;
+                        try {
                             int signedStatus = httpStatus(signedUrl, "GET");
                             if (signedStatus != 200) {
                                 log.warn("对象存储预签名地址暂不可用: provider={}, bucket={}, status={}", config.provider(), config.bucket(), signedStatus);
+                                throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
+                                        "对象存储测试上传成功，但预签名读取返回 HTTP " + signedStatus + "，请检查域名、桶权限与签名配置");
                             }
-                            String anonymousUrl = StringUtils.hasText(config.publicBaseUrl())
-                                    ? config.publicBaseUrl().replaceAll("/+$", "") + "/" + key
-                                    : "https://" + config.bucket().trim() + ".cos." + config.region().trim() + ".myqcloud.com/" + key;
-                            int anonymousStatus = httpStatus(anonymousUrl, "HEAD");
-                            if (anonymousStatus != 403) {
-                                log.warn("对象存储仍允许匿名读取: provider={}, bucket={}, status={}", config.provider(), config.bucket(), anonymousStatus);
+                            readCheckStatus = "passed";
+                            String anonymousUrl = publicUrl == null ? "" : publicUrl.split("\\?", 2)[0];
+                            if (StringUtils.hasText(anonymousUrl)) {
+                                int anonymousStatus = httpStatus(anonymousUrl, "HEAD");
+                                if (anonymousStatus == 403) {
+                                    anonymousCheckStatus = "blocked";
+                                    message = "上传、预签名读取和私有权限校验全部通过（匿名读取已拒绝）";
+                                    log.info("对象存储已拒绝匿名读取: provider={}, bucket={}", config.provider(), config.bucket());
+                                } else {
+                                    anonymousCheckStatus = "allowed";
+                                    message = "上传与预签名读取成功，但匿名访问返回 HTTP " + anonymousStatus + "（存储桶可能仍允许公开读取）";
+                                    log.warn("对象存储仍允许匿名读取: provider={}, bucket={}, status={}", config.provider(), config.bucket(), anonymousStatus);
+                                }
                             } else {
-                                log.info("对象存储已拒绝匿名读取: provider={}, bucket={}", config.provider(), config.bucket());
+                                message = "上传与预签名读取成功，未获取到公开地址，匿名读取探测已跳过";
                             }
+                        } catch (BusinessException exception) {
+                            throw exception;
+                        } catch (RuntimeException | java.io.IOException | InterruptedException exception) {
+                            if (exception instanceof InterruptedException) {
+                                Thread.currentThread().interrupt();
+                            }
+                            log.warn("对象存储读取探测跳过: provider={}, bucket={}", config.provider(), config.bucket(), exception);
+                            message = "上传与预签名生成成功，但当前服务网络无法回连存储域名，读取探测已跳过";
                         }
-                    } catch (RuntimeException | java.io.IOException exception) {
-                        // 测试上传只做尽力而为的读取探测，部署环境无法回连自有域名时不阻断保存配置。
-                        log.warn("对象存储读取探测跳过: provider={}, bucket={}", config.provider(), config.bucket(), exception);
+                        return new PersistenceDtos.ObjectStorageFile(
+                                config.provider(), signedUrl, key, config.bucket(), config.region(),
+                                (long) data.length, mimeType, formatTime(testedAt),
+                                readCheckStatus, anonymousCheckStatus, message);
                     } finally {
                         // 连通性测试对象随即删除，避免未保存的配置留下无人计量的测试文件。
-                        objectStorageService.deletePrivateObject(config, key);
+                        try {
+                            objectStorageService.deletePrivateObject(config, key);
+                        } catch (RuntimeException exception) {
+                            log.warn("清理对象存储连通性测试对象失败: provider={}, key={}", config.provider(), key, exception);
+                        }
                     }
-                    return StringUtils.hasText(signedUrl) ? signedUrl : publicUrl;
                 }).subscribeOn(Schedulers.boundedElastic())
-                .map(url -> {
-                    log.info("对象存储测试上传成功: provider={}, bucket={}, region={}, key={}", config.provider(), config.bucket(), config.region(), key);
-                    return new PersistenceDtos.ObjectStorageFile(config.provider(), url, key, config.bucket(), config.region(), (long) data.length, mimeType, formatTime(testedAt));
-                })
+                .doOnSuccess(file -> log.info("对象存储测试完成: provider={}, bucket={}, region={}, key={}, readCheck={}, anonymousCheck={}",
+                        config.provider(), config.bucket(), config.region(), key, file.readCheckStatus(), file.anonymousCheckStatus()))
                 .doOnError(error -> log.error("对象存储测试上传失败: provider={}, bucket={}, region={}", config.provider(), config.bucket(), config.region(), error));
     }
 
@@ -2010,7 +2210,7 @@ public class PersistenceService {
      * @param method String 请求方法
      * @return int 响应状态码
      */
-    private int httpStatus(String url, String method) throws java.io.IOException, InterruptedException {
+    int httpStatus(String url, String method) throws java.io.IOException, InterruptedException {
         var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
                 .timeout(java.time.Duration.ofSeconds(10))
                 .method(method, java.net.http.HttpRequest.BodyPublishers.noBody())
@@ -2199,6 +2399,26 @@ public class PersistenceService {
      */
     public Mono<PersistenceDtos.UploadedMediaResponse> storeDerivedMediaFileForUser(
             Long userId, String storageKey, String kind, String fileName, String mimeType, Path file, Integer durationMs) {
+        return storeDerivedMediaFileForUser(userId, storageKey, kind, fileName, mimeType, file, null, null, durationMs);
+    }
+
+    /**
+     * 为指定用户保存带固定存储键的派生媒体，支持写入宽高并在视频时自动截取封面。
+     *
+     * @param userId Long 媒体所属用户
+     * @param storageKey String 稳定派生存储键
+     * @param kind String 媒体类型
+     * @param fileName String 文件名
+     * @param mimeType String MIME类型
+     * @param file Path 本地媒体文件
+     * @param width Integer 媒体宽度，可为空
+     * @param height Integer 媒体高度，可为空
+     * @param durationMs Integer 媒体时长，可为空
+     * @return Mono<UploadedMediaResponse> 媒体响应
+     */
+    public Mono<PersistenceDtos.UploadedMediaResponse> storeDerivedMediaFileForUser(
+            Long userId, String storageKey, String kind, String fileName, String mimeType, Path file,
+            Integer width, Integer height, Integer durationMs) {
         return getPlatformObjectStorageConfig().flatMap(objectStorageConfig -> Mono.fromCallable(() -> Files.size(file))
                 .subscribeOn(Schedulers.boundedElastic())
                 .flatMap(bytes -> {
@@ -2206,14 +2426,23 @@ public class PersistenceService {
                     String objectKey = buildObjectKey(objectStorageConfig, normalizedKind, fileName, mimeType);
                     log.info("保存派生媒体到对象存储: userId={}, storageKey={}, objectKey={}, bytes={}, mimeType={}",
                             userId, storageKey, objectKey, bytes, mimeType);
-                    return putObject(objectStorageConfig, objectKey, file, firstNonEmpty(mimeType, "application/octet-stream"),
+                    Mono<String> coverMono = "video".equals(normalizedKind)
+                            ? captureVideoCover(objectStorageConfig, normalizedKind, file)
+                            : Mono.just("");
+                    return Mono.usingWhen(
+                            coverMono,
+                            coverObjectKey -> putObject(objectStorageConfig, objectKey, file, firstNonEmpty(mimeType, "application/octet-stream"),
                                     StorageFileService.describe(firstNonEmpty(fileName, objectKey), normalizedKind, mimeType, "generated"))
-                            .flatMap(publicUrl -> {
-                                PersistenceRecords.MediaFileRecord record = buildMediaRecord(userId, storageKey, normalizedKind, null, publicUrl, objectKey,
-                                        objectStorageConfig, mimeType, bytes, null, null, durationMs, null);
-                                return saveUploadedMedia(record)
-                                        .doOnSuccess(ignored -> log.info("派生媒体记录保存成功: userId={}, storageKey={}, objectKey={}", userId, storageKey, objectKey));
-                            });
+                                    .flatMap(publicUrl -> {
+                                        JSONObject metadata = uploadMediaMetadata(null, normalizedKind, coverObjectKey);
+                                        PersistenceRecords.MediaFileRecord record = buildMediaRecord(userId, storageKey, normalizedKind, null, publicUrl, objectKey,
+                                                objectStorageConfig, mimeType, bytes, width, height, durationMs, metadata);
+                                        return saveUploadedMedia(record)
+                                                .doOnSuccess(ignored -> log.info("派生媒体记录保存成功: userId={}, storageKey={}, objectKey={}", userId, storageKey, objectKey));
+                                    }),
+                            coverObjectKey -> Mono.empty(),
+                            (coverObjectKey, error) -> discardVideoCover(objectStorageConfig.id(), coverObjectKey),
+                            coverObjectKey -> discardVideoCover(objectStorageConfig.id(), coverObjectKey));
                 }));
     }
 

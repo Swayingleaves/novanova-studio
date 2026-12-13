@@ -645,10 +645,14 @@ public class CreationAgentOrchestrator {
                     : executeMediaAgenticResume(userId, session, request, active);
         }
         String userMessageId = UUID.randomUUID().toString();
+        String userMeta = serializeUserAttachmentsMeta(request.attachments());
+        Mono<Void> appendUserMono = userMeta == null
+                ? sessionService.appendUserMessage(session.id(), userMessageId, request.message())
+                : sessionService.appendUserMessage(session.id(), userMessageId, request.message(), userMeta);
         return isRequestCancellationRequested(active)
                 .flatMap(canceled -> Boolean.TRUE.equals(canceled)
                         ? Mono.empty()
-                        : sessionService.appendUserMessage(session.id(), userMessageId, request.message())
+                        : appendUserMono
                                 .then(isRequestCancellationRequested(active))
                                 .flatMap(canceledAfterAppend -> {
                                     if (Boolean.TRUE.equals(canceledAfterAppend)) {
@@ -702,14 +706,32 @@ public class CreationAgentOrchestrator {
         return mediaAgenticRunnerProvider != null && mediaAgenticRunnerProvider.getIfAvailable() != null;
     }
 
+    /** 将本轮用户附带的参考素材序列化入会话消息 meta，跳过已有存储键的内联 base64 dataUrl。 */
+    private static String serializeUserAttachmentsMeta(List<AgentChatRequest.Attachment> attachments) {
+        if (attachments == null || attachments.isEmpty()) {
+            return null;
+        }
+        List<AgentChatRequest.Attachment> compact = new ArrayList<>(attachments.size());
+        for (AgentChatRequest.Attachment attachment : attachments) {
+            if (attachment == null) {
+                continue;
+            }
+            boolean inlineDataWithStorageKey = StringUtils.hasText(attachment.storageKey())
+                    && attachment.url() != null && attachment.url().startsWith("data:");
+            compact.add(inlineDataWithStorageKey
+                    ? new AgentChatRequest.Attachment(null, attachment.type(), attachment.name(), attachment.storageKey(), attachment.role())
+                    : attachment);
+        }
+        return compact.isEmpty() ? null : JSONObject.of("attachments", compact).toJSONString();
+    }
+
     private Mono<Void> executeMediaAgenticTurn(Long userId, AgentSession session, AgentChatRequest request,
                                                ActiveRequestExecution active) {
         MediaAgenticRunner runner = mediaAgenticRunnerProvider.getObject();
         return runner.runTurn(userId, session, request, active.requestId())
                 .contextWrite(context -> MappedDiagnosticContext.put(
                         context, MappedDiagnosticContext.SESSION_ID, session.id()))
-                .doOnNext(outcome -> active.setCompletion(outcome.status(), outcome.systemMessage()))
-                .then();
+                .flatMap(outcome -> persistMediaAgenticOutcome(userId, session, request, active, outcome));
     }
 
     private Mono<Void> executeMediaAgenticResume(Long userId, AgentSession session, AgentChatRequest request,
@@ -721,8 +743,17 @@ public class CreationAgentOrchestrator {
         return runner.resumeTurn(userId, session, request, active.requestId())
                 .contextWrite(context -> MappedDiagnosticContext.put(
                         context, MappedDiagnosticContext.SESSION_ID, session.id()))
-                .doOnNext(outcome -> active.setCompletion(outcome.status(), outcome.systemMessage()))
-                .then();
+                .flatMap(outcome -> persistMediaAgenticOutcome(userId, session, request, active, outcome));
+    }
+
+    /** 媒体页长程执行携带按钮选项结束时同步写入生成轮次记录，保证刷新页面后可恢复按钮。 */
+    private Mono<Void> persistMediaAgenticOutcome(Long userId, AgentSession session, AgentChatRequest request,
+                                                  ActiveRequestExecution active, CanvasAgenticRunner.TurnOutcome outcome) {
+        active.setCompletion(outcome.status(), outcome.systemMessage());
+        if (outcome.choices() != null && !outcome.choices().isEmpty()) {
+            return saveClarificationRound(userId, session, request, outcome.message(), outcome.choices());
+        }
+        return Mono.empty();
     }
 
     private boolean shouldUseCanvasAgenticRunner(AgentSession session, AgentChatRequest request) {

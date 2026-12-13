@@ -1,21 +1,21 @@
 # 后端数据库说明（已实现）
 
-## 平台 OAuth2 登录渠道配置（企业版 V83 / 社区版 V84）
+## 平台 OAuth2 登录渠道配置（企业版 V83、V148、V149 / 社区版 V84、V149、V150）
 
-OAuth2 第三方登录（Google、linux.do）的启用状态与凭据从 `.env` 迁移到数据库，管理后台「系统管理 · 身份认证 · OAuth 集成」可直接维护。渠道标识、展示名称和回调路径属于代码固定值（`OAuth2ProviderCatalog`），表中只保存可运营的配置项。
+OAuth2 第三方登录（Google、linux.do、抖音、微信）的启用状态与凭据从 `.env` 迁移到数据库，管理后台「系统管理 · 身份认证 · OAuth 集成」可直接维护。渠道标识、展示名称和回调路径属于代码固定值（`OAuth2ProviderCatalog`），表中只保存可运营的配置项。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `provider` | `VARCHAR(32)` | 主键，内置渠道标识：`google`、`linuxDo` |
+| `provider` | `VARCHAR(32)` | 主键，内置渠道标识：`google`、`linuxDo`、`douyin`、`wechat` |
 | `enabled` | `BOOLEAN` | 是否启用该登录渠道，默认 `false` |
-| `client_id` | `VARCHAR(255)` | 第三方应用客户端 ID |
+| `client_id` | `VARCHAR(255)` | 第三方应用客户端 ID（抖音对应 `Client Key`，微信对应 `AppID`） |
 | `client_secret_encrypted` | `VARCHAR(1024)` | 应用密钥的 AES-GCM 密文，空字符串表示未配置 |
 | `redirect_uri` | `VARCHAR(512)` | 完整回调地址，必须是绝对 HTTP(S) 地址且路径等于该渠道固定回调路径 |
 | `updated_at` | `TIMESTAMPTZ` | 配置最后更新时间 |
 
-首次部署写入 `google`、`linuxDo` 两行空配置。密钥使用 `SensitiveDataCrypto`（`APP_SECRET_KEY`）加密，管理接口只对管理员返回明文用于回填；保存时密钥留空表示清空已保存的密钥。保存成功后立即刷新内存缓存，登录流程按 `registrationId` 实时构建 Spring Security 客户端注册信息，不需要重启服务。
+首次部署写入 `google`、`linuxDo`、`douyin`、`wechat` 四行空配置。密钥使用 `SensitiveDataCrypto`（`APP_SECRET_KEY`）加密，管理接口只对管理员返回明文用于回填；保存时密钥留空表示清空已保存的密钥。保存成功后立即刷新内存缓存，登录流程按 `registrationId` 实时构建 Spring Security 客户端注册信息，不需要重启服务。
 
-管理接口为 `/api/v1/config/oauth/listOAuthProviders`、`updateOAuthProvider`；登录入口仍为 `/api/v1/auth/oauth/listProviders`、`/api/v1/auth/oauth/authorize/{registrationId}`。原 `.env` 的 `OAUTH2_*`、`application.yml` 的 `oauth2` 与 `NovanovaProperties.OAuth2` 已删除。
+管理接口为 `/api/v1/config/oauth/listOAuthProviders`、`updateOAuthProvider`；登录入口仍为 `/api/v1/auth/oauth/listProviders`、`/api/v1/auth/oauth/authorize/{registrationId}`。抖音与微信渠道首次登录未返回邮箱时，会通过 `/api/v1/auth/oauth/getPendingBinding`、`/api/v1/auth/oauth/sendBindingEmailCode`、`/api/v1/auth/oauth/completeEmailBinding` 引导用户验证并绑定邮箱。原 `.env` 的 `OAUTH2_*`、`application.yml` 的 `oauth2` 与 `NovanovaProperties.OAuth2` 已删除。
 
 ## 平台标准 OAuth2 自定义登录渠道（企业版 V84 / 社区版 V85）
 
@@ -167,6 +167,18 @@ OAuth2 第三方登录（Google、linux.do）的启用状态与凭据从 `.env` 
 
 结算在原有事务内按固定顺序执行：先用 `SELECT ... FOR UPDATE` 锁定用户平台钱包，使同一用户的多笔订单串行化；再 `NOT EXISTS` 判定是否存在其他已支付订单；命中则按「首充额度 − 商品自带赠送」补差额，落 `first_purchase_bonus_credits`，并在主入账后追加 `first_purchase_bonus` 流水。赠送与主入账同事务，任一步失败整体回滚，由支付宝重试与订单查单补偿。配置读写接口为 `GET/POST /api/v1/config/credit/getFirstPurchaseBonusSettings`、`updateFirstPurchaseBonusSettings`（管理员），用户侧查询与确认接口为 `GET /api/v1/payment/credit/getFirstPurchaseBonusStatus`、`POST /api/v1/payment/credit/acknowledgeFirstPurchaseBonus`。
 
+## 生图畅享卡 / 权益包（V146 / 社区版 V147）
+
+生图畅享卡支持后台配置多档位周期包（如月卡/季卡），仅在平台个人空间生效；购买和续费复用现有支付宝/微信收银台与收入统计，但不触发也不消耗积分「首充赠送」资格。
+
+| 表 / 变更 | 作用 | 关键字段、约束与索引 |
+| --- | --- | --- |
+| `image_pass_products` | 生图畅享卡商品配置 | `name`、`description`、`price_amount`、`duration_days`、`daily_limit`、`allowed_models`（`JSONB` 允许模型数组，空数组不限）、`max_resolution`（`1K`/`2K`/`4K`/`8K`，为空不限）、`bonus_credits`（可选附赠积分）、`sort_order`、`enabled`；平台作用域 RLS |
+| `user_image_passes` | 用户持有的生图畅享卡 | 快照商品名称、每日上限、模型与分辨率范围；`status` 为 `active`/`expired`/`revoked`；`source` 为 `purchase`/`admin_grant`；部分唯一索引 `uk_user_image_passes_active_user(user_id) WHERE status = 'active'` 保证每名用户最多 1 张生效卡；同款复购顺延有效期，不同款未到期前拦截下单 |
+| `user_image_pass_daily_usages` | 每日额度消耗统计 | `(pass_id, usage_date)` 唯一（`usage_date` 为北京时间 `Asia/Shanghai` 自然日），通过 `INSERT ... ON CONFLICT ... WHERE used_count + count <= daily_limit` 原子扣减 |
+| `image_pass_task_consumptions` | 生图任务扣减与退还幂等记录 | 主键 `task_id`，`status` 为 `consumed` 或 `refunded`，保证任务失败或未发往供应商取消时幂等退还当日张数 |
+| `credit_purchase_orders`（扩展） | 兼容多商品订单 | 新增 `product_type`（`credit`/`image_pass`）、`image_pass_product_id`、`product_name`；`product_id` 允许为空、`credits >= 0` 并校验与 `product_type` 一致；首充统计与抢占仅限 `product_type = 'credit'` |
+
 ## 邮件群发（V65、V66、V67、V126 / 社区版 V127）
 
 | 表 | 作用 | 关键约束与索引 |
@@ -266,6 +278,7 @@ V53 新增 `episode_bodies_pricing`（`model_config_id` 主键、`credits`、`re
 | `input_tokens` | `BIGINT` | 输入 Token 数（`token_charge` 时记录）。 |
 | `output_tokens` | `BIGINT` | 输出 Token 数（`token_charge` 时记录）。 |
 | `cached_tokens` | `BIGINT` | 缓存命中输入 Token 数（`token_charge` 时记录）。 |
+| `cache_write_tokens` | `BIGINT` | 缓存写入输入 Token 数（`token_charge` 时记录）。 |
 | `token_estimated` | `BOOLEAN` | 上游未返回 `usage` 时是否按字符数估算 Token。 |
 
 配置为 `0` 时仅保留 `users.invited_by_user_id` 邀请关系，不修改余额，也不创建零金额积分流水。
@@ -348,7 +361,7 @@ flowchart TB
 | `custom_body_parameters` | `JSONB` | 模型 JSON POST 请求的自定义请求体参数，顶层必须为 JSON 对象，默认 `{}`。 |
 | `video_billing_configuration` | `JSONB` | 视频模型分档计费配置，包含唯一计费方式、最短生成秒数，以及文生视频、图生视频、全能参考三个模式各自的 `Auto/480p/720p/768p/1080p/2k/4k` 单价；空价格表示该模式和分辨率不可用。 |
 | `image_billing_configuration` | `JSONB` | 图片模型的分辨率价目表，形如 `{"resolutionPrices":{"1K":1,"2K":4,"4K":9}}`，接口字段为 `imageBillingConfiguration`。配置后按请求 `parameters.resolution`（缺省或 `auto` 按 `2K`）取价，请求档位未配置时直接报错；整列为空表示沿用模型 `credit_cost` 单价。文本、视频模型不使用。 |
-| `text_billing_configuration` | `JSONB` | 文本模型按 Token 计费配置与可选知识库切批容量覆写（`inputCreditsPerMillion`、`outputCreditsPerMillion`、`cachedInputCreditsPerMillion`、`storyBibleCapacity`），接口字段为 `textBillingConfiguration`。文本模型 `credit_unit` 固定为 `token`，`credit_cost` 固定为 `0`（企业版 V138 / 社区版 V139）。 |
+| `text_billing_configuration` | `JSONB` | 文本模型按 Token 计费配置、可选知识库切批容量覆写及高级分时段计费（`inputCreditsPerMillion`、`outputCreditsPerMillion`、`cachedInputCreditsPerMillion`、`cacheWriteCreditsPerMillion`、`storyBibleCapacity`、`offPeakPricing`），接口字段为 `textBillingConfiguration`。文本模型 `credit_unit` 固定为 `token`，`credit_cost` 固定为 `0`（企业版 V138 / 社区版 V139；缓存写入见企业版 V145 / 社区版 V146）。 |
 | `is_enabled` | `BOOLEAN` | 模型是否开启，默认 `true`，接口字段为 `enabled`。关闭后该模型不出现在用户的模型下拉选择中；默认模型不能关闭，必须先切换该类型的默认模型。关闭只影响模型目录，已进入队列的任务仍按原模型执行。 |
 | `display_name` | `VARCHAR(255)` | 模型展示名称，为空或与真实模型名相同时展示真实模型名，仅影响展示不影响调用。 |
 | `model_icon` | `VARCHAR(64)` | 模型展示图标标识，为空时按模型名或渠道自动匹配，仅影响展示不影响调用。 |
@@ -1136,13 +1149,13 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 
 保存时在事务内使用咨询锁 `pg_advisory_xact_lock(hashtext('platform-navigation-menu-configs'))` 串行化后整表重建，任何校验或写入失败整批回滚。团队作用域一律拒绝写入，仅平台空间的全局管理员可修改。
 
-## 平台导出视频配置（企业版 V103、社区版 V104）
+## 平台导出视频配置（企业版 V103/V147、社区版 V104/V148）
 
 | 表 | 关键字段及约束 |
 | --- | --- |
-| `platform_video_export_settings` | 单行表，`id` 固定为 1；`enabled`（布尔值，默认 `TRUE`，控制漫剧创作视觉分镜板中是否显示「导出视频」按钮并允许合成下载）、`created_at`/`updated_at` |
+| `platform_video_export_settings` | 单行表，`id` 固定为 1；`enabled`（布尔值，默认 `TRUE`，控制漫剧创作视觉分镜板中是否显示「导出视频」按钮并允许合成下载）、`video_clip_enabled`（布尔值，默认 `TRUE`，是否启用画布视频裁剪）、`video_clip_max_concurrency`（整数，默认 `2`，全站最大同时视频裁剪任务数）、`video_clip_max_user_concurrency`（整数，默认 `1`，单用户最大同时视频裁剪任务数）、`video_clip_max_duration_seconds`（整数，默认 `180`，单次视频裁剪最大允许时长秒数）、`video_clip_ffmpeg_threads`（整数，默认 `2`，单次视频裁剪 FFmpeg 线程数）、`video_clip_timeout_seconds`（整数，默认 `120`，单次视频裁剪超时秒数）、`created_at`/`updated_at` |
 
-后台入口为「配置与用户偏好 · 导出视频」。公开读取走 `GET /api/v1/platform/getVideoExportSettings`，未登录及全部团队空间均可读取，无记录时默认返回 `enabled = true`；平台管理员保存走 `POST /api/v1/admin/platform/saveVideoExportSettings`，仅平台空间的全局管理员可修改。开启时漫剧创作视觉分镜板页面顶部展示「导出视频」按钮，支持后台合成视频并下载；关闭时页面隐藏该按钮，且服务端拒绝创建分镜导出任务与下载分镜导出视频。
+后台入口为「配置与用户偏好 · 导出视频」。公开读取走 `GET /api/v1/platform/getVideoExportSettings`，未登录及全部团队空间均可读取，无记录时默认返回 `enabled = true` 与画布视频裁剪默认限制；平台管理员保存走 `POST /api/v1/admin/platform/saveVideoExportSettings`，仅平台空间的全局管理员可修改。开启 `enabled` 时漫剧创作视觉分镜板页面顶部展示「导出视频」按钮，支持后台合成视频并下载；关闭时页面隐藏该按钮，且服务端拒绝创建分镜导出任务与下载分镜导出视频。`video_clip_*` 字段在画布视频裁剪服务中实时生效，用于限制全站与单用户并发数、单次最大裁剪时长、FFmpeg 线程数和单次执行超时。
 
 ## 平台客户端下载链接配置（V105 / 社区版 V106）
 
@@ -1270,3 +1283,9 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | `platform_site_settings` | 单行表，`id` 固定为 1；`credit_store_url`（最长 1024，发卡网站地址，留空时购买积分页面不显示外部购买入口）、`brand_name`（最长 100，非空，平台品牌名称，默认 `Novanova Studio`）、`brand_logo_url`（最长 1024，平台品牌图标地址，支持站内路径或 `http(s)`，留空时使用默认图标）、`brand_introduction`（最长 300，平台品牌简介/副标题，留空时使用默认文案）、`github_url`（最长 1024，页头 GitHub 仓库地址，留空时不显示入口，默认 `https://github.com/Swayingleaves/novanova-studio`）、`icp_record_number`（最长 128，页脚 ICP 备案号，留空时不显示备案链接）、`footer_brand_text`（最长 200，非空，页脚左侧品牌文案，默认 `Novanova Studio`）、`footer_copyright_text`（最长 200，非空，页脚右侧版权文案，默认 `© 2026 All rights reserved`）、`footer_link_groups`（`JSONB NOT NULL DEFAULT '[]'::jsonb`，页脚自定义链接分组 JSON 数组，含分组标题与条目列表，支持链接、图标与二维码弹窗）、`created_at`/`updated_at` |
 
 后台入口为「配置与用户偏好 · 发卡网配置」和「配置与用户偏好 · 站点品牌与页头页尾」。公开读取走 `GET /api/v1/platform/getSiteSettings`，未登录及全部团队空间均可读取；平台管理员保存分别走 `POST /api/v1/admin/platform/saveCreditStoreSettings` 与 `POST /api/v1/admin/platform/saveHeaderFooterSettings`，仅平台空间的全局管理员可修改。这些配置不再通过前端 `NEXT_PUBLIC_*` 环境变量注入。
+
+## 画布项目乐观锁修订号（V143 / 社区版 V144）
+
+| 表 | 新增字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `canvas_projects` | `revision` | `BIGINT NOT NULL DEFAULT 1` | 画布修订版本号，保存时校验并递增；仅允许更新 `status = 1` 且 `revision` 匹配的记录，防止多窗口旧内容覆盖与已删除画布迟到保存复活 |

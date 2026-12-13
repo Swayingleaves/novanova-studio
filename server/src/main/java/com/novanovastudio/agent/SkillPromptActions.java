@@ -56,6 +56,52 @@ public final class SkillPromptActions {
     }
 
     /**
+     * 规范化纯文本回复与结构化选项列表（供 ReAct {@code present_choices} 工具使用）：
+     * 兼容历史技能 {@code action="upload_image"} 别名，解析文本或选项中的内置动作标识并去重合并。
+     *
+     * @param text       String 模型回复正文
+     * @param rawChoices List<AgentChoice> 原始选项列表
+     * @return NormalizedReply 清理标识后的正文与规范化选项列表
+     */
+    public static NormalizedReply normalizeChoices(String text, List<AgentChoice> rawChoices) {
+        Set<String> textTokens = tokensIn(text);
+        List<AgentChoice> rewritten = new ArrayList<>();
+        if (rawChoices != null) {
+            for (AgentChoice choice : rawChoices) {
+                if (choice == null) {
+                    continue;
+                }
+                String normalizedAction = "upload_image".equalsIgnoreCase(choice.action() == null ? "" : choice.action().trim())
+                        ? ASK_USER_UPLOAD_IMAGE
+                        : choice.action();
+                AgentChoice candidate = new AgentChoice(choice.label(), choice.value(), choice.multiple(), normalizedAction);
+                String token = choiceToken(candidate);
+                if (token != null) {
+                    textTokens.remove(token);
+                    rewritten.add(choiceFor(token, candidate));
+                    continue;
+                }
+                String label = strip(candidate.label());
+                if (!StringUtils.hasText(label)) {
+                    continue;
+                }
+                String value = StringUtils.hasText(candidate.value()) ? candidate.value().trim() : label;
+                boolean multiple = Boolean.TRUE.equals(candidate.multiple());
+                String action = StringUtils.hasText(normalizedAction) ? normalizedAction.trim() : null;
+                rewritten.add(new AgentChoice(label, value, multiple, action));
+            }
+        }
+        for (String token : textTokens) {
+            rewritten.add(choiceFor(token, null));
+        }
+        String cleaned = strip(text);
+        if (!StringUtils.hasText(cleaned) && rewritten.stream().anyMatch(choice -> choiceToken(choice) != null)) {
+            cleaned = defaultQuestion(rewritten);
+        }
+        return new NormalizedReply(cleaned, List.copyOf(rewritten));
+    }
+
+    /**
      * 保留已经声明的用户动作，供其他固定选项合并时使用。
      *
      * @param choices List<AgentChoice> 模型返回的选项

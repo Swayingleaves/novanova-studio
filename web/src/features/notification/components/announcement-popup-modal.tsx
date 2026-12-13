@@ -136,7 +136,6 @@ export function AnnouncementPopupModal() {
     const showAuthModal = useUserStore((state) => state.showAuthModal);
     const notifications = useNotificationStore((state) => state.notifications);
     const loaded = useNotificationStore((state) => state.loaded);
-    const loadNotifications = useNotificationStore((state) => state.loadNotifications);
     const markRead = useNotificationStore((state) => state.markRead);
     const markAllRead = useNotificationStore((state) => state.markAllRead);
 
@@ -144,22 +143,18 @@ export function AnnouncementPopupModal() {
     const [activeIndex, setActiveIndex] = useState(0);
     const [pendingAction, setPendingAction] = useState<"dismiss" | "today" | "all" | null>(null);
 
-    // 登录后确保拉取最新公告，并在切回页面（跨日或管理员刚发新公告）时静默刷新。
+    // 切回页面时仅更新本地修订号，以便跨日重算「今日不再提示」状态，数据拉取由 ClientRootInit 统一调度。
     useEffect(() => {
         if (!user?.id) return;
-        void loadNotifications();
-        const reloadOnFocus = () => {
-            if (document.visibilityState === "hidden") return;
-            void loadNotifications();
+        const refreshOnVisible = () => {
+            if (document.visibilityState !== "visible") return;
             setRevision((value) => value + 1);
         };
-        window.addEventListener("focus", reloadOnFocus);
-        document.addEventListener("visibilitychange", reloadOnFocus);
+        document.addEventListener("visibilitychange", refreshOnVisible);
         return () => {
-            window.removeEventListener("focus", reloadOnFocus);
-            document.removeEventListener("visibilitychange", reloadOnFocus);
+            document.removeEventListener("visibilitychange", refreshOnVisible);
         };
-    }, [user?.id, loadNotifications]);
+    }, [user?.id]);
 
     const userIdKey = user?.id != null ? String(user.id) : "";
     const isAdminRoute = pathname.startsWith("/admin/") || pathname === "/admin";

@@ -3,12 +3,13 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useId, useMemo, useState } from "react";
-import { AudioLines, Check, ChevronDown, ChevronRight, Clapperboard, Clock, Image as ImageIcon, Video, Zap } from "lucide-react";
+import { AudioLines, Check, ChevronDown, ChevronRight, Clapperboard, Clock, Image as ImageIcon, Layers, Maximize2, Video, Zap } from "lucide-react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { App } from "antd";
 
 import { cn } from "@/shared/lib/utils";
 import {
+    modelOptionChannel,
     modelOptionLabel,
     modelOptionLabelWithRealName,
     modelOptionName,
@@ -19,12 +20,43 @@ import {
     type AiConfig,
     type ModelCapability,
 } from "@/features/settings/stores/use-config-store";
-import { groupModelOptionsByChannel, resolveActiveChannelId, resolveModelOptionPrice, resolveModelOptionSpecs, resolveModelSuccessRateTone, type ModelOptionPriceBadge, type ModelOptionSpecs, type ModelSuccessRateTone } from "@/features/settings/lib/model-picker-groups";
+import {
+    groupModelOptionsByChannel,
+    groupModelOptionsByModelFamily,
+    resolveActiveChannelId,
+    resolveActiveModelFamilyId,
+    resolveModelOptionPrice,
+    resolveModelOptionSpecs,
+    resolveModelSuccessRateTone,
+    type ModelOptionPriceBadge,
+    type ModelOptionSpecs,
+    type ModelPickerGroupMode,
+    type ModelSuccessRateTone,
+} from "@/features/settings/lib/model-picker-groups";
 import type { ModelSuccessRateStats } from "@/services/api/server";
 
 import { MODEL_ICON_MONOCHROME_KEYS, isMonochromeModelIcon, resolveModelIcon, resolveModelIconByKey } from "./model-icon";
 
 const MODEL_PICKER_OPEN_EVENT = "model-picker-open";
+const MODEL_PICKER_GROUP_BY_STORAGE_KEY = "novanova:model-picker-group-by";
+
+function readSavedGroupMode(): ModelPickerGroupMode {
+    if (typeof window === "undefined") return "channel";
+    try {
+        return window.localStorage.getItem(MODEL_PICKER_GROUP_BY_STORAGE_KEY) === "model" ? "model" : "channel";
+    } catch {
+        return "channel";
+    }
+}
+
+function writeSavedGroupMode(mode: ModelPickerGroupMode) {
+    if (typeof window === "undefined") return;
+    try {
+        window.localStorage.setItem(MODEL_PICKER_GROUP_BY_STORAGE_KEY, mode);
+    } catch {
+        // 忽略隐私模式或禁用存储异常。
+    }
+}
 
 const SUCCESS_RATE_DOT_CLASS: Record<ModelSuccessRateTone, string> = {
     green: "bg-emerald-500",
@@ -73,15 +105,44 @@ export function ModelPicker({
     const { message } = App.useApp();
     const pickerId = useId();
     const [open, setOpen] = useState(false);
-    const [hoveredChannelId, setHoveredChannelId] = useState<string | null>(null);
+    const [groupMode, setGroupMode] = useState<ModelPickerGroupMode>(() => readSavedGroupMode());
+    const [hoveredGroupId, setHoveredGroupId] = useState<string | null>(null);
     const current = value || "";
     const options = useMemo(() => createModelOptions(config, capability, value, modelOptions), [capability, config, modelOptions, value, translate.locale]);
     const channelGroups = useMemo(
         () => groupModelOptionsByChannel(options, config, translate("settings.defaultChannel")),
         [config, options, translate],
     );
-    const activeChannelId = resolveActiveChannelId(channelGroups, current, hoveredChannelId);
-    const activeGroup = channelGroups.find((group) => group.channelId === activeChannelId) || channelGroups[0];
+    const familyGroups = useMemo(
+        () => groupModelOptionsByModelFamily(options, config, "其他"),
+        [config, options],
+    );
+    const leftGroups = useMemo(
+        () =>
+            groupMode === "model"
+                ? familyGroups.map((group) => ({
+                      id: group.familyId,
+                      label: group.familyName,
+                      count: group.models.length,
+                      models: group.models,
+                      iconPath: group.iconPath,
+                      monochrome: group.monochrome,
+                  }))
+                : channelGroups.map((group) => ({
+                      id: group.channelId,
+                      label: group.channelName,
+                      count: group.models.length,
+                      models: group.models,
+                      iconPath: "",
+                      monochrome: false,
+                  })),
+        [channelGroups, familyGroups, groupMode],
+    );
+    const activeGroupId =
+        groupMode === "model"
+            ? resolveActiveModelFamilyId(familyGroups, current, hoveredGroupId)
+            : resolveActiveChannelId(channelGroups, current, hoveredGroupId);
+    const activeGroup = leftGroups.find((group) => group.id === activeGroupId) || leftGroups[0];
 
     const triggerLabel = (model: string) => {
         if (!showChannel) return config.modelDisplayNames?.[model.trim()] || modelOptionName(model);
@@ -110,11 +171,19 @@ export function ModelPicker({
             return;
         }
         if (nextOpen) {
-            setHoveredChannelId(null);
+            setGroupMode(readSavedGroupMode());
+            setHoveredGroupId(null);
             window.dispatchEvent(new CustomEvent(MODEL_PICKER_OPEN_EVENT, { detail: pickerId }));
             void useConfigStore.getState().refreshModelSuccessRates();
         }
         setOpen(nextOpen);
+    };
+
+    const switchGroupMode = (nextMode: ModelPickerGroupMode) => {
+        if (nextMode === groupMode) return;
+        setGroupMode(nextMode);
+        setHoveredGroupId(null);
+        writeSavedGroupMode(nextMode);
     };
 
     const selectModel = (model: string) => {
@@ -164,79 +233,139 @@ export function ModelPicker({
                         onMouseDown={(event) => event.stopPropagation()}
                         onWheel={(event) => event.stopPropagation()}
                     >
-                        {channelGroups.length ? (
-                            <div className="flex h-80 max-h-[calc(100vh-32px)]">
-                                <div className="w-40 shrink-0 overflow-y-auto border-r border-border/60 p-1.5 sm:w-44" role="listbox" aria-label="channels">
-                                    {channelGroups.map((group) => {
-                                        const active = group.channelId === activeGroup?.channelId;
-                                        const containsSelected = Boolean(current && group.models.includes(current));
-                                        return (
-                                            <button
-                                                key={group.channelId}
-                                                type="button"
-                                                role="option"
-                                                aria-selected={active}
-                                                title={group.channelName}
-                                                className={cn(
-                                                    "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm! transition-colors",
-                                                    active
-                                                        ? "bg-accent font-medium text-accent-foreground!"
-                                                        : "text-popover-foreground! hover:bg-accent/60",
-                                                )}
-                                                onMouseEnter={() => setHoveredChannelId(group.channelId)}
-                                                onClick={() => setHoveredChannelId(group.channelId)}
-                                            >
-                                                <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                                                    {containsSelected ? <span className="size-1.5 shrink-0 rounded-full bg-[var(--studio-primary)]" /> : null}
-                                                    <span className="truncate">{group.channelName}</span>
-                                                </span>
-                                                <span className="flex shrink-0 items-center gap-1 text-xs! text-muted-foreground!">
-                                                    <span>{group.models.length}</span>
-                                                    <ChevronRight className="size-3.5 opacity-70" />
-                                                </span>
-                                            </button>
-                                        );
-                                    })}
+                        {leftGroups.length ? (
+                            <div className="flex flex-col">
+                                <div className="flex items-center justify-between border-b border-border/60 px-2.5 py-1.5">
+                                    <span className="text-xs text-muted-foreground">
+                                        {groupMode === "model" ? "按模型系列聚合 · 选择渠道" : "按渠道聚合 · 选择模型"}
+                                    </span>
+                                    <div className="inline-flex items-center rounded-md border border-border/60 bg-muted/40 p-0.5" role="group" aria-label="分组维度">
+                                        {(
+                                            [
+                                                { mode: "channel", label: "按渠道" },
+                                                { mode: "model", label: "按模型" },
+                                            ] as const
+                                        ).map((tab) => {
+                                            const active = groupMode === tab.mode;
+                                            return (
+                                                <button
+                                                    key={tab.mode}
+                                                    type="button"
+                                                    aria-pressed={active}
+                                                    className={cn(
+                                                        "cursor-pointer rounded px-2 py-0.5 text-xs! leading-4 transition-colors",
+                                                        active
+                                                            ? "bg-accent font-medium text-accent-foreground! shadow-xs"
+                                                            : "text-muted-foreground! hover:text-foreground!",
+                                                    )}
+                                                    onClick={() => switchGroupMode(tab.mode)}
+                                                >
+                                                    {tab.label}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
                                 </div>
-                                <div className="min-w-0 flex-1 overflow-y-auto p-1.5" role="listbox" aria-label="models">
-                                    {activeGroup?.models.map((model) => {
-                                        const selected = model === current;
-                                        const description = config.modelDescriptions?.[model.trim()];
-                                        const price = resolveModelOptionPrice(config, model, capability);
-                                        const specs = resolveModelOptionSpecs(config, model, capability);
-                                        return (
-                                            <button
-                                                key={model}
-                                                type="button"
-                                                role="option"
-                                                aria-selected={selected}
-                                                className={cn(
-                                                    "flex w-full cursor-pointer flex-col rounded-lg px-2.5 py-2 text-left transition-colors",
-                                                    selected
-                                                        ? "bg-accent text-accent-foreground!"
-                                                        : "text-popover-foreground! hover:bg-accent/60",
-                                                )}
-                                                onClick={() => selectModel(model)}
-                                            >
-                                                <span className="flex w-full min-w-0 items-center gap-2">
-                                                    <ModelIcon config={config} model={model} />
-                                                    <span className="min-w-0 flex-1 truncate text-sm! font-medium">{itemLabel(model)}</span>
-                                                    {price ? <ModelPriceBadge price={price} /> : null}
-                                                    <ModelSuccessRateIndicator stats={config.modelSuccessRateStats?.[model.trim()]} />
-                                                    {selected ? <Check className="size-4 shrink-0 text-[var(--studio-primary)]" /> : null}
-                                                </span>
-                                                {specs ? <ModelSpecsBadges specs={specs} /> : null}
-                                                {description ? (
-                                                    <span
-                                                        className="mt-1 line-clamp-2 pl-7 text-xs! leading-4 break-words text-muted-foreground!"
-                                                        title={description}
-                                                    >
-                                                        {description}
+                                <div className="flex h-80 max-h-[calc(100vh-72px)]">
+                                    <div
+                                        className="w-40 shrink-0 overflow-y-auto border-r border-border/60 p-1.5 sm:w-44"
+                                        role="listbox"
+                                        aria-label={groupMode === "model" ? "model-families" : "channels"}
+                                    >
+                                        {leftGroups.map((group) => {
+                                            const active = group.id === activeGroup?.id;
+                                            const containsSelected = Boolean(current && group.models.includes(current));
+                                            return (
+                                                <button
+                                                    key={group.id}
+                                                    type="button"
+                                                    role="option"
+                                                    aria-selected={active}
+                                                    title={group.label}
+                                                    className={cn(
+                                                        "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm! transition-colors",
+                                                        active
+                                                            ? "bg-accent font-medium text-accent-foreground!"
+                                                            : "text-popover-foreground! hover:bg-accent/60",
+                                                    )}
+                                                    onMouseEnter={() => setHoveredGroupId(group.id)}
+                                                    onClick={() => setHoveredGroupId(group.id)}
+                                                >
+                                                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                                                        {containsSelected ? <span className="size-1.5 shrink-0 rounded-full bg-[var(--studio-primary)]" /> : null}
+                                                        {groupMode === "model" ? (
+                                                            <span className={cn("model-picker-icon flex size-4 shrink-0 items-center justify-center rounded", group.monochrome && "model-picker-icon-monochrome")}>
+                                                                {group.iconPath ? (
+                                                                    <img src={group.iconPath} alt="" className={cn("size-3.5 rounded-[2px]", group.iconPath === "/icons/qwen.svg" && "model-icon-qwen")} />
+                                                                ) : (
+                                                                    <Clapperboard className="size-3.5 opacity-70" />
+                                                                )}
+                                                            </span>
+                                                        ) : null}
+                                                        <span className="truncate">{group.label}</span>
                                                     </span>
-                                                ) : null}
-                                            </button>
-                                        );
-                                    })}
+                                                    <span className="flex shrink-0 items-center gap-1 text-xs! text-muted-foreground!">
+                                                        <span>{group.count}</span>
+                                                        <ChevronRight className="size-3.5 opacity-70" />
+                                                    </span>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                    <div className="min-w-0 flex-1 overflow-y-auto p-1.5" role="listbox" aria-label="models">
+                                        {activeGroup?.models.map((model) => {
+                                            const selected = model === current;
+                                            const description = config.modelDescriptions?.[model.trim()];
+                                            const price = resolveModelOptionPrice(config, model, capability);
+                                            const specs = resolveModelOptionSpecs(config, model, capability);
+                                            const channelName =
+                                                groupMode === "model"
+                                                    ? modelOptionChannel(config, model)?.name?.trim() || translate("settings.defaultChannel")
+                                                    : "";
+                                            const modelText = itemLabel(model);
+                                            return (
+                                                <button
+                                                    key={model}
+                                                    type="button"
+                                                    role="option"
+                                                    aria-selected={selected}
+                                                    className={cn(
+                                                        "flex w-full cursor-pointer flex-col rounded-lg px-2.5 py-2 text-left transition-colors",
+                                                        selected
+                                                            ? "bg-accent text-accent-foreground!"
+                                                            : "text-popover-foreground! hover:bg-accent/60",
+                                                    )}
+                                                    onClick={() => selectModel(model)}
+                                                >
+                                                    <span className="flex w-full min-w-0 items-center gap-2">
+                                                        <ModelIcon config={config} model={model} />
+                                                        {groupMode === "model" ? (
+                                                            <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                                                                <span className="shrink-0 truncate text-sm! font-medium">{channelName}</span>
+                                                                <span className="min-w-0 truncate text-xs! text-muted-foreground!" title={modelText}>
+                                                                    · {modelText}
+                                                                </span>
+                                                            </span>
+                                                        ) : (
+                                                            <span className="min-w-0 flex-1 truncate text-sm! font-medium">{modelText}</span>
+                                                        )}
+                                                        {price ? <ModelPriceBadge price={price} /> : null}
+                                                        <ModelSuccessRateIndicator stats={config.modelSuccessRateStats?.[model.trim()]} />
+                                                        {selected ? <Check className="size-4 shrink-0 text-[var(--studio-primary)]" /> : null}
+                                                    </span>
+                                                    {specs ? <ModelSpecsBadges specs={specs} /> : null}
+                                                    {description ? (
+                                                        <span
+                                                            className="mt-1 line-clamp-2 pl-7 text-xs! leading-4 break-words text-muted-foreground!"
+                                                            title={description}
+                                                        >
+                                                            {description}
+                                                        </span>
+                                                    ) : null}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
                                 </div>
                             </div>
                         ) : (
@@ -308,16 +437,26 @@ function ModelSuccessRateIndicator({ stats, compact = false, className }: { stat
     );
 }
 
-/** 展示视频模型的最大时长以及支持输入的图片、视频、音频数量上限。 */
+/** 展示模型规格标签：文本模型展示上下文窗口与阶梯价提示，视频模型展示最大时长及媒体输入上限。 */
 function ModelSpecsBadges({ specs }: { specs: ModelOptionSpecs }) {
-    const items: Array<{ key: string; icon: React.ReactNode; label: string; active: boolean }> = [
-        ...(specs.maxDurationLabel
-            ? [{ key: "duration", icon: <Clock className="size-3 shrink-0" aria-hidden="true" />, label: specs.maxDurationLabel, active: true }]
-            : []),
-        { key: "image", icon: <ImageIcon className="size-3 shrink-0" aria-hidden="true" />, label: `图 ${specs.maxImageCount}`, active: specs.maxImageCount > 0 },
-        { key: "video", icon: <Video className="size-3 shrink-0" aria-hidden="true" />, label: `视频 ${specs.maxVideoCount}`, active: specs.maxVideoCount > 0 },
-        { key: "audio", icon: <AudioLines className="size-3 shrink-0" aria-hidden="true" />, label: `音频 ${specs.maxAudioCount}`, active: specs.maxAudioCount > 0 },
-    ];
+    const items: Array<{ key: string; icon: React.ReactNode; label: string; active: boolean }> =
+        specs.contextWindowLabel || specs.inputTierHint
+            ? [
+                ...(specs.contextWindowLabel
+                    ? [{ key: "context", icon: <Maximize2 className="size-3 shrink-0" aria-hidden="true" />, label: specs.contextWindowLabel, active: true }]
+                    : []),
+                ...(specs.inputTierHint
+                    ? [{ key: "tier", icon: <Layers className="size-3 shrink-0" aria-hidden="true" />, label: specs.inputTierHint, active: true }]
+                    : []),
+            ]
+            : [
+                ...(specs.maxDurationLabel
+                    ? [{ key: "duration", icon: <Clock className="size-3 shrink-0" aria-hidden="true" />, label: specs.maxDurationLabel, active: true }]
+                    : []),
+                { key: "image", icon: <ImageIcon className="size-3 shrink-0" aria-hidden="true" />, label: `图 ${specs.maxImageCount}`, active: specs.maxImageCount > 0 },
+                { key: "video", icon: <Video className="size-3 shrink-0" aria-hidden="true" />, label: `视频 ${specs.maxVideoCount}`, active: specs.maxVideoCount > 0 },
+                { key: "audio", icon: <AudioLines className="size-3 shrink-0" aria-hidden="true" />, label: `音频 ${specs.maxAudioCount}`, active: specs.maxAudioCount > 0 },
+            ];
     return (
         <span className="mt-1 flex flex-wrap items-center gap-1 pl-7">
             {items.map((item) => (

@@ -5,6 +5,7 @@ import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.CanvasAgenticTools.ConfiguredModelOption;
 import com.novanovastudio.agent.dto.AgentAction;
 import com.novanovastudio.agent.dto.AgentChatRequest;
+import com.novanovastudio.agent.dto.AgentChoice;
 import com.novanovastudio.agent.dto.AgentEvent;
 import com.novanovastudio.agent.dto.AgentMessage;
 import com.novanovastudio.agent.dto.AgentSession;
@@ -78,6 +79,9 @@ import reactor.core.publisher.Mono;
 @RequiredArgsConstructor
 @Slf4j
 public class AgenticLoopRunner {
+
+    /** 用于 ReAct Agent 直接向用户返回可点击快捷选项按钮的外置工具名。 */
+    public static final String PRESENT_CHOICES_TOOL = "present_choices";
 
     private final AgentSessionService sessionService;
     private final AgentEventEmitter eventEmitter;
@@ -176,7 +180,7 @@ public class AgenticLoopRunner {
         Map<String, ToolBatchTracker> batchesByCallId = new ConcurrentHashMap<>();
         Set<String> emittedToolIds = Collections.synchronizedSet(new LinkedHashSet<>());
         Set<String> dedicatedCardTools = spec.dedicatedCardTools() == null
-                ? Set.of("ask_user_questions") : spec.dedicatedCardTools();
+                ? Set.of("ask_user_questions", PRESENT_CHOICES_TOOL) : spec.dedicatedCardTools();
 
         return agent.streamEvents(spec.inputMsgs(), runtimeContext)
                 .timeout(loopTimeout)
@@ -357,6 +361,22 @@ public class AgenticLoopRunner {
                                         .withTokenUsage(billableUsage))))
                         .thenReturn(TurnOutcome.waitingUser("等待用户确认"));
             }
+            ToolUseBlock choicesTool = resultMsg.getContentBlocks(ToolUseBlock.class).stream()
+                    .filter(block -> PRESENT_CHOICES_TOOL.equals(block.getName()))
+                    .findFirst()
+                    .orElse(null);
+            if (choicesTool != null) {
+                Map<String, Object> toolInput = choicesTool.getInput();
+                String rawMessage = str(toolInput == null ? null : toolInput.get("message"));
+                if (!StringUtils.hasText(rawMessage)) {
+                    rawMessage = StringUtils.hasText(resultMsg.getTextContent()) ? resultMsg.getTextContent() : streamedText;
+                }
+                List<AgentChoice> rawChoices = parsePresentChoices(toolInput);
+                SkillPromptActions.NormalizedReply normalized = SkillPromptActions.normalizeChoices(rawMessage, rawChoices);
+                String finalText = StringUtils.hasText(normalized.text()) ? normalized.text() : "请选择下一步操作。";
+                return completeReplyTurn(userId, session, assistantMessageId, finalText, normalized.choices(),
+                        recorder, tokenUsage, billableUsage);
+            }
         }
 
         String rawReply = resultMsg != null && StringUtils.hasText(resultMsg.getTextContent())
@@ -369,9 +389,22 @@ public class AgenticLoopRunner {
                     ? spec.maxItersReply()
                     : "已达到本轮最大执行步数，请查看当前已生成的成果。";
         }
-        AgentAction action = normalized.choices() != null && !normalized.choices().isEmpty()
-                ? AgentAction.choice(normalized.choices())
-                : null;
+        return completeReplyTurn(userId, session, assistantMessageId, finalText, normalized.choices(),
+                recorder, tokenUsage, billableUsage);
+    }
+
+    /** 统一落库最终回复、更新会话时间线并发射带可选快捷按钮的完成事件。 */
+    private Mono<TurnOutcome> completeReplyTurn(
+            Long userId,
+            AgentSession session,
+            String assistantMessageId,
+            String finalText,
+            List<AgentChoice> choices,
+            TimelineRecorder recorder,
+            TokenUsageSummary tokenUsage,
+            TokenUsageSummary billableUsage) {
+        List<AgentChoice> safeChoices = choices == null ? List.of() : choices;
+        AgentAction action = safeChoices.isEmpty() ? null : AgentAction.choice(safeChoices);
         recorder.recordFinalText(assistantMessageId, finalText, tokenUsage);
         List<AgentTimelineItem> timelineSnapshot = recorder.snapshot();
         String finalReplyCopy = finalText == null ? "" : finalText;
@@ -381,7 +414,7 @@ public class AgenticLoopRunner {
                 .then(Mono.fromRunnable(() -> eventEmitter.emit(userId,
                         AgentEvent.taskComplete(session.id(), assistantMessageId, finalReplyCopy, action)
                                 .withTokenUsage(billableUsage))))
-                .thenReturn(TurnOutcome.completed("success", finalReplyCopy));
+                .thenReturn(TurnOutcome.completed("success", finalReplyCopy, safeChoices));
     }
 
     /** 为任意 ReAct Agent 注册标准的 ask_user_questions 多步追问挂起 Schema。 */
@@ -411,6 +444,54 @@ public class AgenticLoopRunner {
         toolkit.registerSchema(externalSchema);
     }
 
+    /** 为 ReAct Agent 注册外置 present_choices 工具，直接在对话回复下方渲染可点击快捷选项按钮。 */
+    public static void registerPresentChoicesSchema(Toolkit toolkit) {
+        Map<String, Object> choiceSchema = schema(Map.of(
+                "label", prop("string", "按钮展示文字，如「确认生成」「上传图片」「设置模型」「按原图，不做调整」"),
+                "value", prop("string", "用户点击后发送的文本；上传/确认/模型设置动作时可填对应动作名，提示词确认步骤须填完整提示词正文"),
+                "multiple", prop("boolean", "整组是否允许多选，默认 false"),
+                "action", prop("string", "可选内置动作标识：ask_user_upload_image（打开上传图片）、ask_user_upload_video（打开上传视频）、ask_user_model_config（打开模型设置）、ask_user_confirm（确认）。普通选项与完整提示词确认按钮请留空或省略")),
+                List.of("label", "value"));
+        ToolSchema externalSchema = ToolSchema.builder()
+                .name(PRESENT_CHOICES_TOOL)
+                .description("向用户发送本轮引导文案与气泡下方的可点击快捷选项按钮，并结束当前回合等待用户点击或回复。"
+                        + "每当技能指令要求提供快捷按钮、上传图片按钮、提示词确认按钮（如「确认生成」）或「设置模型」按钮时，必须调用本工具；"
+                        + "请将完整回复正文放进 message，不要在调用本工具前重复输出纯文本，也不要把按钮名称写成加粗文本。")
+                .parameters(schema(Map.of(
+                        "message", prop("string", "向用户展示的完整引导说明或待确认提示词内容"),
+                        "choices", arrayProp("可点击按钮列表，按展示顺序排列", choiceSchema)),
+                        List.of("message", "choices")))
+                .build();
+        toolkit.registerSchema(externalSchema);
+    }
+
+    /** 解析 present_choices 工具入参中的选项数组。 */
+    public static List<AgentChoice> parsePresentChoices(Map<String, Object> input) {
+        Object raw = input == null ? null : input.get("choices");
+        if (!(raw instanceof List<?> list) || list.isEmpty()) {
+            return List.of();
+        }
+        List<AgentChoice> parsed = new ArrayList<>();
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> map)) {
+                continue;
+            }
+            String label = str(map.get("label"));
+            String value = str(map.get("value"));
+            Boolean multiple = Boolean.TRUE.equals(map.get("multiple"));
+            String action = str(map.get("action"));
+            if (!StringUtils.hasText(label) && !StringUtils.hasText(action)) {
+                continue;
+            }
+            parsed.add(new AgentChoice(
+                    label,
+                    StringUtils.hasText(value) ? value : label,
+                    multiple,
+                    StringUtils.hasText(action) ? action : null));
+        }
+        return parsed;
+    }
+
     /** 将断点回答构造为回灌给 ReActAgent 的 Tool 消息。 */
     public static Msg buildResumeQuestionMsg(String expectedCallId, boolean skipped, Object answers) {
         String toolResultJson = JSON.toJSONString(Map.of(
@@ -423,6 +504,45 @@ public class AgenticLoopRunner {
                 .role(MsgRole.TOOL)
                 .content(List.of(answerBlock))
                 .build();
+    }
+
+    /** 从单条会话消息的 meta JSON 解析参考素材列表。 */
+    public static List<AgentChatRequest.Attachment> extractMessageAttachments(AgentMessage msg) {
+        if (msg == null || !StringUtils.hasText(msg.meta())) {
+            return List.of();
+        }
+        try {
+            JSONObject obj = JSON.parseObject(msg.meta());
+            if (obj == null) {
+                return List.of();
+            }
+            List<AgentChatRequest.Attachment> list = obj.getList("attachments", AgentChatRequest.Attachment.class);
+            if (list == null || list.isEmpty()) {
+                return List.of();
+            }
+            return list.stream().filter(item -> item != null).toList();
+        } catch (Exception exception) {
+            return List.of();
+        }
+    }
+
+    /** 从会话历史（由近及远）读取最近一轮用户上传的参考素材列表。 */
+    public static List<AgentChatRequest.Attachment> extractLatestSessionAttachments(AgentSession session) {
+        if (session == null || session.messages() == null || session.messages().isEmpty()) {
+            return List.of();
+        }
+        List<AgentMessage> messages = session.messages();
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            AgentMessage msg = messages.get(i);
+            if (msg == null || !"user".equals(msg.role())) {
+                continue;
+            }
+            List<AgentChatRequest.Attachment> extracted = extractMessageAttachments(msg);
+            if (!extracted.isEmpty()) {
+                return extracted;
+            }
+        }
+        return List.of();
     }
 
     /** 读取已有会话消息转换为 AgentScope Msg 历史（跳过刚入库的当前用户消息以避免重复）。 */
@@ -439,7 +559,11 @@ public class AgenticLoopRunner {
             AgentMessage msg = persisted.get(i);
             if (!StringUtils.hasText(msg.text())) continue;
             if ("user".equals(msg.role())) {
-                msgs.add(UserMessage.builder().content(List.of(TextBlock.builder().text(msg.text()).build())).build());
+                List<AgentChatRequest.Attachment> msgAttachments = extractMessageAttachments(msg);
+                String text = msgAttachments.isEmpty()
+                        ? msg.text()
+                        : msg.text() + "\n[本轮附带参考素材数量: " + msgAttachments.size() + "]";
+                msgs.add(UserMessage.builder().content(List.of(TextBlock.builder().text(text).build())).build());
             } else if ("assistant".equals(msg.role())) {
                 msgs.add(AssistantMessage.builder().content(List.of(TextBlock.builder().text(msg.text()).build())).build());
             }
@@ -919,19 +1043,27 @@ public class AgenticLoopRunner {
     public record TurnOutcome(
             String status,
             String message,
-            SystemMessage systemMessage
+            SystemMessage systemMessage,
+            List<AgentChoice> choices
     ) {
+        /** 保留不含交互选项的三参数兼容构造方式。 */
+        public TurnOutcome(String status, String message, SystemMessage systemMessage) {
+            this(status, message, systemMessage, List.of());
+        }
         public static TurnOutcome completed(String status, String message) {
-            return new TurnOutcome(status, message, null);
+            return new TurnOutcome(status, message, null, List.of());
+        }
+        public static TurnOutcome completed(String status, String message, List<AgentChoice> choices) {
+            return new TurnOutcome(status, message, null, choices == null ? List.of() : List.copyOf(choices));
         }
         public static TurnOutcome waitingUser(String message) {
-            return new TurnOutcome("waiting_user", message, null);
+            return new TurnOutcome("waiting_user", message, null, List.of());
         }
         public static TurnOutcome canceled(String message) {
-            return new TurnOutcome("canceled", message, SystemMessage.of("system.taskCanceled"));
+            return new TurnOutcome("canceled", message, SystemMessage.of("system.taskCanceled"), List.of());
         }
         public static TurnOutcome failed(String message) {
-            return new TurnOutcome("failed", message, SystemMessage.of("system.executionFailed", message));
+            return new TurnOutcome("failed", message, SystemMessage.of("system.executionFailed", message), List.of());
         }
     }
 

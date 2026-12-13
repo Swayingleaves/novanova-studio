@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { Alert, App, Button, Empty, Input, Tag } from "antd";
-import { Copy, Heart, Loader2, PanelRightClose, PanelRightOpen, Play, Search, X } from "lucide-react";
+import { Copy, Heart, Loader2, PanelRightClose, PanelRightOpen, Play, Search, Sparkles, X } from "lucide-react";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { FANTASTIC_SHOW_CATEGORIES } from "@/features/homepage/lib/fantastic-show";
@@ -10,7 +10,7 @@ import { loadHomepageMedia } from "@/features/homepage/lib/homepage-media-cache"
 import { CanvasProjectPreview } from "@/features/canvas/components/canvas-project-preview";
 import type { CanvasDocument } from "@/features/canvas/types";
 import { SharedCanvasViewer } from "@/features/shared-work/components/shared-content";
-import { getSharedWork, listFantasticWorks, sharedWorkTypeNames, toggleFantasticLike, type FantasticWork, type SharedSnapshot, type SharedWorkDetail } from "@/services/api/shared-work";
+import { copySharedCanvas, getSharedWork, listFantasticWorks, sharedWorkTypeNames, toggleFantasticLike, type FantasticWork, type SharedSnapshot, type SharedWorkDetail } from "@/services/api/shared-work";
 
 /**
  * 首页官方作品与用户作品统一由服务端筛选、排序和分页；
@@ -432,12 +432,17 @@ const generationFieldOrder = Object.keys(generationFieldLabels);
  * 沉浸式全屏作品预览弹窗：左侧（或全屏）为暗色影院级媒体舞台，右侧为独立滚动的玻璃态详情抽屉并支持一键收起。
  */
 function FantasticFullscreenModal({ item, pending, onToggleLike, onClose }: { item: FantasticWork; pending: boolean; onToggleLike: () => void; onClose: () => void }) {
+    const { message } = App.useApp();
     const copyText = useCopyText();
+    const user = useUserStore((state) => state.user);
+    const openAuthModal = useUserStore((state) => state.openAuthModal);
     const needsDetail = item.source === "user" && Boolean(item.shareCode);
+    const isCanvasWork = item.workType === "canvas";
     const [detail, setDetail] = useState<SharedWorkDetail | null>(null);
     const [error, setError] = useState("");
     const [loading, setLoading] = useState(needsDetail);
-    const [infoOpen, setInfoOpen] = useState(true);
+    const [infoOpen, setInfoOpen] = useState(!isCanvasWork);
+    const [copyingCanvas, setCopyingCanvas] = useState(false);
 
     useEffect(() => {
         const handleKeyDown = (event: KeyboardEvent) => {
@@ -474,6 +479,24 @@ function FantasticFullscreenModal({ item, pending, onToggleLike, onClose }: { it
     const promptEntries = entries.filter((entry) => entry.key === "prompt" || entry.key === "generationPrompt");
     const metaEntries = entries.filter((entry) => entry.key !== "prompt" && entry.key !== "generationPrompt");
     const ambientImage = item.thumbnailUrl?.trim() || (item.workType === "image" ? item.mediaUrl?.trim() : "");
+
+    const handleCopyCanvas = async () => {
+        if (!item.shareCode || copyingCanvas) return;
+        if (!user) {
+            openAuthModal(`/share/${item.shareCode}`);
+            return;
+        }
+        setCopyingCanvas(true);
+        try {
+            const result = await copySharedCanvas(item.shareCode);
+            message.success("已独立复制到个人空间，请选择自己的模型后继续生成");
+            window.location.assign(`/canvas/${encodeURIComponent(result.documentId)}`);
+        } catch (failure) {
+            message.error(failure instanceof Error ? failure.message : "复制画布失败");
+        } finally {
+            setCopyingCanvas(false);
+        }
+    };
 
     if (typeof document === "undefined") return null;
 
@@ -512,6 +535,17 @@ function FantasticFullscreenModal({ item, pending, onToggleLike, onClose }: { it
                         ) : null}
                     </div>
                     <div className="pointer-events-auto flex shrink-0 items-center gap-2">
+                        {isCanvasWork && item.shareCode ? (
+                            <button
+                                type="button"
+                                disabled={copyingCanvas}
+                                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--studio-action)] px-3.5 text-xs! font-medium text-[var(--studio-action-foreground)]! transition hover:opacity-90 disabled:cursor-progress disabled:opacity-60"
+                                onClick={() => void handleCopyCanvas()}
+                            >
+                                {copyingCanvas ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <Sparkles className="size-3.5" aria-hidden="true" />}
+                                <span>{user ? "复制画布" : "登录后复制画布"}</span>
+                            </button>
+                        ) : null}
                         <button
                             type="button"
                             aria-pressed={item.liked}
@@ -546,8 +580,8 @@ function FantasticFullscreenModal({ item, pending, onToggleLike, onClose }: { it
                     </div>
                 </div>
 
-                {/* 媒体内容区：居中自适应充满整个舞台，无多余留白 */}
-                <div className="relative z-10 flex size-full items-center justify-center p-3 pt-16 sm:p-6 sm:pt-16">
+                {/* 媒体内容区：居中自适应充满整个舞台，画布模式仅保留顶部导航预留空间 */}
+                <div className={isCanvasWork ? "relative z-10 size-full pt-14" : "relative z-10 flex size-full items-center justify-center p-3 pt-16 sm:p-6 sm:pt-16"}>
                     <FantasticPreviewMedia item={item} snapshot={detail?.snapshot ?? null} loading={loading} />
                 </div>
             </div>
@@ -568,6 +602,11 @@ function FantasticFullscreenModal({ item, pending, onToggleLike, onClose }: { it
                         </div>
                         {item.description ? (
                             <p className="whitespace-pre-wrap break-words text-sm leading-6 text-white/80">{item.description}</p>
+                        ) : null}
+                        {isCanvasWork && item.shareCode ? (
+                            <Button type="primary" loading={copyingCanvas} onClick={() => void handleCopyCanvas()}>
+                                {user ? "复制到我的画布" : "登录后复制到我的画布"}
+                            </Button>
                         ) : null}
                     </div>
 
@@ -618,11 +657,7 @@ function FantasticFullscreenModal({ item, pending, onToggleLike, onClose }: { it
 function FantasticPreviewMedia({ item, snapshot, loading }: { item: FantasticWork; snapshot: SharedSnapshot | null; loading: boolean }) {
     if (item.workType === "canvas") {
         if (snapshot?.scene) {
-            return (
-                <div className="size-full overflow-hidden rounded-xl border border-white/10 bg-black">
-                    <SharedCanvasViewer snapshot={snapshot} />
-                </div>
-            );
+            return <SharedCanvasViewer snapshot={snapshot} fullHeight />;
         }
         return <div className="grid size-full place-items-center text-sm text-white/60">{loading ? "正在读取画布" : "预览暂不可用"}</div>;
     }

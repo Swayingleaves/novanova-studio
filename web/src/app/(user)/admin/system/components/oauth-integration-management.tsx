@@ -135,6 +135,19 @@ export function OAuthIntegrationManagement() {
     const activeConfigured = activeDraft ? isConfigured(activeDraft) : false;
     const activeDirty = Boolean(activeDraft && activeBaseline && isDirty(activeDraft, activeBaseline));
     const activeProviderId = activeProvider?.provider ?? "";
+    const clientIdLabel = activeProviderId === "douyin"
+        ? translate("administration.oauthClientKey")
+        : activeProviderId === "wechat"
+            ? translate("administration.oauthAppId")
+            : translate("administration.oauthClientId");
+    const clientSecretLabel = activeProviderId === "wechat"
+        ? translate("administration.oauthAppSecret")
+        : translate("administration.oauthClientSecret");
+    const requiredFieldsHint = activeProviderId === "douyin"
+        ? translate("administration.oauthRequiredWhenEnabledClientKey")
+        : activeProviderId === "wechat"
+            ? translate("administration.oauthRequiredWhenEnabledAppId")
+            : translate("administration.oauthRequiredWhenEnabled");
     const currentOriginRedirectUri = () => `${window.location.origin}${activeProvider?.callbackPath ?? ""}`;
 
     return (
@@ -185,14 +198,14 @@ export function OAuthIntegrationManagement() {
                                 </label>
                             </div>
                         </div>
-                        {activeDraft.enabled && !activeConfigured ? <Alert className="mt-3" type="warning" showIcon title={translate("administration.oauthRequiredWhenEnabled")} /> : null}
+                        {activeDraft.enabled && !activeConfigured ? <Alert className="mt-3" type="warning" showIcon title={requiredFieldsHint} /> : null}
                         <div className="mt-4 grid gap-4 md:grid-cols-2">
                             <label className="block" htmlFor={`oauth-client-id-${activeProviderId}`}>
-                                <span className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">{translate("administration.oauthClientId")}</span>
+                                <span className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">{clientIdLabel}</span>
                                 <Input id={`oauth-client-id-${activeProviderId}`} className="w-full!" value={activeDraft.clientId} maxLength={255} disabled={activeSaving} onChange={(event) => updateDraft(activeProviderId, { clientId: event.target.value })} />
                             </label>
                             <label className="block" htmlFor={`oauth-client-secret-${activeProviderId}`}>
-                                <span className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">{translate("administration.oauthClientSecret")}</span>
+                                <span className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">{clientSecretLabel}</span>
                                 <Input.Password id={`oauth-client-secret-${activeProviderId}`} className="w-full!" value={activeDraft.clientSecret} maxLength={512} disabled={activeSaving} onChange={(event) => updateDraft(activeProviderId, { clientSecret: event.target.value })} />
                             </label>
                             <div className="md:col-span-2">

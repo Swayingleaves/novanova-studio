@@ -270,7 +270,7 @@ class PersistenceServiceTest {
     }
 
     /**
-     * saveProject 应从画布身份分组读取项目 ID 和标题。
+     * saveProject 应从画布身份分组读取项目 ID 和标题，并在新建时返回初始版本号 1。
      */
     @Test
     void shouldSaveProjectMetadataFromIdentity() {
@@ -280,16 +280,68 @@ class PersistenceServiceTest {
         JSONObject project = new JSONObject();
         project.put("identity", identity);
         when(currentUserProvider.currentUserId()).thenReturn(Mono.just(9L));
-        when(repository.saveProject(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
+        when(repository.insertProjectIfAbsent(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.just(1L));
 
-        service.saveProject(project).block();
+        Long revision = service.saveProjectWithRevision(project).block();
 
+        Assertions.assertEquals(1L, revision);
         ArgumentCaptor<PersistenceRecords.SnapshotRecord> captor = ArgumentCaptor.forClass(PersistenceRecords.SnapshotRecord.class);
-        verify(repository).saveProject(captor.capture());
+        verify(repository).insertProjectIfAbsent(captor.capture());
         PersistenceRecords.SnapshotRecord record = captor.getValue();
         Assertions.assertEquals("canvas-1", record.getId());
         Assertions.assertEquals("测试画布", record.getTitle());
         Assertions.assertEquals("canvas-1", JSON.parseObject(record.getData()).getJSONObject("identity").getString("id"));
+    }
+
+    /**
+     * 携带当前版本号更新画布应返回递增后的新版本号；携带旧版本号应抛出版本冲突异常。
+     */
+    @Test
+    void shouldRejectStaleRevisionAndReturnIncrementedRevision() {
+        JSONObject identity = new JSONObject();
+        identity.put("id", "canvas-2");
+        identity.put("title", "测试画布");
+        identity.put("revision", 2L);
+        JSONObject project = new JSONObject();
+        project.put("identity", identity);
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(9L));
+        when(repository.updateProjectWithRevision(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(2L)))
+                .thenReturn(Mono.just(3L));
+
+        Long updatedRevision = service.saveProjectWithRevision(project).block();
+        Assertions.assertEquals(3L, updatedRevision);
+
+        identity.put("revision", 1L);
+        when(repository.updateProjectWithRevision(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(1L)))
+                .thenReturn(Mono.empty());
+        when(repository.findProjectState(9L, "canvas-2"))
+                .thenReturn(Mono.just(new PersistenceRepository.ProjectState(1, 3L)));
+
+        BusinessException exception = Assertions.assertThrows(BusinessException.class,
+                () -> service.saveProjectWithRevision(project).block());
+        Assertions.assertEquals(com.novanovastudio.common.ErrorCode.DATA_CONFLICT, exception.getCode());
+    }
+
+    /**
+     * 已删除画布收到旧窗口迟到保存时应拒绝并保持软删除状态。
+     */
+    @Test
+    void shouldRejectLateSaveForDeletedProject() {
+        JSONObject identity = new JSONObject();
+        identity.put("id", "canvas-deleted");
+        identity.put("title", "已删除画布");
+        identity.put("revision", 1L);
+        JSONObject project = new JSONObject();
+        project.put("identity", identity);
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(9L));
+        when(repository.updateProjectWithRevision(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(1L)))
+                .thenReturn(Mono.empty());
+        when(repository.findProjectState(9L, "canvas-deleted"))
+                .thenReturn(Mono.just(new PersistenceRepository.ProjectState(0, 1L)));
+
+        BusinessException exception = Assertions.assertThrows(BusinessException.class,
+                () -> service.saveProjectWithRevision(project).block());
+        Assertions.assertEquals(com.novanovastudio.common.ErrorCode.RESOURCE_NOT_FOUND, exception.getCode());
     }
 
     /**
@@ -350,6 +402,81 @@ class PersistenceServiceTest {
         Assertions.assertEquals("ap-guangzhou", result.region());
         Assertions.assertTrue(result.key().contains("/files/"));
         verifyNoInteractions(repository);
+    }
+
+    /**
+     * 非 COS 存储测试匿名访问时应使用该服务商实际返回的地址，不得拼接 myqcloud.com。
+     */
+    @Test
+    void shouldUseProviderPublicUrlForNonCosStorageProbeAndReportStatuses() throws Exception {
+        PersistenceDtos.ObjectStorageConfig config = new PersistenceDtos.ObjectStorageConfig(
+                "aliyunOss", "ak", "sk", "demo-bucket", "cn-hangzhou",
+                "https://oss-cn-hangzhou.aliyuncs.com", "novanova-studio", "", "oss-1", "阿里云OSS", "", false);
+        when(objectStorageService.putObject(
+                org.mockito.ArgumentMatchers.eq(config),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.eq("text/plain;charset=utf-8")))
+                .thenReturn("https://demo-bucket.oss-cn-hangzhou.aliyuncs.com/novanova-studio/files/test.txt");
+        when(objectStorageService.createReadUrl(
+                org.mockito.ArgumentMatchers.eq(config),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq(false),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn("https://demo-bucket.oss-cn-hangzhou.aliyuncs.com/novanova-studio/files/test.txt?x-oss-signature=sig");
+
+        PersistenceService spyService = org.mockito.Mockito.spy(service);
+        org.mockito.Mockito.doReturn(200).when(spyService).httpStatus(
+                org.mockito.ArgumentMatchers.contains("x-oss-signature=sig"), org.mockito.ArgumentMatchers.eq("GET"));
+        org.mockito.Mockito.doReturn(403).when(spyService).httpStatus(
+                org.mockito.ArgumentMatchers.eq("https://demo-bucket.oss-cn-hangzhou.aliyuncs.com/novanova-studio/files/test.txt"),
+                org.mockito.ArgumentMatchers.eq("HEAD"));
+
+        PersistenceDtos.ObjectStorageFile result = spyService.testObjectStorage(config).block();
+
+        Assertions.assertNotNull(result);
+        Assertions.assertEquals("passed", result.readCheckStatus());
+        Assertions.assertEquals("blocked", result.anonymousCheckStatus());
+        verify(spyService, org.mockito.Mockito.never()).httpStatus(
+                org.mockito.ArgumentMatchers.contains("myqcloud.com"), org.mockito.ArgumentMatchers.anyString());
+        verify(objectStorageService).deletePrivateObject(org.mockito.ArgumentMatchers.eq(config), org.mockito.ArgumentMatchers.anyString());
+    }
+
+    /**
+     * 预签名读取失败或返回非 200 状态时，testObjectStorage 应明确报错且仍清理测试文件。
+     */
+    @Test
+    void shouldFailWhenPresignedReadProbeReturnsNon200AndCleanUpTestObject() throws Exception {
+        PersistenceDtos.ObjectStorageConfig config = new PersistenceDtos.ObjectStorageConfig(
+                "aliyunOss", "ak", "sk", "demo-bucket", "cn-hangzhou",
+                "https://oss-cn-hangzhou.aliyuncs.com", "novanova-studio", "", "oss-1", "阿里云OSS", "", false);
+        when(objectStorageService.putObject(
+                org.mockito.ArgumentMatchers.eq(config),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.eq("text/plain;charset=utf-8")))
+                .thenReturn("https://demo-bucket.oss-cn-hangzhou.aliyuncs.com/novanova-studio/files/test.txt");
+        when(objectStorageService.createReadUrl(
+                org.mockito.ArgumentMatchers.eq(config),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq(false),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn("https://demo-bucket.oss-cn-hangzhou.aliyuncs.com/novanova-studio/files/test.txt?x-oss-signature=sig");
+
+        PersistenceService spyService = org.mockito.Mockito.spy(service);
+        org.mockito.Mockito.doReturn(403).when(spyService).httpStatus(
+                org.mockito.ArgumentMatchers.contains("x-oss-signature=sig"), org.mockito.ArgumentMatchers.eq("GET"));
+
+        BusinessException exception = Assertions.assertThrows(BusinessException.class,
+                () -> spyService.testObjectStorage(config).block());
+        Assertions.assertTrue(exception.getMessage().contains("HTTP 403"));
+        verify(objectStorageService).deletePrivateObject(org.mockito.ArgumentMatchers.eq(config), org.mockito.ArgumentMatchers.anyString());
     }
 
     /**

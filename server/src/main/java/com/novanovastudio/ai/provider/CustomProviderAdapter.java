@@ -605,6 +605,10 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                                                     if (StringUtils.hasText(errorMessage)) {
                                                         return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.customModelQueryFailed", errorMessage)));
                                                     }
+                                                    String taskFailure = providerTaskFailureMessage(response);
+                                                    if (StringUtils.hasText(taskFailure)) {
+                                                        return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.customModelQueryFailed", taskFailure)));
+                                                    }
                                                     log.info("自定义模型查询轮询第{}次响应: taskId={}, providerTaskId={}, response={}",
                                                             attempt + 1, context.task().getId(), taskId,
                                                             AiJsonUtils.formatResponseForLog(response).toJSONString());
@@ -615,6 +619,9 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                                     });
                         }))
                 .map(response -> {
+                    if (isTaskInProgress(response)) {
+                        return "";
+                    }
                     String value = extractByPath(response, group.queryResultPath());
                     if (!StringUtils.hasText(value) && AiTaskTypes.AUDIO.equals(taskKind)) {
                         value = AiTaskParameterReader.firstNonEmpty(extractByPath(response, "data.audio"), extractByPath(response, "audio"));
@@ -1262,6 +1269,62 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         String message = AiTaskParameterReader.firstNonEmpty(response.getString("msg"), response.getString("message"));
         if (StringUtils.hasText(code) && !isSuccessfulCode(code) && StringUtils.hasText(message)) {
             return code + ": " + message;
+        }
+        return "";
+    }
+
+    /** 异步轮询中尚未完成的状态集合（即使响应同时携带预构造 url 也不能提前结束轮询）。 */
+    private static final Set<String> IN_PROGRESS_TASK_STATUSES = Set.of(
+            "QUEUED", "PENDING", "RUNNING", "PROCESSING", "IN_PROGRESS", "IN-PROGRESS",
+            "SUBMITTED", "WAITING", "STARTING", "CREATED", "INIT", "PREPARING", "GENERATING",
+            "NOT_START", "NOT_STARTED");
+
+    /** 异步轮询终态失败状态集合。 */
+    private static final Set<String> FAILED_TASK_STATUSES = Set.of(
+            "FAILED", "FAILURE", "ERROR", "CANCELED", "CANCELLED", "EXPIRED", "TIMEOUT", "REJECTED");
+
+    /** 读取查询响应中的任务状态并归一化为大写。 */
+    private static String readTaskStatus(JSONObject response) {
+        if (response == null) {
+            return "";
+        }
+        JSONObject payload = AiJsonUtils.responsePayload(response);
+        String status = firstNonBlankField(payload, "status", "state", "task_status", "taskStatus");
+        if (!StringUtils.hasText(status) && payload != response) {
+            status = firstNonBlankField(response, "status", "state", "task_status", "taskStatus");
+        }
+        return status.trim().toUpperCase(Locale.ROOT);
+    }
+
+    /** 判断查询响应是否处于仍在进行中的非终态。 */
+    private static boolean isTaskInProgress(JSONObject response) {
+        String status = readTaskStatus(response);
+        return StringUtils.hasText(status) && IN_PROGRESS_TASK_STATUSES.contains(status);
+    }
+
+    /** 检查查询响应是否返回终态失败状态，命中时提取失败原因或状态文案。 */
+    private static String providerTaskFailureMessage(JSONObject response) {
+        String status = readTaskStatus(response);
+        if (!StringUtils.hasText(status) || !FAILED_TASK_STATUSES.contains(status)) {
+            return "";
+        }
+        JSONObject payload = AiJsonUtils.responsePayload(response);
+        String reason = firstNonBlankField(payload, "fail_reason", "failure_reason", "error_message", "error_msg", "message", "msg");
+        if (!StringUtils.hasText(reason) && payload != response) {
+            reason = firstNonBlankField(response, "fail_reason", "failure_reason", "error_message", "error_msg", "message", "msg");
+        }
+        return StringUtils.hasText(reason) ? reason : "任务状态: " + status;
+    }
+
+    private static String firstNonBlankField(JSONObject object, String... keys) {
+        if (object == null) {
+            return "";
+        }
+        for (String key : keys) {
+            Object raw = object.get(key);
+            if (raw instanceof String text && StringUtils.hasText(text)) {
+                return text.trim();
+            }
         }
         return "";
     }

@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { isMonochromeModelIcon, resolveModelIcon, resolveModelIconByKey } from "./model-icon.ts";
+import {
+    MODEL_ICON_MONOCHROME_KEYS,
+    MODEL_ICON_OPTIONS,
+    isMonochromeModelIcon,
+    resolveModelIcon,
+    resolveModelIconByKey,
+} from "./model-icon.ts";
 
 test("resolveModelIcon 根据 Agnes 渠道格式显示渠道图标", () => {
     assert.equal(resolveModelIcon("custom-video-model", "agnes"), "/icons/agnes.svg");
@@ -60,6 +66,17 @@ test("isMonochromeModelIcon 只标记需要暗色反色的黑白单色图标", (
     assert.equal(isMonochromeModelIcon("gemini-2.5-flash"), false);
     assert.equal(isMonochromeModelIcon("nv-kling4.0"), false);
     assert.equal(isMonochromeModelIcon("qh-vidu-q4"), false);
+    assert.equal(isMonochromeModelIcon("muse-1"), false);
+});
+
+test("resolveModelIcon 仅对 muse 系列模型匹配 Meta 图标，不误匹配 museum 或 llama", () => {
+    assert.equal(resolveModelIcon("muse"), "/icons/meta-color.svg");
+    assert.equal(resolveModelIcon("Muse-1"), "/icons/meta-color.svg");
+    assert.equal(resolveModelIcon("muse2"), "/icons/meta-color.svg");
+    assert.equal(resolveModelIcon("nv-muse-video"), "/icons/meta-color.svg");
+    assert.equal(resolveModelIcon("museum-video"), "");
+    assert.equal(resolveModelIcon("amusement"), "");
+    assert.equal(resolveModelIcon("meta-llama-3"), "");
 });
 
 test("resolveModelIconByKey 按配置标识解析品牌图标", () => {
@@ -70,6 +87,16 @@ test("resolveModelIconByKey 按配置标识解析品牌图标", () => {
     assert.equal(resolveModelIconByKey("kling"), "/icons/kling.svg");
     assert.equal(resolveModelIconByKey("vidu"), "/icons/vidu.svg");
     assert.equal(resolveModelIconByKey("sandai"), "/icons/sandai-color.svg");
+    assert.equal(resolveModelIconByKey("meta"), "/icons/meta-color.svg");
+});
+
+test("MODEL_ICON_OPTIONS 已合并 LobeHub 静态 SVG 清单并正确标记单色图标", () => {
+    assert.ok(MODEL_ICON_OPTIONS.length > 100);
+    assert.equal(resolveModelIconByKey("mistral"), "/icons/lobe/mistral-color.svg");
+    assert.equal(resolveModelIconByKey("ollama"), "/icons/lobe/ollama.svg");
+    assert.equal(MODEL_ICON_MONOCHROME_KEYS.has("ollama"), true);
+    assert.equal(MODEL_ICON_MONOCHROME_KEYS.has("mistral"), false);
+    assert.equal(MODEL_ICON_MONOCHROME_KEYS.has("meta"), false);
 });
 
 test("resolveModelIconByKey 自动匹配与默认图标返回空串", () => {

@@ -49,10 +49,6 @@ export function AppSidebar() {
     const teamSwitcherOpen = useTeamSwitcherStore((state) => state.open);
 
     useEffect(() => {
-        if (user) void loadNotifications();
-    }, [user, loadNotifications]);
-
-    useEffect(() => {
         void useNavigationMenuStore.getState().refresh();
         const reload = () => {
             if (document.visibilityState !== "hidden") void useNavigationMenuStore.getState().refresh();
