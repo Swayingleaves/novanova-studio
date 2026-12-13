@@ -24,6 +24,7 @@ const PROVIDER_DISPLAY_ORDER: Record<string, number> = {
     google: 0,
     linuxDo: 1,
     douyin: 2,
+    wechat: 3,
 };
 
 export function OAuth2LoginOptions({ redirectPath, invitationCode, onBeforeLogin }: OAuth2LoginOptionsProps) {

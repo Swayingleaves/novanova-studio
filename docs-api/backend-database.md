@@ -1,21 +1,21 @@
 # 后端数据库说明（已实现）
 
-## 平台 OAuth2 登录渠道配置（企业版 V83、V148 / 社区版 V84、V149）
+## 平台 OAuth2 登录渠道配置（企业版 V83、V148、V149 / 社区版 V84、V149、V150）
 
-OAuth2 第三方登录（Google、linux.do、抖音）的启用状态与凭据从 `.env` 迁移到数据库，管理后台「系统管理 · 身份认证 · OAuth 集成」可直接维护。渠道标识、展示名称和回调路径属于代码固定值（`OAuth2ProviderCatalog`），表中只保存可运营的配置项。
+OAuth2 第三方登录（Google、linux.do、抖音、微信）的启用状态与凭据从 `.env` 迁移到数据库，管理后台「系统管理 · 身份认证 · OAuth 集成」可直接维护。渠道标识、展示名称和回调路径属于代码固定值（`OAuth2ProviderCatalog`），表中只保存可运营的配置项。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `provider` | `VARCHAR(32)` | 主键，内置渠道标识：`google`、`linuxDo`、`douyin` |
+| `provider` | `VARCHAR(32)` | 主键，内置渠道标识：`google`、`linuxDo`、`douyin`、`wechat` |
 | `enabled` | `BOOLEAN` | 是否启用该登录渠道，默认 `false` |
-| `client_id` | `VARCHAR(255)` | 第三方应用客户端 ID（抖音渠道对应 `Client Key`） |
+| `client_id` | `VARCHAR(255)` | 第三方应用客户端 ID（抖音对应 `Client Key`，微信对应 `AppID`） |
 | `client_secret_encrypted` | `VARCHAR(1024)` | 应用密钥的 AES-GCM 密文，空字符串表示未配置 |
 | `redirect_uri` | `VARCHAR(512)` | 完整回调地址，必须是绝对 HTTP(S) 地址且路径等于该渠道固定回调路径 |
 | `updated_at` | `TIMESTAMPTZ` | 配置最后更新时间 |
 
-首次部署写入 `google`、`linuxDo`、`douyin` 三行空配置。密钥使用 `SensitiveDataCrypto`（`APP_SECRET_KEY`）加密，管理接口只对管理员返回明文用于回填；保存时密钥留空表示清空已保存的密钥。保存成功后立即刷新内存缓存，登录流程按 `registrationId` 实时构建 Spring Security 客户端注册信息，不需要重启服务。
+首次部署写入 `google`、`linuxDo`、`douyin`、`wechat` 四行空配置。密钥使用 `SensitiveDataCrypto`（`APP_SECRET_KEY`）加密，管理接口只对管理员返回明文用于回填；保存时密钥留空表示清空已保存的密钥。保存成功后立即刷新内存缓存，登录流程按 `registrationId` 实时构建 Spring Security 客户端注册信息，不需要重启服务。
 
-管理接口为 `/api/v1/config/oauth/listOAuthProviders`、`updateOAuthProvider`；登录入口仍为 `/api/v1/auth/oauth/listProviders`、`/api/v1/auth/oauth/authorize/{registrationId}`。抖音渠道首次登录未返回邮箱时，会通过 `/api/v1/auth/oauth/getPendingBinding`、`/api/v1/auth/oauth/sendBindingEmailCode`、`/api/v1/auth/oauth/completeEmailBinding` 引导用户验证并绑定邮箱。原 `.env` 的 `OAUTH2_*`、`application.yml` 的 `oauth2` 与 `NovanovaProperties.OAuth2` 已删除。
+管理接口为 `/api/v1/config/oauth/listOAuthProviders`、`updateOAuthProvider`；登录入口仍为 `/api/v1/auth/oauth/listProviders`、`/api/v1/auth/oauth/authorize/{registrationId}`。抖音与微信渠道首次登录未返回邮箱时，会通过 `/api/v1/auth/oauth/getPendingBinding`、`/api/v1/auth/oauth/sendBindingEmailCode`、`/api/v1/auth/oauth/completeEmailBinding` 引导用户验证并绑定邮箱。原 `.env` 的 `OAUTH2_*`、`application.yml` 的 `oauth2` 与 `NovanovaProperties.OAuth2` 已删除。
 
 ## 平台标准 OAuth2 自定义登录渠道（企业版 V84 / 社区版 V85）
 

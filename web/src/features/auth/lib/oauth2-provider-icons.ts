@@ -3,6 +3,7 @@ const PROVIDER_ICON_PATHS: Record<string, string> = {
     google: "/icons/google.svg",
     linuxDo: "/icons/linuxdo.svg",
     douyin: "/icons/douyin.svg",
+    wechat: "/icons/wechat.svg",
 };
 
 /**
