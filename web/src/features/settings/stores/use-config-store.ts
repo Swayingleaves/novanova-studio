@@ -27,6 +27,7 @@ export type ModelCapability = "image" | "video" | "text" | "audio";
 export type ModelCreditUnit = "generation" | "second" | "token";
 export type VideoGenerationMode = "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale";
 export type VideoResolution = "auto" | "480p" | "720p" | "768p" | "1080p" | "1088p" | "1440p" | "2k" | "4k";
+export type NanaVideoProtocol = "openai" | "seedance" | "dashscope";
 export type VideoBillingConfiguration = {
     billingUnit: ModelCreditUnit;
     minimumDurationSeconds: number;
@@ -40,6 +41,8 @@ export type VideoBillingConfiguration = {
     maximumReferenceVideoCount?: number | null;
     /** 非自定义模型最多参考音频数量，为空沿用默认值。 */
     maximumReferenceAudioCount?: number | null;
+    /** NANA-API 渠道非自定义视频模型的请求协议，默认 openai。 */
+    videoProtocol?: NanaVideoProtocol | null;
 };
 /** 图片模型按 1K、2K、4K、8K 清晰度配置的积分单价，空表示沿用模型单价。 */
 export type ImageBillingConfiguration = {

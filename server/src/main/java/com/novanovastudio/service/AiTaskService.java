@@ -1065,7 +1065,10 @@ public class AiTaskService {
                                                                 resolvedModel.customModelConfig(),
                                                                 resolvedModel.convertImageSizeToPixels(),
                                                                 resolvedModel.imageSizeMappings(),
-                                                                providerTaskId -> repository.saveProviderTaskId(taskId, providerTaskId)
+                                                                providerTaskId -> repository.saveProviderTaskId(taskId, providerTaskId),
+                                                                resolvedModel.videoBillingConfiguration() == null
+                                                                        ? null
+                                                                        : resolvedModel.videoBillingConfiguration().effectiveVideoProtocol()
                                                         );
                                                         return teamTaskScopeService.requireActive(task.getUserId()).then(Mono.defer(() -> adapter.execute(context))
                                                                 .contextWrite(teamContext -> {

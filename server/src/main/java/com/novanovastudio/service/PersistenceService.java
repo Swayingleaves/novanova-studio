@@ -692,10 +692,17 @@ public class PersistenceService {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, "参考素材数量上限不能小于 0");
             }
         }
+        String videoProtocol = null;
+        if (StringUtils.hasText(configuration.videoProtocol())) {
+            videoProtocol = configuration.videoProtocol().trim().toLowerCase(Locale.ROOT);
+            if (!VideoBillingConfiguration.SUPPORTED_VIDEO_PROTOCOLS.contains(videoProtocol)) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "不支持的视频请求协议");
+            }
+        }
         return new VideoBillingConfiguration(billingUnit, minimumDurationSeconds, maximumDurationSeconds,
                 Map.copyOf(normalizedPrices), Map.copyOf(normalizedReferenceVideoInputPrices),
                 configuration.maximumReferenceImageCount(), configuration.maximumReferenceVideoCount(),
-                configuration.maximumReferenceAudioCount());
+                configuration.maximumReferenceAudioCount(), videoProtocol);
     }
 
     /**

@@ -125,13 +125,12 @@
             <img src="github_images/sponsor/mt.jpg" alt="优云智算" width="220" />
           </td>
           <td align="left" width="67%">
-            <br>
-            MiniMax H3 视频生成 API｜秘塔科技 <br>
-            秘塔科技提供高性价比的 MiniMax H3 视频生成服务：<br>
-            视频生成1分钱一秒，我们准备了8000张GPU支撑服务：<br>
-            768P 低至0.01元/秒，1080P 低至0.016元/秒。<br>
-            支持直出30秒视频、API 兼容 OpenAI 协议、ComfyUI，比本地部署还便宜。<br>
-            🎁通过 <a href="https://metaso.cn/minimax-h3/?s=novanova-studio">novanova-studio专属链接注册</a>，即可领取赠送额度及专属优惠。
+            视频生成 API｜秘塔科技  <br>
+            【MiniMax H3】视频生成1分钱一秒，我们准备了8000张GPU支撑服务： <br>
+            768P 低至0.01元/秒，1080P 低至0.016元/秒。 <br>
+            支持直出30秒视频、API 兼容 OpenAI 协议、ComfyUI，比本地部署还便宜。  <br>
+            【HappyWan】限时折扣：5.8折！ <br>
+            🎁 通过 [novanova-studio专属链接注册]( https://metaso.cn/minimax-h3/?s=novanova-studio )，即可领取赠送额度及专属优惠。 <br>
           </td>
         </tr>
         <tr>
