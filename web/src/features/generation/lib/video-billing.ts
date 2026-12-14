@@ -3,6 +3,7 @@ import type { CreditAmount } from "@/shared/lib/credit-amounts";
 
 import { translateMessage as translate } from "@/features/locale/translate";
 import type { AiConfig, VideoBillingConfiguration, VideoGenerationMode, VideoResolution } from "@/features/settings/stores/use-config-store";
+import { estimateVideoTokenPreCharge } from "./media-token-billing";
 import { readVideoGenerationConstraintIssue } from "./video-generation-constraints";
 
 /** 按调用方语言生成显示文案，业务值保持不变。 */
@@ -45,7 +46,7 @@ export type VideoGenerationQuote =
     | {
           available: true;
           credits: CreditAmount;
-          billingUnit: "generation" | "second";
+          billingUnit: "generation" | "second" | "token";
           unitPrice: CreditAmount;
           durationSeconds: number;
           taskCount: number;
@@ -136,7 +137,7 @@ export function quoteVideoGeneration(input: VideoGenerationQuoteInput): VideoGen
     if (constraintIssue) return { available: false, reason: constraintIssue };
     const configuration = billing.videoBillingConfiguration;
     if (!configuration) return { available: false, reason: translate("generation.videoTierPricesAreNotConfigured") };
-    if (configuration.billingUnit !== "generation" && configuration.billingUnit !== "second") {
+    if (configuration.billingUnit !== "generation" && configuration.billingUnit !== "second" && configuration.billingUnit !== "token") {
         return { available: false, reason: translate("generation.invalidVideoBillingConfiguration") };
     }
     if (input.audioReferenceCount && !input.config.modelCapabilities.find((item) => item.model === input.model)?.capabilities.includes("audio-input")) return { available: false, reason: translate("generation.audioInputIsDisabledForThisModel") };
@@ -169,7 +170,9 @@ export function quoteVideoGeneration(input: VideoGenerationQuoteInput): VideoGen
     }
     const taskCount = parsePositiveInteger(input.taskCount ?? 1);
     if (taskCount === null) return { available: false, reason: translate("generation.videoTaskCountMustBeAPositiveInteger") };
-    const total = creditText(creditAmount(unitPrice).times(configuration.billingUnit === "second" ? seconds : 1).times(taskCount));
+    const total = configuration.billingUnit === "token"
+        ? creditText(creditAmount(estimateVideoTokenPreCharge(configuration, unitPrice, resolution, seconds)).times(taskCount))
+        : creditText(creditAmount(unitPrice).times(configuration.billingUnit === "second" ? seconds : 1).times(taskCount));
     if (!creditAmount(total).isFinite()) return { available: false, reason: translate("generation.generationCreditCalculationExceedsRange") };
     return { available: true, credits: total, billingUnit: configuration.billingUnit, unitPrice, durationSeconds: seconds, taskCount };
 }

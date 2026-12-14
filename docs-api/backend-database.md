@@ -271,7 +271,7 @@ V53 新增 `episode_bodies_pricing`（`model_config_id` 主键、`credits`、`re
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `transaction_type` | `VARCHAR(30)` | 新增 `invitation_reward` 邀请奖励类型；`task_requery_charge` 表示失败任务再次查询成功后补扣已退积分，同一任务最多一条；`token_charge` 表示剧本、漫剧、画布、短剧等文本模型/Agent 按 Token 实时计费流水（企业版 V138 / 社区版 V139）。 |
+| `transaction_type` | `VARCHAR(30)` | 新增 `invitation_reward` 邀请奖励类型；`task_requery_charge` 表示失败任务再次查询成功后补扣已退积分，同一任务最多一条；`token_charge` 表示剧本、漫剧、画布、短剧等文本模型/Agent 按 Token 实时计费流水（企业版 V138 / 社区版 V139）；`task_token_refund` 与 `task_token_charge` 表示图片/视频按 Token 计费完成后的多退少补结算流水（企业版 V150 / 社区版 V151）。 |
 | `invited_user_id` | `BIGINT` | 邀请奖励关联的被邀请新用户 ID；通过部分唯一索引保证每名新用户最多产生一条邀请奖励流水。 |
 | `generation_source` | `VARCHAR(30)` | 来源场景：`imagePage`、`videoPage`、`canvas`、`storyboard`、`drama`、`mcpPlugin`、`script`、`comicDrama`。 |
 | `model_name` | `VARCHAR(200)` | 文本模型名称，用于无 `task_id` 的 `token_charge` 流水归属模型统计。 |
@@ -1005,7 +1005,7 @@ V51 新增逐集正文批量生成，复用全书改编的任务、工作流快�
 | `storage_billing_rates` | 费率版本及生效时间；首次启用不追收历史，后续改价下月生效 |
 | `storage_bills` | 用户、发生空间、收费方、自然月唯一；保存用量和费率快照，欠费与实收分开 |
 
-`user_credit_accounts` 主键调整为 `(user_id,team_id)`，零号钱包是用户通用平台余额，团队钱包互不通用。`frozen` 标记成员移除后的余额，清理完成并重新接受邀请后恢复。
+`user_credit_accounts` 主键调整为 `(user_id,team_id)`，零号钱包是用户通用平台余额，团队钱包互不通用。`frozen` 标记成员移除后的余额，清理完成并重新接受邀请后恢复。企业版 V150 / 社区版 V151 移除 `ck_user_credit_accounts_balance` 非负检查约束，允许图片/视频按 Token 计费结算补扣时产生负余额（后续充值自动抵扣）。
 
 `user_credit_transactions` 增加发生空间 `team_id`、扣款钱包 `wallet_team_id`、收入归属 `beneficiary_team_id`、资源标识及唯一结算引用。退款恢复原钱包并冲减原收入；发放和欠费不计收入。账本与全局账号不随成员移除而删除。
 

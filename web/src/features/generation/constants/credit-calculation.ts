@@ -1,7 +1,8 @@
 import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
-import type { ModelCreditUnit } from "@/features/settings/stores/use-config-store";
+import type { ImageBillingConfiguration, ModelCreditUnit } from "@/features/settings/stores/use-config-store";
 import type { ImageResolution } from "@/features/generation/lib/image-size-mappings";
+import { estimateImageTokenPreCharge } from "@/features/generation/lib/media-token-billing";
 
 /** 单个模型的积分消耗定义。 */
 export interface ModelCreditCost {
@@ -11,6 +12,8 @@ export interface ModelCreditCost {
     unit: ModelCreditUnit;
     /** 图片模型按清晰度配置的单价，未配置的档位回退到 credits。 */
     resolutionPrices?: Partial<Record<ImageResolution, CreditAmount>>;
+    /** 图片模型按 Token 计费配置。 */
+    imageBillingConfiguration?: ImageBillingConfiguration | null;
 }
 
 /** 请求积分消耗计算入参。 */
@@ -25,6 +28,10 @@ export interface CreditCostOptions {
     count?: string | number;
     /** 图片请求的清晰度档位，用于取对应档位的单价。 */
     resolution?: string;
+    /** 参考图片数量（图片按 Token 预扣估算用）。 */
+    referenceImageCount?: number;
+    /** 提示词长度（图片按 Token 预扣估算用）。 */
+    promptLength?: number;
 }
 
 /** 查询单个模型的积分单价，未配置时为0；图片模型优先按清晰度取价。 */
@@ -47,6 +54,17 @@ function unitCost(modelCosts: ModelCreditCost[], model: string, taskType: ModelC
 export function requestCreditCost(options: CreditCostOptions): CreditAmount {
     if (options.taskType === "text") return 0;
     const count = Math.max(1, Math.floor(Math.abs(Number(options.count)) || 1));
+    if (options.taskType === "image") {
+        const cost = options.modelCosts.find((item) => item.model === options.model && item.taskType === "image");
+        if (cost?.imageBillingConfiguration?.billingUnit === "token" || (cost?.unit === "token" && cost.imageBillingConfiguration)) {
+            return estimateImageTokenPreCharge(cost.imageBillingConfiguration, {
+                resolution: options.resolution,
+                count,
+                referenceImageCount: options.referenceImageCount,
+                promptLength: options.promptLength,
+            });
+        }
+    }
     const credits = unitCost(options.modelCosts, options.model, options.taskType, options.resolution);
     return creditText(creditAmount(credits).times(count));
 }

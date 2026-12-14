@@ -36,6 +36,7 @@ export const CUSTOM_GROUP_FIELDS: readonly CustomGroupField[] = [
     "resultUrlPrefix",
     "requestHeaders",
     "queryHeaders",
+    "usagePath",
     "videoGenerationConstraints",
 ];
 

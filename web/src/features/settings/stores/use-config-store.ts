@@ -43,10 +43,17 @@ export type VideoBillingConfiguration = {
     maximumReferenceAudioCount?: number | null;
     /** NANA-API 渠道非自定义视频模型的请求协议，默认 openai。 */
     videoProtocol?: NanaVideoProtocol | null;
+    /** 按 Token 计费时的可选最低预扣积分。 */
+    minimumPreChargeCredits?: CreditAmount | null;
 };
-/** 图片模型按 1K、2K、4K、8K 清晰度配置的积分单价，空表示沿用模型单价。 */
+/** 图片模型按 1K、2K、4K、8K 清晰度或按 Token 计费配置。 */
 export type ImageBillingConfiguration = {
     resolutionPrices: Partial<Record<ImageResolution, CreditAmount>>;
+    billingUnit?: "generation" | "token";
+    inputCreditsPerMillion?: CreditAmount | null;
+    imageInputCreditsPerMillion?: CreditAmount | null;
+    outputCreditsPerMillion?: CreditAmount | null;
+    minimumPreChargeCredits?: CreditAmount | null;
 };
 /** 自定义视频模式限制；草稿和未补全配置允许缺失字段，使用前必须统一校验。 */
 export type VideoGenerationConstraints = {
@@ -87,6 +94,8 @@ export type CustomModelGroupConfig = {
     requestHeaders?: Record<string, string> | null;
     /** 异步查询轮询附加的自定义 HTTP 请求头。 */
     queryHeaders?: Record<string, string> | null;
+    /** 可选 Token 用量 JSON 路径（如 usage 或 data.usage）。 */
+    usagePath?: string | null;
     videoGenerationConstraints?: VideoGenerationConstraints | null;
 };
 export type VideoModelBillingConfiguration = {
@@ -159,7 +168,16 @@ export type AiConfig = {
     videoGenerationMode: VideoGenerationMode;
     systemPrompt: string;
     models: string[];
-    modelCosts: Array<{ model: string; taskType: ModelCapability; credits: CreditAmount; ownerTeamId?: number; unit: ModelCreditUnit; resolutionPrices?: Partial<Record<ImageResolution, CreditAmount>>; textBillingConfiguration?: TextBillingConfiguration | null }>;
+    modelCosts: Array<{
+        model: string;
+        taskType: ModelCapability;
+        credits: CreditAmount;
+        ownerTeamId?: number;
+        unit: ModelCreditUnit;
+        resolutionPrices?: Partial<Record<ImageResolution, CreditAmount>>;
+        imageBillingConfiguration?: ImageBillingConfiguration | null;
+        textBillingConfiguration?: TextBillingConfiguration | null;
+    }>;
     imageModels: string[];
     videoModels: string[];
     textModels: string[];
@@ -703,6 +721,7 @@ export function configFromModelConfigs(channels: ModelChannel[], modelConfigs: S
             ownerTeamId: item.ownerTeamId,
             unit: normalizeModelCreditUnit(item.creditUnit, item.modelType),
             resolutionPrices: item.imageBillingConfiguration?.resolutionPrices,
+            imageBillingConfiguration: item.modelType === "image" ? (item.imageBillingConfiguration ?? null) : null,
             textBillingConfiguration: item.modelType === "text" ? (item.textBillingConfiguration ?? null) : null,
         })),
     });
@@ -748,6 +767,7 @@ function configFromServerModels(modelList: ServerAiModelList | null) {
             ownerTeamId: model.ownerTeamId,
             unit: normalizeModelCreditUnit(model.creditUnit, model.capability as ModelCapability),
             resolutionPrices: model.imageBillingConfiguration?.resolutionPrices,
+            imageBillingConfiguration: model.capability === "image" ? (model.imageBillingConfiguration ?? null) : null,
             textBillingConfiguration: model.capability === "text" ? (model.textBillingConfiguration ?? null) : null,
         })),
         modelCapabilities: models.map((model) => ({ model: model.value, capabilities: model.capabilities || [] })),
@@ -851,9 +871,10 @@ function normalizeApiFormat(value: unknown): ApiCallFormat {
     return "openai";
 }
 
-/** 归一化模型计费单位：文本固定 token，视频支持 second/generation，其余按次 generation。 */
+/** 归一化模型计费单位：文本固定 token，图片支持 generation/token，视频支持 generation/second/token，其余按次 generation。 */
 export function normalizeModelCreditUnit(value: unknown, modelType: ModelCapability): ModelCreditUnit {
     if (modelType === "text") return "token";
+    if (value === "token" && (modelType === "image" || modelType === "video")) return "token";
     return modelType === "video" && value === "second" ? "second" : "generation";
 }
 
@@ -873,7 +894,10 @@ export function normalizeServerModelConfig(config: ServerModelConfig): ServerMod
         convertImageSizeToPixels: config.modelType === "image" && Boolean(config.convertImageSizeToPixels),
         imageSizeMappings: config.modelType === "image" ? cloneImageSizeMappings(config.imageSizeMappings) : null,
         imageBillingConfiguration: config.modelType === "image" && config.imageBillingConfiguration
-            ? { resolutionPrices: { ...(config.imageBillingConfiguration.resolutionPrices || {}) } }
+            ? {
+                  ...config.imageBillingConfiguration,
+                  resolutionPrices: { ...(config.imageBillingConfiguration.resolutionPrices || {}) },
+              }
             : null,
         textBillingConfiguration: config.modelType === "text" ? (config.textBillingConfiguration ?? null) : null,
     };

@@ -21,6 +21,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
@@ -64,6 +65,12 @@ public class CreditService {
 
     /** 文本模型/Agent按Token实时计费流水类型 */
     public static final String TRANSACTION_TOKEN_CHARGE = "token_charge";
+
+    /** 图片/视频按Token结算退款流水类型 */
+    public static final String TRANSACTION_TASK_TOKEN_REFUND = "task_token_refund";
+
+    /** 图片/视频按Token结算补扣流水类型 */
+    public static final String TRANSACTION_TASK_TOKEN_CHARGE = "task_token_charge";
 
     /** 管理员调整流水类型 */
     public static final String TRANSACTION_ADMIN_ADJUSTMENT = "admin_adjustment";
@@ -357,6 +364,75 @@ public class CreditService {
                                 .flatMap(balance -> creditRepository.updateTransactionBalance(transactionId, balance)))
                         .then())
                 .as(transactionalOperator::transactional).contextWrite(context -> context.put(TeamScope.WALLET_KEY, wallet)));
+    }
+
+    /**
+     * 图片或视频按 Token 计费任务完成后的多退少补结算。
+     * <p>
+     * 实扣低于预扣时写入 {@link #TRANSACTION_TASK_TOKEN_REFUND} 退回差额；
+     * 实扣高于预扣时写入 {@link #TRANSACTION_TASK_TOKEN_CHARGE} 补扣差额（余额不足时允许扣为负数）。
+     *
+     * @param userId Long 用户ID
+     * @param taskId String AI任务ID
+     * @param taskType String 任务类型（image / video）
+     * @param generationSource String 生成来源
+     * @param modelName String 模型名称
+     * @param preChargedCredits BigDecimal 预扣积分
+     * @param actualCredits BigDecimal 实际应扣积分
+     * @param inputTokens long 输入 Token 数
+     * @param outputTokens long 输出 Token 数
+     * @param tokenEstimated boolean 是否按预扣估算结算
+     * @return Mono<BigDecimal> 最终结算积分
+     */
+    public Mono<BigDecimal> settleMediaTaskTokenUsage(Long userId, String taskId, String taskType,
+                                                      String generationSource, String modelName,
+                                                      BigDecimal preChargedCredits, BigDecimal actualCredits,
+                                                      long inputTokens, long outputTokens, boolean tokenEstimated) {
+        BigDecimal preCharged = CreditAmounts.of(preChargedCredits);
+        BigDecimal actual = CreditAmounts.of(actualCredits);
+        if (tokenEstimated) {
+            return Mono.just(preCharged);
+        }
+        return creditRepository.getTaskChargeAmount(taskId)
+                .map(Optional::of)
+                .defaultIfEmpty(Optional.empty())
+                .flatMap(chargedOpt -> {
+                    if (preCharged.compareTo(BigDecimal.ZERO) > 0 && chargedOpt.isEmpty()) {
+                        return Mono.just(BigDecimal.ZERO);
+                    }
+                    BigDecimal effectivePreCharged = chargedOpt.map(CreditAmounts::of).orElse(BigDecimal.ZERO);
+                    if (actual.compareTo(effectivePreCharged) == 0) {
+                        return Mono.just(effectivePreCharged);
+                    }
+                    BigDecimal delta = CreditAmounts.of(actual.subtract(effectivePreCharged));
+                    Mono<Long> resolveWallet = creditRepository.originalWallet(taskId, userId, "")
+                            .switchIfEmpty(Mono.deferContextual(ctx -> Mono.just(ctx.getOrDefault(TeamScope.WALLET_KEY, 0L))));
+                    return resolveWallet.flatMap(wallet -> {
+                        Mono<Void> settleTx;
+                        if (delta.compareTo(BigDecimal.ZERO) < 0) {
+                            BigDecimal refundAmount = CreditAmounts.of(delta.abs());
+                            settleTx = creditRepository.claimTaskTokenSettlementTransaction(
+                                            userId, taskId, TRANSACTION_TASK_TOKEN_REFUND, refundAmount,
+                                            taskReason(taskType, "Token结算退款"), generationSource, modelName,
+                                            inputTokens, outputTokens, false)
+                                    .flatMap(transactionId -> creditRepository.changeBalance(userId, refundAmount)
+                                            .flatMap(balance -> creditRepository.updateTransactionBalance(transactionId, balance)))
+                                    .then();
+                        } else {
+                            settleTx = creditRepository.claimTaskTokenSettlementTransaction(
+                                            userId, taskId, TRANSACTION_TASK_TOKEN_CHARGE, delta.negate(),
+                                            taskReason(taskType, "Token结算补扣"), generationSource, modelName,
+                                            inputTokens, outputTokens, false)
+                                    .flatMap(transactionId -> creditGrantService.consumeCreditsAllowNegative(userId, delta)
+                                            .flatMap(balance -> creditRepository.updateTransactionBalance(transactionId, balance)))
+                                    .then();
+                        }
+                        return settleTx
+                                .thenReturn(actual)
+                                .as(transactionalOperator::transactional)
+                                .contextWrite(context -> context.put(TeamScope.WALLET_KEY, wallet));
+                    });
+                });
     }
 
     /**
@@ -929,7 +1005,7 @@ public class CreditService {
         if (direction != null && !List.of("all", "add", "spend").contains(direction)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.creditDirectionMustBeAllAddOrSpend"));
         }
-        if (source != null && !List.of("image", "video", "text", TRANSACTION_TOKEN_CHARGE, "task_refund", "card_redeem", "admin_adjustment", "initial_grant", "invitation_reward", TRANSACTION_DAILY_CHECK_IN, TRANSACTION_CREDIT_EXPIRED, "storage_purchase", "storage_charge", "credit_purchase", "first_purchase_bonus").contains(source)) {
+        if (source != null && !List.of("image", "video", "text", TRANSACTION_TOKEN_CHARGE, "task_refund", TRANSACTION_TASK_TOKEN_REFUND, TRANSACTION_TASK_TOKEN_CHARGE, "card_redeem", "admin_adjustment", "initial_grant", "invitation_reward", TRANSACTION_DAILY_CHECK_IN, TRANSACTION_CREDIT_EXPIRED, "storage_purchase", "storage_charge", "credit_purchase", "first_purchase_bonus").contains(source)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidCreditSourceFilter"));
         }
         OffsetDateTime startAt = startDate.atStartOfDay(CREDIT_TIME_ZONE).toOffsetDateTime();

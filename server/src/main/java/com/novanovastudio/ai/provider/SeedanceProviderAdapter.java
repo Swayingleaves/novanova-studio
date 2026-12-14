@@ -13,6 +13,7 @@ import com.novanovastudio.ai.AiTaskExecutionContext;
 import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.ai.MediaTokenBillingSupport;
 import com.novanovastudio.ai.AudioMediaProbe;
 import com.novanovastudio.ai.GeneratedBinary;
 import com.novanovastudio.ai.VideoGenerationMode;
@@ -352,7 +353,8 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
                 .map(media -> AiJsonUtils.jsonObject(Map.of(
                         "item", media,
                         "providerTaskId", providerTaskId
-                )));
+                )))
+                .doOnNext(result -> MediaTokenBillingSupport.attachUsage(result, finished));
     }
 
     /**

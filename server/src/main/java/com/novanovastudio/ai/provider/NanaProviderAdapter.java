@@ -17,6 +17,7 @@ import com.novanovastudio.ai.AiTaskExecutionContext;
 import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.ai.MediaTokenBillingSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -162,7 +163,8 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         AiTaskParameterReader.putNonAuto(payload, context.request().parameters(), "quality");
         return aiHttpClient.sendJsonRequest(openAiChannel(context), "POST", IMAGE_GENERATION_PATH,
                         AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
-                .flatMap(response -> storeImageItems(context, AiJsonUtils.responseArrayPayload(response, "data")));
+                .flatMap(response -> storeImageItems(context, AiJsonUtils.responseArrayPayload(response, "data"))
+                        .doOnNext(result -> MediaTokenBillingSupport.attachUsage(result, response)));
     }
 
     /**
@@ -186,7 +188,8 @@ public class NanaProviderAdapter implements AiProviderAdapter {
                     return aiHttpClient.sendJsonRequest(openAiChannel(context), "POST", IMAGE_EDIT_PATH,
                             AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()));
                 })
-                .flatMap(response -> storeImageItems(context, AiJsonUtils.responseArrayPayload(response, "data")));
+                .flatMap(response -> storeImageItems(context, AiJsonUtils.responseArrayPayload(response, "data"))
+                        .doOnNext(result -> MediaTokenBillingSupport.attachUsage(result, response)));
     }
 
     /**
@@ -391,7 +394,8 @@ public class NanaProviderAdapter implements AiProviderAdapter {
                 context.task().getId(), providerTaskId, state.durationSeconds());
         return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.VIDEO, state.videoUrl(),
                         "video/mp4", null, null, durationMilliseconds)
-                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)));
+                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)))
+                .doOnNext(result -> MediaTokenBillingSupport.attachUsage(result, finished));
     }
 
     /**

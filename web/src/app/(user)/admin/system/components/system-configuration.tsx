@@ -884,10 +884,14 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
     const updateImageResolutionPrice = (resolution: ImageResolution, value: string) => {
         setEditingModelConfig((configItem) => {
             if (!configItem) return configItem;
-            const resolutionPrices = { ...(configItem.imageBillingConfiguration?.resolutionPrices || {}) };
+            const currentBilling = configItem.imageBillingConfiguration || { resolutionPrices: {} };
+            const resolutionPrices = { ...(currentBilling.resolutionPrices || {}) };
             if (value.trim() === "") delete resolutionPrices[resolution];
             else resolutionPrices[resolution] = value;
-            return { ...configItem, imageBillingConfiguration: Object.keys(resolutionPrices).length ? { resolutionPrices } : null };
+            if (currentBilling.billingUnit !== "token" && !Object.keys(resolutionPrices).length) {
+                return { ...configItem, imageBillingConfiguration: null };
+            }
+            return { ...configItem, imageBillingConfiguration: { ...currentBilling, resolutionPrices } };
         });
     };
 
@@ -3094,6 +3098,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             options={[
                                                 { value: "generation", label: translate("appShell.perRun") },
                                                 { value: "second", label: translate("appShell.perSecond") },
+                                                { value: "token", label: translate("appShell.perToken") },
                                             ]}
                                             className="w-full"
                                             onChange={(billingUnit: ServerModelConfig["creditUnit"]) =>
@@ -3167,6 +3172,36 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             onChange={(value) => updateEditingModelConfig({ requestConcurrency: Math.max(1, Math.floor(Number(value) || 1)) })}
                                         />
                                     </div>
+                                    {editingModelConfig.videoBillingConfiguration?.billingUnit === "token" ? (
+                                        <div className="md:col-span-4 space-y-2 border-t border-[var(--studio-line)] pt-3">
+                                            <label className="block max-w-xs">
+                                                <span className="mb-1.5 block text-sm font-semibold">{translate("appShell.minimumPreChargeCredits")}</span>
+                                                <InputNumber<string>
+                                                    min="0"
+                                                    stringMode
+                                                    precision={6}
+                                                    placeholder={translate("appShell.minimumPreChargePlaceholder")}
+                                                    className="w-full!"
+                                                    value={
+                                                        editingModelConfig.videoBillingConfiguration?.minimumPreChargeCredits !== null &&
+                                                        editingModelConfig.videoBillingConfiguration?.minimumPreChargeCredits !== undefined &&
+                                                        String(editingModelConfig.videoBillingConfiguration.minimumPreChargeCredits).trim() !== ""
+                                                            ? String(editingModelConfig.videoBillingConfiguration.minimumPreChargeCredits)
+                                                            : undefined
+                                                    }
+                                                    onChange={(value) =>
+                                                        updateEditingModelConfig({
+                                                            videoBillingConfiguration: {
+                                                                ...(editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration()),
+                                                                minimumPreChargeCredits: value === null || String(value).trim() === "" ? null : creditText(value),
+                                                            },
+                                                        })
+                                                    }
+                                                />
+                                            </label>
+                                            <p className="text-xs text-[var(--studio-muted)]">{translate("appShell.videoTokenBillingHint")}</p>
+                                        </div>
+                                    ) : null}
                                 </section>
                                 {!editingModelConfig.isCustomModel ? (
                                     <section className="grid gap-4 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4 md:grid-cols-3">
@@ -3560,10 +3595,45 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                             ) : (
                                 <section className="space-y-4 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
                                     <div className="grid gap-4 md:grid-cols-2">
-                                        <div>
-                                            <div className="mb-1.5 text-sm font-semibold">{translate("appShell.creditsPerRun")}</div>
-                                            <InputNumber<string> min="0" stringMode precision={6} value={String(editingModelConfig.creditCost)} className="w-full!" onChange={(value) => updateEditingModelConfig({ creditCost: creditText(value || "0") })} />
-                                        </div>
+                                        {isImage ? (
+                                            <div>
+                                                <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
+                                                    {translate("appShell.billingMethod")}
+                                                    <Info className="size-3.5 text-[var(--studio-muted)]" />
+                                                </div>
+                                                <Select
+                                                    value={editingModelConfig.imageBillingConfiguration?.billingUnit === "token" ? "token" : "generation"}
+                                                    options={[
+                                                        { value: "generation", label: translate("appShell.perRun") },
+                                                        { value: "token", label: translate("appShell.perToken") },
+                                                    ]}
+                                                    className="w-full"
+                                                    onChange={(billingUnit: "generation" | "token") => {
+                                                        const current = editingModelConfig.imageBillingConfiguration || { resolutionPrices: {} };
+                                                        updateEditingModelConfig({
+                                                            creditUnit: billingUnit,
+                                                            imageBillingConfiguration:
+                                                                billingUnit === "token"
+                                                                    ? {
+                                                                          ...current,
+                                                                          billingUnit: "token",
+                                                                          inputCreditsPerMillion: current.inputCreditsPerMillion ?? "0",
+                                                                          outputCreditsPerMillion: current.outputCreditsPerMillion ?? "0",
+                                                                      }
+                                                                    : {
+                                                                          ...current,
+                                                                          billingUnit: "generation",
+                                                                      },
+                                                        });
+                                                    }}
+                                                />
+                                            </div>
+                                        ) : (
+                                            <div>
+                                                <div className="mb-1.5 text-sm font-semibold">{translate("appShell.creditsPerRun")}</div>
+                                                <InputNumber<string> min="0" stringMode precision={6} value={String(editingModelConfig.creditCost)} className="w-full!" onChange={(value) => updateEditingModelConfig({ creditCost: creditText(value || "0") })} />
+                                            </div>
+                                        )}
                                         {isImage ? (
                                             <div>
                                                 <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
@@ -3578,6 +3648,12 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                     value={editingModelConfig.requestConcurrency}
                                                     onChange={(value) => updateEditingModelConfig({ requestConcurrency: Math.max(1, Math.floor(Number(value) || 1)) })}
                                                 />
+                                            </div>
+                                        ) : null}
+                                        {isImage && editingModelConfig.imageBillingConfiguration?.billingUnit !== "token" ? (
+                                            <div>
+                                                <div className="mb-1.5 text-sm font-semibold">{translate("appShell.creditsPerRun")}</div>
+                                                <InputNumber<string> min="0" stringMode precision={6} value={String(editingModelConfig.creditCost)} className="w-full!" onChange={(value) => updateEditingModelConfig({ creditCost: creditText(value || "0") })} />
                                             </div>
                                         ) : null}
                                         {supportsThinkingConfiguration(editingModelConfig) ? (
@@ -3599,7 +3675,110 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             </div>
                                         ) : null}
                                     </div>
-                                    {isImage ? (
+                                    {isImage && editingModelConfig.imageBillingConfiguration?.billingUnit === "token" ? (
+                                        <div className="space-y-3 border-t border-[var(--studio-line)] pt-3">
+                                            <div className="grid gap-4 md:grid-cols-2">
+                                                <label className="block">
+                                                    <span className="mb-1.5 block text-sm font-semibold">{translate("appShell.imageTokenTextInputPrice")}</span>
+                                                    <InputNumber<string>
+                                                        min="0"
+                                                        stringMode
+                                                        precision={6}
+                                                        suffix={translate("appShell.creditsPerMillionToken")}
+                                                        className="w-full!"
+                                                        value={String(editingModelConfig.imageBillingConfiguration?.inputCreditsPerMillion ?? "0")}
+                                                        onChange={(value) =>
+                                                            updateEditingModelConfig({
+                                                                creditUnit: "token",
+                                                                imageBillingConfiguration: {
+                                                                    ...(editingModelConfig.imageBillingConfiguration || { resolutionPrices: {} }),
+                                                                    billingUnit: "token",
+                                                                    inputCreditsPerMillion: creditText(value || "0"),
+                                                                },
+                                                            })
+                                                        }
+                                                    />
+                                                </label>
+                                                <label className="block">
+                                                    <span className="mb-1.5 block text-sm font-semibold">{translate("appShell.imageTokenImageInputPrice")}</span>
+                                                    <InputNumber<string>
+                                                        min="0"
+                                                        stringMode
+                                                        precision={6}
+                                                        suffix={translate("appShell.creditsPerMillionToken")}
+                                                        placeholder={translate("appShell.imageTokenImageInputPlaceholder")}
+                                                        className="w-full!"
+                                                        value={
+                                                            editingModelConfig.imageBillingConfiguration?.imageInputCreditsPerMillion !== null &&
+                                                            editingModelConfig.imageBillingConfiguration?.imageInputCreditsPerMillion !== undefined &&
+                                                            String(editingModelConfig.imageBillingConfiguration.imageInputCreditsPerMillion).trim() !== ""
+                                                                ? String(editingModelConfig.imageBillingConfiguration.imageInputCreditsPerMillion)
+                                                                : undefined
+                                                        }
+                                                        onChange={(value) =>
+                                                            updateEditingModelConfig({
+                                                                creditUnit: "token",
+                                                                imageBillingConfiguration: {
+                                                                    ...(editingModelConfig.imageBillingConfiguration || { resolutionPrices: {} }),
+                                                                    billingUnit: "token",
+                                                                    imageInputCreditsPerMillion: value === null || String(value).trim() === "" ? null : creditText(value),
+                                                                },
+                                                            })
+                                                        }
+                                                    />
+                                                </label>
+                                                <label className="block">
+                                                    <span className="mb-1.5 block text-sm font-semibold">{translate("appShell.imageTokenOutputPrice")}</span>
+                                                    <InputNumber<string>
+                                                        min="0"
+                                                        stringMode
+                                                        precision={6}
+                                                        suffix={translate("appShell.creditsPerMillionToken")}
+                                                        className="w-full!"
+                                                        value={String(editingModelConfig.imageBillingConfiguration?.outputCreditsPerMillion ?? "0")}
+                                                        onChange={(value) =>
+                                                            updateEditingModelConfig({
+                                                                creditUnit: "token",
+                                                                imageBillingConfiguration: {
+                                                                    ...(editingModelConfig.imageBillingConfiguration || { resolutionPrices: {} }),
+                                                                    billingUnit: "token",
+                                                                    outputCreditsPerMillion: creditText(value || "0"),
+                                                                },
+                                                            })
+                                                        }
+                                                    />
+                                                </label>
+                                                <label className="block">
+                                                    <span className="mb-1.5 block text-sm font-semibold">{translate("appShell.minimumPreChargeCredits")}</span>
+                                                    <InputNumber<string>
+                                                        min="0"
+                                                        stringMode
+                                                        precision={6}
+                                                        placeholder={translate("appShell.minimumPreChargePlaceholder")}
+                                                        className="w-full!"
+                                                        value={
+                                                            editingModelConfig.imageBillingConfiguration?.minimumPreChargeCredits !== null &&
+                                                            editingModelConfig.imageBillingConfiguration?.minimumPreChargeCredits !== undefined &&
+                                                            String(editingModelConfig.imageBillingConfiguration.minimumPreChargeCredits).trim() !== ""
+                                                                ? String(editingModelConfig.imageBillingConfiguration.minimumPreChargeCredits)
+                                                                : undefined
+                                                        }
+                                                        onChange={(value) =>
+                                                            updateEditingModelConfig({
+                                                                creditUnit: "token",
+                                                                imageBillingConfiguration: {
+                                                                    ...(editingModelConfig.imageBillingConfiguration || { resolutionPrices: {} }),
+                                                                    billingUnit: "token",
+                                                                    minimumPreChargeCredits: value === null || String(value).trim() === "" ? null : creditText(value),
+                                                                },
+                                                            })
+                                                        }
+                                                    />
+                                                </label>
+                                            </div>
+                                            <p className="text-xs text-[var(--studio-muted)]">{translate("appShell.imageTokenBillingHint")}</p>
+                                        </div>
+                                    ) : isImage ? (
                                         <div className="border-t border-[var(--studio-line)] pt-3">
                                             <div className="text-sm font-semibold">{translate("appShell.imageResolutionPricing")}</div>
                                             <div className="mt-0.5 text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.imageResolutionPricingHint")}</div>
@@ -3692,7 +3871,11 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                     ) : null}
                                     <span className="rounded-md border border-[var(--studio-line)] bg-[var(--studio-panel)] px-2 py-0.5 text-xs text-[var(--studio-muted)]">
                                         {translate("appShell.pricing")}
-                                        {editingModelConfig.videoBillingConfiguration?.billingUnit === "second" ? translate("appShell.creditsS") : translate("appShell.creditsRun")}
+                                        {editingModelConfig.videoBillingConfiguration?.billingUnit === "token"
+                                            ? translate("appShell.creditsMillionToken")
+                                            : editingModelConfig.videoBillingConfiguration?.billingUnit === "second"
+                                              ? translate("appShell.creditsS")
+                                              : translate("appShell.creditsRun")}
                                     </span>
                                 </div>
                             </div>
@@ -3773,7 +3956,11 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                         <div className="pt-3">
                                             <div className="mb-2 text-xs font-medium text-[var(--studio-muted)]">
                                                 {translate("appShell.resolutionPricing")}
-                                                {editingModelConfig.videoBillingConfiguration?.billingUnit === "second" ? translate("appShell.creditsS") : translate("appShell.creditsRun")}）
+                                                {editingModelConfig.videoBillingConfiguration?.billingUnit === "token"
+                                                    ? translate("appShell.creditsMillionToken")
+                                                    : editingModelConfig.videoBillingConfiguration?.billingUnit === "second"
+                                                      ? translate("appShell.creditsS")
+                                                      : translate("appShell.creditsRun")}）
                                             </div>
                                             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                                                 {VIDEO_RESOLUTION_OPTIONS.filter((resolution) => resolution.value !== "auto").map((resolution) =>
@@ -4106,7 +4293,7 @@ function cloneModelConfig(config: ServerModelConfig): ServerModelConfig {
         customModelConfig: cloneCustomModelConfig(config.customModelConfig),
         imageSizeMappings: config.modelType === "image" ? cloneImageSizeMappings(config.imageSizeMappings) : null,
         videoBillingConfiguration: config.modelType === "video" ? cloneVideoBillingConfiguration(config.videoBillingConfiguration || createVideoBillingConfiguration()) : null,
-        imageBillingConfiguration: config.modelType === "image" && config.imageBillingConfiguration ? { resolutionPrices: { ...(config.imageBillingConfiguration.resolutionPrices || {}) } } : null,
+        imageBillingConfiguration: config.modelType === "image" && config.imageBillingConfiguration ? { ...config.imageBillingConfiguration, resolutionPrices: { ...(config.imageBillingConfiguration.resolutionPrices || {}) } } : null,
         textBillingConfiguration: config.modelType === "text" ? normalizeTextBillingConfiguration(config.textBillingConfiguration) || createTextBillingConfiguration() : null,
     };
 }
@@ -4160,13 +4347,14 @@ function normalizeModelConfigForSave(config: ServerModelConfig): ServerModelConf
                   .map(([mode, group]) => [mode, normalizeCustomModelGroupForSave(group)]),
           )
         : {};
+    const normalizedImageBilling = config.modelType === "image" ? normalizeImageBillingConfiguration(config.imageBillingConfiguration) : null;
     return {
         ...config,
         capabilities,
         creditCost: config.modelType === "text" ? "0" : config.creditCost,
-        creditUnit: config.modelType === "text" ? "token" : config.creditUnit,
+        creditUnit: config.modelType === "text" ? "token" : normalizedImageBilling?.billingUnit === "token" ? "token" : config.modelType === "image" ? "generation" : config.creditUnit,
         videoBillingConfiguration,
-        imageBillingConfiguration: config.modelType === "image" ? normalizeImageBillingConfiguration(config.imageBillingConfiguration) : null,
+        imageBillingConfiguration: normalizedImageBilling,
         textBillingConfiguration: config.modelType === "text" ? (normalizeTextBillingConfiguration(config.textBillingConfiguration) || createTextBillingConfiguration()) : null,
         isCustomModel: config.isCustomModel && config.modelType !== "text",
         convertImageSizeToPixels: config.modelType === "image" && Boolean(config.convertImageSizeToPixels),
@@ -4183,6 +4371,18 @@ function formatImageResolutionPrice(price: CreditAmount | null | undefined) {
 /** 图片分辨率价目表只保留1K、2K、4K的已填写价格，全空表示沿用模型单价。 */
 function normalizeImageBillingConfiguration(configuration: ServerModelConfig["imageBillingConfiguration"]): ServerModelConfig["imageBillingConfiguration"] {
     const prices = Object.fromEntries(IMAGE_RESOLUTIONS.map((resolution) => [resolution, configuration?.resolutionPrices?.[resolution]]).filter(([, price]) => String(price ?? "").trim() !== "")) as Record<string, CreditAmount>;
+    if (configuration?.billingUnit === "token") {
+        const imageInputRaw = String(configuration.imageInputCreditsPerMillion ?? "").trim();
+        const minPreChargeRaw = String(configuration.minimumPreChargeCredits ?? "").trim();
+        return {
+            resolutionPrices: prices,
+            billingUnit: "token",
+            inputCreditsPerMillion: creditText(configuration.inputCreditsPerMillion ?? 0),
+            imageInputCreditsPerMillion: imageInputRaw === "" ? null : creditText(imageInputRaw),
+            outputCreditsPerMillion: creditText(configuration.outputCreditsPerMillion ?? 0),
+            minimumPreChargeCredits: minPreChargeRaw === "" ? null : creditText(minPreChargeRaw),
+        };
+    }
     return Object.keys(prices).length ? { resolutionPrices: prices } : null;
 }
 
@@ -4242,13 +4442,23 @@ function formatModelBillingSummary(config: ServerModelConfig, translator: typeof
     if (config.modelType === "video") {
         const billing = config.videoBillingConfiguration;
         if (!billing) return "";
-        const unitLabel = billing.billingUnit === "second" ? translator("appShell.perSecond") : translator("appShell.perRun");
+        const unitLabel =
+            billing.billingUnit === "token"
+                ? translator("appShell.perToken")
+                : billing.billingUnit === "second"
+                  ? translator("appShell.perSecond")
+                  : translator("appShell.perRun");
         const min = billing.minimumDurationSeconds || 1;
         const max = resolveBillingMaximumDurationSeconds(billing);
         const range = max === null ? `${min}${translator("appShell.s")}+` : `${min}~${max}${translator("appShell.s")}`;
         return `${unitLabel} · ${range}`;
     }
     if (config.modelType === "image") {
+        if (config.imageBillingConfiguration?.billingUnit === "token") {
+            const inText = creditText(config.imageBillingConfiguration.inputCreditsPerMillion ?? 0);
+            const outText = creditText(config.imageBillingConfiguration.outputCreditsPerMillion ?? 0);
+            return `${translator("appShell.perToken")} · 入${inText}/出${outText}`;
+        }
         const resolutionPrices = config.imageBillingConfiguration?.resolutionPrices;
         if (resolutionPrices) {
             const configured = IMAGE_RESOLUTIONS.flatMap((resolution) => {
@@ -4565,6 +4775,7 @@ function normalizeCustomModelGroupForSave(group: CustomModelGroupConfig): Custom
         ...group,
         requestHeaders: normalizeCustomHeadersForSave(group.requestHeaders),
         queryHeaders: normalizeCustomHeadersForSave(group.queryHeaders),
+        usagePath: group.usagePath?.trim() || undefined,
     };
 }
 
@@ -4885,15 +5096,26 @@ function CustomModelGroupEditor({ label, group, isVideo, isAudio = false, onAuto
                 </>
             ) : null}
             {binaryAudio ? null : (
-                <div>
-                    <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.resultUrlPrefix")}</div>
-                    <Input
-                        value={current.resultUrlPrefix ?? ""}
-                        placeholder={translate("appShell.resultUrlPrefixPlaceholder")}
-                        onChange={(event) => update({ resultUrlPrefix: event.target.value ? event.target.value : undefined })}
-                    />
-                    <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.resultUrlPrefixHint")}</p>
-                </div>
+                <>
+                    <div>
+                        <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.resultUrlPrefix")}</div>
+                        <Input
+                            value={current.resultUrlPrefix ?? ""}
+                            placeholder={translate("appShell.resultUrlPrefixPlaceholder")}
+                            onChange={(event) => update({ resultUrlPrefix: event.target.value ? event.target.value : undefined })}
+                        />
+                        <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.resultUrlPrefixHint")}</p>
+                    </div>
+                    <div>
+                        <div className="mb-1 text-xs text-[var(--studio-muted)]">{translate("appShell.usagePath")}</div>
+                        <Input
+                            value={current.usagePath ?? ""}
+                            placeholder={translate("appShell.usagePathPlaceholder")}
+                            onChange={(event) => update({ usagePath: event.target.value ? event.target.value : undefined })}
+                        />
+                        <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.usagePathHint")}</p>
+                    </div>
+                </>
             )}
         </div>
     );

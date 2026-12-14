@@ -308,9 +308,11 @@ public class PersistenceService {
                     record.setSortOrder(request.sortOrder() == null ? 0 : request.sortOrder());
                     record.setCreditCost(("video".equals(request.modelType()) || "text".equals(request.modelType()))
                             ? BigDecimal.ZERO : request.creditCost() == null ? BigDecimal.ZERO : request.creditCost());
-                    record.setCreditUnit(videoBillingConfiguration == null
-                            ? normalizeCreditUnit(request.modelType(), request.creditUnit())
-                            : videoBillingConfiguration.billingUnit());
+                    record.setCreditUnit(videoBillingConfiguration != null
+                            ? videoBillingConfiguration.billingUnit()
+                            : (imageBillingConfiguration != null && imageBillingConfiguration.isTokenBilling()
+                                    ? CREDIT_UNIT_TOKEN
+                                    : normalizeCreditUnit(request.modelType(), request.creditUnit())));
                     record.setThinkingEnabled(thinkingEnabled(request.thinkingEnabled()));
                     record.setReasoningEffort(reasoningEffort(request.reasoningEffort()));
                     record.setRequestConcurrency(normalizeRequestConcurrency(request.requestConcurrency()));
@@ -374,9 +376,11 @@ public class PersistenceService {
                     record.setEnabled(enabled);
                     record.setCreditCost(("video".equals(request.modelType()) || "text".equals(request.modelType()))
                             ? BigDecimal.ZERO : request.creditCost() == null ? BigDecimal.ZERO : request.creditCost());
-                    record.setCreditUnit(videoBillingConfiguration == null
-                            ? normalizeCreditUnit(request.modelType(), request.creditUnit())
-                            : videoBillingConfiguration.billingUnit());
+                    record.setCreditUnit(videoBillingConfiguration != null
+                            ? videoBillingConfiguration.billingUnit()
+                            : (imageBillingConfiguration != null && imageBillingConfiguration.isTokenBilling()
+                                    ? CREDIT_UNIT_TOKEN
+                                    : normalizeCreditUnit(request.modelType(), request.creditUnit())));
                     record.setThinkingEnabled(thinkingEnabled(request.thinkingEnabled()));
                     record.setReasoningEffort(reasoningEffort(request.reasoningEffort()));
                     record.setRequestConcurrency(normalizeRequestConcurrency(
@@ -626,7 +630,7 @@ public class PersistenceService {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoModelMustSelectPerRunOrPerSecondBilling"));
         }
         String billingUnit = configuration.billingUnit().trim();
-        if (!Set.of(CREDIT_UNIT_GENERATION, CREDIT_UNIT_SECOND).contains(billingUnit)) {
+        if (!Set.of(CREDIT_UNIT_GENERATION, CREDIT_UNIT_SECOND, CREDIT_UNIT_TOKEN).contains(billingUnit)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoBillingMustBePerRunOrPerSecond"));
         }
         Integer minimumDurationSeconds = configuration.minimumDurationSeconds();
@@ -699,10 +703,13 @@ public class PersistenceService {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, "不支持的视频请求协议");
             }
         }
+        if (configuration.minimumPreChargeCredits() != null && configuration.minimumPreChargeCredits().signum() < 0) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "最低预扣积分不能小于 0");
+        }
         return new VideoBillingConfiguration(billingUnit, minimumDurationSeconds, maximumDurationSeconds,
                 Map.copyOf(normalizedPrices), Map.copyOf(normalizedReferenceVideoInputPrices),
                 configuration.maximumReferenceImageCount(), configuration.maximumReferenceVideoCount(),
-                configuration.maximumReferenceAudioCount(), videoProtocol);
+                configuration.maximumReferenceAudioCount(), videoProtocol, configuration.minimumPreChargeCredits());
     }
 
     /**
@@ -756,21 +763,46 @@ public class PersistenceService {
             }
             return null;
         }
-        if (configuration == null || configuration.resolutionPrices() == null || configuration.resolutionPrices().isEmpty()) {
+        if (configuration == null) {
             return null;
         }
-        Map<String, BigDecimal> prices = new LinkedHashMap<>();
-        for (Map.Entry<String, BigDecimal> entry : configuration.resolutionPrices().entrySet()) {
-            String resolution = entry.getKey() == null ? "" : entry.getKey().trim().toUpperCase(Locale.ROOT);
-            if (!AiImageSizeSupport.RESOLUTIONS.contains(resolution)) {
-                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.imagePriceTableContainsAnUnsupportedResolution"));
-            }
-            if (entry.getValue() == null || entry.getValue().signum() < 0) {
-                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.imageResolutionPriceMustBeANonnegativeNumber"));
-            }
-            prices.put(resolution, entry.getValue());
+        String billingUnit = configuration.effectiveBillingUnit();
+        if (!Set.of(CREDIT_UNIT_GENERATION, CREDIT_UNIT_TOKEN).contains(billingUnit)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "图片计费方式仅支持按次或按 Token");
         }
-        return new ImageBillingConfiguration(Map.copyOf(prices));
+        Map<String, BigDecimal> prices = new LinkedHashMap<>();
+        if (configuration.resolutionPrices() != null) {
+            for (Map.Entry<String, BigDecimal> entry : configuration.resolutionPrices().entrySet()) {
+                String resolution = entry.getKey() == null ? "" : entry.getKey().trim().toUpperCase(Locale.ROOT);
+                if (!AiImageSizeSupport.RESOLUTIONS.contains(resolution)) {
+                    throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.imagePriceTableContainsAnUnsupportedResolution"));
+                }
+                if (entry.getValue() == null || entry.getValue().signum() < 0) {
+                    throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.imageResolutionPriceMustBeANonnegativeNumber"));
+                }
+                prices.put(resolution, entry.getValue());
+            }
+        }
+        for (BigDecimal amount : Arrays.asList(
+                configuration.inputCreditsPerMillion(),
+                configuration.imageInputCreditsPerMillion(),
+                configuration.outputCreditsPerMillion(),
+                configuration.minimumPreChargeCredits())) {
+            if (amount != null && amount.signum() < 0) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "Token 单价和最低预扣积分不能小于 0");
+            }
+        }
+        boolean isTokenBilling = CREDIT_UNIT_TOKEN.equals(billingUnit);
+        if (!isTokenBilling && prices.isEmpty()) {
+            return null;
+        }
+        return new ImageBillingConfiguration(
+                Map.copyOf(prices),
+                billingUnit,
+                isTokenBilling ? configuration.effectiveInputCreditsPerMillion() : null,
+                isTokenBilling ? configuration.imageInputCreditsPerMillion() : null,
+                isTokenBilling ? configuration.effectiveOutputCreditsPerMillion() : null,
+                isTokenBilling ? configuration.minimumPreChargeCredits() : null);
     }
 
     /**
@@ -1151,6 +1183,7 @@ public class PersistenceService {
             }
             Map<String, String> requestHeaders = normalizeCustomHeaders(group.requestHeaders(), key);
             Map<String, String> queryHeaders = normalizeCustomHeaders(group.queryHeaders(), key);
+            String usagePath = StringUtils.hasText(group.usagePath()) ? group.usagePath().trim() : null;
             normalized.put(key, new PersistenceDtos.CustomModelGroupConfig(
                     requestPath, requestMethod, group.requestModelName(), group.requestTemplate(), group.aiRequestPrompt(),
                     group.responseExample(), group.resultPath(),
@@ -1159,7 +1192,7 @@ public class PersistenceService {
                     group.queryResponseExample(), group.queryResultPath(), videoModel ? group.videoGenerationConstraints() : null,
                     // 同步态不落键，避免前端草稿与服务端回包在 null/false 之间反复判定为脏配置
                     asyncEnabled ? Boolean.TRUE : null,
-                    audioResponseFormat, audioResultDelivery, resultUrlPrefix, requestHeaders, queryHeaders));
+                    audioResponseFormat, audioResultDelivery, resultUrlPrefix, requestHeaders, queryHeaders, usagePath));
         }
         // 启用的每个视频模式都必须配置，不能只遍历已提交的分组而遗漏整组缺失。
         if (videoModel) {
@@ -1335,7 +1368,7 @@ public class PersistenceService {
             return CREDIT_UNIT_TOKEN;
         }
         String value = StringUtils.hasText(creditUnit) ? creditUnit : CREDIT_UNIT_GENERATION;
-        if (!Set.of(CREDIT_UNIT_GENERATION, CREDIT_UNIT_SECOND).contains(value)) {
+        if (!Set.of(CREDIT_UNIT_GENERATION, CREDIT_UNIT_SECOND, CREDIT_UNIT_TOKEN).contains(value)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.billingUnitMustBeGenerationOrSecond"));
         }
         if (!"video".equals(modelType) && CREDIT_UNIT_SECOND.equals(value)) {

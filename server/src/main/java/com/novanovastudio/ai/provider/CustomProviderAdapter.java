@@ -18,6 +18,7 @@ import com.novanovastudio.ai.AiTaskExecutionContext;
 import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.ai.MediaTokenBillingSupport;
 import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.agent.AgentScopeModelFactory;
@@ -148,9 +149,11 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         String mode = AiTaskParameterReader.safeReferences(context.request().references()).isEmpty()
                 ? "text-to-image" : "image-to-image";
         PersistenceDtos.CustomModelGroupConfig group = requireGroup(context, mode);
+        AtomicReference<JSONObject> responseRef = new AtomicReference<>();
         return resolveReferenceUrls(context, AiTaskParameterReader.safeReferences(context.request().references()))
-                .flatMap(referenceUrls -> submitAndResolveResult(context, group, mode, AiTaskTypes.IMAGE, referenceUrls, List.of(), List.of(), null))
-                .flatMap(result -> registerMedia(context, AiTaskTypes.IMAGE, result));
+                .flatMap(referenceUrls -> submitAndResolveResult(context, group, mode, AiTaskTypes.IMAGE, referenceUrls, List.of(), List.of(), responseRef))
+                .flatMap(result -> registerMedia(context, AiTaskTypes.IMAGE, result))
+                .doOnNext(output -> MediaTokenBillingSupport.attachUsageAtPath(output, responseRef.get(), group.usagePath()));
     }
 
     /**
@@ -162,12 +165,14 @@ public class CustomProviderAdapter implements AiProviderAdapter {
     private Mono<JSONObject> executeVideoTask(AiTaskExecutionContext context) {
         String mode = resolveVideoMode(context);
         PersistenceDtos.CustomModelGroupConfig group = requireGroup(context, mode);
+        AtomicReference<JSONObject> responseRef = new AtomicReference<>();
         return Mono.zip(
                         resolveReferenceUrls(context, AiTaskParameterReader.safeReferences(context.request().references())),
                         resolveReferenceUrls(context, AiTaskParameterReader.safeReferences(context.request().videoReferences())),
                         resolveReferenceUrls(context, AiTaskParameterReader.safeReferences(context.request().audioReferences())))
-                .flatMap(tuple -> submitAndResolveResult(context, group, mode, AiTaskTypes.VIDEO, tuple.getT1(), tuple.getT2(), tuple.getT3(), null))
-                .flatMap(url -> registerMedia(context, AiTaskTypes.VIDEO, url));
+                .flatMap(tuple -> submitAndResolveResult(context, group, mode, AiTaskTypes.VIDEO, tuple.getT1(), tuple.getT2(), tuple.getT3(), responseRef))
+                .flatMap(url -> registerMedia(context, AiTaskTypes.VIDEO, url))
+                .doOnNext(output -> MediaTokenBillingSupport.attachUsageAtPath(output, responseRef.get(), group.usagePath()));
     }
 
     /**
@@ -529,6 +534,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                         rememberSpeechResponse(speechResponse, response);
                         return Mono.just(extracted);
                     }
+                    rememberSpeechResponse(speechResponse, response);
                     return extractWithAgent(context, taskKind, response);
                 });
     }
@@ -635,8 +641,11 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                 // 图片和音频查询结果可以是地址、hex、Base64 或 data URL；视频仍只认 http(s)
                 .filter(value -> isHttpUrl(value) || (inlineContent && StringUtils.hasText(value)))
                 .next()
-                .switchIfEmpty(Mono.defer(() -> extractWithAgent(context, taskKind,
-                        lastResponse.get() == null ? new JSONObject() : lastResponse.get())));
+                .switchIfEmpty(Mono.defer(() -> {
+                    JSONObject finalResp = lastResponse.get() == null ? new JSONObject() : lastResponse.get();
+                    rememberSpeechResponse(speechResponse, finalResp);
+                    return extractWithAgent(context, taskKind, finalResp);
+                }));
         return context.updateRunningProgress(lastProgress.get()).then(polling);
     }
 

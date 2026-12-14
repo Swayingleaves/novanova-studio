@@ -28,7 +28,7 @@ public class CreditRepository {
             LEFT JOIN ai_generation_tasks tasks ON tasks.id = credit_transactions.task_id
             JOIN users users ON users.id = credit_transactions.user_id
             WHERE (
-                (credit_transactions.transaction_type = 'task_charge'
+                (credit_transactions.transaction_type IN ('task_charge', 'task_token_refund', 'task_token_charge')
                   AND tasks.id IS NOT NULL
                   AND NOT EXISTS (
                       SELECT 1
@@ -371,7 +371,8 @@ public class CreditRepository {
         return databaseClient.sql("""
                 UPDATE user_credit_accounts
                 SET credit_balance = credit_balance + :changeAmount, updated_at = CURRENT_TIMESTAMP
-                WHERE user_id = :userId AND team_id = :walletTeamId AND credit_balance + :changeAmount >= 0
+                WHERE user_id = :userId AND team_id = :walletTeamId
+                  AND (:changeAmount >= 0 OR credit_balance + :changeAmount >= 0)
                   AND (NOT frozen OR :changeAmount >= 0 OR :historical)
                 RETURNING credit_balance
                 """).bind("walletTeamId", walletTeamId)
@@ -381,6 +382,31 @@ public class CreditRepository {
                 .map((row, metadata) -> row.get("credit_balance", BigDecimal.class))
                 .one();
 
+        });
+    }
+
+    /**
+     * 原子调整用户积分余额，允许扣减后余额为负数（用于图片/视频按 Token 结算补扣欠费）。
+     *
+     * @param userId Long 用户ID
+     * @param changeAmount BigDecimal 积分变动值
+     * @return Mono<BigDecimal> 调整后的余额，账户不存在或已冻结时为空
+     */
+    public Mono<BigDecimal> changeBalanceAllowNegative(Long userId, BigDecimal changeAmount) {
+        return Mono.deferContextual(context -> {
+            long walletTeamId = context.getOrDefault(TeamScope.WALLET_KEY, 0L);
+            return databaseClient.sql("""
+                    UPDATE user_credit_accounts
+                    SET credit_balance = credit_balance + :changeAmount, updated_at = CURRENT_TIMESTAMP
+                    WHERE user_id = :userId AND team_id = :walletTeamId
+                      AND (NOT frozen OR :changeAmount >= 0 OR :historical)
+                    RETURNING credit_balance
+                    """).bind("walletTeamId", walletTeamId)
+                    .bind("userId", userId)
+                    .bind("changeAmount", changeAmount)
+                    .bind("historical", context.getOrDefault(TeamScope.HISTORICAL_KEY, false))
+                    .map((row, metadata) -> row.get("credit_balance", BigDecimal.class))
+                    .one();
         });
     }
 
@@ -557,6 +583,55 @@ public class CreditRepository {
                 .map((row, metadata) -> row.get("id", Long.class))
                 .one();
 
+        });
+    }
+
+    /**
+     * 创建图片/视频按 Token 多退少补结算流水并抢占幂等键。
+     *
+     * @param userId Long 用户ID
+     * @param taskId String AI任务ID
+     * @param transactionType String 流水类型（task_token_refund 或 task_token_charge）
+     * @param changeAmount BigDecimal 积分变动值（退款为正，补扣为负）
+     * @param reason String 变动原因
+     * @param generationSource String 生成来源
+     * @param modelName String 模型名称
+     * @param inputTokens long 输入 Token 数
+     * @param outputTokens long 输出 Token 数
+     * @param tokenEstimated boolean 是否估算 Token
+     * @return Mono<Long> 新流水ID，幂等键已存在时为空
+     */
+    public Mono<Long> claimTaskTokenSettlementTransaction(Long userId, String taskId, String transactionType,
+                                                          BigDecimal changeAmount, String reason,
+                                                          String generationSource, String modelName,
+                                                          long inputTokens, long outputTokens,
+                                                          boolean tokenEstimated) {
+        return Mono.deferContextual(context -> {
+            long walletTeamId = context.getOrDefault(TeamScope.WALLET_KEY, 0L);
+            DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                    INSERT INTO user_credit_transactions(team_id, wallet_team_id, beneficiary_team_id, user_id,
+                        transaction_type, task_id, generation_source, model_name,
+                        input_tokens, output_tokens, token_estimated,
+                        change_amount, balance_after, reason, resource_id)
+                    VALUES ((SELECT team_id FROM ai_generation_tasks WHERE id = :taskId), :walletTeamId, :walletTeamId, :userId,
+                        :transactionType, :taskId, :generationSource, :modelName,
+                        :inputTokens, :outputTokens, :tokenEstimated,
+                        :changeAmount, 0, :reason, (SELECT model_config_id FROM ai_generation_tasks WHERE id = :taskId))
+                    ON CONFLICT (task_id, transaction_type) DO NOTHING
+                    RETURNING id
+                    """).bind("walletTeamId", walletTeamId)
+                    .bind("userId", userId)
+                    .bind("transactionType", transactionType)
+                    .bind("taskId", taskId)
+                    .bind("modelName", modelName == null ? "" : modelName)
+                    .bind("inputTokens", inputTokens)
+                    .bind("outputTokens", outputTokens)
+                    .bind("tokenEstimated", tokenEstimated)
+                    .bind("changeAmount", changeAmount)
+                    .bind("reason", reason);
+            return R2dbcBindings.bindNullable(spec, "generationSource", generationSource, String.class)
+                    .map((row, metadata) -> row.get("id", Long.class))
+                    .one();
         });
     }
 
@@ -1267,7 +1342,7 @@ public class CreditRepository {
                        tasks.request_data -> 'parameters' ->> 'seconds' AS seconds,
                        COALESCE((SELECT -SUM(task_transactions.change_amount) FROM user_credit_transactions task_transactions
                                  WHERE task_transactions.task_id = tasks.id
-                                   AND task_transactions.transaction_type IN ('task_charge', 'task_refund')), 0) AS consumed_credits,
+                                   AND task_transactions.transaction_type IN ('task_charge', 'task_refund', 'task_token_refund', 'task_token_charge')), 0) AS consumed_credits,
                        CASE WHEN jsonb_typeof(tasks.result_data -> 'items') = 'array'
                                  THEN COALESCE(jsonb_path_query_array(tasks.result_data, '$.items[*].url'), '[]'::jsonb)
                             WHEN jsonb_typeof(tasks.result_data -> 'item') = 'object'
@@ -1331,7 +1406,7 @@ public class CreditRepository {
                        tasks.request_data -> 'parameters' ->> 'seconds' AS seconds,
                        COALESCE((SELECT -SUM(task_transactions.change_amount) FROM user_credit_transactions task_transactions
                                  WHERE task_transactions.task_id = tasks.id
-                                   AND task_transactions.transaction_type IN ('task_charge', 'task_refund')), 0) AS consumed_credits,
+                                   AND task_transactions.transaction_type IN ('task_charge', 'task_refund', 'task_token_refund', 'task_token_charge')), 0) AS consumed_credits,
                        CASE WHEN jsonb_typeof(tasks.result_data -> 'items') = 'array'
                                  THEN COALESCE(jsonb_path_query_array(tasks.result_data, '$.items[*].url'), '[]'::jsonb)
                             WHEN jsonb_typeof(tasks.result_data -> 'item') = 'object'

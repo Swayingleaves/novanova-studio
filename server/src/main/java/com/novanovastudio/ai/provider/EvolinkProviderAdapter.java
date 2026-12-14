@@ -15,6 +15,7 @@ import com.novanovastudio.ai.AiTaskExecutionContext;
 import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.ai.MediaTokenBillingSupport;
 import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -209,7 +210,8 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
         String resultUrl = results == null || results.isEmpty() ? "" : results.getString(0);
         if (!StringUtils.hasText(resultUrl)) return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.evolinkTaskCompletedWithoutVideoURL")));
         return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.VIDEO, resultUrl, "video/mp4", null, null, null)
-                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)));
+                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)))
+                .doOnNext(result -> MediaTokenBillingSupport.attachUsage(result, response));
     }
 
     /**
@@ -331,7 +333,8 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
         return Flux.fromIterable(results)
                 .concatMap(url -> storeImage(context, String.valueOf(url)))
                 .collectList()
-                .map(items -> AiJsonUtils.jsonObject(Map.of("items", items, "providerTaskId", providerTaskId)));
+                .map(items -> AiJsonUtils.jsonObject(Map.of("items", items, "providerTaskId", providerTaskId)))
+                .doOnNext(result -> MediaTokenBillingSupport.attachUsage(result, response));
     }
 
     /**
