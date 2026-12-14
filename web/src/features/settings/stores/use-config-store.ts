@@ -471,7 +471,7 @@ export function buildApiUrl(baseUrl: string, path: string) {
 
 export function defaultBaseUrlForApiFormat(apiFormat: ApiCallFormat) {
     if (apiFormat === "openrouter") return "https://openrouter.ai/api/v1";
-    if (apiFormat === "nana") return "https://api.novanovastudio.cn/v1";
+    if (apiFormat === "nana") return "https://api.nanai.tv/v1";
     if (apiFormat === "newapi") return "";
     if (apiFormat === "evolink") return "https://api.evolink.ai/v1";
     if (apiFormat === "gemini") return "https://generativelanguage.googleapis.com/v1beta";
