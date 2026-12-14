@@ -81,6 +81,15 @@ export function readVideoModelBillingConfiguration(config: AiConfig, model: stri
     return config.videoModelBillingConfigurations.find((item) => item.model === model) || null;
 }
 
+/** 非自定义视频模型的参考素材数量上限；未配置时沿用默认 9 图 / 3 视频 / 3 音频。 */
+export function resolveBuiltinVideoReferenceLimits(configuration?: VideoBillingConfiguration | null) {
+    return {
+        images: configuration?.maximumReferenceImageCount ?? 9,
+        videos: configuration?.maximumReferenceVideoCount ?? 3,
+        audios: configuration?.maximumReferenceAudioCount ?? 3,
+    };
+}
+
 export function videoModelSupportsMode(config: AiConfig, model: string, mode: VideoGenerationMode) {
     const billing = readVideoModelBillingConfiguration(config, model);
     if (!billing?.capabilities.includes(mode)) return false;

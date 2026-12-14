@@ -56,12 +56,6 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
     /** 语音提示词上限，与接口文档一致。 */
     private static final int MAXIMUM_SPEECH_PROMPT_LENGTH = 3000;
 
-    /** 最大参考图片数量 */
-    private static final int MAXIMUM_REFERENCE_IMAGE_COUNT = 9;
-
-    /** 最大参考视频数量 */
-    private static final int MAXIMUM_REFERENCE_VIDEO_COUNT = 3;
-
     /** 仍需继续轮询的任务状态 */
     private static final Set<String> PROCESSING_STATUSES = Set.of("queued", "running");
 
@@ -134,7 +128,6 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
                 AiTaskParameterReader.safeReferences(context.request().videoReferences());
         List<AiTaskDtos.AiTaskMediaReference> audioReferences =
                 AiTaskParameterReader.safeReferences(context.request().audioReferences());
-        validateReferenceCounts(imageReferences.size(), videoReferences.size(), audioReferences.size());
 
         Mono<List<String>> imageUrls = resolveReferenceUrls(context, imageReferences);
         Mono<List<String>> videoUrls = resolveReferenceUrls(context, videoReferences);
@@ -480,25 +473,6 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
      */
     private static String referenceAwarePrompt(String prompt, int imageCount, int videoCount, int audioCount) {
         return prompt == null ? "" : prompt.trim();
-    }
-
-    /**
-     * 校验参考素材数量。
-     *
-     * @param imageCount int 参考图片数量
-     * @param videoCount int 参考视频数量
-     * @param audioCount int 参考音频数量
-     */
-    private static void validateReferenceCounts(int imageCount, int videoCount, int audioCount) {
-        if (imageCount > MAXIMUM_REFERENCE_IMAGE_COUNT) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostSeedanceReferenceImages", MAXIMUM_REFERENCE_IMAGE_COUNT));
-        }
-        if (videoCount > MAXIMUM_REFERENCE_VIDEO_COUNT) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostSeedanceReferenceVideos", MAXIMUM_REFERENCE_VIDEO_COUNT));
-        }
-        if (audioCount > 3) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostSeedanceReferenceAudios", 3));
-        }
     }
 
     /**

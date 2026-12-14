@@ -52,10 +52,6 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
 
     /** 视频创建接口路径。 */
     private static final String VIDEO_GENERATION_PATH = "/video/generations";
-    /** 最大参考图片数量。 */
-    private static final int MAXIMUM_REFERENCE_IMAGE_COUNT = 9;
-    /** 最大参考视频数量。 */
-    private static final int MAXIMUM_REFERENCE_VIDEO_COUNT = 3;
     /** 继续轮询的任务状态。 */
     private static final Set<String> PROCESSING_STATUSES = Set.of(
             "not_start", "submitted", "queued", "in_progress", "processing", "pending", "running");
@@ -180,12 +176,7 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
         List<AiTaskDtos.AiTaskMediaReference> imageReferences = AiTaskParameterReader.safeReferences(context.request().references());
         List<AiTaskDtos.AiTaskMediaReference> videoReferences = AiTaskParameterReader.safeReferences(context.request().videoReferences());
         List<AiTaskDtos.AiTaskMediaReference> audioReferences = AiTaskParameterReader.safeReferences(context.request().audioReferences());
-        if (imageReferences.size() > MAXIMUM_REFERENCE_IMAGE_COUNT || videoReferences.size() > MAXIMUM_REFERENCE_VIDEO_COUNT) {
-            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.newAPISupportsUpTo9ImagesAnd3Videos")));
-        }
-        if (audioReferences.size() > 3) {
-            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMost3ReferenceAudioClips")));
-        }
+        // 参考素材数量上限在创建任务时按模型配置校验，这里不再写死
         return Mono.zip(resolveReferenceUrls(context, imageReferences), resolveReferenceUrls(context, videoReferences), resolveReferenceUrls(context, audioReferences))
                 .flatMap(urls -> createVideoTask(context, urls.getT1(), urls.getT2(), urls.getT3()));
     }

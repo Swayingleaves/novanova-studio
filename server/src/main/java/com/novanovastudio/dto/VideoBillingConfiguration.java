@@ -5,7 +5,9 @@ import com.alibaba.fastjson2.annotation.JSONField;
 import com.novanovastudio.ai.VideoGenerationMode;
 import java.math.BigDecimal;
 
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 视频模型的模式分辨率分档计费配置。
@@ -15,6 +17,10 @@ import java.util.Map;
  * @param maximumDurationSeconds Integer 最长可生成时长秒数，-1 表示不限制，为空时默认 15 秒
  * @param modePrices Map<String, Map<String, BigDecimal>> 模式到分辨率单价表，接口单价使用十进制字符串；全能参考模式下表示无视频输入价格
  * @param referenceVideoInputPrices Map<String, BigDecimal> 全能参考模式下有视频输入时的分辨率单价表，未配置时沿用无视频输入价格
+ * @param maximumReferenceImageCount Integer 非自定义模型最多参考图片数量，为空时沿用默认值
+ * @param maximumReferenceVideoCount Integer 非自定义模型最多参考视频数量，为空时沿用默认值
+ * @param maximumReferenceAudioCount Integer 非自定义模型最多参考音频数量，为空时沿用默认值
+ * @param videoProtocol String NANA-API 视频请求协议（openai / seedance / dashscope），为空时默认 openai
  * @author zhenglin.cn.cq@gmail.com
  * @date 2026-08-18 00:00
  */
@@ -25,12 +31,73 @@ public record VideoBillingConfiguration(
         @JSONField(serializeFeatures = {JSONWriter.Feature.WriteNonStringValueAsString, JSONWriter.Feature.WriteBigDecimalAsPlain})
         Map<String, Map<String, BigDecimal>> modePrices,
         @JSONField(serializeFeatures = {JSONWriter.Feature.WriteNonStringValueAsString, JSONWriter.Feature.WriteBigDecimalAsPlain})
-        Map<String, BigDecimal> referenceVideoInputPrices
+        Map<String, BigDecimal> referenceVideoInputPrices,
+        Integer maximumReferenceImageCount,
+        Integer maximumReferenceVideoCount,
+        Integer maximumReferenceAudioCount,
+        String videoProtocol
 ) {
     /** 未填写最长时间时的默认上限秒数。 */
     public static final int DEFAULT_MAXIMUM_DURATION_SECONDS = 15;
     /** 最长时间为 -1 时表示不限制上限。 */
     public static final int UNLIMITED_MAXIMUM_DURATION_SECONDS = -1;
+    /** 未配置时默认最多参考图片数量。 */
+    public static final int DEFAULT_MAXIMUM_REFERENCE_IMAGE_COUNT = 9;
+    /** 未配置时默认最多参考视频数量。 */
+    public static final int DEFAULT_MAXIMUM_REFERENCE_VIDEO_COUNT = 3;
+    /** 未配置时默认最多参考音频数量。 */
+    public static final int DEFAULT_MAXIMUM_REFERENCE_AUDIO_COUNT = 3;
+    /** NANA-API 默认视频协议（OpenAI /v1/videos）。 */
+    public static final String VIDEO_PROTOCOL_OPENAI = "openai";
+    /** NANA-API Seedance v3 视频协议（/api/v3/contents/generations/tasks）。 */
+    public static final String VIDEO_PROTOCOL_SEEDANCE = "seedance";
+    /** NANA-API 阿里 DashScope 视频协议（/bailian-aitoken/...）。 */
+    public static final String VIDEO_PROTOCOL_DASHSCOPE = "dashscope";
+    /** 支持的 NANA-API 视频请求协议集合。 */
+    public static final Set<String> SUPPORTED_VIDEO_PROTOCOLS = Set.of(
+            VIDEO_PROTOCOL_OPENAI,
+            VIDEO_PROTOCOL_SEEDANCE,
+            VIDEO_PROTOCOL_DASHSCOPE
+    );
+
+    /**
+     * 返回生效的视频请求协议标识，未配置时默认返回 openai。
+     *
+     * @return String 规范化后的视频请求协议标识
+     */
+    public String effectiveVideoProtocol() {
+        if (videoProtocol == null || videoProtocol.isBlank()) {
+            return VIDEO_PROTOCOL_OPENAI;
+        }
+        return videoProtocol.trim().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * 返回生效的最多参考图片数量，未配置时使用默认值。
+     *
+     * @return int 最多参考图片数量
+     */
+    public int effectiveMaximumReferenceImageCount() {
+        return maximumReferenceImageCount == null ? DEFAULT_MAXIMUM_REFERENCE_IMAGE_COUNT : maximumReferenceImageCount;
+    }
+
+    /**
+     * 返回生效的最多参考视频数量，未配置时使用默认值。
+     *
+     * @return int 最多参考视频数量
+     */
+    public int effectiveMaximumReferenceVideoCount() {
+        return maximumReferenceVideoCount == null ? DEFAULT_MAXIMUM_REFERENCE_VIDEO_COUNT : maximumReferenceVideoCount;
+    }
+
+    /**
+     * 返回生效的最多参考音频数量，未配置时使用默认值。
+     *
+     * @return int 最多参考音频数量
+     */
+    public int effectiveMaximumReferenceAudioCount() {
+        return maximumReferenceAudioCount == null ? DEFAULT_MAXIMUM_REFERENCE_AUDIO_COUNT : maximumReferenceAudioCount;
+    }
 
     /**
      * 兼容未配置全能参考视频输入独立价格的构造重载。
@@ -47,6 +114,25 @@ public record VideoBillingConfiguration(
             Map<String, Map<String, BigDecimal>> modePrices
     ) {
         this(billingUnit, minimumDurationSeconds, maximumDurationSeconds, modePrices, null);
+    }
+
+    /**
+     * 未配置参考素材数量上限的构造重载。
+     *
+     * @param billingUnit String 计费方式
+     * @param minimumDurationSeconds Integer 最短可生成时长秒数
+     * @param maximumDurationSeconds Integer 最长可生成时长秒数
+     * @param modePrices Map<String, Map<String, BigDecimal>> 模式到分辨率单价表
+     * @param referenceVideoInputPrices Map<String, BigDecimal> 全能参考模式下有视频输入时的分辨率单价表
+     */
+    public VideoBillingConfiguration(
+            String billingUnit,
+            Integer minimumDurationSeconds,
+            Integer maximumDurationSeconds,
+            Map<String, Map<String, BigDecimal>> modePrices,
+            Map<String, BigDecimal> referenceVideoInputPrices
+    ) {
+        this(billingUnit, minimumDurationSeconds, maximumDurationSeconds, modePrices, referenceVideoInputPrices, null, null, null, null);
     }
 
     /**

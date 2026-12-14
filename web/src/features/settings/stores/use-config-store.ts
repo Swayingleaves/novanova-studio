@@ -27,6 +27,7 @@ export type ModelCapability = "image" | "video" | "text" | "audio";
 export type ModelCreditUnit = "generation" | "second" | "token";
 export type VideoGenerationMode = "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale";
 export type VideoResolution = "auto" | "480p" | "720p" | "768p" | "1080p" | "1088p" | "1440p" | "2k" | "4k";
+export type NanaVideoProtocol = "openai" | "seedance" | "dashscope";
 export type VideoBillingConfiguration = {
     billingUnit: ModelCreditUnit;
     minimumDurationSeconds: number;
@@ -34,6 +35,14 @@ export type VideoBillingConfiguration = {
     modePrices: Partial<Record<VideoGenerationMode, Partial<Record<VideoResolution, CreditAmount>>>>;
     /** 全能参考模式下有视频输入时的分辨率单价表；未配置档位时沿用 modePrices["reference-to-video"] 的无视频输入价格。 */
     referenceVideoInputPrices?: Partial<Record<VideoResolution, CreditAmount>>;
+    /** 非自定义模型最多参考图片数量，为空沿用默认值。 */
+    maximumReferenceImageCount?: number | null;
+    /** 非自定义模型最多参考视频数量，为空沿用默认值。 */
+    maximumReferenceVideoCount?: number | null;
+    /** 非自定义模型最多参考音频数量，为空沿用默认值。 */
+    maximumReferenceAudioCount?: number | null;
+    /** NANA-API 渠道非自定义视频模型的请求协议，默认 openai。 */
+    videoProtocol?: NanaVideoProtocol | null;
 };
 /** 图片模型按 1K、2K、4K、8K 清晰度配置的积分单价，空表示沿用模型单价。 */
 export type ImageBillingConfiguration = {
@@ -465,7 +474,7 @@ export function buildApiUrl(baseUrl: string, path: string) {
 
 export function defaultBaseUrlForApiFormat(apiFormat: ApiCallFormat) {
     if (apiFormat === "openrouter") return "https://openrouter.ai/api/v1";
-    if (apiFormat === "nana") return "https://api.novanovastudio.cn/v1";
+    if (apiFormat === "nana") return "https://api.nanai.tv/v1";
     if (apiFormat === "newapi") return "";
     if (apiFormat === "evolink") return "https://api.evolink.ai/v1";
     if (apiFormat === "gemini") return "https://generativelanguage.googleapis.com/v1beta";

@@ -93,7 +93,7 @@ import { reconcileImageMentions, type PromptImageReference } from "@/features/ge
 import { loadVideoLastUsedSettings, saveVideoLastUsedSettings, type VideoLastUsedSettings } from "@/features/generation/lib/last-used-generation-settings";
 import { resolveDefaultVideoConversationSettings, resolveVideoConversationSettings, type RestoredVideoConversationSettings } from "@/features/generation/lib/conversation-settings-restore";
 import { formatGenerationStyleMessage } from "@/features/generation/lib/style-command";
-import { availableVideoModelsForMode, quoteVideoGeneration, reconcileVideoSettingsForModel, resolveVideoModeForInput, videoGenerationReferenceIssue } from "@/features/generation/lib/video-billing";
+import { availableVideoModelsForMode, quoteVideoGeneration, readVideoModelBillingConfiguration, reconcileVideoSettingsForModel, resolveBuiltinVideoReferenceLimits, resolveVideoModeForInput, videoGenerationReferenceIssue } from "@/features/generation/lib/video-billing";
 import { requestCreditCost } from "@/features/generation/constants/credits";
 import { cancelAiTasksWithRefundPolicy, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
 import { getAgentSessionSkills, getAgentSessionState, updateAgentSessionSkills, type SuspendedQuestionPayload } from "@/features/canvas/api/agent";
@@ -1162,11 +1162,12 @@ export default function VideoPage() {
 
     const canAddReferences = (images: number, videos: number, mode: VideoGenerationMode = config.videoGenerationMode, audios = 0) => {
         const custom = readVideoModelConfiguration(effectiveConfig, model)?.isCustomModel;
+        const limits = resolveBuiltinVideoReferenceLimits(readVideoModelBillingConfiguration(effectiveConfig, model)?.videoBillingConfiguration);
         const issue = custom ? readVideoGenerationConstraintIssue({ config: effectiveConfig, model, mode,
             imageCount: references.length + images, videoCount: videoReferences.length + videos, audioCount: audioReferences.length + audios, addingReferences: true })
-            : references.length + images > SEEDANCE_REFERENCE_LIMITS.images ? translate("video.addUpToReferenceImages", { value0: SEEDANCE_REFERENCE_LIMITS.images })
-            : videoReferences.length + videos > SEEDANCE_REFERENCE_LIMITS.videos ? translate("generation.atMostSeedanceReferenceVideos", { value0: SEEDANCE_REFERENCE_LIMITS.videos })
-            : audioReferences.length + audios > 3 ? "最多支持 3 段参考音频" : "";
+            : references.length + images > limits.images ? translate("video.addUpToReferenceImages", { value0: limits.images })
+            : videoReferences.length + videos > limits.videos ? translate("generation.atMostSeedanceReferenceVideos", { value0: limits.videos })
+            : audioReferences.length + audios > limits.audios ? `最多支持 ${limits.audios} 段参考音频` : "";
         if (issue) message.warning(issue);
         return !issue;
     };

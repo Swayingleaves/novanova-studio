@@ -1065,7 +1065,10 @@ public class AiTaskService {
                                                                 resolvedModel.customModelConfig(),
                                                                 resolvedModel.convertImageSizeToPixels(),
                                                                 resolvedModel.imageSizeMappings(),
-                                                                providerTaskId -> repository.saveProviderTaskId(taskId, providerTaskId)
+                                                                providerTaskId -> repository.saveProviderTaskId(taskId, providerTaskId),
+                                                                resolvedModel.videoBillingConfiguration() == null
+                                                                        ? null
+                                                                        : resolvedModel.videoBillingConfiguration().effectiveVideoProtocol()
                                                         );
                                                         return teamTaskScopeService.requireActive(task.getUserId()).then(Mono.defer(() -> adapter.execute(context))
                                                                 .contextWrite(teamContext -> {
@@ -1702,7 +1705,6 @@ public class AiTaskService {
             if (resolvedModel.capabilities() == null || !resolvedModel.capabilities().contains(AudioInputSupport.CAPABILITY)) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioInputIsDisabledForThisModel"));
             AudioInputSupport.validateCapability(TYPE_VIDEO, resolvedModel.capabilities());
             if (!VideoGenerationMode.REFERENCE_TO_VIDEO.equals(mode)) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioInputRequiresUniversalReferenceMode"));
-            if (!resolvedModel.isCustomModel() && audioReferences.size() > 3) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMost3ReferenceAudioClips"));
             if (audioReferences.stream().anyMatch(reference -> reference == null || !AudioInputSupport.isAudioMimeType(reference.mimeType()))) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioReferencesMustBeMP3OrWAV"));
             if (!resolvedModel.isCustomModel() && "evolink".equals(resolvedModel.channel().apiFormat()) && imageReferences.isEmpty() && videoReferences.isEmpty()) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.evolinkAudioReferencesAlsoRequireAnImageOrVideo"));
         }
@@ -1756,6 +1758,18 @@ public class AiTaskService {
         if (configuration == null) {
             throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.videoTierPricingIsNotConfigured"));
         }
+        // 非自定义模型按后台「基础与计费」配置的参考素材数量上限校验，渠道适配器不再写死
+        if (!resolvedModel.isCustomModel()) {
+            if (imageReferences.size() > configuration.effectiveMaximumReferenceImageCount()) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostReferenceImages", configuration.effectiveMaximumReferenceImageCount()));
+            }
+            if (videoReferences.size() > configuration.effectiveMaximumReferenceVideoCount()) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostReferenceVideos", configuration.effectiveMaximumReferenceVideoCount()));
+            }
+            if (audioReferences.size() > configuration.effectiveMaximumReferenceAudioCount()) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostReferenceAudios", configuration.effectiveMaximumReferenceAudioCount()));
+            }
+        }
         Integer effectiveMaximumDuration = configuration.effectiveMaximumDurationSeconds();
         if ((!CREDIT_UNIT_GENERATION.equals(configuration.billingUnit()) && !CREDIT_UNIT_SECOND.equals(configuration.billingUnit()))
                 || configuration.minimumDurationSeconds() == null || configuration.minimumDurationSeconds() < 1
@@ -1797,7 +1811,9 @@ public class AiTaskService {
      * @return Mono<Void> 校验结果
      */
     private Mono<Void> validateVideoReferences(Long userId, AiTaskDtos.CreateAiTaskRequest request, ResolvedModel resolvedModel) {
-        int maximumAudioCount = 3;
+        int maximumAudioCount = resolvedModel.videoBillingConfiguration() == null
+                ? VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_AUDIO_COUNT
+                : resolvedModel.videoBillingConfiguration().effectiveMaximumReferenceAudioCount();
         if (resolvedModel.isCustomModel() && VideoGenerationMode.REFERENCE_TO_VIDEO.equals(request.videoGenerationMode())) {
             maximumAudioCount = resolvedModel.customModelConfig().get(request.videoGenerationMode()).videoGenerationConstraints().maximumAudioCount();
         }

@@ -103,11 +103,9 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
             return pollTask(context, existingProviderTaskId)
                     .flatMap(finished -> storeResult(context, existingProviderTaskId, finished));
         }
+        // 参考素材数量上限在创建任务时按模型配置校验，这里不再写死
         List<AiTaskDtos.AiTaskMediaReference> imageReferences = AiTaskParameterReader.safeReferences(context.request().references());
         List<AiTaskDtos.AiTaskMediaReference> videoReferences = AiTaskParameterReader.safeReferences(context.request().videoReferences());
-        if (imageReferences.size() > 9 || videoReferences.size() > 3) {
-            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.evolinkSupportsUpTo9ImagesAnd3Videos")));
-        }
         return Mono.zip(resolveUrls(context, imageReferences), resolveUrls(context, videoReferences), resolveUrls(context, AiTaskParameterReader.safeReferences(context.request().audioReferences())))
                 .flatMap(urls -> createTask(context, urls.getT1(), urls.getT2(), urls.getT3()));
     }
