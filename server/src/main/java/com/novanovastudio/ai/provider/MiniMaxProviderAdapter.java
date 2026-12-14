@@ -72,12 +72,6 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
     @Lazy
     private AgentScopeModelFactory agentScopeModelFactory;
 
-    /** 最大参考图片数量。 */
-    private static final int MAXIMUM_REFERENCE_IMAGE_COUNT = 9;
-
-    /** 最大参考视频数量。 */
-    private static final int MAXIMUM_REFERENCE_VIDEO_COUNT = 3;
-
     /** 处理中任务状态。 */
     private static final Set<String> PROCESSING_STATUSES = Set.of("queued", "running");
 
@@ -153,7 +147,6 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
                 AiTaskParameterReader.safeReferences(context.request().references());
         List<AiTaskDtos.AiTaskMediaReference> videoReferences =
                 AiTaskParameterReader.safeReferences(context.request().videoReferences());
-        validateReferenceCounts(imageReferences.size(), videoReferences.size());
         return Mono.zip(resolveReferenceUrls(context, imageReferences), resolveReferenceUrls(context, videoReferences), resolveReferenceUrls(context, AiTaskParameterReader.safeReferences(context.request().audioReferences())))
                 .flatMap(urls -> createMiniMaxVideoTask(context, urls.getT1(), urls.getT2(), imageReferences, urls.getT3()));
     }
@@ -380,7 +373,6 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
             List<String> imageUrls, List<String> videoUrls, String videoGenerationMode) {
         validateModel(model);
         validatePrompt(prompt);
-        validateReferenceCounts(imageUrls.size(), videoUrls.size());
         String mode = VideoGenerationMode.defaultIfBlank(videoGenerationMode);
         if (!VideoGenerationMode.isSupported(mode)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.unsupportedVideoGenerationMode"));
@@ -424,7 +416,6 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
             List<String> imageRoles, List<String> audioUrls) {
         validateModel(model);
         validatePrompt(prompt);
-        validateReferenceCounts(imageUrls.size(), videoUrls.size());
         String mode = VideoGenerationMode.defaultIfBlank(videoGenerationMode);
         if (!VideoGenerationMode.isSupported(mode)) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.unsupportedVideoGenerationMode"));
         boolean imageToVideo = VideoGenerationMode.IMAGE_TO_VIDEO.equals(mode);
@@ -522,23 +513,6 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
     private static void validateModel(String model) {
         if (!MINIMAX_H3_MODEL.equalsIgnoreCase(model == null ? "" : model.trim())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.miniMaxFormatOnlySupports", MINIMAX_H3_MODEL));
-        }
-    }
-
-    /**
-     * 校验参考素材数量。
-     *
-     * @param imageCount int 参考图片数量
-     * @param videoCount int 参考视频数量
-     * @return void 无返回值
-     * @throws BusinessException 参考素材数量超过渠道上限时抛出
-     */
-    private static void validateReferenceCounts(int imageCount, int videoCount) {
-        if (imageCount > MAXIMUM_REFERENCE_IMAGE_COUNT) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostMiniMaxH3ReferenceImages", MAXIMUM_REFERENCE_IMAGE_COUNT));
-        }
-        if (videoCount > MAXIMUM_REFERENCE_VIDEO_COUNT) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostMiniMaxH3ReferenceVideos", MAXIMUM_REFERENCE_VIDEO_COUNT));
         }
     }
 

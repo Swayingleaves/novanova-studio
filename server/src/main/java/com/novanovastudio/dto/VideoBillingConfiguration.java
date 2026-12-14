@@ -37,6 +37,39 @@ public record VideoBillingConfiguration(
     public static final int DEFAULT_MAXIMUM_DURATION_SECONDS = 15;
     /** 最长时间为 -1 时表示不限制上限。 */
     public static final int UNLIMITED_MAXIMUM_DURATION_SECONDS = -1;
+    /** 未配置时默认最多参考图片数量。 */
+    public static final int DEFAULT_MAXIMUM_REFERENCE_IMAGE_COUNT = 9;
+    /** 未配置时默认最多参考视频数量。 */
+    public static final int DEFAULT_MAXIMUM_REFERENCE_VIDEO_COUNT = 3;
+    /** 未配置时默认最多参考音频数量。 */
+    public static final int DEFAULT_MAXIMUM_REFERENCE_AUDIO_COUNT = 3;
+
+    /**
+     * 返回生效的最多参考图片数量，未配置时使用默认值。
+     *
+     * @return int 最多参考图片数量
+     */
+    public int effectiveMaximumReferenceImageCount() {
+        return maximumReferenceImageCount == null ? DEFAULT_MAXIMUM_REFERENCE_IMAGE_COUNT : maximumReferenceImageCount;
+    }
+
+    /**
+     * 返回生效的最多参考视频数量，未配置时使用默认值。
+     *
+     * @return int 最多参考视频数量
+     */
+    public int effectiveMaximumReferenceVideoCount() {
+        return maximumReferenceVideoCount == null ? DEFAULT_MAXIMUM_REFERENCE_VIDEO_COUNT : maximumReferenceVideoCount;
+    }
+
+    /**
+     * 返回生效的最多参考音频数量，未配置时使用默认值。
+     *
+     * @return int 最多参考音频数量
+     */
+    public int effectiveMaximumReferenceAudioCount() {
+        return maximumReferenceAudioCount == null ? DEFAULT_MAXIMUM_REFERENCE_AUDIO_COUNT : maximumReferenceAudioCount;
+    }
 
     /**
      * 兼容未配置全能参考视频输入独立价格的构造重载。

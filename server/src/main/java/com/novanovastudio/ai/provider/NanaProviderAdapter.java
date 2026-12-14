@@ -70,12 +70,6 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     private static final String MINIMAX_CREATE_PATH = "/videos";
     /** MiniMax 视频查询任务路径前缀。 */
     private static final String MINIMAX_QUERY_PATH = "/autodl/v1/video_generation/";
-    /** 最大参考图片数量。 */
-    private static final int MAXIMUM_REFERENCE_IMAGE_COUNT = 9;
-    /** 最大参考视频数量。 */
-    private static final int MAXIMUM_REFERENCE_VIDEO_COUNT = 3;
-    /** 最大参考音频数量。 */
-    private static final int MAXIMUM_REFERENCE_AUDIO_COUNT = 3;
     /** 图片任务最大生成张数。 */
     private static final int MAXIMUM_IMAGE_COUNT = 10;
     /** 任务完成状态。 */
@@ -352,7 +346,6 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         List<AiTaskDtos.AiTaskMediaReference> imageReferences = AiTaskParameterReader.safeReferences(context.request().references());
         List<AiTaskDtos.AiTaskMediaReference> videoReferences = AiTaskParameterReader.safeReferences(context.request().videoReferences());
         List<AiTaskDtos.AiTaskMediaReference> audioReferences = AiTaskParameterReader.safeReferences(context.request().audioReferences());
-        validateReferenceCounts(imageReferences.size(), videoReferences.size(), audioReferences.size());
         AiTaskDtos.AiChannelConfig channel = originChannel(context);
         String existingProviderTaskId = context.existingProviderTaskId();
         if (StringUtils.hasText(existingProviderTaskId)) {
@@ -901,26 +894,6 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     private static AiTaskDtos.AiChannelConfig channelWithBaseUrl(AiTaskDtos.AiChannelConfig channel, String baseUrl) {
         return new AiTaskDtos.AiChannelConfig(channel.id(), channel.name(), baseUrl, channel.apiKey(),
                 channel.apiFormat(), channel.models(), channel.modelGroups());
-    }
-
-    /**
-     * 校验参考素材数量。
-     *
-     * @param imageCount int 参考图片数量
-     * @param videoCount int 参考视频数量
-     * @param audioCount int 参考音频数量
-     * @return void 无返回值
-     */
-    private static void validateReferenceCounts(int imageCount, int videoCount, int audioCount) {
-        if (imageCount > MAXIMUM_REFERENCE_IMAGE_COUNT) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostSeedanceReferenceImages", MAXIMUM_REFERENCE_IMAGE_COUNT));
-        }
-        if (videoCount > MAXIMUM_REFERENCE_VIDEO_COUNT) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostSeedanceReferenceVideos", MAXIMUM_REFERENCE_VIDEO_COUNT));
-        }
-        if (audioCount > MAXIMUM_REFERENCE_AUDIO_COUNT) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostSeedanceReferenceAudios", MAXIMUM_REFERENCE_AUDIO_COUNT));
-        }
     }
 
     /**

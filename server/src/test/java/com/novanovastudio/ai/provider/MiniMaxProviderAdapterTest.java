@@ -187,12 +187,6 @@ class MiniMaxProviderAdapterTest {
                 "MiniMax-H3", "城市夜景", Map.of("size", "16:9", "resolution", "720p", "seconds", "5"), List.of(), List.of()));
         Assertions.assertThrows(BusinessException.class, () -> MiniMaxProviderAdapter.buildRequestPayload(
                 "MiniMax-H3", "城市夜景", Map.of("size", "16:9", "resolution", "768p", "seconds", "3"), List.of(), List.of()));
-        Assertions.assertThrows(BusinessException.class, () -> MiniMaxProviderAdapter.buildRequestPayload(
-                "MiniMax-H3", "城市夜景", Map.of("size", "16:9", "resolution", "768p", "seconds", "5"),
-                java.util.stream.IntStream.range(0, 10).mapToObj(index -> "image-" + index).toList(), List.of()));
-        Assertions.assertThrows(BusinessException.class, () -> MiniMaxProviderAdapter.buildRequestPayload(
-                "MiniMax-H3", "城市夜景", Map.of("size", "16:9", "resolution", "768p", "seconds", "5"),
-                List.of(), java.util.stream.IntStream.range(0, 4).mapToObj(index -> "video-" + index).toList()));
     }
 
     /**
