@@ -53,6 +53,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -685,8 +686,16 @@ public class PersistenceService {
                 normalizedReferenceVideoInputPrices.put(entry.getKey(), entry.getValue());
             }
         }
+        for (Integer count : Arrays.asList(configuration.maximumReferenceImageCount(), configuration.maximumReferenceVideoCount(),
+                configuration.maximumReferenceAudioCount())) {
+            if (count != null && count < 0) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "参考素材数量上限不能小于 0");
+            }
+        }
         return new VideoBillingConfiguration(billingUnit, minimumDurationSeconds, maximumDurationSeconds,
-                Map.copyOf(normalizedPrices), Map.copyOf(normalizedReferenceVideoInputPrices));
+                Map.copyOf(normalizedPrices), Map.copyOf(normalizedReferenceVideoInputPrices),
+                configuration.maximumReferenceImageCount(), configuration.maximumReferenceVideoCount(),
+                configuration.maximumReferenceAudioCount());
     }
 
     /**

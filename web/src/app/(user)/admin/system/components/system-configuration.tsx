@@ -3080,6 +3080,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                             </section>
 
                             {isVideo ? (
+                                <>
                                 <section className="grid gap-4 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4 md:grid-cols-4">
                                     <div>
                                         <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
@@ -3165,6 +3166,36 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                         />
                                     </div>
                                 </section>
+                                {!editingModelConfig.isCustomModel ? (
+                                    <section className="grid gap-4 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4 md:grid-cols-3">
+                                        {([
+                                            ["maximumReferenceImageCount", translate("appShell.maximumReferenceImageCount"), 9],
+                                            ["maximumReferenceVideoCount", translate("appShell.maximumReferenceVideoCount"), 3],
+                                            ["maximumReferenceAudioCount", translate("appShell.maximumReferenceAudioCount"), 3],
+                                        ] as const).map(([key, label, fallback]) => (
+                                            <label key={key} className="block">
+                                                <span className="mb-1.5 block text-sm font-semibold">{label}</span>
+                                                <InputNumber
+                                                    min={0}
+                                                    precision={0}
+                                                    placeholder={translate("appShell.referenceCountPlaceholder", { value0: fallback })}
+                                                    className="w-full!"
+                                                    value={editingModelConfig.videoBillingConfiguration?.[key] ?? null}
+                                                    onChange={(value) =>
+                                                        updateEditingModelConfig({
+                                                            videoBillingConfiguration: {
+                                                                ...(editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration()),
+                                                                [key]: value === null || value === undefined ? null : Math.max(0, Math.floor(Number(value))),
+                                                            },
+                                                        })
+                                                    }
+                                                />
+                                            </label>
+                                        ))}
+                                        <p className="text-xs text-[var(--studio-muted)] md:col-span-3">{translate("appShell.referenceCountHelper")}</p>
+                                    </section>
+                                ) : null}
+                                </>
                             ) : isText ? (
                                 <section className="space-y-4 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
                                     <div>

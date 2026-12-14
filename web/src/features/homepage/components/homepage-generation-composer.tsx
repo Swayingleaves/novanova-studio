@@ -23,7 +23,7 @@ import { imageReferenceLabel } from "@/features/generation/lib/image-reference-p
 import { reconcileImageMentions, type PromptImageReference } from "@/features/generation/lib/image-reference-mentions";
 import { loadImageLastUsedSettings, loadVideoLastUsedSettings, saveImageLastUsedSettings, saveVideoLastUsedSettings, type ImageLastUsedSettings, type VideoLastUsedSettings } from "@/features/generation/lib/last-used-generation-settings";
 import { SEEDANCE_REFERENCE_LIMITS, seedanceReferenceLabel } from "@/features/generation/lib/seedance-video";
-import { availableVideoModelsForMode, quoteVideoGeneration, videoGenerationReferenceIssue } from "@/features/generation/lib/video-billing";
+import { availableVideoModelsForMode, quoteVideoGeneration, readVideoModelBillingConfiguration, resolveBuiltinVideoReferenceLimits, videoGenerationReferenceIssue } from "@/features/generation/lib/video-billing";
 import { readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
 import type { CreationMode } from "@/features/generation/lib/creation-mode-preference";
 import { writeCreationMode } from "@/features/generation/lib/creation-mode-preference";
@@ -218,12 +218,13 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
     };
     const canAddVideos = (addedImages: number, addedVideos: number, mode: VideoGenerationMode) => {
         const custom = readVideoModelConfiguration(effectiveConfig, videoModel)?.isCustomModel;
+        const limits = resolveBuiltinVideoReferenceLimits(readVideoModelBillingConfiguration(effectiveConfig, videoModel)?.videoBillingConfiguration);
         const issue = custom
             ? readVideoGenerationConstraintIssue({ config: effectiveConfig, model: videoModel, mode, imageCount: images.length + addedImages, videoCount: videos.length + addedVideos, addingReferences: true })
-            : images.length + addedImages > SEEDANCE_REFERENCE_LIMITS.images
-                ? translate("video.addUpToReferenceImages", { value0: SEEDANCE_REFERENCE_LIMITS.images })
-                : videos.length + addedVideos > SEEDANCE_REFERENCE_LIMITS.videos
-                    ? translate("generation.atMostSeedanceReferenceVideos", { value0: SEEDANCE_REFERENCE_LIMITS.videos })
+            : images.length + addedImages > limits.images
+                ? translate("video.addUpToReferenceImages", { value0: limits.images })
+                : videos.length + addedVideos > limits.videos
+                    ? translate("generation.atMostSeedanceReferenceVideos", { value0: limits.videos })
                     : "";
         if (issue) message.warning(issue);
         return !issue;

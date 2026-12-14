@@ -572,16 +572,18 @@ export function resolveModelOptionSpecs(
             }
         }
     } else {
+        // 非自定义模型：后台基础与计费配置了数量上限时直接使用，未配置时按能力推断默认值
+        const billing = entry.videoBillingConfiguration;
         const supportsReference = capabilities.includes("reference-to-video");
-        maxImageCount = supportsReference
+        maxImageCount = billing?.maximumReferenceImageCount ?? (supportsReference
             ? SEEDANCE_REFERENCE_LIMITS.images
             : capabilities.includes("first-last-frame-to-video")
                 ? 2
                 : capabilities.includes("image-to-video")
                     ? 1
-                    : 0;
-        maxVideoCount = supportsReference ? SEEDANCE_REFERENCE_LIMITS.videos : 0;
-        maxAudioCount = supportsReference && capabilities.includes("audio-input") ? BUILTIN_VIDEO_MAX_AUDIO_COUNT : 0;
+                    : 0);
+        maxVideoCount = billing?.maximumReferenceVideoCount ?? (supportsReference ? SEEDANCE_REFERENCE_LIMITS.videos : 0);
+        maxAudioCount = billing?.maximumReferenceAudioCount ?? (supportsReference && capabilities.includes("audio-input") ? BUILTIN_VIDEO_MAX_AUDIO_COUNT : 0);
     }
 
     return {

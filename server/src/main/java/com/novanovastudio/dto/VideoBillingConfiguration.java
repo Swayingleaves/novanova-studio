@@ -15,6 +15,9 @@ import java.util.Map;
  * @param maximumDurationSeconds Integer 最长可生成时长秒数，-1 表示不限制，为空时默认 15 秒
  * @param modePrices Map<String, Map<String, BigDecimal>> 模式到分辨率单价表，接口单价使用十进制字符串；全能参考模式下表示无视频输入价格
  * @param referenceVideoInputPrices Map<String, BigDecimal> 全能参考模式下有视频输入时的分辨率单价表，未配置时沿用无视频输入价格
+ * @param maximumReferenceImageCount Integer 非自定义模型最多参考图片数量，为空时沿用默认值
+ * @param maximumReferenceVideoCount Integer 非自定义模型最多参考视频数量，为空时沿用默认值
+ * @param maximumReferenceAudioCount Integer 非自定义模型最多参考音频数量，为空时沿用默认值
  * @author zhenglin.cn.cq@gmail.com
  * @date 2026-08-18 00:00
  */
@@ -25,7 +28,10 @@ public record VideoBillingConfiguration(
         @JSONField(serializeFeatures = {JSONWriter.Feature.WriteNonStringValueAsString, JSONWriter.Feature.WriteBigDecimalAsPlain})
         Map<String, Map<String, BigDecimal>> modePrices,
         @JSONField(serializeFeatures = {JSONWriter.Feature.WriteNonStringValueAsString, JSONWriter.Feature.WriteBigDecimalAsPlain})
-        Map<String, BigDecimal> referenceVideoInputPrices
+        Map<String, BigDecimal> referenceVideoInputPrices,
+        Integer maximumReferenceImageCount,
+        Integer maximumReferenceVideoCount,
+        Integer maximumReferenceAudioCount
 ) {
     /** 未填写最长时间时的默认上限秒数。 */
     public static final int DEFAULT_MAXIMUM_DURATION_SECONDS = 15;
@@ -47,6 +53,25 @@ public record VideoBillingConfiguration(
             Map<String, Map<String, BigDecimal>> modePrices
     ) {
         this(billingUnit, minimumDurationSeconds, maximumDurationSeconds, modePrices, null);
+    }
+
+    /**
+     * 未配置参考素材数量上限的构造重载。
+     *
+     * @param billingUnit String 计费方式
+     * @param minimumDurationSeconds Integer 最短可生成时长秒数
+     * @param maximumDurationSeconds Integer 最长可生成时长秒数
+     * @param modePrices Map<String, Map<String, BigDecimal>> 模式到分辨率单价表
+     * @param referenceVideoInputPrices Map<String, BigDecimal> 全能参考模式下有视频输入时的分辨率单价表
+     */
+    public VideoBillingConfiguration(
+            String billingUnit,
+            Integer minimumDurationSeconds,
+            Integer maximumDurationSeconds,
+            Map<String, Map<String, BigDecimal>> modePrices,
+            Map<String, BigDecimal> referenceVideoInputPrices
+    ) {
+        this(billingUnit, minimumDurationSeconds, maximumDurationSeconds, modePrices, referenceVideoInputPrices, null, null, null);
     }
 
     /**

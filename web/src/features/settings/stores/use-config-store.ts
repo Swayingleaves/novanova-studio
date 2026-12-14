@@ -34,6 +34,12 @@ export type VideoBillingConfiguration = {
     modePrices: Partial<Record<VideoGenerationMode, Partial<Record<VideoResolution, CreditAmount>>>>;
     /** 全能参考模式下有视频输入时的分辨率单价表；未配置档位时沿用 modePrices["reference-to-video"] 的无视频输入价格。 */
     referenceVideoInputPrices?: Partial<Record<VideoResolution, CreditAmount>>;
+    /** 非自定义模型最多参考图片数量，为空沿用默认值。 */
+    maximumReferenceImageCount?: number | null;
+    /** 非自定义模型最多参考视频数量，为空沿用默认值。 */
+    maximumReferenceVideoCount?: number | null;
+    /** 非自定义模型最多参考音频数量，为空沿用默认值。 */
+    maximumReferenceAudioCount?: number | null;
 };
 /** 图片模型按 1K、2K、4K、8K 清晰度配置的积分单价，空表示沿用模型单价。 */
 export type ImageBillingConfiguration = {
