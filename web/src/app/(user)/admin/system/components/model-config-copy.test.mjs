@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { applyCustomConfigAutoFill, applyCustomConfigCopy, countCustomConfigFields, countCustomGroupFields, copyableCustomSourceModels, customGroupFilledFields, isCustomGroupBlank, planCustomConfigAutoFill, planCustomConfigCopy } from "./model-config-copy";
+import { applyCustomConfigAutoFill, applyCustomConfigCopy, canCopyModelConfig, copyModelConfig, countCustomConfigFields, countCustomGroupFields, copyableCustomSourceModels, customGroupFilledFields, isCustomGroupBlank, planCustomConfigAutoFill, planCustomConfigCopy } from "./model-config-copy";
 
 const emptyGroup = () => ({
     requestPath: "",
@@ -44,6 +44,36 @@ const config = (patch) => ({
     isCustomModel: true,
     customModelConfig: {},
     ...patch,
+});
+
+test("完整复制支持四种类型的普通和自定义模型，排除自身和异类模型", () => {
+    for (const modelType of ["video", "image", "text", "audio"]) {
+        const target = config({ modelType, isCustomModel: false });
+        assert.equal(canCopyModelConfig(target, { ...target, id: "draft" }), false);
+        assert.throws(() => copyModelConfig(target, config({ modelType: modelType === "text" ? "image" : "text" })));
+        const source = { ...target, channelId: "channel-2", modelIcon: "icon", requestConcurrency: 5 };
+        assert.equal(copyModelConfig(target, source).requestConcurrency, 5);
+        assert.equal(canCopyModelConfig(target, { ...source, isCustomModel: true }), true);
+    }
+});
+
+test("完整复制保留目标身份、展示名称与管理状态，替换空值并隔离嵌套配置", () => {
+    const preserved = { id: "a", channelId: "a", modelName: "A", displayName: "编辑中的名称", defaultModel: true, enabled: true, sortOrder: 7, ownerTeamId: 2, successRateStats: { total: 12 } };
+    const target = config({ ...preserved, description: "旧说明", customBodyParameters: { old: 1 }, isCustomModel: false });
+    const source = config({
+        displayName: "来源名称", enabled: false, capabilities: ["text-to-video"], creditUnit: "second", creditCost: "2",
+        videoBillingConfiguration: { modePrices: { "text-to-video": { "720p": "4" } } },
+        customBodyParameters: { nested: { value: 1 } }, customModelConfig: { "text-to-video": group({ requestPath: "/video" }) },
+    });
+    const copy = copyModelConfig(target, source);
+    assert.deepEqual(copy, { ...source, ...preserved, description: undefined, textBillingConfiguration: undefined });
+    copy.videoBillingConfiguration.modePrices["text-to-video"]["720p"] = "9";
+    copy.customBodyParameters.nested.value = 2;
+    copy.customModelConfig["text-to-video"].requestPath = "/changed";
+    assert.equal(source.videoBillingConfiguration.modePrices["text-to-video"]["720p"], "4");
+    assert.equal(source.customBodyParameters.nested.value, 1);
+    assert.equal(source.customModelConfig["text-to-video"].requestPath, "/video");
+    assert.deepEqual(target.customBodyParameters, { old: 1 });
 });
 
 test("复制视频限制时深复制嵌套对象和比例数组", () => {

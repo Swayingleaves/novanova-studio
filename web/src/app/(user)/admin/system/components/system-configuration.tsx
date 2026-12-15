@@ -83,7 +83,7 @@ import { ModelConfigCopyModal } from "./model-config-copy-modal";
 import { ModelConfigImportModal } from "./model-config-import-modal";
 import { buildCustomModelTransferJson } from "./model-config-transfer";
 import { ModelConfigTextArea } from "./model-config-textarea";
-import { applyCustomConfigCopy } from "./model-config-copy";
+import { applyCustomConfigCopy, copyModelConfig } from "./model-config-copy";
 import type { CustomGroupField, CustomModelMode } from "./model-config-copy";
 import { ModelConfigAutoFillModal } from "./model-config-auto-fill-modal";
 import { VideoGenerationConstraintsEditor } from "./video-generation-constraints-editor";
@@ -528,7 +528,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
     const [modelEditorTab, setModelEditorTab] = useState<"basic" | "capabilities" | "advanced">("basic");
     const [activeEditingVideoMode, setActiveEditingVideoMode] = useState<VideoGenerationMode>("text-to-video");
     const [activeEditingImageMode, setActiveEditingImageMode] = useState<string>("text-to-image");
-    const [modelConfigCopyTarget, setModelConfigCopyTarget] = useState<ServerModelConfig | null>(null);
+    const [modelConfigCopyScope, setModelConfigCopyScope] = useState<"full" | "custom" | null>(null);
     const [modelConfigImportTarget, setModelConfigImportTarget] = useState<ServerModelConfig | null>(null);
     const [autoFillConfigMode, setAutoFillConfigMode] = useState<VideoGenerationMode | null>(null);
     const editingModelIsMedia = Boolean(editingModelConfig && (editingModelConfig.modelType === "image" || editingModelConfig.modelType === "video"));
@@ -820,7 +820,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         setActiveEditingVideoMode(firstVideoMode);
         const firstImageMode = MODEL_CAPABILITY_OPTIONS.image.find((item) => configItem.capabilities.includes(item.value))?.value || "text-to-image";
         setActiveEditingImageMode(firstImageMode);
-        setModelConfigCopyTarget(null);
+        setModelConfigCopyScope(null);
         setModelConfigImportTarget(null);
     };
 
@@ -859,17 +859,19 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         message.success(translate("appShell.importConfigApplied"));
     };
 
-    /** 从其他同类型自定义模型复制指定模式的调用配置，覆盖目标已有内容。 */
-    const copyCustomConfigFromModel = (source: ServerModelConfig, modes: CustomModelMode[]) => {
-        if (!modelConfigCopyTarget) return;
-        const { config: nextConfig, copiedModes } = applyCustomConfigCopy(modelConfigCopyTarget, source, modes);
-        if (!copiedModes.length) return;
-        // 编辑弹窗持有独立副本，复制结果要同步过去，否则点击确定会被旧值覆盖。
-        if (editingModelConfig && editingModelConfig.id === nextConfig.id) {
-            setEditingModelConfig(nextConfig);
+    /** 复制只修改编辑副本，取消编辑时不影响页面草稿。 */
+    const copyConfigFromModel = (source: ServerModelConfig, modes: CustomModelMode[]) => {
+        if (!editingModelConfig || !modelConfigCopyScope) return;
+        if (modelConfigCopyScope === "full") {
+            // 重新初始化各页签，同步独立编辑的请求参数和当前能力模式。
+            openModelConfigEditor(copyModelConfig(editingModelConfig, source));
+            message.success(translate("appShell.copiedFullConfig"));
+            return;
         }
-        setDraftModelConfigs((configs) => configs.map((configItem) => (configItem.id === nextConfig.id ? nextConfig : configItem)));
-        setModelConfigCopyTarget(null);
+        const { config: nextConfig, copiedModes } = applyCustomConfigCopy(editingModelConfig, source, modes);
+        if (!copiedModes.length) return;
+        setEditingModelConfig(nextConfig);
+        setModelConfigCopyScope(null);
         message.success(translate("appShell.copiedCustomConfig", { value0: copiedModes.length }));
     };
 
@@ -930,7 +932,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         };
         setDraftModelConfigs((configs) => configs.map((configItem) => (configItem.id === nextConfig.id ? nextConfig : configItem)));
         setEditingModelConfig(null);
-        setModelConfigCopyTarget(null);
+        setModelConfigCopyScope(null);
     };
 
     const formatEditingCustomBodyParameters = () => {
@@ -3865,8 +3867,8 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                 </div>
                                 <div className="flex flex-wrap items-center gap-2">
                                     {editingModelConfig.isCustomModel ? (
-                                        <Button size="small" icon={<Copy className="size-3.5" />} disabled={isSaving} onClick={() => setModelConfigCopyTarget(editingModelConfig)}>
-                                            {translate("appShell.copyConfigFromModel")}
+                                        <Button size="small" icon={<Copy className="size-3.5" />} disabled={isSaving} onClick={() => setModelConfigCopyScope("custom")}>
+                                            {translate("appShell.copyCustomCallOnly")}
                                         </Button>
                                     ) : null}
                                     <span className="rounded-md border border-[var(--studio-line)] bg-[var(--studio-panel)] px-2 py-0.5 text-xs text-[var(--studio-muted)]">
@@ -4108,8 +4110,8 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                         );
                                     })}
                                 </div>
-                                <Button size="small" icon={<Copy className="size-3.5" />} disabled={isSaving} onClick={() => setModelConfigCopyTarget(editingModelConfig)}>
-                                    {translate("appShell.copyConfigFromModel")}
+                                <Button size="small" icon={<Copy className="size-3.5" />} disabled={isSaving} onClick={() => setModelConfigCopyScope("custom")}>
+                                    {translate("appShell.copyCustomCallOnly")}
                                 </Button>
                             </div>
                             <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
@@ -4251,6 +4253,11 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                     return (
                         <Tabs
                             activeKey={modelEditorTab}
+                            tabBarExtraContent={
+                                <Button size="small" icon={<Copy className="size-3.5" />} disabled={isSaving} onClick={() => setModelConfigCopyScope("full")}>
+                                    {translate("appShell.copyModelConfigTitle")}
+                                </Button>
+                            }
                             onChange={(key) => setModelEditorTab(key as "basic" | "capabilities" | "advanced")}
                             items={[
                                 { key: "basic", label: translate("appShell.editorTabBasic"), children: basicTabContent },
@@ -4270,7 +4277,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                     );
                 })() : null}
             </Modal>
-            {modelConfigCopyTarget ? <ModelConfigCopyModal target={modelConfigCopyTarget} configs={draftModelConfigs} config={draftConfig} onCancel={() => setModelConfigCopyTarget(null)} onCopy={copyCustomConfigFromModel} /> : null}
+            {modelConfigCopyScope && editingModelConfig ? (
+                <ModelConfigCopyModal scope={modelConfigCopyScope} target={editingModelConfig} configs={draftModelConfigs} config={draftConfig} onCancel={() => setModelConfigCopyScope(null)} onCopy={copyConfigFromModel} />
+            ) : null}
             {modelConfigImportTarget ? <ModelConfigImportModal target={modelConfigImportTarget} onCancel={() => setModelConfigImportTarget(null)} onImport={importEditingModelConfig} /> : null}
             {autoFillConfigMode && editingModelConfig ? <ModelConfigAutoFillModal config={editingModelConfig} mode={autoFillConfigMode} onCancel={() => setAutoFillConfigMode(null)} onFill={autoFillCustomConfig} /> : null}
         </div>
