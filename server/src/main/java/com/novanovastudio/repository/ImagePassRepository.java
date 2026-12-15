@@ -172,6 +172,7 @@ public class ImagePassRepository {
                        status, starts_at, expires_at, source, last_order_no, revoked_at, remark, created_at
                 FROM user_image_passes
                 WHERE user_id = :userId AND status = 'active'
+                  AND starts_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP
                 LIMIT 1
                 """)
                 .bind("userId", userId)
@@ -186,6 +187,29 @@ public class ImagePassRepository {
                        status, starts_at, expires_at, source, last_order_no, revoked_at, remark, created_at
                 FROM user_image_passes
                 WHERE user_id = :userId AND status = 'active'
+                  AND starts_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP
+                LIMIT 1
+                FOR UPDATE
+                """)
+                .bind("userId", userId)
+                .map((row, metadata) -> mapUserPass(row))
+                .one();
+    }
+
+    /**
+     * 锁定排期中最后到期的权益，供串行结算和管理员续期使用。
+     *
+     * @param userId 用户标识
+     * @return 包括待生效卡在内的最后一张未到期卡
+     */
+    public Mono<UserImagePass> findLastPassForUpdate(Long userId) {
+        return databaseClient.sql("""
+                SELECT id, user_id, product_id, product_name, daily_limit, allowed_models, max_resolution,
+                       status, starts_at, expires_at, source, last_order_no, revoked_at, remark, created_at
+                FROM user_image_passes
+                WHERE user_id = :userId AND status = 'active'
+                  AND expires_at > CURRENT_TIMESTAMP
+                ORDER BY expires_at DESC
                 LIMIT 1
                 FOR UPDATE
                 """)
@@ -368,12 +392,13 @@ public class ImagePassRepository {
                        p.product_id, p.product_name, p.daily_limit,
                        COALESCE(d.used_count, 0) AS used_today,
                        p.allowed_models, p.max_resolution,
-                       CASE WHEN p.status = 'active' AND p.expires_at <= :now THEN 'expired' ELSE p.status END AS effective_status,
+                       CASE WHEN p.status = 'active' AND p.expires_at <= :now THEN 'expired'
+                            WHEN p.status = 'active' AND p.starts_at > :now THEN 'scheduled' ELSE p.status END AS effective_status,
                        p.starts_at, p.expires_at, p.source, p.last_order_no, p.remark, p.created_at
                 """);
         sql.append(adminPassFromWhere(userId, status, keyword));
         sql.append("""
-                ORDER BY CASE WHEN p.status = 'active' AND p.expires_at > :now THEN 0 ELSE 1 END ASC,
+                ORDER BY CASE WHEN p.status = 'active' AND p.starts_at <= :now AND p.expires_at > :now THEN 0 ELSE 1 END ASC,
                          p.created_at DESC, p.id DESC
                 LIMIT :limit OFFSET :offset
                 """);
@@ -425,7 +450,7 @@ public class ImagePassRepository {
     }
 
     private static boolean usesNowFilter(String status) {
-        return "active".equals(status) || "expired".equals(status);
+        return "active".equals(status) || "scheduled".equals(status) || "expired".equals(status);
     }
 
     private static String adminPassFromWhere(Long userId, String status, String keyword) {
@@ -439,7 +464,9 @@ public class ImagePassRepository {
             sb.append(" AND p.user_id = :userId\n");
         }
         if ("active".equals(status)) {
-            sb.append(" AND p.status = 'active' AND p.expires_at > :now\n");
+            sb.append(" AND p.status = 'active' AND p.starts_at <= :now AND p.expires_at > :now\n");
+        } else if ("scheduled".equals(status)) {
+            sb.append(" AND p.status = 'active' AND p.starts_at > :now\n");
         } else if ("expired".equals(status)) {
             sb.append(" AND (p.status = 'expired' OR (p.status = 'active' AND p.expires_at <= :now))\n");
         } else if ("revoked".equals(status)) {

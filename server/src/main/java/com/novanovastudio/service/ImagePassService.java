@@ -189,23 +189,17 @@ public class ImagePassService {
         return passRepository.findProduct(productId)
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "生图畅享卡商品不存在")))
                 .flatMap(product -> passRepository.markExpiredActivePasses(userId, now)
-                        .then(passRepository.findActivePassForUpdate(userId))
+                        // 付款结算事务已持有用户钱包锁，即使同时首次购卡也会依次排期。
+                        .then(passRepository.findLastPassForUpdate(userId))
                         .flatMap(existing -> {
+                            OffsetDateTime startsAt = existing.expiresAt();
                             if (existing.productId().equals(product.id())) {
-                                OffsetDateTime baseExpire = existing.expiresAt().isAfter(now) ? existing.expiresAt() : now;
-                                return passRepository.extendActivePass(
-                                        existing.id(),
-                                        baseExpire.plusDays(product.durationDays()),
-                                        orderNo,
-                                        null);
+                                return passRepository.extendActivePass(existing.id(), startsAt.plusDays(product.durationDays()), orderNo, null);
                             }
-                            log.warn("订单结算时检测到用户持有其他档位有效畅享卡，自动替换以保障支付到账: userId={}, oldPassId={}, newProductId={}, orderNo={}",
-                                    userId, existing.id(), product.id(), orderNo);
-                            return passRepository.revokePass(existing.id(), now, "并发换购自动替换")
-                                    .then(passRepository.insertActivePass(
-                                            userId, product.id(), product.name(), product.dailyLimit(),
-                                            product.allowedModels(), product.maxResolution(),
-                                            now, now.plusDays(product.durationDays()), "purchase", orderNo, null));
+                            return passRepository.insertActivePass(
+                                    userId, product.id(), product.name(), product.dailyLimit(),
+                                    product.allowedModels(), product.maxResolution(),
+                                    startsAt, startsAt.plusDays(product.durationDays()), "purchase", orderNo, null);
                         })
                         .switchIfEmpty(Mono.defer(() -> passRepository.insertActivePass(
                                 userId, product.id(), product.name(), product.dailyLimit(),
@@ -288,12 +282,12 @@ public class ImagePassService {
                             int durationDays = request.durationDays() == null ? product.durationDays() : request.durationDays();
                             OffsetDateTime now = now();
                             return passRepository.markExpiredActivePasses(request.userId(), now)
-                                    .then(passRepository.findActivePassForUpdate(request.userId()))
+                                    .then(passRepository.findLastPassForUpdate(request.userId()))
                                     .flatMap(existing -> {
-                                        if (!existing.productId().equals(product.id())) {
+                                        if (existing.startsAt().isAfter(now) || !existing.productId().equals(product.id())) {
                                             return Mono.<ImagePassRepository.UserImagePass>error(new BusinessException(
                                                     ErrorCode.BUSINESS_ERROR,
-                                                    "该用户当前已持有其他档位的有效生图畅享卡（" + existing.productName() + "），请先撤销后再发放新档位"));
+                                                    "该用户已有待生效或其他档位的畅享卡（" + existing.productName() + "），请核对排期"));
                                         }
                                         OffsetDateTime baseExpire = existing.expiresAt().isAfter(now) ? existing.expiresAt() : now;
                                         return passRepository.extendActivePass(
@@ -318,8 +312,11 @@ public class ImagePassService {
                             if (!"active".equals(pass.status()) || !pass.expiresAt().isAfter(now)) {
                                 return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "仅生效中且未过期的权益卡支持续期，已过期请重新发放"));
                             }
-                            return passRepository.extendActivePass(
-                                    pass.id(), pass.expiresAt().plusDays(request.extraDays()), null, remark);
+                            return passRepository.findLastPassForUpdate(pass.userId())
+                                    .filter(last -> last.id().equals(pass.id()) && !last.startsAt().isAfter(now))
+                                    .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "存在待生效的畅享卡，无法手动延长当前卡")))
+                                    .flatMap(last -> passRepository.extendActivePass(
+                                            last.id(), last.expiresAt().plusDays(request.extraDays()), null, remark));
                         })
                         .flatMap(pass -> loadAdminPassItem(pass.id()))));
     }
@@ -351,7 +348,7 @@ public class ImagePassService {
 
     /** 判定用户畅享卡在给定时刻是否覆盖当前图片模型与分辨率。 */
     static boolean coversRequest(ImagePassRepository.UserImagePass pass, String modelKey, String resolution, OffsetDateTime now) {
-        if (pass == null || !"active".equals(pass.status()) || pass.expiresAt() == null || !pass.expiresAt().isAfter(now)) {
+        if (pass == null || !"active".equals(pass.status()) || pass.startsAt().isAfter(now) || pass.expiresAt() == null || !pass.expiresAt().isAfter(now)) {
             return false;
         }
         List<String> allowedModels = pass.allowedModels();

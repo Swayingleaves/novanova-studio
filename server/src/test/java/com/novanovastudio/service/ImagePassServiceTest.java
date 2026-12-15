@@ -154,7 +154,7 @@ class ImagePassServiceTest {
 
         when(passRepository.findProduct(2L)).thenReturn(Mono.just(monthProduct));
         when(passRepository.markExpiredActivePasses(eq(10L), any())).thenReturn(Mono.empty());
-        when(passRepository.findActivePassForUpdate(10L)).thenReturn(Mono.just(existing));
+        when(passRepository.findLastPassForUpdate(10L)).thenReturn(Mono.just(existing));
         when(passRepository.extendActivePass(eq(5L), eq(currentExpire.plusDays(30)), eq("ord-2"), isNull()))
                 .thenReturn(Mono.just(existing));
 
@@ -162,6 +162,25 @@ class ImagePassServiceTest {
                 .expectNext(existing)
                 .verifyComplete();
         verify(passRepository).extendActivePass(5L, currentExpire.plusDays(30), "ord-2", null);
+    }
+
+    /** 已付的不同档位从排期末尾生效，保留原卡和完整购买时长。 */
+    @Test
+    void shouldScheduleDifferentProductAfterLastPass() {
+        OffsetDateTime now = OffsetDateTime.ofInstant(FIXED_INSTANT, ZoneOffset.ofHours(8));
+        OffsetDateTime start = now.plusDays(20);
+        var existing = new ImagePassRepository.UserImagePass(5L, 10L, 2L, "月卡", 99, List.of(), "2K",
+                "active", now.minusDays(10), start, "purchase", "ord-1", null, null, now);
+        var product = new ImagePassRepository.Product(3L, "季卡", "", BigDecimal.TEN, 90, 120,
+                List.of(), null, BigDecimal.ZERO, 20, true);
+        when(passRepository.findProduct(3L)).thenReturn(Mono.just(product));
+        when(passRepository.markExpiredActivePasses(10L, now)).thenReturn(Mono.empty());
+        when(passRepository.findLastPassForUpdate(10L)).thenReturn(Mono.just(existing));
+        when(passRepository.insertActivePass(10L, 3L, "季卡", 120, List.of(), null,
+                start, start.plusDays(90), "purchase", "ord-2", null)).thenReturn(Mono.just(existing));
+
+        StepVerifier.create(service.activatePassFromOrder(10L, 3L, "ord-2")).expectNext(existing).verifyComplete();
+        verify(passRepository, never()).revokePass(anyLong(), any(), anyString());
     }
 
     @Test
@@ -177,7 +196,7 @@ class ImagePassServiceTest {
         when(userRepository.findById(10L)).thenReturn(Mono.just(new User()));
         when(passRepository.findProduct(3L)).thenReturn(Mono.just(quarterProduct));
         when(passRepository.markExpiredActivePasses(eq(10L), any())).thenReturn(Mono.empty());
-        when(passRepository.findActivePassForUpdate(10L)).thenReturn(Mono.just(existing));
+        when(passRepository.findLastPassForUpdate(10L)).thenReturn(Mono.just(existing));
 
         StepVerifier.create(service.adminGrantPass(new ImagePassDtos.AdminGrantImagePassRequest(10L, 3L, null, "客服发放")))
                 .expectError(BusinessException.class)
