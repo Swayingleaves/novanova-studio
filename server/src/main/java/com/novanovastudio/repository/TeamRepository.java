@@ -23,6 +23,10 @@ import reactor.core.publisher.Mono;
 public class TeamRepository {
     /** 数据库访问入口。 */
     private final DatabaseClient databaseClient;
+    /** 按钱包流水净额统计，扣费、重查补扣和按量差额都与对应退款相抵。 */
+    private static final String CONSUMPTION_TYPES =
+            "'task_charge', 'task_refund', 'task_requery_charge', 'task_token_charge', 'task_token_refund', "
+                    + "'token_charge', 'storage_charge', 'storage_purchase'";
     /** 团队管理列表不暴露密码与全局余额。 */
     private static final String TEAM_SELECT = """
             SELECT teams.*, users.email administrator_email, users.username administrator_username,
@@ -31,9 +35,9 @@ public class TeamRepository {
                      ELSE users.nickname END administrator_nickname,
                 (SELECT COUNT(*) FROM team_members WHERE team_id = teams.id AND user_id IS DISTINCT FROM teams.administrator_user_id AND member_status <> 'removed') member_count,
                 COALESCE((SELECT -SUM(change_amount) FROM user_credit_transactions transactions WHERE transactions.team_id = teams.id
-                    AND transaction_type IN ('task_charge', 'task_refund', 'storage_charge', 'storage_purchase')), 0)::TEXT consumed_credits
+                    AND transaction_type IN (%s)), 0)::TEXT consumed_credits
             FROM teams LEFT JOIN users ON users.id = teams.administrator_user_id
-            """;
+            """.formatted(CONSUMPTION_TYPES);
 
     /** @return 全部团队，不包含平台占位记录 */
     public Flux<JSONObject> listTeams() {
@@ -150,11 +154,11 @@ public class TeamRepository {
                     COALESCE(accounts.credit_balance, 0)::TEXT team_credit_balance,
                     COALESCE((SELECT -SUM(change_amount) FROM user_credit_transactions transactions
                         WHERE transactions.team_id = members.team_id AND transactions.user_id = members.user_id
-                          AND transaction_type IN ('task_charge', 'task_refund', 'storage_charge', 'storage_purchase')), 0)::TEXT consumed_credits
+                          AND transaction_type IN (%s)), 0)::TEXT consumed_credits
                 FROM team_members members JOIN users ON users.id = members.user_id JOIN teams ON teams.id = members.team_id
                 LEFT JOIN user_credit_accounts accounts ON accounts.user_id = members.user_id AND accounts.team_id = members.team_id
                 WHERE members.team_id = :teamId AND members.member_status <> 'removed' ORDER BY members.joined_at
-                """, Map.of("teamId", teamId));
+                """.formatted(CONSUMPTION_TYPES), Map.of("teamId", teamId));
     }
 
     /**
