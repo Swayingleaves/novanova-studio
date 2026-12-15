@@ -1,7 +1,15 @@
 package com.novanovastudio.storage;
 
 import com.novanovastudio.dto.PersistenceDtos;
+import com.novanovastudio.common.BusinessException;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.io.TempDir;
 import java.time.Instant;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -15,6 +23,43 @@ import org.junit.jupiter.api.Test;
 class AliyunOssObjectStorageProviderAdapterTest {
 
     private final AliyunOssObjectStorageProviderAdapter adapter = new AliyunOssObjectStorageProviderAdapter();
+
+    /**
+     * 本地存储端点校验客户端发出签名请求、覆盖临时文件，并向上报告无权限错误。
+     *
+     * @param directory 测试临时目录
+     * @throws IOException 创建端点或读写测试文件失败时抛出
+     */
+    @Test
+    void shouldDownloadPrivateSource(@TempDir Path directory) throws IOException {
+        byte[] source = "第一章 雨后的清晨".getBytes(StandardCharsets.UTF_8);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                if (exchange.getRequestHeaders().getFirst("Authorization") == null
+                        || !exchange.getRequestURI().getPath().endsWith("/novels/source.txt")) {
+                    exchange.sendResponseHeaders(403, -1);
+                    return;
+                }
+                exchange.sendResponseHeaders(200, source.length);
+                exchange.getResponseBody().write(source);
+            }
+        });
+        server.start();
+        try {
+            var config = new PersistenceDtos.ObjectStorageConfig(
+                    "aliyunOss", "demo-ak", "demo-sk", "issue-demo-bucket", "cn-hangzhou",
+                    "http://127.0.0.1:" + server.getAddress().getPort(), "novanova-studio",
+                    "https://cdn.example.test", "oss-1", "测试存储", "", false);
+            Path target = Files.createFile(directory.resolve("source.txt"));
+            adapter.downloadPrivateObject(config, "novels/source.txt", target);
+            Assertions.assertArrayEquals(source, Files.readAllBytes(target));
+            Assertions.assertThrows(BusinessException.class,
+                    () -> adapter.downloadPrivateObject(config, "novels/denied.txt", target));
+        } finally {
+            server.stop(0);
+        }
+    }
 
     /** 标准 OSS Endpoint 应按 bucket.endpoint 格式签发预签名读取地址。 */
     @Test
