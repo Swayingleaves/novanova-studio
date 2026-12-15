@@ -182,24 +182,19 @@ public class CreditPurchaseRepository {
      *
      * @param orderNo String 平台订单号
      * @param userId Long 用户标识
-     * @param imagePassProductId Long 生图畅享卡商品标识
-     * @param productName String 商品名称快照
-     * @param bonusCredits BigDecimal 附赠积分快照
-     * @param priceAmount BigDecimal 金额快照
+     * @param product 下单时用户确认的完整商品配置
      * @param paymentMethod String 支付方式
      * @param expiresAt OffsetDateTime 过期时间
      * @return Mono<Order> 创建后的订单
      */
-    public Mono<Order> createImagePassOrder(String orderNo, Long userId, Long imagePassProductId, String productName,
-                                            BigDecimal bonusCredits, BigDecimal priceAmount,
+    public Mono<Order> createImagePassOrder(String orderNo, Long userId, ImagePassRepository.Product product,
                                             String paymentMethod, OffsetDateTime expiresAt) {
-        BigDecimal safeBonus = bonusCredits == null ? BigDecimal.ZERO : bonusCredits;
         return databaseClient.sql("""
                 INSERT INTO credit_purchase_orders(
-                    order_no, user_id, product_id, image_pass_product_id, product_type, product_name,
+                    order_no, user_id, product_id, image_pass_product_id, product_type, product_name, image_pass_snapshot,
                     base_credits, credits, price_amount, wallet_team_id, payment_method, status, expires_at)
                 VALUES (
-                    :orderNo, :userId, NULL, :imagePassProductId, 'image_pass', :productName,
+                    :orderNo, :userId, NULL, :imagePassProductId, 'image_pass', :productName, CAST(:snapshot AS JSONB),
                     0, :credits, :priceAmount, 0, :paymentMethod, 'pending', :expiresAt)
                 RETURNING id, order_no, user_id, product_id, credits, price_amount, wallet_team_id, payment_method, status,
                     provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits,
@@ -207,10 +202,11 @@ public class CreditPurchaseRepository {
                 """)
                 .bind("orderNo", orderNo)
                 .bind("userId", userId)
-                .bind("imagePassProductId", imagePassProductId)
-                .bind("productName", productName)
-                .bind("credits", safeBonus)
-                .bind("priceAmount", priceAmount)
+                .bind("imagePassProductId", product.id())
+                .bind("productName", product.name())
+                .bind("snapshot", com.alibaba.fastjson2.JSON.toJSONString(product))
+                .bind("credits", product.bonusCredits())
+                .bind("priceAmount", product.priceAmount())
                 .bind("paymentMethod", paymentMethod)
                 .bind("expiresAt", expiresAt)
                 .map((row, metadata) -> order(row))

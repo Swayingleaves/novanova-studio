@@ -152,7 +152,7 @@ class ImagePassServiceTest {
                 .expectError(BusinessException.class)
                 .verify();
 
-        when(passRepository.findProduct(2L)).thenReturn(Mono.just(monthProduct));
+        when(passRepository.findOrderProduct("ord-2", 10L)).thenReturn(Mono.just(monthProduct));
         when(passRepository.markExpiredActivePasses(eq(10L), any())).thenReturn(Mono.empty());
         when(passRepository.findLastPassForUpdate(10L)).thenReturn(Mono.just(existing));
         when(passRepository.extendActivePass(eq(5L), eq(currentExpire.plusDays(30)), eq("ord-2"), isNull()))
@@ -164,6 +164,15 @@ class ImagePassServiceTest {
         verify(passRepository).extendActivePass(5L, currentExpire.plusDays(30), "ord-2", null);
     }
 
+    /** 原商品即使仍在售，也不得用实时商品填补缺失的订单权益。 */
+    @Test
+    void shouldRejectMissingOrderSnapshot() {
+        when(passRepository.findOrderProduct("ord-3", 10L)).thenReturn(Mono.empty());
+        StepVerifier.create(service.activatePassFromOrder(10L, 3L, "ord-3"))
+                .expectError(BusinessException.class).verify();
+        verify(passRepository, never()).findProduct(anyLong());
+    }
+
     /** 已付的不同档位从排期末尾生效，保留原卡和完整购买时长。 */
     @Test
     void shouldScheduleDifferentProductAfterLastPass() {
@@ -173,7 +182,7 @@ class ImagePassServiceTest {
                 "active", now.minusDays(10), start, "purchase", "ord-1", null, null, now);
         var product = new ImagePassRepository.Product(3L, "季卡", "", BigDecimal.TEN, 90, 120,
                 List.of(), null, BigDecimal.ZERO, 20, true);
-        when(passRepository.findProduct(3L)).thenReturn(Mono.just(product));
+        when(passRepository.findOrderProduct("ord-2", 10L)).thenReturn(Mono.just(product));
         when(passRepository.markExpiredActivePasses(10L, now)).thenReturn(Mono.empty());
         when(passRepository.findLastPassForUpdate(10L)).thenReturn(Mono.just(existing));
         when(passRepository.insertActivePass(10L, 3L, "季卡", 120, List.of(), null,

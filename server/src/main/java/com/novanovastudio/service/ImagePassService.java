@@ -186,14 +186,17 @@ public class ImagePassService {
      */
     public Mono<ImagePassRepository.UserImagePass> activatePassFromOrder(Long userId, Long productId, String orderNo) {
         OffsetDateTime now = now();
-        return passRepository.findProduct(productId)
-                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "生图畅享卡商品不存在")))
+        return passRepository.findOrderProduct(orderNo, userId)
+                .filter(product -> productId.equals(product.id()))
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "畅享卡订单缺少匹配的权益快照，请人工核对")))
                 .flatMap(product -> passRepository.markExpiredActivePasses(userId, now)
                         // 付款结算事务已持有用户钱包锁，即使同时首次购卡也会依次排期。
                         .then(passRepository.findLastPassForUpdate(userId))
                         .flatMap(existing -> {
                             OffsetDateTime startsAt = existing.expiresAt();
-                            if (existing.productId().equals(product.id())) {
+                            if (existing.productId().equals(product.id()) && existing.dailyLimit() == product.dailyLimit()
+                                    && java.util.Objects.equals(existing.maxResolution(), product.maxResolution())
+                                    && java.util.Set.copyOf(existing.allowedModels()).equals(java.util.Set.copyOf(product.allowedModels()))) {
                                 return passRepository.extendActivePass(existing.id(), startsAt.plusDays(product.durationDays()), orderNo, null);
                             }
                             return passRepository.insertActivePass(

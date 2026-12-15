@@ -596,8 +596,7 @@ class CreditPurchaseServiceTest {
 
         when(imagePassRepository.findProduct(9L)).thenReturn(Mono.just(passProduct));
         when(imagePassService.validateUserCanPurchaseProduct(42L, 9L)).thenReturn(Mono.empty());
-        when(purchaseRepository.createImagePassOrder(anyString(), eq(42L), eq(9L), eq("生图畅享月卡"),
-                eq(new BigDecimal("50")), eq(new BigDecimal("99.00")), eq("wechat"), any(OffsetDateTime.class)))
+        when(purchaseRepository.createImagePassOrder(anyString(), eq(42L), eq(passProduct), eq("wechat"), any(OffsetDateTime.class)))
                 .thenReturn(Mono.just(pendingPassOrder));
         when(provider.createPayment(any())).thenReturn(Mono.just("weixin://wxpay/bizpayurl?pr=pass"));
 

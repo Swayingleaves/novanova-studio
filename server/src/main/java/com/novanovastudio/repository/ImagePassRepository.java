@@ -151,6 +151,24 @@ public class ImagePassRepository {
                 .one();
     }
 
+    /**
+     * 获取订单承诺的完整权益，禁止使用支付时的实时售价或权益。
+     *
+     * @param orderNo 平台订单号
+     * @param userId 下单用户标识
+     * @return 下单时的商品快照，缺失时为空
+     */
+    public Mono<Product> findOrderProduct(String orderNo, Long userId) {
+        return databaseClient.sql("""
+                SELECT image_pass_snapshot::text AS snapshot FROM credit_purchase_orders
+                WHERE order_no = :orderNo AND user_id = :userId AND product_type = 'image_pass'
+                  AND image_pass_snapshot IS NOT NULL
+                """)
+                .bind("orderNo", orderNo).bind("userId", userId)
+                .map((row, metadata) -> JSON.parseObject(row.get("snapshot", String.class), Product.class))
+                .one();
+    }
+
     /** 将指定用户已到期的 active 权益卡标记为 expired。 */
     public Mono<Void> markExpiredActivePasses(Long userId, OffsetDateTime now) {
         return databaseClient.sql("""

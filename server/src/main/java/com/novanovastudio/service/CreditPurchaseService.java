@@ -245,8 +245,7 @@ public class CreditPurchaseService {
                                 String orderNo = createOrderNo();
                                 OffsetDateTime expiresAt = OffsetDateTime.now().plusMinutes(ORDER_EXPIRATION_MINUTES);
                                 return purchaseRepository.createImagePassOrder(
-                                                orderNo, userId, product.id(), product.name(),
-                                                product.bonusCredits(), product.priceAmount(), paymentMethod, expiresAt)
+                                                orderNo, userId, product, paymentMethod, expiresAt)
                                         .flatMap(order -> provider.createPayment(new PaymentProvider.PaymentOrder(
                                                         order.orderNo(), orderSubject(order), order.priceAmount(), order.expiresAt()))
                                                 .map(paymentUrl -> orderResponse(order, paymentUrl)));
