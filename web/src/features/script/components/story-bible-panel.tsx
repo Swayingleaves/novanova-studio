@@ -1,6 +1,6 @@
 "use client";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
-import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
+import { creditText } from "@/shared/lib/credit-amounts";
 import { formatTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 
 import { translateMessage } from "@/features/locale/translate";
@@ -42,7 +42,7 @@ const getTypeTabs = (translate = translateMessage): Array<{ value: StoryBibleIte
     { value: "storyline", label: translate("script.storyline") },
 ]);
 
-const getJobStatusLabels = (translate = translateMessage): Record<StoryBibleJob["status"], string> => ({ queued: translate("script.queued"), running: translate("script.analyzing"), retryable: translate("script.interruptedCanResume"), completed: translate("script.completed"), partial: translate("script.partiallyCompleted"), failed: translate("script.failedRefunded"), canceled: translate("script.canceledChargedByBatch") });
+const getJobStatusLabels = (translate = translateMessage): Record<StoryBibleJob["status"], string> => ({ queued: translate("script.queued"), running: translate("script.analyzing"), retryable: translate("script.interruptedCanResume"), completed: translate("script.completed"), partial: translate("script.partiallyCompleted"), failed: translate("script.analysisFailedByUsage"), canceled: translate("script.analysisCanceledByUsage") });
 const getStageLabels = (translate = translateMessage): Record<string, string> => ({ extract: translate("script.batchExtraction"), book: translate("script.storylineSynthesis"), done: translate("script.completed") });
 
 /** 故事知识库：分析任务、条目列表与条目详情。 */
@@ -383,7 +383,7 @@ function AnalysisBar({ projectId, tree, treeError, externalRefreshKey = 0, onCom
             const next = await action();
             applyJob(next);
             onCompleted();
-            message.success(cancellation ? translate("script.canceledRefundedCountCreditsCompletedContentIsRetained", { value0: next.refundedCredits }) : done);
+            message.success(cancellation ? translate("script.analysisCancellationResult", { credits: creditText(next.credits), refund: creditText(next.refundedCredits) }) : done);
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("script.operationFailed"));
         } finally {
@@ -417,10 +417,10 @@ function AnalysisBar({ projectId, tree, treeError, externalRefreshKey = 0, onCom
                     <Tag color={job.status === "completed" ? "green" : job.status === "failed" || job.status === "canceled" ? "default" : job.status === "retryable" || job.status === "partial" ? "orange" : "blue"} className="mr-0">{cancellationPending ? translate("script.canceling") : getJobStatusLabels(translate)[job.status]}</Tag>
                     {active ? <span>{getStageLabels(translate)[job.stage] || job.stage} · {job.processedUnits} / {job.totalUnits || "?"}</span> : null}
                     {active ? <Progress percent={percent} size="small" className="w-40" showInfo={false} strokeColor="var(--studio-primary)" /> : null}
-                    <span>{job.billableChars.toLocaleString(translate.locale)} 字符 · {job.sectionIds.length ? translate("script.partial") : translate("script.entireBook")} · 按 Token 实时结算{creditAmount(job.credits).greaterThan(0) ? ` · 已消耗 ${creditText(job.credits)} 积分` : ""}</span>
+                    <span>{job.billableChars.toLocaleString(translate.locale)} 字符 · {job.sectionIds.length ? translate("script.partial") : translate("script.entireBook")} · {translate("script.actualTokenCost", { credits: creditText(job.credits) })}{["canceled", "failed"].includes(job.status) ? translate("script.analysisRefund", { refund: creditText(job.refundedCredits) }) : ""}</span>
                     {job.errorMessage ? <span className="text-[var(--studio-danger)]">{job.errorMessage}</span> : null}
                     {job.status === "retryable" ? <Button size="small" type="primary" loading={busy} onClick={() => void act(() => retryStoryBibleAnalysis(projectId, job.jobId), translate("script.analysisResumed"))}>{translate("script.resume")}</Button> : null}
-                    {active ? <Button size="small" danger loading={busy} onClick={() => modal.confirm({ title: translate("script.cancelAnalysis"), content: translate("script.onlySuccessfulInitialBatchesAreChargedOtherCreditsAreRefunded"), okText: translate("script.confirmCancellation"), cancelText: translate("script.continueAnalysis"), onOk: () => act(() => cancelStoryBibleAnalysis(projectId, job.jobId), translate("script.canceledCompletedContentIsRetained"), true) })}>{translate("script.cancel")}</Button> : null}
+                    {active ? <Button size="small" danger loading={busy} onClick={() => modal.confirm({ title: translate("script.cancelAnalysis"), content: translate("script.analysisCancellationRule"), okText: translate("script.confirmCancellation"), cancelText: translate("script.continueAnalysis"), onOk: () => act(() => cancelStoryBibleAnalysis(projectId, job.jobId), translate("script.canceledCompletedContentIsRetained"), true) })}>{translate("script.cancel")}</Button> : null}
                 </div>
             ) : null}
             {job?.gaps?.length ? <Alert type="warning" showIcon className="mt-2" title={translate("script.countUncoveredSections", { value0: job.gaps.length })} description={job.gaps.map((gap) => gap.title).filter((title, index, titles) => titles.indexOf(title) === index).join("、")} /> : null}
