@@ -156,7 +156,7 @@ export function generationTypeLabel(generationType: ServerAiTaskType) {
  */
 export function creditTransactionIcon(transaction: Pick<ServerUserCreditTransaction, "transactionType" | "generationType">) {
     if (transaction.transactionType === "token_charge") return MessageSquareText;
-    if (transaction.transactionType === "task_charge") {
+    if (transaction.transactionType === "task_charge" || transaction.transactionType === "task_requery_charge") {
         if (transaction.generationType === "video") return Video;
         if (transaction.generationType === "text") return MessageSquareText;
         return ImageIcon;
@@ -181,6 +181,7 @@ export function creditTransactionIcon(transaction: Pick<ServerUserCreditTransact
 export function creditTransactionTypeLabel(transactionType: ServerCreditTransactionType | null | undefined) {
     if (transactionType === "storage_purchase") return translate("storage.permanentExpansion");
     if (transactionType === "storage_charge") return translate("storage.historicalMonthlyStorage");
+    if (transactionType === "task_requery_charge") return translate("credits.taskRequeryCharge");
     if (transactionType === "task_charge") return translate("credits.taskCharge");
     if (transactionType === "token_charge") return translate("credits.tokenCharge");
     if (transactionType === "task_refund") return translate("credits.taskRefund");
@@ -263,7 +264,7 @@ export function creditTransactionDetail(
         const suffix = tokenMeta?.tokenEstimated ? " · 估算" : "";
         return `${header}（${tokenParts.join(" / ")}${suffix}）`;
     }
-    if (transactionType === "task_charge" || transactionType === "task_refund") {
+    if (transactionType === "task_charge" || transactionType === "task_requery_charge" || transactionType === "task_refund") {
         const typeLabel = generationType ? generationTypeLabel(generationType) : "";
         const detail = model ? `${typeLabel} · ${model}` : typeLabel;
         return detail || operationReasonLabel(reason);

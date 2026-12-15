@@ -51,6 +51,8 @@ class CreditRepositoryTest {
         // 全量消耗覆盖普通扣费、按量结算差额和文本扣费，同时排除已全额退款的任务。
         Assertions.assertTrue(sql.contains("credit_transactions.transaction_type IN ('task_charge', 'task_token_refund', 'task_token_charge')"));
         Assertions.assertTrue(sql.contains("refunded_transactions.transaction_type = 'task_refund'"));
+        // 退款仅抵消原扣费，重查成功产生的补扣独立计入发生日。
+        Assertions.assertTrue(sql.contains("OR (credit_transactions.transaction_type = 'task_requery_charge' AND tasks.id IS NOT NULL)"));
         Assertions.assertTrue(sql.contains("credit_transactions.transaction_type = 'token_charge'"));
     }
 

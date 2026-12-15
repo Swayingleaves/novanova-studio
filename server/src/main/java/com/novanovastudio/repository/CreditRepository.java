@@ -36,6 +36,7 @@ public class CreditRepository {
                       WHERE refunded_transactions.task_id = credit_transactions.task_id
                         AND refunded_transactions.transaction_type = 'task_refund'
                   ))
+                OR (credit_transactions.transaction_type = 'task_requery_charge' AND tasks.id IS NOT NULL)
                 OR credit_transactions.transaction_type = 'token_charge'
             )
               AND credit_transactions.created_at >= :startAt
@@ -1342,7 +1343,7 @@ public class CreditRepository {
                        tasks.request_data -> 'parameters' ->> 'seconds' AS seconds,
                        COALESCE((SELECT -SUM(task_transactions.change_amount) FROM user_credit_transactions task_transactions
                                  WHERE task_transactions.task_id = tasks.id
-                                   AND task_transactions.transaction_type IN ('task_charge', 'task_refund', 'task_token_refund', 'task_token_charge')), 0) AS consumed_credits,
+                                   AND task_transactions.transaction_type IN ('task_charge', 'task_refund', 'task_requery_charge', 'task_token_refund', 'task_token_charge')), 0) AS consumed_credits,
                        CASE WHEN jsonb_typeof(tasks.result_data -> 'items') = 'array'
                                  THEN COALESCE(jsonb_path_query_array(tasks.result_data, '$.items[*].url'), '[]'::jsonb)
                             WHEN jsonb_typeof(tasks.result_data -> 'item') = 'object'
@@ -1406,7 +1407,7 @@ public class CreditRepository {
                        tasks.request_data -> 'parameters' ->> 'seconds' AS seconds,
                        COALESCE((SELECT -SUM(task_transactions.change_amount) FROM user_credit_transactions task_transactions
                                  WHERE task_transactions.task_id = tasks.id
-                                   AND task_transactions.transaction_type IN ('task_charge', 'task_refund', 'task_token_refund', 'task_token_charge')), 0) AS consumed_credits,
+                                   AND task_transactions.transaction_type IN ('task_charge', 'task_refund', 'task_requery_charge', 'task_token_refund', 'task_token_charge')), 0) AS consumed_credits,
                        CASE WHEN jsonb_typeof(tasks.result_data -> 'items') = 'array'
                                  THEN COALESCE(jsonb_path_query_array(tasks.result_data, '$.items[*].url'), '[]'::jsonb)
                             WHEN jsonb_typeof(tasks.result_data -> 'item') = 'object'
