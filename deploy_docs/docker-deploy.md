@@ -127,6 +127,20 @@ docker compose up -d --build server web
 docker compose down
 ```
 
+### Web、Redis 和 PostgreSQL 的日志轮换
+
+这三个服务将日志写到标准输出或标准错误，交给 [Docker 的 local 日志驱动](https://docs.docker.com/engine/logging/drivers/local/) 轮换。每个容器的单个文件达到 `50m` 时轮换，最多保留 10 个文件（含当前文件），超出后自动清理最旧的文件。按每个容器约 500 MB 的未压缩日志估算容量。保留时长取决于日志量，无法保证固定天数。需要调整时修改 `docker-compose.yml` 中的 `x-logging`。
+
+```bash
+# 查看最近 200 行并持续跟踪
+docker compose logs --tail 200 -f web redis postgres
+
+# 导出当前仍保留的日志，重建或删除容器前按需执行
+docker compose logs --no-color --timestamps web redis postgres > "studio-$(date +%Y%m%d-%H%M%S).log"
+```
+
+已有部署需在完成备份恢复验证后，安排维护窗口运行 `docker compose up -d web redis postgres` 重建配置变化的容器。数据库连接会短暂中断，单独执行 `restart` 无法应用新日志配置。重建后用 `docker compose ps` 确认服务健康，再检查上述日志。旧的 `logs/web/`、`logs/redis/`、`logs/postgres/` 目录和手动导出的文件不会自动清理，请核对归档和保留期限后单独清理。服务端和 Nginx 仍沿用各自的日志目录与维护方式。
+
 ## 7. 注意事项
 
 - `.env`、AI 渠道密钥、对象存储密钥、证书私钥等**不要提交到 Git**。

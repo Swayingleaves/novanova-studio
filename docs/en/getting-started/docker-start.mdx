@@ -198,7 +198,9 @@ curl http://127.0.0.1:8080/api/v1/health # expect {"code":200,"data":"OK"}
 docker compose logs -f server            # follow the server log
 ```
 
-Logs are written per service under the repository root: `logs/server/`, `logs/web/`, `logs/nginx/`, `logs/postgres/`, and `logs/redis/`.
+Use `docker compose logs --tail 200 -f web redis postgres` to follow Web, Redis and PostgreSQL logs. Docker rotates each container’s logs at `50m` and keeps up to 10 files, removing the oldest first. Retention time depends on log volume. Before recreating containers, export any logs you need with `docker compose logs --timestamps web redis postgres > studio.log`.
+
+Recreate existing containers to apply the new configuration. Archive and clean up the old `logs/web/`, `logs/redis/` and `logs/postgres/` directories separately. Server and Nginx logs still default to `logs/server/` and `logs/nginx/`.
 
 ## 7. First-time setup
 

@@ -198,7 +198,9 @@ curl http://127.0.0.1:8080/api/v1/health # 期望返回 {"code":200,"data":"OK"}
 docker compose logs -f server            # 跟踪服务端日志
 ```
 
-日志按服务分别落在项目根目录下：`logs/server/`、`logs/web/`、`logs/nginx/`、`logs/postgres/`、`logs/redis/`。
+使用 `docker compose logs --tail 200 -f web redis postgres` 查看 Web、Redis 和 PostgreSQL 日志。Docker 为每个容器按 `50m` 轮换，最多保留 10 个文件，超出后自动清理最旧文件，保留天数随日志量变化。重建前可用 `docker compose logs --timestamps web redis postgres > studio.log` 导出仍保留的日志。
+
+已有部署重建容器后才会启用新配置。升级前的 `logs/web/`、`logs/redis/` 和 `logs/postgres/` 请自行归档、清理。服务端和 Nginx 的日志目录默认为 `logs/server/` 和 `logs/nginx/`。
 
 ## 7. 首次配置
 
