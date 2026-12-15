@@ -528,6 +528,8 @@ COMMENT ON COLUMN generation_styles.category IS '风格分类';
 
 ### `skills`
 
+内置技能没有封面时按工作流标识或设定图名称写入站内 `/skill-covers/*.webp` 路径。保留用户技能及已有封面。
+
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `id` | `BIGINT` | 技能 ID，主键自增。 |
