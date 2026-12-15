@@ -252,7 +252,7 @@ export function AuthForm({ onSuccess, redirectPath, invitationCode }: AuthFormPr
                         <>
                             <WeChatLogin invitationCode={platformInvitationCode} redirectPath={redirectPath} agreedToTerms={agreedToTerms} />
                             {agreement}
-                            <Button size="large" block className="h-12!" onClick={() => setUsePassword(true)}>
+                            <Button size="large" block className="mt-3! h-12!" onClick={() => setUsePassword(true)}>
                                 {translate("auth.passwordSignIn")}
                             </Button>
                         </>

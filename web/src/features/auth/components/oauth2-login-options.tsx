@@ -144,25 +144,28 @@ export function WeChatLogin({ invitationCode, redirectPath, agreedToTerms }: Pic
         retry: false,
     });
     return (
-        <div className="mb-3 text-center">
-            <div className="grid min-h-[320px] place-items-center">
+        <div className="mb-4 text-center">
+            <div className="grid min-h-[200px] place-items-center">
                 {storageReady === false ? <p role="alert">{translate("auth.sessionStorageUnavailableCannotStartSignIn")}</p>
                     : storageReady === null || authorization.isFetching ? <Spin />
                     : authorization.isError ? <p role="alert">{authorization.error.message || translate("auth.failedToPrepareAuthorization")}</p>
                     : authorization.data ? (
-                        // 保留微信组件的完整视口，按比例缩放以适应窄屏登录卡片。
-                        <div className="relative h-[320px] w-full">
+                        // 微信精简模式的码区为顶部居中的 160px 正方形，包含四周留白。
+                        <div className="relative size-[200px] overflow-hidden rounded-lg">
                             <iframe
                                 title={translate("auth.weChatSignIn")}
                                 src={authorization.data.authorizationPath}
-                                className="absolute left-1/2 top-0 h-[400px] w-[300px] max-w-none origin-top -translate-x-1/2 scale-80 border-0"
+                                className="absolute left-1/2 top-0 h-[400px] w-[300px] max-w-none origin-top -translate-x-1/2 scale-125 border-0"
                             />
                         </div>
                     ) : null}
             </div>
-            <Button type="link" size="small" disabled={!storageReady || authorization.isFetching} onClick={() => void authorization.refetch()}>
-                {translate("auth.refreshWeChatCode")}
-            </Button>
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-x-2 text-sm text-[var(--studio-text)]">
+                <span>{translate("auth.weChatSignIn")}</span>
+                <Button type="link" size="small" className="px-0!" disabled={!storageReady || authorization.isFetching} onClick={() => void authorization.refetch()}>
+                    {translate("auth.refreshWeChatCode")}
+                </Button>
+            </div>
         </div>
     );
 }
