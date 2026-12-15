@@ -1,10 +1,11 @@
 "use client";
 
-import { App, Button, Input, Modal, Tag } from "antd";
+import { App, Button, Input, Modal, Select, Tag } from "antd";
 import { Copy, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { useTranslation } from "@/features/locale/use-translation";
+import { groupModelOptionsByChannel } from "@/features/settings/lib/model-picker-groups";
 import { compareModelOptions, createModelCapabilityOptions, modelOptionLabelWithRealName } from "@/features/settings/stores/use-config-store";
 import type { AiConfig } from "@/features/settings/stores/use-config-store";
 import type { ServerModelConfig } from "@/services/api/server";
@@ -53,6 +54,7 @@ export function ModelConfigCopyModal({ scope, target, configs, config, onCancel,
     const translate = useTranslation();
     const { modal } = App.useApp();
     const [query, setQuery] = useState("");
+    const [channelId, setChannelId] = useState("");
 
     const full = scope === "full";
     const sources = useMemo(() => {
@@ -64,14 +66,20 @@ export function ModelConfigCopyModal({ scope, target, configs, config, onCancel,
     const modeLabel = (mode: CustomModelMode) => modeOptions.find((option) => option.value === mode)?.label || mode;
     const fieldLabels = customConfigFieldLabels(translate);
 
+    // 渠道数量按全部候选统计，搜索时保留可切换的渠道。
+    const channelGroups = useMemo(() => {
+        const models = sources.map((item) => `${item.channelId}::${item.modelName}`);
+        return groupModelOptionsByChannel(models, config, translate("settings.defaultChannel"));
+    }, [sources, config, translate.locale]);
     const keyword = query.trim().toLowerCase();
     const visibleSources = useMemo(() => {
-        if (!keyword) return sources;
+        const selected = channelId ? new Set(channelGroups.find((group) => group.channelId === channelId)?.models) : null;
         return sources.filter((item) => {
-            const label = modelOptionLabelWithRealName(config, `${item.channelId}::${item.modelName}`);
-            return label.toLowerCase().includes(keyword) || item.modelName.toLowerCase().includes(keyword);
+            const model = `${item.channelId}::${item.modelName}`;
+            if (selected && !selected.has(model)) return false;
+            return !keyword || modelOptionLabelWithRealName(config, model).toLowerCase().includes(keyword);
         });
-    }, [sources, config, keyword]);
+    }, [sources, config, channelGroups, channelId, keyword]);
 
     /** 复制单个来源模型：有内容冲突时先确认覆盖范围。 */
     const copyFrom = (source: ServerModelConfig) => {
@@ -128,7 +136,20 @@ export function ModelConfigCopyModal({ scope, target, configs, config, onCancel,
                 <p className="text-xs leading-5 text-[var(--studio-muted)]">
                     {translate(full ? "appShell.copyFullConfigHint" : target.modelType === "image" ? "appShell.copyImageConfigHint" : "appShell.copyVideoConfigHint")}
                 </p>
-                <Input allowClear prefix={<Search className="size-4 text-[var(--studio-muted)]" />} placeholder={translate("appShell.searchSourceModel")} value={query} onChange={(event) => setQuery(event.target.value)} />
+                <div className="grid gap-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+                    <Select
+                        aria-label={translate("appShell.allChannels")}
+                        className="w-full!"
+                        showSearch={{ optionFilterProp: "label" }}
+                        options={[
+                            { value: "", label: `${translate("appShell.allChannels")} (${sources.length})` },
+                            ...channelGroups.map((group) => ({ value: group.channelId, label: `${group.channelName} (${group.models.length})` })),
+                        ]}
+                        value={channelId}
+                        onChange={setChannelId}
+                    />
+                    <Input allowClear prefix={<Search className="size-4 text-[var(--studio-muted)]" />} placeholder={translate("appShell.searchSourceModel")} value={query} onChange={(event) => setQuery(event.target.value)} />
+                </div>
                 <div className="max-h-[52vh] space-y-2 overflow-y-auto pr-1">
                     {visibleSources.length ? visibleSources.map((source) => {
                         const rows = full ? [] : planCustomConfigCopy(source, target).filter((row) => row.sourceFilledFieldCount > 0);
