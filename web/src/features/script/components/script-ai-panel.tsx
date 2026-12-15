@@ -1326,9 +1326,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         }
 
         const warningText = balanceZero
-            ? "当前账户积分为 0，无法启动按 Token 计费的任务，请先充值积分后再确认。"
+            ? "当前可用积分不足，无法启动按 Token 计费的任务，请先充值积分后再确认。"
             : balanceBelowMax
-                ? `当前可用余额约 ${creditText(walletBalance!)} 积分，低于预估上限（${creditText(maxCredits)} 积分），若中途余额归零将自动暂停（已产出内容保留）。`
+                ? `当前可用余额约 ${creditText(walletBalance!)} 积分，低于预估上限（${creditText(maxCredits)} 积分），已发生的调用会全额计费。余额不足时会产生欠费，充值后先抵扣。`
                 : undefined;
 
         const cardRecord: ApprovalCardRecord = { title, tag, badge: badgeText, description: detailLines.join("\n"), warning: warningText };
