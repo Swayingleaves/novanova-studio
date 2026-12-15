@@ -176,7 +176,7 @@ public class TextTokenBillingService {
     }
 
     /**
-     * 结算单次底层 LLM 调用消耗：按调用时刻生效时段实时扣费（最多扣至 0），并更新累加器与业务回调。
+     * 结算单次底层 LLM 调用消耗：按调用时刻生效时段实时扣费（允许欠费，后续充值抵扣），并更新累加器与业务回调。
      *
      * @param context       TokenBillingContext 计费上下文
      * @param modelConfigId String 模型配置 ID
@@ -196,7 +196,7 @@ public class TextTokenBillingService {
     }
 
     /**
-     * 结算单次底层 LLM 调用消耗：按调用时刻生效时段实时扣费（最多扣至 0），并更新累加器与业务回调。
+     * 结算单次底层 LLM 调用消耗：按调用时刻生效时段实时扣费（允许欠费，后续充值抵扣），并更新累加器与业务回调。
      *
      * @param context          TokenBillingContext 计费上下文
      * @param modelConfigId    String 模型配置 ID

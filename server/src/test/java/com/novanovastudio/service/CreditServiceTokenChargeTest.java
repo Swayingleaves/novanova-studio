@@ -69,13 +69,15 @@ class CreditServiceTokenChargeTest {
                 .verifyComplete();
     }
 
+    /** 已发生的费用全额入账，流水保留负余额快照。 */
     @Test
-    void shouldCapDeductionAtAvailableBalanceAndRecordTokenChargeRow() {
-        BigDecimal capped = CreditAmounts.of("0.5");
-        when(creditGrantService.consumeUpToBalance(5L, CreditAmounts.of("2")))
-                .thenReturn(Mono.just(new CreditGrantService.ConsumeResult(capped, BigDecimal.ZERO)));
+    void shouldChargeFullUsageAndRecordNegativeBalance() {
+        BigDecimal billed = CreditAmounts.of("2");
+        BigDecimal balance = CreditAmounts.of("-1.5");
+        when(creditGrantService.consumeCreditsAllowNegative(5L, CreditAmounts.of("2")))
+                .thenReturn(Mono.just(balance));
         when(creditRepository.createTokenChargeTransaction(
-                eq(5L), eq("token:ref-1"), eq(capped.negate()), eq(BigDecimal.ZERO),
+                eq(5L), eq("token:ref-1"), eq(billed.negate()), eq(balance),
                 eq("剧本助手"), eq("script"), eq("deepseek-chat"), any(),
                 eq(1200L), eq(300L), eq(100L), eq(250L), eq(false)))
                 .thenReturn(Mono.just(99L));
@@ -83,25 +85,26 @@ class CreditServiceTokenChargeTest {
         StepVerifier.create(creditService.chargeTokenUsage(
                         5L, null, "deepseek-chat", "script", "剧本助手", "token:ref-1",
                         new BigDecimal("2"), 1200L, 300L, 100L, 250L, false))
-                .expectNextMatches(actual -> actual.compareTo(capped) == 0)
+                .expectNextMatches(actual -> actual.compareTo(billed) == 0)
                 .verifyComplete();
 
         verify(creditRepository).createTokenChargeTransaction(
-                eq(5L), eq("token:ref-1"), eq(capped.negate()), eq(BigDecimal.ZERO),
+                eq(5L), eq("token:ref-1"), eq(billed.negate()), eq(balance),
                 eq("剧本助手"), eq("script"), eq("deepseek-chat"), any(),
                 eq(1200L), eq(300L), eq(100L), eq(250L), eq(false));
     }
 
+    /** 冻结或缺失钱包必须报错，不得视为免费调用。 */
     @Test
-    void shouldReturnZeroWithoutWritingTransactionWhenNothingDeducted() {
-        when(creditGrantService.consumeUpToBalance(5L, CreditAmounts.of("1")))
-                .thenReturn(Mono.just(new CreditGrantService.ConsumeResult(BigDecimal.ZERO, BigDecimal.ZERO)));
+    void shouldRejectMissingWallet() {
+        when(creditGrantService.consumeCreditsAllowNegative(5L, CreditAmounts.of("1")))
+                .thenReturn(Mono.empty());
 
         StepVerifier.create(creditService.chargeTokenUsage(
                         5L, null, "deepseek-chat", "script", "剧本编剧", "token:ref-2",
                         BigDecimal.ONE, 100L, 50L, 0L, true))
-                .expectNextMatches(actual -> actual.compareTo(BigDecimal.ZERO) == 0)
-                .verifyComplete();
+                .expectError(BusinessException.class)
+                .verify();
 
         verify(creditRepository, never()).createTokenChargeTransaction(
                 anyLong(), anyString(), any(), any(), anyString(), anyString(), anyString(), any(),

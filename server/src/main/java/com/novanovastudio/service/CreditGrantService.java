@@ -78,40 +78,6 @@ public class CreditGrantService {
     }
 
     /**
-     * 按请求金额扣减积分，若余额不足则最多扣至 0（不扣成负数）。
-     * <p>
-     * 必须在事务内调用。先清理过期批次，再按实有余额上限扣减有效批次与账户余额。
-     *
-     * @param userId Long 用户ID
-     * @param requestedCredits BigDecimal 理论应扣积分
-     * @return Mono<ConsumeResult> 实际扣减积分与扣费后余额，账户不存在或已冻结时为空
-     */
-    public Mono<ConsumeResult> consumeUpToBalance(Long userId, BigDecimal requestedCredits) {
-        BigDecimal normalizedRequest = CreditAmounts.of(requestedCredits);
-        if (normalizedRequest.compareTo(BigDecimal.ZERO) <= 0) {
-            return creditRepository.getWritableCreditBalance(userId)
-                    .map(balance -> new ConsumeResult(BigDecimal.ZERO, balance));
-        }
-        OffsetDateTime now = OffsetDateTime.now(CREDIT_TIME_ZONE);
-        return creditRepository.lockWallet(userId).filter(Boolean::booleanValue)
-                .flatMap(locked -> creditRepository.listActiveGrantsForUpdate(userId).collectList()
-                        .flatMap(grants -> clearExpiredGrants(userId, grants, now)
-                                .then(creditRepository.getWritableCreditBalance(userId))
-                                .flatMap(balance -> {
-                                    BigDecimal actual = normalizedRequest.min(balance.max(BigDecimal.ZERO));
-                                    if (CreditAmounts.of(actual).compareTo(BigDecimal.ZERO) <= 0) {
-                                        return Mono.just(new ConsumeResult(BigDecimal.ZERO, balance));
-                                    }
-                                    List<CreditRepository.ExpiringGrant> validGrants = grants.stream()
-                                            .filter(grant -> grant.expiresAt().isAfter(now))
-                                            .toList();
-                                    return consumeValidGrants(validGrants, actual)
-                                            .then(creditRepository.changeBalance(userId, actual.negate()))
-                                            .map(after -> new ConsumeResult(actual, after));
-                                })));
-    }
-
-    /**
      * 扣除积分。
      * <p>
      * 先在同一个事务内作废该用户已过期的批次，再按到期时间优先消耗未过期的批次剩余额度，最后扣减账户余额；
@@ -133,7 +99,7 @@ public class CreditGrantService {
     }
 
     /**
-     * 扣除积分（允许扣成负余额，用于图片/视频按 Token 结算补扣欠费）。
+     * 扣除积分（允许扣成负余额，用于按实际用量结算已发生的费用）。
      *
      * @param userId Long 用户ID
      * @param credits BigDecimal 需扣减积分
@@ -263,23 +229,6 @@ public class CreditGrantService {
                 .then();
     }
 
-    /** 按到期顺序扣减未过期的批次额度。 */
-    private Mono<Void> consumeValidGrants(List<CreditRepository.ExpiringGrant> validGrants, BigDecimal credits) {
-        List<GrantDeduction> deductions = new ArrayList<>();
-        BigDecimal remainingCredits = credits;
-        for (CreditRepository.ExpiringGrant grant : validGrants) {
-            if (CreditAmounts.of(remainingCredits).compareTo(CreditAmounts.of(0)) <= 0) {
-                break;
-            }
-            BigDecimal deductAmount = grant.remainingAmount().min(remainingCredits);
-            deductions.add(new GrantDeduction(grant.id(), deductAmount));
-            remainingCredits = remainingCredits.subtract(deductAmount);
-        }
-        return Flux.fromIterable(deductions)
-                .concatMap(deduction -> creditRepository.consumeGrant(deduction.grantId(), deduction.amount()))
-                .then();
-    }
-
     /**
      * 单次批次扣减明细。
      *
@@ -289,12 +238,4 @@ public class CreditGrantService {
     private record GrantDeduction(Long grantId, BigDecimal amount) {
     }
 
-    /**
-     * 按可用余额上限扣费的结算结果。
-     *
-     * @param deducted BigDecimal 实际扣减积分
-     * @param balanceAfter BigDecimal 扣减后余额
-     */
-    public record ConsumeResult(BigDecimal deducted, BigDecimal balanceAfter) {
-    }
 }

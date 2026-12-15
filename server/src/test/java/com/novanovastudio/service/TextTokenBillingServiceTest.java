@@ -105,14 +105,14 @@ class TextTokenBillingServiceTest {
                 eq(7L), eq("cfg-1"), eq("deepseek-chat"), eq("script"),
                 anyString(), anyString(), eq(CreditAmounts.of("0.0234")),
                 eq(1000L), eq(500L), eq(200L), eq(0L), eq(true)))
-                .thenReturn(Mono.just(CreditAmounts.of("0.015"))); // 余额不足仅实际扣减 0.015
+                .thenReturn(Mono.just(CreditAmounts.of("0.0234")));
 
         TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
         AtomicReference<BigDecimal> callbackCharged = new AtomicReference<>();
         TokenBillingContext ctx = new TokenBillingContext(7L, "script", "剧本草稿", "req-1", accumulator, callbackCharged::set);
 
         StepVerifier.create(billingService.settleCall(ctx, "cfg-1", "deepseek-chat", paid, 1000L, 500L, 200L, true))
-                .expectNextMatches(val -> val.compareTo(CreditAmounts.of("0.015")) == 0)
+                .expectNextMatches(val -> val.compareTo(CreditAmounts.of("0.0234")) == 0)
                 .verifyComplete();
 
         TokenUsageSummary summary = accumulator.snapshot();
@@ -122,8 +122,8 @@ class TextTokenBillingServiceTest {
         assertEquals(1500L, summary.totalTokens());
         assertEquals(1, summary.callCount());
         assertTrue(summary.estimated());
-        assertEquals(0, CreditAmounts.of("0.015").compareTo(summary.consumedCredits()));
-        assertEquals(0, CreditAmounts.of("0.015").compareTo(callbackCharged.get()));
+        assertEquals(0, CreditAmounts.of("0.0234").compareTo(summary.consumedCredits()));
+        assertEquals(0, CreditAmounts.of("0.0234").compareTo(callbackCharged.get()));
     }
 
     @Test
