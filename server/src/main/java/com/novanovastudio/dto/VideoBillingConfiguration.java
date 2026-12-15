@@ -13,14 +13,15 @@ import java.util.Set;
  * 视频模型的模式分辨率分档计费配置。
  *
  * @param billingUnit String 计费方式，generation 按次、second 按秒或 token 按百万 Token
- * @param minimumDurationSeconds Integer 最短可生成时长秒数
- * @param maximumDurationSeconds Integer 最长可生成时长秒数，-1 表示不限制，为空时默认 15 秒
+ * @param minimumDurationSeconds Integer 普通视频模型最短可生成时长秒数
+ * @param maximumDurationSeconds Integer 普通视频模型最长可生成时长秒数，-1 表示不限制，为空时默认 15 秒
  * @param modePrices Map<String, Map<String, BigDecimal>> 模式到分辨率单价表，接口单价使用十进制字符串；全能参考模式下表示无视频输入价格
  * @param referenceVideoInputPrices Map<String, BigDecimal> 全能参考模式下有视频输入时的分辨率单价表，未配置时沿用无视频输入价格
  * @param maximumReferenceImageCount Integer 非自定义模型最多参考图片数量，为空时沿用默认值
  * @param maximumReferenceVideoCount Integer 非自定义模型最多参考视频数量，为空时沿用默认值
  * @param maximumReferenceAudioCount Integer 非自定义模型最多参考音频数量，为空时沿用默认值
  * @param videoProtocol String NANA-API 视频请求协议（openai / seedance / dashscope），为空时默认 openai
+ * @param motionCaptureBillingUnit String 深度动作捕捉计费方式，按次或按输入秒数
  * @param minimumPreChargeCredits BigDecimal 按 Token 计费时的可选最低预扣积分
  * @author zhenglin.cn.cq@gmail.com
  * @date 2026-08-18 00:00
@@ -38,8 +39,40 @@ public record VideoBillingConfiguration(
         Integer maximumReferenceAudioCount,
         String videoProtocol,
         @JSONField(serializeFeatures = {JSONWriter.Feature.WriteNonStringValueAsString, JSONWriter.Feature.WriteBigDecimalAsPlain})
-        BigDecimal minimumPreChargeCredits
+        BigDecimal minimumPreChargeCredits,
+        String motionCaptureBillingUnit
 ) {
+    /**
+     * 未配置深度动作捕捉的构造重载。
+     *
+     * @param billingUnit String 计费方式
+     * @param minimumDurationSeconds Integer 最短可生成时长秒数
+     * @param maximumDurationSeconds Integer 最长可生成时长秒数
+     * @param modePrices Map<String, Map<String, BigDecimal>> 模式到分辨率单价表
+     * @param referenceVideoInputPrices Map<String, BigDecimal> 全能参考模式下有视频输入时的分辨率单价表
+     * @param maximumReferenceImageCount Integer 非自定义模型最多参考图片数量
+     * @param maximumReferenceVideoCount Integer 非自定义模型最多参考视频数量
+     * @param maximumReferenceAudioCount Integer 非自定义模型最多参考音频数量
+     * @param videoProtocol String NANA-API 视频请求协议
+     * @param minimumPreChargeCredits 按 Token 计费时的最低预扣积分
+     */
+    public VideoBillingConfiguration(
+            String billingUnit,
+            Integer minimumDurationSeconds,
+            Integer maximumDurationSeconds,
+            Map<String, Map<String, BigDecimal>> modePrices,
+            Map<String, BigDecimal> referenceVideoInputPrices,
+            Integer maximumReferenceImageCount,
+            Integer maximumReferenceVideoCount,
+            Integer maximumReferenceAudioCount,
+            String videoProtocol,
+            BigDecimal minimumPreChargeCredits
+    ) {
+        this(billingUnit, minimumDurationSeconds, maximumDurationSeconds, modePrices, referenceVideoInputPrices,
+                maximumReferenceImageCount, maximumReferenceVideoCount, maximumReferenceAudioCount, videoProtocol,
+                minimumPreChargeCredits, null);
+    }
+
     /** 未填写最长时间时的默认上限秒数。 */
     public static final int DEFAULT_MAXIMUM_DURATION_SECONDS = 15;
     /** 最长时间为 -1 时表示不限制上限。 */

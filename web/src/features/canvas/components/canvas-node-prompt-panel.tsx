@@ -26,7 +26,7 @@ import { modelCreditBalance } from "@/features/team/credit-balance";
 import { CreditCostDisplay, requestCreditCost } from "@/features/generation/constants/credits";
 import { availableVideoModelsForMode, quoteVideoGeneration, reconcileVideoSettingsForModel } from "@/features/generation/lib/video-billing";
 import { probeVideoDurationSeconds } from "@/features/generation/lib/video-duration";
-import { readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
+import { isSingleVideoMode, readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
 import { uploadImage } from "@/features/storage/services/image-storage";
 import { isAudioFile, uploadAudioFile } from "@/features/storage/services/audio-storage";
 import { activateCanvasAudio, releaseCanvasAudio } from "../services/canvas-audio-playback";
@@ -169,9 +169,47 @@ export function CanvasNodePromptPanel({
         },
         { images: 0, videos: 0, audios: 0 },
     );
+    const singleVideoMode = mode === "video" && isSingleVideoMode(config.videoGenerationMode);
+    const motionCapture = mode === "video" && config.videoGenerationMode === "deep-motion-capture";
+    const audioPreviewRef = useRef<HTMLAudioElement>(null);
+    const [sourceVideoSeconds, setSourceVideoSeconds] = useState<number | null>();
+    const sourceVideoRef = useMemo(
+        () =>
+            singleVideoMode && videoReferenceCounts.videos === 1 && videoReferenceCounts.images === 0 && videoReferenceCounts.audios === 0
+                ? displayReferences.find((item) => item.reference.kind === "video")?.reference ?? null
+                : null,
+        [singleVideoMode, displayReferences, videoReferenceCounts.audios, videoReferenceCounts.images, videoReferenceCounts.videos],
+    );
+    useEffect(() => {
+        setSourceVideoSeconds(undefined);
+        if (!sourceVideoRef) return;
+        let cancelled = false;
+        void probeVideoDurationSeconds({
+            url: sourceVideoRef.previewUrl,
+            storageKey: sourceVideoRef.storageKey,
+            durationMs: sourceVideoRef.durationMs,
+        }).then((seconds) => {
+            if (cancelled) return;
+            setSourceVideoSeconds(seconds);
+            if (seconds !== null && String(seconds) !== config.videoSeconds) {
+                onConfigChange(node.id, { seconds: String(seconds) });
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [config.videoSeconds, node.id, onConfigChange, sourceVideoRef]);
+    useEffect(() => {
+        const audio = audioPreviewRef.current;
+        return () => {
+            if (audio) releaseCanvasAudio(audio);
+        };
+    }, [referencePreview?.previewUrl]);
     const videoQuote =
-        mode === "video"
-            ? quoteVideoGeneration({
+        mode !== "video" ? null
+        : motionCapture && sourceVideoRef && sourceVideoSeconds == null
+            ? { available: false as const, reason: sourceVideoSeconds === null ? translate("generation.motionCaptureDuration") : "" }
+            : quoteVideoGeneration({
                   config,
                   model: config.videoModel || config.model,
                   mode: config.videoGenerationMode,
@@ -181,45 +219,9 @@ export function CanvasNodePromptPanel({
                   videoReferenceCount: videoReferenceCounts.videos,
                   audioReferenceCount: videoReferenceCounts.audios,
                   taskCount: normalizeVideoGenerationCount(config.count),
-              })
-            : null;
-    const audioPreviewRef = useRef<HTMLAudioElement>(null);
-    const [upscaleDetectedSeconds, setUpscaleDetectedSeconds] = useState<number | null>(null);
-    const upscaleVideoRef = useMemo(
-        () =>
-            mode === "video" && config.videoGenerationMode === "video-upscale" && videoReferenceCounts.videos === 1 && videoReferenceCounts.images === 0 && videoReferenceCounts.audios === 0
-                ? displayReferences.find((item) => item.reference.kind === "video")?.reference ?? null
-                : null,
-        [config.videoGenerationMode, displayReferences, mode, videoReferenceCounts.audios, videoReferenceCounts.images, videoReferenceCounts.videos],
-    );
-    useEffect(() => {
-        if (!upscaleVideoRef) {
-            setUpscaleDetectedSeconds(null);
-            return;
-        }
-        let cancelled = false;
-        void probeVideoDurationSeconds({
-            url: upscaleVideoRef.previewUrl,
-            storageKey: upscaleVideoRef.storageKey,
-            durationMs: upscaleVideoRef.durationMs,
-        }).then((seconds) => {
-            if (cancelled) return;
-            setUpscaleDetectedSeconds(seconds);
-            if (seconds !== null && String(seconds) !== config.videoSeconds) {
-                onConfigChange(node.id, { seconds: String(seconds) });
-            }
-        });
-        return () => {
-            cancelled = true;
-        };
-    }, [config.videoSeconds, node.id, onConfigChange, upscaleVideoRef]);
-    useEffect(() => {
-        const audio = audioPreviewRef.current;
-        return () => {
-            if (audio) releaseCanvasAudio(audio);
-        };
-    }, [referencePreview?.previewUrl]);
-    const modelSupportsAudio = mode === "video" && Boolean(config.modelCapabilities.find((item) => item.model === config.model)?.capabilities.includes("audio-input"));
+              });
+    const modelSupportsAudio = mode === "video" && !singleVideoMode && Boolean(config.modelCapabilities.find((item) => item.model === config.model)?.capabilities.includes("audio-input"));
+    const canAddReference = mode === "video" && (singleVideoMode ? videoReferenceCounts.videos === 0 : modelSupportsAudio || config.videoGenerationMode === "image-to-video" || config.videoGenerationMode === "reference-to-video");
     const audioModeAllowed = config.videoGenerationMode === "reference-to-video";
     const previousAudioCountRef = useRef(0);
     useEffect(() => {
@@ -322,8 +324,7 @@ export function CanvasNodePromptPanel({
         // 文本节点正文不写回；已有图片内容时输入框是修改指令，同样不写回
         if (!isolatedPrompt && !isTextNode(node) && !isEditingExistingContent) onPromptChange(node.id, value);
     };
-    const isVideoUpscaleMode = mode === "video" && config.videoGenerationMode === "video-upscale";
-    const canSubmit = Boolean(prompt.trim()) || canGenerateWithoutPrompt || isVideoUpscaleMode;
+    const canSubmit = Boolean(prompt.trim()) || canGenerateWithoutPrompt || singleVideoMode;
     const filteredStyles = useMemo(() => filterGenerationStyles(styleCatalog.styles, styleQuery), [styleCatalog.styles, styleQuery, translate.locale]);
     const closeStyleMenu = () => {
         setStyleMenuOpen(false);
@@ -419,9 +420,9 @@ export function CanvasNodePromptPanel({
                 else if (file.type.startsWith("image/")) counts.images += 1;
                 return counts;
             }, { images: 0, videos: 0, audios: 0 });
-            if (config.videoGenerationMode === "video-upscale") {
+            if (singleVideoMode) {
                 if (added.images > 0 || added.audios > 0 || videoReferenceCounts.videos + added.videos > 1) {
-                    message.warning(translate("generation.videoUpscaleRequiresExactlyOneVideo"));
+                    message.warning(translate(motionCapture ? "generation.motionCaptureInput" : "generation.videoUpscaleRequiresExactlyOneVideo"));
                     return;
                 }
             }
@@ -525,8 +526,8 @@ export function CanvasNodePromptPanel({
             <input
                 ref={referenceInputRef}
                 type="file"
-                accept={config.videoGenerationMode === "video-upscale" ? "video/*" : modelSupportsAudio && config.videoGenerationMode === "text-to-video" ? ".mp3,.wav" : modelSupportsAudio ? "image/*,video/*,.mp3,.wav" : "image/*,video/*"}
-                multiple={config.videoGenerationMode !== "video-upscale"}
+                accept={singleVideoMode ? "video/*" : modelSupportsAudio && config.videoGenerationMode === "text-to-video" ? ".mp3,.wav" : modelSupportsAudio ? "image/*,video/*,.mp3,.wav" : "image/*,video/*"}
+                multiple={!singleVideoMode}
                 className="hidden"
                 onChange={(event) => {
                     void addReferenceFiles(event.target.files);
@@ -534,7 +535,7 @@ export function CanvasNodePromptPanel({
                 }}
             />
 
-            {displayReferences.length > 0 || (mode === "video" && (modelSupportsAudio || config.videoGenerationMode === "image-to-video" || config.videoGenerationMode === "reference-to-video" || (config.videoGenerationMode === "video-upscale" && videoReferenceCounts.videos === 0))) ? (
+            {displayReferences.length > 0 || canAddReference ? (
                 <div className="mb-3 min-w-0 border-b pb-3" style={{ borderColor: theme.node.stroke }}>
                     <p className="mb-2 text-xs font-medium" style={{ color: theme.node.muted }}>
                         {translate("canvas.referenceContent")}</p>
@@ -556,7 +557,7 @@ export function CanvasNodePromptPanel({
                                 }}
                             />
                         ))}
-                        {mode === "video" && (modelSupportsAudio || config.videoGenerationMode === "image-to-video" || config.videoGenerationMode === "reference-to-video" || (config.videoGenerationMode === "video-upscale" && videoReferenceCounts.videos === 0)) ? (
+                        {canAddReference ? (
                             <button
                                 type="button"
                                 title={translate("canvas.uploadReferences")}
@@ -689,7 +690,7 @@ export function CanvasNodePromptPanel({
 
             {mode === "image" || mode === "video" ? <GenerationStyleChips styles={selectedStyles} onRemove={(id) => setSelectedStyles((current) => current.filter((style) => style.id !== id))} className="mt-2" /> : null}
 
-            {mode === "video" && videoQuote && !videoQuote.available ? (
+            {mode === "video" && videoQuote && !videoQuote.available && videoQuote.reason ? (
                 <div className="mt-2 flex items-start gap-1 text-xs" style={{ color: theme.node.muted }}>
                     <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />
                     <p>
@@ -752,8 +753,8 @@ export function CanvasNodePromptPanel({
                                         model,
                                         ...(reconciled.videoGenerationMode ? { videoGenerationMode: reconciled.videoGenerationMode } : {}),
                                         ...(reconciled.vquality ? { vquality: reconciled.vquality } : {}),
-                                        ...(nextMode !== "video-upscale" && reconciled.size ? { size: reconciled.size } : {}),
-                                        ...(nextMode !== "video-upscale" && reconciled.videoSeconds ? { seconds: reconciled.videoSeconds } : {}),
+                                        ...(!isSingleVideoMode(nextMode) && reconciled.size ? { size: reconciled.size } : {}),
+                                        ...(!isSingleVideoMode(nextMode) && reconciled.videoSeconds ? { seconds: reconciled.videoSeconds } : {}),
                                     });
                                 }}
                                 capability="video"
@@ -763,17 +764,18 @@ export function CanvasNodePromptPanel({
                             />
                             <CanvasVideoSettingsPopover
                                 config={config}
-                                upscaleVideoDurationSeconds={upscaleDetectedSeconds}
+                                upscaleVideoDurationSeconds={sourceVideoSeconds}
                                 buttonClassName="h-10! w-auto! max-w-[260px]! justify-start! rounded-full! px-3!"
                                 onConfigChange={(key, value) => {
                                     const basePatch = videoConfigPatch(key, value);
                                     if (key === "videoGenerationMode") {
-                                        const reconciled = reconcileVideoSettingsForModel(config, config.model, value as AiConfig["videoGenerationMode"]);
+                                        const nextMode = value as AiConfig["videoGenerationMode"];
+                                        const reconciled = reconcileVideoSettingsForModel(config, config.model, nextMode);
                                         onConfigChange(node.id, {
                                             ...basePatch,
                                             ...(reconciled.vquality ? { vquality: reconciled.vquality } : {}),
-                                            ...(value !== "video-upscale" && reconciled.size ? { size: reconciled.size } : {}),
-                                            ...(value !== "video-upscale" && reconciled.videoSeconds ? { seconds: reconciled.videoSeconds } : {}),
+                                            ...(!isSingleVideoMode(nextMode) && reconciled.size ? { size: reconciled.size } : {}),
+                                            ...(!isSingleVideoMode(nextMode) && reconciled.videoSeconds ? { seconds: reconciled.videoSeconds } : {}),
                                         });
                                         return;
                                     }

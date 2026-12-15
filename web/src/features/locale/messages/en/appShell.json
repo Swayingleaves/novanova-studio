@@ -1,4 +1,11 @@
 {
+    "captureDescription": "Canvas only. In the AI prompt, specify the current reference video. In a POST template, use '{{'videoUrl'}}' for the source video.",
+    "captureMethod": "Enable custom model and select POST for the deep motion capture request.",
+    "captureBilling": "Select a billing unit and enter a credit price for deep motion capture.",
+    "captureSettings": "Enter an AI prompt or include the source video placeholder '{{'videoUrl'}}' in the request template.",
+    "captureReplace": "Replace the deep motion capture model?",
+    "captureReplaceDetail": "Switch from {previous} to {next} and preserve all other capabilities.",
+    "capturePrice": "Credit price",
     "defaultImageModel": "Default image model",
     "availableImageModels": "Available image models",
     "defaultVideoModel": "Default video model",

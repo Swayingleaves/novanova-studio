@@ -897,7 +897,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
             builder.append("- 请求size: ").append(StringUtils.hasText(requestSize) ? requestSize : size).append('\n');
             builder.append("- 尺寸规则: 用户构造要求明确写死size时保留该值；否则直接使用上述请求size，不要自行换算。\n");
         }
-        String seconds = AiTaskParameterReader.stringParameter(parameters, "seconds", "");
+        String seconds = AiTaskParameterReader.parameterText(parameters, "seconds", "");
         if (StringUtils.hasText(seconds)) {
             builder.append("- 时长(秒): ").append(seconds).append('\n');
         }
@@ -1069,7 +1069,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         if (StringUtils.hasText(resolution)) {
             placeholders.put("resolution", resolution);
         }
-        String seconds = AiTaskParameterReader.stringParameter(parameters, "seconds", "");
+        String seconds = AiTaskParameterReader.parameterText(parameters, "seconds", "");
         if (StringUtils.hasText(seconds)) {
             placeholders.put("seconds", seconds);
         }

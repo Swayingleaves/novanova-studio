@@ -25,13 +25,26 @@ public final class VideoGenerationMode {
     /** 视频超分模式。 */
     public static final String VIDEO_UPSCALE = "video-upscale";
 
+    /** 画布专用的深度动作捕捉。 */
+    public static final String DEEP_MOTION_CAPTURE = "deep-motion-capture";
+
+    /**
+     * 判断是否为无需提示词的单视频处理操作。
+     *
+     * @param mode 视频模式
+     * @return 是否仅处理一段输入视频
+     */
+    public static boolean isSingleVideoOperation(String mode) {
+        return VIDEO_UPSCALE.equals(mode) || DEEP_MOTION_CAPTURE.equals(mode);
+    }
+
     /** 所有支持的视频生成模式。 */
     private static final Set<String> SUPPORTED_VALUES = Set.of(
             TEXT_TO_VIDEO,
             IMAGE_TO_VIDEO,
             REFERENCE_TO_VIDEO,
             FIRST_LAST_FRAME_TO_VIDEO,
-            VIDEO_UPSCALE
+            VIDEO_UPSCALE, DEEP_MOTION_CAPTURE
     );
 
     /**

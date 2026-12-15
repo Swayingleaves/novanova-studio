@@ -1,4 +1,9 @@
 {
+    "deepMotionCapture": "深度动作捕捉",
+    "motionCaptureInput": "深度动作捕捉仅支持输入一个视频",
+    "motionCaptureCost": "预计消耗 {credits} 积分",
+    "motionCaptureRate": "每秒 {credits} 积分",
+    "motionCaptureDuration": "无法读取原视频时长，请检查视频后重试",
     "requestFailed": "请求失败",
     "geminiRejectedThisRequest": "Gemini 拒绝了本次请求：{value0}",
     "authenticationFailedCheckAPIKeyAndModelPermissions": "鉴权失败，请检查 API Key 和模型权限",
@@ -258,7 +263,6 @@
     "videoConstraintInteger": "{field}必须填写不小于 {minimum} 的整数",
     "videoConstraintRatiosRequired": "请至少选择一种支持的视频宽高比",
     "videoConstraintRangeOrder": "最大值不能小于最小值",
-    "videoConstraintBillingConflict": "最长时长不能小于计费最小时长 {minimum} 秒",
     "videoConstraintImageModeConflict": "图片数量与模式不符：文生视频固定 0 张，首尾帧固定 2 张，图生视频至少 1 张",
     "videoConstraintAudioSwitchConflict": "音频输入关闭时上限必须为 0，开启时必须大于 0",
     "videoConstraintReferenceRequired": "全能参考必须至少允许一种参考素材",

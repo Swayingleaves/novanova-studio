@@ -4,10 +4,8 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONException;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.dto.PersistenceDtos;
-import com.novanovastudio.dto.VideoBillingConfiguration;
 import com.novanovastudio.dto.VideoGenerationConstraints;
 import java.util.List;
-import java.util.Map;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -22,8 +20,6 @@ class VideoGenerationConstraintSupportTest {
     private static final List<String> RATIOS = List.of("16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "auto");
     /** 含音频输入的全能参考能力。 */
     private static final List<String> CAPABILITIES = List.of("reference-to-video", "audio-input");
-    /** 计费最低时长。 */
-    private static final VideoBillingConfiguration BILLING = new VideoBillingConfiguration("second", 3, null, Map.of());
 
     /** 保存后的配置必须能完整回读，小数、溢出和非数字不能静默转换。 */
     @Test
@@ -43,7 +39,6 @@ class VideoGenerationConstraintSupportTest {
         for (VideoGenerationConstraints invalid : List.of(
                 new VideoGenerationConstraints(0, 10, 0, 2, RATIOS, 2, 4),
                 new VideoGenerationConstraints(5, 4, 0, 2, RATIOS, 2, 4),
-                new VideoGenerationConstraints(1, 2, 0, 2, RATIOS, 2, 4),
                 new VideoGenerationConstraints(1, 10, 3, 2, RATIOS, 2, 4),
                 new VideoGenerationConstraints(1, 10, 0, 2, List.of(), 2, 4),
                 new VideoGenerationConstraints(1, 10, 0, 2, List.of("2:1"), 2, 4),
@@ -53,14 +48,14 @@ class VideoGenerationConstraintSupportTest {
         }
     }
 
-    /** 计费与模式时长交集、图片上下边界、七种比例均使用同一校验。 */
+    /** 按当前模式校验时长、图片数量和七种比例。 */
     @Test
     void shouldValidateDurationImagesAndEveryAspectRatio() {
         var group = group(constraints(1, 2));
-        for (String ratio : RATIOS) for (int seconds : List.of(3, 10)) for (int images : List.of(1, 2)) {
+        for (String ratio : RATIOS) for (int seconds : List.of(2, 30)) for (int images : List.of(1, 2)) {
             Assertions.assertDoesNotThrow(() -> input(group, ratio, seconds, images, 2, 4));
         }
-        for (int seconds : List.of(2, 11)) Assertions.assertThrows(BusinessException.class, () -> input(group, "16:9", seconds, 1, 0, 0));
+        for (int seconds : List.of(1, 31)) Assertions.assertThrows(BusinessException.class, () -> input(group, "16:9", seconds, 1, 0, 0));
         for (int images : List.of(0, 3)) Assertions.assertThrows(BusinessException.class, () -> input(group, "16:9", 5, images, 0, 0));
         Assertions.assertThrows(BusinessException.class, () -> input(group, "1280x720", 5, 1, 0, 0));
         Assertions.assertThrows(BusinessException.class, () -> input(group, null, 5, 1, 0, 0));
@@ -72,21 +67,21 @@ class VideoGenerationConstraintSupportTest {
     @Test
     void shouldRespectModeSemanticsAndAudioSwitch() {
         for (String mode : List.of("text-to-video", "first-last-frame-to-video")) {
-            Assertions.assertThrows(BusinessException.class, () -> VideoGenerationConstraintSupport.validateConfiguration(mode, constraints(1, 2), List.of(mode), BILLING));
+            Assertions.assertThrows(BusinessException.class, () -> VideoGenerationConstraintSupport.validateConfiguration(mode, constraints(1, 2), List.of(mode)));
             int images = mode.equals("text-to-video") ? 0 : 2;
-            Assertions.assertDoesNotThrow(() -> VideoGenerationConstraintSupport.validateConfiguration(mode, constraints(images, images), List.of(mode), BILLING));
+            Assertions.assertDoesNotThrow(() -> VideoGenerationConstraintSupport.validateConfiguration(mode, constraints(images, images), List.of(mode)));
         }
-        Assertions.assertThrows(BusinessException.class, () -> VideoGenerationConstraintSupport.validateConfiguration("image-to-video", constraints(0, 2), List.of("image-to-video"), BILLING));
-        Assertions.assertThrows(BusinessException.class, () -> VideoGenerationConstraintSupport.validateConfiguration("reference-to-video", constraints(0, 2), List.of("reference-to-video"), BILLING));
+        Assertions.assertThrows(BusinessException.class, () -> VideoGenerationConstraintSupport.validateConfiguration("image-to-video", constraints(0, 2), List.of("image-to-video")));
+        Assertions.assertThrows(BusinessException.class, () -> VideoGenerationConstraintSupport.validateConfiguration("reference-to-video", constraints(0, 2), List.of("reference-to-video")));
         var disabledAudio = new VideoGenerationConstraints(1, 10, 0, 0, RATIOS, 1, 0);
-        Assertions.assertDoesNotThrow(() -> VideoGenerationConstraintSupport.validateConfiguration("reference-to-video", disabledAudio, List.of("reference-to-video"), BILLING));
+        Assertions.assertDoesNotThrow(() -> VideoGenerationConstraintSupport.validateConfiguration("reference-to-video", disabledAudio, List.of("reference-to-video")));
         var noMaterials = new VideoGenerationConstraints(1, 10, 0, 0, RATIOS, 0, 0);
-        Assertions.assertThrows(BusinessException.class, () -> VideoGenerationConstraintSupport.validateConfiguration("reference-to-video", noMaterials, List.of("reference-to-video"), BILLING));
+        Assertions.assertThrows(BusinessException.class, () -> VideoGenerationConstraintSupport.validateConfiguration("reference-to-video", noMaterials, List.of("reference-to-video")));
     }
 
     /** @param minimum 最少图片数 @param maximum 最多图片数 @return 完整全能参考限制 */
     private VideoGenerationConstraints constraints(int minimum, int maximum) {
-        return new VideoGenerationConstraints(2, 10, minimum, maximum, RATIOS, 2, 4);
+        return new VideoGenerationConstraints(2, 30, minimum, maximum, RATIOS, 2, 4);
     }
 
     /** @param constraints 模式限制 @return 带限制的自定义调用配置 */
@@ -97,7 +92,7 @@ class VideoGenerationConstraintSupportTest {
 
     /** @param constraints 全能参考限制 @throws BusinessException 限制无效时抛出 */
     private void validate(VideoGenerationConstraints constraints) {
-        VideoGenerationConstraintSupport.validateConfiguration("reference-to-video", constraints, CAPABILITIES, BILLING);
+        VideoGenerationConstraintSupport.validateConfiguration("reference-to-video", constraints, CAPABILITIES);
     }
 
     /**
@@ -111,6 +106,6 @@ class VideoGenerationConstraintSupportTest {
      * @throws BusinessException 输入不满足限制时抛出
      */
     private void input(PersistenceDtos.CustomModelGroupConfig group, String ratio, int seconds, int images, int videos, int audios) {
-        VideoGenerationConstraintSupport.validateInput("reference-to-video", group, CAPABILITIES, BILLING, ratio, seconds, images, videos, audios);
+        VideoGenerationConstraintSupport.validateInput("reference-to-video", group, CAPABILITIES, ratio, seconds, images, videos, audios);
     }
 }

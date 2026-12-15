@@ -32,7 +32,7 @@ import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-op
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
 import { IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
 import { normalizeVideoGenerationCount } from "@/features/generation/components/video-settings-panel";
-import { availableVideoModelsForMode, availableVideoResolutions, quoteVideoGeneration, reconcileVideoSettingsForModel, resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
+import { availableVideoModelsForMode, availableVideoResolutions, readVideoModelBillingConfiguration, quoteVideoGeneration, reconcileVideoSettingsForModel, resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
 import { normalizeUpscaleVideoSeconds, probeVideoDurationSeconds } from "@/features/generation/lib/video-duration";
 import { defaultConfig, normalizeModelOptionValue, type AiConfig, useConfigStore, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { getImageBlob, resolveImageUrl, reuseOrUploadImage, uploadImage, type UploadedImage } from "@/features/storage/services/image-storage";
@@ -131,7 +131,7 @@ import type {
 import type { CanvasImageCropRect } from "../components/canvas-node-crop-dialog";
 import { CanvasThemeProvider, useCanvasTheme } from "../components/canvas-theme-provider";
 import type { CanvasImageSplitParams } from "../components/canvas-node-split-dialog";
-import { readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
+import { isSingleVideoMode, readVideoGenerationConstraintIssue, readVideoModeDurationRange, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
 import { buildNodeGenerationContext, buildNodeResponseMessages, hasNodeGenerationInputs, hydrateNodeGenerationContext, resolveNodeGenerationPrompt } from "../components/canvas-node-generation";
 import { CanvasNodeHoverToolbar } from "../components/canvas-node-hover-toolbar";
 import { CanvasNavigationPanel, CanvasStoryboardAssetPreviewDialog, type CanvasNavigationAsset, type CanvasNavigationPanelState } from "../components/canvas-navigation-panel";
@@ -1102,11 +1102,14 @@ function CanvasWorkspacePage() {
             const topToolbar = container?.querySelector<HTMLElement>(":scope > header");
             const topToolbarHeight = topToolbar && containerBounds ? Math.max(0, Math.min(canvasHeight, topToolbar.getBoundingClientRect().bottom - containerBounds.top)) : 56;
             const visibleWidth = Math.max(1, canvasWidth - navigationRight);
-            const visibleHeight = Math.max(1, canvasHeight - topToolbarHeight);
+            // 新建单视频处理节点时，为下方的参考素材、输入框和发送按钮留出空间。
+            const editingVideo = targetNodes.find((node) => node.id === dialogNodeId && isVideoNode(node) && isSingleVideoMode(node.generation.videoGenerationMode));
+            const panelHeight = editingVideo ? container?.querySelector<HTMLElement>("[data-canvas-prompt-panel]")?.offsetHeight || 0 : 0;
+            const visibleHeight = Math.max(1, canvasHeight - topToolbarHeight - panelHeight);
             const nodeWidth = Math.max(1, bounds.right - bounds.left);
             const nodeHeight = Math.max(1, bounds.bottom - bounds.top);
             const fitZoom = Math.min((visibleWidth * 0.84) / nodeWidth, (visibleHeight * 0.84) / nodeHeight);
-            const scale = zoomToNode ? Math.min(1.75, Math.max(0.05, fitZoom)) : viewportRef.current.k;
+            const scale = zoomToNode || editingVideo ? Math.min(zoomToNode ? 1.75 : viewportRef.current.k, Math.max(0.05, fitZoom)) : viewportRef.current.k;
             const next = {
                 x: navigationRight + visibleWidth / 2 - centerX * scale,
                 y: topToolbarHeight + visibleHeight / 2 - centerY * scale,
@@ -1140,7 +1143,7 @@ function CanvasWorkspacePage() {
             focusAnimationRef.current = requestAnimationFrame(step);
             return true;
         },
-        [size.height, size.width],
+        [dialogNodeId, size.height, size.width],
     );
 
     const requestFocusNodes = useCallback((nodeIds: string[]) => {
@@ -1499,12 +1502,9 @@ function CanvasWorkspacePage() {
     const promptPanelNode = dialogNode && dialogNode.id !== angleImageNode?.id && !selectionBox && !isStoryboardNode(dialogNode) && !isVideoCompositionNode(dialogNode) && !isDirectorDeskNode(dialogNode) ? dialogNode : null;
     const promptPanelCanGenerateWithoutPrompt = useMemo(() => {
         if (!promptPanelNode) return false;
-        if (isVideoNode(promptPanelNode)) {
-            return (promptPanelNode.generation.videoGenerationMode || canvasEffectiveConfig.videoGenerationMode) === "video-upscale";
-        }
         if (!isImageNode(promptPanelNode) || !promptPanelNode.generation.settingGraph) return false;
         return hasNodeGenerationInputs(promptPanelNode.id, nodes, connections, { assets });
-    }, [assets, canvasEffectiveConfig.videoGenerationMode, connections, nodes, promptPanelNode, translate.locale]);
+    }, [assets, connections, nodes, promptPanelNode, translate.locale]);
     const floatingPanelStyle = useMemo(() => {
         if (!promptPanelNode) return null;
         const canvasRect = containerRef.current?.getBoundingClientRect();
@@ -1514,6 +1514,7 @@ function CanvasWorkspacePage() {
         return {
             left: Math.max(PROMPT_PANEL_GAP, Math.min((canvasRect?.width || size.width) - PROMPT_PANEL_WIDTH - PROMPT_PANEL_GAP, left)),
             top: Math.max(PROMPT_PANEL_GAP, Math.min((canvasRect?.height || size.height) - panelHeight - PROMPT_PANEL_GAP, top)),
+            bottomLimit: isVideoNode(promptPanelNode) && isSingleVideoMode(promptPanelNode.generation.videoGenerationMode) ? (canvasRect?.height || size.height) - PROMPT_PANEL_GAP : undefined,
         };
     }, [audioSettingsOpen, promptPanelNode, size.height, size.width, viewport.k, viewport.x, viewport.y, translate.locale]);
     const anglePanelStyle = useMemo(() => {
@@ -1807,8 +1808,8 @@ function CanvasWorkspacePage() {
         setDialogNodeId(null);
     }, [requestFocusNodes]);
 
-    const createUpscaleVideoNodeFromSource = useCallback(
-        (sourceNode: CanvasDomainNode) => {
+    const createVideoProcessingNode = useCallback(
+        (sourceNode: CanvasDomainNode, mode: "video-upscale" | "deep-motion-capture") => {
             if (!isVideoNode(sourceNode) || !sourceNode.content.source) return;
             const spec = getCanvasNodeTemplate("video");
             const preferredPosition = {
@@ -1816,26 +1817,32 @@ function CanvasWorkspacePage() {
                 y: sourceNode.frame.position.y,
             };
             const safePosition = findNonOverlappingCanvasNodePosition(nodesRef.current, preferredPosition, spec.width, spec.height);
-            const upscaleModels = availableVideoModelsForMode(canvasEffectiveConfig, "video-upscale");
-            const targetModel = upscaleModels[0] || resolvedCanvasVideoModel;
-            const targetResolution = (targetModel ? availableVideoResolutions(canvasEffectiveConfig, targetModel, "video-upscale")[0] : undefined) || canvasEffectiveConfig.vquality;
+            const motionCapture = mode === "deep-motion-capture";
+            const models = availableVideoModelsForMode(canvasEffectiveConfig, mode);
+            if (motionCapture && models.length !== 1) return;
+            const targetModel = models[0] || resolvedCanvasVideoModel;
+            const targetResolution = motionCapture ? "auto" : (targetModel ? availableVideoResolutions(canvasEffectiveConfig, targetModel, mode)[0] : undefined) || canvasEffectiveConfig.vquality;
             const initialSeconds = normalizeUpscaleVideoSeconds(sourceNode.content.durationMilliseconds);
-            const newNode = createCanvasNode("video", safePosition, {
-                videoGenerationMode: "video-upscale",
+            // 避让计算返回左上角，节点工厂接收中心点。
+            const center = { x: safePosition.x + spec.width / 2, y: safePosition.y + spec.height / 2 };
+            const newNode = createCanvasNode("video", center, {
+                videoGenerationMode: mode,
+                ...(motionCapture ? { count: 1 } : {}),
                 ...(targetModel ? { model: normalizeModelOptionValue(targetModel, canvasEffectiveConfig.channels) } : {}),
                 ...(targetResolution ? { vquality: targetResolution } : {}),
                 ...(initialSeconds !== null ? { seconds: String(initialSeconds) } : {}),
             });
+            if (motionCapture) newNode.title = translate("generation.deepMotionCapture");
             const connection = createRightToLeftConnection(sourceNode.id, newNode.id);
             setNodes((prev) => [...prev, newNode]);
             setConnections((prev) => [...prev, connection]);
-            requestFocusNodes([newNode.id]);
+            requestFocusNodes([sourceNode.id, newNode.id]);
             setSelectedNodeIds(new Set([newNode.id]));
             setSelectedConnectionId(null);
             setDialogNodeId(newNode.id);
             setToolbarNodeId(null);
         },
-        [canvasEffectiveConfig, requestFocusNodes, resolvedCanvasVideoModel],
+        [canvasEffectiveConfig, requestFocusNodes, resolvedCanvasVideoModel, translate],
     );
 
     const addToBackgroundBoard = useCallback(
@@ -3009,7 +3016,10 @@ function CanvasWorkspacePage() {
     const handleConfigNodeChange = useCallback((nodeId: string, patch: CanvasNodeAttributes) => {
         const node = nodesRef.current.find((item) => item.id === nodeId);
         const nextPatch = node && isImageNode(node) && patch.settingGraph?.aspectRatio ? { ...patch, size: patch.settingGraph.aspectRatio } : patch;
-        if (node) saveCanvasLastUsedGenerationSettings(node.kind, nextPatch);
+        // 专用捕捉节点的原视频时长和输出数量不应成为普通视频的默认设置。
+        if (node && !(isVideoNode(node) && node.generation.videoGenerationMode === "deep-motion-capture")) {
+            saveCanvasLastUsedGenerationSettings(node.kind, nextPatch);
+        }
         setNodes((prev) =>
             prev.map((current) => {
                 if (current.id !== nodeId) return current;
@@ -5109,13 +5119,15 @@ function CanvasWorkspacePage() {
                 const effectiveVideoResolution = reconciledVideo.vquality || config.vquality || "720p";
                 const effectiveVideoSeconds = reconciledVideo.videoSeconds || config.videoSeconds || "5";
                 const selectedVideoModelConfig = readVideoModelConfiguration(canvasEffectiveConfig, resolvedCanvasVideoModel);
-                const selectedVideoConstraints = selectedVideoModelConfig?.videoGenerationConstraints?.[effectiveVideoMode];
-                const minDurationSeconds =
-                    selectedVideoConstraints?.minimumDurationSeconds ?? selectedVideoModelConfig?.videoBillingConfiguration?.minimumDurationSeconds;
-                const maxDurationSeconds =
-                    selectedVideoConstraints?.maximumDurationSeconds ??
-                    resolveBillingMaximumDurationSeconds(selectedVideoModelConfig?.videoBillingConfiguration) ??
-                    undefined;
+                const selectedVideoConstraints = selectedVideoModelConfig?.isCustomModel
+                    ? selectedVideoModelConfig.videoGenerationConstraints?.[effectiveVideoMode]
+                    : undefined;
+                const durationRange = selectedVideoModelConfig?.isCustomModel ? readVideoModeDurationRange(selectedVideoConstraints) : {
+                    min: selectedVideoModelConfig?.videoBillingConfiguration?.minimumDurationSeconds,
+                    max: resolveBillingMaximumDurationSeconds(selectedVideoModelConfig?.videoBillingConfiguration),
+                };
+                const minDurationSeconds = durationRange?.min;
+                const maxDurationSeconds = durationRange?.max;
                 const supportedRatios = selectedVideoConstraints?.supportedAspectRatios;
                 const resolvedAgentSize =
                     reconciledVideo.size ||
@@ -5459,8 +5471,12 @@ function CanvasWorkspacePage() {
                     audio: generationContext.referenceAudios.length,
                 });
                 if (referenceMode !== generationConfig.videoGenerationMode) generationConfig = { ...generationConfig, videoGenerationMode: referenceMode };
-                if (generationConfig.videoGenerationMode === "video-upscale" && generationContext.referenceVideos.length === 1) {
+                if (isSingleVideoMode(generationConfig.videoGenerationMode) && generationContext.referenceVideos.length === 1) {
                     const detectedSeconds = await probeVideoDurationSeconds(generationContext.referenceVideos[0]);
+                    if (detectedSeconds === null && generationConfig.videoGenerationMode === "deep-motion-capture") {
+                        message.error(translate("generation.motionCaptureDuration"));
+                        return failedCanvasGenerationResult(nodeId, canvasError("configuration", translate("generation.motionCaptureDuration")));
+                    }
                     if (detectedSeconds !== null) {
                         generationConfig = { ...generationConfig, videoSeconds: String(detectedSeconds) };
                     }
@@ -5481,9 +5497,14 @@ function CanvasWorkspacePage() {
                     return failedCanvasGenerationResult(nodeId, canvasError("configuration", videoQuote.reason));
                 }
             }
+            // 解析参考素材和读取视频时长期间可能重复点击发送，提交前再次检查。
+            if (isGenerationRunning(nodeId)) {
+                return failedCanvasGenerationResult(nodeId, canvasError("configuration", translate("canvas.nodeIsGeneratingWaitForCompletion")));
+            }
             setRunningNodeId(nodeId);
             const runController = startGenerationRequest(nodeId, nodeId, nodeId);
             const detachExternalAbort = bindAbortSignal(externalSignal, runController);
+            const motionCapture = mode === "video" && generationConfig.videoGenerationMode === "deep-motion-capture";
             const effectivePrompt = generationContext.prompt.trim();
             const apiPrompt = generationOptions?.requestPrompt?.trim() || effectivePrompt;
             const actualToolArguments = canvasActualGenerationArguments(mode, effectivePrompt || prompt, generationConfig);
@@ -5781,7 +5802,7 @@ function CanvasWorkspacePage() {
                                     },
                                 ),
                                 id: videoId,
-                                title: count > 1 ? `${index + 1}/${count}` : effectivePrompt.slice(0, 32) || translate("canvas.generateVideo_56e566"),
+                                title: motionCapture ? translate("generation.deepMotionCapture") : count > 1 ? `${index + 1}/${count}` : effectivePrompt.slice(0, 32) || translate("canvas.generateVideo_56e566"),
                             },
                             { position: videoPosition, width: videoSize.width, height: videoSize.height },
                         );
@@ -6023,6 +6044,19 @@ function CanvasWorkspacePage() {
         generateNodeRef.current = handleGenerateNode;
     }, [handleGenerateNode]);
 
+    const captureModels = availableVideoModelsForMode(canvasEffectiveConfig, "deep-motion-capture");
+    const captureModel = captureModels.length === 1 ? captureModels[0] : "";
+    const captureBilling = readVideoModelBillingConfiguration(canvasEffectiveConfig, captureModel)?.videoBillingConfiguration;
+    const capturePrice = captureBilling?.modePrices?.["deep-motion-capture"]?.auto;
+    const captureSeconds = toolbarNode && isVideoNode(toolbarNode) ? normalizeUpscaleVideoSeconds(toolbarNode.content.durationMilliseconds) : null;
+    const captureBusy = useCallback((sourceId: string) => {
+        return connectionsRef.current.some(({ source, target }) => {
+            if (source.nodeId !== sourceId) return false;
+            const child = nodesRef.current.find((item) => item.id === target.nodeId);
+            return child && isVideoNode(child) && child.generation.videoGenerationMode === "deep-motion-capture" && child.execution.phase === "running";
+        });
+    }, []);
+
     const handleRetryNode = useCallback(
         async (node: CanvasDomainNode, externalSignal?: AbortSignal): Promise<CanvasAgentToolResult> => {
             if (isStoryboardNode(node)) {
@@ -6030,6 +6064,12 @@ function CanvasWorkspacePage() {
             }
             if (isGenerationRunning(node.id)) {
                 return failedCanvasGenerationResult(node.id, canvasError("configuration", translate("canvas.nodeIsGeneratingWaitForCompletion")));
+            }
+            if (isVideoNode(node) && node.generation.videoGenerationMode === "deep-motion-capture") {
+                return handleGenerateNode(node.id, "video", readCanvasNodePrompt(node), false, externalSignal, {
+                    ids: node.generation.generationStyleIds,
+                    snapshots: node.generation.generationStyleSnapshots,
+                });
             }
             const sourceNode = node;
             const batchRoot = isImageNode(node) && node.grouping.rootId ? nodesRef.current.find((item) => item.id === node.grouping.rootId) : null;
@@ -6278,7 +6318,7 @@ function CanvasWorkspacePage() {
                 setRunningNodeId(null);
             }
         },
-        [effectiveConfig, ensureVideoReferenceAudiosObjectStorage, ensureVideoReferenceImagesObjectStorage, finishGenerationRequest, isAiConfigReady, isGenerationRunning, message, showMissingAiConfig, startGenerationRequest],
+        [handleGenerateNode, effectiveConfig, ensureVideoReferenceAudiosObjectStorage, ensureVideoReferenceImagesObjectStorage, finishGenerationRequest, isAiConfigReady, isGenerationRunning, message, showMissingAiConfig, startGenerationRequest],
     );
 
     useEffect(() => {
@@ -7310,6 +7350,7 @@ function CanvasWorkspacePage() {
                         style={{
                             left: floatingPanelStyle.left,
                             top: floatingPanelStyle.top,
+                            transform: floatingPanelStyle.bottomLimit ? `translateY(min(0px, calc(${floatingPanelStyle.bottomLimit - floatingPanelStyle.top}px - 100%)))` : undefined,
                             width: PROMPT_PANEL_WIDTH,
                         }}
                     >
@@ -7430,7 +7471,14 @@ function CanvasWorkspacePage() {
                         setToolbarNodeId(null);
                     }}
                     onOpenAssetCard={(node) => setOpenedAssetCardNodeId(node.id)}
-                    onUpscaleVideo={(node) => createUpscaleVideoNodeFromSource(node)}
+                    onUpscaleVideo={(node) => createVideoProcessingNode(node, "video-upscale")}
+                    motionCapture={captureModel && capturePrice != null && captureBilling?.motionCaptureBillingUnit && toolbarNode ? {
+                        title: captureBilling.motionCaptureBillingUnit === "second" && !captureSeconds
+                            ? translate("generation.motionCaptureRate", { credits: capturePrice })
+                            : translate("generation.motionCaptureCost", { credits: creditText(creditAmount(capturePrice).times(captureBilling.motionCaptureBillingUnit === "second" ? captureSeconds! : 1)) }),
+                        disabled: captureBusy(toolbarNode.id),
+                        run: (node) => createVideoProcessingNode(node, "deep-motion-capture"),
+                    } : undefined}
                     onDelete={(node) => confirmDeleteNodes(new Set([node.id]))}
                 />
 
@@ -7497,7 +7545,7 @@ function CanvasWorkspacePage() {
                     onCreateFirstLastFrameVideoTemplate={createFirstLastFrameVideoTemplateNodes}
                     onUpscaleVideoNode={(nodeId) => {
                         const target = nodesRef.current.find((item) => item.id === nodeId);
-                        if (target) createUpscaleVideoNodeFromSource(target);
+                        if (target) createVideoProcessingNode(target, "video-upscale");
                     }}
                     onDuplicateNode={duplicateNode}
                     onAddToBackground={addToBackgroundBoard}

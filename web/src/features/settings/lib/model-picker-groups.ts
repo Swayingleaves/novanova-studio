@@ -545,27 +545,23 @@ export function resolveModelOptionSpecs(
     const entry = config.videoModelBillingConfigurations?.find((item) => item.model === trimmed);
     if (!entry) return null;
 
-    const billingMax = entry.videoBillingConfiguration
-        ? resolveBillingMaximumDurationSeconds(entry.videoBillingConfiguration)
-        : undefined;
     const capabilities = entry.capabilities || [];
     const constraintsMap = entry.videoGenerationConstraints || {};
     const constraintEntries = (Object.entries(constraintsMap) as Array<[VideoGenerationMode, NonNullable<typeof constraintsMap[VideoGenerationMode]>]>)
         .filter(([mode, value]) => Boolean(value) && (!capabilities.length || capabilities.includes(mode)));
 
-    // 1. 最大时长：自定义模型结合各模式约束上限与计费上限；内置模型直接取计费配置上限
+    // 1. 自定义模型展示已启用模式的最高上限，普通模型展示基础配置的上限。
     let maxDurationLabel: string | null = null;
     if (entry.isCustomModel && constraintEntries.length) {
         const constraintMaxValues = constraintEntries
             .map(([, item]) => item.maximumDurationSeconds)
             .filter((value): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0);
         if (constraintMaxValues.length) {
-            const constraintMax = Math.max(...constraintMaxValues);
-            const effectiveMax = typeof billingMax === "number" ? Math.min(constraintMax, billingMax) : constraintMax;
-            maxDurationLabel = `最长 ${effectiveMax}s`;
+            maxDurationLabel = `最长 ${Math.max(...constraintMaxValues)}s`;
         }
     }
-    if (!maxDurationLabel && billingMax !== undefined) {
+    if (!entry.isCustomModel && entry.videoBillingConfiguration) {
+        const billingMax = resolveBillingMaximumDurationSeconds(entry.videoBillingConfiguration);
         maxDurationLabel = billingMax === null ? "时长不限" : `最长 ${billingMax}s`;
     }
 

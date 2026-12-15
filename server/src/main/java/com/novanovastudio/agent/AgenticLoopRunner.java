@@ -640,24 +640,33 @@ public class AgenticLoopRunner {
         return collected.stream().map(SortableOption::option).toList();
     }
 
-    private DurationRange resolveVideoDurationRange(String modelType, PersistenceDtos.ModelConfig cfg) {
+    /**
+     * 读取模型目录的时长摘要，自定义视频模型汇总已启用的模式区间。
+     *
+     * @param modelType String 模型类型
+     * @param config ModelConfig 模型配置
+     * @return DurationRange 模型支持的最短和最长时长
+     */
+    private DurationRange resolveVideoDurationRange(String modelType, PersistenceDtos.ModelConfig config) {
         if (!"video".equals(modelType)) {
             return new DurationRange(null, null);
         }
-        VideoBillingConfiguration billing = cfg.videoBillingConfiguration();
-        if (billing != null && (billing.minimumDurationSeconds() != null || billing.maximumDurationSeconds() != null)) {
-            return new DurationRange(billing.minimumDurationSeconds(), billing.maximumDurationSeconds());
+        if (!Boolean.TRUE.equals(config.isCustomModel())) {
+            VideoBillingConfiguration billing = config.videoBillingConfiguration();
+            return billing == null ? new DurationRange(null, null) : new DurationRange(billing.minimumDurationSeconds(), billing.maximumDurationSeconds());
         }
-        Map<String, VideoGenerationConstraints> custom = Boolean.TRUE.equals(cfg.isCustomModel())
-                ? VideoGenerationConstraintSupport.constraintsByMode(cfg.customModelConfig()) : Map.of();
+        Map<String, VideoGenerationConstraints> constraintsByMode = VideoGenerationConstraintSupport.constraintsByMode(config.customModelConfig());
+        List<String> capabilities = config.capabilities() == null ? List.of() : config.capabilities();
         Integer min = null;
         Integer max = null;
-        for (VideoGenerationConstraints c : custom.values()) {
-            if (c.minimumDurationSeconds() != null && (min == null || c.minimumDurationSeconds() < min)) {
-                min = c.minimumDurationSeconds();
+        for (String mode : capabilities) {
+            VideoGenerationConstraints constraints = constraintsByMode.get(mode);
+            if (constraints == null) continue;
+            if (constraints.minimumDurationSeconds() != null && (min == null || constraints.minimumDurationSeconds() < min)) {
+                min = constraints.minimumDurationSeconds();
             }
-            if (c.maximumDurationSeconds() != null && (max == null || c.maximumDurationSeconds() > max)) {
-                max = c.maximumDurationSeconds();
+            if (constraints.maximumDurationSeconds() != null && (max == null || constraints.maximumDurationSeconds() > max)) {
+                max = constraints.maximumDurationSeconds();
             }
         }
         return new DurationRange(min, max);

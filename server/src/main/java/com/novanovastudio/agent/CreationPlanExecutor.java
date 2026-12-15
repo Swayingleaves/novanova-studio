@@ -1403,7 +1403,7 @@ public class CreationPlanExecutor {
             for (String mode : pricedModes) {
                 try {
                     VideoGenerationConstraintSupport.validateInput(mode, modelConfig.customModelConfig() == null ? null : modelConfig.customModelConfig().get(mode),
-                            modelConfig.capabilities(), modelConfig.videoBillingConfiguration(), settings.size(), seconds, images, videos, audios);
+                            modelConfig.capabilities(), settings.size(), seconds, images, videos, audios);
                     return mode;
                 } catch (BusinessException exception) {
                     if (firstError == null) firstError = exception;

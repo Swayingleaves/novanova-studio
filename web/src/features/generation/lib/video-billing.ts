@@ -4,7 +4,7 @@ import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import { translateMessage as translate } from "@/features/locale/translate";
 import type { AiConfig, VideoBillingConfiguration, VideoGenerationMode, VideoResolution } from "@/features/settings/stores/use-config-store";
 import { estimateVideoTokenPreCharge } from "./media-token-billing";
-import { readVideoGenerationConstraintIssue } from "./video-generation-constraints";
+import { readVideoGenerationConstraintIssue, readVideoModeDurationRange } from "./video-generation-constraints";
 
 /** 按调用方语言生成显示文案，业务值保持不变。 */
 export const createVideoGenerationModeOptions = (translator: typeof translate = translate): Array<{ value: VideoGenerationMode; label: string }> => ([
@@ -21,6 +21,7 @@ export const VIDEO_GENERATION_MODE_OPTIONS = createVideoGenerationModeOptions();
 /** 按调用方语言生成显示文案，业务值保持不变。 */
 export const createVideoGenerationCapabilityOptions = (translator: typeof translate = translate): Array<{ value: VideoGenerationMode; label: string }> => ([
     ...createVideoGenerationModeOptions(translator),
+    { value: "deep-motion-capture", get label() { return translator("generation.deepMotionCapture"); } },
 ]);
 
 export const VIDEO_GENERATION_CAPABILITY_OPTIONS = createVideoGenerationCapabilityOptions();
@@ -68,6 +69,7 @@ type VideoGenerationQuoteInput = {
     requireReferences?: boolean;
 };
 
+export const DEFAULT_VIDEO_MINIMUM_DURATION_SECONDS = 3;
 export const DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS = 15;
 export const UNLIMITED_VIDEO_DURATION_SECONDS = -1;
 
@@ -137,13 +139,15 @@ export function quoteVideoGeneration(input: VideoGenerationQuoteInput): VideoGen
     if (constraintIssue) return { available: false, reason: constraintIssue };
     const configuration = billing.videoBillingConfiguration;
     if (!configuration) return { available: false, reason: translate("generation.videoTierPricesAreNotConfigured") };
-    if (configuration.billingUnit !== "generation" && configuration.billingUnit !== "second" && configuration.billingUnit !== "token") {
+    const capture = input.mode === "deep-motion-capture";
+    const billingUnit = capture ? configuration.motionCaptureBillingUnit : configuration.billingUnit;
+    if (billingUnit !== "generation" && billingUnit !== "second" && (capture || billingUnit !== "token")) {
         return { available: false, reason: translate("generation.invalidVideoBillingConfiguration") };
     }
     if (input.audioReferenceCount && !input.config.modelCapabilities.find((item) => item.model === input.model)?.capabilities.includes("audio-input")) return { available: false, reason: translate("generation.audioInputIsDisabledForThisModel") };
     const materialIssue = videoGenerationReferenceIssue(input.mode, input.imageReferenceCount || 0, input.videoReferenceCount || 0, input.audioReferenceCount || 0);
     if (input.requireReferences !== false && materialIssue) return { available: false, reason: materialIssue };
-    const resolution = input.resolution.trim().toLowerCase() as VideoResolution;
+    const resolution = capture ? "auto" : input.resolution.trim().toLowerCase() as VideoResolution;
     if (!VIDEO_RESOLUTION_OPTIONS.some((option) => option.value === resolution)) {
         return { available: false, reason: translate("generation.selectedVideoResolutionIsUnsupported") };
     }
@@ -152,29 +156,29 @@ export function quoteVideoGeneration(input: VideoGenerationQuoteInput): VideoGen
     if (!isValidVideoPrice(unitPrice)) return { available: false, reason: translate("generation.selectedResolutionHasNoPrice") };
     const seconds = parsePositiveInteger(input.seconds);
     if (seconds === null) return { available: false, reason: translate("generation.videoDurationMustBeAPositiveInteger") };
-    if (!Number.isSafeInteger(configuration.minimumDurationSeconds) || configuration.minimumDurationSeconds < 1) {
-        return { available: false, reason: translate("generation.invalidMinimumVideoDuration") };
-    }
-    const rawMaximum = configuration.maximumDurationSeconds;
-    if (rawMaximum !== undefined && rawMaximum !== null && rawMaximum !== UNLIMITED_VIDEO_DURATION_SECONDS) {
-        if (!Number.isSafeInteger(rawMaximum) || rawMaximum < 1 || rawMaximum < configuration.minimumDurationSeconds) {
+    if (!billing.isCustomModel) {
+        const minimum = configuration.minimumDurationSeconds;
+        if (typeof minimum !== "number" || !Number.isSafeInteger(minimum) || minimum < 1) {
+            return { available: false, reason: translate("generation.invalidMinimumVideoDuration") };
+        }
+        const maximum = resolveBillingMaximumDurationSeconds(configuration);
+        if (maximum !== null && (!Number.isSafeInteger(maximum) || maximum < minimum)) {
             return { available: false, reason: translate("generation.invalidMaximumVideoDuration") };
         }
-    }
-    const effectiveMaximum = resolveBillingMaximumDurationSeconds(configuration);
-    if (seconds < configuration.minimumDurationSeconds) {
-        return { available: false, reason: translate("generation.videoDurationMustBeAtLeastSeconds", { value0: configuration.minimumDurationSeconds }) };
-    }
-    if (effectiveMaximum !== null && seconds > effectiveMaximum) {
-        return { available: false, reason: translate("generation.videoDurationMustNotExceedSeconds", { value0: effectiveMaximum }) };
+        if (seconds < minimum) {
+            return { available: false, reason: translate("generation.videoDurationMustBeAtLeastSeconds", { value0: minimum }) };
+        }
+        if (maximum !== null && seconds > maximum) {
+            return { available: false, reason: translate("generation.videoDurationMustNotExceedSeconds", { value0: maximum }) };
+        }
     }
     const taskCount = parsePositiveInteger(input.taskCount ?? 1);
     if (taskCount === null) return { available: false, reason: translate("generation.videoTaskCountMustBeAPositiveInteger") };
-    const total = configuration.billingUnit === "token"
+    const total = billingUnit === "token"
         ? creditText(creditAmount(estimateVideoTokenPreCharge(configuration, unitPrice, resolution, seconds)).times(taskCount))
-        : creditText(creditAmount(unitPrice).times(configuration.billingUnit === "second" ? seconds : 1).times(taskCount));
+        : creditText(creditAmount(unitPrice).times(billingUnit === "second" ? seconds : 1).times(taskCount));
     if (!creditAmount(total).isFinite()) return { available: false, reason: translate("generation.generationCreditCalculationExceedsRange") };
-    return { available: true, credits: total, billingUnit: configuration.billingUnit, unitPrice, durationSeconds: seconds, taskCount };
+    return { available: true, credits: total, billingUnit, unitPrice, durationSeconds: seconds, taskCount };
 }
 
 /**
@@ -233,22 +237,15 @@ export function reconcileVideoSettingsForModel(
         }
     }
 
-    // 4. 时长：将当前时长钳制到新模型（含计费与模式约束）的有效区间内
-    const billingMin = billingEntry?.videoBillingConfiguration?.minimumDurationSeconds || 1;
-    const billingMax = resolveBillingMaximumDurationSeconds(billingEntry?.videoBillingConfiguration);
-    const customMin = constraints?.minimumDurationSeconds;
-    const customMax = constraints?.maximumDurationSeconds;
-    const effectiveMin = typeof customMin === "number" && Number.isSafeInteger(customMin) && customMin > 0
-        ? Math.max(customMin, billingMin)
-        : billingMin;
-    const effectiveMax = typeof customMax === "number" && Number.isSafeInteger(customMax) && customMax > 0
-        ? (billingMax !== null ? Math.min(customMax, billingMax) : customMax)
-        : billingMax;
+    // 4. 自定义模型按目标模式校准时长，普通模型按基础配置校准。
+    const durationRange = billingEntry?.isCustomModel ? readVideoModeDurationRange(constraints) : {
+        min: billingEntry?.videoBillingConfiguration?.minimumDurationSeconds || 1,
+        max: resolveBillingMaximumDurationSeconds(billingEntry?.videoBillingConfiguration),
+    };
     const parsedSeconds = parsePositiveInteger(config.videoSeconds);
-    if (parsedSeconds !== null && (effectiveMax === null || effectiveMin <= effectiveMax)) {
-        const clamped = effectiveMax !== null
-            ? Math.min(effectiveMax, Math.max(effectiveMin, parsedSeconds))
-            : Math.max(effectiveMin, parsedSeconds);
+    if (parsedSeconds !== null && durationRange && (durationRange.max === null || durationRange.min <= durationRange.max)) {
+        const minimumAdjusted = Math.max(durationRange.min, parsedSeconds);
+        const clamped = durationRange.max === null ? minimumAdjusted : Math.min(durationRange.max, minimumAdjusted);
         if (clamped !== parsedSeconds) {
             patch.videoSeconds = String(clamped);
         }
@@ -260,7 +257,7 @@ export function reconcileVideoSettingsForModel(
 export function createVideoBillingConfiguration(): VideoBillingConfiguration {
     return {
         billingUnit: "generation",
-        minimumDurationSeconds: 3,
+        minimumDurationSeconds: DEFAULT_VIDEO_MINIMUM_DURATION_SECONDS,
         maximumDurationSeconds: DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS,
         modePrices: {
             "text-to-video": {},
@@ -298,7 +295,7 @@ export type VideoModeAutoSwitchInput = {
  * 3. 仅有文字且无会话历史参考素材：自动回落到「文生视频」。
  */
 export function resolveVideoModeForInput(input: VideoModeAutoSwitchInput): VideoGenerationMode {
-    if (input.currentMode === "video-upscale") {
+    if (input.currentMode === "video-upscale" || input.currentMode === "deep-motion-capture") {
         return input.currentMode;
     }
     const imageCount = Math.max(0, input.imageCount);
@@ -330,6 +327,7 @@ export function videoGenerationReferenceIssue(mode: VideoGenerationMode, imageRe
     if (mode === "image-to-video" && videoReferenceCount) return translate("generation.imageToVideoCannotIncludeVideoReferences");
     if (mode === "first-last-frame-to-video" && (imageReferenceCount !== 2 || videoReferenceCount)) return translate("generation.videoConstraintImageModeConflict");
     if (mode === "reference-to-video" && imageReferenceCount + videoReferenceCount + audioReferenceCount < 1) return translate("generation.universalReferenceNeedsAtLeastOneAsset");
+    if (mode === "deep-motion-capture" && (imageReferenceCount || audioReferenceCount || videoReferenceCount !== 1)) return translate("generation.motionCaptureInput");
     if (mode === "video-upscale" && (imageReferenceCount > 0 || audioReferenceCount > 0 || videoReferenceCount !== 1)) return translate("generation.videoUpscaleRequiresExactlyOneVideo");
     return "";
 }

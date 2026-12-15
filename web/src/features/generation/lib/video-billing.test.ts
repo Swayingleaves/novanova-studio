@@ -284,3 +284,19 @@ test("超分模式素材校验与按秒报价", () => {
     const quote = quoteVideoGeneration({ config, model: "video-model", mode: "video-upscale", resolution: "1080p", seconds: 6, videoReferenceCount: 1 });
     assertQuoteCredits(quote, 30);
 });
+
+test("深度动作捕捉保留单视频模式，按独立单价报价", () => {
+    const config = configFor();
+    const mode = "deep-motion-capture";
+    const entry = config.videoModelBillingConfigurations[0];
+    entry.capabilities = [mode];
+    entry.videoBillingConfiguration = { billingUnit: "token", minimumDurationSeconds: 1, modePrices: { [mode]: { auto: "3" } }, motionCaptureBillingUnit: "second" };
+    const input = { config, model: entry.model, mode, resolution: "auto", seconds: 5, videoReferenceCount: 1 } as const;
+    assert.equal(resolveVideoModeForInput({ currentMode: mode, videoCount: 1, imageCount: 0 }), mode);
+    assertQuoteCredits(quoteVideoGeneration(input), 15);
+    entry.videoBillingConfiguration.motionCaptureBillingUnit = "generation";
+    assertQuoteCredits(quoteVideoGeneration(input), 3);
+    assert.equal(quoteVideoGeneration({ ...input, videoReferenceCount: 2 }).available, false);
+    assert.equal(quoteVideoGeneration({ ...input, imageReferenceCount: 1 }).available, false);
+    assert.equal(quoteVideoGeneration({ ...input, audioReferenceCount: 1 }).available, false);
+});

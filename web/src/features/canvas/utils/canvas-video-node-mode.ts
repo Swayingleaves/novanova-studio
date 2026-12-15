@@ -83,7 +83,7 @@ export type CanvasVideoReferenceKindCounts = { image: number; video: number; aud
  * @return 推导后的生成模式
  */
 export function resolveVideoGenerationMode(currentMode: VideoGenerationMode, counts: CanvasVideoReferenceKindCounts, revertEmpty = false): VideoGenerationMode {
-    if (currentMode === "first-last-frame-to-video" || currentMode === "video-upscale") return currentMode;
+    if (currentMode === "first-last-frame-to-video" || currentMode === "video-upscale" || currentMode === "deep-motion-capture") return currentMode;
     if (counts.video || counts.audio) return "reference-to-video";
     if (counts.image) return currentMode === "text-to-video" ? "image-to-video" : currentMode;
     return revertEmpty && currentMode !== "text-to-video" ? "text-to-video" : currentMode;

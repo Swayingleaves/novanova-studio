@@ -380,6 +380,7 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
             case VideoGenerationMode.IMAGE_TO_VIDEO -> SystemMessage.of("business.imageToVideo");
             case VideoGenerationMode.REFERENCE_TO_VIDEO -> SystemMessage.of("business.universalReference");
             case VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO -> SystemMessage.of("business.nativeFirstAndLastFrames");
+            case VideoGenerationMode.DEEP_MOTION_CAPTURE -> SystemMessage.of("business.deepMotionCapture");
             case VideoGenerationMode.VIDEO_UPSCALE -> SystemMessage.of("business.videoUpscale");
             default -> SystemMessage.of("business.video");
         };

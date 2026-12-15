@@ -4,7 +4,7 @@ import { isMiniMaxH3VideoConfig } from "./minimax-h3-video";
 import { isSeedanceVideoConfig } from "./seedance-video";
 import { resolveModelRequestConfig, type AiConfig } from "@/features/settings/stores/use-config-store";
 import { DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS, resolveBillingMaximumDurationSeconds } from "./video-billing";
-import { readCustomVideoConstraints, readVideoModelConfiguration } from "./video-generation-constraints";
+import { readVideoModeDurationRange, readVideoModelConfiguration } from "./video-generation-constraints";
 
 export type VideoDurationRange = {
     min: number;
@@ -15,15 +15,12 @@ export type VideoDurationRange = {
 /**
  * 读取当前视频模型支持的生成时长范围。
  */
-export function readVideoDurationRange(config: AiConfig): VideoDurationRange {
+export function readVideoDurationRange(config: AiConfig): VideoDurationRange | null {
     const model = readVideoModelConfiguration(config);
-    const billingMax = resolveBillingMaximumDurationSeconds(model?.videoBillingConfiguration);
     if (model?.isCustomModel) {
-        const constraints = readCustomVideoConstraints(config);
-        const constraintMax = constraints?.maximumDurationSeconds ?? 0;
-        const max = billingMax !== null && constraintMax ? Math.min(constraintMax, billingMax) : constraintMax || billingMax || 0;
-        return { min: Math.max(constraints?.minimumDurationSeconds ?? 0, model.videoBillingConfiguration?.minimumDurationSeconds || 1), max };
+        return readVideoModeDurationRange(model.videoGenerationConstraints?.[config.videoGenerationMode]);
     }
+    const billingMax = resolveBillingMaximumDurationSeconds(model?.videoBillingConfiguration);
     const resolvedConfig = resolveModelRequestConfig(config, config.videoModel || config.model);
     if (isSeedanceVideoConfig(resolvedConfig) || isMiniMaxH3VideoConfig(resolvedConfig)) {
         return billingMax === null ? { min: 4, max: DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS, unlimited: true } : { min: 4, max: billingMax };
@@ -41,7 +38,7 @@ export function readVideoDurationRange(config: AiConfig): VideoDurationRange {
 export function isVideoDurationSupported(config: AiConfig, durationSeconds: number): boolean {
     if (!Number.isSafeInteger(durationSeconds) || durationSeconds < 1) return false;
     const range = readVideoDurationRange(config);
-    return durationSeconds >= range.min && (Boolean(range.unlimited) || durationSeconds <= range.max);
+    return range !== null && durationSeconds >= range.min && (Boolean(range.unlimited) || durationSeconds <= range.max);
 }
 
 /**

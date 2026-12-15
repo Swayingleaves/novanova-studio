@@ -231,3 +231,14 @@ test("超分模式不参与自动切换", () => {
     assert.equal(readVideoMode(result.nodes, "video-upscale-node"), "video-upscale");
     assert.equal(result.nodes, nodes);
 });
+
+test("深度动作捕捉模式不参与自动切换", () => {
+    const sourceVideo = createVideoWithSource("video-1");
+    const targetVideo = createTargetVideo("deep-motion-capture-node", "deep-motion-capture");
+    const nodes: CanvasNode[] = [sourceVideo, targetVideo];
+
+    const result = synchronizeVideoNodeGenerationModes(nodes, [createCanvasConnection("conn-1", sourceVideo.id, targetVideo.id)]);
+
+    assert.equal(readVideoMode(result.nodes, "deep-motion-capture-node"), "deep-motion-capture");
+    assert.equal(result.nodes, nodes);
+});

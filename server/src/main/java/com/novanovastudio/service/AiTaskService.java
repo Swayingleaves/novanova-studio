@@ -307,7 +307,7 @@ public class AiTaskService {
                                         .filter(role -> role != null && role.endsWith("_video")).count();
                                 int imageRefCount = stage.referenceRoles().size() - videoRefCount;
                                 VideoGenerationConstraintSupport.validateInput(mode, model.customModelConfig() == null ? null : model.customModelConfig().get(mode), model.capabilities(),
-                                        model.videoBillingConfiguration(), request.size(), videoSeconds(stage.parameters()), imageRefCount, videoRefCount, 0);
+                                        request.size(), videoSeconds(stage.parameters()), imageRefCount, videoRefCount, 0);
                                 return;
                             } catch (BusinessException exception) {
                                 if (firstError == null) firstError = exception;
@@ -590,7 +590,7 @@ public class AiTaskService {
             Function<AiTaskDtos.AiGenerationTaskResponse, Mono<Void>> beforeEnqueue) {
         if (!TYPE_VIDEO.equals(request.taskType()) && request.audioReferences() != null && !request.audioReferences().isEmpty()) return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioInputIsSupportedForVideoTasksOnly")));
         AiTaskDtos.CreateAiTaskRequest normalizedRequest = normalizeVideoGenerationMode(request);
-        if (!(TYPE_VIDEO.equals(normalizedRequest.taskType()) && VideoGenerationMode.VIDEO_UPSCALE.equals(normalizedRequest.videoGenerationMode()))
+        if (!(TYPE_VIDEO.equals(normalizedRequest.taskType()) && VideoGenerationMode.isSingleVideoOperation(normalizedRequest.videoGenerationMode()))
                 && !StringUtils.hasText(normalizedRequest.prompt())) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.promptIsRequired")));
         }
@@ -689,7 +689,7 @@ public class AiTaskService {
      * @return Mono<CreateAiTaskRequest> 已替换为优化提示词并携带快照的任务请求
      */
     private Mono<AiTaskDtos.CreateAiTaskRequest> prepareStyledRequest(Long userId, AiTaskDtos.CreateAiTaskRequest request) {
-        if (TYPE_VIDEO.equals(request.taskType()) && VideoGenerationMode.VIDEO_UPSCALE.equals(request.videoGenerationMode())
+        if (TYPE_VIDEO.equals(request.taskType()) && VideoGenerationMode.isSingleVideoOperation(request.videoGenerationMode())
                 && !StringUtils.hasText(request.prompt())) {
             return Mono.just(request);
         }
@@ -1715,10 +1715,16 @@ public class AiTaskService {
         List<AiTaskDtos.AiTaskMediaReference> imageReferences = request.references() == null ? List.of() : request.references();
         List<AiTaskDtos.AiTaskMediaReference> videoReferences = request.videoReferences() == null ? List.of() : request.videoReferences();
         List<AiTaskDtos.AiTaskMediaReference> audioReferences = request.audioReferences() == null ? List.of() : request.audioReferences();
+        boolean motionCapture = VideoGenerationMode.DEEP_MOTION_CAPTURE.equals(mode);
+        if (motionCapture && (!AiTaskSources.CANVAS.equals(request.generationSource()) || !resolvedModel.isCustomModel()
+                || !imageReferences.isEmpty() || !audioReferences.isEmpty()
+                || videoReferences.size() != 1)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidMotionCapture"));
+        }
         if (resolvedModel.isCustomModel()) {
             VideoGenerationConstraintSupport.validateInput(mode,
                     resolvedModel.customModelConfig() == null ? null : resolvedModel.customModelConfig().get(mode),
-                    resolvedModel.capabilities(), resolvedModel.videoBillingConfiguration(),
+                    resolvedModel.capabilities(),
                     request.parameters() == null ? null : String.valueOf(request.parameters().getOrDefault("size", "")),
                     videoSeconds(request.parameters()), imageReferences.size(), videoReferences.size(), audioReferences.size());
         }
@@ -1762,7 +1768,7 @@ public class AiTaskService {
                     throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.imageRolesMustBeFirstFrameFollowedByLastFrame"));
                 }
             }
-            case VideoGenerationMode.VIDEO_UPSCALE -> {
+            case VideoGenerationMode.VIDEO_UPSCALE, VideoGenerationMode.DEEP_MOTION_CAPTURE -> {
                 if (!imageReferences.isEmpty() || !audioReferences.isEmpty() || videoReferences.size() != 1) {
                     throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoUpscaleRequiresExactlyOneVideo"));
                 }
@@ -1791,37 +1797,43 @@ public class AiTaskService {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostReferenceAudios", configuration.effectiveMaximumReferenceAudioCount()));
             }
         }
-        Integer effectiveMaximumDuration = configuration.effectiveMaximumDurationSeconds();
-        if ((!CREDIT_UNIT_GENERATION.equals(configuration.billingUnit())
-                && !CREDIT_UNIT_SECOND.equals(configuration.billingUnit())
-                && !CREDIT_UNIT_TOKEN.equals(configuration.billingUnit()))
-                || configuration.minimumDurationSeconds() == null || configuration.minimumDurationSeconds() < 1
-                || (effectiveMaximumDuration != null
-                && (effectiveMaximumDuration < 1 || effectiveMaximumDuration < configuration.minimumDurationSeconds()))) {
+        String billingUnit = motionCapture ? configuration.motionCaptureBillingUnit() : configuration.billingUnit();
+        if (!CREDIT_UNIT_GENERATION.equals(billingUnit)
+                && !CREDIT_UNIT_SECOND.equals(billingUnit)
+                && (motionCapture || !CREDIT_UNIT_TOKEN.equals(billingUnit))) {
             throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.invalidVideoTierPricing"));
         }
-        String resolution = videoResolution(request.parameters());
+        Integer minimumDuration = configuration.minimumDurationSeconds();
+        Integer maximumDuration = configuration.effectiveMaximumDurationSeconds();
+        if (!resolvedModel.isCustomModel() && (minimumDuration == null || minimumDuration < 1
+                || (maximumDuration != null && maximumDuration < minimumDuration))) {
+            throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.invalidVideoTierPricing"));
+        }
+        String resolution = motionCapture ? VideoResolution.AUTO : videoResolution(request.parameters());
         boolean hasVideoReference = !videoReferences.isEmpty();
         BigDecimal unitPrice = configuration.resolveUnitPrice(mode, resolution, hasVideoReference);
         if (unitPrice == null) {
             throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.noPriceForResolutionInThisMode", resolution));
         }
         int seconds = videoSeconds(request.parameters());
-        if (seconds < configuration.minimumDurationSeconds()) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoDurationMustBeAtLeastSeconds", configuration.minimumDurationSeconds()));
-        }
-        if (effectiveMaximumDuration != null && seconds > effectiveMaximumDuration) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoDurationMustNotExceedSeconds", effectiveMaximumDuration));
+        // 自定义模型已按当前模式校验时长，普通模型使用「基础与计费」的区间。
+        if (!resolvedModel.isCustomModel()) {
+            if (seconds < minimumDuration) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoDurationMustBeAtLeastSeconds", minimumDuration));
+            }
+            if (maximumDuration != null && seconds > maximumDuration) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoDurationMustNotExceedSeconds", maximumDuration));
+            }
         }
         if (CreditAmounts.of(unitPrice).compareTo(CreditAmounts.of(0)) < 0) {
             throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.invalidVideoResolutionPrices"));
         }
         try {
-            BigDecimal chargedCredits = CREDIT_UNIT_TOKEN.equals(configuration.billingUnit())
+            BigDecimal chargedCredits = CREDIT_UNIT_TOKEN.equals(billingUnit)
                     ? MediaTokenBillingSupport.estimateVideoPreCharge(configuration, unitPrice, resolution, seconds)
-                    : CREDIT_UNIT_SECOND.equals(configuration.billingUnit())
+                    : CREDIT_UNIT_SECOND.equals(billingUnit)
                             ? CreditAmounts.multiply(unitPrice, seconds) : unitPrice;
-            return new VideoBillingQuote(mode, resolution, configuration.billingUnit(), unitPrice, seconds, chargedCredits);
+            return new VideoBillingQuote(mode, resolution, billingUnit, unitPrice, seconds, chargedCredits);
         } catch (ArithmeticException exception) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.generationCreditCalculationExceedsRange"));
         }
@@ -1834,7 +1846,8 @@ public class AiTaskService {
                                                              AiTaskDtos.CreateAiTaskRequest request,
                                                              ResolvedModel resolvedModel,
                                                              JSONObject result) {
-        if (task == null || result == null || !isMediaTokenBilling(task.getTaskType(), resolvedModel)) {
+        if (task == null || result == null || VideoGenerationMode.DEEP_MOTION_CAPTURE.equals(request.videoGenerationMode())
+                || !isMediaTokenBilling(task.getTaskType(), resolvedModel)) {
             return Mono.just(result);
         }
         BigDecimal preChargedCredits = readPreChargedCredits(task, request, resolvedModel);
@@ -2116,6 +2129,7 @@ public class AiTaskService {
             case VideoGenerationMode.IMAGE_TO_VIDEO -> SystemMessage.of("business.imageToVideo");
             case VideoGenerationMode.REFERENCE_TO_VIDEO -> SystemMessage.of("business.universalReference");
             case VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO -> SystemMessage.of("business.nativeFirstAndLastFrames");
+            case VideoGenerationMode.DEEP_MOTION_CAPTURE -> SystemMessage.of("business.deepMotionCapture");
             case VideoGenerationMode.VIDEO_UPSCALE -> SystemMessage.of("business.videoUpscale");
             default -> SystemMessage.of("business.video");
         };
