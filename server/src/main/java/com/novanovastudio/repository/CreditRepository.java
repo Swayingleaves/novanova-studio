@@ -283,19 +283,21 @@ public class CreditRepository {
      * 供每小时兜底清理使用，按用户维度逐个加锁处理。
      *
      * @param now OffsetDateTime 判定时刻
-     * @param limit int 单次处理用户数上限
+     * @param afterUserId long 上一批最后一位用户标识
+     * @param limit int 单批用户数上限
      * @return Flux<Long> 用户ID
      */
-    public Flux<Long> listExpiredGrantUserIds(OffsetDateTime now, int limit) {
+    public Flux<Long> listExpiredGrantUserIds(OffsetDateTime now, long afterUserId, int limit) {
         return databaseClient.sql("""
                 SELECT DISTINCT user_id
                 FROM user_credit_grants
-                WHERE remaining_amount > 0
+                WHERE team_id = 0 AND user_id > :afterUserId AND remaining_amount > 0
                   AND expires_at <= :now
                 ORDER BY user_id
                 LIMIT :limit
                 """)
                 .bind("now", now)
+                .bind("afterUserId", afterUserId)
                 .bind("limit", limit)
                 .map((row, metadata) -> row.get("user_id", Long.class))
                 .all();

@@ -32,6 +32,16 @@ public class UserRepository {
     /** 管理端时间筛选的兜底时区，与用户统计保持一致 */
     private static final ZoneId FILTER_TIME_ZONE = ZoneId.of("Asia/Shanghai");
 
+    /** 同一快照内扣除已到期但尚未清理的签到积分，保留实际欠费。 */
+    private static final String USER_BALANCE_QUERY = """
+            SELECT users.*, accounts.credit_balance - COALESCE((
+                SELECT SUM(grants.remaining_amount) FROM user_credit_grants grants
+                WHERE grants.user_id = accounts.user_id AND grants.team_id = accounts.team_id
+                  AND grants.remaining_amount > 0 AND grants.expires_at <= CURRENT_TIMESTAMP
+            ), 0) AS credit_balance
+            FROM users JOIN user_credit_accounts accounts ON accounts.user_id = users.id AND accounts.team_id = 0
+            """;
+
     /** 数据库客户端 */
     private final DatabaseClient databaseClient;
 
@@ -43,7 +53,7 @@ public class UserRepository {
      */
     public Mono<User> findById(Long id) {
         // 按主键查询单个用户。
-        return databaseClient.sql("SELECT users.*, accounts.credit_balance FROM users JOIN user_credit_accounts accounts ON accounts.user_id = users.id AND accounts.team_id = 0 WHERE users.id = :id")
+        return databaseClient.sql(USER_BALANCE_QUERY + " WHERE users.id = :id")
                 .bind("id", id)
                 .map((row, metadata) -> RowMappers.user(row))
                 .one();
@@ -55,7 +65,7 @@ public class UserRepository {
      * @return 已锁定账号
      */
     public Mono<User> lockUser(Long id) {
-        return databaseClient.sql("SELECT users.*, accounts.credit_balance FROM users JOIN user_credit_accounts accounts ON accounts.user_id = users.id AND accounts.team_id = 0 WHERE users.id = :id FOR UPDATE OF users")
+        return databaseClient.sql(USER_BALANCE_QUERY + " WHERE users.id = :id FOR UPDATE OF users")
                 .bind("id", id).map((row, metadata) -> RowMappers.user(row)).one();
     }
 
@@ -67,7 +77,7 @@ public class UserRepository {
      */
     public Mono<User> findByEmail(String email) {
         // 邮箱字段有唯一索引，适合登录和注册占用校验。
-        return databaseClient.sql("SELECT users.*, accounts.credit_balance FROM users JOIN user_credit_accounts accounts ON accounts.user_id = users.id AND accounts.team_id = 0 WHERE users.email = :email")
+        return databaseClient.sql(USER_BALANCE_QUERY + " WHERE users.email = :email")
                 .bind("email", email)
                 .map((row, metadata) -> RowMappers.user(row))
                 .one();
@@ -81,7 +91,7 @@ public class UserRepository {
      */
     public Mono<User> findByUsername(String username) {
         // 用户名使用全平台唯一索引精确匹配，保留大小写。
-        return databaseClient.sql("SELECT users.*, accounts.credit_balance FROM users JOIN user_credit_accounts accounts ON accounts.user_id = users.id AND accounts.team_id = 0 WHERE users.username = :username")
+        return databaseClient.sql(USER_BALANCE_QUERY + " WHERE users.username = :username")
                 .bind("username", username)
                 .map((row, metadata) -> RowMappers.user(row))
                 .one();
@@ -423,7 +433,7 @@ public class UserRepository {
      * @return Flux<User> 用户列表
      */
     public Flux<User> listUsers(int page, int pageSize, String keyword, Long userId, String role, Integer status, String createdAfter, String createdBefore) {
-        StringBuilder sql = new StringBuilder("SELECT users.*, accounts.credit_balance FROM users JOIN user_credit_accounts accounts ON accounts.user_id = users.id AND accounts.team_id = 0 WHERE (current_admin_team_filter() < 1 OR EXISTS(SELECT 1 FROM team_members members WHERE members.user_id=users.id AND members.team_id=current_admin_team_filter() AND members.member_status <> 'removed'))");
+        StringBuilder sql = new StringBuilder(USER_BALANCE_QUERY + " WHERE (current_admin_team_filter() < 1 OR EXISTS(SELECT 1 FROM team_members members WHERE members.user_id=users.id AND members.team_id=current_admin_team_filter() AND members.member_status <> 'removed'))");
         if (StringUtils.hasText(keyword)) sql.append(" AND (users.username ILIKE :keyword OR users.nickname ILIKE :keyword OR users.email ILIKE :keyword OR COALESCE(users.remark, '') ILIKE :keyword)");
         if (userId != null) sql.append(" AND users.id = :userId");
         if (StringUtils.hasText(role)) sql.append(" AND users.role = :role");

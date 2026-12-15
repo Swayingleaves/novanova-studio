@@ -33,7 +33,7 @@ public class CreditGrantService {
     /** 发放与过期判定统一使用上海时区 */
     private static final ZoneId CREDIT_TIME_ZONE = ZoneId.of("Asia/Shanghai");
 
-    /** 单次兜底清理处理的用户数上限 */
+    /** 每批清理的用户数上限 */
     private static final int EXPIRE_USER_LIMIT = 500;
 
     /** 积分仓储 */
@@ -145,7 +145,11 @@ public class CreditGrantService {
      */
     public Mono<Long> expireAllExpiredGrants() {
         OffsetDateTime now = OffsetDateTime.now(CREDIT_TIME_ZONE);
-        return creditRepository.listExpiredGrantUserIds(now, EXPIRE_USER_LIMIT)
+        // 固定本轮截止时间，清理失败的用户也要越过，避免反复占用第一页。
+        return creditRepository.listExpiredGrantUserIds(now, 0L, EXPIRE_USER_LIMIT).collectList()
+                .expand(batch -> batch.size() < EXPIRE_USER_LIMIT ? Mono.empty()
+                        : creditRepository.listExpiredGrantUserIds(now, batch.getLast(), EXPIRE_USER_LIMIT).collectList())
+                .concatMapIterable(batch -> batch, 1)
                 .concatMap(userId -> expireExpiredGrants(userId)
                         .onErrorResume(error -> {
                             log.error("清理用户过期积分失败: userId={}", userId, error);
@@ -222,7 +226,7 @@ public class CreditGrantService {
             return Mono.empty();
         }
         BigDecimal expiredCredits = expiredGrants.stream().map(CreditRepository.ExpiringGrant::remainingAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
-        return creditRepository.changeBalance(userId, expiredCredits.negate())
+        return creditRepository.changeBalanceAllowNegative(userId, expiredCredits.negate())
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.creditAccountErrorCannotExpireCredits"))))
                 .flatMap(balance -> creditRepository.createTransaction(userId, CreditService.TRANSACTION_CREDIT_EXPIRED, null, expiredCredits.negate(), balance, "签到积分过期")
                         .then(Mono.fromRunnable(() -> log.info("积分过期作废: userId={}, expiredCredits={}, balanceAfter={}", userId, expiredCredits, balance))))
