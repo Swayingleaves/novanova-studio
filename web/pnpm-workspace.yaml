@@ -6,4 +6,6 @@ allowBuilds:
   '@parcel/watcher': true
   '@swc/core': true
   esbuild: true
+  # 仅检查依赖版本写法，不生成运行所需的文件。
+  protobufjs: false
   sharp: true
