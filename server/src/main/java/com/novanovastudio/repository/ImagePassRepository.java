@@ -367,6 +367,30 @@ public class ImagePassRepository {
                 .one();
     }
 
+    /**
+     * 原子恢复已退回的次数，跨天或额度已用完也仅记入原卡原日。
+     *
+     * @param taskId 原始任务标识
+     * @return 本次是否恢复了一笔已退款的畅享卡记录
+     */
+    public Mono<Boolean> restoreRefundedConsumption(String taskId) {
+        return databaseClient.sql("""
+                WITH restored AS (
+                    UPDATE image_pass_task_consumptions
+                    SET status = 'consumed', updated_at = CURRENT_TIMESTAMP
+                    WHERE task_id = :taskId AND status = 'refunded'
+                    RETURNING pass_id, user_id, usage_date, image_count
+                )
+                INSERT INTO user_image_pass_daily_usages(pass_id, user_id, usage_date, used_count)
+                SELECT pass_id, user_id, usage_date, image_count FROM restored
+                ON CONFLICT (pass_id, usage_date) DO UPDATE
+                SET used_count = user_image_pass_daily_usages.used_count + EXCLUDED.used_count,
+                    updated_at = CURRENT_TIMESTAMP
+                """)
+                .bind("taskId", taskId)
+                .fetch().rowsUpdated().map(count -> count > 0);
+    }
+
     /** 退回指定自然日已占用的生图张数（不低于 0）。 */
     public Mono<Void> decrementDailyUsage(Long passId, LocalDate usageDate, int count) {
         return databaseClient.sql("""

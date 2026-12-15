@@ -256,6 +256,20 @@ public class ImagePassService {
                                 consumption.usageDate(), consumption.imageCount())));
     }
 
+    /**
+     * 在任务成功事务内补回先前退还的畅享卡消耗。
+     *
+     * @param taskId 生图任务标识
+     * @return 是否按原始畅享卡完成补记
+     */
+    public Mono<Boolean> restoreRefundedConsumption(String taskId) {
+        return passRepository.restoreRefundedConsumption(taskId).doOnNext(restored -> {
+            if (restored) {
+                log.info("重查成功，已恢复原畅享卡当日消耗，任务标识={}", taskId);
+            }
+        });
+    }
+
     /** 管理员分页查询用户生图畅享卡持有记录。 */
     public Mono<ImagePassDtos.AdminUserImagePassListResponse> listAdminPasses(Long userId, String status, String keyword, int page, int pageSize) {
         if (page < 1 || pageSize < 1 || pageSize > MAX_PAGE_SIZE) {

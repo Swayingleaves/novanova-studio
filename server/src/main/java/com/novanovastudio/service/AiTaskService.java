@@ -1143,7 +1143,10 @@ public class AiTaskService {
                                     return Mono.just(false);
                                 }
                                 if (STATUS_SUCCESS.equals(status)) {
-                                    return creditService.chargeRefundedTask(task.getUserId(), taskId, task.getTaskType()).thenReturn(true);
+                                    Mono<Boolean> restored = TYPE_IMAGE.equals(task.getTaskType()) && imagePassService != null
+                                            ? imagePassService.restoreRefundedConsumption(taskId) : Mono.just(false);
+                                    return restored.flatMap(byPass -> byPass ? Mono.just(true)
+                                            : creditService.chargeRefundedTask(task.getUserId(), taskId, task.getTaskType()).thenReturn(true));
                                 }
                                 if (!STATUS_FAILED.equals(status) && !STATUS_CANCELED.equals(status)) {
                                     return Mono.just(true);
