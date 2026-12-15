@@ -298,7 +298,7 @@ public class CreditPurchaseRepository {
     }
 
     /**
-     * 查询范围内的收入合计、已支付订单数和售出积分。
+     * 查询范围内的收入合计、已支付订单数和各类到账积分。
      *
      * @param query RevenueQuery 收入统计条件
      * @return Mono<RevenueSummary> 收入汇总，无订单时各项为零
@@ -307,15 +307,20 @@ public class CreditPurchaseRepository {
         String sql = """
                 SELECT COALESCE(SUM(purchase_orders.price_amount), 0) AS total_revenue,
                        COUNT(*) AS order_count,
-                       COALESCE(SUM(purchase_orders.credits), 0) AS total_credits
+                       COALESCE(SUM(purchase_orders.base_credits), 0) AS base_credits,
+                       COALESCE(SUM(purchase_orders.credits - purchase_orders.base_credits), 0) AS bonus_credits,
+                       COALESCE(SUM(purchase_orders.first_purchase_bonus_credits), 0) AS first_purchase_bonus_credits,
+                       COALESCE(SUM(purchase_orders.credits + purchase_orders.first_purchase_bonus_credits), 0) AS total_credits
                 """ + revenueQuery(query);
         return bindRevenueQuery(databaseClient.sql(sql), query)
                 .map((row, metadata) -> new RevenueSummary(
                         row.get("total_revenue", BigDecimal.class),
                         row.get("order_count", Long.class),
+                        row.get("base_credits", BigDecimal.class),
+                        row.get("bonus_credits", BigDecimal.class),
+                        row.get("first_purchase_bonus_credits", BigDecimal.class),
                         row.get("total_credits", BigDecimal.class)))
-                .one()
-                .defaultIfEmpty(new RevenueSummary(BigDecimal.ZERO, 0L, BigDecimal.ZERO));
+                .one();
     }
 
     /**
@@ -379,9 +384,9 @@ public class CreditPurchaseRepository {
                        users.nickname,
                        users.email,
                        users.remark,
-                       CASE WHEN purchase_orders.base_credits > 0 THEN purchase_orders.base_credits ELSE purchase_orders.credits END AS base_credits,
+                       purchase_orders.base_credits,
                        purchase_orders.credits,
-                       (purchase_orders.credits - CASE WHEN purchase_orders.base_credits > 0 THEN purchase_orders.base_credits ELSE purchase_orders.credits END) AS bonus_credits,
+                       (purchase_orders.credits - purchase_orders.base_credits) AS bonus_credits,
                        (purchase_orders.credits + purchase_orders.first_purchase_bonus_credits) AS change_amount,
                        purchase_orders.price_amount,
                        purchase_orders.payment_method,
@@ -637,9 +642,13 @@ public class CreditPurchaseRepository {
      *
      * @param totalRevenue BigDecimal 收入合计
      * @param orderCount Long 已支付订单数
-     * @param totalCredits BigDecimal 售出积分合计
+     * @param baseCredits BigDecimal 购买积分合计
+     * @param bonusCredits BigDecimal 商品赠送合计
+     * @param firstPurchaseBonusCredits BigDecimal 首充赠送合计
+     * @param totalCredits BigDecimal 实际到账合计
      */
-    public record RevenueSummary(BigDecimal totalRevenue, Long orderCount, BigDecimal totalCredits) {
+    public record RevenueSummary(BigDecimal totalRevenue, Long orderCount, BigDecimal baseCredits, BigDecimal bonusCredits,
+                                 BigDecimal firstPurchaseBonusCredits, BigDecimal totalCredits) {
     }
 
     /**

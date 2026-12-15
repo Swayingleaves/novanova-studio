@@ -302,6 +302,9 @@ public class CreditPurchaseService {
                     .map(result -> new CreditDtos.RevenueOverviewResponse(
                             moneyText(result.getT1().totalRevenue()),
                             result.getT1().orderCount(),
+                            result.getT1().baseCredits(),
+                            result.getT1().bonusCredits(),
+                            result.getT1().firstPurchaseBonusCredits(),
                             result.getT1().totalCredits(),
                             result.getT2(),
                             completeMonthlyRevenue(query.startDate(), query.endDate(), result.getT3())));

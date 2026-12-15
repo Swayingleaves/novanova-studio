@@ -419,12 +419,18 @@ public final class CreditDtos {
      *
      * @param totalRevenue String 本期收入合计，单位元
      * @param orderCount Long 本期已支付订单数
-     * @param totalCredits BigDecimal 本期售出积分合计
+     * @param baseCredits BigDecimal 本期购买积分合计
+     * @param bonusCredits BigDecimal 本期商品赠送合计
+     * @param firstPurchaseBonusCredits BigDecimal 本期首充赠送合计
+     * @param totalCredits BigDecimal 本期实际到账合计
      * @param paymentMethodDistribution List<RevenueDistributionItem> 支付方式收入分布
      * @param trend List<RevenueTrendItem> 月度收入趋势
      */
     public record RevenueOverviewResponse(String totalRevenue,
                                           Long orderCount,
+                                          @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal baseCredits,
+                                          @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal bonusCredits,
+                                          @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal firstPurchaseBonusCredits,
                                           @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal totalCredits,
                                           List<RevenueDistributionItem> paymentMethodDistribution,
                                           List<RevenueTrendItem> trend) {

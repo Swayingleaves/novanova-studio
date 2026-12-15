@@ -791,7 +791,13 @@ export type ServerRevenueOverview = {
     totalRevenue: string;
     /** 本期已支付订单数。 */
     orderCount: number;
-    /** 本期售出积分合计。 */
+    /** 本期购买积分合计。 */
+    baseCredits: CreditAmount;
+    /** 本期商品赠送合计。 */
+    bonusCredits: CreditAmount;
+    /** 本期首充赠送合计。 */
+    firstPurchaseBonusCredits: CreditAmount;
+    /** 本期实际到账合计。 */
     totalCredits: CreditAmount;
     /** 支付方式收入分布。 */
     paymentMethodDistribution: ServerRevenueDistributionItem[];
