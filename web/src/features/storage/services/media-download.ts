@@ -32,7 +32,7 @@ function looksLikeImage(media: { dataUrl?: string; url?: string }, fileName: str
 }
 
 /** 按存储键、内嵌地址或直链取回 Blob，保留原有失败提示。 */
-async function resolveMediaBlob(media: { storageKey?: string; dataUrl?: string; url?: string }) {
+export async function resolveMediaBlob(media: { storageKey?: string; dataUrl?: string; url?: string }) {
     if (media.storageKey) {
         const blob = await downloadServerMedia(media.storageKey);
         if (!blob?.size) {

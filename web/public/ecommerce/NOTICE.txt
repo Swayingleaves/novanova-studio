@@ -1,0 +1,7 @@
+商品分割实验模型 U²-NetP
+作者 Qin Xuebin 等，原始项目 https://github.com/xuebinqin/U-2-Net
+原项目许可见 U2Net-LICENSE.txt。
+模型版本来自 https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx
+SHA-256 309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8
+推理运行时 ONNX Runtime Web 1.22.0，Microsoft Corporation，MIT 许可见 ONNX-LICENSE.txt。
+示例图片来自本仓库 reference-gallery/prop。

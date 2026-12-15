@@ -80,7 +80,7 @@ class NavigationMenuServiceTest {
                             .containsExactlyElementsOf(NavigationMenuService.DEFAULT_MENU_KEYS);
                     assertThat(items).allMatch(NavigationMenuDtos.NavigationMenuConfig::enabled);
                     assertThat(items).extracting(NavigationMenuDtos.NavigationMenuConfig::sortOrder)
-                            .containsExactly(0, 1, 2, 3, 4, 5, 6, 7);
+                            .containsExactly(0, 1, 2, 3, 4, 5, 6, 7, 8);
                 })
                 .verifyComplete();
     }
@@ -97,12 +97,12 @@ class NavigationMenuServiceTest {
                 .assertNext(items -> {
                     assertThat(items).extracting(NavigationMenuDtos.NavigationMenuConfig::menuKey)
                             .containsExactly("assets", "image", "video", "canvas", "script", "comic-drama",
-                                    "prompts", "skill-market");
+                                    "ecommerce", "prompts", "skill-market");
                     assertThat(items.get(0).enabled()).isFalse();
                     assertThat(items.get(1).enabled()).isTrue();
                     assertThat(items.get(2).enabled()).isTrue();
                     assertThat(items).extracting(NavigationMenuDtos.NavigationMenuConfig::sortOrder)
-                            .containsExactly(0, 1, 2, 3, 4, 5, 6, 7);
+                            .containsExactly(0, 1, 2, 3, 4, 5, 6, 7, 8);
                 })
                 .verifyComplete();
     }
@@ -128,7 +128,7 @@ class NavigationMenuServiceTest {
         assertThat(saved).extracting(PlatformNavigationMenuConfigRecords.NavigationMenuConfigRecord::getMenuKey)
                 .containsExactlyElementsOf(reordered);
         assertThat(saved).extracting(PlatformNavigationMenuConfigRecords.NavigationMenuConfigRecord::getSortOrder)
-                .containsExactly(0, 1, 2, 3, 4, 5, 6, 7);
+                .containsExactly(0, 1, 2, 3, 4, 5, 6, 7, 8);
         assertThat(saved.stream().filter(item -> "prompts".equals(item.getMenuKey())).findFirst())
                 .isPresent()
                 .get()

@@ -1,0 +1,66 @@
+.workbench-tool:not([hidden]) {
+    display: grid;
+    grid-template-columns: clamp(460px, 48%, 700px) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+}
+.workbench-editor {
+    grid-area: 2 / 1;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    padding: 0 14px 14px;
+    container-type: inline-size;
+}
+.workbench-works {
+    grid-area: 1 / 2 / 3;
+    border-left: 1px solid var(--studio-line);
+    background: var(--studio-surface-soft);
+    padding: 16px;
+    overflow-y: auto;
+    min-width: 0;
+}
+.workbench-composer {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+    max-height: 54%;
+    overflow-y: auto;
+    padding: 12px;
+    background: var(--studio-panel);
+    border: 1px solid var(--studio-line-strong);
+    border-radius: 16px;
+}
+.workbench-composer :is(input,textarea,select) { max-width: 100%; }
+.workbench-composer > * { flex-shrink: 0; }
+.workbench-composer > .workbench-inputs {
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow-y: auto;
+}
+.workbench-composer details { padding-block: 6px; }
+.workbench-composer select { min-height: 34px; }
+.workbench-navigation [aria-current="page"] {
+    color: var(--studio-action);
+    background: var(--studio-primary-soft);
+    box-shadow: inset 3px 0 var(--studio-action);
+}
+.workbench-navigation h2 { margin-top: 18px; }
+@media (min-width: 960px) {
+    .workbench-works { margin-top: 60px; border-radius: 12px 0 0; }
+}
+@media (max-width: 959px) and (min-width: 768px) {
+    .workbench-tool > header { padding-right: 350px; }
+}
+
+.workbench-tool :is(button,summary):enabled { cursor: pointer; }
+.workbench-tool button:disabled { cursor: default; }
+.workbench-switch { display: none; }
+@media (max-width: 959px) {
+    .workbench-tool:not([hidden]) { grid-template-columns: minmax(0,1fr); grid-template-rows: auto auto minmax(0,1fr); }
+    .workbench-switch { display: flex; gap: 16px; padding: 0 16px 8px; }
+    .workbench-editor, .workbench-works { grid-area: 3 / 1; }
+    .workbench-works { border: 0; }
+    .workbench-tool [data-inactive="true"] { display: none; }
+}

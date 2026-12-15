@@ -39,6 +39,7 @@ volume/
 /web/public/novanova-sw.js
 /web/public/novanova-offline.html
 /web/public/icons/lobe/
+/web/public/ecommerce/runtime/
 /web/src/features/settings/components/lobe-icons-manifest.generated.ts
 /videos/project-introduction/
 docker-compose-production.yml

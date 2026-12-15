@@ -56,7 +56,7 @@ class DatabaseMigrationHistoryIntegrationTest {
 
         // V76 之后的新迁移只能追加执行，已发布历史不得改写
         Flyway upgraded = migration("classpath:db/migration", "latest");
-        Assertions.assertEquals(22, upgraded.migrate().migrationsExecuted);
+        assertToolboxUpgrade(upgraded);
         Assertions.assertEquals(history, readHistory(76));
         assertUserPreserved();
         Assertions.assertThrows(FlywayException.class, () -> migration("classpath:db/migration-community", "latest").validate());
@@ -74,8 +74,7 @@ class DatabaseMigrationHistoryIntegrationTest {
         List<String> history = readHistory(38);
 
         Flyway upgraded = migration("classpath:db/migration-community", "latest");
-        Assertions.assertEquals(60, upgraded.migrate().migrationsExecuted);
-        Assertions.assertEquals(98, upgraded.info().applied().length);
+        assertToolboxUpgrade(upgraded);
         Assertions.assertEquals(history, readHistory(38));
         assertUserPreserved();
 
@@ -85,6 +84,53 @@ class DatabaseMigrationHistoryIntegrationTest {
         Assertions.assertEquals(history, readHistory(38));
         assertUserPreserved();
         Assertions.assertThrows(FlywayException.class, () -> migration("classpath:db/migration", "latest").validate());
+    }
+
+    /**
+     * 检查目录中所有待执行迁移都已完成，并验证电商工具、套图分项及重复启动。
+     *
+     * @param upgraded 指向所选迁移目录最新版本的实例
+     * @throws Exception 迁移或查询失败时抛出
+     */
+    private void assertToolboxUpgrade(Flyway upgraded) throws Exception {
+        int pending = upgraded.info().pending().length;
+        Assertions.assertTrue(pending > 0);
+        Assertions.assertEquals(pending, upgraded.migrate().migrationsExecuted);
+        upgraded.validate();
+        Assertions.assertEquals(0, upgraded.migrate().migrationsExecuted);
+        try (var connection = DriverManager.getConnection(database.getJdbcUrl(), database.getUsername(), database.getPassword());
+             var statement = connection.createStatement()) {
+            // 直接核对工具和分项约束，避免只统计脚本数量而漏掉缺失的迁移。
+            try (var rows = statement.executeQuery("""
+                    SELECT tool_key FROM ecommerce_tools
+                    WHERE settings->>'enabled' = 'true' AND jsonb_array_length(settings->'templates') > 0
+                    ORDER BY tool_key
+                    """)) {
+                List<String> tools = new ArrayList<>();
+                while (rows.next()) tools.add(rows.getString(1));
+                Assertions.assertEquals(List.of("imageSet", "poster", "productImage", "recolor",
+                        "referenceDesign", "retouch", "studio"), tools);
+            }
+            try (var rows = statement.executeQuery("""
+                    SELECT count(DISTINCT item->>'coverUrl') FROM ecommerce_tools
+                    CROSS JOIN LATERAL jsonb_array_elements(settings->'templates') item
+                    WHERE item->>'category' <> '' AND item->>'description' <> ''
+                    """)) {
+                Assertions.assertTrue(rows.next());
+                Assertions.assertEquals(19, rows.getInt(1));
+            }
+            try (var rows = statement.executeQuery("""
+                    SELECT pg_get_constraintdef(oid) FROM pg_constraint
+                    WHERE conrelid = 'ecommerce_image_set_attempts'::regclass AND contype IN ('p','u')
+                    """)) {
+                List<String> constraints = new ArrayList<>();
+                while (rows.next()) constraints.add(rows.getString(1));
+                Assertions.assertTrue(constraints.contains("PRIMARY KEY (set_id, \"position\", attempt)")
+                        || constraints.contains("PRIMARY KEY (set_id, position, attempt)"));
+                Assertions.assertTrue(constraints.contains("UNIQUE (request_id)"));
+                Assertions.assertTrue(constraints.contains("UNIQUE (task_id)"));
+            }
+        }
     }
 
     /**

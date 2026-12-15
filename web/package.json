@@ -5,8 +5,8 @@
     "type": "module",
     "packageManager": "pnpm@11.7.0",
     "scripts": {
-        "dev": "next dev --turbo -H 0.0.0.0 -p 5555",
-        "build": "pnpm icons:sync && pnpm docs:validate && next build && pnpm pwa:generate",
+        "dev": "node scripts/sync-ecommerce-runtime.mjs && next dev --turbo -H 0.0.0.0 -p 5555",
+        "build": "node scripts/sync-ecommerce-runtime.mjs && pnpm icons:sync && pnpm docs:validate && next build && pnpm pwa:generate",
         "icons:sync": "node ./scripts/sync-lobe-icons.mjs",
         "postinstall": "node --input-type=module -e \"import fs from 'node:fs'; if (fs.existsSync('./scripts/sync-lobe-icons.mjs')) await import('./scripts/sync-lobe-icons.mjs');\"",
         "docs:validate": "node ./src/features/docs/validate-docs.mjs",
@@ -54,6 +54,7 @@
         "nanoid": "^5.1.11",
         "next": "16.2.12",
         "next-intl": "^4.14.9",
+        "onnxruntime-web": "1.22.0",
         "radix-ui": "^1.4.3",
         "react": "19.2.5",
         "react-dom": "19.2.5",

@@ -516,6 +516,10 @@ public class AiTaskService {
      * @return Mono<AiGenerationTaskResponse> 任务响应
      */
     public Mono<AiTaskDtos.AiGenerationTaskResponse> createTask(AiTaskDtos.CreateAiTaskRequest request) {
+        // 电商任务必须经专用入口验价，并在扣费事务内绑定运行记录。
+        if (AiTaskSources.ECOMMERCE.equals(request.generationSource())) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "请从电商工具箱提交任务"));
+        }
         return createTask(request, response -> Mono.empty());
     }
 
@@ -1279,6 +1283,10 @@ public class AiTaskService {
      */
     private Mono<AiTaskDtos.AiGenerationTaskResponse> taskResponse(AiGenerationTask task) {
         JSONObject requestData = parseJson(task.getRequestData());
+        // 任务详情、列表和实时事件共用此响应，电商模板指令仅供内部执行。
+        if (AiTaskSources.ECOMMERCE.equals(requestData.getString("generationSource"))) {
+            requestData.remove("prompt");
+        }
         JSONObject resultData = parseJson(task.getResultData());
         // 结果JSON里的本系统媒体地址按预览用途现签，空结果保持原样。
         return mediaAccessService.signJson(resultData, MediaAccessService.Purpose.PREVIEW)

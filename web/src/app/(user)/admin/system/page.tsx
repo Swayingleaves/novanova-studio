@@ -96,6 +96,7 @@ import { SkillMarkdownImportModal } from "@/features/skill-market/components/ski
 import type { SkillMode, SkillType } from "@/services/api/server";
 import { SKILL_PROMPT_ACTIONS } from "@/features/skill-market/lib/skill-prompt-actions";
 import { SystemConfiguration, type ConfigurationTabKey, type SystemConfigurationHandle } from "./components/system-configuration";
+import { EcommerceManagement } from "./components/ecommerce-management";
 import { NavigationMenuManagement } from "./components/navigation-menu-management";
 import { OAuthClientManagement } from "./components/oauth-client-management";
 import { OAuthIntegrationManagement } from "./components/oauth-integration-management";
@@ -193,6 +194,7 @@ export default function AdminSystemPage() {
                 ...(!team ? [{ key: "configuration:headerFooter", label: translate("administration.headerFooterConfig"), tab: "configuration", sub: "headerFooter" }] : []),
             ],
         },
+        ...(!team ? [{ key: "ecommerce", label: translate("common.ecommerce"), icon: <PanelLeft className="size-4" />, tab: "ecommerce" }] : []),
         ...(!team ? [{ key: "navigationMenus", label: translate("administration.menuManagement"), icon: <PanelLeft className="size-4" />, tab: "navigationMenus" }] : []),
         ...(!team ? [{ key: "identityAuth", label: translate("administration.identityAuthentication"), icon: <ShieldCheck className="size-4" />, leaves: [
             { key: "identityAuth:oauth", label: translate("administration.oauthIntegration"), tab: "identityAuth", sub: "oauth" },
@@ -218,6 +220,7 @@ export default function AdminSystemPage() {
     // 内容区仍交给 antd Tabs 管理，保留首次访问才挂载、切回不丢表单草稿的行为，左侧菜单只负责切换。
     const tabItems = [
         { key: "configuration", label: translate("appShell.configurationPreferences"), children: <SystemConfiguration ref={systemConfigRef} activeTab={configurationTabKey} onTabChange={setConfigurationTabKey} /> },
+        ...(!team ? [{ key: "ecommerce", label: translate("common.ecommerce"), children: <EcommerceManagement /> }] : []),
         ...(!team ? [{ key: "navigationMenus", label: translate("administration.menuManagement"), children: <NavigationMenuManagement /> }] : []),
         ...(!team ? [{ key: "identityAuth", label: translate("administration.identityAuthentication"), children: <Tabs
             activeKey={identityAuthTabKey}

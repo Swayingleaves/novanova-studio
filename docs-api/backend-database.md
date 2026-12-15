@@ -1,5 +1,16 @@
 # 后端数据库说明（已实现）
 
+## 电商工具箱（migration V151 / migration-community V152）
+
+- `ecommerce_image_sets` 以 `set_id` 为主键，按 `team_id, user_id, created_at, set_id` 读取个人套图。只读快照 `plan` 保存商品、方案、模型、顺序、比例与主视觉位置。`selected_attempt` 表示已确认的主视觉版本，`stopped` 阻止后续提交。
+- `ecommerce_image_set_attempts` 以 `set_id, position, attempt` 唯一定位每次尝试，`request_id` 唯一防重。模型分项在扣费事务中关联唯一的 `task_id`，本地白底只保存 `white_key`。记录提交时间 `created_at`。清理模型任务后保留序号，清理存储时检查套图输入与白底素材。
+- `ecommerce_poster_drafts` 保存营销海报的图层草稿。主键 `draft_id`，`team_id, user_id, updated_at, draft_id` 索引用于按最近编辑时间列出个人草稿。首次保存记录 `created_at`，覆盖保存和删除检查 `version`。列表只读取名称 `name`、标识和版本。`document` 保存尺寸、底色、版式、底图和品牌标志的素材标识、按绘制顺序排列的图层，纳入存储引用检查。保存和导出均不创建生成任务。
+- `ecommerce_products` 以 `product_id` 为主键，按 `team_id, user_id, updated_at, product_id` 查询本人的商品。创建时记录 `created_at`，更新及删除检查 `version`。资料 `profile` 保存名称、品类、品牌、描述、卖点、规格、默认风格和图片素材标识。生成时将确认的资料单独写入 `ecommerce_runs.inputs`，不跟随档案变更。按工具查询历史使用 `idx_ecommerce_runs_tool_history`。
+- `ecommerce_tools` 以 `tool_key` 为主键。配置 `settings` 保存模型、工具指令和有序模板。模板按工具维护名称、分类 `category`、简介 `description`、封面 `coverUrl` 和内部指令。预置示意图使用站内路径，自定义封面只保存无签名的对象地址，更新使用 `version` 乐观锁，记录 `updated_at`。公开响应去除内部指令。
+- 视图 `ecommerce_image_set_progress` 按每个位置的最新尝试汇总整套状态及已完成张数，待确认主视觉或待继续提交显示为待继续。
+- `ecommerce_runs` 以 `team_id, user_id, request_id` 防止重复提交，`tool_key` 关联工具，`task_id` 唯一关联通用生成任务，`inputs` 存放公开输入快照。按团队、用户和 `created_at, request_id` 倒序分页读取历史，按通用任务状态筛选。任务删除时关联记录同步删除。
+- 积分流水的生成来源新增 `ecommerce`。
+
 ## 平台 OAuth2 登录渠道配置（企业版 V83、V148、V149 / 社区版 V84、V149、V150）
 
 OAuth2 第三方登录（Google、linux.do、抖音、微信）的启用状态与凭据从 `.env` 迁移到数据库，管理后台「系统管理 · 身份认证 · OAuth 集成」可直接维护。渠道标识、展示名称和回调路径属于代码固定值（`OAuth2ProviderCatalog`），表中只保存可运营的配置项。

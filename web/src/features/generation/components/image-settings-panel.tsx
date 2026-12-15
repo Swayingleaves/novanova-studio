@@ -14,12 +14,16 @@ import type { AiConfig } from "@/features/settings/stores/use-config-store";
 type ImageConfigKey = "quality" | "imageResolution" | "size" | "count";
 
 type ImageSettingsPanelProps = {
-    config: AiConfig;
+    config: Partial<Pick<AiConfig, ImageConfigKey>>;
     onConfigChange: (key: ImageConfigKey, value: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
     className?: string;
     showCount?: boolean;
+    showQuality?: boolean;
+    showResolution?: boolean;
+    showRatio?: boolean;
+    countPresets?: readonly number[];
 };
 
 /** 图片画质选项。 */
@@ -53,20 +57,24 @@ export function ImageSettingsPanel({
     showTitle = true,
     className = "w-[320px] space-y-3.5 px-1 py-0.5",
     showCount = true,
+    showQuality = true,
+    showResolution = true,
+    showRatio = true,
+    countPresets = IMAGE_COUNT_PRESETS,
 }: ImageSettingsPanelProps) {
     const translate = useTranslation();
     const sizeRaw = config.size || "1:1";
     const matched = useMemo(() => matchRatio(sizeRaw), [sizeRaw, translate.locale]);
-    const count = normalizeImageGenerationCount(config.count);
+    const count = countPresets.includes(Number(config.count)) ? Number(config.count) : countPresets[0];
     const quality = config.quality || "medium";
-    const imageResolution = normalizeImageResolution(config.imageResolution);
+    const imageResolution = normalizeImageResolution(config.imageResolution || "2K");
 
     return (
         <ImageSettingsTheme theme={theme}>
             <div className={className} style={{ color: theme.node.text }} onMouseDown={stopAndBlur}>
                 {showTitle ? <PanelHeading text={translate("generation.imageSettings")} theme={theme} /> : null}
 
-                <Field label={translate("generation.quality")} theme={theme}>
+                {showQuality && <Field label={translate("generation.quality")} theme={theme}>
                     <ChipRow columns={3} theme={theme}>
                         {createQualityPresets(translate).map((item) => (
                             <Chip key={item.value} active={quality === item.value} theme={theme} onMouseDown={stopDown} onClick={() => onConfigChange("quality", item.value)}>
@@ -74,9 +82,9 @@ export function ImageSettingsPanel({
                             </Chip>
                         ))}
                     </ChipRow>
-                </Field>
+                </Field>}
 
-                <Field label={translate("generation.resolution")} theme={theme}>
+                {showResolution && <Field label={translate("generation.resolution")} theme={theme}>
                     <ChipRow columns={IMAGE_RESOLUTIONS.length} theme={theme}>
                         {IMAGE_RESOLUTIONS.map((resolution) => (
                             <Chip key={resolution} active={imageResolution === resolution} theme={theme} onMouseDown={stopDown} onClick={() => onConfigChange("imageResolution", resolution)}>
@@ -84,9 +92,9 @@ export function ImageSettingsPanel({
                             </Chip>
                         ))}
                     </ChipRow>
-                </Field>
+                </Field>}
 
-                <Field label={translate("generation.aspectRatio")} theme={theme}>
+                {showRatio && <Field label={translate("generation.aspectRatio")} theme={theme}>
                     <div className="grid grid-cols-5 gap-2">
                         {RATIO_PRESETS.map((preset) => {
                             const active = matched.value === preset.value;
@@ -105,16 +113,16 @@ export function ImageSettingsPanel({
                             );
                         })}
                     </div>
-                </Field>
+                </Field>}
 
                 {showCount ? (
                     <Field label={translate("generation.outputCount")} theme={theme}>
-                        <div className="grid grid-cols-3 gap-2">
-                            {IMAGE_COUNT_PRESETS.map((n) => (
+                        <ChipRow columns={countPresets.length} theme={theme}>
+                            {countPresets.map((n) => (
                                 <Chip key={n} active={count === n} theme={theme} onMouseDown={stopDown} onClick={() => onConfigChange("count", String(n))}>
                                     {n}{translate("generation.images")}</Chip>
                             ))}
-                        </div>
+                        </ChipRow>
                     </Field>
                 ) : null}
             </div>

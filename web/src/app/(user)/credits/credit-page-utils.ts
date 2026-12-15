@@ -278,6 +278,7 @@ export function creditTransactionDetail(
  * @return 中文生成来源文案
  */
 export function generationSourceLabel(generationSource: ServerGenerationSource | null) {
+    if (generationSource === "ecommerce") return translate("common.ecommerce");
     if (generationSource === "imagePage") return translate("credits.imageCreation");
     if (generationSource === "videoPage") return translate("credits.videoCreation");
     if (generationSource === "canvas") return translate("credits.infiniteCanvas");

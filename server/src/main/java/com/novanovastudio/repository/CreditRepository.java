@@ -1316,7 +1316,7 @@ public class CreditRepository {
             sql.append(" AND tasks.task_type = :taskType\n");
         }
         if (query.keyword() != null) {
-            sql.append(" AND (tasks.id ILIKE :keyword OR tasks.request_data ->> 'prompt' ILIKE :keyword OR tasks.model ILIKE :keyword)\n");
+            sql.append(" AND (tasks.id ILIKE :keyword OR (CASE WHEN tasks.request_data ->> 'generationSource' = 'ecommerce' THEN '电商工具箱' ELSE tasks.request_data ->> 'prompt' END) ILIKE :keyword OR tasks.model ILIKE :keyword)\n");
         }
         return sql.toString();
     }
@@ -1336,7 +1336,7 @@ public class CreditRepository {
                        tasks.model,
                        tasks.status,
                        tasks.error_message,
-                       tasks.request_data ->> 'prompt' AS prompt,
+                       (CASE WHEN tasks.request_data ->> 'generationSource' = 'ecommerce' THEN '电商工具箱' ELSE tasks.request_data ->> 'prompt' END) AS prompt,
                        tasks.request_data -> 'parameters' ->> 'resolution' AS resolution,
                        tasks.request_data -> 'parameters' ->> 'size' AS size,
                        tasks.request_data -> 'parameters' ->> 'seconds' AS seconds,
@@ -1400,7 +1400,7 @@ public class CreditRepository {
                        tasks.model,
                        tasks.status,
                        tasks.error_message,
-                       tasks.request_data ->> 'prompt' AS prompt,
+                       (CASE WHEN tasks.request_data ->> 'generationSource' = 'ecommerce' THEN '电商工具箱' ELSE tasks.request_data ->> 'prompt' END) AS prompt,
                        tasks.request_data -> 'parameters' ->> 'resolution' AS resolution,
                        tasks.request_data -> 'parameters' ->> 'size' AS size,
                        tasks.request_data -> 'parameters' ->> 'seconds' AS seconds,

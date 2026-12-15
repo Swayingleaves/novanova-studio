@@ -544,11 +544,12 @@ export function modelOptionName(model: string) {
     return parseModelOption(model)?.model || model.trim();
 }
 
-export function modelOptionLabel(config: AiConfig, model: string) {
+export function modelOptionLabel(config: AiConfig, model: string, showChannel = true) {
     const value = model.trim();
     const parsed = parseModelOption(value);
     if (!parsed) return value;
     const displayName = config.modelDisplayNames?.[value] || parsed.model;
+    if (!showChannel) return displayName;
     const channel = config.channels.find((item) => item.id === parsed.channelId);
     return channel?.name ? `${displayName}（${channel.name}）` : displayName;
 }
