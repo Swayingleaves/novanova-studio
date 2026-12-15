@@ -98,11 +98,20 @@ public class GeminiProviderAdapter implements AiProviderAdapter {
      */
     private Mono<JSONObject> executeImageTask(AiTaskExecutionContext context) {
         int count = AiTaskParameterReader.intParameter(context.request().parameters(), "count", 1, 1, 10);
+        java.util.concurrent.atomic.AtomicReference<MediaTokenBillingSupport.MediaTokenUsage> totalUsage =
+                new java.util.concurrent.atomic.AtomicReference<>(MediaTokenBillingSupport.MediaTokenUsage.EMPTY);
         return Flux.range(0, count)
-                .concatMap(index -> executeGeminiImageOnce(context))
+                .concatMap(index -> executeGeminiImageOnce(context, totalUsage))
                 .flatMapIterable(items -> items)
                 .collectList()
-                .map(items -> AiJsonUtils.jsonObject(Map.of("items", items)));
+                .map(items -> {
+                    JSONObject result = AiJsonUtils.jsonObject(Map.of("items", items));
+                    MediaTokenBillingSupport.MediaTokenUsage usage = totalUsage.get();
+                    if (usage != null && usage.hasUsage()) {
+                        result.put("usage", usage.toMap());
+                    }
+                    return result;
+                });
     }
 
     /**
@@ -111,7 +120,9 @@ public class GeminiProviderAdapter implements AiProviderAdapter {
      * @param context AiTaskExecutionContext AI任务执行上下文
      * @return Mono<List<Map<String, Object>>> 媒体响应列表
      */
-    private Mono<List<Map<String, Object>>> executeGeminiImageOnce(AiTaskExecutionContext context) {
+    private Mono<List<Map<String, Object>>> executeGeminiImageOnce(
+            AiTaskExecutionContext context,
+            java.util.concurrent.atomic.AtomicReference<MediaTokenBillingSupport.MediaTokenUsage> totalUsage) {
         return buildGeminiImageParts(context)
                 .flatMap(parts -> {
                     Map<String, Object> payload = new java.util.LinkedHashMap<>();
@@ -120,6 +131,15 @@ public class GeminiProviderAdapter implements AiProviderAdapter {
                     return aiHttpClient.sendGeminiJsonRequest(context.channel(), generateContentPath(context.model()), AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()));
                 })
                 .flatMap(response -> {
+                    MediaTokenBillingSupport.MediaTokenUsage current = MediaTokenBillingSupport.extractUsage(response);
+                    if (current.hasUsage()) {
+                        totalUsage.updateAndGet(prev -> new MediaTokenBillingSupport.MediaTokenUsage(
+                                prev.inputTokens() + current.inputTokens(),
+                                prev.textInputTokens() + current.textInputTokens(),
+                                prev.imageInputTokens() + current.imageInputTokens(),
+                                prev.outputTokens() + current.outputTokens(),
+                                prev.totalTokens() + current.totalTokens()));
+                    }
                     List<JSONObject> imageItems = parseGeminiImages(response);
                     if (imageItems.isEmpty()) {
                         return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.geminiReturnedNoImage")));

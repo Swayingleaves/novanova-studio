@@ -10,6 +10,9 @@ import java.util.Set;
  */
 public final class AiTaskSources {
 
+    /** 电商工具箱来源 */
+    public static final String ECOMMERCE = "ecommerce";
+
     /** 图片创作页来源 */
     public static final String IMAGE_PAGE = "imagePage";
 
@@ -26,7 +29,7 @@ public final class AiTaskSources {
     public static final String MCP_PLUGIN = "mcpPlugin";
 
     /** 支持记录的生成来源 */
-    private static final Set<String> SUPPORTED_SOURCES = Set.of(IMAGE_PAGE, VIDEO_PAGE, CANVAS, STORYBOARD, MCP_PLUGIN);
+    private static final Set<String> SUPPORTED_SOURCES = Set.of(ECOMMERCE, IMAGE_PAGE, VIDEO_PAGE, CANVAS, STORYBOARD, MCP_PLUGIN);
 
     /**
      * 禁止实例化。

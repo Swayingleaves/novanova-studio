@@ -404,4 +404,86 @@ class CreditServiceTest {
                 })
                 .verifyComplete();
     }
+
+    /**
+     * 图片/视频按 Token 计费完成后实扣小于预扣应自动退回差额。
+     */
+    @Test
+    void shouldRefundSurplusWhenActualTokenCreditsLowerThanPreCharged() {
+        java.math.BigDecimal preCharged = new java.math.BigDecimal("5.000000");
+        java.math.BigDecimal actual = new java.math.BigDecimal("3.200000");
+        java.math.BigDecimal expectedRefund = new java.math.BigDecimal("1.800000");
+        when(creditRepository.getTaskChargeAmount("task-token-1")).thenReturn(Mono.just(preCharged));
+        when(creditRepository.claimTaskTokenSettlementTransaction(
+                org.mockito.ArgumentMatchers.eq(8L),
+                org.mockito.ArgumentMatchers.eq("task-token-1"),
+                org.mockito.ArgumentMatchers.eq(CreditService.TRANSACTION_TASK_TOKEN_REFUND),
+                org.mockito.ArgumentMatchers.eq(expectedRefund),
+                anyString(),
+                org.mockito.ArgumentMatchers.eq("imagePage"),
+                org.mockito.ArgumentMatchers.eq("gpt-image-1"),
+                org.mockito.ArgumentMatchers.eq(1000L),
+                org.mockito.ArgumentMatchers.eq(4000L),
+                org.mockito.ArgumentMatchers.eq(false)))
+                .thenReturn(Mono.just(101L));
+        when(creditRepository.changeBalance(8L, expectedRefund)).thenReturn(Mono.just(new java.math.BigDecimal("11.800000")));
+        when(creditRepository.updateTransactionBalance(101L, new java.math.BigDecimal("11.800000"))).thenReturn(Mono.empty());
+
+        StepVerifier.create(creditService.settleMediaTaskTokenUsage(
+                        8L, "task-token-1", "image", "imagePage", "gpt-image-1",
+                        preCharged, actual, 1000L, 4000L, false))
+                .assertNext(settled -> Assertions.assertEquals(0, actual.compareTo(settled)))
+                .verifyComplete();
+
+        verify(creditRepository).changeBalance(8L, expectedRefund);
+    }
+
+    /**
+     * 图片/视频按 Token 计费完成后实扣大于预扣应补扣差额并允许扣为负余额。
+     */
+    @Test
+    void shouldChargeDeficitAllowingNegativeBalanceWhenActualExceedsPreCharged() {
+        java.math.BigDecimal preCharged = new java.math.BigDecimal("2.000000");
+        java.math.BigDecimal actual = new java.math.BigDecimal("6.500000");
+        java.math.BigDecimal expectedDelta = new java.math.BigDecimal("4.500000");
+        when(creditRepository.getTaskChargeAmount("task-token-2")).thenReturn(Mono.just(preCharged));
+        when(creditRepository.claimTaskTokenSettlementTransaction(
+                org.mockito.ArgumentMatchers.eq(8L),
+                org.mockito.ArgumentMatchers.eq("task-token-2"),
+                org.mockito.ArgumentMatchers.eq(CreditService.TRANSACTION_TASK_TOKEN_CHARGE),
+                org.mockito.ArgumentMatchers.eq(expectedDelta.negate()),
+                anyString(),
+                org.mockito.ArgumentMatchers.eq("videoPage"),
+                org.mockito.ArgumentMatchers.eq("seedance-2.0"),
+                org.mockito.ArgumentMatchers.eq(0L),
+                org.mockito.ArgumentMatchers.eq(100000L),
+                org.mockito.ArgumentMatchers.eq(false)))
+                .thenReturn(Mono.just(102L));
+        when(creditGrantService.consumeCreditsAllowNegative(8L, expectedDelta)).thenReturn(Mono.just(new java.math.BigDecimal("-2.500000")));
+        when(creditRepository.updateTransactionBalance(102L, new java.math.BigDecimal("-2.500000"))).thenReturn(Mono.empty());
+
+        StepVerifier.create(creditService.settleMediaTaskTokenUsage(
+                        8L, "task-token-2", "video", "videoPage", "seedance-2.0",
+                        preCharged, actual, 0L, 100000L, false))
+                .assertNext(settled -> Assertions.assertEquals(0, actual.compareTo(settled)))
+                .verifyComplete();
+
+        verify(creditGrantService).consumeCreditsAllowNegative(8L, expectedDelta);
+    }
+
+    /**
+     * 缺少 usage 按估算结算时不应写入退补流水。
+     */
+    @Test
+    void shouldKeepPreChargedAmountWhenUsageIsEstimated() {
+        java.math.BigDecimal preCharged = new java.math.BigDecimal("3.000000");
+
+        StepVerifier.create(creditService.settleMediaTaskTokenUsage(
+                        8L, "task-token-3", "video", "videoPage", "seedance-2.0",
+                        preCharged, preCharged, 0L, 0L, true))
+                .assertNext(settled -> Assertions.assertEquals(0, preCharged.compareTo(settled)))
+                .verifyComplete();
+
+        verify(creditRepository, never()).getTaskChargeAmount(anyString());
+    }
 }

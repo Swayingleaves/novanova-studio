@@ -48,7 +48,10 @@ class CreditRepositoryTest {
         String sql = CreditRepository.consumptionQuery(query);
 
         Assertions.assertFalse(sql.contains(":userId"));
-        Assertions.assertTrue(sql.contains("credit_transactions.transaction_type = 'task_charge'"));
+        // 全量消耗覆盖普通扣费、按量结算差额和文本扣费，同时排除已全额退款的任务。
+        Assertions.assertTrue(sql.contains("credit_transactions.transaction_type IN ('task_charge', 'task_token_refund', 'task_token_charge')"));
+        Assertions.assertTrue(sql.contains("refunded_transactions.transaction_type = 'task_refund'"));
+        Assertions.assertTrue(sql.contains("credit_transactions.transaction_type = 'token_charge'"));
     }
 
     /**

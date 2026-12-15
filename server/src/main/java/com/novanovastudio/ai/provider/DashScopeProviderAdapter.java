@@ -15,6 +15,7 @@ import com.novanovastudio.ai.AiTaskExecutionContext;
 import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.ai.MediaTokenBillingSupport;
 import com.novanovastudio.ai.AudioMediaProbe;
 import com.novanovastudio.ai.GeneratedBinary;
 import com.novanovastudio.ai.VideoAudioSupport;
@@ -174,7 +175,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
         if (StringUtils.hasText(existingProviderTaskId)) {
             log.info("DashScope图片任务恢复轮询: taskId={}, providerTaskId={}", context.task().getId(), existingProviderTaskId);
             return pollAsyncTask(context, existingProviderTaskId, AiTaskTypes.IMAGE)
-                    .flatMap(finished -> storeImageUrls(context, extractImageUrls(finished)));
+                    .flatMap(finished -> storeImageUrls(context, extractImageUrls(finished), finished));
         }
         List<AiTaskDtos.AiTaskMediaReference> references = AiTaskParameterReader.safeReferences(context.request().references());
         return resolveReferenceUrls(context.task().getUserId(), references)
@@ -187,7 +188,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
                                 context.task().getId(), context.model(), url, imageUrls.size());
                         return aiHttpClient.sendBearerJsonUrlRequest(context.channel(), "POST", url, body)
                                 .flatMap(DashScopeProviderAdapter::verifyResponseSuccess)
-                                .flatMap(response -> storeImageUrls(context, extractImageUrls(response)));
+                                .flatMap(response -> storeImageUrls(context, extractImageUrls(response), response));
                     }
                     String apiPath = shouldUseImageEditPath(context.model(), imageUrls) ? IMAGE_TO_IMAGE_PATH : TEXT_TO_IMAGE_PATH;
                     String url = AiHttpClient.buildDashScopeUrl(context.channel().baseUrl(), apiPath);
@@ -202,7 +203,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
                                 if (!StringUtils.hasText(providerTaskId)) {
                                     List<String> directUrls = extractImageUrls(created);
                                     if (!directUrls.isEmpty()) {
-                                        return storeImageUrls(context, directUrls);
+                                        return storeImageUrls(context, directUrls, created);
                                     }
                                     return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
                                             SystemMessage.of("business.videoAPIReturnedNoTaskID")));
@@ -210,7 +211,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
                                 return context.recordProviderTaskId(providerTaskId)
                                         .then(context.updateRunningProgress(20))
                                         .then(pollAsyncTask(context, providerTaskId, AiTaskTypes.IMAGE))
-                                        .flatMap(finished -> storeImageUrls(context, extractImageUrls(finished)));
+                                        .flatMap(finished -> storeImageUrls(context, extractImageUrls(finished), finished));
                             });
                 });
     }
@@ -660,7 +661,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
         return urls;
     }
 
-    private Mono<JSONObject> storeImageUrls(AiTaskExecutionContext context, List<String> imageUrls) {
+    private Mono<JSONObject> storeImageUrls(AiTaskExecutionContext context, List<String> imageUrls, JSONObject rawResponse) {
         if (imageUrls.isEmpty()) {
             return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
                     SystemMessage.of("business.imageAPIReturnedNeitherB64JsonNorUrl")));
@@ -671,7 +672,8 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
                         .map(media -> JSON.parseObject(JSON.toJSONString(media), new TypeReference<Map<String, Object>>() {
                         })))
                 .collectList()
-                .map(items -> AiJsonUtils.jsonObject(Map.of("items", items)));
+                .map(items -> AiJsonUtils.jsonObject(Map.of("items", items)))
+                .doOnNext(result -> MediaTokenBillingSupport.attachUsage(result, rawResponse));
     }
 
     private Mono<JSONObject> storeVideoResult(AiTaskExecutionContext context, String providerTaskId, JSONObject finished) {
@@ -683,7 +685,8 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
         }
         return mediaSupport.storeGeneratedMediaUrl(
                         context.task().getUserId(), AiTaskTypes.VIDEO, videoUrl, "video/mp4", null, null, null)
-                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)));
+                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)))
+                .doOnNext(result -> MediaTokenBillingSupport.attachUsage(result, finished));
     }
 
     private Mono<JSONObject> storeAudioResult(AiTaskExecutionContext context, JSONObject response) {

@@ -73,7 +73,7 @@ export function buildCustomModelTransferJson(config: ServerModelConfig): string 
         modelIcon: config.modelIcon || null,
         description: config.description?.trim() || null,
         creditCost: amountText(config.creditCost),
-        creditUnit: config.creditUnit === "second" ? "second" : "generation",
+        creditUnit: config.creditUnit === "token" ? "token" : config.creditUnit === "second" ? "second" : "generation",
         requestConcurrency: Math.max(1, Math.floor(config.requestConcurrency || 1)),
         capabilities: [...config.capabilities],
         customBodyParameters: structuredClone(config.customBodyParameters || {}),
@@ -151,7 +151,7 @@ export function parseCustomModelTransfer(text: string, targetModelType: ServerMo
         if (imageBilling === undefined) return { ok: false, issue: "invalid-payload" };
         const imageSizeMappings = parseImageSizeMappings(raw.imageSizeMappings);
         if (imageSizeMappings === undefined) return { ok: false, issue: "invalid-payload" };
-        patch.creditUnit = "generation";
+        patch.creditUnit = imageBilling?.billingUnit === "token" ? "token" : "generation";
         patch.convertImageSizeToPixels = raw.convertImageSizeToPixels === true;
         patch.imageSizeMappings = imageSizeMappings;
         patch.imageBillingConfiguration = imageBilling;
@@ -211,6 +211,8 @@ function parseGroup(raw: Record<string, unknown>, video: boolean): CustomModelGr
     if (requestHeaders) group.requestHeaders = requestHeaders;
     const queryHeaders = parseCustomHeaders(raw.queryHeaders);
     if (queryHeaders) group.queryHeaders = queryHeaders;
+    const usagePath = readText(raw.usagePath);
+    if (usagePath) group.usagePath = usagePath;
     if (typeof raw.asyncQuery === "boolean") group.asyncQuery = raw.asyncQuery;
     if (video) group.videoGenerationConstraints = parseConstraints(raw.videoGenerationConstraints);
     return group;
@@ -252,7 +254,8 @@ function parseVideoBilling(value: unknown, capabilities: string[]): VideoBilling
     if (value === undefined) return createVideoBillingConfiguration();
     if (value === null) return createVideoBillingConfiguration();
     if (!isRecord(value)) return undefined;
-    const billingUnit: ModelCreditUnit = value.billingUnit === "second" ? "second" : "generation";
+    const billingUnit: ModelCreditUnit = value.billingUnit === "token" ? "token" : value.billingUnit === "second" ? "second" : "generation";
+    const minimumPreChargeCredits = readCreditValue(value.minimumPreChargeCredits);
     const minimumDurationSeconds = value.minimumDurationSeconds === undefined ? 3 : readInteger(value.minimumDurationSeconds, 1);
     if (minimumDurationSeconds === null) return undefined;
     let maximumDurationSeconds: number;
@@ -285,7 +288,14 @@ function parseVideoBilling(value: unknown, capabilities: string[]): VideoBilling
             if (price !== null) referenceVideoInputPrices[resolution] = price;
         }
     }
-    return { billingUnit, minimumDurationSeconds, maximumDurationSeconds, modePrices, referenceVideoInputPrices };
+    return {
+        billingUnit,
+        minimumDurationSeconds,
+        maximumDurationSeconds,
+        modePrices,
+        referenceVideoInputPrices,
+        ...(minimumPreChargeCredits !== null ? { minimumPreChargeCredits } : {}),
+    };
 }
 
 /** 导出时把视频价格统一成普通十进制字符串。 */
@@ -313,11 +323,14 @@ function normalizeVideoBilling(configuration: VideoBillingConfiguration): VideoB
               ? UNLIMITED_VIDEO_DURATION_SECONDS
               : Math.max(minimumDurationSeconds, Math.floor(rawMaximum));
     return {
-        billingUnit: configuration.billingUnit === "second" ? "second" : "generation",
+        billingUnit: configuration.billingUnit === "token" ? "token" : configuration.billingUnit === "second" ? "second" : "generation",
         minimumDurationSeconds,
         maximumDurationSeconds,
         modePrices,
         ...(Object.keys(referenceVideoInputPrices).length ? { referenceVideoInputPrices } : {}),
+        ...(configuration.minimumPreChargeCredits !== null && configuration.minimumPreChargeCredits !== undefined && String(configuration.minimumPreChargeCredits).trim() !== ""
+            ? { minimumPreChargeCredits: amountText(configuration.minimumPreChargeCredits) }
+            : {}),
     };
 }
 
@@ -331,6 +344,16 @@ function parseImageBilling(value: unknown): ImageBillingConfiguration | null | u
         const price = readCreditValue((value.resolutionPrices as Record<string, unknown> | undefined)?.[resolution]);
         if (price !== null) resolutionPrices[resolution] = price;
     }
+    if (value.billingUnit === "token") {
+        return {
+            resolutionPrices,
+            billingUnit: "token",
+            inputCreditsPerMillion: readCreditValue(value.inputCreditsPerMillion) ?? "0",
+            imageInputCreditsPerMillion: readCreditValue(value.imageInputCreditsPerMillion),
+            outputCreditsPerMillion: readCreditValue(value.outputCreditsPerMillion) ?? "0",
+            minimumPreChargeCredits: readCreditValue(value.minimumPreChargeCredits),
+        };
+    }
     return Object.keys(resolutionPrices).length ? { resolutionPrices } : null;
 }
 
@@ -341,6 +364,24 @@ function normalizeImageBilling(configuration: ImageBillingConfiguration | null |
         const price = configuration?.resolutionPrices?.[resolution];
         if (price === null || price === undefined || String(price).trim() === "") continue;
         resolutionPrices[resolution] = amountText(price);
+    }
+    if (configuration?.billingUnit === "token") {
+        return {
+            resolutionPrices,
+            billingUnit: "token",
+            inputCreditsPerMillion: amountText(configuration.inputCreditsPerMillion ?? 0),
+            ...(configuration.imageInputCreditsPerMillion !== null &&
+            configuration.imageInputCreditsPerMillion !== undefined &&
+            String(configuration.imageInputCreditsPerMillion).trim() !== ""
+                ? { imageInputCreditsPerMillion: amountText(configuration.imageInputCreditsPerMillion) }
+                : {}),
+            outputCreditsPerMillion: amountText(configuration.outputCreditsPerMillion ?? 0),
+            ...(configuration.minimumPreChargeCredits !== null &&
+            configuration.minimumPreChargeCredits !== undefined &&
+            String(configuration.minimumPreChargeCredits).trim() !== ""
+                ? { minimumPreChargeCredits: amountText(configuration.minimumPreChargeCredits) }
+                : {}),
+        };
     }
     return Object.keys(resolutionPrices).length ? { resolutionPrices } : null;
 }

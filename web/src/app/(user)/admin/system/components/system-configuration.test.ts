@@ -25,7 +25,9 @@ test("模型列表的开启开关随创建和更新请求提交，默认模型�
 
 test("模型配置通过编辑弹窗维护自定义 JSON 参数", () => {
     assert.match(source, /openModelConfigEditor/);
-    assert.match(source, /translate\("appShell\.customJSON"\)/);
+    assert.match(source, /translate\("appShell\.customJSONOptional"\)/);
+    assert.match(source, /openModelConfigEditor\(copyModelConfig\(editingModelConfig, source\)\)/);
+    assert.match(source, /setEditingCustomBodyParameters\(JSON\.stringify\(configItem\.customBodyParameters/);
     assert.match(source, /JSON\.parse\(editingCustomBodyParameters/);
     assert.equal((source.match(/customBodyParameters: normalizedConfig\.customBodyParameters/g) || []).length, 2);
 });

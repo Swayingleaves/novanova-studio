@@ -1,0 +1,406 @@
+package com.novanovastudio.ai;
+
+import com.alibaba.fastjson2.JSONObject;
+import com.alibaba.fastjson2.JSONPath;
+import com.novanovastudio.common.CreditAmounts;
+import com.novanovastudio.dto.ImageBillingConfiguration;
+import com.novanovastudio.dto.VideoBillingConfiguration;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import org.springframework.util.StringUtils;
+
+/**
+ * 图片与视频按 Token 计费的核心工具：负责各渠道 usage 解析、预扣估算及实扣结算计算。
+ *
+ * @author   zhenglin.cn.cq@gmail.com
+ * @date     2026-12-14 20:15
+ */
+public final class MediaTokenBillingSupport {
+
+    /** 百万 Token 基数。 */
+    private static final BigDecimal ONE_MILLION = BigDecimal.valueOf(1_000_000L);
+
+    /** 工具类禁止实例化。 */
+    private MediaTokenBillingSupport() {
+    }
+
+    /**
+     * 解析后的媒体模型 Token 用量。
+     *
+     * @param inputTokens long 总输入 Token 数
+     * @param textInputTokens long 文本输入 Token 数（细分存在时非零）
+     * @param imageInputTokens long 图片输入 Token 数（细分存在时非零）
+     * @param outputTokens long 输出 Token 数
+     * @param totalTokens long 总 Token 数
+     */
+    public record MediaTokenUsage(
+            long inputTokens,
+            long textInputTokens,
+            long imageInputTokens,
+            long outputTokens,
+            long totalTokens
+    ) {
+        /** 空用量常量。 */
+        public static final MediaTokenUsage EMPTY = new MediaTokenUsage(0L, 0L, 0L, 0L, 0L);
+
+        /** 是否包含有效 Token 用量数据。 */
+        public boolean hasUsage() {
+            return inputTokens > 0 || textInputTokens > 0 || imageInputTokens > 0 || outputTokens > 0 || totalTokens > 0;
+        }
+
+        /** 转换为可落库在任务结果中的 Map。 */
+        public Map<String, Object> toMap() {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("inputTokens", inputTokens);
+            map.put("textInputTokens", textInputTokens);
+            map.put("imageInputTokens", imageInputTokens);
+            map.put("outputTokens", outputTokens);
+            map.put("totalTokens", totalTokens);
+            return map;
+        }
+    }
+
+    /**
+     * 若原始响应中包含有效 usage，则提取并挂载到任务结果对象的 {@code usage} 字段上。
+     *
+     * @param result JSONObject 适配器返回给任务服务的结果对象
+     * @param rawResponse JSONObject 上游渠道原始响应
+     */
+    public static void attachUsage(JSONObject result, JSONObject rawResponse) {
+        if (result == null || rawResponse == null) {
+            return;
+        }
+        MediaTokenUsage usage = extractUsage(rawResponse);
+        if (usage.hasUsage()) {
+            result.put("usage", usage.toMap());
+        }
+    }
+
+    /**
+     * 从自定义模型的原始响应按指定路径提取 usage 并挂载到任务结果对象上。
+     *
+     * @param result JSONObject 适配器返回给任务服务的结果对象
+     * @param rawResponse Object 上游原始响应对象
+     * @param usagePath String 自定义配置的 usage 路径（为空时默认探测顶层 usage/usageMetadata）
+     */
+    public static void attachUsageAtPath(JSONObject result, Object rawResponse, String usagePath) {
+        if (result == null || rawResponse == null) {
+            return;
+        }
+        MediaTokenUsage usage = extractUsageAtPath(rawResponse, usagePath);
+        if (usage.hasUsage()) {
+            result.put("usage", usage.toMap());
+        }
+    }
+
+    /**
+     * 从任务结果对象的 {@code usage} 字段反序列化用量信息。
+     *
+     * @param result JSONObject 任务结果对象
+     * @return MediaTokenUsage 提取到的用量，缺失时返回 {@link MediaTokenUsage#EMPTY}
+     */
+    public static MediaTokenUsage readAttachedUsage(JSONObject result) {
+        if (result == null) {
+            return MediaTokenUsage.EMPTY;
+        }
+        JSONObject usageObj = result.getJSONObject("usage");
+        if (usageObj == null) {
+            return MediaTokenUsage.EMPTY;
+        }
+        long input = nonNegativeLong(usageObj.get("inputTokens"));
+        long textInput = nonNegativeLong(usageObj.get("textInputTokens"));
+        long imageInput = nonNegativeLong(usageObj.get("imageInputTokens"));
+        long output = nonNegativeLong(usageObj.get("outputTokens"));
+        long total = nonNegativeLong(usageObj.get("totalTokens"));
+        if (input == 0 && output == 0 && total == 0 && textInput == 0 && imageInput == 0) {
+            return extractUsageFromObject(usageObj);
+        }
+        return new MediaTokenUsage(input, textInput, imageInput, output, total > 0 ? total : input + output);
+    }
+
+    /**
+     * 从主流内置渠道原始响应中提取标准 Token 用量。
+     * <p>
+     * 兼容 OpenAI（input_tokens/output_tokens/prompt_tokens/completion_tokens 及 details）、
+     * Seedance（completion_tokens/total_tokens）、Gemini（usageMetadata）、DashScope（usage）。
+     *
+     * @param rawResponse Object 上游响应对象
+     * @return MediaTokenUsage 用量记录
+     */
+    public static MediaTokenUsage extractUsage(Object rawResponse) {
+        return extractUsageAtPath(rawResponse, null);
+    }
+
+    /**
+     * 从原始响应按配置路径提取 Token 用量；未指定路径时自动探测常见位置。
+     *
+     * @param rawResponse Object 上游响应对象
+     * @param usagePath String 可选 JSONPath（如 usage、data.usage）
+     * @return MediaTokenUsage 用量记录
+     */
+    public static MediaTokenUsage extractUsageAtPath(Object rawResponse, String usagePath) {
+        if (rawResponse == null) {
+            return MediaTokenUsage.EMPTY;
+        }
+        if (StringUtils.hasText(usagePath)) {
+            String trimmed = usagePath.trim();
+            Object extracted = readPathValue(rawResponse, trimmed);
+            if (extracted instanceof JSONObject obj) {
+                MediaTokenUsage usage = extractUsageFromObject(obj);
+                if (usage.hasUsage()) {
+                    return usage;
+                }
+            } else if (extracted instanceof Map<?, ?> map) {
+                MediaTokenUsage usage = extractUsageFromObject(new JSONObject(map));
+                if (usage.hasUsage()) {
+                    return usage;
+                }
+            }
+        }
+        if (!(rawResponse instanceof JSONObject root)) {
+            if (rawResponse instanceof Map<?, ?> map) {
+                return extractUsageFromRoot(new JSONObject(map));
+            }
+            return MediaTokenUsage.EMPTY;
+        }
+        return extractUsageFromRoot(root);
+    }
+
+    private static MediaTokenUsage extractUsageFromRoot(JSONObject root) {
+        // 1. 顶层 usage（OpenAI / Seedance / DashScope / Evolink / NewAPI / MiniMax）
+        JSONObject usageObj = root.getJSONObject("usage");
+        if (usageObj != null) {
+            MediaTokenUsage parsed = extractUsageFromObject(usageObj);
+            if (parsed.hasUsage()) {
+                return parsed;
+            }
+        }
+        // 2. Gemini usageMetadata
+        JSONObject geminiUsage = root.getJSONObject("usageMetadata");
+        if (geminiUsage != null) {
+            MediaTokenUsage parsed = extractUsageFromObject(geminiUsage);
+            if (parsed.hasUsage()) {
+                return parsed;
+            }
+        }
+        // 3. data.usage（部分中转/包装响应）
+        JSONObject data = root.getJSONObject("data");
+        if (data != null) {
+            JSONObject nestedUsage = data.getJSONObject("usage");
+            if (nestedUsage != null) {
+                MediaTokenUsage parsed = extractUsageFromObject(nestedUsage);
+                if (parsed.hasUsage()) {
+                    return parsed;
+                }
+            }
+            MediaTokenUsage dataDirect = extractUsageFromObject(data);
+            if (dataDirect.hasUsage()) {
+                return dataDirect;
+            }
+        }
+        // 4. 顶层直接包含字段
+        return extractUsageFromObject(root);
+    }
+
+    private static MediaTokenUsage extractUsageFromObject(JSONObject obj) {
+        if (obj == null) {
+            return MediaTokenUsage.EMPTY;
+        }
+        long input = firstPositiveLong(obj, "input_tokens", "prompt_tokens", "promptTokenCount", "inputTokens");
+        long output = firstPositiveLong(obj, "output_tokens", "completion_tokens", "candidatesTokenCount", "outputTokens");
+        long total = firstPositiveLong(obj, "total_tokens", "totalTokenCount", "totalTokens");
+
+        long textInput = 0L;
+        long imageInput = 0L;
+        JSONObject inputDetails = firstObject(obj, "input_tokens_details", "prompt_tokens_details");
+        if (inputDetails != null) {
+            textInput = firstPositiveLong(inputDetails, "text_tokens", "textTokens");
+            imageInput = firstPositiveLong(inputDetails, "image_tokens", "imageTokens");
+            if (input > 0 && textInput == 0 && imageInput > 0) {
+                textInput = Math.max(0L, input - imageInput);
+            } else if (input > 0 && imageInput == 0 && textInput > 0) {
+                imageInput = Math.max(0L, input - textInput);
+            }
+        }
+        if (input == 0 && (textInput > 0 || imageInput > 0)) {
+            input = textInput + imageInput;
+        }
+        if (total == 0 && (input > 0 || output > 0)) {
+            total = input + output;
+        }
+        return new MediaTokenUsage(input, textInput, imageInput, output, total);
+    }
+
+    /**
+     * 估算图片按 Token 计费任务提交时的预扣积分。
+     * <p>
+     * 估算公式（与前端保持一致）：
+     * 文本输入 = max(200, promptLength)；图片输入 = referenceImageCount * 1000；
+     * 输出 = resolutionOutputTokens(resolution) * count；
+     * 最终取估算积分与 {@code minimumPreChargeCredits} 的较大值。
+     */
+    public static BigDecimal estimateImagePreCharge(ImageBillingConfiguration cfg, String resolution,
+                                                    int count, int referenceImageCount, int promptLength) {
+        if (cfg == null) {
+            return BigDecimal.ZERO;
+        }
+        long estimatedTextInput = Math.max(200L, Math.max(0, promptLength));
+        long estimatedImageInput = Math.max(0, referenceImageCount) * 1000L;
+        long estimatedOutput = estimateImageOutputTokens(resolution) * Math.max(1, count);
+        BigDecimal estimated = calculateCreditsForAmounts(
+                estimatedTextInput, cfg.effectiveInputCreditsPerMillion(),
+                estimatedImageInput, cfg.effectiveImageInputCreditsPerMillion(),
+                estimatedOutput, cfg.effectiveOutputCreditsPerMillion());
+        return applyMinimumPreCharge(estimated, cfg.minimumPreChargeCredits());
+    }
+
+    /**
+     * 根据实际返回的图片 usage 计算应扣积分。
+     */
+    public static BigDecimal calculateImageActualCredits(ImageBillingConfiguration cfg, MediaTokenUsage usage) {
+        if (cfg == null || usage == null || !usage.hasUsage()) {
+            return BigDecimal.ZERO;
+        }
+        if (usage.textInputTokens() > 0 || usage.imageInputTokens() > 0) {
+            long output = usage.outputTokens() > 0 ? usage.outputTokens() : Math.max(0L, usage.totalTokens() - usage.inputTokens());
+            return calculateCreditsForAmounts(
+                    usage.textInputTokens(), cfg.effectiveInputCreditsPerMillion(),
+                    usage.imageInputTokens(), cfg.effectiveImageInputCreditsPerMillion(),
+                    output, cfg.effectiveOutputCreditsPerMillion());
+        }
+        if (usage.inputTokens() > 0 || usage.outputTokens() > 0) {
+            return calculateCreditsForAmounts(
+                    usage.inputTokens(), cfg.effectiveInputCreditsPerMillion(),
+                    0L, BigDecimal.ZERO,
+                    usage.outputTokens(), cfg.effectiveOutputCreditsPerMillion());
+        }
+        return rateTimesTokens(cfg.effectiveOutputCreditsPerMillion(), usage.totalTokens());
+    }
+
+    /**
+     * 估算视频按 Token 计费任务提交时的预扣积分。
+     * <p>
+     * 估算公式（与前端保持一致）：
+     * 预估 Token = resolutionTokensPerSecond(resolution) * seconds；
+     * 估算积分 = 预估 Token * unitRate / 1_000_000；
+     * 最终取估算积分与 {@code minimumPreChargeCredits} 的较大值。
+     */
+    public static BigDecimal estimateVideoPreCharge(VideoBillingConfiguration cfg, BigDecimal ratePerMillion,
+                                                    String resolution, int seconds) {
+        if (cfg == null || ratePerMillion == null) {
+            return BigDecimal.ZERO;
+        }
+        long estimatedTokens = estimateVideoTokensPerSecond(resolution) * Math.max(1, seconds);
+        BigDecimal estimated = rateTimesTokens(ratePerMillion, estimatedTokens);
+        return applyMinimumPreCharge(estimated, cfg.minimumPreChargeCredits());
+    }
+
+    /**
+     * 根据实际返回的 Seedance / 视频 usage 计算应扣积分（优先 {@code totalTokens}，缺失回退 {@code outputTokens}）。
+     */
+    public static BigDecimal calculateVideoActualCredits(BigDecimal ratePerMillion, MediaTokenUsage usage) {
+        if (ratePerMillion == null || usage == null || !usage.hasUsage()) {
+            return BigDecimal.ZERO;
+        }
+        long billedTokens = usage.totalTokens() > 0 ? usage.totalTokens() : usage.outputTokens();
+        return rateTimesTokens(ratePerMillion, billedTokens);
+    }
+
+    private static BigDecimal applyMinimumPreCharge(BigDecimal estimated, BigDecimal minimumPreCharge) {
+        BigDecimal normalizedEstimated = CreditAmounts.of(estimated);
+        if (minimumPreCharge == null) {
+            return normalizedEstimated;
+        }
+        BigDecimal normalizedMinimum = CreditAmounts.of(minimumPreCharge);
+        return normalizedMinimum.compareTo(normalizedEstimated) > 0 ? normalizedMinimum : normalizedEstimated;
+    }
+
+    private static BigDecimal calculateCreditsForAmounts(long textInputTokens, BigDecimal textInputRate,
+                                                         long imageInputTokens, BigDecimal imageInputRate,
+                                                         long outputTokens, BigDecimal outputRate) {
+        BigDecimal total = BigDecimal.ZERO
+                .add(rateTimesTokens(textInputRate, textInputTokens))
+                .add(rateTimesTokens(imageInputRate, imageInputTokens))
+                .add(rateTimesTokens(outputRate, outputTokens));
+        return CreditAmounts.of(total);
+    }
+
+    private static BigDecimal rateTimesTokens(BigDecimal ratePerMillion, long tokens) {
+        if (ratePerMillion == null || tokens <= 0 || ratePerMillion.compareTo(BigDecimal.ZERO) <= 0) {
+            return BigDecimal.ZERO;
+        }
+        return ratePerMillion.multiply(BigDecimal.valueOf(tokens))
+                .divide(ONE_MILLION, CreditAmounts.SCALE, RoundingMode.HALF_UP);
+    }
+
+    private static long estimateImageOutputTokens(String resolution) {
+        if (resolution == null) {
+            return 2000L;
+        }
+        return switch (resolution.trim().toUpperCase(Locale.ROOT)) {
+            case "2K" -> 4000L;
+            case "4K" -> 8000L;
+            case "8K" -> 16000L;
+            default -> 2000L;
+        };
+    }
+
+    private static long estimateVideoTokensPerSecond(String resolution) {
+        if (resolution == null) {
+            return 20_000L;
+        }
+        return switch (resolution.trim().toLowerCase(Locale.ROOT)) {
+            case "480p" -> 10_000L;
+            case "1080p", "1088p" -> 45_000L;
+            case "1440p", "2k" -> 80_000L;
+            case "4k" -> 180_000L;
+            default -> 20_000L;
+        };
+    }
+
+    private static Object readPathValue(Object root, String path) {
+        String normalizedPath = path.startsWith("$") ? path : "$." + path;
+        try {
+            return JSONPath.eval(root, normalizedPath);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static JSONObject firstObject(JSONObject root, String... keys) {
+        for (String key : keys) {
+            JSONObject obj = root.getJSONObject(key);
+            if (obj != null) {
+                return obj;
+            }
+        }
+        return null;
+    }
+
+    private static long firstPositiveLong(JSONObject root, String... keys) {
+        for (String key : keys) {
+            long value = nonNegativeLong(root.get(key));
+            if (value > 0) {
+                return value;
+            }
+        }
+        return 0L;
+    }
+
+    private static long nonNegativeLong(Object value) {
+        if (value == null) {
+            return 0L;
+        }
+        if (value instanceof Number number) {
+            return Math.max(0L, number.longValue());
+        }
+        try {
+            return Math.max(0L, Long.parseLong(String.valueOf(value).trim()));
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
+    }
+}

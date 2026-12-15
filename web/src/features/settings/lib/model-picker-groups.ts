@@ -361,7 +361,8 @@ export function resolveModelOptionPrice(
     // 1. 视频模型：优先读取分档计费表，汇总区间价格；无分档时回退基础单价。
     if (effectiveType === "video") {
         const videoConfig = config.videoModelBillingConfigurations?.find((item) => item.model === trimmed)?.videoBillingConfiguration;
-        const unit = (videoConfig?.billingUnit || costEntry?.unit) === "second" ? "秒" : "次";
+        const unitKey = videoConfig?.billingUnit || costEntry?.unit;
+        const unit = unitKey === "token" ? "1M Token" : unitKey === "second" ? "秒" : "次";
         const tieredAmounts: ReturnType<typeof creditAmount>[] = [];
         if (videoConfig?.modePrices) {
             for (const resolutionMap of Object.values(videoConfig.modePrices)) {
@@ -385,8 +386,24 @@ export function resolveModelOptionPrice(
         return fallback ? buildPriceRangeBadge([fallback], unit) : null;
     }
 
-    // 2. 图片模型：若配置了 1K/2K/4K/8K 分辨率价目表，展示价格区间并在悬停提示各档明细。
+    // 2. 图片模型：若按 Token 计费则展示输入/输出费率；否则若配置了 1K/2K/4K/8K 分辨率价目表，展示价格区间并在悬停提示各档明细。
     if (effectiveType === "image") {
+        const imageBilling = costEntry?.imageBillingConfiguration;
+        if (imageBilling?.billingUnit === "token" || (costEntry?.unit === "token" && imageBilling)) {
+            const inText = creditText(imageBilling.inputCreditsPerMillion ?? 0);
+            const outText = creditText(imageBilling.outputCreditsPerMillion ?? 0);
+            const imgText =
+                imageBilling.imageInputCreditsPerMillion !== null &&
+                imageBilling.imageInputCreditsPerMillion !== undefined &&
+                String(imageBilling.imageInputCreditsPerMillion).trim() !== ""
+                    ? creditText(imageBilling.imageInputCreditsPerMillion)
+                    : inText;
+            return {
+                label: `入${inText}/出${outText} · 1M`,
+                title: `按 Token 结算（文本输入 ${inText}、图片输入 ${imgText}、输出 ${outText} 积分/100万 Token）`,
+                isFree: Number(inText) === 0 && Number(imgText) === 0 && Number(outText) === 0,
+            };
+        }
         const resolutionEntries: Array<[string, ReturnType<typeof creditAmount>]> = [];
         if (costEntry?.resolutionPrices) {
             for (const [resolution, price] of Object.entries(costEntry.resolutionPrices)) {
@@ -439,7 +456,7 @@ export function resolveModelOptionPrice(
 
 function buildPriceRangeBadge(
     amounts: Array<ReturnType<typeof creditAmount>>,
-    unit: "次" | "秒",
+    unit: "次" | "秒" | "1M Token",
     customTitle?: string,
 ): ModelOptionPriceBadge {
     let min = amounts[0];

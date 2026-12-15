@@ -25,6 +25,12 @@ public class StorageReferenceRepository {
             WITH targets AS (%s),
             snapshots AS (
                 SELECT asset_data AS data FROM assets WHERE team_id = :teamId AND user_id = :userId AND status = 1
+                UNION ALL SELECT plan FROM ecommerce_image_sets WHERE team_id = :teamId AND user_id = :userId
+                UNION ALL SELECT document FROM ecommerce_poster_drafts WHERE team_id = :teamId AND user_id = :userId
+                UNION ALL SELECT profile FROM ecommerce_products WHERE team_id = :teamId AND user_id = :userId
+                UNION ALL SELECT run.inputs FROM ecommerce_runs run
+                    JOIN ai_generation_tasks task ON task.id = run.task_id AND NOT task.data_purged
+                    WHERE run.team_id = :teamId AND run.user_id = :userId AND task.task_type = 'image'
                 UNION ALL SELECT project_data FROM canvas_projects WHERE team_id = :teamId AND user_id = :userId AND status = 1
                 UNION ALL SELECT log_data FROM generation_logs WHERE team_id = :teamId AND user_id = :userId AND status = 1
                 UNION ALL SELECT request_data FROM ai_generation_tasks
@@ -42,10 +48,15 @@ public class StorageReferenceRepository {
             reference_values AS (
                 SELECT item.value #>> '{}' AS value
                 FROM snapshots CROSS JOIN LATERAL jsonb_path_query(data, 'strict $.** ? (@.type() == "string")') item(value)
+                UNION ALL SELECT item.white_key FROM ecommerce_image_set_attempts item
+                    JOIN ecommerce_image_sets parent USING (set_id)
+                    WHERE parent.team_id = :teamId AND parent.user_id = :userId AND item.white_key IS NOT NULL
                 UNION ALL SELECT voice.audio_storage_key FROM comic_drama_voice_tracks voice
                     JOIN comic_drama_projects project USING (script_project_id)
                     WHERE project.team_id = :teamId AND project.user_id = :userId
                 UNION ALL SELECT cover_url FROM script_projects WHERE team_id = :teamId AND user_id = :userId AND status = 1
+                UNION ALL SELECT item->>'coverUrl' FROM ecommerce_tools
+                    CROSS JOIN LATERAL jsonb_array_elements(settings->'templates') item WHERE :teamId = 0
                 UNION ALL SELECT cover_url FROM generation_styles WHERE team_id = :teamId AND deleted_at IS NULL
                 UNION ALL SELECT cover_url FROM skills WHERE team_id = :teamId AND deleted_at IS NULL
                 UNION ALL SELECT cover_url FROM prompt_library WHERE team_id = :teamId AND deleted_at IS NULL

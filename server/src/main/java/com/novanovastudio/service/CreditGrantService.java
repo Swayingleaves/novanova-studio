@@ -133,6 +133,29 @@ public class CreditGrantService {
     }
 
     /**
+     * 扣除积分（允许扣成负余额，用于图片/视频按 Token 结算补扣欠费）。
+     *
+     * @param userId Long 用户ID
+     * @param credits BigDecimal 需扣减积分
+     * @return Mono<BigDecimal> 扣减后余额
+     */
+    public Mono<BigDecimal> consumeCreditsAllowNegative(Long userId, BigDecimal credits) {
+        BigDecimal normalized = CreditAmounts.of(credits);
+        if (normalized.compareTo(BigDecimal.ZERO) <= 0) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.creditDeductionMustBePositive")));
+        }
+        OffsetDateTime now = OffsetDateTime.now(CREDIT_TIME_ZONE);
+        return creditRepository.lockWallet(userId).filter(Boolean::booleanValue)
+                .flatMap(locked -> creditRepository.getWritableCreditBalance(userId)
+                        .flatMap(balance -> {
+                            BigDecimal grantDeduct = normalized.min(balance.max(BigDecimal.ZERO));
+                            return creditRepository.listActiveGrantsForUpdate(userId).collectList()
+                                    .flatMap(grants -> settleGrants(userId, grants, grantDeduct, now))
+                                    .then(creditRepository.changeBalanceAllowNegative(userId, normalized.negate()));
+                        }));
+    }
+
+    /**
      * 清理指定用户已过期的批次并写入积分过期流水。
      *
      * @param userId Long 用户ID

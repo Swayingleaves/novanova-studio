@@ -36,13 +36,44 @@ export const CUSTOM_GROUP_FIELDS: readonly CustomGroupField[] = [
     "resultUrlPrefix",
     "requestHeaders",
     "queryHeaders",
+    "usagePath",
     "videoGenerationConstraints",
 ];
 
-/** 复制源：当前空间草稿里同类型的其他自定义模型（图片对图片、视频对视频）。 */
-export function copyableCustomSourceModels(configs: ServerModelConfig[], target: Pick<ServerModelConfig, "channelId" | "modelName" | "modelType">) {
-    const targetIdentity = modelConfigIdentity(target);
-    return configs.filter((config) => config.modelType === target.modelType && config.isCustomModel && modelConfigIdentity(config) !== targetIdentity);
+/** 同一渠道下的同名同类型模型视为自身，包括尚未保存的草稿。 */
+export function canCopyModelConfig(target: ServerModelConfig, source: ServerModelConfig) {
+    return source.modelType === target.modelType && modelConfigIdentity(source) !== modelConfigIdentity(target);
+}
+
+/** 仅覆盖配置表单中的可编辑项，展示名称和列表中的管理状态归目标模型所有。 */
+export function copyModelConfig(target: ServerModelConfig, source: ServerModelConfig): ServerModelConfig {
+    if (!canCopyModelConfig(target, source)) throw new Error("只能复制其他同类型模型的配置");
+    return {
+        ...target,
+        ...structuredClone({
+            modelIcon: source.modelIcon,
+            description: source.description,
+            creditCost: source.creditCost,
+            creditUnit: source.creditUnit,
+            requestConcurrency: source.requestConcurrency,
+            thinkingEnabled: source.thinkingEnabled,
+            reasoningEffort: source.reasoningEffort,
+            capabilities: source.capabilities,
+            videoBillingConfiguration: source.videoBillingConfiguration,
+            imageBillingConfiguration: source.imageBillingConfiguration,
+            textBillingConfiguration: source.textBillingConfiguration,
+            convertImageSizeToPixels: source.convertImageSizeToPixels,
+            imageSizeMappings: source.imageSizeMappings,
+            isCustomModel: source.isCustomModel,
+            customModelConfig: source.customModelConfig,
+            customBodyParameters: source.customBodyParameters,
+        }),
+    };
+}
+
+/** 仅复制调用配置时限于自定义模型。 */
+export function copyableCustomSourceModels(configs: ServerModelConfig[], target: ServerModelConfig) {
+    return configs.filter((config) => config.isCustomModel && canCopyModelConfig(target, config));
 }
 
 /** 单个模式自定义调用配置里已填写的字段数。 */

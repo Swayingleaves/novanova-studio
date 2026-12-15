@@ -108,4 +108,4 @@
 - 运行 `mvn springboot:run`
 - 注意，如果只是测试的话，运行完成之后需要关掉启动的服务
 - 本地测试账号密码是 admin@admin.com / novanovastudio@pwss
-- 优先使用ego-lite浏览器进行测试，本地找不到时使用内置浏览器
+- 优先使用使用内置浏览器进行测试，效果不好时切换ego-lite浏览器

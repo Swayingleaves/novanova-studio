@@ -144,7 +144,8 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
         Map<String, Object> body = AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters());
         logRequest(context, "图片请求", "/images/generations", body);
         return aiHttpClient.sendJsonRequest(context.channel(), "POST", "/images/generations", body)
-                .flatMap(response -> storeImageItems(context, AiJsonUtils.responseArrayPayload(response, "data")));
+                .flatMap(response -> storeImageItems(context, AiJsonUtils.responseArrayPayload(response, "data"))
+                        .doOnNext(result -> MediaTokenBillingSupport.attachUsage(result, response)));
     }
 
     /**
@@ -230,13 +231,15 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
                     String resultUrl = AiTaskParameterReader.firstNonEmpty(finished.getString("url"), finished.getString("output_url"), finished.getString("video_url"), finished.getString("content_url"));
                     if (mediaSupport.isHttpUrl(resultUrl)) {
                         return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.VIDEO, resultUrl, AiTaskParameterReader.firstNonEmpty(finished.getString("mime_type"), finished.getString("mimeType"), "video/mp4"), null, null, null)
-                                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)));
+                                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)))
+                                .doOnNext(result -> MediaTokenBillingSupport.attachUsage(result, finished));
                     }
                     return aiHttpClient.downloadBinary(context.channel(), "/videos/" + providerTaskId + "/content").flatMap(binary -> {
                         String mimeType = AiTaskParameterReader.firstNonEmpty(finished.getString("mime_type"), finished.getString("mimeType"), binary.mimeType(), "video/mp4");
                         GeneratedBinary video = new GeneratedBinary(binary.data(), mimeType);
                         return mediaSupport.storeGeneratedMedia(context.task().getUserId(), AiTaskTypes.VIDEO, "generated-video.mp4", video, null, null, null)
-                                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)));
+                                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)))
+                                .doOnNext(result -> MediaTokenBillingSupport.attachUsage(result, finished));
                     });
                 });
     }
@@ -276,7 +279,8 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
                     logRequest(context, "图片编辑", "/images/edits", formSummary(parts));
                     return aiHttpClient.sendMultipartRequest(context.channel(), "/images/edits", boundary, parts);
                 })
-                .flatMap(response -> storeImageItems(context, AiJsonUtils.responseArrayPayload(response, "data")));
+                .flatMap(response -> storeImageItems(context, AiJsonUtils.responseArrayPayload(response, "data"))
+                        .doOnNext(result -> MediaTokenBillingSupport.attachUsage(result, response)));
     }
 
     /**

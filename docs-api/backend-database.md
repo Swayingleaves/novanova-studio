@@ -1,5 +1,16 @@
 # 后端数据库说明（已实现）
 
+## 电商工具箱（migration V151 / migration-community V152）
+
+- `ecommerce_image_sets` 以 `set_id` 为主键，按 `team_id, user_id, created_at, set_id` 读取个人套图。只读快照 `plan` 保存商品、方案、模型、顺序、比例与主视觉位置。`selected_attempt` 表示已确认的主视觉版本，`stopped` 阻止后续提交。
+- `ecommerce_image_set_attempts` 以 `set_id, position, attempt` 唯一定位每次尝试，`request_id` 唯一防重。模型分项在扣费事务中关联唯一的 `task_id`，本地白底只保存 `white_key`。记录提交时间 `created_at`。清理模型任务后保留序号，清理存储时检查套图输入与白底素材。
+- `ecommerce_poster_drafts` 保存营销海报的图层草稿。主键 `draft_id`，`team_id, user_id, updated_at, draft_id` 索引用于按最近编辑时间列出个人草稿。首次保存记录 `created_at`，覆盖保存和删除检查 `version`。列表只读取名称 `name`、标识和版本。`document` 保存尺寸、底色、版式、底图和品牌标志的素材标识、按绘制顺序排列的图层，纳入存储引用检查。保存和导出均不创建生成任务。
+- `ecommerce_products` 以 `product_id` 为主键，按 `team_id, user_id, updated_at, product_id` 查询本人的商品。创建时记录 `created_at`，更新及删除检查 `version`。资料 `profile` 保存名称、品类、品牌、描述、卖点、规格、默认风格和图片素材标识。生成时将确认的资料单独写入 `ecommerce_runs.inputs`，不跟随档案变更。按工具查询历史使用 `idx_ecommerce_runs_tool_history`。
+- `ecommerce_tools` 以 `tool_key` 为主键。配置 `settings` 保存模型、工具指令和有序模板。模板按工具维护名称、分类 `category`、简介 `description`、封面 `coverUrl` 和内部指令。预置示意图使用站内路径，自定义封面只保存无签名的对象地址，更新使用 `version` 乐观锁，记录 `updated_at`。公开响应去除内部指令。
+- 视图 `ecommerce_image_set_progress` 按每个位置的最新尝试汇总整套状态及已完成张数，待确认主视觉或待继续提交显示为待继续。
+- `ecommerce_runs` 以 `team_id, user_id, request_id` 防止重复提交，`tool_key` 关联工具，`task_id` 唯一关联通用生成任务，`inputs` 存放公开输入快照。按团队、用户和 `created_at, request_id` 倒序分页读取历史，按通用任务状态筛选。任务删除时关联记录同步删除。
+- 积分流水的生成来源新增 `ecommerce`。
+
 ## 平台 OAuth2 登录渠道配置（企业版 V83、V148、V149 / 社区版 V84、V149、V150）
 
 OAuth2 第三方登录（Google、linux.do、抖音、微信）的启用状态与凭据从 `.env` 迁移到数据库，管理后台「系统管理 · 身份认证 · OAuth 集成」可直接维护。渠道标识、展示名称和回调路径属于代码固定值（`OAuth2ProviderCatalog`），表中只保存可运营的配置项。
@@ -271,7 +282,7 @@ V53 新增 `episode_bodies_pricing`（`model_config_id` 主键、`credits`、`re
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `transaction_type` | `VARCHAR(30)` | 新增 `invitation_reward` 邀请奖励类型；`task_requery_charge` 表示失败任务再次查询成功后补扣已退积分，同一任务最多一条；`token_charge` 表示剧本、漫剧、画布、短剧等文本模型/Agent 按 Token 实时计费流水（企业版 V138 / 社区版 V139）。 |
+| `transaction_type` | `VARCHAR(30)` | 新增 `invitation_reward` 邀请奖励类型；`task_requery_charge` 表示失败任务再次查询成功后补扣已退积分，同一任务最多一条；`token_charge` 表示剧本、漫剧、画布、短剧等文本模型/Agent 按 Token 实时计费流水（企业版 V138 / 社区版 V139）；`task_token_refund` 与 `task_token_charge` 表示图片/视频按 Token 计费完成后的多退少补结算流水（企业版 V150 / 社区版 V151）。 |
 | `invited_user_id` | `BIGINT` | 邀请奖励关联的被邀请新用户 ID；通过部分唯一索引保证每名新用户最多产生一条邀请奖励流水。 |
 | `generation_source` | `VARCHAR(30)` | 来源场景：`imagePage`、`videoPage`、`canvas`、`storyboard`、`drama`、`mcpPlugin`、`script`、`comicDrama`。 |
 | `model_name` | `VARCHAR(200)` | 文本模型名称，用于无 `task_id` 的 `token_charge` 流水归属模型统计。 |
@@ -1005,7 +1016,7 @@ V51 新增逐集正文批量生成，复用全书改编的任务、工作流快�
 | `storage_billing_rates` | 费率版本及生效时间；首次启用不追收历史，后续改价下月生效 |
 | `storage_bills` | 用户、发生空间、收费方、自然月唯一；保存用量和费率快照，欠费与实收分开 |
 
-`user_credit_accounts` 主键调整为 `(user_id,team_id)`，零号钱包是用户通用平台余额，团队钱包互不通用。`frozen` 标记成员移除后的余额，清理完成并重新接受邀请后恢复。
+`user_credit_accounts` 主键调整为 `(user_id,team_id)`，零号钱包是用户通用平台余额，团队钱包互不通用。`frozen` 标记成员移除后的余额，清理完成并重新接受邀请后恢复。企业版 V150 / 社区版 V151 移除 `ck_user_credit_accounts_balance` 非负检查约束，允许图片/视频按 Token 计费结算补扣时产生负余额（后续充值自动抵扣）。
 
 `user_credit_transactions` 增加发生空间 `team_id`、扣款钱包 `wallet_team_id`、收入归属 `beneficiary_team_id`、资源标识及唯一结算引用。退款恢复原钱包并冲减原收入；发放和欠费不计收入。账本与全局账号不随成员移除而删除。
 

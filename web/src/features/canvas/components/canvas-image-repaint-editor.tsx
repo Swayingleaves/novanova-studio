@@ -13,6 +13,8 @@ type RepaintTool = "brush" | "rect" | "eraser";
 
 export type CanvasImageRepaintHandle = {
     hasMask: () => boolean;
+    /** 返回独立透明选区，调用方按原图尺寸绘制。 */
+    getMask: () => HTMLCanvasElement;
     exportMarkedImage: (source: Blob) => Promise<Blob | null>;
 };
 
@@ -20,7 +22,7 @@ export const CanvasImageRepaintEditor = forwardRef<CanvasImageRepaintHandle, {
     bounds: { left: number; top: number; width: number; height: number };
     naturalWidth: number;
     naturalHeight: number;
-    onClose: () => void;
+    onClose?: () => void;
 }>(function CanvasImageRepaintEditor({ bounds, naturalWidth, naturalHeight, onClose }, ref) {
     const translate = useTranslation();
     const theme = useCanvasTheme();
@@ -187,7 +189,7 @@ export const CanvasImageRepaintEditor = forwardRef<CanvasImageRepaintHandle, {
             if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
-                onClose();
+                onClose?.();
                 return;
             }
             if (event.key === "Delete" || event.key === "Backspace") {
@@ -201,6 +203,7 @@ export const CanvasImageRepaintEditor = forwardRef<CanvasImageRepaintHandle, {
 
     useImperativeHandle(ref, () => ({
         hasMask: () => maskHasPaint(mask),
+        getMask: () => mask,
         exportMarkedImage: async (source) => {
             if (!maskHasPaint(mask)) return null;
             const bitmap = await createImageBitmap(source);
@@ -350,17 +353,18 @@ export const CanvasImageRepaintEditor = forwardRef<CanvasImageRepaintHandle, {
             <div
                 data-canvas-repaint
                 data-canvas-no-zoom
-                className="absolute z-[85] flex items-center gap-1 rounded-2xl border px-2 py-1 shadow-[0_8px_28px_rgba(15,23,42,.18)]"
-                style={{ left: bounds.left + bounds.width / 2, top: Math.max(64, bounds.top - 44), transform: "translate(-50%, -100%)", background: theme.node.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                className={onClose ? "absolute z-[85] flex items-center gap-1 rounded-2xl border px-2 py-1 shadow-[0_8px_28px_rgba(15,23,42,.18)]" : "absolute z-[85] flex w-full max-w-sm flex-wrap items-center justify-center gap-1 rounded-lg border py-1"}
+                style={{ left: bounds.left + bounds.width / 2, top: onClose ? Math.max(64, bounds.top - 44) : bounds.top - 8, transform: "translate(-50%, -100%)", background: theme.node.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                 onPointerDown={(event) => event.stopPropagation()}
                 onMouseDown={(event) => event.stopPropagation()}
                 onDoubleClick={(event) => event.stopPropagation()}
             >
-                <button type="button" className="grid size-8 place-items-center rounded-lg" aria-label={translate("canvas.closeRepaint")} onClick={onClose}>
+                {onClose && <><button type="button" className="grid size-8 place-items-center rounded-lg" aria-label={translate("canvas.closeRepaint")} onClick={onClose}>
                     <X className="size-4" />
                 </button>
                 <span className="pr-1 text-sm!">{translate("canvas.repaint")}</span>
                 <span className="mx-1 h-4 w-px" style={{ background: theme.toolbar.border }} />
+                </>}
                 {toolButton("brush", translate("canvas.repaintBrush"), <Paintbrush className="size-4" />)}
                 {toolButton("rect", translate("canvas.repaintRectangle"), <SquareDashed className="size-4" />)}
                 {toolButton("eraser", translate("canvas.repaintEraser"), <Eraser className="size-4" />)}

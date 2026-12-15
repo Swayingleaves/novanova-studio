@@ -83,6 +83,7 @@ public final class PersistenceDtos {
      * @param resultUrlPrefix String 可选结果地址前缀：当接口返回相对路径（如/v1/tasks/...）而非http(s)://完整地址时自动拼接，默认为空
      * @param requestHeaders Map<String, String> 提交请求附加的自定义HTTP请求头，为空时不附加
      * @param queryHeaders Map<String, String> 异步查询轮询附加的自定义HTTP请求头，为空时不附加
+     * @param usagePath String 可选 Token 用量 JSON 路径（如 usage 或 data.usage），为空时自动探测顶层 usage
      */
     public record CustomModelGroupConfig(String requestPath, String requestMethod, String requestModelName,
                                          String requestTemplate, String aiRequestPrompt, String responseExample,
@@ -91,7 +92,21 @@ public final class PersistenceDtos {
                                          String queryResultPath, VideoGenerationConstraints videoGenerationConstraints,
                                          Boolean asyncQuery, String audioResponseFormat, String audioResultDelivery,
                                          String resultUrlPrefix, Map<String, String> requestHeaders,
-                                         Map<String, String> queryHeaders) {
+                                         Map<String, String> queryHeaders, String usagePath) {
+        /**
+         * 兼容尚未配置 Token 用量路径的调用配置。
+         */
+        public CustomModelGroupConfig(String requestPath, String requestMethod, String requestModelName,
+                String requestTemplate, String aiRequestPrompt, String responseExample, String resultPath,
+                String queryPath, String queryMethod, String queryRequestTemplate, String aiQueryPrompt,
+                String queryResponseExample, String queryResultPath, VideoGenerationConstraints videoGenerationConstraints,
+                Boolean asyncQuery, String audioResponseFormat, String audioResultDelivery,
+                String resultUrlPrefix, Map<String, String> requestHeaders, Map<String, String> queryHeaders) {
+            this(requestPath, requestMethod, requestModelName, requestTemplate, aiRequestPrompt, responseExample,
+                    resultPath, queryPath, queryMethod, queryRequestTemplate, aiQueryPrompt, queryResponseExample,
+                    queryResultPath, videoGenerationConstraints, asyncQuery, audioResponseFormat, audioResultDelivery,
+                    resultUrlPrefix, requestHeaders, queryHeaders, null);
+        }
         /**
          * 兼容尚未配置自定义请求头的调用配置。
          */

@@ -23,6 +23,7 @@ import com.novanovastudio.ai.AiTaskExecutionContext;
 import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskSources;
 import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.ai.MediaTokenBillingSupport;
 import com.novanovastudio.ai.ThinkingEffortSupport;
 import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
@@ -53,6 +54,7 @@ import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -107,6 +109,9 @@ public class AiTaskService {
 
     /** 按秒计费单位。 */
     private static final String CREDIT_UNIT_SECOND = "second";
+
+    /** 按百万 Token 计费单位。 */
+    private static final String CREDIT_UNIT_TOKEN = "token";
 
     /** 等待状态 */
     private static final String STATUS_PENDING = "pending";
@@ -511,6 +516,10 @@ public class AiTaskService {
      * @return Mono<AiGenerationTaskResponse> 任务响应
      */
     public Mono<AiTaskDtos.AiGenerationTaskResponse> createTask(AiTaskDtos.CreateAiTaskRequest request) {
+        // 电商任务必须经专用入口验价，并在扣费事务内绑定运行记录。
+        if (AiTaskSources.ECOMMERCE.equals(request.generationSource())) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "请从电商工具箱提交任务"));
+        }
         return createTask(request, response -> Mono.empty());
     }
 
@@ -1071,6 +1080,7 @@ public class AiTaskService {
                                                                         : resolvedModel.videoBillingConfiguration().effectiveVideoProtocol()
                                                         );
                                                         return teamTaskScopeService.requireActive(task.getUserId()).then(Mono.defer(() -> adapter.execute(context))
+                                                                .flatMap(result -> settleMediaTokenBillingIfNeeded(task, request, resolvedModel, result))
                                                                 .contextWrite(teamContext -> {
                                                                     reactor.util.context.Context contextWithTeam = teamContext.put(com.novanovastudio.security.TeamScope.IN_FLIGHT_KEY, true);
                                                                     if (!isImageOrVideo(task.getTaskType())) {
@@ -1273,6 +1283,10 @@ public class AiTaskService {
      */
     private Mono<AiTaskDtos.AiGenerationTaskResponse> taskResponse(AiGenerationTask task) {
         JSONObject requestData = parseJson(task.getRequestData());
+        // 任务详情、列表和实时事件共用此响应，电商模板指令仅供内部执行。
+        if (AiTaskSources.ECOMMERCE.equals(requestData.getString("generationSource"))) {
+            requestData.remove("prompt");
+        }
         JSONObject resultData = parseJson(task.getResultData());
         // 结果JSON里的本系统媒体地址按预览用途现签，空结果保持原样。
         return mediaAccessService.signJson(resultData, MediaAccessService.Purpose.PREVIEW)
@@ -1647,8 +1661,15 @@ public class AiTaskService {
             return validateVideoTask(request, resolvedModel).chargedCredits();
         }
         BigDecimal unitCost = resolvedModel.creditCost();
-        // 配置了分辨率价目表的图片模型按所选清晰度取价，未配置时沿用模型单价。
+        // 配置了按 Token 计费的图片模型按张数/分辨率/提示词/参考图估算预扣积分；否则按清晰度或单价按次计费。
         ImageBillingConfiguration imageBillingConfiguration = resolvedModel.imageBillingConfiguration();
+        if (TYPE_IMAGE.equals(request.taskType()) && imageBillingConfiguration != null && imageBillingConfiguration.isTokenBilling()) {
+            int count = imageCount(request.parameters());
+            int refCount = request.references() == null ? 0 : request.references().size();
+            int promptLength = request.prompt() == null ? 0 : request.prompt().trim().length();
+            return MediaTokenBillingSupport.estimateImagePreCharge(
+                    imageBillingConfiguration, imageResolution(request.parameters()), count, refCount, promptLength);
+        }
         if (TYPE_IMAGE.equals(request.taskType()) && imageBillingConfiguration != null
                 && imageBillingConfiguration.resolutionPrices() != null && !imageBillingConfiguration.resolutionPrices().isEmpty()) {
             String resolution = imageResolution(request.parameters());
@@ -1771,7 +1792,9 @@ public class AiTaskService {
             }
         }
         Integer effectiveMaximumDuration = configuration.effectiveMaximumDurationSeconds();
-        if ((!CREDIT_UNIT_GENERATION.equals(configuration.billingUnit()) && !CREDIT_UNIT_SECOND.equals(configuration.billingUnit()))
+        if ((!CREDIT_UNIT_GENERATION.equals(configuration.billingUnit())
+                && !CREDIT_UNIT_SECOND.equals(configuration.billingUnit())
+                && !CREDIT_UNIT_TOKEN.equals(configuration.billingUnit()))
                 || configuration.minimumDurationSeconds() == null || configuration.minimumDurationSeconds() < 1
                 || (effectiveMaximumDuration != null
                 && (effectiveMaximumDuration < 1 || effectiveMaximumDuration < configuration.minimumDurationSeconds()))) {
@@ -1794,11 +1817,92 @@ public class AiTaskService {
             throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.invalidVideoResolutionPrices"));
         }
         try {
-            BigDecimal chargedCredits = CREDIT_UNIT_SECOND.equals(configuration.billingUnit())
-                    ? CreditAmounts.multiply(unitPrice, seconds) : unitPrice;
+            BigDecimal chargedCredits = CREDIT_UNIT_TOKEN.equals(configuration.billingUnit())
+                    ? MediaTokenBillingSupport.estimateVideoPreCharge(configuration, unitPrice, resolution, seconds)
+                    : CREDIT_UNIT_SECOND.equals(configuration.billingUnit())
+                            ? CreditAmounts.multiply(unitPrice, seconds) : unitPrice;
             return new VideoBillingQuote(mode, resolution, configuration.billingUnit(), unitPrice, seconds, chargedCredits);
         } catch (ArithmeticException exception) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.generationCreditCalculationExceedsRange"));
+        }
+    }
+
+    /**
+     * 对启用按 Token 计费的图片/视频任务执行完成后多退少补结算，并在结果中写入 {@code tokenSettlement} 明细。
+     */
+    private Mono<JSONObject> settleMediaTokenBillingIfNeeded(AiGenerationTask task,
+                                                             AiTaskDtos.CreateAiTaskRequest request,
+                                                             ResolvedModel resolvedModel,
+                                                             JSONObject result) {
+        if (task == null || result == null || !isMediaTokenBilling(task.getTaskType(), resolvedModel)) {
+            return Mono.just(result);
+        }
+        BigDecimal preChargedCredits = readPreChargedCredits(task, request, resolvedModel);
+        MediaTokenBillingSupport.MediaTokenUsage usage = MediaTokenBillingSupport.readAttachedUsage(result);
+        boolean tokenEstimated = !usage.hasUsage();
+        BigDecimal actualCredits;
+        if (tokenEstimated) {
+            actualCredits = preChargedCredits;
+        } else if (TYPE_IMAGE.equals(task.getTaskType())) {
+            actualCredits = MediaTokenBillingSupport.calculateImageActualCredits(resolvedModel.imageBillingConfiguration(), usage);
+        } else {
+            String mode = VideoGenerationMode.defaultIfBlank(request.videoGenerationMode());
+            String resolution = videoResolution(request.parameters());
+            boolean hasVideoReference = request.videoReferences() != null && !request.videoReferences().isEmpty();
+            BigDecimal rate = resolvedModel.videoBillingConfiguration().resolveUnitPrice(mode, resolution, hasVideoReference);
+            if (rate == null) {
+                actualCredits = preChargedCredits;
+                tokenEstimated = true;
+            } else {
+                actualCredits = MediaTokenBillingSupport.calculateVideoActualCredits(rate, usage);
+            }
+        }
+        boolean finalTokenEstimated = tokenEstimated;
+        return creditService.settleMediaTaskTokenUsage(
+                        task.getUserId(), task.getId(), task.getTaskType(),
+                        request.generationSource(), resolvedModel.model(),
+                        preChargedCredits, actualCredits,
+                        usage.inputTokens(), usage.outputTokens(), finalTokenEstimated)
+                .map(settledCredits -> {
+                    Map<String, Object> settlement = new LinkedHashMap<>();
+                    settlement.put("preChargedCredits", CreditAmounts.text(preChargedCredits));
+                    settlement.put("actualCredits", CreditAmounts.text(settledCredits));
+                    settlement.put("deltaCredits", CreditAmounts.text(CreditAmounts.of(settledCredits.subtract(preChargedCredits))));
+                    settlement.put("inputTokens", usage.inputTokens());
+                    settlement.put("outputTokens", usage.outputTokens());
+                    settlement.put("totalTokens", usage.totalTokens());
+                    settlement.put("tokenEstimated", finalTokenEstimated);
+                    result.put("tokenSettlement", settlement);
+                    return result;
+                });
+    }
+
+    private static boolean isMediaTokenBilling(String taskType, ResolvedModel resolvedModel) {
+        if (resolvedModel == null) {
+            return false;
+        }
+        if (TYPE_IMAGE.equals(taskType)) {
+            return resolvedModel.imageBillingConfiguration() != null && resolvedModel.imageBillingConfiguration().isTokenBilling();
+        }
+        if (TYPE_VIDEO.equals(taskType)) {
+            return resolvedModel.videoBillingConfiguration() != null && resolvedModel.videoBillingConfiguration().isTokenBilling();
+        }
+        return false;
+    }
+
+    private BigDecimal readPreChargedCredits(AiGenerationTask task, AiTaskDtos.CreateAiTaskRequest request, ResolvedModel resolvedModel) {
+        try {
+            JSONObject snapshot = JSON.parseObject(task.getRequestData());
+            if (snapshot != null && snapshot.containsKey("chargedCredits")) {
+                return CreditAmounts.of(snapshot.getBigDecimal("chargedCredits"));
+            }
+        } catch (Exception ignored) {
+            // 忽略快照解析异常，回退按当前模型重算预扣额
+        }
+        try {
+            return CreditAmounts.of(calculateTaskCredits(request, resolvedModel));
+        } catch (Exception ignored) {
+            return BigDecimal.ZERO;
         }
     }
 
