@@ -1,4 +1,5 @@
 {
+    "localCoversOnly": "仅用本地封面",
     "failedToFetchPrompt": "获取提示词失败",
     "addedToMyAssets": "已加入我的资产",
     "creativeReference": "创作参考",
