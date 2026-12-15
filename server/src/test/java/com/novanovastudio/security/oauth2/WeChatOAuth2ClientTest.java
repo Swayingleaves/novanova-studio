@@ -42,6 +42,10 @@ class WeChatOAuth2ClientTest {
         assertTrue(uri.contains("response_type=code"));
         assertTrue(uri.contains("scope=snsapi_login"));
         assertTrue(uri.contains("state=state-wx"));
+        assertTrue(uri.contains("login_type=jssdk"));
+        assertTrue(uri.contains("self_redirect=false"));
+        assertTrue(uri.contains("stylelite=1"));
+        assertTrue(uri.contains("fast_login=0"));
         assertTrue(uri.endsWith("#wechat_redirect"));
         assertFalse(uri.contains("client_id="));
         assertFalse(uri.contains("code_challenge="));

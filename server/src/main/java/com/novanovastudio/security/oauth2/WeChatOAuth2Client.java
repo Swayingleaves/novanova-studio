@@ -66,6 +66,11 @@ public class WeChatOAuth2Client {
                 .queryParam("response_type", "code")
                 .queryParam("scope", encodeQueryValue(scopeValue))
                 .queryParam("state", encodeQueryValue(state))
+                // 微信网页内嵌扫码，确认后由顶层窗口处理回调，避免在二维码框内加载登录页。
+                .queryParam("login_type", "jssdk")
+                .queryParam("self_redirect", "false")
+                .queryParam("stylelite", "1")
+                .queryParam("fast_login", "0")
                 .fragment("wechat_redirect")
                 .build(true)
                 .toUriString();

@@ -4,7 +4,7 @@ import { useUserStore } from "../stores/use-user-store.ts";
 import { useTeamStore } from "../../team/stores/use-team-store.ts";
 import { finishLoginSpaceSelection, useTeamSwitcherStore } from "../../team/stores/use-team-switcher-store.ts";
 import { subscribeSessionNavigation } from "../../team/session-navigation.ts";
-import { consumeOAuth2Redirect, storeOAuth2Redirect } from "./oauth2-login.ts";
+import { consumeOAuth2Redirect, isWeChatTermsPending, storeOAuth2Redirect } from "./oauth2-login.ts";
 import { completeAuthentication } from "./complete-authentication.ts";
 import { getCurrentUserInfo, loginByAccount } from "../../../services/api/server.ts";
 
@@ -102,6 +102,21 @@ test("登录入口与完成流程只执行一次正确的空间导航", async (c
             completeAuthentication(session("existing-token"), "/team/team1/image");
             assert.deepEqual(destinations, [{ method: "replace", path: "/team/team1/image" }]);
             assert.equal(reloads, 0);
+        });
+        await context.test("微信扫码需确认协议，重新勾选、改选渠道或消费回调均清除标记", () => {
+            reset("/auth");
+            assert.equal(storeOAuth2Redirect("/video", true), true);
+            assert.equal(isWeChatTermsPending(), true);
+            assert.equal(storeOAuth2Redirect("/video", false), true);
+            assert.equal(isWeChatTermsPending(), false);
+            storeOAuth2Redirect("/video", true);
+            storeOAuth2Redirect("/image");
+            assert.equal(isWeChatTermsPending(), false);
+            assert.equal(consumeOAuth2Redirect(), "/image");
+            storeOAuth2Redirect("/video", true);
+            assert.equal(consumeOAuth2Redirect(), "/video");
+            assert.equal(isWeChatTermsPending(), false);
+            assert.equal(sessionValues.size, 0);
         });
         await context.test("OAuth 全局回调恢复团队目标，存储目标消费后立即清除", () => {
             reset("/team/team1/auth");

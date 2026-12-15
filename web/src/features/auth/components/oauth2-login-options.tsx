@@ -3,21 +3,24 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { App, Button, Divider, Skeleton, Tooltip } from "antd";
+import { useEffect, useState } from "react";
+import { App, Button, Divider, Spin, Tooltip } from "antd";
 import { LogIn } from "lucide-react";
 
 import { storeOAuth2Redirect } from "@/features/auth/lib/oauth2-login";
 import { oauth2ProviderIconPath } from "@/features/auth/lib/oauth2-provider-icons";
-import { listOAuth2Providers, prepareOAuth2Authorization, type OAuth2ProviderInfo } from "@/services/api/server";
+import { TermsDialog } from "./terms-dialog";
+import { prepareOAuth2Authorization, type OAuth2ProviderInfo } from "@/services/api/server";
 
 type OAuth2LoginOptionsProps = {
     /** OAuth2登录成功后的站内跳转目标 */
     redirectPath?: string;
     /** 首次第三方登录时使用的邀请码 */
     invitationCode?: string;
-    /** 发起第三方登录前的前置校验（如服务协议勾选） */
-    onBeforeLogin?: () => boolean;
+    providers: OAuth2ProviderInfo[];
+    agreedToTerms: boolean;
+    onAgree: () => void;
+    onWeChat: () => void;
 };
 
 const PROVIDER_DISPLAY_ORDER: Record<string, number> = {
@@ -27,23 +30,22 @@ const PROVIDER_DISPLAY_ORDER: Record<string, number> = {
     wechat: 3,
 };
 
-export function OAuth2LoginOptions({ redirectPath, invitationCode, onBeforeLogin }: OAuth2LoginOptionsProps) {
+export function OAuth2LoginOptions({ redirectPath, invitationCode, providers: availableProviders, agreedToTerms, onAgree, onWeChat }: OAuth2LoginOptionsProps) {
     const translate = useTranslation();
     const { message } = App.useApp();
     const [preparingProviderId, setPreparingProviderId] = useState("");
-    const providerQuery = useQuery({
-        queryKey: ["oauth2Providers"],
-        queryFn: listOAuth2Providers,
-        staleTime: 5 * 60 * 1000,
-    });
-    const providers = [...(providerQuery.data?.providers || [])]
+    const [pendingProvider, setPendingProvider] = useState<OAuth2ProviderInfo | null>(null);
+    const providers = [...availableProviders]
         .sort((left, right) => (PROVIDER_DISPLAY_ORDER[left.providerId] ?? Number.MAX_SAFE_INTEGER)
             - (PROVIDER_DISPLAY_ORDER[right.providerId] ?? Number.MAX_SAFE_INTEGER));
     const iconProviders = providers.filter((provider) => Boolean(oauth2ProviderIconPath(provider.providerId)));
     const customProviders = providers.filter((provider) => !oauth2ProviderIconPath(provider.providerId));
 
     const startLogin = async (provider: OAuth2ProviderInfo) => {
-        if (onBeforeLogin && !onBeforeLogin()) return;
+        if (provider.providerId === "wechat") {
+            onWeChat();
+            return;
+        }
         if (!storeOAuth2Redirect(redirectPath)) {
             message.error(translate("auth.sessionStorageUnavailableCannotStartSignIn"));
             return;
@@ -58,21 +60,25 @@ export function OAuth2LoginOptions({ redirectPath, invitationCode, onBeforeLogin
         }
     };
 
-    if (providerQuery.isPending) {
-        return (
-            <OAuth2LoginSection>
-                <div className="flex items-center justify-center gap-4" aria-label={translate("auth.loadingSignInOptions")}>
-                    <Skeleton.Button active className="h-11! w-11! min-w-0! rounded-full!" />
-                    <Skeleton.Button active className="h-11! w-11! min-w-0! rounded-full!" />
-                    <Skeleton.Button active className="h-11! w-11! min-w-0! rounded-full!" />
-                </div>
-            </OAuth2LoginSection>
-        );
-    }
+    const selectProvider = (provider: OAuth2ProviderInfo) => {
+        if (agreedToTerms) void startLogin(provider);
+        else setPendingProvider(provider);
+    };
 
     if (providers.length) {
         return (
             <OAuth2LoginSection>
+                <TermsDialog
+                    open={Boolean(pendingProvider)}
+                    providerName={pendingProvider?.displayName}
+                    onClose={() => setPendingProvider(null)}
+                    onAgree={() => {
+                        if (!pendingProvider) return;
+                        setPendingProvider(null);
+                        onAgree();
+                        void startLogin(pendingProvider);
+                    }}
+                />
                 <div className="space-y-3">
                     {iconProviders.length ? (
                         <div className="flex flex-wrap items-center justify-center gap-4">
@@ -89,7 +95,7 @@ export function OAuth2LoginOptions({ redirectPath, invitationCode, onBeforeLogin
                                             icon={isLoading ? undefined : <img src={iconPath} alt="" aria-hidden="true" className="size-6 shrink-0" />}
                                             loading={isLoading}
                                             disabled={Boolean(preparingProviderId)}
-                                            onClick={() => void startLogin(provider)}
+                                            onClick={() => selectProvider(provider)}
                                         />
                                     </Tooltip>
                                 );
@@ -107,7 +113,7 @@ export function OAuth2LoginOptions({ redirectPath, invitationCode, onBeforeLogin
                                     icon={<LogIn className="size-4" aria-hidden="true" />}
                                     loading={preparingProviderId === provider.providerId}
                                     disabled={Boolean(preparingProviderId)}
-                                    onClick={() => void startLogin(provider)}
+                                    onClick={() => selectProvider(provider)}
                                 >
                                     <span className="max-w-[140px] truncate">{provider.displayName}</span>
                                 </Button>
@@ -119,7 +125,46 @@ export function OAuth2LoginOptions({ redirectPath, invitationCode, onBeforeLogin
         );
     }
 
-    return providerQuery.isError ? <OAuth2LoginSection><div className="text-center text-sm text-[var(--studio-muted)]">{translate("auth.thirdPartySignInUnavailable")}</div></OAuth2LoginSection> : null;
+    return null;
+}
+
+/** 内嵌微信官方扫码页，切回密码登录时销毁该次授权，重新进入时获取新的授权状态。 */
+export function WeChatLogin({ invitationCode, redirectPath, agreedToTerms }: Pick<OAuth2LoginOptionsProps, "invitationCode" | "redirectPath" | "agreedToTerms">) {
+    const translate = useTranslation();
+    const [storageReady, setStorageReady] = useState<boolean | null>(null);
+    useEffect(() => {
+        setStorageReady(storeOAuth2Redirect(redirectPath, !agreedToTerms));
+    }, [redirectPath, agreedToTerms]);
+    const authorization = useQuery({
+        queryKey: ["weChatAuthorization", invitationCode],
+        queryFn: () => prepareOAuth2Authorization("wechat", invitationCode),
+        enabled: storageReady === true,
+        gcTime: 0,
+        staleTime: Infinity,
+        retry: false,
+    });
+    return (
+        <div className="mb-3 text-center">
+            <div className="grid min-h-[320px] place-items-center">
+                {storageReady === false ? <p role="alert">{translate("auth.sessionStorageUnavailableCannotStartSignIn")}</p>
+                    : storageReady === null || authorization.isFetching ? <Spin />
+                    : authorization.isError ? <p role="alert">{authorization.error.message || translate("auth.failedToPrepareAuthorization")}</p>
+                    : authorization.data ? (
+                        // 保留微信组件的完整视口，按比例缩放以适应窄屏登录卡片。
+                        <div className="relative h-[320px] w-full">
+                            <iframe
+                                title={translate("auth.weChatSignIn")}
+                                src={authorization.data.authorizationPath}
+                                className="absolute left-1/2 top-0 h-[400px] w-[300px] max-w-none origin-top -translate-x-1/2 scale-80 border-0"
+                            />
+                        </div>
+                    ) : null}
+            </div>
+            <Button type="link" size="small" disabled={!storageReady || authorization.isFetching} onClick={() => void authorization.refetch()}>
+                {translate("auth.refreshWeChatCode")}
+            </Button>
+        </div>
+    );
 }
 
 function OAuth2LoginSection({ children }: { children: ReactNode }) {

@@ -1,6 +1,7 @@
 "use client";
 
-import { Modal } from "antd";
+import { Checkbox, Modal } from "antd";
+import { useTranslation } from "@/features/locale/use-translation";
 
 import { usePlatformBrand } from "@/features/team/use-space-brand";
 
@@ -9,6 +10,9 @@ type TermsDialogProps = {
     open: boolean;
     /** 关闭弹窗 */
     onClose: () => void;
+    /** 从第三方登录打开时，勾选即继续该渠道的授权。 */
+    onAgree?: () => void;
+    providerName?: string;
 };
 
 /** 生效日期，协议内容调整时同步更新。 */
@@ -118,12 +122,20 @@ function buildTermsSections(brandName: string): Array<{ title: string; paragraph
 }
 
 /** 服务协议弹窗：登录与注册共用的条款展示。 */
-export function TermsDialog({ open, onClose }: TermsDialogProps) {
+export function TermsDialog({ open, onClose, onAgree, providerName }: TermsDialogProps) {
+    const translate = useTranslation();
     const platformBrand = usePlatformBrand();
     const sections = buildTermsSections(platformBrand.name);
+    const footer = onAgree && providerName ? (
+        <div className="border-t border-[var(--studio-line)] pt-3 text-left">
+            <Checkbox checked={false} onChange={(event) => { if (event.target.checked) onAgree(); }}>
+                {translate("auth.agreeAndContinueWith", { value0: platformBrand.name, value1: providerName })}
+            </Checkbox>
+        </div>
+    ) : null;
 
     return (
-        <Modal open={open} onCancel={onClose} footer={null} width={640} centered title={`${platformBrand.name} 服务协议`} styles={{ body: { maxHeight: "62vh", overflowY: "auto" } }}>
+        <Modal open={open} onCancel={onClose} footer={footer} destroyOnHidden width={640} centered title={`${platformBrand.name} 服务协议`} styles={{ body: { maxHeight: "62vh", overflowY: "auto" } }}>
             <p className="mb-4 text-xs text-[var(--studio-muted)]">生效日期：{TERMS_EFFECTIVE_DATE}</p>
             <div className="space-y-4 text-[13px] leading-relaxed text-[var(--studio-text)]">
                 {sections.map((section) => (
