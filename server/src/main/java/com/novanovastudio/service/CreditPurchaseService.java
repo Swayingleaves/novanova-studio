@@ -676,7 +676,8 @@ public class CreditPurchaseService {
                                                             : Mono.<CreditPurchaseRepository.Order>error(new BusinessException(ErrorCode.BUSINESS_ERROR, "平台积分账户不存在")))
                                                     .flatMap(claimedOrder -> settleClaimedOrder(claimedOrder)
                                                             .flatMap(balance -> purchaseRepository.markOrderPaid(claimedOrder.orderNo(), notification.paidAt())
-                                                                    .thenReturn(new SettlementResult(claimedOrder, true, balance))))))
+                                                                    .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "订单状态已变化，入账已回滚")))
+                                                                    .map(paid -> new SettlementResult(paid, true, balance))))))
                             .flatMap(result -> result.newlyPaid()
                                     ? publishSettlementSuccess(result, notification.providerTradeNo())
                                     : Mono.just(result));

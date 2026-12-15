@@ -501,16 +501,19 @@ public class CreditPurchaseRepository {
      *
      * @param orderNo String 平台订单号
      * @param paidAt OffsetDateTime 支付完成时间
-     * @return Mono<Void> 更新完成信号
+     * @return 已入账的订单，包含本次结算后的首充赠送和支付时间
      */
-    public Mono<Void> markOrderPaid(String orderNo, OffsetDateTime paidAt) {
+    public Mono<Order> markOrderPaid(String orderNo, OffsetDateTime paidAt) {
         return databaseClient.sql("""
                 UPDATE credit_purchase_orders
                 SET status = 'paid', paid_at = :paidAt, updated_at = CURRENT_TIMESTAMP
                 WHERE order_no = :orderNo AND status = 'processing'
+                RETURNING id, order_no, user_id, product_id, credits, price_amount, wallet_team_id, payment_method, status,
+                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits,
+                    product_type, image_pass_product_id, product_name
                 """)
                 .bind("orderNo", orderNo).bind("paidAt", paidAt)
-                .fetch().rowsUpdated().then();
+                .map((row, metadata) -> order(row)).one();
     }
 
     /**
