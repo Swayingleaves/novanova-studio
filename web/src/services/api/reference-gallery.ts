@@ -101,6 +101,11 @@ export function deleteReferenceGalleryItem(id: string) {
     return serverPost<string>("/referenceGallery/deleteItem", { id });
 }
 
+/** 按图库条目获取附件链接，浏览者无需拥有上传者的媒体文件。 */
+export function getReferenceGalleryDownloadUrl(id: string) {
+    return serverGet<string>(`/referenceGallery/getDownloadUrl?id=${encodeURIComponent(id)}`);
+}
+
 /** 读取参考图在指定模式下的缩略图与原图地址（姿势库支持切换深度图）。 */
 export function resolveReferenceDisplayUrls(item: ReferenceGalleryItem, useDepth = false): { thumb: string; image: string; isDepth: boolean } {
     if (useDepth && item.metadata) {

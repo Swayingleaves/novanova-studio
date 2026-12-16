@@ -56,6 +56,17 @@ public class ReferenceGalleryController {
     }
 
     /**
+     * 为已发布的参考图获取附件下载地址。
+     *
+     * @param id 参考图条目标识
+     * @return 新签发的下载地址
+     */
+    @GetMapping("/referenceGallery/getDownloadUrl")
+    public Mono<ApiResponse<String>> getDownloadUrl(@RequestParam String id) {
+        return referenceGalleryService.getDownloadUrl(id).map(ApiResponse::ok);
+    }
+
+    /**
      * 管理员新增参考图条目。
      *
      * @param request 新增参考图请求

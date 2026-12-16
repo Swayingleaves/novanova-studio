@@ -14,6 +14,7 @@ import {
     createReferenceGalleryItem,
     deleteReferenceGalleryItem,
     findReferenceLibraryMeta,
+    getReferenceGalleryDownloadUrl,
     listReferenceGalleryItems,
     resolveReferenceDisplayUrls,
     resolveReferenceImageForInsert,
@@ -57,6 +58,7 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
     const [deletingItem, setDeletingItem] = useState<ReferenceGalleryItem | null>(null);
     const [createOpen, setCreateOpen] = useState(false);
     const [savingAssetId, setSavingAssetId] = useState<string | null>(null);
+    const [downloading, setDownloading] = useState(false);
 
     /* 非法子库路径自动重定向到动作姿势库 */
     useEffect(() => {
@@ -176,14 +178,22 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
         }
     };
 
-    const handleDownload = (item: ReferenceGalleryItem) => {
-        const { image } = resolveReferenceDisplayUrls(item, useDepth);
-        const anchor = document.createElement("a");
-        anchor.href = image;
-        anchor.download = `${item.title || item.id}${useDepth ? "_depth" : ""}`;
-        anchor.target = "_blank";
-        anchor.rel = "noopener noreferrer";
-        anchor.click();
+    const handleDownload = async (item: ReferenceGalleryItem) => {
+        const { image, isDepth } = resolveReferenceDisplayUrls(item, useDepth);
+        const uploaded = !item.builtin && !isDepth && typeof item.metadata?.storageKey === "string" && item.metadata.storageKey.trim();
+        setDownloading(true);
+        try {
+            const anchor = document.createElement("a");
+            anchor.href = uploaded ? await getReferenceGalleryDownloadUrl(item.id) : image;
+            anchor.download = `${item.title || item.id}${isDepth ? "_depth" : ""}`;
+            if (!uploaded) anchor.target = "_blank";
+            anchor.rel = "noopener noreferrer";
+            anchor.click();
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : translate("storage.fileAccessFailed"));
+        } finally {
+            setDownloading(false);
+        }
     };
 
     const handleConfirmDelete = async () => {
@@ -552,7 +562,7 @@ export default function ReferenceGalleryPage({ params }: { params: Promise<{ cat
                                         {translate("assets.copyKeywords")}
                                     </Button>
                                 ) : null}
-                                <Button icon={<Download className="size-4" />} onClick={() => handleDownload(previewItem)}>
+                                <Button icon={<Download className="size-4" />} loading={downloading} onClick={() => void handleDownload(previewItem)}>
                                     {translate("assets.download")}
                                 </Button>
                                 {isAdmin && previewItem.owner ? (
