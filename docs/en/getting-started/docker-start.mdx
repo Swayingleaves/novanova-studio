@@ -184,7 +184,6 @@ The repository's `nginx/default.conf` already contains these proxy rules. Every 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `NGINX_CONFIG_DIRECTORY` | `./nginx` | Site config directory, mounted read-only |
-| `NGINX_LOG_DIRECTORY` | `./logs/nginx` | Nginx log directory, mounted read-write |
 | `NGINX_STATIC_DIRECTORY` | `./volume/nginx_static` | Static asset directory, mounted read-only |
 | `NGINX_SSL_DIRECTORY` | `./volume/nginx_ssl` | Certificate directory, mounted read-only |
 
@@ -198,9 +197,9 @@ curl http://127.0.0.1:8080/api/v1/health # expect {"code":200,"data":"OK"}
 docker compose logs -f server            # follow the server log
 ```
 
-Use `docker compose logs --tail 200 -f web redis postgres` to follow Web, Redis and PostgreSQL logs. Docker rotates each container’s logs at `50m` and keeps up to 10 files, removing the oldest first. Retention time depends on log volume. Before recreating containers, export any logs you need with `docker compose logs --timestamps web redis postgres > studio.log`.
+Use `docker compose logs --tail 200 -f nginx web redis postgres` to follow Nginx, Web, Redis and PostgreSQL logs (`server` stdout is also managed by Docker). Docker rotates each container’s logs at `50m` and keeps up to 10 files, removing the oldest first. Retention time depends on log volume. Before recreating containers, export any logs you need with `docker compose logs --timestamps nginx web redis postgres > studio.log`.
 
-Recreate existing containers to apply the new configuration. Archive and clean up the old `logs/web/`, `logs/redis/` and `logs/postgres/` directories separately. Server and Nginx logs still default to `logs/server/` and `logs/nginx/`.
+Recreate existing containers to apply the new configuration. Archive and clean up the old `logs/nginx/`, `logs/web/`, `logs/redis/` and `logs/postgres/` directories separately. Only server file logs remain under `logs/server/` (rotated at `50MB`, kept for `180` days, capped at `10GB` total).
 
 ## 7. First-time setup
 

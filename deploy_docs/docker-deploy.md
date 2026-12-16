@@ -58,7 +58,6 @@ Compose 中的 Nginx 容器会挂载以下宿主机目录，确保这些目录�
 | --- | --- | --- |
 | `NGINX_CONFIG_DIRECTORY` | `./nginx` | 生产配置档可设置为 `/etc/nginx/conf.d`。 |
 | `NGINX_STATIC_DIRECTORY` | `./volume/nginx_static`（样例） | 生产配置档可设置为 `/usr/share/nginx/html`。 |
-| `NGINX_LOG_DIRECTORY` | `./logs/nginx` | Nginx 日志目录。 |
 | `NGINX_SSL_DIRECTORY` | `./volume/nginx_ssl`（样例） | 生产配置档可设置为 `/etc/nginx/ssl`。 |
 
 ## 3. 构建并启动
@@ -127,19 +126,19 @@ docker compose up -d --build server web
 docker compose down
 ```
 
-### Web、Redis 和 PostgreSQL 的日志轮换
+### 容器与服务端日志轮换
 
-这三个服务将日志写到标准输出或标准错误，交给 [Docker 的 local 日志驱动](https://docs.docker.com/engine/logging/drivers/local/) 轮换。每个容器的单个文件达到 `50m` 时轮换，最多保留 10 个文件（含当前文件），超出后自动清理最旧的文件。按每个容器约 500 MB 的未压缩日志估算容量。保留时长取决于日志量，无法保证固定天数。需要调整时修改 `docker-compose.yml` 中的 `x-logging`。
+`nginx`（含本地 `nginx-local`）、`web`、`redis`、`postgres` 四个服务以及 `server` 的标准输出日志，均交给 [Docker 的 local 日志驱动](https://docs.docker.com/engine/logging/drivers/local/) 轮换。每个容器的单个文件达到 `50m` 时轮换，最多保留 10 个文件（含当前文件），超出后自动清理最旧的文件。按每个容器约 500 MB 的未压缩日志估算容量。保留时长取决于日志量，无法保证固定天数。需要调整时修改 `docker-compose.yml` 中的 `x-logging`。
 
 ```bash
 # 查看最近 200 行并持续跟踪
-docker compose logs --tail 200 -f web redis postgres
+docker compose logs --tail 200 -f nginx web redis postgres
 
 # 导出当前仍保留的日志，重建或删除容器前按需执行
-docker compose logs --no-color --timestamps web redis postgres > "studio-$(date +%Y%m%d-%H%M%S).log"
+docker compose logs --no-color --timestamps nginx web redis postgres > "studio-$(date +%Y%m%d-%H%M%S).log"
 ```
 
-已有部署需在完成备份恢复验证后，安排维护窗口运行 `docker compose up -d web redis postgres` 重建配置变化的容器。数据库连接会短暂中断，单独执行 `restart` 无法应用新日志配置。重建后用 `docker compose ps` 确认服务健康，再检查上述日志。旧的 `logs/web/`、`logs/redis/`、`logs/postgres/` 目录和手动导出的文件不会自动清理，请核对归档和保留期限后单独清理。服务端和 Nginx 仍沿用各自的日志目录与维护方式。
+已有部署需在完成备份恢复验证后，安排维护窗口运行 `docker compose up -d nginx web redis postgres server` 重建配置变化的容器。数据库连接会短暂中断，单独执行 `restart` 无法应用新日志配置。重建后用 `docker compose ps` 确认服务健康，再检查上述日志。旧的 `logs/nginx/`、`logs/web/`、`logs/redis/`、`logs/postgres/` 目录和手动导出的文件不会自动清理，请核对归档和保留期限后单独清理。服务端文件日志仍落在 `logs/server/`，由 Logback 按单文件 `50MB`、最多保留 `180` 天、总容量上限 `10GB` 自动轮换与清理。
 
 ## 7. 注意事项
 
