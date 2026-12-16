@@ -228,18 +228,18 @@ export function ModelPicker({
                         side="bottom"
                         sideOffset={6}
                         collisionPadding={12}
-                        className="z-[1200] w-[560px] max-w-[calc(100vw-24px)] overflow-hidden rounded-xl border border-border/70 bg-popover text-popover-foreground shadow-xl outline-none"
+                        className="z-[1200] w-[680px] max-w-[calc(100vw-24px)] overflow-hidden rounded-xl border border-border/70 bg-popover text-popover-foreground shadow-xl outline-none"
                         onPointerDown={(event) => event.stopPropagation()}
                         onMouseDown={(event) => event.stopPropagation()}
                         onWheel={(event) => event.stopPropagation()}
                     >
                         {leftGroups.length ? (
-                            <div className="flex flex-col">
-                                <div className="flex items-center justify-between border-b border-border/60 px-2.5 py-1.5">
+                            <div className="flex max-h-[min(480px,70dvh,var(--radix-popover-content-available-height))] flex-col">
+                                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1.5">
                                     <span className="text-xs text-muted-foreground">
                                         {groupMode === "model" ? "按模型系列聚合 · 选择渠道" : "按渠道聚合 · 选择模型"}
                                     </span>
-                                    <div className="inline-flex items-center rounded-md border border-border/60 bg-muted/40 p-0.5" role="group" aria-label="分组维度">
+                                    <div className="inline-flex shrink-0 items-center rounded-md border border-border/60 bg-muted/40 p-0.5" role="group" aria-label="分组维度">
                                         {(
                                             [
                                                 { mode: "channel", label: "按渠道" },
@@ -266,9 +266,9 @@ export function ModelPicker({
                                         })}
                                     </div>
                                 </div>
-                                <div className="flex h-80 max-h-[calc(100vh-72px)]">
+                                <div className="flex min-h-0 flex-col sm:flex-row">
                                     <div
-                                        className="w-40 shrink-0 overflow-y-auto border-r border-border/60 p-1.5 sm:w-44"
+                                        className="flex max-h-24 shrink-0 flex-wrap gap-1 overflow-y-auto border-b border-border/60 p-1.5 sm:block sm:max-h-none sm:w-40 sm:border-r sm:border-b-0"
                                         role="listbox"
                                         aria-label={groupMode === "model" ? "model-families" : "channels"}
                                     >
@@ -283,7 +283,7 @@ export function ModelPicker({
                                                     aria-selected={active}
                                                     title={group.label}
                                                     className={cn(
-                                                        "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm! transition-colors",
+                                                        "flex max-w-full cursor-pointer items-center justify-between gap-1 rounded-lg px-1.5 py-2 text-left text-sm! transition-colors sm:w-full",
                                                         active
                                                             ? "bg-accent font-medium text-accent-foreground!"
                                                             : "text-popover-foreground! hover:bg-accent/60",
@@ -291,7 +291,7 @@ export function ModelPicker({
                                                     onMouseEnter={() => setHoveredGroupId(group.id)}
                                                     onClick={() => setHoveredGroupId(group.id)}
                                                 >
-                                                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                                                    <span className="flex min-w-0 items-center gap-1">
                                                         {containsSelected ? <span className="size-1.5 shrink-0 rounded-full bg-[var(--studio-primary)]" /> : null}
                                                         {groupMode === "model" ? (
                                                             <span className={cn("model-picker-icon flex size-4 shrink-0 items-center justify-center rounded", group.monochrome && "model-picker-icon-monochrome")}>
@@ -302,11 +302,11 @@ export function ModelPicker({
                                                                 )}
                                                             </span>
                                                         ) : null}
-                                                        <span className="truncate">{group.label}</span>
+                                                        <span className="wrap-anywhere">{group.label}</span>
                                                     </span>
                                                     <span className="flex shrink-0 items-center gap-1 text-xs! text-muted-foreground!">
                                                         <span>{group.count}</span>
-                                                        <ChevronRight className="size-3.5 opacity-70" />
+                                                        <ChevronRight className="hidden size-3.5 opacity-70 sm:block" />
                                                     </span>
                                                 </button>
                                             );
@@ -337,21 +337,21 @@ export function ModelPicker({
                                                     )}
                                                     onClick={() => selectModel(model)}
                                                 >
-                                                    <span className="flex w-full min-w-0 items-center gap-2">
+                                                    <span className="flex w-full items-start gap-2">
                                                         <ModelIcon config={config} model={model} />
-                                                        {groupMode === "model" ? (
-                                                            <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-                                                                <span className="shrink-0 truncate text-sm! font-medium">{channelName}</span>
-                                                                <span className="min-w-0 truncate text-xs! text-muted-foreground!" title={modelText}>
-                                                                    · {modelText}
-                                                                </span>
-                                                            </span>
-                                                        ) : (
-                                                            <span className="min-w-0 flex-1 truncate text-sm! font-medium">{modelText}</span>
-                                                        )}
+                                                        <span className="min-w-0 flex-1 text-sm! font-medium wrap-anywhere" title={channelName || modelText}>
+                                                            {channelName || modelText}
+                                                        </span>
+                                                        {selected ? <Check className="mt-0.5 size-4 shrink-0 text-[var(--studio-primary)]" /> : null}
+                                                    </span>
+                                                    {channelName ? (
+                                                        <span className="mt-0.5 pl-7 text-sm! wrap-anywhere" title={modelText}>
+                                                            {modelText}
+                                                        </span>
+                                                    ) : null}
+                                                    <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 pl-7 empty:hidden">
                                                         {price ? <ModelPriceBadge price={price} /> : null}
                                                         <ModelSuccessRateIndicator stats={config.modelSuccessRateStats?.[model.trim()]} />
-                                                        {selected ? <Check className="size-4 shrink-0 text-[var(--studio-primary)]" /> : null}
                                                     </span>
                                                     {specs ? <ModelSpecsBadges specs={specs} /> : null}
                                                     {description ? (
@@ -397,7 +397,7 @@ function ModelPriceBadge({ price }: { price: ModelOptionPriceBadge }) {
         <span
             title={price.title}
             className={cn(
-                "inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11px]! font-medium leading-none tabular-nums",
+                "inline-flex max-w-full items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11px]! font-medium leading-none tabular-nums wrap-anywhere",
                 price.isFree
                     ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
                     : "bg-[var(--studio-surface-raised)] text-[var(--studio-muted)]",
