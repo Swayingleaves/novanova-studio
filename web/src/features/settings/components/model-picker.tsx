@@ -2,7 +2,7 @@
 import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AudioLines, Check, ChevronDown, ChevronRight, Clapperboard, Clock, Image as ImageIcon, Layers, Maximize2, Video, Zap } from "lucide-react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { App } from "antd";
@@ -38,6 +38,7 @@ import type { ModelSuccessRateStats } from "@/services/api/server";
 import { MODEL_ICON_MONOCHROME_KEYS, isMonochromeModelIcon, resolveModelIcon, resolveModelIconByKey } from "./model-icon";
 
 const MODEL_PICKER_OPEN_EVENT = "model-picker-open";
+const GROUP_HOVER_DELAY_MS = 150;
 const MODEL_PICKER_GROUP_BY_STORAGE_KEY = "novanova:model-picker-group-by";
 
 function readSavedGroupMode(): ModelPickerGroupMode {
@@ -107,6 +108,7 @@ export function ModelPicker({
     const [open, setOpen] = useState(false);
     const [groupMode, setGroupMode] = useState<ModelPickerGroupMode>(() => readSavedGroupMode());
     const [hoveredGroupId, setHoveredGroupId] = useState<string | null>(null);
+    const groupHoverTimer = useRef<number | undefined>(undefined);
     const current = value || "";
     const options = useMemo(() => createModelOptions(config, capability, value, modelOptions), [capability, config, modelOptions, value, translate.locale]);
     const channelGroups = useMemo(
@@ -163,6 +165,18 @@ export function ModelPicker({
         window.addEventListener(MODEL_PICKER_OPEN_EVENT, closeWhenOtherPickerOpens);
         return () => window.removeEventListener(MODEL_PICKER_OPEN_EVENT, closeWhenOtherPickerOpens);
     }, [pickerId]);
+
+    const cancelGroupHover = () => window.clearTimeout(groupHoverTimer.current);
+
+    useEffect(() => cancelGroupHover, [open, groupMode]);
+
+    // 移向右侧列表时可能斜穿其他分组，只有在目标分组停留后才切换。
+    const scheduleGroupHover = (groupId: string) => {
+        cancelGroupHover();
+        if (groupId !== activeGroupId) {
+            groupHoverTimer.current = window.setTimeout(() => setHoveredGroupId(groupId), GROUP_HOVER_DELAY_MS);
+        }
+    };
 
     const handleOpenChange = (nextOpen: boolean) => {
         if (nextOpen && !options.length) {
@@ -234,7 +248,7 @@ export function ModelPicker({
                         onWheel={(event) => event.stopPropagation()}
                     >
                         {leftGroups.length ? (
-                            <div className="flex max-h-[min(480px,70dvh,var(--radix-popover-content-available-height))] flex-col">
+                            <div className="flex h-[min(480px,70dvh,var(--radix-popover-content-available-height))] flex-col">
                                 <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1.5">
                                     <span className="text-xs text-muted-foreground">
                                         {groupMode === "model" ? "按模型系列聚合 · 选择渠道" : "按渠道聚合 · 选择模型"}
@@ -266,7 +280,7 @@ export function ModelPicker({
                                         })}
                                     </div>
                                 </div>
-                                <div className="flex min-h-0 flex-col sm:flex-row">
+                                <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
                                     <div
                                         className="flex max-h-24 shrink-0 flex-wrap gap-1 overflow-y-auto border-b border-border/60 p-1.5 sm:block sm:max-h-none sm:w-40 sm:border-r sm:border-b-0"
                                         role="listbox"
@@ -283,13 +297,19 @@ export function ModelPicker({
                                                     aria-selected={active}
                                                     title={group.label}
                                                     className={cn(
-                                                        "flex max-w-full cursor-pointer items-center justify-between gap-1 rounded-lg px-1.5 py-2 text-left text-sm! transition-colors sm:w-full",
+                                                        "flex max-w-full cursor-pointer items-center justify-between gap-1 rounded-lg px-1.5 py-2 text-left text-sm! font-medium transition-colors sm:w-full",
                                                         active
-                                                            ? "bg-accent font-medium text-accent-foreground!"
+                                                            ? "bg-accent text-accent-foreground!"
                                                             : "text-popover-foreground! hover:bg-accent/60",
                                                     )}
-                                                    onMouseEnter={() => setHoveredGroupId(group.id)}
-                                                    onClick={() => setHoveredGroupId(group.id)}
+                                                    onPointerEnter={(event) => {
+                                                        if (event.pointerType === "mouse") scheduleGroupHover(group.id);
+                                                    }}
+                                                    onPointerLeave={cancelGroupHover}
+                                                    onClick={() => {
+                                                        cancelGroupHover();
+                                                        setHoveredGroupId(group.id);
+                                                    }}
                                                 >
                                                     <span className="flex min-w-0 items-center gap-1">
                                                         {containsSelected ? <span className="size-1.5 shrink-0 rounded-full bg-[var(--studio-primary)]" /> : null}
@@ -312,7 +332,7 @@ export function ModelPicker({
                                             );
                                         })}
                                     </div>
-                                    <div className="min-w-0 flex-1 overflow-y-auto p-1.5" role="listbox" aria-label="models">
+                                    <div key={activeGroupId} className="min-w-0 flex-1 overflow-y-auto p-1.5" role="listbox" aria-label="models">
                                         {activeGroup?.models.map((model) => {
                                             const selected = model === current;
                                             const description = config.modelDescriptions?.[model.trim()];
