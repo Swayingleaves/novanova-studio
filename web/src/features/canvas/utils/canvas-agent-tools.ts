@@ -3,6 +3,7 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { nanoid } from "nanoid";
 
 import { getCanvasNodeTemplate } from "../constants";
+import { generationNodeSize } from "../domain/canvas-page-node";
 import type { CanvasGenerationMode, CanvasPoint } from "../types";
 import { IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
 import type { VideoGenerationMode } from "@/features/settings/stores/use-config-store";
@@ -152,12 +153,14 @@ export function positionCanvasAgentAddNodeOps(ops: CanvasAgentOp[], canvasCenter
             positionedOperations.push(operation);
             continue;
         }
-        const template = getCanvasNodeTemplate(kind);
+        const template = (kind === "image" || kind === "video") && !operation.attributes?.content && !operation.width && !operation.height
+            ? generationNodeSize(kind, operation.attributes?.size)
+            : getCanvasNodeTemplate(kind);
         positionedOperations.push({
             ...operation,
             nodeType: kind,
-            x: typeof operation.x === "number" ? operation.x : canvasCenter.x - template.width / 2,
-            y: typeof operation.y === "number" ? operation.y : canvasCenter.y - template.height / 2,
+            x: operation.x ?? canvasCenter.x - (operation.width || template.width) / 2,
+            y: operation.y ?? canvasCenter.y - (operation.height || template.height) / 2,
         });
     }
     return positionedOperations;

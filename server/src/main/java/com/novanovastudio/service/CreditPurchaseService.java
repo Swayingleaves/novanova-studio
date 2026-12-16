@@ -245,8 +245,7 @@ public class CreditPurchaseService {
                                 String orderNo = createOrderNo();
                                 OffsetDateTime expiresAt = OffsetDateTime.now().plusMinutes(ORDER_EXPIRATION_MINUTES);
                                 return purchaseRepository.createImagePassOrder(
-                                                orderNo, userId, product.id(), product.name(),
-                                                product.bonusCredits(), product.priceAmount(), paymentMethod, expiresAt)
+                                                orderNo, userId, product, paymentMethod, expiresAt)
                                         .flatMap(order -> provider.createPayment(new PaymentProvider.PaymentOrder(
                                                         order.orderNo(), orderSubject(order), order.priceAmount(), order.expiresAt()))
                                                 .map(paymentUrl -> orderResponse(order, paymentUrl)));
@@ -302,6 +301,9 @@ public class CreditPurchaseService {
                     .map(result -> new CreditDtos.RevenueOverviewResponse(
                             moneyText(result.getT1().totalRevenue()),
                             result.getT1().orderCount(),
+                            result.getT1().baseCredits(),
+                            result.getT1().bonusCredits(),
+                            result.getT1().firstPurchaseBonusCredits(),
                             result.getT1().totalCredits(),
                             result.getT2(),
                             completeMonthlyRevenue(query.startDate(), query.endDate(), result.getT3())));
@@ -674,7 +676,8 @@ public class CreditPurchaseService {
                                                             : Mono.<CreditPurchaseRepository.Order>error(new BusinessException(ErrorCode.BUSINESS_ERROR, "平台积分账户不存在")))
                                                     .flatMap(claimedOrder -> settleClaimedOrder(claimedOrder)
                                                             .flatMap(balance -> purchaseRepository.markOrderPaid(claimedOrder.orderNo(), notification.paidAt())
-                                                                    .thenReturn(new SettlementResult(claimedOrder, true, balance))))))
+                                                                    .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "订单状态已变化，入账已回滚")))
+                                                                    .map(paid -> new SettlementResult(paid, true, balance))))))
                             .flatMap(result -> result.newlyPaid()
                                     ? publishSettlementSuccess(result, notification.providerTradeNo())
                                     : Mono.just(result));

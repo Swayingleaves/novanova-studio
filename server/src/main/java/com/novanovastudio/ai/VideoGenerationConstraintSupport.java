@@ -4,7 +4,6 @@ import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.dto.PersistenceDtos;
-import com.novanovastudio.dto.VideoBillingConfiguration;
 import com.novanovastudio.dto.VideoGenerationConstraints;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -44,20 +43,17 @@ public final class VideoGenerationConstraintSupport {
      * @param mode String 视频生成模式
      * @param constraints VideoGenerationConstraints 模式限制
      * @param capabilities List 模型能力
-     * @param billing VideoBillingConfiguration 计费配置
      * @throws BusinessException 配置缺失、数值无效或规则冲突时抛出
      */
-    public static void validateConfiguration(String mode, VideoGenerationConstraints constraints, List<String> capabilities,
-            VideoBillingConfiguration billing) {
-        boolean upscale = VideoGenerationMode.VIDEO_UPSCALE.equals(mode);
-        if (upscale) {
+    public static void validateConfiguration(String mode, VideoGenerationConstraints constraints, List<String> capabilities) {
+        boolean singleVideo = VideoGenerationMode.isSingleVideoOperation(mode);
+        if (singleVideo) {
             if (constraints == null || constraints.minimumDurationSeconds() == null || constraints.maximumDurationSeconds() == null) {
                 throw invalid("business.videoConstraintsIncomplete", mode);
             }
             if (constraints.minimumDurationSeconds() < 1 || constraints.maximumDurationSeconds() < constraints.minimumDurationSeconds()) {
                 throw invalid("business.videoConstraintsInvalid", mode);
             }
-            validateBillingDurationRange(mode, constraints, billing);
             return;
         }
         if (constraints == null || constraints.minimumDurationSeconds() == null || constraints.maximumDurationSeconds() == null
@@ -73,7 +69,6 @@ public final class VideoGenerationConstraintSupport {
                 || constraints.audioOutput() != null && !VideoAudioSupport.CONFIGURABLE.contains(constraints.audioOutput())) {
             throw invalid("business.videoConstraintsInvalid", mode);
         }
-        validateBillingDurationRange(mode, constraints, billing);
         boolean reference = VideoGenerationMode.REFERENCE_TO_VIDEO.equals(mode);
         if (VideoGenerationMode.TEXT_TO_VIDEO.equals(mode) && (constraints.minimumImageCount() != 0 || constraints.maximumImageCount() != 0)
                 || VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO.equals(mode) && (constraints.minimumImageCount() != 2 || constraints.maximumImageCount() != 2)
@@ -91,27 +86,10 @@ public final class VideoGenerationConstraintSupport {
     }
 
     /**
-     * 校验模式时长配置与计费时长区间的交集是否有效。
-     *
-     * @param mode        String 视频生成模式
-     * @param constraints VideoGenerationConstraints 模式限制
-     * @param billing     VideoBillingConfiguration 计费配置
-     */
-    private static void validateBillingDurationRange(String mode, VideoGenerationConstraints constraints, VideoBillingConfiguration billing) {
-        int billingMinimum = billing == null || billing.minimumDurationSeconds() == null ? 1 : billing.minimumDurationSeconds();
-        Integer billingMaximum = billing == null ? null : billing.effectiveMaximumDurationSeconds();
-        int effectiveMaximum = billingMaximum == null ? constraints.maximumDurationSeconds() : Math.min(billingMaximum, constraints.maximumDurationSeconds());
-        if (Math.max(billingMinimum, constraints.minimumDurationSeconds()) > effectiveMaximum) {
-            throw invalid("business.videoConstraintsBillingConflict", mode);
-        }
-    }
-
-    /**
      * 按完整配置检查实际任务参数及素材数量。
      * @param mode String 生成模式
      * @param group CustomModelGroupConfig 当前模式配置
      * @param capabilities List 模型能力
-     * @param billing VideoBillingConfiguration 计费配置
      * @param size String 所选比例
      * @param seconds int 时长秒数
      * @param images int 图片数量
@@ -120,18 +98,17 @@ public final class VideoGenerationConstraintSupport {
      * @throws BusinessException 参数不满足配置时抛出
      */
     public static void validateInput(String mode, PersistenceDtos.CustomModelGroupConfig group, List<String> capabilities,
-            VideoBillingConfiguration billing, String size, int seconds, int images, int videos, int audios) {
+            String size, int seconds, int images, int videos, int audios) {
         VideoGenerationConstraints constraints = group == null ? null : group.videoGenerationConstraints();
-        validateConfiguration(mode, constraints, capabilities, billing);
-        int minimum = Math.max(constraints.minimumDurationSeconds(), billing == null || billing.minimumDurationSeconds() == null ? 1 : billing.minimumDurationSeconds());
-        Integer billingMaximum = billing == null ? null : billing.effectiveMaximumDurationSeconds();
-        int maximum = billingMaximum == null ? constraints.maximumDurationSeconds() : Math.min(constraints.maximumDurationSeconds(), billingMaximum);
+        validateConfiguration(mode, constraints, capabilities);
+        int minimum = constraints.minimumDurationSeconds();
+        int maximum = constraints.maximumDurationSeconds();
         if (seconds < minimum || seconds > maximum) {
             throw invalid("business.videoConstraintDurationRange", minimum, maximum, seconds);
         }
-        if (VideoGenerationMode.VIDEO_UPSCALE.equals(mode)) {
+        if (VideoGenerationMode.isSingleVideoOperation(mode)) {
             if (images > 0 || audios > 0 || videos != 1) {
-                throw invalid("business.videoUpscaleRequiresExactlyOneVideo");
+                throw invalid(VideoGenerationMode.DEEP_MOTION_CAPTURE.equals(mode) ? "business.invalidMotionCapture" : "business.videoUpscaleRequiresExactlyOneVideo");
             }
             return;
         }

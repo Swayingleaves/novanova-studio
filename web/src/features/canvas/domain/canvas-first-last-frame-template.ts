@@ -1,8 +1,8 @@
 import { translateMessage as translate } from "@/features/locale/translate";
 
-import { CANVAS_BACKGROUND_LABEL_DEFAULT_FONT_SIZE, CANVAS_BACKGROUND_PADDING, getCanvasNodeTemplate, createBackgroundNode, createImageNode, createVideoNode } from "../constants.ts";
-import { applyCanvasNodeAttributes, updateCanvasNodeFrame } from "./canvas-node.ts";
-import { createBackgroundLabel, createCanvasConnection } from "./canvas-page-node.ts";
+import { CANVAS_BACKGROUND_LABEL_DEFAULT_FONT_SIZE, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKGROUND_PADDING, createBackgroundNode, createImageNode, createVideoNode } from "../constants.ts";
+import { applyCanvasNodeAttributes, updateCanvasNodeFrame, type CanvasNodeAttributes } from "./canvas-node.ts";
+import { createBackgroundLabel, createCanvasConnection, generationNodeSize } from "./canvas-page-node.ts";
 import type { CanvasConnection, CanvasNode, CanvasPoint } from "../types.ts";
 
 /** 说明放在成员数量角标下方，避免和左上角「N 个节点」重叠。 */
@@ -24,33 +24,35 @@ const VIDEO_GAP = 96;
  *
  * @param center 整组节点的中心，包含背景板和右侧视频节点
  * @param createId 为节点、说明和连线分配标识
+ * @param settings 先按各自的生成比例定位，再统一移动整个模板
  * @return 背景板、首帧、尾帧、视频节点，以及按首帧、尾帧顺序连到视频节点的连线
  */
-export function createFirstLastFrameVideoTemplate(center: CanvasPoint, createId: () => string): { nodes: CanvasNode[]; connections: CanvasConnection[] } {
-    const imageTemplate = getCanvasNodeTemplate("image");
-    const videoTemplate = getCanvasNodeTemplate("video");
-    const boardWidth = CANVAS_BACKGROUND_PADDING + imageTemplate.width + CANVAS_BACKGROUND_PADDING;
+export function createFirstLastFrameVideoTemplate(
+    center: CanvasPoint,
+    createId: () => string,
+    settings: { image?: CanvasNodeAttributes; video?: CanvasNodeAttributes; defaultSize?: string } = {},
+): { nodes: CanvasNode[]; connections: CanvasConnection[] } {
+    const imageTemplate = generationNodeSize("image", settings.image?.size || settings.defaultSize);
+    const videoTemplate = generationNodeSize("video", settings.video?.size || settings.defaultSize);
+    const boardWidth = Math.max(CANVAS_BACKGROUND_PADDING * 2 + imageTemplate.width, CANVAS_BACKGROUND_MIN_WIDTH);
     const boardHeight = IMAGE_TOP + imageTemplate.height + IMAGE_STACK_GAP + imageTemplate.height + CANVAS_BACKGROUND_PADDING;
-    const videoY = IMAGE_TOP + (imageTemplate.height + IMAGE_STACK_GAP + imageTemplate.height) / 2 - videoTemplate.height / 2;
+    const videoY = Math.max(0, IMAGE_TOP + imageTemplate.height + (IMAGE_STACK_GAP - videoTemplate.height) / 2);
     const groupWidth = boardWidth + VIDEO_GAP + videoTemplate.width;
     const groupHeight = Math.max(boardHeight, videoY + videoTemplate.height);
     const originX = center.x - groupWidth / 2;
     const originY = center.y - groupHeight / 2;
 
-    const firstFrame = createImageNode({
-        id: createId(),
-        title: translate("canvas.firstFrame"),
-        position: { x: originX + CANVAS_BACKGROUND_PADDING, y: originY + IMAGE_TOP },
-    });
-    const lastFrame = createImageNode({
-        id: createId(),
-        title: translate("canvas.lastFrame"),
-        position: { x: firstFrame.frame.position.x, y: firstFrame.frame.position.y + imageTemplate.height + IMAGE_STACK_GAP },
-    });
-    const video = applyCanvasNodeAttributes(createVideoNode({
+    const createFrame = (title: string, y: number) => {
+        const image = createImageNode({ id: createId(), title, position: { x: originX + (boardWidth - imageTemplate.width) / 2, y } });
+        return applyCanvasNodeAttributes(updateCanvasNodeFrame(image, imageTemplate), settings.image);
+    };
+    const firstFrame = createFrame(translate("canvas.firstFrame"), originY + IMAGE_TOP);
+    const lastFrame = createFrame(translate("canvas.lastFrame"), originY + IMAGE_TOP + imageTemplate.height + IMAGE_STACK_GAP);
+    const videoNode = createVideoNode({
         id: createId(),
         position: { x: originX + boardWidth + VIDEO_GAP, y: originY + videoY },
-    }), { videoGenerationMode: "first-last-frame-to-video" });
+    });
+    const video = applyCanvasNodeAttributes(updateCanvasNodeFrame(videoNode, videoTemplate), { ...settings.video, videoGenerationMode: "first-last-frame-to-video" });
     const board = updateCanvasNodeFrame(createBackgroundNode({
         id: createId(),
         position: { x: originX, y: originY },

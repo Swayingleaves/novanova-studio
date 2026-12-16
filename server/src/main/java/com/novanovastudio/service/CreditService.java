@@ -157,7 +157,7 @@ public class CreditService {
     }
 
     /**
-     * 按 Token 实时扣费（最多扣至余额归零，绝不扣出负余额）。
+     * 按 Token 实时扣费（允许欠费，后续充值抵扣）。
      *
      * @param userId Long 用户ID
      * @param modelConfigId String 模型配置标识
@@ -181,7 +181,7 @@ public class CreditService {
     }
 
     /**
-     * 按 Token 实时扣费（最多扣至可用余额 0）并记录或合并流水。
+     * 按 Token 实时扣费（允许欠费）并记录或合并流水。
      *
      * @param userId Long 用户ID
      * @param modelConfigId String 模型配置ID
@@ -206,20 +206,14 @@ public class CreditService {
             return Mono.just(BigDecimal.ZERO);
         }
         Mono<BigDecimal> tx = transactionalOperator.transactional(
-                creditGrantService.consumeUpToBalance(userId, normalizedBilled)
-                        .flatMap(result -> {
-                            BigDecimal deducted = CreditAmounts.of(result.deducted());
-                            if (deducted.compareTo(BigDecimal.ZERO) <= 0) {
-                                return Mono.just(BigDecimal.ZERO);
-                            }
-                            return creditRepository.createTokenChargeTransaction(
-                                            userId, billingReference, deducted.negate(), result.balanceAfter(),
-                                            reason, generationSource, modelName, modelConfigId,
-                                            inputTokens, outputTokens, cachedTokens, cacheWriteTokens, tokenEstimated)
-                                    .switchIfEmpty(Mono.error(new IllegalStateException("Token 扣费流水幂等冲突: " + billingReference)))
-                                    .thenReturn(deducted);
-                        }))
-                .defaultIfEmpty(BigDecimal.ZERO);
+                creditGrantService.consumeCreditsAllowNegative(userId, normalizedBilled)
+                        .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "积分账户不存在或已冻结，无法结算文本费用")))
+                        .flatMap(balance -> creditRepository.createTokenChargeTransaction(
+                                        userId, billingReference, normalizedBilled.negate(), balance,
+                                        reason, generationSource, modelName, modelConfigId,
+                                        inputTokens, outputTokens, cachedTokens, cacheWriteTokens, tokenEstimated)
+                                .switchIfEmpty(Mono.error(new IllegalStateException("文本扣费流水幂等冲突: " + billingReference)))
+                                .thenReturn(normalizedBilled)));
         return (modelConfigId != null && !modelConfigId.isBlank())
                 ? teamTaskScopeService.usingModel(modelConfigId, tx)
                 : tx;

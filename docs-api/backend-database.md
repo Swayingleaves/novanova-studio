@@ -185,10 +185,10 @@ OAuth2 第三方登录（Google、linux.do、抖音、微信）的启用状态�
 | 表 / 变更 | 作用 | 关键字段、约束与索引 |
 | --- | --- | --- |
 | `image_pass_products` | 生图畅享卡商品配置 | `name`、`description`、`price_amount`、`duration_days`、`daily_limit`、`allowed_models`（`JSONB` 允许模型数组，空数组不限）、`max_resolution`（`1K`/`2K`/`4K`/`8K`，为空不限）、`bonus_credits`（可选附赠积分）、`sort_order`、`enabled`；平台作用域 RLS |
-| `user_image_passes` | 用户持有的生图畅享卡 | 快照商品名称、每日上限、模型与分辨率范围；`status` 为 `active`/`expired`/`revoked`；`source` 为 `purchase`/`admin_grant`；部分唯一索引 `uk_user_image_passes_active_user(user_id) WHERE status = 'active'` 保证每名用户最多 1 张生效卡；同款复购顺延有效期，不同款未到期前拦截下单 |
+| `user_image_passes` | 用户持有的生图畅享卡 | 快照商品名称、每日上限、模型与分辨率范围；`status` 为 `active`/`expired`/`revoked`；`source` 为 `purchase`/`admin_grant`；按用户和左闭右开的生效区间排斥重叠。已支付的跨档订单从末张到期时起完整生效，未到开始时间显示为待生效，下单时仍拦截跨档换购 |
 | `user_image_pass_daily_usages` | 每日额度消耗统计 | `(pass_id, usage_date)` 唯一（`usage_date` 为北京时间 `Asia/Shanghai` 自然日），通过 `INSERT ... ON CONFLICT ... WHERE used_count + count <= daily_limit` 原子扣减 |
-| `image_pass_task_consumptions` | 生图任务扣减与退还幂等记录 | 主键 `task_id`，`status` 为 `consumed` 或 `refunded`，保证任务失败或未发往供应商取消时幂等退还当日张数 |
-| `credit_purchase_orders`（扩展） | 兼容多商品订单 | 新增 `product_type`（`credit`/`image_pass`）、`image_pass_product_id`、`product_name`；`product_id` 允许为空、`credits >= 0` 并校验与 `product_type` 一致；首充统计与抢占仅限 `product_type = 'credit'` |
+| `image_pass_task_consumptions` | 生图任务扣减与退还幂等记录 | 主键 `task_id`，`status` 为 `consumed` 或 `refunded`，保证任务失败或未发往供应商取消时幂等退还当日张数。重查成功从 refunded 原子恢复为 consumed，仅补记原卡原日，可能超过当日上限，不转扣积分 |
+| `credit_purchase_orders`（扩展） | 兼容多商品订单 | 新增 `product_type`（`credit`/`image_pass`）、`image_pass_product_id`、`product_name` 和下单时固定的 `image_pass_snapshot`（JSONB）。同款且每日额度、适用模型和分辨率一致时按快照天数续期，权益变化时另排完整时段；`product_id` 允许为空、`credits >= 0` 并校验与 `product_type` 一致；首充统计与抢占仅限 `product_type = 'credit'` |
 
 ## 邮件群发（V65、V66、V67、V126 / 社区版 V127）
 
@@ -405,6 +405,8 @@ flowchart TB
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
+| `trace_id` | `VARCHAR(32)` | 请求与异步任务共用的链路标识，重启恢复时沿用。 |
+| `origin_request_id` | `VARCHAR(128)` | 创建任务的原始请求标识，独立后台任务可为空。 |
 | `task_type` | `VARCHAR(20)` | 任务类型：`text`、`image`、`video`、`audio`。 |
 | `model_config_id` | `VARCHAR(64)` | 创建任务使用的全站模型配置业务 ID，用于任务恢复时进入正确的模型队列。 |
 | `provider_request_sent` | `BOOLEAN` | 图片、视频或音频生成请求是否已经发往供应商。发出后用户取消不退积分，默认 `false`。企业版 V86 / 社区版 V87。 |
@@ -527,6 +529,8 @@ COMMENT ON COLUMN generation_styles.category IS '风格分类';
 ```
 
 ### `skills`
+
+内置技能没有封面时按工作流标识或设定图名称写入站内 `/skill-covers/*.webp` 路径。保留用户技能及已有封面。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |

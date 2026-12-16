@@ -151,6 +151,24 @@ public class ImagePassRepository {
                 .one();
     }
 
+    /**
+     * 获取订单承诺的完整权益，禁止使用支付时的实时售价或权益。
+     *
+     * @param orderNo 平台订单号
+     * @param userId 下单用户标识
+     * @return 下单时的商品快照，缺失时为空
+     */
+    public Mono<Product> findOrderProduct(String orderNo, Long userId) {
+        return databaseClient.sql("""
+                SELECT image_pass_snapshot::text AS snapshot FROM credit_purchase_orders
+                WHERE order_no = :orderNo AND user_id = :userId AND product_type = 'image_pass'
+                  AND image_pass_snapshot IS NOT NULL
+                """)
+                .bind("orderNo", orderNo).bind("userId", userId)
+                .map((row, metadata) -> JSON.parseObject(row.get("snapshot", String.class), Product.class))
+                .one();
+    }
+
     /** 将指定用户已到期的 active 权益卡标记为 expired。 */
     public Mono<Void> markExpiredActivePasses(Long userId, OffsetDateTime now) {
         return databaseClient.sql("""
@@ -172,6 +190,7 @@ public class ImagePassRepository {
                        status, starts_at, expires_at, source, last_order_no, revoked_at, remark, created_at
                 FROM user_image_passes
                 WHERE user_id = :userId AND status = 'active'
+                  AND starts_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP
                 LIMIT 1
                 """)
                 .bind("userId", userId)
@@ -186,6 +205,29 @@ public class ImagePassRepository {
                        status, starts_at, expires_at, source, last_order_no, revoked_at, remark, created_at
                 FROM user_image_passes
                 WHERE user_id = :userId AND status = 'active'
+                  AND starts_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP
+                LIMIT 1
+                FOR UPDATE
+                """)
+                .bind("userId", userId)
+                .map((row, metadata) -> mapUserPass(row))
+                .one();
+    }
+
+    /**
+     * 锁定排期中最后到期的权益，供串行结算和管理员续期使用。
+     *
+     * @param userId 用户标识
+     * @return 包括待生效卡在内的最后一张未到期卡
+     */
+    public Mono<UserImagePass> findLastPassForUpdate(Long userId) {
+        return databaseClient.sql("""
+                SELECT id, user_id, product_id, product_name, daily_limit, allowed_models, max_resolution,
+                       status, starts_at, expires_at, source, last_order_no, revoked_at, remark, created_at
+                FROM user_image_passes
+                WHERE user_id = :userId AND status = 'active'
+                  AND expires_at > CURRENT_TIMESTAMP
+                ORDER BY expires_at DESC
                 LIMIT 1
                 FOR UPDATE
                 """)
@@ -343,6 +385,30 @@ public class ImagePassRepository {
                 .one();
     }
 
+    /**
+     * 原子恢复已退回的次数，跨天或额度已用完也仅记入原卡原日。
+     *
+     * @param taskId 原始任务标识
+     * @return 本次是否恢复了一笔已退款的畅享卡记录
+     */
+    public Mono<Boolean> restoreRefundedConsumption(String taskId) {
+        return databaseClient.sql("""
+                WITH restored AS (
+                    UPDATE image_pass_task_consumptions
+                    SET status = 'consumed', updated_at = CURRENT_TIMESTAMP
+                    WHERE task_id = :taskId AND status = 'refunded'
+                    RETURNING pass_id, user_id, usage_date, image_count
+                )
+                INSERT INTO user_image_pass_daily_usages(pass_id, user_id, usage_date, used_count)
+                SELECT pass_id, user_id, usage_date, image_count FROM restored
+                ON CONFLICT (pass_id, usage_date) DO UPDATE
+                SET used_count = user_image_pass_daily_usages.used_count + EXCLUDED.used_count,
+                    updated_at = CURRENT_TIMESTAMP
+                """)
+                .bind("taskId", taskId)
+                .fetch().rowsUpdated().map(count -> count > 0);
+    }
+
     /** 退回指定自然日已占用的生图张数（不低于 0）。 */
     public Mono<Void> decrementDailyUsage(Long passId, LocalDate usageDate, int count) {
         return databaseClient.sql("""
@@ -368,12 +434,13 @@ public class ImagePassRepository {
                        p.product_id, p.product_name, p.daily_limit,
                        COALESCE(d.used_count, 0) AS used_today,
                        p.allowed_models, p.max_resolution,
-                       CASE WHEN p.status = 'active' AND p.expires_at <= :now THEN 'expired' ELSE p.status END AS effective_status,
+                       CASE WHEN p.status = 'active' AND p.expires_at <= :now THEN 'expired'
+                            WHEN p.status = 'active' AND p.starts_at > :now THEN 'scheduled' ELSE p.status END AS effective_status,
                        p.starts_at, p.expires_at, p.source, p.last_order_no, p.remark, p.created_at
                 """);
         sql.append(adminPassFromWhere(userId, status, keyword));
         sql.append("""
-                ORDER BY CASE WHEN p.status = 'active' AND p.expires_at > :now THEN 0 ELSE 1 END ASC,
+                ORDER BY CASE WHEN p.status = 'active' AND p.starts_at <= :now AND p.expires_at > :now THEN 0 ELSE 1 END ASC,
                          p.created_at DESC, p.id DESC
                 LIMIT :limit OFFSET :offset
                 """);
@@ -425,7 +492,7 @@ public class ImagePassRepository {
     }
 
     private static boolean usesNowFilter(String status) {
-        return "active".equals(status) || "expired".equals(status);
+        return "active".equals(status) || "scheduled".equals(status) || "expired".equals(status);
     }
 
     private static String adminPassFromWhere(Long userId, String status, String keyword) {
@@ -439,7 +506,9 @@ public class ImagePassRepository {
             sb.append(" AND p.user_id = :userId\n");
         }
         if ("active".equals(status)) {
-            sb.append(" AND p.status = 'active' AND p.expires_at > :now\n");
+            sb.append(" AND p.status = 'active' AND p.starts_at <= :now AND p.expires_at > :now\n");
+        } else if ("scheduled".equals(status)) {
+            sb.append(" AND p.status = 'active' AND p.starts_at > :now\n");
         } else if ("expired".equals(status)) {
             sb.append(" AND (p.status = 'expired' OR (p.status = 'active' AND p.expires_at <= :now))\n");
         } else if ("revoked".equals(status)) {

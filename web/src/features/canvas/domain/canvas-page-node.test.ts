@@ -5,6 +5,8 @@ import { createBackgroundNode, createImageNode, createStoryboardNode, createText
 import { MINIMUM_CONTENT_NODE_DIMENSION } from "../utils/canvas-node-size.ts";
 import {
     applyCanvasNodeConfig,
+    generationNodeSize,
+    centeredNodeFrame,
     createCanvasConnection,
     findCanvasConnectionDropTarget,
     normalizeCanvasConnection,
@@ -400,4 +402,52 @@ test("批量图片全部结束后根节点汇总部分失败状态", () => {
     assert.equal(updatedRoot.execution.phase, "failed");
     assert.equal(updatedRoot.execution.progress, 100);
     assert.equal(updatedRoot.execution.errorMessage, "部分图片生成失败（成功 1/2）");
+});
+
+test("空媒体节点按配置和像素尺寸切换方向，保持中心并与生成占位框一致", () => {
+    const input = { id: "output", position: { x: 120, y: 30 } };
+    for (const original of [createImageNode(input), createVideoNode(input)]) {
+        const portrait = applyCanvasNodeConfig(original, {}, "9:16");
+        assert.equal(portrait.frame.width / portrait.frame.height, 9 / 16);
+        const landscape = applyCanvasNodeConfig(portrait, { size: "1280x720" }, "9:16");
+        assert.equal(landscape.frame.width / landscape.frame.height, 16 / 9);
+        const updated = applyCanvasNodeConfig(landscape, { size: "720 × 1280" });
+        assert.deepEqual(updated.frame, portrait.frame);
+        assert.deepEqual(updated.frame, centeredNodeFrame(original.frame, generationNodeSize(original.kind, "9:16")));
+        assert.deepEqual(applyCanvasNodeConfig(updated, { size: "auto" }).frame, updated.frame);
+        assert.deepEqual(applyCanvasNodeConfig(updated, { size: "0:16" }).frame, updated.frame);
+    }
+});
+
+test("复用旧节点生成和批量新增节点的比例一致，保留已经等比缩放的画框", () => {
+    const position = { x: 0, y: 0 };
+    for (const kind of ["image", "video"] as const) {
+        const size = generationNodeSize(kind, "9:16");
+        assert.deepEqual(generationNodeSize(kind, "720x1280", { position, width: 640, height: 360 }), size);
+        assert.deepEqual(generationNodeSize(kind, "9:16", { position, width: 270, height: 480 }), { width: 270, height: 480 });
+        assert.equal(size.width / size.height, 9 / 16);
+    }
+    assert.deepEqual(generationNodeSize("video", "720x1280"), { width: 354.375, height: 630 });
+});
+
+test("生成配置不改变已有视频、自由缩放或批次信息卡的布局", () => {
+    const input = { id: "node", position: { x: 20, y: 50 } };
+    const video = createVideoNode(input);
+    video.content.source = "video:stored";
+    const image = createImageNode(input);
+    image.frame.freeResize = true;
+    const batch = createImageNode(input);
+    batch.grouping.isRoot = true;
+    for (const node of [video, image, batch]) {
+        assert.deepEqual(applyCanvasNodeConfig(node, { size: "9:16" }).frame, node.frame);
+    }
+});
+
+test("设定图使用技能比例，优先于历史生图设置", () => {
+    const image = createImageNode({ id: "sheet", position: { x: 0, y: 0 } });
+    const updated = applyCanvasNodeConfig(image, {
+        settingGraph: { id: 1, name: "设定图", systemPrompt: "", targetType: "canvasSettingGraph", aspectRatio: "9:16" },
+        size: "16:9",
+    });
+    assert.equal(updated.frame.width / updated.frame.height, 9 / 16);
 });

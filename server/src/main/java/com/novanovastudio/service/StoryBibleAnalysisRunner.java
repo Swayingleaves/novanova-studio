@@ -106,7 +106,7 @@ public class StoryBibleAnalysisRunner {
     }
 
     /**
-     * 在原任务空间内执行业务，保留现有错误收尾与退款。
+     * 在原任务空间内执行业务，保留错误收尾与实际消耗。
      * @param jobId 任务标识
      * @return 执行完成信号
      */
@@ -544,7 +544,7 @@ public class StoryBibleAnalysisRunner {
     }
 
     /**
-     * 处理任务失败：不可恢复错误最终失败并全额退款，其余错误进入可重试状态。
+     * 处理任务失败：不可恢复错误最终失败，保留实际消耗，其余错误进入可重试状态。
      *
      * @param jobId String 任务标识
      * @param error Throwable 异常
@@ -962,7 +962,7 @@ public class StoryBibleAnalysisRunner {
         private InvalidQuickResultException(String message) { super(message); }
     }
 
-    /** 不可恢复的错误，最终失败并退款。 */
+    /** 不可恢复的错误，最终失败并保留实际消耗。 */
     private static final class FatalException extends RuntimeException {
         /**
          * 创建不可恢复错误。

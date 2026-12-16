@@ -3,13 +3,14 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Checkbox, Form, Input } from "antd";
+import { useQuery } from "@tanstack/react-query";
+import { App, Button, Checkbox, Form, Input, Spin } from "antd";
 import type { InputRef } from "antd";
 import { useRouter } from "@/shared/lib/team-navigation";
 
-import { loginByAccount, registerByEmail, sendEmailCode, ServerApiError } from "@/services/api/server";
+import { listOAuth2Providers, loginByAccount, registerByEmail, sendEmailCode, ServerApiError } from "@/services/api/server";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
-import { OAuth2LoginOptions } from "@/features/auth/components/oauth2-login-options";
+import { OAuth2LoginOptions, WeChatLogin } from "@/features/auth/components/oauth2-login-options";
 import { TermsDialog } from "@/features/auth/components/terms-dialog";
 import { completeAuthentication } from "@/features/auth/lib/complete-authentication";
 import { usePlatformBrand, useSpaceBrand } from "@/features/team/use-space-brand";
@@ -61,6 +62,16 @@ export function AuthForm({ onSuccess, redirectPath, invitationCode }: AuthFormPr
     const [codeSentToEmail, setCodeSentToEmail] = useState("");
     const [agreedToTerms, setAgreedToTerms] = useState(false);
     const [termsOpen, setTermsOpen] = useState(false);
+    const [usePassword, setUsePassword] = useState(false);
+    const providerQuery = useQuery({
+        queryKey: ["oauth2Providers"],
+        queryFn: listOAuth2Providers,
+        staleTime: 5 * 60 * 1000,
+    });
+    const providers = providerQuery.data?.providers ?? [];
+    const weChatEnabled = providers.some((provider) => provider.providerId === "wechat");
+    const showWeChat = weChatEnabled && !usePassword;
+    const agreement = <TermsAgreement checked={agreedToTerms} onChange={setAgreedToTerms} onOpenTerms={() => setTermsOpen(true)} />;
     const closeAuthModal = useUserStore((state) => state.closeAuthModal);
     const emailInputRef = useRef<InputRef>(null);
     const emailValue = Form.useWatch("email", form) as string | undefined;
@@ -235,30 +246,52 @@ export function AuthForm({ onSuccess, redirectPath, invitationCode }: AuthFormPr
         }}>
             <div className="auth-flip" data-step={step}>
                 <div className="auth-flip-face" data-face="credentials" aria-hidden={step !== "credentials"}>
-                    <Form.Item name="account" rules={[{ required: true, whitespace: true, message: translate("auth.enterAccount") }]}>
-                        <Input size="large" variant="filled" className="h-12!" aria-label={translate("auth.account")} autoComplete="username" placeholder={translate("auth.enterAccount")} onPressEnter={submitCredentials} />
-                    </Form.Item>
-                    <Form.Item name="password" rules={[{ required: true, message: translate("auth.enterAPassword") }]}>
-                        <Input.Password size="large" variant="filled" className="h-12!" aria-label={translate("auth.password")} autoComplete="current-password" placeholder={translate("auth.enterAPassword")} onPressEnter={submitCredentials} />
-                    </Form.Item>
-                    <div className="-mt-1 mb-3 flex justify-end">
-                        <Button type="link" className="min-h-9 px-0 text-xs" onClick={goToForgotPassword}>
-                            {translate("auth.forgotPassword")}</Button>
-                    </div>
-                    <TermsAgreement checked={agreedToTerms} onChange={setAgreedToTerms} onOpenTerms={() => setTermsOpen(true)} />
-                    <Button type="primary" size="large" block loading={submitting} className="h-12! font-medium" onClick={submitCredentials}>
-                        {translate("auth.signInOrSignUp")}</Button>
-                    {canResumeEmailStep ? (
-                        <p className="mt-3 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center text-xs leading-relaxed text-[var(--studio-muted)]">
-                            <span>{translate("auth.codeSentTo", { value0: codeSentToEmail })}</span>
-                            <button type="button" className="text-xs! text-[var(--studio-primary)]! hover:underline" onClick={() => setStep("email")}>
-                                {translate("auth.continueVerification")}
-                            </button>
-                        </p>
-                    ) : registrationEnabled ? (
-                        <p className="mt-3 text-center text-xs leading-relaxed text-[var(--studio-muted)]">{translate("auth.unregisteredAccountsAreCreatedAfterEmailVerification")}</p>
-                    ) : null}
-                    <OAuth2LoginOptions redirectPath={redirectPath} invitationCode={platformInvitationCode} onBeforeLogin={ensureTermsAgreed} />
+                    {providerQuery.isPending ? (
+                        <div className="grid min-h-64 place-items-center" aria-label={translate("auth.loadingSignInOptions")}><Spin /></div>
+                    ) : showWeChat ? (
+                        <>
+                            <WeChatLogin invitationCode={platformInvitationCode} redirectPath={redirectPath} agreedToTerms={agreedToTerms} />
+                            {agreement}
+                            <Button size="large" block className="mt-3! h-12!" onClick={() => setUsePassword(true)}>
+                                {translate("auth.passwordSignIn")}
+                            </Button>
+                        </>
+                    ) : (
+                        <>
+                            <Form.Item name="account" rules={[{ required: true, whitespace: true, message: translate("auth.enterAccount") }]}>
+                                <Input size="large" variant="filled" className="h-12!" aria-label={translate("auth.account")} autoComplete="username" placeholder={translate("auth.enterAccount")} onPressEnter={submitCredentials} />
+                            </Form.Item>
+                            <Form.Item name="password" rules={[{ required: true, message: translate("auth.enterAPassword") }]}>
+                                <Input.Password size="large" variant="filled" className="h-12!" aria-label={translate("auth.password")} autoComplete="current-password" placeholder={translate("auth.enterAPassword")} onPressEnter={submitCredentials} />
+                            </Form.Item>
+                            <div className="-mt-1 mb-3 flex justify-end">
+                                <Button type="link" className="min-h-9 px-0 text-xs" onClick={goToForgotPassword}>
+                                    {translate("auth.forgotPassword")}</Button>
+                            </div>
+                            {agreement}
+                            <Button type="primary" size="large" block loading={submitting} className="h-12! font-medium" onClick={submitCredentials}>
+                                {translate("auth.signInOrSignUp")}</Button>
+                            {canResumeEmailStep ? (
+                                <p className="mt-3 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center text-xs leading-relaxed text-[var(--studio-muted)]">
+                                    <span>{translate("auth.codeSentTo", { value0: codeSentToEmail })}</span>
+                                    <button type="button" className="text-xs! text-[var(--studio-primary)]! hover:underline" onClick={() => setStep("email")}>
+                                        {translate("auth.continueVerification")}
+                                    </button>
+                                </p>
+                            ) : registrationEnabled ? (
+                                <p className="mt-3 text-center text-xs leading-relaxed text-[var(--studio-muted)]">{translate("auth.unregisteredAccountsAreCreatedAfterEmailVerification")}</p>
+                            ) : null}
+                        </>
+                    )}
+                    {providerQuery.isError ? <p className="mt-4 text-center text-sm text-[var(--studio-muted)]">{translate("auth.thirdPartySignInUnavailable")}</p> : null}
+                    <OAuth2LoginOptions
+                        providers={showWeChat ? providers.filter((provider) => provider.providerId !== "wechat") : providers}
+                        redirectPath={redirectPath}
+                        invitationCode={platformInvitationCode}
+                        agreedToTerms={agreedToTerms}
+                        onAgree={() => setAgreedToTerms(true)}
+                        onWeChat={() => setUsePassword(false)}
+                    />
                 </div>
                 <div className="auth-flip-face" data-face="email" aria-hidden={step !== "email"}>
                     <p className="mb-3 text-[13px] leading-relaxed text-[var(--studio-muted)]">
@@ -279,7 +312,7 @@ export function AuthForm({ onSuccess, redirectPath, invitationCode }: AuthFormPr
                             </div>
                         </div>
                     </div>
-                    <TermsAgreement checked={agreedToTerms} onChange={setAgreedToTerms} onOpenTerms={() => setTermsOpen(true)} />
+                    {agreement}
                     <Button type="primary" size="large" block loading={submitting} className="mt-1 h-12! font-medium" onClick={submitRegistration}>
                         {translate("auth.signInOrSignUp")}</Button>
                     <Button type="link" block className="mt-1 min-h-9 text-xs" onClick={() => backToCredentials()}>

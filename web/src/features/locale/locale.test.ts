@@ -38,3 +38,13 @@ test("服务端没有浏览器对象时，显示选项也能使用请求语言�
     assert.match(translateMessage("appShell.resultUrlPrefixHint", undefined, "zh-cn"), /默认留空.*https:\/\//);
     assert.match(translateMessage("appShell.resultUrlPrefixHint", undefined, "en"), /blank by default.*https:\/\//);
 });
+
+test("深度动作捕捉说明和保存提示显示原视频占位符", () => {
+    for (const locale of ["zh-cn", "en"] as const) {
+        for (const key of ["appShell.captureDescription", "appShell.captureSettings"] as const) {
+            const message = translateMessage(key, undefined, locale);
+            assert.ok(message.includes("{{videoUrl}}"));
+            assert.ok(message.includes("AI"));
+        }
+    }
+});

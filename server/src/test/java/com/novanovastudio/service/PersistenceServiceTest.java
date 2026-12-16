@@ -1010,7 +1010,9 @@ class PersistenceServiceTest {
         for (String mode : List.of("text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video")) {
             int minimum = mode.equals("text-to-video") || mode.equals("reference-to-video") ? 0 : mode.equals("image-to-video") ? 1 : 2;
             int maximum = mode.equals("text-to-video") ? 0 : mode.equals("first-last-frame-to-video") ? 2 : 4;
-            var constraints = new VideoGenerationConstraints(2, 10, minimum, maximum, List.of("16:9", "auto"),
+            int minimumDuration = mode.equals("image-to-video") ? 20 : 2;
+            int maximumDuration = mode.equals("image-to-video") ? 30 : 10;
+            var constraints = new VideoGenerationConstraints(minimumDuration, maximumDuration, minimum, maximum, List.of("16:9", "auto"),
                     mode.equals("reference-to-video") ? 2 : null, mode.equals("reference-to-video") ? 0 : null);
             groups.put(mode, new PersistenceDtos.CustomModelGroupConfig("/video", "POST", "video", "{}", null, null, "url",
                     null, "POST", null, null, null, null, constraints, null));
@@ -1029,11 +1031,59 @@ class PersistenceServiceTest {
         when(repository.updatePlatformAiModelConfig(stored)).thenReturn(Mono.just(1L));
         JSONObject updateData = JSON.parseObject(JSON.toJSONString(data));
         updateData.put("id", created.id());
-        updateData.getJSONObject("customModelConfig").getJSONObject("image-to-video").getJSONObject("videoGenerationConstraints").put("maximumDurationSeconds", 9);
+        updateData.getJSONObject("customModelConfig").getJSONObject("image-to-video").getJSONObject("videoGenerationConstraints").put("maximumDurationSeconds", 35);
         var updated = service.updateModelConfig(updateData.to(PersistenceDtos.UpdateModelConfigRequest.class)).block();
-        Assertions.assertEquals(9, updated.customModelConfig().get("image-to-video").videoGenerationConstraints().maximumDurationSeconds());
+        Assertions.assertEquals(35, updated.customModelConfig().get("image-to-video").videoGenerationConstraints().maximumDurationSeconds());
         when(repository.listPlatformAiModelConfigs()).thenReturn(Flux.just(stored));
         Assertions.assertEquals(updated.customModelConfig(), service.listModelConfigs().block().getFirst().customModelConfig());
+    }
+
+    /** 验证专用模型可单独启用并保存独立计价，拒绝缺失计价方式的配置。 */
+    @Test
+    void shouldAssignDedicatedMotionCaptureModel() {
+        PersistenceRecords.UserAiChannelRecord channel = new PersistenceRecords.UserAiChannelRecord();
+        channel.setModels("[\"video-model\"]");
+        when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
+        when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
+        when(repository.releasePreviousMotionCaptureModel(org.mockito.ArgumentMatchers.anyString())).thenReturn(Mono.empty());
+        var captureConstraints = new VideoGenerationConstraints(2, 10, null, null, null, null, null);
+        var captureGroup = new PersistenceDtos.CustomModelGroupConfig("/video/capture", "POST", "capture-model",
+                "{\"model\":\"{{model}}\",\"video_url\":\"{{videoUrl}}\",\"resolution\":\"{{resolution}}\"}",
+                null, null, "data.url", null, "POST", null, null, null, null, captureConstraints, null);
+        var groups = java.util.Map.of("deep-motion-capture", captureGroup);
+        var prices = java.util.Map.of("deep-motion-capture", java.util.Map.of("auto", java.math.BigDecimal.valueOf(3)));
+        JSONObject data = JSONObject.of("channelId", "channel-1", "modelName", "video-model", "modelType", "video",
+                "capabilities", List.of("deep-motion-capture"), "isCustomModel", true, "customModelConfig", groups,
+                "creditCost", 0, "videoBillingConfiguration", new VideoBillingConfiguration("token", 2, 15, prices, null, null, null, null, null, null, "second"));
+
+        var created = service.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block();
+        Assertions.assertNotNull(created);
+        Assertions.assertEquals(captureConstraints, created.customModelConfig().get("deep-motion-capture").videoGenerationConstraints());
+
+        Assertions.assertEquals("second", created.videoBillingConfiguration().motionCaptureBillingUnit());
+        org.mockito.Mockito.verify(repository).releasePreviousMotionCaptureModel(created.id());
+
+        // AI 构造请求时不需要额外填写模板，异步查询仍使用提交响应中的任务标识。
+        var prompt = "将本次参考视频地址写入 video_url，grayscale 为 true";
+        var group = new PersistenceDtos.CustomModelGroupConfig("/api/v1/depth/tasks", "POST", "depth", "",
+                prompt, null, "task_id", "/api/v1/depth/tasks/{{task_id}}", "GET", null, null, null,
+                "download_url", captureConstraints, true);
+        data.put("customModelConfig", java.util.Map.of("deep-motion-capture", group));
+        var stored = service.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block()
+                .customModelConfig().get("deep-motion-capture");
+        Assertions.assertEquals(prompt, stored.aiRequestPrompt());
+        Assertions.assertTrue(stored.asyncQuery());
+        Assertions.assertEquals("download_url", stored.queryResultPath());
+
+        var invalid = JSONObject.from(group);
+        invalid.put("aiRequestPrompt", "  ");
+        invalid.put("requestTemplate", "{}");
+        data.put("customModelConfig", java.util.Map.of("deep-motion-capture", invalid));
+        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
+
+        data.put("customModelConfig", groups);
+        data.put("videoBillingConfiguration", new VideoBillingConfiguration("second", 2, 15, prices));
+        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
     }
 
     /** 超分模式仅需配置最短和最长时长，不校验图片/视频/音频数量、宽高比和生成音频。 */

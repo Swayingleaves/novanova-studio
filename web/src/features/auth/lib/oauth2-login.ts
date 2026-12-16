@@ -4,6 +4,8 @@ import { resolveAuthenticationRedirect } from "./authentication-path";
 import { parseSpacePath } from "@/features/team/space-path";
 const OAUTH2_REDIRECT_SESSION_KEY = "novanova:oauth2:redirect:v1";
 
+const WECHAT_TERMS_PENDING_KEY = "novanova:oauth2:wechatTermsPending";
+
 const OAUTH2_ERROR_MESSAGES: Record<string, string> = {
     get accessDenied() { return translate("auth.thirdPartyAuthorizationCanceled"); },
     get accountInactive() { return translate("auth.thirdPartyAccountIsNotActive"); },
@@ -28,14 +30,21 @@ export function safeAuthRedirect(value: string | null | undefined) {
 }
 
 /** 保存OAuth2登录完成后的站内跳转目标。 */
-export function storeOAuth2Redirect(value: string | null | undefined) {
+export function storeOAuth2Redirect(value: string | null | undefined, weChatTermsPending = false) {
     if (typeof window === "undefined") return false;
     try {
         window.sessionStorage.setItem(OAUTH2_REDIRECT_SESSION_KEY, resolveAuthenticationRedirect(value, parseSpacePath(window.location.pathname).teamSlug));
+        if (weChatTermsPending) window.sessionStorage.setItem(WECHAT_TERMS_PENDING_KEY, "1");
+        else window.sessionStorage.removeItem(WECHAT_TERMS_PENDING_KEY);
         return true;
     } catch {
         return false;
     }
+}
+
+/** 微信可直接扫码，未在扫码页勾选时需要在回调页先确认协议。 */
+export function isWeChatTermsPending() {
+    return window.sessionStorage.getItem(WECHAT_TERMS_PENDING_KEY) === "1";
 }
 
 /** 读取并清除OAuth2登录完成后的站内跳转目标。 */
@@ -45,6 +54,7 @@ export function consumeOAuth2Redirect() {
     try {
         value = window.sessionStorage.getItem(OAUTH2_REDIRECT_SESSION_KEY);
         window.sessionStorage.removeItem(OAUTH2_REDIRECT_SESSION_KEY);
+        window.sessionStorage.removeItem(WECHAT_TERMS_PENDING_KEY);
     } catch {
         return null;
     }

@@ -54,7 +54,7 @@ public class StoryBibleController {
     }
 
     /**
-     * 确认报价后启动分析并预扣积分。
+     * 确认报价后启动按实际用量计费的分析。
      *
      * @param request 启动请求
      * @param httpRequest 当前HTTP请求
@@ -95,7 +95,7 @@ public class StoryBibleController {
     }
 
     /**
-     * 取消分析，保留已完成内容并退还未成功完成批次的积分。
+     * 取消分析，保留已完成内容，未执行部分不扣费。
      *
      * @param request 任务请求
      * @param httpRequest 当前HTTP请求

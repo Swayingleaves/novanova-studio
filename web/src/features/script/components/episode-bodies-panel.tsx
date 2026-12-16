@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { App, Alert, Button, Progress, Radio, Select, Tag } from "antd";
 import { nanoid } from "nanoid";
 
+import { creditText } from "@/shared/lib/credit-amounts";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { useModelConfigurationGuard } from "@/features/settings/hooks/use-model-configuration-guard";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
@@ -18,7 +19,7 @@ import type { EpisodeBodiesJob, EpisodeBodiesMode, NovelAdaptationJobStatus } fr
 /** 正文批量任务的进度查询间隔。 */
 const JOB_POLL_INTERVAL_MILLISECONDS = 3000;
 
-const getJobStatusLabels = (translate = translateMessage): Record<NovelAdaptationJobStatus, string> => ({ queued: translate("script.queued"), running: translate("script.generating"), awaiting: translate("script.awaitingConfirmation"), completed: translate("script.completed"), failed: translate("script.generationFailedUnusedCreditsHaveBeenRefunded"), canceled: translate("script.canceledCreditsForUnfinishedWorkHaveBeenRefunded") });
+const getJobStatusLabels = (translate = translateMessage): Record<NovelAdaptationJobStatus, string> => ({ queued: translate("script.queued"), running: translate("script.generating"), awaiting: translate("script.awaitingConfirmation"), completed: translate("script.completed"), failed: translate("script.episodeGenerationFailed"), canceled: translate("script.episodeGenerationCanceled") });
 const JOB_STATUS_COLORS: Record<NovelAdaptationJobStatus, string> = { queued: "blue", running: "blue", awaiting: "gold", completed: "green", failed: "red", canceled: "default" };
 
 /** 生成模式的中文名与结果去向，两处文案共用。 */
@@ -130,7 +131,7 @@ export function EpisodeBodiesPanel({ onJobChange }: { onJobChange?: (job: Episod
         }
     };
 
-    /** 从失败或取消处继续，已完成分集保留，续跑只重做未完成分集且不重复扣费。 */
+    /** 从失败或取消处继续，已完成分集保留，只对续跑产生的新用量计费。 */
     const retryJob = () => {
         if (!job) return;
         modal.confirm({
@@ -156,19 +157,21 @@ export function EpisodeBodiesPanel({ onJobChange }: { onJobChange?: (job: Episod
         });
     };
 
-    /** 取消任务并按未完成分集退回预扣积分，已生成的正文保留。 */
+    /** 取消时保留已生成正文，显示实际结算金额。 */
     const cancelJob = () => {
         if (!job) return;
         modal.confirm({
             title: translate("script.cancelBatchGeneration"),
-            content: translate("script.completedBodyTextWillBeKeptReservedCreditsForUnfinished"),
+            content: translate("script.episodeCancellationRule"),
             okText: translate("script.confirmCancellation"),
             cancelText: translate("script.continueGenerating"),
             onOk: async () => {
                 setJobBusy(true);
                 try {
-                    setJob(await cancelEpisodeBodies(projectId, job.jobId));
-                    message.success(translate("script.canceledCreditsForUnfinishedWorkHaveBeenRefunded_f9127e"));
+                    const next = await cancelEpisodeBodies(projectId, job.jobId);
+                    setJob(next);
+                    void refreshCreditWallets().catch(() => undefined);
+                    message.success(translate("script.episodeCancellationResult", { credits: creditText(next.credits) }));
                 } catch (error) {
                     message.error(error instanceof Error ? error.message : translate("script.couldNotCancel"));
                 } finally { setJobBusy(false); }
@@ -189,7 +192,7 @@ export function EpisodeBodiesPanel({ onJobChange }: { onJobChange?: (job: Episod
         {job ? <div className="mt-3 space-y-2">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--studio-muted)]">
                 <span>{translate("script.generatedCountCountEpisodes_b69cb7", { value0: job.processedEpisodes, value1: job.totalEpisodes })}</span>
-                <span>{translate("script.creditsReservedForThisStageCountcount_3ba93d", { value0: job.credits, value1: job.refundedCredits ? translate("script.refundedCount", { value0: job.refundedCredits }) : "" })}</span>
+                <span>{translate("script.actualTokenCost", { credits: creditText(job.credits) })}</span>
                 {job.retryCount ? <span>{translate("script.resumedCountTimes_a627b9", { value0: job.retryCount })}</span> : null}
             </div>
             {jobRunning ? <Progress percent={job.totalEpisodes ? Math.min(99, Math.round(job.processedEpisodes / job.totalEpisodes * 100)) : 0} size="small" showInfo={false} strokeColor="var(--studio-primary)" /> : null}
@@ -220,7 +223,7 @@ export function EpisodeBodiesPanel({ onJobChange }: { onJobChange?: (job: Episod
             </div>
             <Alert type="info" showIcon
                 title={`文本模型跟随右侧 Nana 助手（当前费率：${formatTextBillingRate(resolveModelTextBillingConfiguration(config.modelCosts, activeModel))}）`}
-                description="后台按每集实际消耗的 Token 数量实时结算积分，中途取消或失败已生成部分正常结算、未执行部分不扣费。" />
+                description="每集按实际 Token 用量实时结算。取消或失败时，已发生的调用照常计费，未执行部分不扣费。" />
         </div>
     </div>;
 }

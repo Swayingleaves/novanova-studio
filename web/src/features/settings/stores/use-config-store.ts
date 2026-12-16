@@ -25,12 +25,13 @@ export type { OffPeakPricingConfiguration, PeakTimeWindow, StoryBibleCapacityCon
 export type ApiCallFormat = "openai" | "openrouter" | "nana" | "newapi" | "evolink" | "gemini" | "agnes" | "anthropic" | "seedance" | "minimax" | "dashscope" | "custom";
 export type ModelCapability = "image" | "video" | "text" | "audio";
 export type ModelCreditUnit = "generation" | "second" | "token";
-export type VideoGenerationMode = "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale";
+export type VideoGenerationMode = "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale" | "deep-motion-capture";
 export type VideoResolution = "auto" | "480p" | "720p" | "768p" | "1080p" | "1088p" | "1440p" | "2k" | "4k";
 export type NanaVideoProtocol = "openai" | "seedance" | "dashscope";
 export type VideoBillingConfiguration = {
+    motionCaptureBillingUnit?: "generation" | "second";
     billingUnit: ModelCreditUnit;
-    minimumDurationSeconds: number;
+    minimumDurationSeconds?: number | null;
     maximumDurationSeconds?: number | null;
     modePrices: Partial<Record<VideoGenerationMode, Partial<Record<VideoResolution, CreditAmount>>>>;
     /** 全能参考模式下有视频输入时的分辨率单价表；未配置档位时沿用 modePrices["reference-to-video"] 的无视频输入价格。 */
@@ -124,6 +125,7 @@ export const createModelCapabilityOptions = (translator: typeof translate = tran
         { value: "reference-to-video", get label() { return translator("settings.universalReference"); } },
         { value: "first-last-frame-to-video", get label() { return translator("settings.nativeFirstAndLastFrames"); } },
         { value: "video-upscale", get label() { return translator("settings.videoUpscale"); } },
+        { value: "deep-motion-capture", get label() { return translator("generation.deepMotionCapture"); } },
     ],
     audio: [
         { value: "text-to-speech", get label() { return translator("settings.textToSpeech"); } },

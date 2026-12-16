@@ -59,3 +59,24 @@ test("首尾帧模板把两张图片放进背景板，视频节点留在板外�
     assert.equal(bounds && bounds.left + bounds.width / 2, center.x);
     assert.equal(bounds && bounds.top + bounds.height / 2, center.y);
 });
+
+test("首尾帧模板按图片和视频各自的比例排版并整体居中", () => {
+    let serial = 0;
+    const center = { x: 900, y: 700 };
+    const { nodes } = createFirstLastFrameVideoTemplate(center, () => String(serial++), {
+        image: { size: "720x1280" },
+        video: { size: "16:9", videoGenerationMode: "video-upscale" },
+    });
+    const [first, last] = nodes.filter(isImageNode);
+    const video = nodes.find(isVideoNode);
+    assert.ok(video);
+    assert.equal(first.frame.width / first.frame.height, 9 / 16);
+    assert.equal(last.frame.width / last.frame.height, 9 / 16);
+    assert.ok(last.frame.position.y > first.frame.position.y + first.frame.height);
+    assert.equal(video.frame.width / video.frame.height, 16 / 9);
+    assert.equal(video.generation.videoGenerationMode, "first-last-frame-to-video");
+    const bounds = readCanvasNodesBounds(nodes);
+    assert.ok(bounds);
+    assert.equal(bounds.left + bounds.width / 2, center.x);
+    assert.equal(bounds.top + bounds.height / 2, center.y);
+});

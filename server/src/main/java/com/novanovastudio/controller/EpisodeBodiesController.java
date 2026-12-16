@@ -52,7 +52,7 @@ public class EpisodeBodiesController {
     }
 
     /**
-     * 启动任务并按分集预扣积分，随后由后台队列逐集生成。
+     * 启动按实际用量计费的任务，随后由后台队列逐集生成。
      *
      * @param request 已确认报价的启动请求
      * @param httpRequest 当前HTTP请求
@@ -121,7 +121,7 @@ public class EpisodeBodiesController {
     }
 
     /**
-     * 取消任务并退还未完成分集的预扣积分。
+     * 取消任务，保留已生成正文与实际消耗。
      *
      * @param request 项目与任务标识
      * @param httpRequest 当前HTTP请求

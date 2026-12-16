@@ -10,11 +10,11 @@ import { Info } from "lucide-react";
 import { ImageSettingsTheme } from "@/features/generation/components/image-settings-panel";
 import { agnesVideoRatioOptions, isAgnesVideoConfig, normalizeAgnesVideoRatio, normalizeAgnesVideoSeconds } from "@/features/generation/lib/agnes-video";
 import { isMiniMaxH3VideoConfig, normalizeMiniMaxH3Duration, normalizeMiniMaxH3Ratio } from "@/features/generation/lib/minimax-h3-video";
-import { isSeedanceVideoConfig, normalizeSeedanceRatio } from "@/features/generation/lib/seedance-video";
+import { isSeedanceVideoConfig, normalizeSeedanceRatio, requiresSeedanceFrameRatio } from "@/features/generation/lib/seedance-video";
 import { readVideoAudioOutput, videoAudioOn } from "@/features/generation/lib/video-audio";
 import { readVideoDurationRange } from "@/features/generation/lib/video-duration";
-import { readCustomVideoConstraints, readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
-import { createVideoGenerationModeOptions, VIDEO_RESOLUTION_OPTIONS, availableVideoResolutions, reconcileVideoSettingsForModel, resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
+import { isSingleVideoMode, readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
+import { createVideoGenerationModeOptions, VIDEO_RESOLUTION_OPTIONS, availableVideoResolutions, reconcileVideoSettingsForModel } from "@/features/generation/lib/video-billing";
 import { canvasThemes, type CanvasTheme } from "@/shared/lib/canvas-theme";
 import { resolveModelRequestConfig, type AiConfig, type VideoGenerationMode, type VideoResolution } from "@/features/settings/stores/use-config-store";
 
@@ -27,6 +27,8 @@ type VideoSettingsPanelProps = {
     theme: CanvasTheme;
     showTitle?: boolean;
     showGenerationMode?: boolean;
+    /** 工作流用显式首尾帧角色时，按首帧锁定比例，不改变实际计费模式。 */
+    followsFirstFrame?: boolean;
     showDuration?: boolean;
     /** 显示「生成音频」开关（按模型能力禁用做不到的选项）。 */
     showAudio?: boolean;
@@ -74,6 +76,7 @@ export function VideoSettingsPanel({
     theme,
     showTitle = true,
     showGenerationMode = true,
+    followsFirstFrame = requiresSeedanceFrameRatio(config),
     showDuration = true,
     showAudio = true,
     resolutionOptions,
@@ -83,15 +86,17 @@ export function VideoSettingsPanel({
     upscaleVideoDurationSeconds,
 }: VideoSettingsPanelProps) {
     const translate = useTranslation();
-    const upscaleMode = config.videoGenerationMode === "video-upscale";
+    const singleVideoMode = isSingleVideoMode(config.videoGenerationMode);
     const resolved = resolveModelRequestConfig(config, config.videoModel || config.model);
     const seedance = isSeedanceVideoConfig(resolved);
     const agnes = isAgnesVideoConfig(resolved);
     const miniMaxH3 = isMiniMaxH3VideoConfig(resolved);
-    const customVideo = Boolean(readVideoModelConfiguration(config)?.isCustomModel);
-    const constraints = readCustomVideoConstraints(config);
+    const modelConfiguration = readVideoModelConfiguration(config);
+    const customVideo = Boolean(modelConfiguration?.isCustomModel);
+    const constraints = modelConfiguration?.videoGenerationConstraints?.[config.videoGenerationMode];
     const constraintIssue = readVideoGenerationConstraintIssue({ config, requireReferences: false });
-    const ratio = customVideo ? resolved.size === "auto" ? "adaptive" : resolved.size : resolveRatio(resolved.size, seedance, agnes, miniMaxH3);
+    const ratio = customVideo ? (resolved.size === "auto" ? "adaptive" : resolved.size)
+        : followsFirstFrame ? "adaptive" : resolveRatio(resolved.size, seedance, agnes, miniMaxH3);
     const resolution = normalizeConfiguredResolution(resolved.vquality);
     const pricedResolutions = resolutionOptions || availableVideoResolutions(config, config.videoModel || config.model, config.videoGenerationMode);
     const resolutionPresets = [
@@ -99,23 +104,13 @@ export function VideoSettingsPanel({
         ...(!pricedResolutions.includes(resolution as (typeof pricedResolutions)[number]) && VIDEO_RESOLUTION_OPTIONS.some((item) => item.value === resolution) ? VIDEO_RESOLUTION_OPTIONS.filter((item) => item.value === resolution) : []),
     ];
     const providerDurationRange = readVideoDurationRange(config);
-    const billingConfig = config.videoModelBillingConfigurations.find((item) => item.model === (config.videoModel || config.model))?.videoBillingConfiguration;
-    const billingMinimumDuration = billingConfig?.minimumDurationSeconds || 1;
-    const billingMaximumDuration = resolveBillingMaximumDurationSeconds(billingConfig);
-    const customMinimumDuration = constraints?.minimumDurationSeconds;
-    const customMaximumDuration = constraints?.maximumDurationSeconds;
-    const customDurationConfigured = !customVideo || typeof customMinimumDuration === "number" && Number.isSafeInteger(customMinimumDuration)
-        && typeof customMaximumDuration === "number" && Number.isSafeInteger(customMaximumDuration);
-    const durationUnlimited = !customVideo && billingMaximumDuration === null;
-    const durationRange = customVideo && typeof customMinimumDuration === "number" && Number.isSafeInteger(customMinimumDuration)
-        && typeof customMaximumDuration === "number" && Number.isSafeInteger(customMaximumDuration)
-        ? { min: Math.max(customMinimumDuration, billingMinimumDuration), max: billingMaximumDuration !== null ? Math.min(customMaximumDuration, billingMaximumDuration) : customMaximumDuration, unlimited: false }
-        : { min: Math.max(providerDurationRange.min, billingMinimumDuration), max: billingMaximumDuration ?? providerDurationRange.max, unlimited: durationUnlimited };
-    const durationRangeAvailable = customDurationConfigured && (durationRange.unlimited || durationRange.min <= durationRange.max);
-    const displayDurationRange = durationRangeAvailable ? durationRange : providerDurationRange;
-    const seconds = resolveSeconds(resolved, seedance, agnes, miniMaxH3, displayDurationRange);
+    const durationRange = providerDurationRange && !customVideo ? {
+        ...providerDurationRange,
+        min: Math.max(providerDurationRange.min, modelConfiguration?.videoBillingConfiguration?.minimumDurationSeconds || 1),
+    } : providerDurationRange;
+    const configuredSeconds = Number(resolved.videoSeconds);
+    const seconds = Number.isSafeInteger(configuredSeconds) ? configuredSeconds : durationRange?.min ?? 0;
     const [durationDraft, setDurationDraft] = useState(seconds);
-    const sliderMax = durationRange.unlimited ? Math.max(durationRange.min, durationRange.max, durationDraft, 60) : durationRange.max;
     const count = normalizeVideoGenerationCount(config.canvasVideoCount);
     // 生成音频：能开关的模型两个都能选；固定有声的「关闭」置灰、不能出声的「开启」置灰；接口没有开关的两个都置灰，按模型默认
     const audioOutput = readVideoAudioOutput(config);
@@ -138,15 +133,17 @@ export function VideoSettingsPanel({
         if (patch.vquality && patch.vquality !== config.vquality) {
             onConfigChange("vquality", patch.vquality);
         }
-        if (!upscaleMode && patch.size && patch.size !== config.size) {
-            onConfigChange("size", patch.size);
+        const size = followsFirstFrame ? "adaptive" : patch.size;
+        if (!singleVideoMode && size && size !== config.size) {
+            onConfigChange("size", size);
         }
-        if (!upscaleMode && patch.videoSeconds && patch.videoSeconds !== config.videoSeconds) {
+        if (!singleVideoMode && patch.videoSeconds && patch.videoSeconds !== config.videoSeconds) {
             onConfigChange("videoSeconds", patch.videoSeconds);
         }
-    }, [config, onConfigChange, resolutionOptions, upscaleMode]);
+    }, [config, followsFirstFrame, onConfigChange, resolutionOptions, singleVideoMode]);
 
     const commitDuration = (value: number) => {
+        if (!durationRange) return;
         const normalized = String(customVideo ? value : normalizeDurationDraft(String(value), durationRange));
         if (normalized === config.videoSeconds) return;
         onConfigChange("videoSeconds", normalized);
@@ -168,11 +165,14 @@ export function VideoSettingsPanel({
                     </Field>
                 ) : null}
 
-                {!upscaleMode ? (
+                {!singleVideoMode ? (
                     <Field label={translate("generation.aspectRatio")} theme={theme}>
+                        {followsFirstFrame ? <p className="text-xs" style={{ color: theme.node.muted }}>{translate("generation.aspectRatioFollowsFirstFrame")}</p> : null}
                         <div className="grid grid-cols-5 gap-2">
                             {RATIO_PRESETS.map((preset) => {
-                                const disabled = customVideo ? !constraints?.supportedAspectRatios?.includes(preset.value === "adaptive" ? "auto" : preset.value) : !supportsRatio(preset.value, seedance, agnes, miniMaxH3);
+                                const disabled = followsFirstFrame ? preset.value !== "adaptive"
+                                    : customVideo ? !constraints?.supportedAspectRatios?.includes(preset.value === "adaptive" ? "auto" : preset.value)
+                                    : !supportsRatio(preset.value, seedance, agnes, miniMaxH3);
                                 return <RatioButton key={preset.value} preset={preset} active={ratio === preset.value} disabled={disabled} theme={theme} onClick={() => updateRatio(preset.value)} />;
                             })}
                         </div>
@@ -201,24 +201,24 @@ export function VideoSettingsPanel({
 
                 {showDuration ? (
                     <Field label={translate("generation.videoDuration")} theme={theme}>
-                        {customVideo && durationRangeAvailable ? <p className="text-xs" style={{ color: theme.node.muted }}>{translate("generation.videoConstraintDurationBounds", { minimum: durationRange.min, maximum: durationRange.max })}</p> : null}
-                        {upscaleMode ? (
+                        {customVideo && durationRange ? <p className="text-xs" style={{ color: theme.node.muted }}>{translate("generation.videoConstraintDurationBounds", { minimum: durationRange.min, maximum: durationRange.max })}</p> : null}
+                        {singleVideoMode ? (
                             <div className="rounded-lg border px-3 py-2 text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.text }}>
                                 {typeof upscaleVideoDurationSeconds === "number" && upscaleVideoDurationSeconds > 0
                                     ? translate("generation.videoUpscaleDetectedDuration", { seconds: upscaleVideoDurationSeconds })
-                                    : translate("generation.videoUpscaleWaitingForVideo")}
+                                    : translate(config.videoGenerationMode === "deep-motion-capture" ? "generation.motionCaptureInput" : "generation.videoUpscaleWaitingForVideo")}
                             </div>
-                        ) : customVideo && !customDurationConfigured ? (
+                        ) : !durationRange ? (
                             <div role="alert" className="rounded-lg border px-3 py-2 text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
                                 {constraintIssue || translate("generation.videoConstraintDurationRange", { minimum: "?", maximum: "?", current: config.videoSeconds })}
                             </div>
-                        ) : !durationRangeAvailable ? (
+                        ) : !durationRange.unlimited && durationRange.min > durationRange.max ? (
                             <div className="rounded-lg border px-3 py-2 text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
                                 {translate("generation.minimumOutputCountForThisConfiguration")}{durationRange.min} {translate("generation.sButThisModelSupportsUpTo")}{durationRange.max} {translate("generation.sGenerationUnavailable")}</div>
                         ) : (
                             <VideoDurationSlider
                                 min={durationRange.min}
-                                max={sliderMax}
+                                max={durationRange.unlimited ? Math.max(durationRange.min, durationRange.max, durationDraft, 60) : durationRange.max}
                                 inputMax={durationRange.unlimited ? undefined : durationRange.max}
                                 value={durationDraft}
                                 theme={theme}
@@ -518,11 +518,6 @@ function normalizeConfiguredResolution(value: string) {
     return normalized;
 }
 
-function resolveSeconds(config: AiConfig, _seedance: boolean, _agnes: boolean, _miniMaxH3: boolean, range: { min: number; max: number }) {
-    const raw = Number(config.videoSeconds);
-    return Number.isSafeInteger(raw) ? raw : range.min;
-}
-
 function supportsRatio(ratio: RatioPreset["value"], seedance: boolean, agnes: boolean, miniMaxH3: boolean) {
     if (seedance || miniMaxH3) return true;
     if (agnes) return AGNES_RATIOS.has(ratio);
@@ -567,12 +562,14 @@ export function videoSizeLabel(value: string): string {
 
 export function videoSecondsLabel(value: string, config?: AiConfig): string {
     if (String(value).trim() === "-1") return translate("generation.smart");
-    if (config && isMiniMaxH3VideoConfig(config)) return `${normalizeMiniMaxH3Duration(value)}s`;
-    if (config && isAgnesVideoConfig(config)) return `${normalizeAgnesVideoSeconds(value, config.vquality)}s`;
+    if (config && !readVideoModelConfiguration(config)?.isCustomModel) {
+        if (isMiniMaxH3VideoConfig(config)) return `${normalizeMiniMaxH3Duration(value)}s`;
+        if (isAgnesVideoConfig(config)) return `${normalizeAgnesVideoSeconds(value, config.vquality)}s`;
+    }
     const seconds = Math.max(1, Math.floor(Number(value) || 6));
     if (!config) return `${seconds}s`;
     const range = readVideoDurationRange(config);
-    return `${range.unlimited ? seconds : Math.min(range.max, seconds)}s`;
+    return `${!range || range.unlimited ? seconds : Math.min(range.max, seconds)}s`;
 }
 
 export function normalizeVideoSizeValue(value: string): string {

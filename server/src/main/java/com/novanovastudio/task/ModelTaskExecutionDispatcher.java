@@ -1,6 +1,7 @@
 package com.novanovastudio.task;
 
 import com.novanovastudio.config.NovanovaProperties;
+import com.novanovastudio.logging.MappedDiagnosticContext;
 import com.novanovastudio.repository.PersistenceRepository;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -152,7 +153,12 @@ public class ModelTaskExecutionDispatcher {
      */
     private void submit(String modelConfigId, String taskId) {
         try {
-            executorService.submit(() -> executeClaimedTask(modelConfigId, taskId));
+            executorService.submit(() -> {
+                // 补位任务可能属于其他用户，虚拟线程只接收当前领取的任务标识。
+                try (var ignored = MappedDiagnosticContext.open(Map.of(MappedDiagnosticContext.TASK_ID, taskId))) {
+                    executeClaimedTask(modelConfigId, taskId);
+                }
+            });
         } catch (RuntimeException exception) {
             log.error("提交模型任务执行失败: modelConfigId={}, taskId={}", modelConfigId, taskId, exception);
             modelTaskQueue.releaseActiveTask(modelConfigId, taskId)
@@ -179,11 +185,13 @@ public class ModelTaskExecutionDispatcher {
         try {
             renewDisposable = Flux.interval(Duration.ofSeconds(properties.getAi().getTask().getLockRenewSeconds()))
                     .flatMap(ignored -> modelTaskQueue.renewActiveTask(modelConfigId, taskId))
-                    .subscribe(renewed -> {
+                    .doOnNext(renewed -> {
                         if (!Boolean.TRUE.equals(renewed)) {
                             log.info("模型任务名额续期未生效: modelConfigId={}, taskId={}", modelConfigId, taskId);
                         }
-                    });
+                    })
+                    .contextCapture()
+                    .subscribe();
             activeSlot = new ActiveSlot(modelConfigId, renewDisposable);
             activeSlots.put(taskId, activeSlot);
             taskExecutionRunner.execute("model-" + modelConfigId, taskId)

@@ -1,6 +1,10 @@
 import { translateMessage as translate } from "@/features/locale/translate";
 import type { AiConfig, VideoGenerationConstraints, VideoGenerationMode } from "@/features/settings/stores/use-config-store";
-import { resolveBillingMaximumDurationSeconds } from "./video-billing";
+
+/** 超分和深度动作捕捉只接收一个视频，时长由原视频决定。 */
+export function isSingleVideoMode(mode: VideoGenerationMode | undefined) {
+    return mode === "video-upscale" || mode === "deep-motion-capture";
+}
 
 /** 比例值同时用于配置、任务参数和模板，自动比例统一使用 auto。 */
 export const VIDEO_ASPECT_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "auto"] as const;
@@ -26,11 +30,11 @@ export function videoConstraintFieldLabel(field: VideoConstraintField) {
 }
 
 /** 校验配置草稿，保留字段位置供表单显示错误。 */
-export function videoConstraintConfigurationIssues(mode: VideoGenerationMode, constraints: VideoGenerationConstraints | null | undefined, audioEnabled: boolean, billingMinimum = 1, billingMaximum: number | null = null): VideoConstraintIssue[] {
+export function videoConstraintConfigurationIssues(mode: VideoGenerationMode, constraints: VideoGenerationConstraints | null | undefined, audioEnabled: boolean): VideoConstraintIssue[] {
     const issues: VideoConstraintIssue[] = [];
     const add = (field: VideoConstraintField, message: string) => issues.push({ field, message });
-    const upscale = mode === "video-upscale";
-    const fields: VideoConstraintField[] = upscale
+    const singleVideo = isSingleVideoMode(mode);
+    const fields: VideoConstraintField[] = singleVideo
         ? ["minimumDurationSeconds", "maximumDurationSeconds"]
         : ["minimumDurationSeconds", "maximumDurationSeconds", "minimumImageCount", "maximumImageCount"];
     if (mode === "reference-to-video") fields.push("maximumVideoCount", "maximumAudioCount");
@@ -40,7 +44,7 @@ export function videoConstraintConfigurationIssues(mode: VideoGenerationMode, co
             add(field, translate("generation.videoConstraintInteger", { field: videoConstraintFieldLabel(field), minimum: field.includes("Duration") ? 1 : 0 }));
         }
     }
-    if (!upscale) {
+    if (!singleVideo) {
         const ratios = constraints?.supportedAspectRatios;
         if (!ratios?.length || ratios.some((ratio) => !VIDEO_ASPECT_RATIOS.includes(ratio as typeof VIDEO_ASPECT_RATIOS[number]))) {
             add("supportedAspectRatios", translate("generation.videoConstraintRatiosRequired"));
@@ -50,8 +54,7 @@ export function videoConstraintConfigurationIssues(mode: VideoGenerationMode, co
     const minimum = constraints.minimumDurationSeconds!;
     const maximum = constraints.maximumDurationSeconds!;
     if (minimum > maximum) add("maximumDurationSeconds", translate("generation.videoConstraintRangeOrder"));
-    else if (Math.max(minimum, billingMinimum) > (billingMaximum ? Math.min(maximum, billingMaximum) : maximum)) add("maximumDurationSeconds", translate("generation.videoConstraintBillingConflict", { minimum: billingMinimum }));
-    if (upscale) return issues;
+    if (singleVideo) return issues;
     const { minimumImageCount: minimumImages, maximumImageCount: maximumImages } = constraints as Required<VideoGenerationConstraints>;
     if (minimumImages! > maximumImages!) add("maximumImageCount", translate("generation.videoConstraintRangeOrder"));
     if (mode === "text-to-video" && (minimumImages !== 0 || maximumImages !== 0)
@@ -64,9 +67,13 @@ export function videoConstraintConfigurationIssues(mode: VideoGenerationMode, co
     return issues;
 }
 
-/** 读取自定义模式限制，缺失值保持缺失以便明确报错。 */
-export function readCustomVideoConstraints(config: AiConfig, mode = config.videoGenerationMode, model = config.videoModel || config.model) {
-    return readVideoModelConfiguration(config, model)?.videoGenerationConstraints?.[mode];
+/** 读取当前模式的有效时长区间，缺失或无效时返回空值。 */
+export function readVideoModeDurationRange(constraints?: VideoGenerationConstraints | null) {
+    const minimum = constraints?.minimumDurationSeconds;
+    const maximum = constraints?.maximumDurationSeconds;
+    if (typeof minimum !== "number" || !Number.isSafeInteger(minimum) || minimum < 1
+        || typeof maximum !== "number" || !Number.isSafeInteger(maximum) || maximum < minimum || maximum > 2147483647) return null;
+    return { min: minimum, max: maximum };
 }
 
 type VideoConstraintInput = {
@@ -92,16 +99,14 @@ export function readVideoGenerationConstraintIssue(input: VideoConstraintInput):
     const mode = input.mode || config.videoGenerationMode;
     if (!model.capabilities.includes(mode)) return translate("generation.selectedVideoModeIsNotConfigured");
     const constraints = model.videoGenerationConstraints?.[mode];
-    const billingMinimum = model.videoBillingConfiguration?.minimumDurationSeconds || 1;
-    const billingMaximum = resolveBillingMaximumDurationSeconds(model.videoBillingConfiguration);
-    const configurationIssue = videoConstraintConfigurationIssues(mode, constraints, model.capabilities.includes("audio-input"), billingMinimum, billingMaximum)[0];
+    const configurationIssue = videoConstraintConfigurationIssues(mode, constraints, model.capabilities.includes("audio-input"))[0];
     if (configurationIssue || !constraints) return translate("generation.videoConstraintConfigurationMissing", { mode, reason: configurationIssue?.message || "" });
     if (!input.addingReferences) {
-        const minimum = Math.max(constraints.minimumDurationSeconds!, billingMinimum);
-        const maximum = billingMaximum ? Math.min(constraints.maximumDurationSeconds!, billingMaximum) : constraints.maximumDurationSeconds!;
+        const minimum = constraints.minimumDurationSeconds!;
+        const maximum = constraints.maximumDurationSeconds!;
         const seconds = Number(input.seconds ?? config.videoSeconds);
         if (!Number.isSafeInteger(seconds) || seconds < minimum || seconds > maximum) return translate("generation.videoConstraintDurationRange", { minimum, maximum, current: String(input.seconds ?? config.videoSeconds) });
-        if (mode !== "video-upscale") {
+        if (!isSingleVideoMode(mode)) {
             const size = input.size ?? config.size;
             if (!constraints.supportedAspectRatios!.includes(size)) return translate("generation.videoConstraintAspectRatio", { supported: constraints.supportedAspectRatios!.map((ratio) => ratio === "auto" ? translate("generation.videoConstraintAutomatic") : ratio).join("、"), current: size });
         }
@@ -109,9 +114,9 @@ export function readVideoGenerationConstraintIssue(input: VideoConstraintInput):
     const images = input.imageCount ?? 0;
     const videos = input.videoCount ?? 0;
     const audios = input.audioCount ?? 0;
-    if (mode === "video-upscale") {
+    if (isSingleVideoMode(mode)) {
         if (images > 0 || audios > 0 || videos > 1 || !input.addingReferences && input.requireReferences !== false && videos !== 1) {
-            return translate("generation.videoUpscaleRequiresExactlyOneVideo");
+            return translate(mode === "deep-motion-capture" ? "generation.motionCaptureInput" : "generation.videoUpscaleRequiresExactlyOneVideo");
         }
         return "";
     }

@@ -107,7 +107,7 @@ class CustomProviderAdapterTest {
                 eq(expected), eq(null), eq(null), eq(null));
         verify(persistenceService, never()).registerRemoteMediaForUser(any(), any());
         verify(aiHttpClient, never()).readRemoteMediaHeaders(anyString());
-        verify(aiHttpClient, never()).downloadRemoteBinary(anyString(), anyString());
+        verify(aiHttpClient, never()).downloadRemoteBinary(anyString(), anyString(), any(java.time.Duration.class));
         verifyNoInteractions(modelFactory);
     }
 
@@ -128,7 +128,7 @@ class CustomProviderAdapterTest {
 
         Assertions.assertEquals("image/jpeg", result.getJSONObject("item").getString("mimeType"));
         verify(persistenceService, never()).registerRemoteMediaForUser(any(), any());
-        verify(aiHttpClient, never()).downloadRemoteBinary(anyString(), anyString());
+        verify(aiHttpClient, never()).downloadRemoteBinary(anyString(), anyString(), any(java.time.Duration.class));
         verifyNoInteractions(modelFactory);
     }
 
@@ -140,7 +140,7 @@ class CustomProviderAdapterTest {
     @Test
     void shouldStoreLinkedImageAndKeepSourceUrl() {
         String sourceUrl = "https://provider.example/generated.jpg";
-        when(aiHttpClient.downloadRemoteBinary(sourceUrl, "image/png"))
+        when(aiHttpClient.downloadRemoteBinary(eq(sourceUrl), eq("image/png"), any(java.time.Duration.class)))
                 .thenReturn(Mono.just(new GeneratedBinary(new byte[] {1, 2, 3}, "image/jpeg")));
         when(persistenceService.storeGeneratedMediaForUser(eq(1L), eq(AiTaskTypes.IMAGE), eq("generated.jpg"), eq("image/jpeg"),
                 any(byte[].class), isNull(), isNull(), isNull(), eq(sourceUrl)))
@@ -420,7 +420,7 @@ class CustomProviderAdapterTest {
         String sourceUrl = "https://provider.example/generated.png";
         when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("POST"), anyString(), any()))
                 .thenReturn(Mono.just(JSON.parseObject("{\"data\":{\"url\":\"" + sourceUrl + "\"}}")));
-        when(aiHttpClient.downloadRemoteBinary(sourceUrl, "image/png"))
+        when(aiHttpClient.downloadRemoteBinary(eq(sourceUrl), eq("image/png"), any(java.time.Duration.class)))
                 .thenReturn(Mono.just(new GeneratedBinary(new byte[] {1, 2, 3}, "image/png")));
         when(persistenceService.storeGeneratedMediaForUser(eq(1L), eq(AiTaskTypes.IMAGE), anyString(), anyString(),
                 any(byte[].class), isNull(), isNull(), isNull(), eq(sourceUrl)))
@@ -441,7 +441,7 @@ class CustomProviderAdapterTest {
         when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("GET"), eq("https://provider.example/v1/images/tasks/img-1"), any()))
                 .thenReturn(Mono.just(JSON.parseObject("{\"data\":{\"status\":\"processing\"}}")))
                 .thenReturn(Mono.just(JSON.parseObject("{\"data\":{\"status\":\"succeeded\",\"url\":\"" + sourceUrl + "\"}}")));
-        when(aiHttpClient.downloadRemoteBinary(sourceUrl, "image/png"))
+        when(aiHttpClient.downloadRemoteBinary(eq(sourceUrl), eq("image/png"), any(java.time.Duration.class)))
                 .thenReturn(Mono.just(new GeneratedBinary(new byte[] {1, 2, 3}, "image/png")));
         when(persistenceService.storeGeneratedMediaForUser(eq(1L), eq(AiTaskTypes.IMAGE), anyString(), anyString(),
                 any(byte[].class), isNull(), isNull(), isNull(), eq(sourceUrl)))
@@ -492,7 +492,7 @@ class CustomProviderAdapterTest {
         String sourceUrl = "https://provider.example/generated.png";
         when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://provider.example/v1/images/generations"), any()))
                 .thenReturn(Mono.just(JSON.parseObject("{\"data\":{\"url\":\"" + sourceUrl + "\"}}")));
-        when(aiHttpClient.downloadRemoteBinary(sourceUrl, "image/png"))
+        when(aiHttpClient.downloadRemoteBinary(eq(sourceUrl), eq("image/png"), any(java.time.Duration.class)))
                 .thenReturn(Mono.just(new GeneratedBinary(new byte[] {1, 2, 3}, "image/png")));
         when(persistenceService.storeGeneratedMediaForUser(eq(1L), eq(AiTaskTypes.IMAGE), anyString(), anyString(),
                 any(byte[].class), isNull(), isNull(), isNull(), eq(sourceUrl)))
@@ -695,9 +695,16 @@ class CustomProviderAdapterTest {
         Assertions.assertEquals("login fail", ReflectionTestUtils.invokeMethod(CustomProviderAdapter.class, "providerErrorMessage", response));
     }
 
-    /** 超分模式支持空提示词及 {{videoUrl}} / {{videoReferences}} 占位符替换。 */
-    @Test
-    void shouldRenderVideoUrlPlaceholderAndEmptyPromptForVideoUpscale() {
+    /**
+     * 验证单视频操作按所选模式渲染模板并取回结果。
+     *
+     * @param mode 视频处理模式
+     * @param source 请求来源
+     * @param prompt 用户填写的可选提示词
+     */
+    @ParameterizedTest
+    @CsvSource({"video-upscale,videoPage,''", "deep-motion-capture,canvas,''", "deep-motion-capture,canvas,重点捕捉手部动作"})
+    void shouldRenderVideoUrlAndOptionalPromptForSingleVideo(String mode, String source, String prompt) {
         String sourceUrl = "https://provider.example/upscaled.mp4";
         when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://provider.example/v1/videos/upscale"), any()))
                 .thenReturn(Mono.just(JSON.parseObject("{\"data\":{\"url\":\"" + sourceUrl + "\"}}")));
@@ -719,12 +726,12 @@ class CustomProviderAdapterTest {
         var context = new AiTaskExecutionContext(task,
                 new AiTaskDtos.AiChannelConfig("custom-channel", "自定义渠道", "https://provider.example/v1", "key", "custom", List.of()),
                 "upscale-v1", false, "", new JSONObject(),
-                new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.VIDEO, "", "upscale-v1",
-                        Map.of("resolution", "1080p", "seconds", "6"), List.of(),
+                new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.VIDEO, prompt, "upscale-v1",
+                        Map.of("resolution", "1080p", "seconds", "video-upscale".equals(mode) ? 6 : "6"), List.of(),
                         List.of(new AiTaskDtos.AiTaskMediaReference("v1", "input.mp4", "video/mp4", null, "https://storage.example/input.mp4")),
-                        "videoPage", List.of(), List.of(), "video-upscale", List.of()),
+                        source, List.of(), List.of(), mode, List.of()),
                 () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty(), true,
-                Map.of("video-upscale", upscaleGroup), false, null);
+                Map.of(mode, upscaleGroup), false, null);
 
         JSONObject result = adapter.execute(context).block();
         Assertions.assertEquals("https://storage.example/upscaled.mp4", result.getJSONObject("item").getString("url"));
@@ -732,16 +739,22 @@ class CustomProviderAdapterTest {
         verify(aiHttpClient).sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://provider.example/v1/videos/upscale"), bodyCaptor.capture());
         JSONObject sent = bodyCaptor.getValue();
         Assertions.assertEquals("upscale-v1", sent.getString("model"));
-        Assertions.assertEquals("", sent.getString("prompt"));
+        Assertions.assertEquals(prompt, sent.getString("prompt"));
         Assertions.assertEquals("https://storage.example/input.mp4", sent.getString("video_url"));
         Assertions.assertEquals(List.of("https://storage.example/input.mp4"), sent.getList("videos", String.class));
         Assertions.assertEquals("1080p", sent.getString("resolution"));
         Assertions.assertEquals("6", sent.getString("seconds"));
     }
 
-    /** 超分模式开启异步查询时，提交取回任务ID并轮询查询接口直到取到视频地址。 */
-    @Test
-    void shouldPollQueryForAsyncVideoUpscaleTask() {
+    /**
+     * 验证单视频操作按所选模式渲染模板并取回结果。
+     *
+     * @param mode 视频处理模式
+     * @param source 请求来源
+     */
+    @ParameterizedTest
+    @CsvSource({"video-upscale,videoPage", "deep-motion-capture,canvas"})
+    void shouldPollQueryForAsyncSingleVideoTask(String mode, String source) {
         shortenPollingInterval();
         String sourceUrl = "https://provider.example/upscaled-async.mp4";
         when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://provider.example/v1/videos/upscale"), any()))
@@ -770,9 +783,9 @@ class CustomProviderAdapterTest {
                 new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.VIDEO, "", "upscale-v1",
                         Map.of("resolution", "1080p", "seconds", "5"), List.of(),
                         List.of(new AiTaskDtos.AiTaskMediaReference("v1", "input.mp4", "video/mp4", null, "https://storage.example/input.mp4")),
-                        "videoPage", List.of(), List.of(), "video-upscale", List.of()),
+                        source, List.of(), List.of(), mode, List.of()),
                 () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty(), true,
-                Map.of("video-upscale", upscaleGroup), false, null);
+                Map.of(mode, upscaleGroup), false, null);
 
         JSONObject result = adapter.execute(context).block();
         Assertions.assertEquals("https://storage.example/upscaled-async.mp4", result.getJSONObject("item").getString("url"));

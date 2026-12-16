@@ -1,4 +1,5 @@
 "use client";
+import { isSingleVideoMode } from "@/features/generation/lib/video-generation-constraints";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
@@ -19,6 +20,11 @@ export const VideoNode = memo(function VideoNode({ data, selected }: NodeProps<N
     const { onCaptureVideoFrame } = actions;
     const theme = useCanvasTheme();
     const hasContent = Boolean(data.content.source);
+    // 单视频处理沿用原片比例，不能把普通视频上次选择的尺寸标成输出分辨率。
+    const { naturalWidth, naturalHeight } = data.frame;
+    const displayedSize = isSingleVideoMode(data.generation.videoGenerationMode)
+        ? hasContent && naturalWidth && naturalHeight ? `${naturalWidth}x${naturalHeight}` : undefined
+        : data.generation.size;
     const isLoading = data.execution.phase === "running";
     const isError = data.execution.phase === "failed";
     // 记录加载失败的媒体地址，地址变化（重新生成/替换）后自动恢复显示。
@@ -58,7 +64,7 @@ export const VideoNode = memo(function VideoNode({ data, selected }: NodeProps<N
                     selected={selected}
                     model={data.generation.model}
                     resolution={data.generation.quality}
-                    size={data.generation.size}
+                    size={displayedSize}
                 />
                 {isLoading ? (
                     <NodeMediaLoading progress={data.execution.progress} />

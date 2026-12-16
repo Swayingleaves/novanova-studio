@@ -186,6 +186,16 @@ test("提示词弹窗内输入@时在弹窗中打开画布资产引用", () => {
     assert.ok(!promptPanelSource.includes("<textarea"), "提示词弹窗仍使用无法识别@引用的纯文本框");
 });
 
+test("放大提示词时在编辑器上方展示当前节点的媒体，点击后保留光标或替换 @ 查询", () => {
+    const bar = promptPanelSource.slice(promptPanelSource.indexOf("modalReferenceBar={"), promptPanelSource.indexOf("placeholder={isolatedPrompt"));
+    assert.match(bar, /editorModalOpen && displayReferences\.length > 0/, "无参考内容时不应占用弹窗空间");
+    assert.match(bar, /displayReferences\.map\(\(\{ reference \}\)/, "连线和已保存的媒体应按节点面板顺序展示");
+    assert.ok(bar.includes("<ReferenceThumbnail") && bar.includes("overflow-x-auto"), "缩略图应支持横向滚动");
+    assert.ok(bar.includes("onMouseDown={(event) => event.preventDefault()}"), "点击资源时不应抢走编辑器焦点");
+    assert.ok(bar.includes("chooseMention(reference)") && bar.includes("insertAtCursor(reference.label)"), "未按当前编辑状态插入引用");
+    assert.match(promptPanelSource, /\{modalReferenceBar\}\s*<div\s+ref=\{modalEditorHostRef\}/, "资源栏应位于编辑区上方且不影响 @ 菜单定位");
+});
+
 test("节点提示词输入框放大图标改为弹窗查看并编辑提示词", () => {
     assert.ok(promptPanelSource.includes('title="弹窗查看提示词"'), "输入框工具栏缺少弹窗查看提示词按钮");
     assert.ok(promptPanelSource.includes("setModalOpen(true)"), "点击放大图标未打开提示词弹窗");

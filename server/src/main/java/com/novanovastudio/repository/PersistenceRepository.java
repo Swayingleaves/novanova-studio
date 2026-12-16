@@ -452,6 +452,25 @@ public class PersistenceRepository {
     }
 
     /**
+     * 在保存专用模型的事务内按空间串行切换，只清除原模型的动作捕捉配置。
+     *
+     * @param modelConfigId 新专用模型业务标识
+     * @return 完成替换的信号
+     */
+    public Mono<Void> releasePreviousMotionCaptureModel(String modelConfigId) {
+        return databaseClient.sql("SELECT pg_advisory_xact_lock(hashtextextended('motion-capture:' || current_team_id()::text, 0))")
+                .then().then(databaseClient.sql("""
+                        UPDATE platform_ai_model_configs
+                        SET capabilities = capabilities - 'deep-motion-capture',
+                            custom_model_config = custom_model_config - 'deep-motion-capture',
+                            video_billing_configuration = (video_billing_configuration #- '{modePrices,deep-motion-capture}') - 'motionCaptureBillingUnit',
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE team_id = current_team_id() AND model_type = 'video' AND model_config_id <> :modelConfigId
+                          AND capabilities @> '["deep-motion-capture"]'::jsonb
+                        """).bind("modelConfigId", modelConfigId).then());
+    }
+
+    /**
      * 创建全站模型配置。
      *
      * @param record UserAiModelConfigRecord 全站模型配置记录

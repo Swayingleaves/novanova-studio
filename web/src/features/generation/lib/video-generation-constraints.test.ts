@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { defaultConfig, type AiConfig, type VideoGenerationConstraints, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
 import { VIDEO_ASPECT_RATIOS, readVideoGenerationConstraintIssue, videoConstraintConfigurationIssues } from "./video-generation-constraints";
-import { quoteVideoGeneration } from "./video-billing";
+import { quoteVideoGeneration, reconcileVideoSettingsForModel } from "./video-billing";
 import { quoteVideoWorkflow } from "./video-workflow-billing";
 import { readVideoDurationRange } from "./video-duration";
 
@@ -30,13 +30,13 @@ function customConfig(): AiConfig {
 test("四种模式配置完整、缺失、非法整数及空比例集合", () => {
     const config = customConfig();
     const groups = config.videoModelBillingConfigurations[0].videoGenerationConstraints!;
-    for (const mode of Object.keys(groups) as VideoGenerationMode[]) assert.deepEqual(videoConstraintConfigurationIssues(mode, groups[mode], true, 3), []);
+    for (const mode of Object.keys(groups) as VideoGenerationMode[]) assert.deepEqual(videoConstraintConfigurationIssues(mode, groups[mode], true), []);
     assert.ok(videoConstraintConfigurationIssues("image-to-video", undefined, false).length);
     for (const value of [null, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
         assert.ok(videoConstraintConfigurationIssues("image-to-video", constraints({ minimumImageCount: value }), false).length);
     }
     for (const patch of [{ maximumDurationSeconds: 1 }, { minimumImageCount: 3 }, { supportedAspectRatios: [] }, { supportedAspectRatios: ["2:1"] }]) {
-        assert.ok(videoConstraintConfigurationIssues("image-to-video", constraints(patch), false, 3).length);
+        assert.ok(videoConstraintConfigurationIssues("image-to-video", constraints(patch), false).length);
     }
     assert.ok(videoConstraintConfigurationIssues("text-to-video", constraints(), false).length);
     assert.ok(videoConstraintConfigurationIssues("first-last-frame-to-video", constraints(), false).length);
@@ -58,15 +58,32 @@ test("七种比例逐一允许，像素尺寸和未配置比例拒绝", () => {
     }
 });
 
-test("时长取计费与模式交集，图片数量检查上下边界", () => {
+test("自定义时长按当前模式检查上下边界，图片数量检查上下边界", () => {
     const config = customConfig();
-    assert.deepEqual(readVideoDurationRange(config), { min: 3, max: 10 });
-    for (const seconds of [3, 10]) for (const imageCount of [1, 2]) assert.equal(readVideoGenerationConstraintIssue({ config, seconds, imageCount }), "");
-    for (const seconds of [2, 11, 3.5]) assert.match(readVideoGenerationConstraintIssue({ config, seconds, imageCount: 1 }), /3.*10/);
+    assert.deepEqual(readVideoDurationRange(config), { min: 2, max: 10 });
+    for (const seconds of [2, 10]) for (const imageCount of [1, 2]) assert.equal(readVideoGenerationConstraintIssue({ config, seconds, imageCount }), "");
+    for (const seconds of [1, 11, 3.5]) assert.match(readVideoGenerationConstraintIssue({ config, seconds, imageCount: 1 }), /2.*10/);
     for (const imageCount of [0, 3]) assert.match(readVideoGenerationConstraintIssue({ config, imageCount }), /1.*2/);
     assert.equal(readVideoGenerationConstraintIssue({ config, imageCount: 0, addingReferences: true }), "");
     assert.match(readVideoGenerationConstraintIssue({ config, imageCount: 3, addingReferences: true }), /3/);
-    assert.ok(videoConstraintConfigurationIssues("image-to-video", constraints({ maximumDurationSeconds: 2 }), true, 3).length);
+    assert.deepEqual(videoConstraintConfigurationIssues("image-to-video", constraints({ maximumDurationSeconds: 2 }), true), []);
+});
+
+test("模式配置 5–30 秒时，报价和切换模式均使用该区间", () => {
+    const config = customConfig();
+    const groups = config.videoModelBillingConfigurations[0].videoGenerationConstraints!;
+    groups["image-to-video"] = constraints({ minimumDurationSeconds: 5, maximumDurationSeconds: 30 });
+    assert.deepEqual(readVideoDurationRange(config), { min: 5, max: 30 });
+    const input = { config, model: "custom", mode: "image-to-video" as const, resolution: "720p", imageReferenceCount: 1 };
+    for (const seconds of [5, 30]) {
+        const quote = quoteVideoGeneration({ ...input, seconds });
+        assert.equal(quote.available, true);
+        if (quote.available) assert.equal(quote.credits, String(seconds));
+    }
+    for (const seconds of [4, 31]) assert.equal(quoteVideoGeneration({ ...input, seconds }).available, false);
+    config.videoSeconds = "30";
+    assert.equal(reconcileVideoSettingsForModel(config, "custom", "image-to-video").videoSeconds, undefined);
+    assert.equal(reconcileVideoSettingsForModel(config, "custom", "text-to-video").videoSeconds, "10");
 });
 
 test("全能参考上限以配置为准，允许超过原固定音频数量且校验超量", () => {
@@ -87,6 +104,7 @@ test("切换模式只报告非法输入，校验和报价均不修改已有参�
     config.videoModelBillingConfigurations[0].videoGenerationConstraints!["image-to-video"] = undefined;
     const missing = readVideoGenerationConstraintIssue({ config, imageCount: 1 });
     assert.match(missing, /配置.*补全|配置.*不完整/);
+    assert.equal(readVideoDurationRange(config), null);
     config.videoModelBillingConfigurations[0].videoGenerationConstraints!["image-to-video"] = before.videoModelBillingConfigurations[0].videoGenerationConstraints!["image-to-video"];
     assert.deepEqual(config, before);
 });
@@ -110,13 +128,13 @@ test("超分模式仅校验最短和最长时长，并强制且仅允许输入 1
     billing.videoBillingConfiguration!.modePrices["video-upscale"] = { "1080p": 3 };
     billing.videoGenerationConstraints!["video-upscale"] = { minimumDurationSeconds: 2, maximumDurationSeconds: 10 };
 
-    assert.deepEqual(videoConstraintConfigurationIssues("video-upscale", { minimumDurationSeconds: 2, maximumDurationSeconds: 10 }, false, 3), []);
-    assert.ok(videoConstraintConfigurationIssues("video-upscale", { minimumDurationSeconds: 10, maximumDurationSeconds: 5 }, false, 3).length);
+    assert.deepEqual(videoConstraintConfigurationIssues("video-upscale", { minimumDurationSeconds: 2, maximumDurationSeconds: 10 }, false), []);
+    assert.ok(videoConstraintConfigurationIssues("video-upscale", { minimumDurationSeconds: 10, maximumDurationSeconds: 5 }, false).length);
     assert.equal(readVideoGenerationConstraintIssue({ config, mode: "video-upscale", seconds: 5, videoCount: 1 }), "");
     assert.match(readVideoGenerationConstraintIssue({ config, mode: "video-upscale", seconds: 5, videoCount: 0 }), /1 个待超分视频/);
     assert.match(readVideoGenerationConstraintIssue({ config, mode: "video-upscale", seconds: 5, videoCount: 2 }), /1 个待超分视频/);
     assert.match(readVideoGenerationConstraintIssue({ config, mode: "video-upscale", seconds: 5, imageCount: 1, videoCount: 1 }), /1 个待超分视频/);
-    assert.match(readVideoGenerationConstraintIssue({ config, mode: "video-upscale", seconds: 11, videoCount: 1 }), /3.*10/);
+    assert.match(readVideoGenerationConstraintIssue({ config, mode: "video-upscale", seconds: 11, videoCount: 1 }), /2.*10/);
     const quote = quoteVideoGeneration({ config, model: "custom", mode: "video-upscale", resolution: "1080p", seconds: 5, videoReferenceCount: 1 });
     assert.equal(quote.available, true);
     if (quote.available) assert.equal(quote.credits, "15");

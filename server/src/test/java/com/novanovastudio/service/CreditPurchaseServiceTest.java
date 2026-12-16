@@ -195,7 +195,8 @@ class CreditPurchaseServiceTest {
             when(creditRepository.changeBalance(42L, new BigDecimal("20"))).thenReturn(Mono.just(new BigDecimal("120")));
             when(creditRepository.createCreditPurchaseTransaction(42L, "order-1", new BigDecimal("20"), new BigDecimal("120"), "购买积分订单：order-1"))
                     .thenReturn(Mono.just(99L));
-            when(purchaseRepository.markOrderPaid(eq("order-1"), any(OffsetDateTime.class))).thenReturn(Mono.empty());
+            when(purchaseRepository.markOrderPaid(eq("order-1"), any(OffsetDateTime.class)))
+                .thenReturn(Mono.just(order("order-1", "paid", "20", "2.00", "trade-1", "0", "20")));
 
             StepVerifier.create(purchaseService.handleAlipayNotification(Map.of("out_trade_no", "order-1")))
                     .verifyComplete();
@@ -207,9 +208,16 @@ class CreditPurchaseServiceTest {
     /** 首笔已支付订单按支付金额折算积分后乘以比例发放首充赠送。 */
     @Test
     void shouldGrantFirstPurchaseBonusOnFirstPaidOrder() {
+        // 模拟首次主动查单获准通过频率限制。
+        @SuppressWarnings("unchecked")
+        org.springframework.data.redis.core.ReactiveValueOperations<String, String> values =
+                mock(org.springframework.data.redis.core.ReactiveValueOperations.class);
+        when(redisTemplate.opsForValue()).thenReturn(values);
+        when(values.setIfAbsent(anyString(), eq("1"), any(java.time.Duration.class))).thenReturn(Mono.just(true));
         CreditPurchaseRepository.Order pending = order("order-1", "pending", "200", "20.00", null);
         CreditPurchaseRepository.Order processing = order("order-1", "processing", "200", "20.00", "trade-1");
-        when(provider.verifyNotification(any())).thenReturn(Mono.just(notification("app-id", "order-1", "20.00", "trade-1", "TRADE_SUCCESS")));
+        when(purchaseRepository.findOrder("order-1", 42L)).thenReturn(Mono.just(pending));
+        when(provider.queryOrder("order-1")).thenReturn(Mono.just(notification("app-id", "order-1", "20.00", "trade-1", "TRADE_SUCCESS")));
         when(purchaseRepository.findOrder("order-1")).thenReturn(Mono.just(pending));
         when(purchaseRepository.claimOrderForSettlement("order-1", "trade-1")).thenReturn(Mono.just(processing));
         when(creditRepository.getFirstPurchaseBonusPercent()).thenReturn(Mono.just(new BigDecimal("50")));
@@ -220,9 +228,12 @@ class CreditPurchaseServiceTest {
                 .thenReturn(Mono.just(99L));
         when(creditRepository.createFirstPurchaseBonusTransaction(42L, "order-1", new BigDecimal("100.000000"), new BigDecimal("500"), "首充赠送（50%）：order-1"))
                 .thenReturn(Mono.just(100L));
-        when(purchaseRepository.markOrderPaid(eq("order-1"), any(OffsetDateTime.class))).thenReturn(Mono.empty());
+        when(purchaseRepository.markOrderPaid(eq("order-1"), any(OffsetDateTime.class)))
+                .thenReturn(Mono.just(order("order-1", "paid", "200", "20.00", "trade-1", "100", "200")));
 
-        StepVerifier.create(purchaseService.handleAlipayNotification(Map.of("out_trade_no", "order-1")))
+        StepVerifier.create(purchaseService.getOrderStatus("order-1"))
+                .expectNextMatches(status -> "paid".equals(status.status()) && status.paidAt() != null
+                        && status.credits().add(status.bonusCredits()).compareTo(new BigDecimal("300")) == 0)
                 .verifyComplete();
 
         verify(creditRepository).changeBalance(42L, new BigDecimal("200"));
@@ -243,7 +254,8 @@ class CreditPurchaseServiceTest {
         when(creditRepository.changeBalance(42L, new BigDecimal("200"))).thenReturn(Mono.just(new BigDecimal("400")));
         when(creditRepository.createCreditPurchaseTransaction(42L, "order-1", new BigDecimal("200"), new BigDecimal("400"), "购买积分订单：order-1"))
                 .thenReturn(Mono.just(99L));
-        when(purchaseRepository.markOrderPaid(eq("order-1"), any(OffsetDateTime.class))).thenReturn(Mono.empty());
+        when(purchaseRepository.markOrderPaid(eq("order-1"), any(OffsetDateTime.class)))
+                .thenReturn(Mono.just(order("order-1", "paid", "200", "20.00", "trade-1", "0", "200")));
 
         StepVerifier.create(purchaseService.handleAlipayNotification(Map.of("out_trade_no", "order-1")))
                 .verifyComplete();
@@ -269,7 +281,8 @@ class CreditPurchaseServiceTest {
                 .thenReturn(Mono.just(99L));
         when(creditRepository.createFirstPurchaseBonusTransaction(42L, "order-1", new BigDecimal("50.000000"), new BigDecimal("500"), "首充赠送（50%）：order-1"))
                 .thenReturn(Mono.just(100L));
-        when(purchaseRepository.markOrderPaid(eq("order-1"), any(OffsetDateTime.class))).thenReturn(Mono.empty());
+        when(purchaseRepository.markOrderPaid(eq("order-1"), any(OffsetDateTime.class)))
+                .thenReturn(Mono.just(order("order-1", "paid", "250", "20.00", "trade-1", "50", "200")));
 
         StepVerifier.create(purchaseService.handleAlipayNotification(Map.of("out_trade_no", "order-1")))
                 .verifyComplete();
@@ -290,7 +303,8 @@ class CreditPurchaseServiceTest {
         when(creditRepository.changeBalance(42L, new BigDecimal("350"))).thenReturn(Mono.just(new BigDecimal("550")));
         when(creditRepository.createCreditPurchaseTransaction(42L, "order-1", new BigDecimal("350"), new BigDecimal("550"), "购买积分订单：order-1"))
                 .thenReturn(Mono.just(99L));
-        when(purchaseRepository.markOrderPaid(eq("order-1"), any(OffsetDateTime.class))).thenReturn(Mono.empty());
+        when(purchaseRepository.markOrderPaid(eq("order-1"), any(OffsetDateTime.class)))
+                .thenReturn(Mono.just(order("order-1", "paid", "350", "20.00", "trade-1", "0", "200")));
 
         StepVerifier.create(purchaseService.handleAlipayNotification(Map.of("out_trade_no", "order-1")))
                 .verifyComplete();
@@ -310,7 +324,8 @@ class CreditPurchaseServiceTest {
         when(creditRepository.changeBalance(42L, new BigDecimal("200"))).thenReturn(Mono.just(new BigDecimal("400")));
         when(creditRepository.createCreditPurchaseTransaction(42L, "order-1", new BigDecimal("200"), new BigDecimal("400"), "购买积分订单：order-1"))
                 .thenReturn(Mono.just(99L));
-        when(purchaseRepository.markOrderPaid(eq("order-1"), any(OffsetDateTime.class))).thenReturn(Mono.empty());
+        when(purchaseRepository.markOrderPaid(eq("order-1"), any(OffsetDateTime.class)))
+                .thenReturn(Mono.just(order("order-1", "paid", "200", "20.00", "trade-1", "0", "200")));
 
         StepVerifier.create(purchaseService.handleAlipayNotification(Map.of("out_trade_no", "order-1")))
                 .verifyComplete();
@@ -489,7 +504,7 @@ class CreditPurchaseServiceTest {
         when(purchaseRepository.claimOrderForSettlement("order-1", "trade-1")).thenReturn(Mono.just(wechatOrder("order-1", "processing", false)));
         when(creditRepository.changeBalance(42L, new BigDecimal("20"))).thenReturn(Mono.just(new BigDecimal("120")));
         when(creditRepository.createCreditPurchaseTransaction(eq(42L), eq("order-1"), eq(new BigDecimal("20")), any(), anyString())).thenReturn(Mono.just(99L));
-        when(purchaseRepository.markOrderPaid(eq("order-1"), any())).thenReturn(Mono.empty());
+        when(purchaseRepository.markOrderPaid(eq("order-1"), any())).thenReturn(Mono.just(wechatOrder("order-1", "paid", false)));
     }
 
     /** 构造属于平台钱包的微信订单。 */
@@ -596,8 +611,7 @@ class CreditPurchaseServiceTest {
 
         when(imagePassRepository.findProduct(9L)).thenReturn(Mono.just(passProduct));
         when(imagePassService.validateUserCanPurchaseProduct(42L, 9L)).thenReturn(Mono.empty());
-        when(purchaseRepository.createImagePassOrder(anyString(), eq(42L), eq(9L), eq("生图畅享月卡"),
-                eq(new BigDecimal("50")), eq(new BigDecimal("99.00")), eq("wechat"), any(OffsetDateTime.class)))
+        when(purchaseRepository.createImagePassOrder(anyString(), eq(42L), eq(passProduct), eq("wechat"), any(OffsetDateTime.class)))
                 .thenReturn(Mono.just(pendingPassOrder));
         when(provider.createPayment(any())).thenReturn(Mono.just("weixin://wxpay/bizpayurl?pr=pass"));
 
@@ -615,7 +629,7 @@ class CreditPurchaseServiceTest {
         when(creditRepository.changeBalance(42L, new BigDecimal("50"))).thenReturn(Mono.just(new BigDecimal("150")));
         when(creditRepository.createCreditPurchaseTransaction(eq(42L), eq("order-pass-1"), eq(new BigDecimal("50")),
                 eq(new BigDecimal("150")), anyString())).thenReturn(Mono.just(1L));
-        when(purchaseRepository.markOrderPaid(eq("order-pass-1"), any())).thenReturn(Mono.empty());
+        when(purchaseRepository.markOrderPaid(eq("order-pass-1"), any())).thenReturn(Mono.just(pendingPassOrder));
 
         StepVerifier.create(purchaseService.handleWechatNotification(Map.of("order", "order-pass-1")))
                 .verifyComplete();

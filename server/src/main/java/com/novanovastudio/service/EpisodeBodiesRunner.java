@@ -36,7 +36,7 @@ import reactor.core.publisher.Mono;
  * 逐集正文批量执行器：按集顺序生成场次与正文，按模式决定是否立即写入正式剧本。
  * <p>
  * 失败即停在当前分集，已成功的分集保留为唯一成功依据；续跑从缺失分集继续，
- * 取消或失败时未完成分集的预扣积分退回。任务运行中持续刷新进度，前端据此显示分集级进度。
+ * 取消或失败时未执行部分不扣费。任务运行中持续刷新进度，前端据此显示分集级进度。
  *
  * @author   zhenglin.cn.cq@gmail.com
  * @date     2026-10-09 11:30
@@ -72,14 +72,14 @@ public class EpisodeBodiesRunner {
     /** 剧本服务，用于读取生成基线的正式项目快照。 */
     private final ScriptService scriptService;
 
-    /** 积分服务，取消或失败时退回未完成分集的预扣积分。 */
+    /** 积分服务。 */
     private final CreditService creditService;
 
-    /** 失败状态与退款一起提交，避免续跑先于退款结清。 */
+    /** 事务内提交失败状态。 */
     private final TransactionalOperator transactionalOperator;
 
     /**
-     * 认领并执行一次正文批量任务，失败时记录原因并退还未完成分集的积分。
+     * 认领并执行一次正文批量任务，失败时记录原因并保留实际消耗。
      *
      * @param jobId String 任务标识
      * @return Mono&lt;Void&gt; 执行结果
@@ -119,7 +119,7 @@ public class EpisodeBodiesRunner {
     }
 
     /**
-     * 在原任务空间内执行业务，保留现有错误收尾与退款。
+     * 在原任务空间内执行业务，保留错误收尾与实际消耗。
      * @param jobId 任务标识
      * @return 执行完成信号
      */

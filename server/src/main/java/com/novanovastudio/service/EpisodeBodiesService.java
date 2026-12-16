@@ -45,7 +45,7 @@ import reactor.core.publisher.Mono;
  * <p>
  * 全书改编只负责到分集规划，场次与正文是独立的按集生成；一本长篇动辄上百集，逐集手工发起无法完成，
  * 因此这里把同一段生成按分集排队，复用全书改编的任务与生成单元：单元输出是唯一成功依据，
- * 续跑只重做未完成的分集，取消或失败按未完成单元退回预扣积分。
+ * 续跑只重做未完成的分集，仅按实际用量结算。
  * <p>
  * 两种模式：{@code draft} 只生成待审草稿，在剧本工作台审阅后应用；{@code apply} 生成后立即写入正式剧本。
  *
@@ -64,7 +64,7 @@ public class EpisodeBodiesService {
     public static final String MODE_APPLY = "apply";
     /** 只生成待审草稿的模式。 */
     public static final String MODE_DRAFT = "draft";
-    /** 计费操作名，取消或失败按未完成分集退回。 */
+    /** 计费操作名，按实际用量结算。 */
     private static final String OPERATION_NAME = "分集正文批量生成";
 
     /** 当前用户提供器。 */
@@ -104,7 +104,7 @@ public class EpisodeBodiesService {
     private final ObjectProvider<EpisodeBodiesRunner> runnerProvider;
 
     /**
-     * 免费报价：锁定目标分集与模型价格，给出调用次数与预扣积分。
+     * 免费报价：锁定目标分集与模型价格，给出预计调用次数与用量区间。
      *
      * @param request 项目、修订、模型、模式与目标分集
      * @return Mono&lt;Quote&gt; 报价与输入指纹

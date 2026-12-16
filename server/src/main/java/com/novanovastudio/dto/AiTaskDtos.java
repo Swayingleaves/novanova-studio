@@ -125,14 +125,14 @@ public final class AiTaskDtos {
         }
 
         /**
-         * 校验提示词是否必填；视频超分模式允许不填提示词。
+         * 校验提示词是否必填；单视频处理操作允许不填提示词。
          *
          * @return boolean 提示词是否有效
          */
         @JSONField(serialize = false)
         @AssertTrue(message = "business.promptIsRequired")
         public boolean isPromptProvidedWhenRequired() {
-            if ("video".equals(taskType) && "video-upscale".equals(videoGenerationMode)) {
+            if ("video".equals(taskType) && com.novanovastudio.ai.VideoGenerationMode.isSingleVideoOperation(videoGenerationMode)) {
                 return true;
             }
             return prompt != null && !prompt.isBlank();

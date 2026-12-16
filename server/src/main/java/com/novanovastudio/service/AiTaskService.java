@@ -24,6 +24,7 @@ import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskSources;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.ai.MediaTokenBillingSupport;
+import com.novanovastudio.ai.SeedanceFrameSupport;
 import com.novanovastudio.ai.ThinkingEffortSupport;
 import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
@@ -41,6 +42,7 @@ import com.novanovastudio.dto.ImageBillingConfiguration;
 import com.novanovastudio.dto.PersistenceDtos;
 import com.novanovastudio.dto.VideoBillingConfiguration;
 import com.novanovastudio.entity.AiGenerationTask;
+import com.novanovastudio.logging.MappedDiagnosticContext;
 import com.novanovastudio.repository.AiTaskRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.storage.MediaAccessService;
@@ -307,7 +309,7 @@ public class AiTaskService {
                                         .filter(role -> role != null && role.endsWith("_video")).count();
                                 int imageRefCount = stage.referenceRoles().size() - videoRefCount;
                                 VideoGenerationConstraintSupport.validateInput(mode, model.customModelConfig() == null ? null : model.customModelConfig().get(mode), model.capabilities(),
-                                        model.videoBillingConfiguration(), request.size(), videoSeconds(stage.parameters()), imageRefCount, videoRefCount, 0);
+                                        request.size(), videoSeconds(stage.parameters()), imageRefCount, videoRefCount, 0);
                                 return;
                             } catch (BusinessException exception) {
                                 if (firstError == null) firstError = exception;
@@ -458,7 +460,7 @@ public class AiTaskService {
     Mono<Void> recoverUnfinishedTasksOnce(boolean includePending) {
         return repository.listUnfinishedTasks()
                 // 按创建时间顺序恢复，避免同一模型的等待任务在并发订阅时乱序。
-                .concatMap(task -> {
+                .concatMap(task -> Mono.defer(() -> {
                     if (STATUS_PENDING.equals(task.getStatus())) {
                         return includePending ? dispatchRecoveredTask(task) : Mono.empty();
                     }
@@ -466,7 +468,7 @@ public class AiTaskService {
                         return recoverRunningTask(task, includePending);
                     }
                     return Mono.empty();
-                })
+                }).contextWrite(context -> MappedDiagnosticContext.withValues(context, taskLogValues(task))))
                 .then();
     }
 
@@ -590,7 +592,7 @@ public class AiTaskService {
             Function<AiTaskDtos.AiGenerationTaskResponse, Mono<Void>> beforeEnqueue) {
         if (!TYPE_VIDEO.equals(request.taskType()) && request.audioReferences() != null && !request.audioReferences().isEmpty()) return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioInputIsSupportedForVideoTasksOnly")));
         AiTaskDtos.CreateAiTaskRequest normalizedRequest = normalizeVideoGenerationMode(request);
-        if (!(TYPE_VIDEO.equals(normalizedRequest.taskType()) && VideoGenerationMode.VIDEO_UPSCALE.equals(normalizedRequest.videoGenerationMode()))
+        if (!(TYPE_VIDEO.equals(normalizedRequest.taskType()) && VideoGenerationMode.isSingleVideoOperation(normalizedRequest.videoGenerationMode()))
                 && !StringUtils.hasText(normalizedRequest.prompt())) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.promptIsRequired")));
         }
@@ -603,7 +605,7 @@ public class AiTaskService {
                 })
                 : Mono.empty();
         // 校验视频请求后再解析风格，避免无效视频请求创建无关的优化任务。
-        return (TYPE_TEXT.equals(normalizedRequest.taskType()) ? Mono.<Void>empty() : persistenceService.requireStorageWritable(userId)).then(videoPreflight).then(Mono.defer(() -> prepareStyledRequest(userId, normalizedRequest))).flatMap(preparedRequest -> Mono.defer(() -> {
+        return (TYPE_TEXT.equals(normalizedRequest.taskType()) ? Mono.<Void>empty() : persistenceService.requireStorageWritable(userId)).then(videoPreflight).then(Mono.defer(() -> prepareStyledRequest(userId, normalizedRequest))).flatMap(preparedRequest -> Mono.deferContextual(context -> {
             validateTaskType(preparedRequest.taskType());
             validateGenerationSource(preparedRequest.taskType(), preparedRequest.generationSource());
             return resolveModel(preparedRequest.taskType(), preparedRequest.model()).flatMap(resolvedModel -> {
@@ -622,6 +624,11 @@ public class AiTaskService {
                         preparedRequest.audioReferences() == null ? 0 : preparedRequest.audioReferences().size());
                 AiGenerationTask task = new AiGenerationTask();
                 task.setId(taskId);
+                // 在入队前保存链路。独立后台任务自行建立链路，不伪造 HTTP 请求标识。
+                Map<String, String> diagnostics = MappedDiagnosticContext.values(context);
+                String traceId = diagnostics.get(MappedDiagnosticContext.TRACE_ID);
+                task.setTraceId(traceId == null ? MappedDiagnosticContext.newTraceId() : traceId);
+                task.setOriginRequestId(diagnostics.get(MappedDiagnosticContext.ORIGIN_REQUEST_ID));
                 task.setUserId(userId);
                 task.setTaskType(preparedRequest.taskType());
                 task.setModel(resolvedModel.model());
@@ -629,7 +636,11 @@ public class AiTaskService {
                 task.setModelConfigId(resolvedModel.modelConfigId());
                 task.setStatus(STATUS_PENDING);
                 task.setProgress(0);
-                task.setRequestData(toTaskRequestSnapshot(preparedRequest, videoBillingQuote, creditCost));
+                AiTaskDtos.CreateAiTaskRequest effectiveRequest = videoBillingQuote != null && !resolvedModel.isCustomModel()
+                        ? SeedanceFrameSupport.normalizeRequest(preparedRequest, resolvedModel.channel().apiFormat(),
+                                resolvedModel.model(), resolvedModel.videoBillingConfiguration().effectiveVideoProtocol())
+                        : preparedRequest;
+                task.setRequestData(toTaskRequestSnapshot(effectiveRequest, videoBillingQuote, creditCost));
                 task.setResultData("{}");
                 Mono<Void> chargeOrPass = chargeImageTaskWithPassFallback(userId, taskId, preparedRequest, resolvedModel, creditCost);
                 return teamTaskScopeService.usingModel(resolvedModel.modelConfigId(), repository.createTask(task)
@@ -637,7 +648,7 @@ public class AiTaskService {
                         .then(getTaskResponse(taskId, userId))
                         .flatMap(response -> beforeEnqueue.apply(response).thenReturn(response))
                         .as(transactionalOperator::transactional))
-                        .flatMap(response -> Mono.fromRunnable(() -> orchestrator.prepareTask(taskId, preparedRequest))
+                        .flatMap(response -> Mono.fromRunnable(() -> orchestrator.prepareTask(taskId, effectiveRequest))
                                 .subscribeOn(Schedulers.boundedElastic())
                                 .then(Mono.defer(() -> eventPublisher.publish(userId, new AiTaskDtos.AiTaskEvent(EVENT_TASK, response))
                                         .then(dispatchTask(task, resolvedModel))
@@ -689,7 +700,7 @@ public class AiTaskService {
      * @return Mono<CreateAiTaskRequest> 已替换为优化提示词并携带快照的任务请求
      */
     private Mono<AiTaskDtos.CreateAiTaskRequest> prepareStyledRequest(Long userId, AiTaskDtos.CreateAiTaskRequest request) {
-        if (TYPE_VIDEO.equals(request.taskType()) && VideoGenerationMode.VIDEO_UPSCALE.equals(request.videoGenerationMode())
+        if (TYPE_VIDEO.equals(request.taskType()) && VideoGenerationMode.isSingleVideoOperation(request.videoGenerationMode())
                 && !StringUtils.hasText(request.prompt())) {
             return Mono.just(request);
         }
@@ -1011,7 +1022,23 @@ public class AiTaskService {
      * @return Mono<Void> 执行结果
      */
     public Mono<Void> executeQueuedTask(String taskId) {
-        return teamTaskScopeService.execute("ai_generation_tasks", taskId, () -> executeQueuedTaskInTeam(taskId));
+        return teamTaskScopeService.execute("ai_generation_tasks", taskId, () -> executeQueuedTaskInTeam(taskId))
+                .contextWrite(context -> MappedDiagnosticContext.withValues(context, Map.of(MappedDiagnosticContext.TASK_ID, taskId)));
+    }
+
+    /**
+     * 从持久化任务恢复日志上下文，避免继承其他请求触发的调度日志字段。
+     *
+     * @param task 已读取的任务
+     * @return 任务执行和恢复流程共用的日志字段
+     */
+    private Map<String, String> taskLogValues(AiGenerationTask task) {
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put(MappedDiagnosticContext.TASK_ID, task.getId());
+        values.put(MappedDiagnosticContext.USER_ID, task.getUserId().toString());
+        if (task.getTraceId() != null) values.put(MappedDiagnosticContext.TRACE_ID, task.getTraceId());
+        if (task.getOriginRequestId() != null) values.put(MappedDiagnosticContext.ORIGIN_REQUEST_ID, task.getOriginRequestId());
+        return values;
     }
 
     /**
@@ -1023,7 +1050,8 @@ public class AiTaskService {
         // 每次执行前从数据库读取最新任务，避免处理已终止任务。
         return repository.getTaskById(taskId)
                 .switchIfEmpty(Mono.fromRunnable(() -> log.info("跳过AI生成任务执行: taskId={}, reason={}", taskId, "任务不存在")).then(Mono.empty()))
-                .flatMap(task -> {
+                .onErrorResume(exception -> handleExecutionFailure(taskId, exception).then(Mono.empty()))
+                .flatMap(task -> Mono.defer(() -> {
                     if (isTerminal(task.getStatus())) {
                         log.info("跳过AI生成任务执行: taskId={}, reason={}", taskId, "任务已终止");
                         return Mono.empty();
@@ -1095,22 +1123,32 @@ public class AiTaskService {
                                         });
                             });
                 })
-                .onErrorResume(exception -> {
-                    if (shuttingDown.get()) {
-                        log.info("服务正在关闭，保留AI任务运行中状态等待重启后恢复轮询: taskId={}", taskId);
-                        return Mono.empty();
-                    }
-                    return eventPublisher.isCancelRequested(taskId).flatMap(cancelRequested -> {
-                        if (Boolean.TRUE.equals(cancelRequested)) {
-                            log.info("AI生成任务已取消: taskId={}", taskId);
-                            return updateTaskState(taskId, STATUS_CANCELED, 100, SystemMessage.of("system.taskCanceled"), null);
-                        }
-                        log.error("AI生成任务执行失败: taskId={}", taskId, exception);
-                        AiErrorDetails error = AiErrorSupport.fromThrowable(exception, "task", "execution");
-                        return updateTaskState(taskId, STATUS_FAILED, 100, SystemMessage.fromThrowable(exception),
-                                toJson(AiErrorSupport.errorData(error)));
-                    });
-                });
+                        .onErrorResume(exception -> handleExecutionFailure(taskId, exception))
+                        .contextWrite(context -> MappedDiagnosticContext.withValues(context, taskLogValues(task))));
+    }
+
+    /**
+     * 在任务对应的日志上下文内处理读取或执行异常。
+     *
+     * @param taskId 任务标识
+     * @param exception 读取或执行异常
+     * @return 取消或失败收尾完成信号
+     */
+    private Mono<Void> handleExecutionFailure(String taskId, Throwable exception) {
+        if (shuttingDown.get()) {
+            log.info("服务正在关闭，保留AI任务运行中状态等待重启后恢复轮询: taskId={}", taskId);
+            return Mono.empty();
+        }
+        return eventPublisher.isCancelRequested(taskId).flatMap(cancelRequested -> {
+            if (Boolean.TRUE.equals(cancelRequested)) {
+                log.info("AI生成任务已取消: taskId={}", taskId);
+                return updateTaskState(taskId, STATUS_CANCELED, 100, SystemMessage.of("system.taskCanceled"), null);
+            }
+            log.error("AI生成任务执行失败: taskId={}", taskId, exception);
+            AiErrorDetails error = AiErrorSupport.fromThrowable(exception, "task", "execution");
+            return updateTaskState(taskId, STATUS_FAILED, 100, SystemMessage.fromThrowable(exception),
+                    toJson(AiErrorSupport.errorData(error)));
+        });
     }
 
     /**
@@ -1143,7 +1181,10 @@ public class AiTaskService {
                                     return Mono.just(false);
                                 }
                                 if (STATUS_SUCCESS.equals(status)) {
-                                    return creditService.chargeRefundedTask(task.getUserId(), taskId, task.getTaskType()).thenReturn(true);
+                                    Mono<Boolean> restored = TYPE_IMAGE.equals(task.getTaskType()) && imagePassService != null
+                                            ? imagePassService.restoreRefundedConsumption(taskId) : Mono.just(false);
+                                    return restored.flatMap(byPass -> byPass ? Mono.just(true)
+                                            : creditService.chargeRefundedTask(task.getUserId(), taskId, task.getTaskType()).thenReturn(true));
                                 }
                                 if (!STATUS_FAILED.equals(status) && !STATUS_CANCELED.equals(status)) {
                                     return Mono.just(true);
@@ -1715,10 +1756,16 @@ public class AiTaskService {
         List<AiTaskDtos.AiTaskMediaReference> imageReferences = request.references() == null ? List.of() : request.references();
         List<AiTaskDtos.AiTaskMediaReference> videoReferences = request.videoReferences() == null ? List.of() : request.videoReferences();
         List<AiTaskDtos.AiTaskMediaReference> audioReferences = request.audioReferences() == null ? List.of() : request.audioReferences();
+        boolean motionCapture = VideoGenerationMode.DEEP_MOTION_CAPTURE.equals(mode);
+        if (motionCapture && (!AiTaskSources.CANVAS.equals(request.generationSource()) || !resolvedModel.isCustomModel()
+                || !imageReferences.isEmpty() || !audioReferences.isEmpty()
+                || videoReferences.size() != 1)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidMotionCapture"));
+        }
         if (resolvedModel.isCustomModel()) {
             VideoGenerationConstraintSupport.validateInput(mode,
                     resolvedModel.customModelConfig() == null ? null : resolvedModel.customModelConfig().get(mode),
-                    resolvedModel.capabilities(), resolvedModel.videoBillingConfiguration(),
+                    resolvedModel.capabilities(),
                     request.parameters() == null ? null : String.valueOf(request.parameters().getOrDefault("size", "")),
                     videoSeconds(request.parameters()), imageReferences.size(), videoReferences.size(), audioReferences.size());
         }
@@ -1762,7 +1809,7 @@ public class AiTaskService {
                     throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.imageRolesMustBeFirstFrameFollowedByLastFrame"));
                 }
             }
-            case VideoGenerationMode.VIDEO_UPSCALE -> {
+            case VideoGenerationMode.VIDEO_UPSCALE, VideoGenerationMode.DEEP_MOTION_CAPTURE -> {
                 if (!imageReferences.isEmpty() || !audioReferences.isEmpty() || videoReferences.size() != 1) {
                     throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoUpscaleRequiresExactlyOneVideo"));
                 }
@@ -1791,37 +1838,43 @@ public class AiTaskService {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.atMostReferenceAudios", configuration.effectiveMaximumReferenceAudioCount()));
             }
         }
-        Integer effectiveMaximumDuration = configuration.effectiveMaximumDurationSeconds();
-        if ((!CREDIT_UNIT_GENERATION.equals(configuration.billingUnit())
-                && !CREDIT_UNIT_SECOND.equals(configuration.billingUnit())
-                && !CREDIT_UNIT_TOKEN.equals(configuration.billingUnit()))
-                || configuration.minimumDurationSeconds() == null || configuration.minimumDurationSeconds() < 1
-                || (effectiveMaximumDuration != null
-                && (effectiveMaximumDuration < 1 || effectiveMaximumDuration < configuration.minimumDurationSeconds()))) {
+        String billingUnit = motionCapture ? configuration.motionCaptureBillingUnit() : configuration.billingUnit();
+        if (!CREDIT_UNIT_GENERATION.equals(billingUnit)
+                && !CREDIT_UNIT_SECOND.equals(billingUnit)
+                && (motionCapture || !CREDIT_UNIT_TOKEN.equals(billingUnit))) {
             throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.invalidVideoTierPricing"));
         }
-        String resolution = videoResolution(request.parameters());
+        Integer minimumDuration = configuration.minimumDurationSeconds();
+        Integer maximumDuration = configuration.effectiveMaximumDurationSeconds();
+        if (!resolvedModel.isCustomModel() && (minimumDuration == null || minimumDuration < 1
+                || (maximumDuration != null && maximumDuration < minimumDuration))) {
+            throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.invalidVideoTierPricing"));
+        }
+        String resolution = motionCapture ? VideoResolution.AUTO : videoResolution(request.parameters());
         boolean hasVideoReference = !videoReferences.isEmpty();
         BigDecimal unitPrice = configuration.resolveUnitPrice(mode, resolution, hasVideoReference);
         if (unitPrice == null) {
             throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.noPriceForResolutionInThisMode", resolution));
         }
         int seconds = videoSeconds(request.parameters());
-        if (seconds < configuration.minimumDurationSeconds()) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoDurationMustBeAtLeastSeconds", configuration.minimumDurationSeconds()));
-        }
-        if (effectiveMaximumDuration != null && seconds > effectiveMaximumDuration) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoDurationMustNotExceedSeconds", effectiveMaximumDuration));
+        // 自定义模型已按当前模式校验时长，普通模型使用「基础与计费」的区间。
+        if (!resolvedModel.isCustomModel()) {
+            if (seconds < minimumDuration) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoDurationMustBeAtLeastSeconds", minimumDuration));
+            }
+            if (maximumDuration != null && seconds > maximumDuration) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoDurationMustNotExceedSeconds", maximumDuration));
+            }
         }
         if (CreditAmounts.of(unitPrice).compareTo(CreditAmounts.of(0)) < 0) {
             throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.invalidVideoResolutionPrices"));
         }
         try {
-            BigDecimal chargedCredits = CREDIT_UNIT_TOKEN.equals(configuration.billingUnit())
+            BigDecimal chargedCredits = CREDIT_UNIT_TOKEN.equals(billingUnit)
                     ? MediaTokenBillingSupport.estimateVideoPreCharge(configuration, unitPrice, resolution, seconds)
-                    : CREDIT_UNIT_SECOND.equals(configuration.billingUnit())
+                    : CREDIT_UNIT_SECOND.equals(billingUnit)
                             ? CreditAmounts.multiply(unitPrice, seconds) : unitPrice;
-            return new VideoBillingQuote(mode, resolution, configuration.billingUnit(), unitPrice, seconds, chargedCredits);
+            return new VideoBillingQuote(mode, resolution, billingUnit, unitPrice, seconds, chargedCredits);
         } catch (ArithmeticException exception) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.generationCreditCalculationExceedsRange"));
         }
@@ -1834,7 +1887,8 @@ public class AiTaskService {
                                                              AiTaskDtos.CreateAiTaskRequest request,
                                                              ResolvedModel resolvedModel,
                                                              JSONObject result) {
-        if (task == null || result == null || !isMediaTokenBilling(task.getTaskType(), resolvedModel)) {
+        if (task == null || result == null || VideoGenerationMode.DEEP_MOTION_CAPTURE.equals(request.videoGenerationMode())
+                || !isMediaTokenBilling(task.getTaskType(), resolvedModel)) {
             return Mono.just(result);
         }
         BigDecimal preChargedCredits = readPreChargedCredits(task, request, resolvedModel);
@@ -2116,6 +2170,7 @@ public class AiTaskService {
             case VideoGenerationMode.IMAGE_TO_VIDEO -> SystemMessage.of("business.imageToVideo");
             case VideoGenerationMode.REFERENCE_TO_VIDEO -> SystemMessage.of("business.universalReference");
             case VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO -> SystemMessage.of("business.nativeFirstAndLastFrames");
+            case VideoGenerationMode.DEEP_MOTION_CAPTURE -> SystemMessage.of("business.deepMotionCapture");
             case VideoGenerationMode.VIDEO_UPSCALE -> SystemMessage.of("business.videoUpscale");
             default -> SystemMessage.of("business.video");
         };

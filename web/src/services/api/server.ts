@@ -154,7 +154,7 @@ export type ServerAiTaskCreateInput = {
     generationSource?: ServerGenerationSource;
     generationStyleIds?: number[];
     generationStyleSnapshots?: GenerationStyleSnapshot[];
-    videoGenerationMode?: "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale";
+    videoGenerationMode?: VideoGenerationMode;
 };
 
 export type ServerVideoWorkflowStageQuote = {
@@ -165,7 +165,7 @@ export type ServerVideoWorkflowStageQuote = {
     taskCount: number;
     /** 阶段定价失败（报价整体不可用）时为 null，仅保留阶段骨架供前端识别工作流构成。 */
     credits?: CreditAmount | null;
-    videoGenerationMode?: "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale" | string | null;
+    videoGenerationMode?: VideoGenerationMode | string | null;
 };
 
 export type ServerVideoWorkflowQuote = {
@@ -579,7 +579,7 @@ export type ServerCreditOverview = {
     trend: ServerCreditTrendItem[];
 };
 
-export type ServerCreditTransactionType = "task_charge" | "token_charge" | "task_refund" | "admin_adjustment" | "card_redeem" | "initial_grant" | "invitation_reward" | "daily_check_in" | "credit_expired" | "storage_purchase" | "storage_charge" | "credit_purchase" | "first_purchase_bonus";
+export type ServerCreditTransactionType = "task_charge" | "task_requery_charge" | "token_charge" | "task_refund" | "admin_adjustment" | "card_redeem" | "initial_grant" | "invitation_reward" | "daily_check_in" | "credit_expired" | "storage_purchase" | "storage_charge" | "credit_purchase" | "first_purchase_bonus";
 
 export type ServerCreditDirection = "add" | "spend";
 
@@ -791,7 +791,13 @@ export type ServerRevenueOverview = {
     totalRevenue: string;
     /** 本期已支付订单数。 */
     orderCount: number;
-    /** 本期售出积分合计。 */
+    /** 本期购买积分合计。 */
+    baseCredits: CreditAmount;
+    /** 本期商品赠送合计。 */
+    bonusCredits: CreditAmount;
+    /** 本期首充赠送合计。 */
+    firstPurchaseBonusCredits: CreditAmount;
+    /** 本期实际到账合计。 */
     totalCredits: CreditAmount;
     /** 支付方式收入分布。 */
     paymentMethodDistribution: ServerRevenueDistributionItem[];

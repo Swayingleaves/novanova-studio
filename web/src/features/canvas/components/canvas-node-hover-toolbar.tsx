@@ -5,7 +5,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Dropdown, Modal, Segmented, Tooltip } from "antd";
-import { ChevronDown, ChevronRight, Ellipsis, Eye, Maximize2, SkipBack, SkipForward, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Orbit, Paintbrush, Plus, RefreshCw, Scissors, Sparkles, Trash2, Upload, Video } from "lucide-react";
+import { ChevronDown, ChevronRight, Ellipsis, Eye, Maximize2, SkipBack, SkipForward, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Orbit, ScanLine, Paintbrush, Plus, RefreshCw, Scissors, Sparkles, Trash2, Upload, Video } from "lucide-react";
 
 import { canvasAssetCardLabelKey } from "@/features/assets/lib/asset-library";
 import { formatAudioTime } from "@/features/storage/utils/audio-waveform";
@@ -80,6 +80,7 @@ type CanvasNodeHoverToolbarProps = {
     onOpenAngle: (node: CanvasNode) => void;
     onOpenRepaint: (node: CanvasNode) => void;
     onOpenAssetCard?: (node: CanvasAssetCardNode) => void;
+    motionCapture?: { title: string; disabled: boolean; run: (node: CanvasVideoNode) => void };
     onUpscaleVideo?: (node: CanvasVideoNode) => void;
 };
 
@@ -195,6 +196,16 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
                 label,
                 icon: <Sparkles className="size-4" />,
                 onClick: () => props.onUpscaleVideo?.(node),
+            });
+        }
+        if (props.motionCapture) {
+            allActions.push({
+                id: "deep-motion-capture",
+                title: props.motionCapture.title,
+                label: translate("generation.deepMotionCapture"),
+                icon: <ScanLine className="size-4" />,
+                disabled: props.motionCapture.disabled,
+                onClick: () => props.motionCapture?.run(node),
             });
         }
         allActions.push({

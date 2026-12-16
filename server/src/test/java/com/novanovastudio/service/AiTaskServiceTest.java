@@ -27,6 +27,9 @@ import com.novanovastudio.dto.PersistenceDtos;
 import com.novanovastudio.dto.VideoBillingConfiguration;
 import com.novanovastudio.dto.VideoGenerationConstraints;
 import com.novanovastudio.entity.AiGenerationTask;
+import com.novanovastudio.logging.HttpLoggingWebFilter;
+import com.novanovastudio.logging.MappedDiagnosticContext;
+import com.novanovastudio.logging.MappedDiagnosticContextConfiguration;
 import com.novanovastudio.repository.AiTaskRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.storage.MediaAccessService;
@@ -43,6 +46,10 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.mockito.Mock;
+import org.mockito.ArgumentCaptor;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
+import reactor.core.scheduler.Schedulers;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
@@ -232,6 +239,53 @@ class AiTaskServiceTest {
 
         Assertions.assertEquals("pending保存失败", exception.getMessage());
         Assertions.assertEquals(List.of("create", "read", "beforeEnqueue"), executionOrder);
+    }
+
+    /** 请求结束后独立执行任务，供应商调用与失败退款应恢复原链路，不能串入调度请求。 */
+    @Test
+    void shouldRestoreRequestTraceForQueuedProviderFailure() {
+        var configuration = new MappedDiagnosticContextConfiguration();
+        configuration.registerReactorHook();
+        try {
+            var exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/v1/ai/task/createTask")
+                    .header("X-Request-Id", "original-request").build());
+            new HttpLoggingWebFilter().filter(exchange, ignored -> service.createTask(request()).then()).block();
+            var captured = ArgumentCaptor.forClass(AiGenerationTask.class);
+            verify(repository).createTask(captured.capture());
+            AiGenerationTask queued = captured.getValue();
+            String traceId = exchange.getResponse().getHeaders().getFirst("X-Trace-Id");
+            Assertions.assertEquals(traceId, queued.getTraceId());
+            Assertions.assertEquals("original-request", queued.getOriginRequestId());
+
+            String taskId = queued.getId();
+            when(repository.getTaskById(taskId)).thenReturn(Mono.just(queued));
+            when(repository.markTaskRunningIfExecutable(taskId)).thenReturn(Mono.just(true));
+            when(eventPublisher.isCancelRequested(taskId)).thenReturn(Mono.just(false).publishOn(Schedulers.parallel()));
+            var observed = new java.util.concurrent.CopyOnWriteArrayList<Map<String, String>>();
+            when(providerAdapter.execute(any())).thenReturn(Mono.<JSONObject>fromCallable(() -> {
+                observed.add(MappedDiagnosticContext.currentValues());
+                throw new IllegalStateException("模拟上游失败");
+            }).subscribeOn(Schedulers.boundedElastic()));
+            when(creditService.refundTask(7L, taskId, AiTaskTypes.IMAGE)).thenReturn(Mono.fromRunnable(
+                    () -> observed.add(MappedDiagnosticContext.currentValues())));
+
+            service.executeQueuedTask(taskId)
+                    .contextWrite(context -> MappedDiagnosticContext.putAll(context, Map.of(
+                            "requestId", "other-request", "traceId", "other-trace", "userId", "100")))
+                    .block();
+
+            Assertions.assertEquals(2, observed.size());
+            for (var values : observed) {
+                Assertions.assertEquals(traceId, values.get("traceId"));
+                Assertions.assertEquals("original-request", values.get("originRequestId"));
+                Assertions.assertEquals(taskId, values.get("taskId"));
+                Assertions.assertEquals("7", values.get("userId"));
+                Assertions.assertNull(values.get("requestId"));
+            }
+            Assertions.assertNull(MappedDiagnosticContext.currentValues().get("traceId"));
+        } finally {
+            configuration.removeReactorHook();
+        }
     }
 
     /**
@@ -646,15 +700,15 @@ class AiTaskServiceTest {
                 null, null, true, Map.of("text-to-video", textGroup, "reference-to-video", referenceGroup)))));
     }
 
-    /** 超分模式允许无提示词并仅接收 1 个视频，按秒计费，不校验宽高比。 */
+    /** 超分模式只接收一个视频，按模式时长范围及秒数计费。 */
     @Test
     void shouldQuoteAndValidateCustomVideoUpscaleTask() {
-        var upscaleConstraints = new VideoGenerationConstraints(2, 10, null, null, null, null, null);
+        var upscaleConstraints = new VideoGenerationConstraints(5, 30, null, null, null, null, null);
         var upscaleGroup = new PersistenceDtos.CustomModelGroupConfig("/video/upscale", "POST", "upscale-model", "{}",
                 null, null, "url", null, null, null, null, null, null, upscaleConstraints, null);
         when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
                 "model-config-upscale", "channel-1", "model-1", "video", List.of("video-upscale"), true, 0, java.math.BigDecimal.ZERO,
-                false, "high", "second", 1, new JSONObject(), new VideoBillingConfiguration("second", 2, 15,
+                false, "high", "second", 1, new JSONObject(), new VideoBillingConfiguration("second", 3, 15,
                 Map.of("video-upscale", Map.of("1080p", java.math.BigDecimal.valueOf(3)))),
                 null, null, true, Map.of("video-upscale", upscaleGroup)))));
         var videoRef = List.of(new AiTaskDtos.AiTaskMediaReference("v1", "input.mp4", "video/mp4", "video:v1", "https://example.com/v1.mp4"));
@@ -663,6 +717,9 @@ class AiTaskServiceTest {
         var validRequest = new AiTaskDtos.CreateAiTaskRequest("video", "", "channel-1::model-1",
                 Map.of("seconds", 5, "resolution", "1080p"), List.of(), videoRef, "videoPage", null, null, "video-upscale");
         Assertions.assertEquals(15, service.quoteTaskCredits(validRequest).block().intValue());
+        var longestRequest = new AiTaskDtos.CreateAiTaskRequest("video", "", "channel-1::model-1",
+                Map.of("seconds", 30, "resolution", "1080p"), List.of(), videoRef, "videoPage", null, null, "video-upscale");
+        Assertions.assertEquals(90, service.quoteTaskCredits(longestRequest).block().intValue());
 
         var noVideoRequest = new AiTaskDtos.CreateAiTaskRequest("video", "", "channel-1::model-1",
                 Map.of("seconds", 5, "resolution", "1080p"), List.of(), List.of(), "videoPage", null, null, "video-upscale");
@@ -679,7 +736,52 @@ class AiTaskServiceTest {
         Assertions.assertThrows(BusinessException.class, () -> service.quoteTaskCredits(withImageRequest).block());
 
         var overDurationRequest = new AiTaskDtos.CreateAiTaskRequest("video", "", "channel-1::model-1",
-                Map.of("seconds", 12, "resolution", "1080p"), List.of(), videoRef, "videoPage", null, null, "video-upscale");
+                Map.of("seconds", 31, "resolution", "1080p"), List.of(), videoRef, "videoPage", null, null, "video-upscale");
+        Assertions.assertThrows(BusinessException.class, () -> service.quoteTaskCredits(overDurationRequest).block());
+    }
+
+    /** 仅允许画布使用单视频捕捉，独立计价不受普通视频按 Token 计费影响。 */
+    @Test
+    void shouldQuoteAndValidateDeepMotionCaptureTask() {
+        var captureConstraints = new VideoGenerationConstraints(2, 10, null, null, null, null, null);
+        var captureGroup = new PersistenceDtos.CustomModelGroupConfig("/video/capture", "POST", "capture-model", "{}",
+                null, null, "url", null, null, null, null, null, null, captureConstraints, null);
+        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
+                "model-config-capture", "channel-1", "model-1", "video", List.of("deep-motion-capture"), true, 0, java.math.BigDecimal.ZERO,
+                false, "high", "second", 1, new JSONObject(), new VideoBillingConfiguration("token", 2, 15,
+                Map.of("deep-motion-capture", Map.of("auto", java.math.BigDecimal.valueOf(3))), null, null, null, null, null, null, "second"),
+                null, null, true, Map.of("deep-motion-capture", captureGroup)))));
+        var videoRef = List.of(new AiTaskDtos.AiTaskMediaReference("v1", "input.mp4", "video/mp4", "video:v1", "https://example.com/v1.mp4"));
+        var imageRef = List.of(new AiTaskDtos.AiTaskMediaReference("i1", "img.png", "image/png", "image:i1", "https://example.com/i1.png"));
+
+        var validRequest = new AiTaskDtos.CreateAiTaskRequest("video", "", "channel-1::model-1",
+                Map.of("seconds", 5, "resolution", "auto"), List.of(), videoRef, "canvas", null, null, "deep-motion-capture");
+        Assertions.assertEquals(15, service.quoteTaskCredits(validRequest).block().intValue());
+
+        var promptedRequest = new AiTaskDtos.CreateAiTaskRequest("video", "重点捕捉手部动作", "channel-1::model-1",
+                Map.of("seconds", 5, "resolution", "auto"), List.of(), videoRef, "canvas", null, null, "deep-motion-capture");
+        Assertions.assertEquals(15, service.quoteTaskCredits(promptedRequest).block().intValue());
+
+        var videoPageRequest = new AiTaskDtos.CreateAiTaskRequest("video", "", "channel-1::model-1",
+                Map.of("seconds", 5), List.of(), videoRef, "videoPage", null, null, "deep-motion-capture");
+        Assertions.assertThrows(BusinessException.class, () -> service.quoteTaskCredits(videoPageRequest).block());
+
+        var noVideoRequest = new AiTaskDtos.CreateAiTaskRequest("video", "", "channel-1::model-1",
+                Map.of("seconds", 5, "resolution", "auto"), List.of(), List.of(), "canvas", null, null, "deep-motion-capture");
+        Assertions.assertThrows(BusinessException.class, () -> service.quoteTaskCredits(noVideoRequest).block());
+
+        var twoVideoRequest = new AiTaskDtos.CreateAiTaskRequest("video", "", "channel-1::model-1",
+                Map.of("seconds", 5, "resolution", "auto"), List.of(),
+                List.of(videoRef.getFirst(), new AiTaskDtos.AiTaskMediaReference("v2", "v2.mp4", "video/mp4", "video:v2", "https://example.com/v2.mp4")),
+                "canvas", null, null, "deep-motion-capture");
+        Assertions.assertThrows(BusinessException.class, () -> service.quoteTaskCredits(twoVideoRequest).block());
+
+        var withImageRequest = new AiTaskDtos.CreateAiTaskRequest("video", "", "channel-1::model-1",
+                Map.of("seconds", 5, "resolution", "auto"), imageRef, videoRef, "canvas", null, null, "deep-motion-capture");
+        Assertions.assertThrows(BusinessException.class, () -> service.quoteTaskCredits(withImageRequest).block());
+
+        var overDurationRequest = new AiTaskDtos.CreateAiTaskRequest("video", "", "channel-1::model-1",
+                Map.of("seconds", 12, "resolution", "auto"), List.of(), videoRef, "canvas", null, null, "deep-motion-capture");
         Assertions.assertThrows(BusinessException.class, () -> service.quoteTaskCredits(overDurationRequest).block());
     }
 

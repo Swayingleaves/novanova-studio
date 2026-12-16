@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { getCanvasNodeTemplate } from "../constants";
+import { applyCanvasAgentOps } from "./canvas-agent-ops.ts";
 import { positionCanvasAgentAddNodeOps, resolveCanvasAgentTool } from "./canvas-agent-tools.ts";
 
 test("图片生成工具创建稳定配置节点并立即触发生成", () => {
@@ -242,9 +242,11 @@ test("缺少坐标的生成节点放在当前画布视口中心", () => {
 
     assert.ok(execution);
     const positioned = positionCanvasAgentAddNodeOps(execution.ops, { x: 1000, y: 800 });
-    const template = getCanvasNodeTemplate("image");
-    assert.equal((positioned[0]?.x ?? NaN) + template.width / 2, 1000);
-    assert.equal((positioned[0]?.y ?? NaN) + template.height / 2, 800);
+    const { nodes } = applyCanvasAgentOps({ projectId: "test", title: "画布", nodes: [], connections: [], selectedNodeIds: [], viewport: { x: 0, y: 0, k: 1 } }, positioned);
+    const { frame } = nodes[0];
+    assert.equal(frame.width / frame.height, 9 / 16);
+    assert.equal(frame.position.x + frame.width / 2, 1000);
+    assert.equal(frame.position.y + frame.height / 2, 800);
     assert.equal(positioned[1]?.type, "run_generation");
 });
 

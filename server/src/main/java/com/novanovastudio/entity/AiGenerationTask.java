@@ -15,6 +15,12 @@ public class AiGenerationTask {
     /** 主键ID */
     private String id;
 
+    /** 贯穿请求与任务执行的链路标识 */
+    private String traceId;
+
+    /** 发起任务的原始请求标识，后台独立发起时为空 */
+    private String originRequestId;
+
     /** 用户ID */
     private Long userId;
 

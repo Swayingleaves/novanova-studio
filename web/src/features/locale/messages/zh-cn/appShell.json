@@ -1,4 +1,11 @@
 {
+    "captureDescription": "仅供画布使用。填写 AI 构造提示词时，请指定使用本次参考视频。使用 POST 模板时，用 '{{'videoUrl'}}' 传入原视频。",
+    "captureMethod": "请开启自定义模型，并将深度动作捕捉的提交请求设为 POST。",
+    "captureBilling": "请选择深度动作捕捉的计费方式并填写积分单价。",
+    "captureSettings": "请填写 AI 构造提示词，或在请求示例中加入原视频占位符 '{{'videoUrl'}}'。",
+    "captureReplace": "替换深度动作捕捉专用模型？",
+    "captureReplaceDetail": "将从「{previous}」切换至「{next}」，原模型的其他能力保持不变。",
+    "capturePrice": "积分单价",
     "defaultImageModel": "默认生图模型",
     "availableImageModels": "生图模型可选项",
     "defaultVideoModel": "默认视频模型",

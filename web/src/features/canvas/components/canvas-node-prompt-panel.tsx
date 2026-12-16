@@ -26,7 +26,7 @@ import { modelCreditBalance } from "@/features/team/credit-balance";
 import { CreditCostDisplay, requestCreditCost } from "@/features/generation/constants/credits";
 import { availableVideoModelsForMode, quoteVideoGeneration, reconcileVideoSettingsForModel } from "@/features/generation/lib/video-billing";
 import { probeVideoDurationSeconds } from "@/features/generation/lib/video-duration";
-import { readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
+import { isSingleVideoMode, readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
 import { uploadImage } from "@/features/storage/services/image-storage";
 import { isAudioFile, uploadAudioFile } from "@/features/storage/services/audio-storage";
 import { activateCanvasAudio, releaseCanvasAudio } from "../services/canvas-audio-playback";
@@ -169,9 +169,47 @@ export function CanvasNodePromptPanel({
         },
         { images: 0, videos: 0, audios: 0 },
     );
+    const singleVideoMode = mode === "video" && isSingleVideoMode(config.videoGenerationMode);
+    const motionCapture = mode === "video" && config.videoGenerationMode === "deep-motion-capture";
+    const audioPreviewRef = useRef<HTMLAudioElement>(null);
+    const [sourceVideoSeconds, setSourceVideoSeconds] = useState<number | null>();
+    const sourceVideoRef = useMemo(
+        () =>
+            singleVideoMode && videoReferenceCounts.videos === 1 && videoReferenceCounts.images === 0 && videoReferenceCounts.audios === 0
+                ? displayReferences.find((item) => item.reference.kind === "video")?.reference ?? null
+                : null,
+        [singleVideoMode, displayReferences, videoReferenceCounts.audios, videoReferenceCounts.images, videoReferenceCounts.videos],
+    );
+    useEffect(() => {
+        setSourceVideoSeconds(undefined);
+        if (!sourceVideoRef) return;
+        let cancelled = false;
+        void probeVideoDurationSeconds({
+            url: sourceVideoRef.previewUrl,
+            storageKey: sourceVideoRef.storageKey,
+            durationMs: sourceVideoRef.durationMs,
+        }).then((seconds) => {
+            if (cancelled) return;
+            setSourceVideoSeconds(seconds);
+            if (seconds !== null && String(seconds) !== config.videoSeconds) {
+                onConfigChange(node.id, { seconds: String(seconds) });
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [config.videoSeconds, node.id, onConfigChange, sourceVideoRef]);
+    useEffect(() => {
+        const audio = audioPreviewRef.current;
+        return () => {
+            if (audio) releaseCanvasAudio(audio);
+        };
+    }, [referencePreview?.previewUrl]);
     const videoQuote =
-        mode === "video"
-            ? quoteVideoGeneration({
+        mode !== "video" ? null
+        : motionCapture && sourceVideoRef && sourceVideoSeconds == null
+            ? { available: false as const, reason: sourceVideoSeconds === null ? translate("generation.motionCaptureDuration") : "" }
+            : quoteVideoGeneration({
                   config,
                   model: config.videoModel || config.model,
                   mode: config.videoGenerationMode,
@@ -181,45 +219,9 @@ export function CanvasNodePromptPanel({
                   videoReferenceCount: videoReferenceCounts.videos,
                   audioReferenceCount: videoReferenceCounts.audios,
                   taskCount: normalizeVideoGenerationCount(config.count),
-              })
-            : null;
-    const audioPreviewRef = useRef<HTMLAudioElement>(null);
-    const [upscaleDetectedSeconds, setUpscaleDetectedSeconds] = useState<number | null>(null);
-    const upscaleVideoRef = useMemo(
-        () =>
-            mode === "video" && config.videoGenerationMode === "video-upscale" && videoReferenceCounts.videos === 1 && videoReferenceCounts.images === 0 && videoReferenceCounts.audios === 0
-                ? displayReferences.find((item) => item.reference.kind === "video")?.reference ?? null
-                : null,
-        [config.videoGenerationMode, displayReferences, mode, videoReferenceCounts.audios, videoReferenceCounts.images, videoReferenceCounts.videos],
-    );
-    useEffect(() => {
-        if (!upscaleVideoRef) {
-            setUpscaleDetectedSeconds(null);
-            return;
-        }
-        let cancelled = false;
-        void probeVideoDurationSeconds({
-            url: upscaleVideoRef.previewUrl,
-            storageKey: upscaleVideoRef.storageKey,
-            durationMs: upscaleVideoRef.durationMs,
-        }).then((seconds) => {
-            if (cancelled) return;
-            setUpscaleDetectedSeconds(seconds);
-            if (seconds !== null && String(seconds) !== config.videoSeconds) {
-                onConfigChange(node.id, { seconds: String(seconds) });
-            }
-        });
-        return () => {
-            cancelled = true;
-        };
-    }, [config.videoSeconds, node.id, onConfigChange, upscaleVideoRef]);
-    useEffect(() => {
-        const audio = audioPreviewRef.current;
-        return () => {
-            if (audio) releaseCanvasAudio(audio);
-        };
-    }, [referencePreview?.previewUrl]);
-    const modelSupportsAudio = mode === "video" && Boolean(config.modelCapabilities.find((item) => item.model === config.model)?.capabilities.includes("audio-input"));
+              });
+    const modelSupportsAudio = mode === "video" && !singleVideoMode && Boolean(config.modelCapabilities.find((item) => item.model === config.model)?.capabilities.includes("audio-input"));
+    const canAddReference = mode === "video" && (singleVideoMode ? videoReferenceCounts.videos === 0 : modelSupportsAudio || config.videoGenerationMode === "image-to-video" || config.videoGenerationMode === "reference-to-video");
     const audioModeAllowed = config.videoGenerationMode === "reference-to-video";
     const previousAudioCountRef = useRef(0);
     useEffect(() => {
@@ -322,8 +324,7 @@ export function CanvasNodePromptPanel({
         // 文本节点正文不写回；已有图片内容时输入框是修改指令，同样不写回
         if (!isolatedPrompt && !isTextNode(node) && !isEditingExistingContent) onPromptChange(node.id, value);
     };
-    const isVideoUpscaleMode = mode === "video" && config.videoGenerationMode === "video-upscale";
-    const canSubmit = Boolean(prompt.trim()) || canGenerateWithoutPrompt || isVideoUpscaleMode;
+    const canSubmit = Boolean(prompt.trim()) || canGenerateWithoutPrompt || singleVideoMode;
     const filteredStyles = useMemo(() => filterGenerationStyles(styleCatalog.styles, styleQuery), [styleCatalog.styles, styleQuery, translate.locale]);
     const closeStyleMenu = () => {
         setStyleMenuOpen(false);
@@ -361,7 +362,13 @@ export function CanvasNodePromptPanel({
         if (reference.kind === "audio" && !audioModeAllowed && !isCustomVideoModel) {
             onConfigChange(node.id, { videoGenerationMode: "reference-to-video" });
         }
-        const existingReference = isAssociatedMedia ? reference : mentionReferences.find((item) => item.nodeId === reference.nodeId);
+        if (isAssociatedMedia) {
+            // 图片和视频节点的候选已经关联，可立即替换查询并恢复光标，方便连续插入。
+            promptEditorRef.current?.replaceTextRange(mentionRange.start, mentionRange.end, reference.label);
+            closeMentionMenu();
+            return;
+        }
+        const existingReference = mentionReferences.find((item) => item.nodeId === reference.nodeId);
         const nextKindIndex = mentionReferences.filter((item) => item.active && item.kind === reference.kind).length;
         const label = existingReference?.label || labelForKind(reference.kind, nextKindIndex);
         setPendingMentionReference({ ...reference, active: true, label });
@@ -419,9 +426,9 @@ export function CanvasNodePromptPanel({
                 else if (file.type.startsWith("image/")) counts.images += 1;
                 return counts;
             }, { images: 0, videos: 0, audios: 0 });
-            if (config.videoGenerationMode === "video-upscale") {
+            if (singleVideoMode) {
                 if (added.images > 0 || added.audios > 0 || videoReferenceCounts.videos + added.videos > 1) {
-                    message.warning(translate("generation.videoUpscaleRequiresExactlyOneVideo"));
+                    message.warning(translate(motionCapture ? "generation.motionCaptureInput" : "generation.videoUpscaleRequiresExactlyOneVideo"));
                     return;
                 }
             }
@@ -525,8 +532,8 @@ export function CanvasNodePromptPanel({
             <input
                 ref={referenceInputRef}
                 type="file"
-                accept={config.videoGenerationMode === "video-upscale" ? "video/*" : modelSupportsAudio && config.videoGenerationMode === "text-to-video" ? ".mp3,.wav" : modelSupportsAudio ? "image/*,video/*,.mp3,.wav" : "image/*,video/*"}
-                multiple={config.videoGenerationMode !== "video-upscale"}
+                accept={singleVideoMode ? "video/*" : modelSupportsAudio && config.videoGenerationMode === "text-to-video" ? ".mp3,.wav" : modelSupportsAudio ? "image/*,video/*,.mp3,.wav" : "image/*,video/*"}
+                multiple={!singleVideoMode}
                 className="hidden"
                 onChange={(event) => {
                     void addReferenceFiles(event.target.files);
@@ -534,7 +541,7 @@ export function CanvasNodePromptPanel({
                 }}
             />
 
-            {displayReferences.length > 0 || (mode === "video" && (modelSupportsAudio || config.videoGenerationMode === "image-to-video" || config.videoGenerationMode === "reference-to-video" || (config.videoGenerationMode === "video-upscale" && videoReferenceCounts.videos === 0))) ? (
+            {displayReferences.length > 0 || canAddReference ? (
                 <div className="mb-3 min-w-0 border-b pb-3" style={{ borderColor: theme.node.stroke }}>
                     <p className="mb-2 text-xs font-medium" style={{ color: theme.node.muted }}>
                         {translate("canvas.referenceContent")}</p>
@@ -556,7 +563,7 @@ export function CanvasNodePromptPanel({
                                 }}
                             />
                         ))}
-                        {mode === "video" && (modelSupportsAudio || config.videoGenerationMode === "image-to-video" || config.videoGenerationMode === "reference-to-video" || (config.videoGenerationMode === "video-upscale" && videoReferenceCounts.videos === 0)) ? (
+                        {canAddReference ? (
                             <button
                                 type="button"
                                 title={translate("canvas.uploadReferences")}
@@ -578,6 +585,28 @@ export function CanvasNodePromptPanel({
                 prompt={prompt}
                 requiredLabels={requiredLabels}
                 references={editorReferences}
+                modalReferenceBar={editorModalOpen && displayReferences.length > 0 ? (
+                    <div className="thin-scrollbar mb-2 flex min-w-0 items-center gap-2 overflow-x-auto py-1" role="group" aria-label={translate("canvas.referenceContent")}>
+                        {displayReferences.map(({ reference }) => (
+                            <button
+                                key={reference.id}
+                                type="button"
+                                title={translate("canvas.insertIntoPrompt", { value0: reference.label })}
+                                aria-label={translate("canvas.insertIntoPrompt", { value0: reference.label })}
+                                className="inline-flex shrink-0 items-center gap-2 rounded-lg border p-1 pr-3 text-xs! transition-colors hover:bg-[var(--studio-surface-hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--studio-action)]"
+                                style={{ borderColor: theme.node.stroke, color: theme.node.text }}
+                                onMouseDown={(event) => event.preventDefault()}
+                                onClick={() => {
+                                    if (mentionMenuOpen) chooseMention(reference);
+                                    else promptEditorRef.current?.insertAtCursor(reference.label);
+                                }}
+                            >
+                                <ReferenceThumbnail reference={reference} theme={theme} />
+                                {reference.label}
+                            </button>
+                        ))}
+                    </div>
+                ) : null}
                 placeholder={isolatedPrompt ? translate("canvas.repaintPromptPlaceholder") : promptPlaceholder(mode, hasImageContent, hasTextContent)}
                 theme={theme}
                 onChange={updatePrompt}
@@ -689,7 +718,7 @@ export function CanvasNodePromptPanel({
 
             {mode === "image" || mode === "video" ? <GenerationStyleChips styles={selectedStyles} onRemove={(id) => setSelectedStyles((current) => current.filter((style) => style.id !== id))} className="mt-2" /> : null}
 
-            {mode === "video" && videoQuote && !videoQuote.available ? (
+            {mode === "video" && videoQuote && !videoQuote.available && videoQuote.reason ? (
                 <div className="mt-2 flex items-start gap-1 text-xs" style={{ color: theme.node.muted }}>
                     <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />
                     <p>
@@ -752,8 +781,8 @@ export function CanvasNodePromptPanel({
                                         model,
                                         ...(reconciled.videoGenerationMode ? { videoGenerationMode: reconciled.videoGenerationMode } : {}),
                                         ...(reconciled.vquality ? { vquality: reconciled.vquality } : {}),
-                                        ...(nextMode !== "video-upscale" && reconciled.size ? { size: reconciled.size } : {}),
-                                        ...(nextMode !== "video-upscale" && reconciled.videoSeconds ? { seconds: reconciled.videoSeconds } : {}),
+                                        ...(!isSingleVideoMode(nextMode) && reconciled.size ? { size: reconciled.size } : {}),
+                                        ...(!isSingleVideoMode(nextMode) && reconciled.videoSeconds ? { seconds: reconciled.videoSeconds } : {}),
                                     });
                                 }}
                                 capability="video"
@@ -763,17 +792,18 @@ export function CanvasNodePromptPanel({
                             />
                             <CanvasVideoSettingsPopover
                                 config={config}
-                                upscaleVideoDurationSeconds={upscaleDetectedSeconds}
+                                upscaleVideoDurationSeconds={sourceVideoSeconds}
                                 buttonClassName="h-10! w-auto! max-w-[260px]! justify-start! rounded-full! px-3!"
                                 onConfigChange={(key, value) => {
                                     const basePatch = videoConfigPatch(key, value);
                                     if (key === "videoGenerationMode") {
-                                        const reconciled = reconcileVideoSettingsForModel(config, config.model, value as AiConfig["videoGenerationMode"]);
+                                        const nextMode = value as AiConfig["videoGenerationMode"];
+                                        const reconciled = reconcileVideoSettingsForModel(config, config.model, nextMode);
                                         onConfigChange(node.id, {
                                             ...basePatch,
                                             ...(reconciled.vquality ? { vquality: reconciled.vquality } : {}),
-                                            ...(value !== "video-upscale" && reconciled.size ? { size: reconciled.size } : {}),
-                                            ...(value !== "video-upscale" && reconciled.videoSeconds ? { seconds: reconciled.videoSeconds } : {}),
+                                            ...(!isSingleVideoMode(nextMode) && reconciled.size ? { size: reconciled.size } : {}),
+                                            ...(!isSingleVideoMode(nextMode) && reconciled.videoSeconds ? { seconds: reconciled.videoSeconds } : {}),
                                         });
                                         return;
                                     }
@@ -1015,6 +1045,11 @@ function escapeRegExp(value: string) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** 优先匹配完整的长标签，避免“视频1”命中“参考视频1”内部或“视频10”的开头。 */
+function promptReferenceAlternatives(labels: string[]) {
+    return [...new Set(labels)].sort((first, second) => second.length - first.length).map(escapeRegExp).join("|");
+}
+
 /** 参考素材持久化取值：优先对象存储地址，其次可直连的 http 地址，最后回退存储键（可经服务端解析）。 */
 function persistedReferenceValue(objectStorageUrl?: string, url?: string, storageKey?: string) {
     return objectStorageUrl || (url && /^https?:\/\//i.test(url) ? url : storageKey) || "";
@@ -1024,9 +1059,8 @@ function persistedReferenceValue(objectStorageUrl?: string, url?: string, storag
  * 将提示词中的引用标签统一格式化为单层反引号，避免重复提交时不断叠加。
  */
 function formatPromptReferenceLabels(prompt: string, labels: string[]) {
-    const sortedLabels = [...new Set(labels)].sort((first, second) => second.length - first.length);
-    if (!sortedLabels.length) return prompt;
-    const labelPattern = sortedLabels.map(escapeRegExp).join("|");
+    const labelPattern = promptReferenceAlternatives(labels);
+    if (!labelPattern) return prompt;
     return prompt.replace(new RegExp("`*(" + labelPattern + ")(?!\\d)`*", "g"), "`$1`");
 }
 
@@ -1184,7 +1218,6 @@ function MentionAssetGroup({
 // @Param              onHighlight Function 更新高亮索引
 // @Return             JSX.Element 资产选项
 function MentionAssetOption({ reference, selected, highlighted, theme, onSelect, onHighlight }: { reference: CanvasResourceReference; selected: boolean; highlighted: boolean; theme: CanvasTheme; onSelect: () => void; onHighlight: () => void }) {
-    const Icon = reference.kind === "audio" ? AudioLines : reference.kind === "video" ? Video : reference.kind === "image" ? ImageIcon : FileText;
     return (
         <button
             type="button"
@@ -1199,17 +1232,7 @@ function MentionAssetOption({ reference, selected, highlighted, theme, onSelect,
                 onSelect();
             }}
         >
-            <span className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-md border" style={{ borderColor: theme.node.stroke, background: theme.node.fill, color: theme.node.muted }}>
-                {reference.kind === "image" && reference.previewUrl ? (
-                    <img src={reference.previewUrl} alt="" className="size-full object-cover" />
-                ) : reference.kind === "video" && reference.previewUrl ? (
-                    <video src={reference.previewUrl} className="size-full object-cover" muted preload="metadata" />
-                ) : reference.kind === "text" ? (
-                    <span className="line-clamp-2 px-1 text-[9px] leading-3">{reference.text || reference.title}</span>
-                ) : (
-                    <Icon className="size-4" />
-                )}
-            </span>
+            <ReferenceThumbnail reference={reference} theme={theme} />
             <span className="min-w-0 flex-1 truncate">{reference.title}</span>
             <span className="shrink-0 text-[11px]" style={{ color: theme.node.muted }}>
                 {reference.label}
@@ -1218,10 +1241,29 @@ function MentionAssetOption({ reference, selected, highlighted, theme, onSelect,
     );
 }
 
+function ReferenceThumbnail({ reference, theme }: { reference: CanvasResourceReference; theme: CanvasTheme }) {
+    const Icon = reference.kind === "audio" ? AudioLines : reference.kind === "video" ? Video : reference.kind === "image" ? ImageIcon : FileText;
+    return (
+        <span className="relative grid size-8 shrink-0 place-items-center overflow-hidden rounded-md border" style={{ borderColor: theme.node.stroke, background: theme.node.fill, color: theme.node.muted }}>
+            {reference.kind === "image" && reference.previewUrl ? (
+                <img src={reference.previewUrl} alt="" className="size-full object-cover" draggable={false} />
+            ) : reference.kind === "video" && reference.previewUrl ? (
+                <>
+                    <video src={reference.previewUrl} className="size-full object-cover" muted playsInline preload="metadata" />
+                    <Video className="absolute bottom-0.5 left-0.5 size-3.5 rounded-sm p-0.5" style={{ background: theme.node.panel }} aria-hidden />
+                </>
+            ) : reference.kind === "text" ? (
+                <span className="line-clamp-2 px-1 text-[9px] leading-3">{reference.text || reference.title}</span>
+            ) : (
+                <Icon className="size-4" />
+            )}
+        </span>
+    );
+}
+
 function stripPromptReferenceDelimiters(prompt: string, labels: string[]) {
-    const sortedLabels = [...new Set(labels)].sort((first, second) => second.length - first.length);
-    if (!sortedLabels.length) return prompt;
-    const labelPattern = sortedLabels.map(escapeRegExp).join("|");
+    const labelPattern = promptReferenceAlternatives(labels);
+    if (!labelPattern) return prompt;
     return prompt.replace(new RegExp("`+(" + labelPattern + ")`+", "g"), "$1");
 }
 
@@ -1308,6 +1350,7 @@ type PromptEditorProps = {
     prompt: string;
     requiredLabels: string[];
     references: CanvasResourceReference[];
+    modalReferenceBar: React.ReactNode;
     placeholder: string;
     theme: CanvasTheme;
     onChange: (value: string) => void;
@@ -1325,7 +1368,7 @@ type PromptEditorProps = {
 export type PromptEditorHandle = { insertAtCursor: (text: string) => void; replaceTextRange: (start: number, end: number, text: string) => void; focus: () => void };
 
 const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function PromptEditor(
-    { prompt, requiredLabels, references, placeholder, theme, onChange, onBlur, onMentionInput, onMentionMenuKeyDown, onPasteText, onStyleInput, onStyleMenuKeyDown, mentionMenu = null, mentionMenuOpen = false, onPromptModalOpenChange },
+    { prompt, requiredLabels, references, modalReferenceBar, placeholder, theme, onChange, onBlur, onMentionInput, onMentionMenuKeyDown, onPasteText, onStyleInput, onStyleMenuKeyDown, mentionMenu = null, mentionMenuOpen = false, onPromptModalOpenChange },
     ref,
 ) {
     const translate = useTranslation();
@@ -1344,27 +1387,31 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
         return map;
     }, [references, translate.locale]);
 
-    // 将纯文本转为带芯片的 HTML（按 label 长度降序替换，避免 "图片1" 误匹配 "图片10"）
+    const referencePattern = useMemo(() => {
+        const alternatives = promptReferenceAlternatives(requiredLabels);
+        return alternatives ? new RegExp(`(?:${alternatives})(?!\\d)`, "g") : null;
+    }, [requiredLabels]);
+
+    // 一次替换所有标签，避免后续匹配改写已生成的引用内容和缩略图地址。
     const buildHTML = useCallback(
         (text: string) => {
             // 生成请求可能为引用标签增加反引号，编辑器回显时隐藏这些协议标记，避免出现在缩略图两侧。
             const normalized = stripPromptReferenceDelimiters(text, requiredLabels).replace(/\r\n?/g, "\n");
             let html = escapeHTML(normalized);
-            const sorted = [...requiredLabels].sort((a, b) => b.length - a.length);
-            sorted.forEach((label) => {
-                const ref = refByLabel.get(label);
-                if (!ref) return;
-                const thumbHTML = refChipThumbHTML(ref);
-                const chip = `<span contenteditable="false" data-ref-label="${escapeAttr(label)}" data-ref-kind="${escapeAttr(ref.kind)}" class="prompt-ref-chip">${thumbHTML}<span class="prompt-ref-label">${escapeHTML(label)}</span><span data-ref-close="" class="ref-chip-close">×</span></span>`;
-                html = html.replace(new RegExp(escapeRegExp(label), "g"), chip);
-            });
+            if (referencePattern) {
+                html = html.replace(referencePattern, (label) => {
+                    const ref = refByLabel.get(label);
+                    if (!ref) return label;
+                    return `<span contenteditable="false" data-ref-label="${escapeAttr(label)}" data-ref-kind="${escapeAttr(ref.kind)}" class="prompt-ref-chip">${refChipThumbHTML(ref)}<span class="prompt-ref-label">${escapeHTML(label)}</span><span data-ref-close="" class="ref-chip-close">×</span></span>`;
+                });
+            }
             // 末尾为换行时补一个占位 <br>，保证末尾空行在 pre-wrap 下可见且可定位光标
             if (normalized.endsWith("\n")) {
                 html += '<br data-prompt-sentinel="true" />';
             }
             return html;
         },
-        [requiredLabels, refByLabel],
+        [requiredLabels, refByLabel, referencePattern],
     );
     const promptValueRef = useRef(prompt);
     promptValueRef.current = prompt;
@@ -1396,9 +1443,12 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
         if (!editor) return;
         if (suppressInputRef.current) return;
         // 用户自己输入时 pendingRef 与 prompt 一致，跳过避免覆盖光标位置
-        const labelsToRender = requiredLabels.filter((label) => prompt.includes(label));
-        const hasReferenceChips = labelsToRender.every((label) => Array.from(editor.querySelectorAll(".prompt-ref-chip")).some((chip) => chip.getAttribute("data-ref-label") === label));
-        if (pendingRef.current === prompt && hasReferenceChips) return;
+        if (pendingRef.current === prompt) {
+            const labelsToRender = referencePattern && prompt.match(referencePattern);
+            if (!labelsToRender) return;
+            const renderedLabels = new Set(Array.from(editor.querySelectorAll(".prompt-ref-chip"), (chip) => chip.getAttribute("data-ref-label")));
+            if (labelsToRender.every((label) => renderedLabels.has(label))) return;
+        }
         // 记录当前是否聚焦（用于外部更新后恢复）
         const wasFocused = document.activeElement === editor;
         suppressInputRef.current = true;
@@ -1412,7 +1462,7 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
                 placeCaretAtEnd(editor);
             });
         }
-    }, [buildHTML, prompt, refByLabel, requiredLabels]);
+    }, [buildHTML, prompt, referencePattern]);
 
     // 自动聚焦 & 清理
     useEffect(() => {
@@ -1473,54 +1523,38 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
             }
             return false;
         };
-        for (let i = 0; i < editor.childNodes.length; i++) {
-            if (walk(editor.childNodes[i])) break;
-        }
+        // 连续插入时，光标可能直接落在编辑器的两个子节点之间。
+        walk(editor);
         return offset;
     }, []);
 
-    // 暴露给父组件的方法
+    // 点击缩略图和选择 @ 候选共用写入逻辑，在下一次点击前同步恢复光标。
+    const replaceTextRange = useCallback((start: number, end: number, value: string) => {
+        const editor = editorRef.current;
+        if (!editor) return;
+        const current = extractText();
+        const next = current.slice(0, start) + value + current.slice(end);
+        pendingRef.current = next;
+        suppressInputRef.current = true;
+        editor.innerHTML = buildHTML(next);
+        suppressInputRef.current = false;
+        editor.focus();
+        setCaretAtTextOffset(editor, next, start + value.length);
+        onChange(next);
+    }, [extractText, buildHTML, onChange]);
+
     useImperativeHandle(
         ref,
         () => ({
             insertAtCursor: (label: string) => {
-                const editor = editorRef.current;
-                if (!editor) return;
-                editor.focus();
-                const offset = getTextOffset();
-                const current = extractText();
-                let next: string;
-                if (offset !== null && offset <= current.length) {
-                    next = current.slice(0, offset) + label + current.slice(offset);
-                } else {
-                    next = current.trim() ? `${current.trim()} ${label}` : label;
-                }
-                pendingRef.current = next;
-                suppressInputRef.current = true;
-                editor.innerHTML = buildHTML(next);
-                suppressInputRef.current = false;
-                onChange(next);
-                // 光标放到插入文本之后
-                requestAnimationFrame(() => {
-                    const afterOffset = (offset ?? current.length) + label.length;
-                    setCaretAtTextOffset(editor, next, afterOffset);
-                });
+                // 聚焦会改变浏览器的选区，先读取原来的插入位置。
+                const offset = getTextOffset() ?? extractText().length;
+                replaceTextRange(offset, offset, label);
             },
-            replaceTextRange: (start: number, end: number, value: string) => {
-                const editor = editorRef.current;
-                if (!editor) return;
-                const current = extractText();
-                const next = current.slice(0, start) + value + current.slice(end);
-                pendingRef.current = next;
-                suppressInputRef.current = true;
-                editor.innerHTML = buildHTML(next);
-                suppressInputRef.current = false;
-                onChange(next);
-                requestAnimationFrame(() => setCaretAtTextOffset(editor, next, start + value.length));
-            },
+            replaceTextRange,
             focus: () => editorRef.current?.focus(),
         }),
-        [getTextOffset, extractText, buildHTML, onChange],
+        [getTextOffset, extractText, replaceTextRange],
     );
 
     const getCaretRect = useCallback((): DOMRect | null => {
@@ -1873,7 +1907,7 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
             className={promptModalOpen
                 ? "prompt-editor thin-scrollbar block h-[65vh] w-full cursor-text resize-none select-text rounded-xl border px-3.5 py-3.5 outline-none transition focus:border-[#2f80ff] focus:ring-2 focus:ring-[#2f80ff]/25"
                 : "prompt-editor thin-scrollbar absolute inset-0 cursor-text resize-none select-text rounded-xl border px-3 py-2 pr-24 outline-none transition focus:border-[#2f80ff] focus:ring-2 focus:ring-[#2f80ff]/25"}
-            style={{ background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text, fontSize, lineHeight: `${lineHeight}px`, whiteSpace: "pre-wrap", overflowWrap: "break-word", overflowY: "auto" }}
+            style={{ background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text, fontSize, lineHeight: `${lineHeight}px`, whiteSpace: "pre-wrap", overflowWrap: "break-word", overflowY: "auto", maxHeight: modalReferenceBar ? "max(8rem, calc(100dvh - 14rem))" : undefined }}
             onInput={handleInput}
             onBeforeInput={handleBeforeInput}
             onKeyDown={handleKeyDown}
@@ -2033,6 +2067,7 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
                     </div>
                 }
             >
+                {modalReferenceBar}
                 <div
                     ref={modalEditorHostRef}
                     className="relative"

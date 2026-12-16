@@ -107,7 +107,7 @@ public class StoryBibleService {
     }
 
     /**
-     * 重新核算报价后幂等创建任务，并在同一事务中预扣整笔积分。
+     * 重新核算报价后幂等创建任务，各次调用按实际用量计费。
      *
      * @param request StartRequest 启动请求
      * @return Mono&lt;JobStatus&gt; 任务状态

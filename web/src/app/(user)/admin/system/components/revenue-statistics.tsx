@@ -125,13 +125,13 @@ export function RevenueStatistics({ userId, startDate, endDate }: RevenueStatist
                         </div>
                     );
                 }
-                const productBonus = creditAmount(record.credits).minus(baseCredits);
-                const firstPurchase = creditAmount(record.changeAmount).greaterThan(record.credits);
+                const productBonus = creditAmount(record.bonusCredits);
+                const firstPurchase = creditAmount(record.changeAmount).minus(record.credits);
                 return (
                     <div>
                         <div className="flex items-center gap-1.5 text-[var(--studio-ink)]">
                             <span className="truncate">{translate("administration.creditPackage", { value0: formatCredits(baseCredits) })}</span>
-                            {firstPurchase ? <Tag className="m-0" color="gold">{translate("administration.firstPurchaseOrder")}</Tag> : null}
+                            {firstPurchase.greaterThan(0) ? <Tag className="m-0" color="gold">{translate("administration.revenueFirstPurchaseBonus")} {formatCredits(firstPurchase.toFixed())}</Tag> : null}
                         </div>
                         {productBonus.greaterThan(0) ? <div className="text-xs text-[var(--studio-muted)]">{translate("administration.creditPackageBonus", { value0: formatCredits(productBonus.toFixed()) })}</div> : null}
                     </div>
@@ -152,15 +152,15 @@ export function RevenueStatistics({ userId, startDate, endDate }: RevenueStatist
             render: (orderNo: string) => <span className="font-mono text-xs text-[var(--studio-muted)]">{orderNo}</span>,
         },
         {
-            title: translate("administration.purchasedCredits"),
-            key: "credits",
-            dataIndex: "credits",
+            title: translate("administration.revenueBaseCredits"),
+            key: "purchasedCredits",
+            dataIndex: "baseCredits",
             width: 128,
             align: "right",
             render: (credits: ServerAdminRevenueRecord["credits"]) => <span className="tabular-nums text-[var(--studio-ink)]">{formatCredits(credits)}</span>,
         },
         {
-            title: translate("administration.creditChange"),
+            title: translate("administration.revenueTotalCredits"),
             dataIndex: "changeAmount",
             width: 128,
             align: "right",
@@ -203,7 +203,10 @@ export function RevenueStatistics({ userId, startDate, endDate }: RevenueStatist
             <div className="grid gap-4 sm:grid-cols-3">
                 <RevenueStat label={translate("administration.totalRevenue")} loading={overviewQuery.isLoading} value={formatRevenueTooltip(Number(overview?.totalRevenue || 0))} highlight />
                 <RevenueStat label={translate("administration.paidOrders")} loading={overviewQuery.isLoading} value={`${overview?.orderCount || 0} ${translate("administration.ordersUnit")}`} />
-                <RevenueStat label={translate("administration.soldCredits")} loading={overviewQuery.isLoading} value={formatCredits(overview?.totalCredits || 0)} />
+                <RevenueStat label={translate("administration.revenueBaseCredits")} loading={overviewQuery.isLoading} value={formatCredits(overview?.baseCredits || 0)} />
+                <RevenueStat label={translate("administration.revenueBonusCredits")} loading={overviewQuery.isLoading} value={formatCredits(overview?.bonusCredits || 0)} />
+                <RevenueStat label={translate("administration.revenueFirstPurchaseBonusCredits")} loading={overviewQuery.isLoading} value={formatCredits(overview?.firstPurchaseBonusCredits || 0)} />
+                <RevenueStat label={translate("administration.revenueTotalCredits")} loading={overviewQuery.isLoading} value={formatCredits(overview?.totalCredits || 0)} />
             </div>
 
             <div className="grid gap-4 lg:grid-cols-2">

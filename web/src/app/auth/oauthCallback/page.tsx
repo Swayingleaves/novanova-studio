@@ -7,7 +7,8 @@ import { App, Avatar, Button, Input, Space, Tag } from "antd";
 import { CircleAlert, LoaderCircle, Mail, ShieldCheck, UserRound } from "lucide-react";
 import { useRouter, useSearchParams } from "@/shared/lib/team-navigation";
 
-import { consumeOAuth2Redirect, oauth2ErrorMessage } from "@/features/auth/lib/oauth2-login";
+import { TermsDialog } from "@/features/auth/components/terms-dialog";
+import { consumeOAuth2Redirect, isWeChatTermsPending, oauth2ErrorMessage } from "@/features/auth/lib/oauth2-login";
 import { oauth2ProviderIconPath } from "@/features/auth/lib/oauth2-provider-icons";
 import { completeAuthentication } from "@/features/auth/lib/complete-authentication";
 import {
@@ -34,6 +35,7 @@ function OAuth2CallbackContent() {
     const router = useRouter();
     const searchParams = useSearchParams();
     const handled = useRef(false);
+    const [termsStatus, setTermsStatus] = useState<"initial" | "pending" | "confirmed">("initial");
     const [errorMessage, setErrorMessage] = useState("");
     const [redirectTarget, setRedirectTarget] = useState("/");
     const [pendingBinding, setPendingBinding] = useState<OAuth2PendingBindingInfo | null>(null);
@@ -54,10 +56,18 @@ function OAuth2CallbackContent() {
 
     useEffect(() => {
         if (handled.current) return;
-        handled.current = true;
         let redirectPath: string | null;
-        try { redirectPath = consumeOAuth2Redirect(); }
-        catch (error) { setErrorMessage(error instanceof Error ? error.message : "登录跳转地址无效"); return; }
+        try {
+            if (!authorizationError && (bindToken || loginCode) && termsStatus !== "confirmed" && isWeChatTermsPending()) {
+                setTermsStatus("pending");
+                return;
+            }
+            handled.current = true;
+            redirectPath = consumeOAuth2Redirect();
+        } catch (error) {
+            setErrorMessage(error instanceof Error ? error.message : "登录跳转地址无效");
+            return;
+        }
         if (redirectPath === null) {
             setErrorMessage(translate("auth.sessionStorageUnavailableCannotFinishSignIn"));
             return;
@@ -87,7 +97,7 @@ function OAuth2CallbackContent() {
             .catch((error) => {
                 setErrorMessage(error instanceof Error ? error.message : translate("auth.oAuth2SignInFailedTryAgain"));
             });
-    }, [authorizationError, bindToken, loginCode, message, translate]);
+    }, [authorizationError, bindToken, loginCode, message, termsStatus, translate]);
 
     const handleSendCode = async () => {
         if (!bindToken) return;
@@ -144,6 +154,17 @@ function OAuth2CallbackContent() {
             setSubmitting(false);
         }
     };
+
+    if (termsStatus === "pending") {
+        return (
+            <TermsDialog
+                open
+                providerName={translate("auth.weChatName")}
+                onClose={() => router.replace("/auth")}
+                onAgree={() => setTermsStatus("confirmed")}
+            />
+        );
+    }
 
     if (errorMessage) {
         return (

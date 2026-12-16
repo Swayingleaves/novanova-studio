@@ -3,7 +3,7 @@ import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import { IMAGE_RESOLUTIONS } from "@/features/generation/lib/image-size-mappings";
 import type { ImageResolution, ImageSizeMappings } from "@/features/generation/lib/image-size-mappings";
 import { VIDEO_ASPECT_RATIOS } from "@/features/generation/lib/video-generation-constraints";
-import { DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS, UNLIMITED_VIDEO_DURATION_SECONDS, VIDEO_RESOLUTION_OPTIONS, createVideoBillingConfiguration } from "@/features/generation/lib/video-billing";
+import { UNLIMITED_VIDEO_DURATION_SECONDS, VIDEO_RESOLUTION_OPTIONS, createVideoBillingConfiguration } from "@/features/generation/lib/video-billing";
 import { MODEL_ICON_OPTIONS } from "@/features/settings/components/model-icon";
 import type { CustomModelGroupConfig, ImageBillingConfiguration, ModelCreditUnit, VideoBillingConfiguration, VideoGenerationConstraints, VideoGenerationMode, VideoResolution } from "@/features/settings/stores/use-config-store";
 import type { ServerModelConfig } from "@/services/api/server";
@@ -16,7 +16,7 @@ export const CUSTOM_MODEL_TRANSFER_KIND = "novanova-custom-model";
 export const CUSTOM_MODEL_TRANSFER_VERSION = 1;
 
 const IMAGE_MODES = ["text-to-image", "image-to-image"] as const;
-const VIDEO_MODES: readonly VideoGenerationMode[] = ["text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video", "video-upscale"];
+const VIDEO_MODES: readonly VideoGenerationMode[] = ["text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video", "video-upscale", "deep-motion-capture"];
 const VIDEO_AUDIO_CAPABILITY = "audio-input";
 const DURATION_FIELDS = ["minimumDurationSeconds", "maximumDurationSeconds"] as const;
 const COUNT_FIELDS = ["minimumImageCount", "maximumImageCount", "maximumVideoCount", "maximumAudioCount"] as const;
@@ -256,18 +256,10 @@ function parseVideoBilling(value: unknown, capabilities: string[]): VideoBilling
     if (!isRecord(value)) return undefined;
     const billingUnit: ModelCreditUnit = value.billingUnit === "token" ? "token" : value.billingUnit === "second" ? "second" : "generation";
     const minimumPreChargeCredits = readCreditValue(value.minimumPreChargeCredits);
-    const minimumDurationSeconds = value.minimumDurationSeconds === undefined ? 3 : readInteger(value.minimumDurationSeconds, 1);
-    if (minimumDurationSeconds === null) return undefined;
-    let maximumDurationSeconds: number;
-    if (value.maximumDurationSeconds === undefined || value.maximumDurationSeconds === null) {
-        maximumDurationSeconds = DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS;
-    } else if (value.maximumDurationSeconds === UNLIMITED_VIDEO_DURATION_SECONDS) {
-        maximumDurationSeconds = UNLIMITED_VIDEO_DURATION_SECONDS;
-    } else {
-        const parsedMax = readInteger(value.maximumDurationSeconds, 1);
-        if (parsedMax === null || parsedMax < minimumDurationSeconds) return undefined;
-        maximumDurationSeconds = parsedMax;
-    }
+    // 导入后按模式校验时长，基础时长只在切回普通模型时使用。
+    const minimumDurationSeconds = readInteger(value.minimumDurationSeconds, 1);
+    const maximumDurationSeconds = value.maximumDurationSeconds === UNLIMITED_VIDEO_DURATION_SECONDS
+        ? UNLIMITED_VIDEO_DURATION_SECONDS : readInteger(value.maximumDurationSeconds, 1);
     const modePrices: VideoBillingConfiguration["modePrices"] = {};
     const sourcePrices = isRecord(value.modePrices) ? value.modePrices : {};
     for (const mode of VIDEO_MODES) {
@@ -290,8 +282,9 @@ function parseVideoBilling(value: unknown, capabilities: string[]): VideoBilling
     }
     return {
         billingUnit,
-        minimumDurationSeconds,
-        maximumDurationSeconds,
+        ...(value.motionCaptureBillingUnit === "generation" || value.motionCaptureBillingUnit === "second" ? { motionCaptureBillingUnit: value.motionCaptureBillingUnit } : {}),
+        ...(minimumDurationSeconds === null ? {} : { minimumDurationSeconds }),
+        ...(maximumDurationSeconds === null ? {} : { maximumDurationSeconds }),
         modePrices,
         referenceVideoInputPrices,
         ...(minimumPreChargeCredits !== null ? { minimumPreChargeCredits } : {}),
@@ -314,18 +307,11 @@ function normalizeVideoBilling(configuration: VideoBillingConfiguration): VideoB
     for (const [resolution, price] of Object.entries(configuration.referenceVideoInputPrices || {})) {
         if (String(price ?? "").trim() !== "") referenceVideoInputPrices[resolution as VideoResolution] = amountText(price);
     }
-    const minimumDurationSeconds = Math.max(1, Math.floor(configuration.minimumDurationSeconds || 1));
-    const rawMaximum = configuration.maximumDurationSeconds;
-    const maximumDurationSeconds =
-        rawMaximum === undefined || rawMaximum === null
-            ? DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS
-            : rawMaximum === UNLIMITED_VIDEO_DURATION_SECONDS
-              ? UNLIMITED_VIDEO_DURATION_SECONDS
-              : Math.max(minimumDurationSeconds, Math.floor(rawMaximum));
     return {
+        ...(configuration.motionCaptureBillingUnit ? { motionCaptureBillingUnit: configuration.motionCaptureBillingUnit } : {}),
         billingUnit: configuration.billingUnit === "token" ? "token" : configuration.billingUnit === "second" ? "second" : "generation",
-        minimumDurationSeconds,
-        maximumDurationSeconds,
+        minimumDurationSeconds: configuration.minimumDurationSeconds,
+        maximumDurationSeconds: configuration.maximumDurationSeconds,
         modePrices,
         ...(Object.keys(referenceVideoInputPrices).length ? { referenceVideoInputPrices } : {}),
         ...(configuration.minimumPreChargeCredits !== null && configuration.minimumPreChargeCredits !== undefined && String(configuration.minimumPreChargeCredits).trim() !== ""

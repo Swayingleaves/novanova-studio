@@ -36,6 +36,7 @@ public class CreditRepository {
                       WHERE refunded_transactions.task_id = credit_transactions.task_id
                         AND refunded_transactions.transaction_type = 'task_refund'
                   ))
+                OR (credit_transactions.transaction_type = 'task_requery_charge' AND tasks.id IS NOT NULL)
                 OR credit_transactions.transaction_type = 'token_charge'
             )
               AND credit_transactions.created_at >= :startAt
@@ -282,19 +283,21 @@ public class CreditRepository {
      * 供每小时兜底清理使用，按用户维度逐个加锁处理。
      *
      * @param now OffsetDateTime 判定时刻
-     * @param limit int 单次处理用户数上限
+     * @param afterUserId long 上一批最后一位用户标识
+     * @param limit int 单批用户数上限
      * @return Flux<Long> 用户ID
      */
-    public Flux<Long> listExpiredGrantUserIds(OffsetDateTime now, int limit) {
+    public Flux<Long> listExpiredGrantUserIds(OffsetDateTime now, long afterUserId, int limit) {
         return databaseClient.sql("""
                 SELECT DISTINCT user_id
                 FROM user_credit_grants
-                WHERE remaining_amount > 0
+                WHERE team_id = 0 AND user_id > :afterUserId AND remaining_amount > 0
                   AND expires_at <= :now
                 ORDER BY user_id
                 LIMIT :limit
                 """)
                 .bind("now", now)
+                .bind("afterUserId", afterUserId)
                 .bind("limit", limit)
                 .map((row, metadata) -> row.get("user_id", Long.class))
                 .all();
@@ -1342,7 +1345,7 @@ public class CreditRepository {
                        tasks.request_data -> 'parameters' ->> 'seconds' AS seconds,
                        COALESCE((SELECT -SUM(task_transactions.change_amount) FROM user_credit_transactions task_transactions
                                  WHERE task_transactions.task_id = tasks.id
-                                   AND task_transactions.transaction_type IN ('task_charge', 'task_refund', 'task_token_refund', 'task_token_charge')), 0) AS consumed_credits,
+                                   AND task_transactions.transaction_type IN ('task_charge', 'task_refund', 'task_requery_charge', 'task_token_refund', 'task_token_charge')), 0) AS consumed_credits,
                        CASE WHEN jsonb_typeof(tasks.result_data -> 'items') = 'array'
                                  THEN COALESCE(jsonb_path_query_array(tasks.result_data, '$.items[*].url'), '[]'::jsonb)
                             WHEN jsonb_typeof(tasks.result_data -> 'item') = 'object'
@@ -1406,7 +1409,7 @@ public class CreditRepository {
                        tasks.request_data -> 'parameters' ->> 'seconds' AS seconds,
                        COALESCE((SELECT -SUM(task_transactions.change_amount) FROM user_credit_transactions task_transactions
                                  WHERE task_transactions.task_id = tasks.id
-                                   AND task_transactions.transaction_type IN ('task_charge', 'task_refund', 'task_token_refund', 'task_token_charge')), 0) AS consumed_credits,
+                                   AND task_transactions.transaction_type IN ('task_charge', 'task_refund', 'task_requery_charge', 'task_token_refund', 'task_token_charge')), 0) AS consumed_credits,
                        CASE WHEN jsonb_typeof(tasks.result_data -> 'items') = 'array'
                                  THEN COALESCE(jsonb_path_query_array(tasks.result_data, '$.items[*].url'), '[]'::jsonb)
                             WHEN jsonb_typeof(tasks.result_data -> 'item') = 'object'

@@ -131,7 +131,7 @@ test("模型选择器正确解析视频模型的最大时长和图片/视频/音
                 videoBillingConfiguration: {
                     billingUnit: "second" as const,
                     minimumDurationSeconds: 4,
-                    maximumDurationSeconds: 30,
+                    maximumDurationSeconds: 15,
                     modePrices: {},
                 },
                 videoGenerationConstraints: {

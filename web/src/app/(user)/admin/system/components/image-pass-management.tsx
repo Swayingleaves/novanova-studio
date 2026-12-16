@@ -57,6 +57,7 @@ const RESOLUTION_OPTIONS = [
 ];
 
 const PASS_STATUS_META: Record<string, { color: string; label: string }> = {
+    scheduled: { color: "processing", label: "待生效" },
     active: { color: "success", label: "生效中" },
     expired: { color: "default", label: "已过期" },
     revoked: { color: "error", label: "已撤销" },
@@ -434,6 +435,7 @@ export function ImagePassManagement() {
                                             className="w-32!"
                                             options={[
                                                 { value: "all", label: "全部状态" },
+                                                { value: "scheduled", label: "待生效" },
                                                 { value: "active", label: "生效中" },
                                                 { value: "expired", label: "已过期" },
                                                 { value: "revoked", label: "已撤销" },

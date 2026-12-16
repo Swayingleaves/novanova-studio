@@ -1,24 +1,30 @@
 package com.novanovastudio.logging;
 
+import io.micrometer.context.integration.Slf4jThreadLocalAccessor;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
-import org.reactivestreams.Subscription;
+import java.util.UUID;
 import org.slf4j.MDC;
-import reactor.core.CoreSubscriber;
 import reactor.util.context.Context;
 import reactor.util.context.ContextView;
 
 /**
  * MDC（Mapped Diagnostic Context，映射诊断上下文）管理工具。
  * <p>
- * 业务标识先写入 Reactor Context，再由订阅器在每次响应式信号回调前同步到线程 MDC，
+ * 业务标识先写入 Reactor Context，再由 Micrometer 在切换执行上下文时同步到线程 MDC，
  * 避免 WebFlux 切换线程后日志上下文丢失或线程复用导致上下文串联。
  *
  * @author   zhenglin.cn.cq@gmail.com
  * @date     2026-08-01 00:00
  */
 public final class MappedDiagnosticContext {
+
+    /** 从请求发起到异步任务结束的链路标识 */
+    public static final String TRACE_ID = "traceId";
+
+    /** 发起异步任务的原始请求标识 */
+    public static final String ORIGIN_REQUEST_ID = "originRequestId";
 
     /** HTTP请求标识 */
     public static final String REQUEST_ID = "requestId";
@@ -39,16 +45,25 @@ public final class MappedDiagnosticContext {
     public static final String PLAN_TASK_ID = "planTaskId";
 
     /** Reactor Context中的MDC数据键 */
-    private static final String REACTOR_CONTEXT_KEY = MappedDiagnosticContext.class.getName();
+    private static final String REACTOR_CONTEXT_KEY = Slf4jThreadLocalAccessor.KEY;
 
     /** 本组件负责维护的MDC字段 */
-    private static final Set<String> MANAGED_KEYS = Set.of(
-            REQUEST_ID, USER_ID, TASK_ID, SESSION_ID, PLAN_ID, PLAN_TASK_ID);
+    static final Set<String> MANAGED_KEYS = Set.of(
+            TRACE_ID, ORIGIN_REQUEST_ID, REQUEST_ID, USER_ID, TASK_ID, SESSION_ID, PLAN_ID, PLAN_TASK_ID);
 
     /**
      * 工具类禁止实例化。
      */
     private MappedDiagnosticContext() {
+    }
+
+    /**
+     * 创建不含分隔符的链路标识。
+     *
+     * @return 32 位十六进制链路标识
+     */
+    public static String newTraceId() {
+        return UUID.randomUUID().toString().replace("-", "");
     }
 
     /**
@@ -63,9 +78,7 @@ public final class MappedDiagnosticContext {
         if (value == null || value.toString().isBlank()) {
             return context;
         }
-        Map<String, String> values = new LinkedHashMap<>(values(context));
-        values.put(key, value.toString());
-        return context.put(REACTOR_CONTEXT_KEY, Map.copyOf(values));
+        return putAll(context, Map.of(key, value.toString()));
     }
 
     /**
@@ -76,11 +89,26 @@ public final class MappedDiagnosticContext {
      * @return Context 写入后的Reactor上下文
      */
     public static Context putAll(Context context, Map<String, String> additions) {
-        Context updatedContext = context;
-        for (Map.Entry<String, String> entry : additions.entrySet()) {
-            updatedContext = put(updatedContext, entry.getKey(), entry.getValue());
-        }
-        return updatedContext;
+        // Micrometer 在阻塞订阅时可能为缺失字段捕获空值。
+        Map<String, String> values = new LinkedHashMap<>(values(context));
+        additions.forEach((key, value) -> {
+            if (value != null && !value.isBlank()) {
+                values.put(key, value);
+            }
+        });
+        values.values().removeIf(java.util.Objects::isNull);
+        return withValues(context, values);
+    }
+
+    /**
+     * 独立消费任务时隔离调度方的日志字段，保留团队、事务等其他上下文。
+     *
+     * @param context 订阅上下文
+     * @param values 本次任务的日志字段
+     * @return 仅替换日志字段的订阅上下文
+     */
+    public static Context withValues(Context context, Map<String, String> values) {
+        return context.put(REACTOR_CONTEXT_KEY, Map.copyOf(values));
     }
 
     /**
@@ -122,27 +150,6 @@ public final class MappedDiagnosticContext {
     }
 
     /**
-     * 创建负责同步Reactor上下文与线程MDC的订阅器。
-     *
-     * @param actual CoreSubscriber<? super T> 原始订阅器
-     * @param <T> 响应式数据类型
-     * @return CoreSubscriber<T> 包装后的订阅器
-     */
-    static <T> CoreSubscriber<T> subscriber(CoreSubscriber<? super T> actual) {
-        return new ContextSubscriber<>(actual);
-    }
-
-    /**
-     * 使用指定Reactor上下文临时启用线程MDC。
-     *
-     * @param contextView ContextView Reactor只读上下文
-     * @return Scope 可自动关闭的MDC作用域
-     */
-    private static Scope open(ContextView contextView) {
-        return open(values(contextView));
-    }
-
-    /**
      * 替换当前线程MDC，并正确处理空上下文。
      *
      * @param values Map<String, String> 新的MDC字段，可为空
@@ -166,81 +173,5 @@ public final class MappedDiagnosticContext {
          */
         @Override
         void close();
-    }
-
-    /**
-     * 将每次Reactor信号携带的上下文同步到线程MDC的订阅器。
-     *
-     * @param <T> 响应式数据类型
-     */
-    private static final class ContextSubscriber<T> implements CoreSubscriber<T> {
-
-        /** 原始订阅器 */
-        private final CoreSubscriber<? super T> actual;
-
-        /**
-         * 创建MDC上下文订阅器。
-         *
-         * @param actual CoreSubscriber<? super T> 原始订阅器
-         */
-        private ContextSubscriber(CoreSubscriber<? super T> actual) {
-            this.actual = actual;
-        }
-
-        /**
-         * 返回当前Reactor上下文。
-         *
-         * @return Context Reactor上下文
-         */
-        @Override
-        public Context currentContext() {
-            return actual.currentContext();
-        }
-
-        /**
-         * 在订阅回调期间同步MDC。
-         *
-         * @param subscription Subscription 响应式订阅
-         */
-        @Override
-        public void onSubscribe(Subscription subscription) {
-            try (Scope ignored = open(currentContext())) {
-                actual.onSubscribe(subscription);
-            }
-        }
-
-        /**
-         * 在数据回调期间同步MDC。
-         *
-         * @param value T 响应式数据
-         */
-        @Override
-        public void onNext(T value) {
-            try (Scope ignored = open(currentContext())) {
-                actual.onNext(value);
-            }
-        }
-
-        /**
-         * 在异常回调期间同步MDC。
-         *
-         * @param throwable Throwable 响应式异常
-         */
-        @Override
-        public void onError(Throwable throwable) {
-            try (Scope ignored = open(currentContext())) {
-                actual.onError(throwable);
-            }
-        }
-
-        /**
-         * 在完成回调期间同步MDC。
-         */
-        @Override
-        public void onComplete() {
-            try (Scope ignored = open(currentContext())) {
-                actual.onComplete();
-            }
-        }
     }
 }

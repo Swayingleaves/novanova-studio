@@ -30,6 +30,7 @@ test("分镜任务来源显示为分镜脚本", () => {
 });
 
 test("积分流水类型映射为中文文案", () => {
+    assert.equal(creditTransactionTypeLabel("task_requery_charge"), "任务重查补扣");
     assert.equal(creditTransactionTypeLabel("task_charge"), "任务扣费");
     assert.equal(creditTransactionTypeLabel("task_refund"), "任务退款");
     assert.equal(creditTransactionTypeLabel("admin_adjustment"), "管理员调整");

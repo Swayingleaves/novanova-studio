@@ -117,7 +117,7 @@ export function readStoryboardVideoShotIssue(shot: CanvasStoryboardShot, config:
     if (readVideoModelConfiguration(config)?.isCustomModel) return "";
     if (isVideoDurationSupported(config, shot.durationSeconds)) return "";
     const range = readVideoDurationRange(config);
-    return translate("canvas.thisModelOnlySupportsSecondVideos", { value0: range.min, value1: range.max });
+    return range ? translate("canvas.thisModelOnlySupportsSecondVideos", { value0: range.min, value1: range.max }) : "";
 }
 
 /** 读取镜头关联且已生成图片的资产，作为视频生成参考图。 */

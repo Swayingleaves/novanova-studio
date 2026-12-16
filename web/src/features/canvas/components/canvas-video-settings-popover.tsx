@@ -39,6 +39,8 @@ export function CanvasVideoSettingsPopover({
                 onConfigChange={(key, value) => onConfigChange(key, value)}
                 theme={theme}
                 showTitle={false}
+                showGenerationMode={config.videoGenerationMode !== "deep-motion-capture"}
+                showAudio={config.videoGenerationMode !== "deep-motion-capture"}
                 showCount
                 upscaleVideoDurationSeconds={upscaleVideoDurationSeconds}
                 onCountChange={(value) => onConfigChange("canvasVideoCount", value)}
@@ -49,6 +51,9 @@ export function CanvasVideoSettingsPopover({
 }
 
 function buildVideoSettingsSummary(config: AiConfig) {
+    if (config.videoGenerationMode === "deep-motion-capture") {
+        return [translate("generation.deepMotionCapture"), videoSecondsLabel(config.videoSeconds), `×${normalizeVideoGenerationCount(config.canvasVideoCount)}`].join(" · ");
+    }
     if (config.videoGenerationMode === "video-upscale") {
         return `${translate("generation.videoUpscale")} · ${videoResolutionLabel(config.vquality)} · ${videoSecondsLabel(config.videoSeconds, config)}`;
     }

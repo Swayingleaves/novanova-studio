@@ -10,7 +10,7 @@ export type ImageGenerationMode = "text-to-image" | "image-to-image";
 export type CustomModelMode = ImageGenerationMode | VideoGenerationMode;
 
 /** 视频自定义模型可复制的全部能力模式，顺序用于规范化 capabilities，保证重复复制幂等。 */
-export const COPYABLE_VIDEO_MODES: readonly VideoGenerationMode[] = ["text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video", "video-upscale"];
+export const COPYABLE_VIDEO_MODES: readonly VideoGenerationMode[] = ["text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video", "video-upscale", "deep-motion-capture"];
 
 /** 按模型类型给出可复制的模式，图片模型只复制图片能力，视频模型只复制视频能力。 */
 export const COPYABLE_CUSTOM_MODES: Record<"image" | "video", readonly CustomModelMode[]> = {
@@ -117,7 +117,7 @@ const CONSTRAINT_FIELDS = ["minimumDurationSeconds", "maximumDurationSeconds", "
 const UPSCALE_CONSTRAINT_FIELDS = ["minimumDurationSeconds", "maximumDurationSeconds"] as const;
 
 function constraintFieldsForMode(mode: VideoGenerationMode) {
-    return mode === "video-upscale" ? UPSCALE_CONSTRAINT_FIELDS : CONSTRAINT_FIELDS;
+    return (mode === "video-upscale" || mode === "deep-motion-capture") ? UPSCALE_CONSTRAINT_FIELDS : CONSTRAINT_FIELDS;
 }
 
 /** 判断视频限制的单个字段是否已填写；比例数组为空视为未填写。 */
@@ -144,7 +144,7 @@ export function planCustomConfigAutoFill(target: ServerModelConfig, source: Serv
         const sourceFilledFields = customGroupFilledFields(sourceGroup);
         const targetGroup = target.customModelConfig?.[currentMode];
         const fillableFields = sourceFilledFields.filter((field) => {
-            if (field === "videoGenerationConstraints" && currentMode === "video-upscale") {
+            if (field === "videoGenerationConstraints" && (currentMode === "video-upscale" || currentMode === "deep-motion-capture")) {
                 const sourceConstraints = sourceGroup?.videoGenerationConstraints;
                 const targetConstraints = targetGroup?.videoGenerationConstraints;
                 return UPSCALE_CONSTRAINT_FIELDS.some((item) => hasConstraintValue(sourceConstraints, item) && !hasConstraintValue(targetConstraints, item));

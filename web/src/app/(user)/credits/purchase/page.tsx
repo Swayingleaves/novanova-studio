@@ -5,12 +5,13 @@ import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import { useTranslation } from "@/features/locale/use-translation";
 
 import { Alert, App, Button, Empty, Modal, QRCode, Skeleton, Tag } from "antd";
-import { ArrowLeft, CheckCircle2, Clock, ExternalLink, Gift, Info, LoaderCircle, QrCode, ScanLine, ShoppingCart, Sparkles, Ticket, XCircle } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Clock, ExternalLink, Gift, ImageIcon, Info, LoaderCircle, QrCode, ScanLine, ShoppingCart, Sparkles, Ticket, Video, XCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { acknowledgeFirstPurchaseBonus, cancelCreditOrder, createCreditPurchaseOrder, createImagePassOrder, getCreditPurchaseOrderStatus, getCreditPurchasePayment, getCurrentUserInfo, getFirstPurchaseBonusStatus, listCreditProducts, listImagePassProducts } from "@/services/api/server";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
+import { estimateCreationQuantity, minimumCreationPrices } from "@/features/credits/creation-estimate";
 import { firstPurchaseBonusCredits, firstPurchaseBonusYuan, firstPurchaseEffectiveBonus, firstPurchaseTotalCredits, isExactBonusYuan } from "@/features/credits/first-purchase-bonus";
 import { formatImagePassBriefScope, partitionImagePassAllowedModels } from "@/features/credits/image-pass";
 import { ImagePassRuleModal, type ImagePassRuleDetail } from "@/features/credits/image-pass-rule-modal";
@@ -64,6 +65,7 @@ export default function CreditPurchasePage() {
     const queryClient = useQueryClient();
     const configHydrated = useConfigStore((state) => state.hydrated);
     const modelConfig = useEffectiveConfig();
+    const creationPrices = useMemo(() => configHydrated ? minimumCreationPrices(modelConfig) : null, [configHydrated, modelConfig]);
     const availableImageModels = useMemo(
         () => (configHydrated ? selectableModelsByCapability(modelConfig, "image") : undefined),
         [configHydrated, modelConfig],
@@ -383,6 +385,8 @@ export default function CreditPurchasePage() {
                                 // 商品自带赠送与首充赠送取较大者，不叠加，与后端结算口径一致。
                                 const effectiveBonus = firstPurchaseEffectiveBonus(product.bonusCredits, product.priceAmount, bonusPercent);
                                 const totalCredits = firstPurchaseTotalCredits(product.credits, product.bonusCredits, product.priceAmount, bonusPercent);
+                                const images = estimateCreationQuantity(totalCredits, creationPrices?.image, translate.locale);
+                                const seconds = estimateCreationQuantity(totalCredits, creationPrices?.videoSecond, translate.locale);
                                 const firstBonusWins = firstBonusCredits.gt(productBonus);
                                 return (
                                     <button
@@ -430,10 +434,26 @@ export default function CreditPurchasePage() {
                                             <span className="text-xl font-bold tabular-nums text-[var(--studio-action)]">¥ {product.priceAmount}</span>
                                         </div>
                                         <div className="mt-auto flex flex-wrap items-center gap-2 pt-5">
-                                            <span className="inline-flex rounded-full border border-[var(--studio-primary-line)] bg-[var(--studio-primary-soft)] px-3 py-1.5 text-sm font-semibold text-[var(--studio-action)]">
+                                            <span className="relative isolate inline-flex rounded-full border border-[var(--studio-primary-line)] px-3 py-1.5 text-sm font-semibold text-[var(--studio-action)] before:absolute before:inset-0 before:-z-10 before:rounded-full before:bg-current before:opacity-15">
                                                 {translate("credits.totalCreditsLabel", { value0: creditText(totalCredits) })}
                                             </span>
                                         </div>
+                                        {images || seconds ? (
+                                            <div className="mt-4 grid w-full gap-2 border-t border-[var(--studio-line)] pt-3 text-sm text-[var(--studio-text)]">
+                                                {images ? (
+                                                    <span className="flex items-center gap-2">
+                                                        <ImageIcon className="size-4 shrink-0 text-[var(--studio-muted)]" aria-hidden />
+                                                        <span>{translate("credits.estimatedCreation")} <strong className="font-semibold tabular-nums text-[var(--studio-ink)]">{translate("credits.estimatedImages", { count: images })}</strong></span>
+                                                    </span>
+                                                ) : null}
+                                                {seconds ? (
+                                                    <span className="flex items-center gap-2">
+                                                        <Video className="size-4 shrink-0 text-[var(--studio-muted)]" aria-hidden />
+                                                        <span>{translate(images ? "credits.alternativeCreation" : "credits.estimatedCreation")} <strong className="font-semibold tabular-nums text-[var(--studio-ink)]">{translate("credits.estimatedVideoSeconds", { count: seconds })}</strong></span>
+                                                    </span>
+                                                ) : null}
+                                            </div>
+                                        ) : null}
                                     </button>
                                 );
                             })}
@@ -443,6 +463,9 @@ export default function CreditPurchasePage() {
                             <Empty description={translate("credits.noProducts")} />
                         </div>
                     )}
+                    {products.length && (creationPrices?.image || creationPrices?.videoSecond) ? (
+                        <p className="mt-4 text-xs leading-5 text-[var(--studio-muted)]">{translate("credits.creationEstimateNote")}</p>
+                    ) : null}
                 </section>
 
                 {!brand.isTeam && (imagePassProducts.length > 0 || myPass?.hasActivePass) ? (

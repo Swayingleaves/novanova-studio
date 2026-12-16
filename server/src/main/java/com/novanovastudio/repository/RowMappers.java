@@ -314,6 +314,8 @@ public final class RowMappers {
     public static AiGenerationTask aiTask(Row row) {
         // 将ai_generation_tasks表字段转换为AI生成任务实体。
         AiGenerationTask task = new AiGenerationTask();
+        task.setTraceId(row.get("trace_id", String.class));
+        task.setOriginRequestId(row.get("origin_request_id", String.class));
         task.setId(row.get("id", String.class));
         task.setUserId(row.get("user_id", Long.class));
         task.setTaskType(row.get("task_type", String.class));

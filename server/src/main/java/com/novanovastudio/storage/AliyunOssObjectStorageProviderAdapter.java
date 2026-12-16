@@ -12,7 +12,11 @@ import com.aliyun.oss.model.ObjectMetadata;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.PersistenceDtos;
+import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.net.URI;
 import java.util.Locale;
 import lombok.extern.slf4j.Slf4j;
@@ -172,6 +176,28 @@ public class AliyunOssObjectStorageProviderAdapter implements ObjectStorageProvi
             log.error("上传阿里云私有对象失败：key={}", key, exception);
             throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, "上传阿里云私有对象失败，请检查对象存储权限");
         } finally { client.shutdown(); }
+    }
+
+    /**
+     * 使用存储端点直接读取私有原文，流式写入解析任务的临时文件。
+     *
+     * @param config 阿里云对象存储配置
+     * @param key 上传时记录的完整对象键
+     * @param target 解析任务创建的目标文件
+     * @throws BusinessException 对象读取或临时文件写入失败时抛出
+     */
+    @Override
+    public void downloadPrivateObject(PersistenceDtos.ObjectStorageConfig config, String key, Path target) {
+        validate(config);
+        OSS client = createClient(config);
+        try (var object = client.getObject(config.bucket().trim(), key)) {
+            Files.copy(object.getObjectContent(), target, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException | RuntimeException exception) {
+            log.error("读取阿里云私有原文件失败，存储桶={}，对象键={}", config.bucket(), key, exception);
+            throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, "读取阿里云私有原文件失败，请检查文件和读取权限");
+        } finally {
+            client.shutdown();
+        }
     }
 
     /**

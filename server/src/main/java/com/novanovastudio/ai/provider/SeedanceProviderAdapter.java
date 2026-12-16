@@ -14,6 +14,7 @@ import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.ai.MediaTokenBillingSupport;
+import com.novanovastudio.ai.SeedanceFrameSupport;
 import com.novanovastudio.ai.AudioMediaProbe;
 import com.novanovastudio.ai.GeneratedBinary;
 import com.novanovastudio.ai.VideoGenerationMode;
@@ -205,10 +206,10 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
         Map<String, Object> payload = buildRequestPayload(
                 context.model(), context.request().prompt(), context.request().parameters(), imageUrls, videoUrls, audioUrls,
                 context.request().videoGenerationMode(), imageReferences.stream()
-                        .map(AiTaskDtos.AiTaskMediaReference::role).toList());
+                        .map(AiTaskDtos.AiTaskMediaReference::role).toList(), context.customBodyParameters());
         log.info("创建Seedance视频任务: taskId={}, model={}, imageCount={}, videoCount={}, audioCount={}",
                 context.task().getId(), context.model(), imageUrls.size(), videoUrls.size(), audioUrls.size());
-        return aiHttpClient.sendJsonRequest(context.channel(), "POST", VIDEO_TASK_PATH, com.novanovastudio.ai.AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
+        return aiHttpClient.sendJsonRequest(context.channel(), "POST", VIDEO_TASK_PATH, payload)
                 .map(AiJsonUtils::responsePayload)
                 .flatMap(created -> {
                     String providerTaskId = AiTaskParameterReader.firstNonEmpty(created.getString("id"));
@@ -393,14 +394,28 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
     static Map<String, Object> buildRequestPayload(
             String model, String prompt, Map<String, Object> parameters,
             List<String> imageUrls, List<String> videoUrls, String videoGenerationMode) {
-        return buildRequestPayload(model, prompt, parameters, imageUrls, videoUrls, List.of(), videoGenerationMode, List.of());
+        return buildRequestPayload(model, prompt, parameters, imageUrls, videoUrls, List.of(), videoGenerationMode, List.of(), null);
     }
 
-    /** 构建带媒体角色与参考音频的Seedance请求体。 */
+    /**
+     * 构建带媒体角色和参考音频的 Seedance 请求体。
+     *
+     * @param model 上游模型名称
+     * @param prompt 提示词
+     * @param parameters 视频生成参数
+     * @param imageUrls 图片地址
+     * @param videoUrls 参考视频地址
+     * @param audioUrls 参考音频地址
+     * @param videoGenerationMode 生成模式
+     * @param imageRoles 显式图片角色
+     * @param customBodyParameters 模型自定义请求参数
+     * @return 实际发送的请求体
+     * @throws BusinessException 生成模式或视频参数无效时抛出
+     */
     static Map<String, Object> buildRequestPayload(
             String model, String prompt, Map<String, Object> parameters,
             List<String> imageUrls, List<String> videoUrls, List<String> audioUrls, String videoGenerationMode,
-            List<String> imageRoles) {
+            List<String> imageRoles, JSONObject customBodyParameters) {
         String mode = VideoGenerationMode.defaultIfBlank(videoGenerationMode);
         if (!VideoGenerationMode.isSupported(mode)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.unsupportedVideoGenerationMode"));
@@ -408,12 +423,13 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", model);
         payload.put("content", buildContent(prompt, imageUrls, videoUrls, audioUrls, mode, imageRoles));
-        payload.put("ratio", normalizeRatio(AiTaskParameterReader.parameterText(parameters, "size", "adaptive")));
+        boolean adaptiveRequired = SeedanceFrameSupport.requiresAdaptiveRatio(model, false, mode, imageRoles);
+        if (!adaptiveRequired) payload.put("ratio", normalizeRatio(AiTaskParameterReader.parameterText(parameters, "size", "adaptive")));
         payload.put("resolution", normalizeResolution(AiTaskParameterReader.parameterText(parameters, "resolution", "720p")));
         payload.put("duration", parseDuration(AiTaskParameterReader.parameterText(parameters, "seconds", "5")));
         Boolean watermark = booleanParameter(parameters, "watermark");
         if (watermark != null) payload.put("watermark", watermark);
-        return payload;
+        return SeedanceFrameSupport.mergeParameters(payload, customBodyParameters, adaptiveRequired);
     }
 
     /**
@@ -441,10 +457,7 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
             content.add(Map.of(
                     "type", "image_url",
                     "image_url", Map.of("url", imageUrl),
-                    "role", index < imageRoles.size() && StringUtils.hasText(imageRoles.get(index))
-                            ? imageRoles.get(index)
-                            : VideoGenerationMode.IMAGE_TO_VIDEO.equals(videoGenerationMode) && index == 0
-                            ? "first_frame" : "reference_image"
+                    "role", VideoGenerationMode.imageRole(imageRoles, index, videoGenerationMode)
             ));
         }
         for (String videoUrl : videoUrls) {

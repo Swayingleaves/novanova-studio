@@ -182,24 +182,19 @@ public class CreditPurchaseRepository {
      *
      * @param orderNo String 平台订单号
      * @param userId Long 用户标识
-     * @param imagePassProductId Long 生图畅享卡商品标识
-     * @param productName String 商品名称快照
-     * @param bonusCredits BigDecimal 附赠积分快照
-     * @param priceAmount BigDecimal 金额快照
+     * @param product 下单时用户确认的完整商品配置
      * @param paymentMethod String 支付方式
      * @param expiresAt OffsetDateTime 过期时间
      * @return Mono<Order> 创建后的订单
      */
-    public Mono<Order> createImagePassOrder(String orderNo, Long userId, Long imagePassProductId, String productName,
-                                            BigDecimal bonusCredits, BigDecimal priceAmount,
+    public Mono<Order> createImagePassOrder(String orderNo, Long userId, ImagePassRepository.Product product,
                                             String paymentMethod, OffsetDateTime expiresAt) {
-        BigDecimal safeBonus = bonusCredits == null ? BigDecimal.ZERO : bonusCredits;
         return databaseClient.sql("""
                 INSERT INTO credit_purchase_orders(
-                    order_no, user_id, product_id, image_pass_product_id, product_type, product_name,
+                    order_no, user_id, product_id, image_pass_product_id, product_type, product_name, image_pass_snapshot,
                     base_credits, credits, price_amount, wallet_team_id, payment_method, status, expires_at)
                 VALUES (
-                    :orderNo, :userId, NULL, :imagePassProductId, 'image_pass', :productName,
+                    :orderNo, :userId, NULL, :imagePassProductId, 'image_pass', :productName, CAST(:snapshot AS JSONB),
                     0, :credits, :priceAmount, 0, :paymentMethod, 'pending', :expiresAt)
                 RETURNING id, order_no, user_id, product_id, credits, price_amount, wallet_team_id, payment_method, status,
                     provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits,
@@ -207,10 +202,11 @@ public class CreditPurchaseRepository {
                 """)
                 .bind("orderNo", orderNo)
                 .bind("userId", userId)
-                .bind("imagePassProductId", imagePassProductId)
-                .bind("productName", productName)
-                .bind("credits", safeBonus)
-                .bind("priceAmount", priceAmount)
+                .bind("imagePassProductId", product.id())
+                .bind("productName", product.name())
+                .bind("snapshot", com.alibaba.fastjson2.JSON.toJSONString(product))
+                .bind("credits", product.bonusCredits())
+                .bind("priceAmount", product.priceAmount())
                 .bind("paymentMethod", paymentMethod)
                 .bind("expiresAt", expiresAt)
                 .map((row, metadata) -> order(row))
@@ -298,7 +294,7 @@ public class CreditPurchaseRepository {
     }
 
     /**
-     * 查询范围内的收入合计、已支付订单数和售出积分。
+     * 查询范围内的收入合计、已支付订单数和各类到账积分。
      *
      * @param query RevenueQuery 收入统计条件
      * @return Mono<RevenueSummary> 收入汇总，无订单时各项为零
@@ -307,15 +303,20 @@ public class CreditPurchaseRepository {
         String sql = """
                 SELECT COALESCE(SUM(purchase_orders.price_amount), 0) AS total_revenue,
                        COUNT(*) AS order_count,
-                       COALESCE(SUM(purchase_orders.credits), 0) AS total_credits
+                       COALESCE(SUM(purchase_orders.base_credits), 0) AS base_credits,
+                       COALESCE(SUM(purchase_orders.credits - purchase_orders.base_credits), 0) AS bonus_credits,
+                       COALESCE(SUM(purchase_orders.first_purchase_bonus_credits), 0) AS first_purchase_bonus_credits,
+                       COALESCE(SUM(purchase_orders.credits + purchase_orders.first_purchase_bonus_credits), 0) AS total_credits
                 """ + revenueQuery(query);
         return bindRevenueQuery(databaseClient.sql(sql), query)
                 .map((row, metadata) -> new RevenueSummary(
                         row.get("total_revenue", BigDecimal.class),
                         row.get("order_count", Long.class),
+                        row.get("base_credits", BigDecimal.class),
+                        row.get("bonus_credits", BigDecimal.class),
+                        row.get("first_purchase_bonus_credits", BigDecimal.class),
                         row.get("total_credits", BigDecimal.class)))
-                .one()
-                .defaultIfEmpty(new RevenueSummary(BigDecimal.ZERO, 0L, BigDecimal.ZERO));
+                .one();
     }
 
     /**
@@ -379,9 +380,9 @@ public class CreditPurchaseRepository {
                        users.nickname,
                        users.email,
                        users.remark,
-                       CASE WHEN purchase_orders.base_credits > 0 THEN purchase_orders.base_credits ELSE purchase_orders.credits END AS base_credits,
+                       purchase_orders.base_credits,
                        purchase_orders.credits,
-                       (purchase_orders.credits - CASE WHEN purchase_orders.base_credits > 0 THEN purchase_orders.base_credits ELSE purchase_orders.credits END) AS bonus_credits,
+                       (purchase_orders.credits - purchase_orders.base_credits) AS bonus_credits,
                        (purchase_orders.credits + purchase_orders.first_purchase_bonus_credits) AS change_amount,
                        purchase_orders.price_amount,
                        purchase_orders.payment_method,
@@ -500,16 +501,19 @@ public class CreditPurchaseRepository {
      *
      * @param orderNo String 平台订单号
      * @param paidAt OffsetDateTime 支付完成时间
-     * @return Mono<Void> 更新完成信号
+     * @return 已入账的订单，包含本次结算后的首充赠送和支付时间
      */
-    public Mono<Void> markOrderPaid(String orderNo, OffsetDateTime paidAt) {
+    public Mono<Order> markOrderPaid(String orderNo, OffsetDateTime paidAt) {
         return databaseClient.sql("""
                 UPDATE credit_purchase_orders
                 SET status = 'paid', paid_at = :paidAt, updated_at = CURRENT_TIMESTAMP
                 WHERE order_no = :orderNo AND status = 'processing'
+                RETURNING id, order_no, user_id, product_id, credits, price_amount, wallet_team_id, payment_method, status,
+                    provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits,
+                    product_type, image_pass_product_id, product_name
                 """)
                 .bind("orderNo", orderNo).bind("paidAt", paidAt)
-                .fetch().rowsUpdated().then();
+                .map((row, metadata) -> order(row)).one();
     }
 
     /**
@@ -637,9 +641,13 @@ public class CreditPurchaseRepository {
      *
      * @param totalRevenue BigDecimal 收入合计
      * @param orderCount Long 已支付订单数
-     * @param totalCredits BigDecimal 售出积分合计
+     * @param baseCredits BigDecimal 购买积分合计
+     * @param bonusCredits BigDecimal 商品赠送合计
+     * @param firstPurchaseBonusCredits BigDecimal 首充赠送合计
+     * @param totalCredits BigDecimal 实际到账合计
      */
-    public record RevenueSummary(BigDecimal totalRevenue, Long orderCount, BigDecimal totalCredits) {
+    public record RevenueSummary(BigDecimal totalRevenue, Long orderCount, BigDecimal baseCredits, BigDecimal bonusCredits,
+                                 BigDecimal firstPurchaseBonusCredits, BigDecimal totalCredits) {
     }
 
     /**

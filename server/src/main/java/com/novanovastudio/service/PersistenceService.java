@@ -276,11 +276,18 @@ public class PersistenceService {
                 .map(record -> {
                     if (scope.teamId() > 0) record.setDefaultModel(preferences.stream().anyMatch(item ->
                             "model".equals(item.getString("resourceType")) && record.getModelConfigId().equals(item.getString("resourceId")) && item.getBooleanValue("isDefault")));
+                    // 共享视频模型仍可正常生成，专用操作只在所属空间启用，防止旧页面调用已停用的配置。
+                    if ("video".equals(record.getModelType()) && (Boolean.FALSE.equals(record.getEnabled())
+                            || !java.util.Objects.equals(record.getTeamId(), scope.teamId()))) {
+                        record.setCapabilities(JSON.toJSONString(parseStringList(record.getCapabilities()).stream()
+                                .filter(mode -> !VideoGenerationMode.DEEP_MOTION_CAPTURE.equals(mode)).toList()));
+                    }
                     return modelConfigDto(record);
                 }).collectList()));
     }
 
     /** 创建全站模型配置。 */
+    @Transactional
     public Mono<PersistenceDtos.ModelConfig> createModelConfig(PersistenceDtos.CreateModelConfigRequest request) {
         validateModelType(request.modelType());
         return requireResourceOwner("channel", request.channelId()).then(Mono.defer(() -> repository.getPlatformAiChannel(request.channelId())
@@ -295,8 +302,9 @@ public class PersistenceService {
                     record.setModelName(request.modelName());
                     record.setModelType(request.modelType());
                     List<String> capabilities = normalizeModelCapabilities(request.modelType(), request.capabilities());
+                    boolean isCustomModel = Boolean.TRUE.equals(request.isCustomModel());
                     VideoBillingConfiguration videoBillingConfiguration = normalizeVideoBillingConfiguration(
-                            request.modelType(), capabilities, request.videoBillingConfiguration());
+                            request.modelType(), isCustomModel, capabilities, request.videoBillingConfiguration());
                     ImageBillingConfiguration imageBillingConfiguration = normalizeImageBillingConfiguration(
                             request.modelType(), request.imageBillingConfiguration());
                     TextBillingConfiguration textBillingConfiguration = normalizeTextBillingConfiguration(
@@ -326,13 +334,14 @@ public class PersistenceService {
                     record.setVideoBillingConfiguration(videoBillingConfiguration == null ? null : JSON.toJSONString(videoBillingConfiguration));
                     record.setImageBillingConfiguration(imageBillingConfiguration == null ? null : JSON.toJSONString(imageBillingConfiguration));
                     record.setTextBillingConfiguration(textBillingConfiguration == null ? null : JSON.toJSONString(textBillingConfiguration));
-                    boolean isCustomModel = Boolean.TRUE.equals(request.isCustomModel());
                     record.setIsCustomModel(isCustomModel);
-                    record.setCustomModelConfig(JSON.toJSONString(normalizeCustomModelConfig(request.modelType(), isCustomModel, capabilities, request.customModelConfig(), videoBillingConfiguration)));
+                    record.setCustomModelConfig(JSON.toJSONString(normalizeCustomModelConfig(request.modelType(), isCustomModel, capabilities, request.customModelConfig())));
                     record.setDisplayName(normalizeDisplayName(request.displayName(), request.modelName()));
                     record.setModelIcon(normalizeModelIcon(request.modelIcon()));
                     record.setDescription(normalizeModelDescription(request.description()));
-                    return repository.createPlatformAiModelConfig(record)
+                    Mono<Void> release = capabilities.contains(VideoGenerationMode.DEEP_MOTION_CAPTURE)
+                            ? repository.releasePreviousMotionCaptureModel(record.getModelConfigId()) : Mono.empty();
+                    return release.then(repository.createPlatformAiModelConfig(record))
                             .onErrorMap(DuplicateKeyException.class, exception -> {
                                 // 数据库约束仍负责并发保护，只把同渠道同类型同名模型冲突转换为业务提示。
                                 if (exception.getMessage() == null || !exception.getMessage().contains("uk_platform_ai_model_configs_model")) {
@@ -346,6 +355,7 @@ public class PersistenceService {
     }
 
     /** 修改全站模型配置。 */
+    @Transactional
     public Mono<PersistenceDtos.ModelConfig> updateModelConfig(PersistenceDtos.UpdateModelConfigRequest request) {
         validateModelType(request.modelType());
         return requireResourceOwner("model", request.id()).then(Mono.defer(() -> repository.getPlatformAiModelConfig(request.id())
@@ -357,13 +367,14 @@ public class PersistenceService {
                         return Mono.<PersistenceDtos.ModelConfig>error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.defaultModelCannotBeDisabled")));
                     }
                     List<String> capabilities = normalizeModelCapabilities(request.modelType(), request.capabilities());
+                    boolean isCustomModel = Boolean.TRUE.equals(request.isCustomModel());
                     VideoBillingConfiguration existingVideoBillingConfiguration = parseVideoBillingConfiguration(record.getVideoBillingConfiguration());
                     // 视频模型省略配置时沿用旧值；切换为非视频模型时清空旧值，但显式传入仍必须拒绝。
                     VideoBillingConfiguration requestedVideoBillingConfiguration = "video".equals(request.modelType())
                             ? request.videoBillingConfiguration() == null ? existingVideoBillingConfiguration : request.videoBillingConfiguration()
                             : request.videoBillingConfiguration();
                     VideoBillingConfiguration videoBillingConfiguration = normalizeVideoBillingConfiguration(
-                            request.modelType(), capabilities, requestedVideoBillingConfiguration);
+                            request.modelType(), isCustomModel, capabilities, requestedVideoBillingConfiguration);
                     // 图片价目表以请求为准，null 表示清空；前端保存时始终携带该字段。
                     ImageBillingConfiguration imageBillingConfiguration = normalizeImageBillingConfiguration(
                             request.modelType(), request.imageBillingConfiguration());
@@ -395,14 +406,15 @@ public class PersistenceService {
                     record.setVideoBillingConfiguration(videoBillingConfiguration == null ? null : JSON.toJSONString(videoBillingConfiguration));
                     record.setImageBillingConfiguration(imageBillingConfiguration == null ? null : JSON.toJSONString(imageBillingConfiguration));
                     record.setTextBillingConfiguration(textBillingConfiguration == null ? null : JSON.toJSONString(textBillingConfiguration));
-                    boolean isCustomModel = Boolean.TRUE.equals(request.isCustomModel());
                     record.setIsCustomModel(isCustomModel);
-                    record.setCustomModelConfig(JSON.toJSONString(normalizeCustomModelConfig(request.modelType(), isCustomModel, capabilities, request.customModelConfig(), videoBillingConfiguration)));
+                    record.setCustomModelConfig(JSON.toJSONString(normalizeCustomModelConfig(request.modelType(), isCustomModel, capabilities, request.customModelConfig())));
                     record.setDisplayName(normalizeDisplayName(request.displayName(), record.getModelName()));
                     record.setModelIcon(normalizeModelIcon(request.modelIcon()));
                     record.setDescription(normalizeModelDescription(request.description()));
                     PersistenceDtos.ModelConfig modelConfig = modelConfigDto(record);
-                    return repository.updatePlatformAiModelConfig(record)
+                    Mono<Void> release = capabilities.contains(VideoGenerationMode.DEEP_MOTION_CAPTURE)
+                            ? repository.releasePreviousMotionCaptureModel(record.getModelConfigId()) : Mono.empty();
+                    return release.then(repository.updatePlatformAiModelConfig(record))
                             .then(isModelQueueType(modelConfig.modelType())
                                     ? modelTaskExecutionDispatcher.refresh(record.getModelConfigId())
                                     : Mono.empty())
@@ -613,17 +625,24 @@ public class PersistenceService {
      * 规范化视频模型的模式分辨率分档计费配置。
      *
      * @param modelType String 模型类型
+     * @param isCustomModel boolean 是否按模式配置视频时长
      * @param capabilities List<String> 已配置模型能力
      * @param configuration VideoBillingConfiguration 请求计费配置
      * @return VideoBillingConfiguration 规范化结果，非视频模型或未配置时返回null
      */
-    private VideoBillingConfiguration normalizeVideoBillingConfiguration(String modelType, List<String> capabilities,
+    private VideoBillingConfiguration normalizeVideoBillingConfiguration(String modelType, boolean isCustomModel, List<String> capabilities,
                                                                           VideoBillingConfiguration configuration) {
         if (!"video".equals(modelType)) {
             if (configuration != null) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.onlyVideoModelsSupportTierPricing"));
             }
             return null;
+        }
+        boolean motionCapture = capabilities.contains(VideoGenerationMode.DEEP_MOTION_CAPTURE);
+        if (motionCapture && (configuration == null
+                || !(CREDIT_UNIT_GENERATION.equals(configuration.motionCaptureBillingUnit()) || CREDIT_UNIT_SECOND.equals(configuration.motionCaptureBillingUnit()))
+                || !configuration.hasPrice(VideoGenerationMode.DEEP_MOTION_CAPTURE, VideoResolution.AUTO, true))) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.motionCaptureConfiguration"));
         }
         if (configuration == null) return null;
         if (!StringUtils.hasText(configuration.billingUnit())) {
@@ -634,18 +653,21 @@ public class PersistenceService {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoBillingMustBePerRunOrPerSecond"));
         }
         Integer minimumDurationSeconds = configuration.minimumDurationSeconds();
-        if (minimumDurationSeconds == null || minimumDurationSeconds < 1) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.minimumVideoDurationMustBePositiveIntegerSeconds"));
-        }
-        Integer maximumDurationSeconds = configuration.maximumDurationSeconds() == null
-                ? VideoBillingConfiguration.DEFAULT_MAXIMUM_DURATION_SECONDS
-                : configuration.maximumDurationSeconds();
-        if (maximumDurationSeconds != VideoBillingConfiguration.UNLIMITED_MAXIMUM_DURATION_SECONDS) {
-            if (maximumDurationSeconds < 1) {
-                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.maximumVideoDurationMustBePositiveIntegerSeconds"));
+        Integer maximumDurationSeconds = configuration.maximumDurationSeconds();
+        if (!isCustomModel) {
+            if (minimumDurationSeconds == null || minimumDurationSeconds < 1) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.minimumVideoDurationMustBePositiveIntegerSeconds"));
             }
-            if (maximumDurationSeconds < minimumDurationSeconds) {
-                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.maximumVideoDurationMustNotBeLessThanMinimum"));
+            if (maximumDurationSeconds == null) {
+                maximumDurationSeconds = VideoBillingConfiguration.DEFAULT_MAXIMUM_DURATION_SECONDS;
+            }
+            if (maximumDurationSeconds != VideoBillingConfiguration.UNLIMITED_MAXIMUM_DURATION_SECONDS) {
+                if (maximumDurationSeconds < 1) {
+                    throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.maximumVideoDurationMustBePositiveIntegerSeconds"));
+                }
+                if (maximumDurationSeconds < minimumDurationSeconds) {
+                    throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.maximumVideoDurationMustNotBeLessThanMinimum"));
+                }
             }
         }
         Map<String, Map<String, BigDecimal>> inputPrices = configuration.modePrices() == null ? Map.of() : configuration.modePrices();
@@ -655,7 +677,7 @@ public class PersistenceService {
         Map<String, Map<String, BigDecimal>> normalizedPrices = new LinkedHashMap<>();
         for (String mode : List.of(VideoGenerationMode.TEXT_TO_VIDEO, VideoGenerationMode.IMAGE_TO_VIDEO,
                 VideoGenerationMode.REFERENCE_TO_VIDEO, VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO,
-                VideoGenerationMode.VIDEO_UPSCALE)) {
+                VideoGenerationMode.VIDEO_UPSCALE, VideoGenerationMode.DEEP_MOTION_CAPTURE)) {
             Map<String, BigDecimal> prices = inputPrices.get(mode);
             Map<String, BigDecimal> normalizedModePrices = new LinkedHashMap<>();
             if (prices != null) {
@@ -709,7 +731,8 @@ public class PersistenceService {
         return new VideoBillingConfiguration(billingUnit, minimumDurationSeconds, maximumDurationSeconds,
                 Map.copyOf(normalizedPrices), Map.copyOf(normalizedReferenceVideoInputPrices),
                 configuration.maximumReferenceImageCount(), configuration.maximumReferenceVideoCount(),
-                configuration.maximumReferenceAudioCount(), videoProtocol, configuration.minimumPreChargeCredits());
+                configuration.maximumReferenceAudioCount(), videoProtocol, configuration.minimumPreChargeCredits(),
+                motionCapture ? configuration.motionCaptureBillingUnit() : null);
     }
 
     /**
@@ -1107,19 +1130,26 @@ public class PersistenceService {
      * @param isCustomModel boolean 是否启用自定义模型
      * @param capabilities List<String> 已配置模型能力
      * @param config Map<String, CustomModelGroupConfig> 请求中的自定义模型配置
-     * @param billing VideoBillingConfiguration 视频计费限制
      * @return Map<String, CustomModelGroupConfig> 规范化后的配置
      */
     private Map<String, PersistenceDtos.CustomModelGroupConfig> normalizeCustomModelConfig(String modelType, boolean isCustomModel,
                                                                                             List<String> capabilities,
-                                                                                            Map<String, PersistenceDtos.CustomModelGroupConfig> config,
-                                                                                            VideoBillingConfiguration billing) {
+                                                                                            Map<String, PersistenceDtos.CustomModelGroupConfig> config) {
         Map<String, PersistenceDtos.CustomModelGroupConfig> input = config == null ? Map.of() : config;
         if ("text".equals(modelType)) {
             if (isCustomModel || !input.isEmpty()) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.textModelsDoNotSupportCustomModelConfiguration"));
             }
             return Map.of();
+        }
+        if (capabilities.contains(VideoGenerationMode.DEEP_MOTION_CAPTURE)) {
+            var capture = input.get(VideoGenerationMode.DEEP_MOTION_CAPTURE);
+            if (!"video".equals(modelType) || !isCustomModel || capture == null
+                    || "GET".equals(normalizeCustomRequestMethod(capture.requestMethod()))
+                    || (!StringUtils.hasText(capture.aiRequestPrompt())
+                    && (capture.requestTemplate() == null || !capture.requestTemplate().contains("{{videoUrl}}")))) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.motionCaptureRequest"));
+            }
         }
         if (!isCustomModel) {
             if (!input.isEmpty()) {
@@ -1131,7 +1161,7 @@ public class PersistenceService {
         boolean audioModel = "audio".equals(modelType);
         Set<String> allowedKeys = videoModel
                 ? Set.of(VideoGenerationMode.TEXT_TO_VIDEO, VideoGenerationMode.IMAGE_TO_VIDEO, VideoGenerationMode.REFERENCE_TO_VIDEO,
-                VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO, VideoGenerationMode.VIDEO_UPSCALE)
+                VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO, VideoGenerationMode.VIDEO_UPSCALE, VideoGenerationMode.DEEP_MOTION_CAPTURE)
                 : audioModel ? Set.of("text-to-speech") : Set.of("text-to-image", "image-to-image");
         Map<String, PersistenceDtos.CustomModelGroupConfig> normalized = new LinkedHashMap<>();
         for (Map.Entry<String, PersistenceDtos.CustomModelGroupConfig> entry : input.entrySet()) {
@@ -1200,9 +1230,9 @@ public class PersistenceService {
                 if (!VideoGenerationMode.isSupported(mode)) continue;
                 PersistenceDtos.CustomModelGroupConfig group = normalized.get(mode);
                 VideoGenerationConstraintSupport.validateConfiguration(mode,
-                        group == null ? null : group.videoGenerationConstraints(), capabilities, billing);
+                        group == null ? null : group.videoGenerationConstraints(), capabilities);
                 // 设为可开关声音却没把 {{generateAudio}} 写进请求，开关就发不出去（超分模式无声音开关配置）
-                if (group != null && !VideoGenerationMode.VIDEO_UPSCALE.equals(mode)
+                if (group != null && !VideoGenerationMode.isSingleVideoOperation(mode)
                         && VideoAudioSupport.SWITCHABLE.equals(group.videoGenerationConstraints().audioOutput())
                         && !mentionsGenerateAudio(group.requestTemplate()) && !mentionsGenerateAudio(group.aiRequestPrompt())) {
                     throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoConstraintAudioPlaceholderMissing", mode));

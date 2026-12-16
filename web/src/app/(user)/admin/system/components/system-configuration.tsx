@@ -42,7 +42,7 @@ import {
     type VideoGenerationMode,
     type VideoResolution,
 } from "@/features/settings/stores/use-config-store";
-import { createVideoGenerationCapabilityOptions, DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS, resolveBillingMaximumDurationSeconds, UNLIMITED_VIDEO_DURATION_SECONDS, VIDEO_GENERATION_CAPABILITY_OPTIONS, VIDEO_RESOLUTION_OPTIONS, createVideoBillingConfiguration } from "@/features/generation/lib/video-billing";
+import { createVideoGenerationCapabilityOptions, DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS, DEFAULT_VIDEO_MINIMUM_DURATION_SECONDS, resolveBillingMaximumDurationSeconds, UNLIMITED_VIDEO_DURATION_SECONDS, VIDEO_GENERATION_CAPABILITY_OPTIONS, VIDEO_RESOLUTION_OPTIONS, createVideoBillingConfiguration } from "@/features/generation/lib/video-billing";
 import { isObjectStorageReady, objectStorageReadyMessage, testObjectStorageUpload } from "@/features/storage/services/object-storage";
 import { DEFAULT_REASONING_EFFORT, isReasoningEffortDisabled, reasoningEffortOptions, supportsThinkingConfiguration, type ReasoningEffort } from "@/features/settings/lib/model-thinking-configuration";
 import {
@@ -930,9 +930,23 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             imageSizeMappings,
             displayName: editingModelConfig.displayName === editingModelConfig.modelName ? null : editingModelConfig.displayName,
         };
-        setDraftModelConfigs((configs) => configs.map((configItem) => (configItem.id === nextConfig.id ? nextConfig : configItem)));
-        setEditingModelConfig(null);
-        setModelConfigCopyScope(null);
+        const previous = nextConfig.capabilities.includes("deep-motion-capture") && draftModelConfigs.find((item) =>
+            item.id !== nextConfig.id && item.capabilities.includes("deep-motion-capture"));
+        const apply = () => {
+            setDraftModelConfigs((configs) => configs.map((item) => {
+                if (item.id === nextConfig.id) return nextConfig;
+                if (!previous || item.id !== previous.id) return item;
+                return normalizeModelConfigForSave({ ...item, capabilities: item.capabilities.filter((mode) => mode !== "deep-motion-capture") });
+            }));
+            setEditingModelConfig(null);
+            setModelConfigCopyScope(null);
+        };
+        if (!previous) return apply();
+        modal.confirm({
+            title: translate("appShell.captureReplace"),
+            content: translate("appShell.captureReplaceDetail", { previous: previous.displayName || previous.modelName, next: nextConfig.displayName || nextConfig.modelName }),
+            onOk: apply,
+        });
     };
 
     const formatEditingCustomBodyParameters = () => {
@@ -3089,7 +3103,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
 
                             {isVideo ? (
                                 <>
-                                <section className="grid gap-4 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4 md:grid-cols-4">
+                                <section className={`grid gap-4 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4 ${editingModelConfig.isCustomModel ? "md:grid-cols-2" : "md:grid-cols-4"}`}>
                                     <div>
                                         <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
                                             {translate("appShell.billingMethod")}
@@ -3114,52 +3128,56 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             }
                                         />
                                     </div>
-                                    <div>
-                                        <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
-                                            {translate("appShell.minimumDurationS")}
-                                            <Info className="size-3.5 text-[var(--studio-muted)]" />
-                                        </div>
-                                        <InputNumber
-                                            min={1}
-                                            precision={0}
-                                            suffix={translate("appShell.s")}
-                                            className="w-full!"
-                                            value={editingModelConfig.videoBillingConfiguration?.minimumDurationSeconds || 3}
-                                            onChange={(value) => {
-                                                const current = editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration();
-                                                const nextMin = Math.max(1, Math.floor(Number(value) || 1));
-                                                updateEditingModelConfig({
-                                                    videoBillingConfiguration: {
-                                                        ...current,
-                                                        minimumDurationSeconds: nextMin,
-                                                        ...(current.maximumDurationSeconds != null && current.maximumDurationSeconds !== UNLIMITED_VIDEO_DURATION_SECONDS && current.maximumDurationSeconds < nextMin ? { maximumDurationSeconds: nextMin } : {}),
-                                                    },
-                                                });
-                                            }}
-                                        />
-                                    </div>
-                                    <div>
-                                        <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
-                                            {translate("appShell.maximumDurationS")}
-                                            <Info className="size-3.5 text-[var(--studio-muted)]" />
-                                        </div>
-                                        <InputNumber
-                                            min={UNLIMITED_VIDEO_DURATION_SECONDS}
-                                            precision={0}
-                                            suffix={translate("appShell.s")}
-                                            placeholder={translate("appShell.maximumDurationPlaceholder")}
-                                            className="w-full!"
-                                            value={editingModelConfig.videoBillingConfiguration?.maximumDurationSeconds ?? null}
-                                            onChange={(value) =>
-                                                updateEditingModelConfig({
-                                                    videoBillingConfiguration: {
-                                                        ...(editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration()),
-                                                        maximumDurationSeconds: value === null || value === undefined ? null : Math.floor(Number(value)),
-                                                    },
-                                                })
-                                            }
-                                        />
-                                    </div>
+                                    {!editingModelConfig.isCustomModel ? (
+                                        <>
+                                            <div>
+                                                <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
+                                                    {translate("appShell.minimumDurationS")}
+                                                    <Info className="size-3.5 text-[var(--studio-muted)]" />
+                                                </div>
+                                                <InputNumber
+                                                    min={1}
+                                                    precision={0}
+                                                    suffix={translate("appShell.s")}
+                                                    className="w-full!"
+                                                    value={editingModelConfig.videoBillingConfiguration?.minimumDurationSeconds ?? DEFAULT_VIDEO_MINIMUM_DURATION_SECONDS}
+                                                    onChange={(value) => {
+                                                        const current = editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration();
+                                                        const nextMin = Math.max(1, Math.floor(Number(value) || 1));
+                                                        updateEditingModelConfig({
+                                                            videoBillingConfiguration: {
+                                                                ...current,
+                                                                minimumDurationSeconds: nextMin,
+                                                                ...(current.maximumDurationSeconds != null && current.maximumDurationSeconds !== UNLIMITED_VIDEO_DURATION_SECONDS && current.maximumDurationSeconds < nextMin ? { maximumDurationSeconds: nextMin } : {}),
+                                                            },
+                                                        });
+                                                    }}
+                                                />
+                                            </div>
+                                            <div>
+                                                <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
+                                                    {translate("appShell.maximumDurationS")}
+                                                    <Info className="size-3.5 text-[var(--studio-muted)]" />
+                                                </div>
+                                                <InputNumber
+                                                    min={UNLIMITED_VIDEO_DURATION_SECONDS}
+                                                    precision={0}
+                                                    suffix={translate("appShell.s")}
+                                                    placeholder={translate("appShell.maximumDurationPlaceholder")}
+                                                    className="w-full!"
+                                                    value={editingModelConfig.videoBillingConfiguration?.maximumDurationSeconds ?? null}
+                                                    onChange={(value) =>
+                                                        updateEditingModelConfig({
+                                                            videoBillingConfiguration: {
+                                                                ...(editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration()),
+                                                                maximumDurationSeconds: value === null || value === undefined ? null : Math.floor(Number(value)),
+                                                            },
+                                                        })
+                                                    }
+                                                />
+                                            </div>
+                                        </>
+                                    ) : null}
                                     <div>
                                         <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
                                             {translate("appShell.concurrency")}
@@ -3175,7 +3193,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                         />
                                     </div>
                                     {editingModelConfig.videoBillingConfiguration?.billingUnit === "token" ? (
-                                        <div className="md:col-span-4 space-y-2 border-t border-[var(--studio-line)] pt-3">
+                                        <div className="md:col-span-full space-y-2 border-t border-[var(--studio-line)] pt-3">
                                             <label className="block max-w-xs">
                                                 <span className="mb-1.5 block text-sm font-semibold">{translate("appShell.minimumPreChargeCredits")}</span>
                                                 <InputNumber<string>
@@ -3893,8 +3911,6 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             mode.value,
                                             editingModelConfig.customModelConfig?.[mode.value]?.videoGenerationConstraints,
                                             editingModelConfig.capabilities.includes("audio-input"),
-                                            editingModelConfig.videoBillingConfiguration?.minimumDurationSeconds || 1,
-                                            resolveBillingMaximumDurationSeconds(editingModelConfig.videoBillingConfiguration),
                                         ).length > 0;
                                     return (
                                         <button
@@ -3920,9 +3936,11 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                 const mode = selectedVideoMode;
                                 const prices = editingModelConfig.videoBillingConfiguration?.modePrices?.[mode.value] || {};
                                 const referenceVideoInputPrices = editingModelConfig.videoBillingConfiguration?.referenceVideoInputPrices || {};
+                                const capture = mode.value === "deep-motion-capture";
+                                const billing = editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration();
                                 const isReferenceMode = mode.value === "reference-to-video";
                                 const modeEnabled = editingModelConfig.capabilities.includes(mode.value);
-                                const description =
+                                const description = capture ? translate("appShell.captureDescription") :
                                     mode.value === "text-to-video"
                                         ? translate("appShell.generateVideoFromText")
                                         : mode.value === "image-to-video"
@@ -3946,8 +3964,10 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             </div>
                                             <Switch
                                                 checked={modeEnabled}
+                                                disabled={capture && !editingModelConfig.isCustomModel && !modeEnabled}
                                                 onChange={(checked) =>
                                                     updateEditingModelConfig({
+                                                        ...(capture && checked ? { videoBillingConfiguration: { ...billing, motionCaptureBillingUnit: "generation" } } : {}),
                                                         capabilities: checked ? uniqueModels([...editingModelConfig.capabilities, mode.value]) : editingModelConfig.capabilities.filter((value) => value !== mode.value),
                                                         ...(!checked ? { videoBillingConfiguration: clearVideoModePrices(editingModelConfig.videoBillingConfiguration || createVideoBillingConfiguration(), mode.value) } : {}),
                                                     })
@@ -3955,6 +3975,27 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             />
                                         </div>
 
+                                        {capture ? (
+                                            <div className="grid gap-3 pt-3 sm:grid-cols-2">
+                                                <label className="block">
+                                                    <span className="mb-1 block text-xs text-[var(--studio-muted)]">{translate("appShell.billingMethod")}</span>
+                                                    <Select
+                                                        className="w-full!" disabled={!modeEnabled}
+                                                        value={billing.motionCaptureBillingUnit}
+                                                        options={[{ value: "generation", label: translate("appShell.perRun") }, { value: "second", label: translate("appShell.perSecond") }]}
+                                                        onChange={(motionCaptureBillingUnit) => updateEditingModelConfig({ videoBillingConfiguration: { ...billing, motionCaptureBillingUnit } })}
+                                                    />
+                                                </label>
+                                                <label className="block">
+                                                    <span className="mb-1 block text-xs text-[var(--studio-muted)]">{translate("appShell.capturePrice")}</span>
+                                                    <InputNumber<string>
+                                                        className="w-full!" disabled={!modeEnabled} stringMode min="0" precision={6}
+                                                        value={prices.auto == null ? undefined : String(prices.auto)}
+                                                        onChange={(value) => updateEditingModelConfig({ videoBillingConfiguration: updateVideoResolutionPrice(billing, mode.value, "auto", value) })}
+                                                    />
+                                                </label>
+                                            </div>
+                                        ) : (
                                         <div className="pt-3">
                                             <div className="mb-2 text-xs font-medium text-[var(--studio-muted)]">
                                                 {translate("appShell.resolutionPricing")}
@@ -4041,6 +4082,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                 )}
                                             </div>
                                         </div>
+                                        )}
 
                                         {modeEnabled && editingModelConfig.isCustomModel ? (
                                             <div>
@@ -4052,8 +4094,6 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                     mode={mode.value}
                                                     constraints={editingModelConfig.customModelConfig?.[mode.value]?.videoGenerationConstraints}
                                                     audioEnabled={editingModelConfig.capabilities.includes("audio-input")}
-                                                    billingMinimum={editingModelConfig.videoBillingConfiguration?.minimumDurationSeconds || 1}
-                                                    billingMaximum={resolveBillingMaximumDurationSeconds(editingModelConfig.videoBillingConfiguration)}
                                                     onChange={(videoGenerationConstraints) =>
                                                         updateEditingModelConfig({
                                                             customModelConfig: {
@@ -4313,10 +4353,24 @@ function cloneCustomModelConfig(config: ServerModelConfig["customModelConfig"] |
 
 /** 校验全部启用的自定义视频模式，保留模式与字段便于定位。 */
 function customVideoConfigurationIssue(config: ServerModelConfig) {
+    const mode = "deep-motion-capture";
+    if (config.modelType === "video" && config.capabilities.includes(mode)) {
+        const group = config.customModelConfig?.[mode];
+        const billing = config.videoBillingConfiguration;
+        if (!config.isCustomModel || group?.requestMethod === "GET") {
+            return { mode, field: "requestMethod", message: translate("appShell.captureMethod") } as const;
+        }
+        if (!billing?.motionCaptureBillingUnit || billing.modePrices?.[mode]?.auto == null) {
+            return { mode, field: "motionCaptureBillingUnit", message: translate("appShell.captureBilling") } as const;
+        }
+        if (!group?.aiRequestPrompt?.trim() && !group?.requestTemplate?.includes("{{videoUrl}}")) {
+            return { mode, field: "requestTemplate", message: translate("appShell.captureSettings") } as const;
+        }
+    }
     if (!config.isCustomModel || config.modelType !== "video") return null;
     for (const { value: mode } of VIDEO_GENERATION_CAPABILITY_OPTIONS) {
         if (!config.capabilities.includes(mode)) continue;
-        const issue = videoConstraintConfigurationIssues(mode, config.customModelConfig?.[mode]?.videoGenerationConstraints, config.capabilities.includes("audio-input"), config.videoBillingConfiguration?.minimumDurationSeconds || 1, resolveBillingMaximumDurationSeconds(config.videoBillingConfiguration))[0];
+        const issue = videoConstraintConfigurationIssues(mode, config.customModelConfig?.[mode]?.videoGenerationConstraints, config.capabilities.includes("audio-input"))[0];
         if (issue) return { mode, ...issue };
     }
     return null;
@@ -4341,7 +4395,11 @@ function normalizeModelConfigForSave(config: ServerModelConfig): ServerModelConf
         config.modelType === "video" && config.videoBillingConfiguration
             ? {
                   ...config.videoBillingConfiguration,
-                  maximumDurationSeconds: config.videoBillingConfiguration.maximumDurationSeconds ?? DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS,
+                  motionCaptureBillingUnit: capabilities.includes("deep-motion-capture") ? config.videoBillingConfiguration.motionCaptureBillingUnit : undefined,
+                  ...(!config.isCustomModel ? {
+                      minimumDurationSeconds: config.videoBillingConfiguration.minimumDurationSeconds ?? DEFAULT_VIDEO_MINIMUM_DURATION_SECONDS,
+                      maximumDurationSeconds: config.videoBillingConfiguration.maximumDurationSeconds ?? DEFAULT_VIDEO_MAXIMUM_DURATION_SECONDS,
+                  } : {}),
                   modePrices: Object.fromEntries(
                       Object.entries(config.videoBillingConfiguration.modePrices || {}).filter(([mode]) => mode !== "audio-input" && supportedCapabilities.has(mode) && capabilities.includes(mode)),
                   ) as VideoBillingConfiguration["modePrices"],
@@ -4457,6 +4515,7 @@ function formatModelBillingSummary(config: ServerModelConfig, translator: typeof
                 : billing.billingUnit === "second"
                   ? translator("appShell.perSecond")
                   : translator("appShell.perRun");
+        if (config.isCustomModel) return unitLabel;
         const min = billing.minimumDurationSeconds || 1;
         const max = resolveBillingMaximumDurationSeconds(billing);
         const range = max === null ? `${min}${translator("appShell.s")}+` : `${min}~${max}${translator("appShell.s")}`;
