@@ -27,6 +27,9 @@ import com.novanovastudio.dto.PersistenceDtos;
 import com.novanovastudio.dto.VideoBillingConfiguration;
 import com.novanovastudio.dto.VideoGenerationConstraints;
 import com.novanovastudio.entity.AiGenerationTask;
+import com.novanovastudio.logging.HttpLoggingWebFilter;
+import com.novanovastudio.logging.MappedDiagnosticContext;
+import com.novanovastudio.logging.MappedDiagnosticContextConfiguration;
 import com.novanovastudio.repository.AiTaskRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.storage.MediaAccessService;
@@ -43,6 +46,10 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.mockito.Mock;
+import org.mockito.ArgumentCaptor;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
+import reactor.core.scheduler.Schedulers;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
@@ -232,6 +239,53 @@ class AiTaskServiceTest {
 
         Assertions.assertEquals("pending保存失败", exception.getMessage());
         Assertions.assertEquals(List.of("create", "read", "beforeEnqueue"), executionOrder);
+    }
+
+    /** 请求结束后独立执行任务，供应商调用与失败退款应恢复原链路，不能串入调度请求。 */
+    @Test
+    void shouldRestoreRequestTraceForQueuedProviderFailure() {
+        var configuration = new MappedDiagnosticContextConfiguration();
+        configuration.registerReactorHook();
+        try {
+            var exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/v1/ai/task/createTask")
+                    .header("X-Request-Id", "original-request").build());
+            new HttpLoggingWebFilter().filter(exchange, ignored -> service.createTask(request()).then()).block();
+            var captured = ArgumentCaptor.forClass(AiGenerationTask.class);
+            verify(repository).createTask(captured.capture());
+            AiGenerationTask queued = captured.getValue();
+            String traceId = exchange.getResponse().getHeaders().getFirst("X-Trace-Id");
+            Assertions.assertEquals(traceId, queued.getTraceId());
+            Assertions.assertEquals("original-request", queued.getOriginRequestId());
+
+            String taskId = queued.getId();
+            when(repository.getTaskById(taskId)).thenReturn(Mono.just(queued));
+            when(repository.markTaskRunningIfExecutable(taskId)).thenReturn(Mono.just(true));
+            when(eventPublisher.isCancelRequested(taskId)).thenReturn(Mono.just(false).publishOn(Schedulers.parallel()));
+            var observed = new java.util.concurrent.CopyOnWriteArrayList<Map<String, String>>();
+            when(providerAdapter.execute(any())).thenReturn(Mono.<JSONObject>fromCallable(() -> {
+                observed.add(MappedDiagnosticContext.currentValues());
+                throw new IllegalStateException("模拟上游失败");
+            }).subscribeOn(Schedulers.boundedElastic()));
+            when(creditService.refundTask(7L, taskId, AiTaskTypes.IMAGE)).thenReturn(Mono.fromRunnable(
+                    () -> observed.add(MappedDiagnosticContext.currentValues())));
+
+            service.executeQueuedTask(taskId)
+                    .contextWrite(context -> MappedDiagnosticContext.putAll(context, Map.of(
+                            "requestId", "other-request", "traceId", "other-trace", "userId", "100")))
+                    .block();
+
+            Assertions.assertEquals(2, observed.size());
+            for (var values : observed) {
+                Assertions.assertEquals(traceId, values.get("traceId"));
+                Assertions.assertEquals("original-request", values.get("originRequestId"));
+                Assertions.assertEquals(taskId, values.get("taskId"));
+                Assertions.assertEquals("7", values.get("userId"));
+                Assertions.assertNull(values.get("requestId"));
+            }
+            Assertions.assertNull(MappedDiagnosticContext.currentValues().get("traceId"));
+        } finally {
+            configuration.removeReactorHook();
+        }
     }
 
     /**

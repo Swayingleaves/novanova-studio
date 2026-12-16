@@ -405,6 +405,8 @@ flowchart TB
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
+| `trace_id` | `VARCHAR(32)` | 请求与异步任务共用的链路标识，重启恢复时沿用。 |
+| `origin_request_id` | `VARCHAR(128)` | 创建任务的原始请求标识，独立后台任务可为空。 |
 | `task_type` | `VARCHAR(20)` | 任务类型：`text`、`image`、`video`、`audio`。 |
 | `model_config_id` | `VARCHAR(64)` | 创建任务使用的全站模型配置业务 ID，用于任务恢复时进入正确的模型队列。 |
 | `provider_request_sent` | `BOOLEAN` | 图片、视频或音频生成请求是否已经发往供应商。发出后用户取消不退积分，默认 `false`。企业版 V86 / 社区版 V87。 |

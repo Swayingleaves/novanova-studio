@@ -42,6 +42,7 @@ import com.novanovastudio.dto.ImageBillingConfiguration;
 import com.novanovastudio.dto.PersistenceDtos;
 import com.novanovastudio.dto.VideoBillingConfiguration;
 import com.novanovastudio.entity.AiGenerationTask;
+import com.novanovastudio.logging.MappedDiagnosticContext;
 import com.novanovastudio.repository.AiTaskRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.storage.MediaAccessService;
@@ -459,7 +460,7 @@ public class AiTaskService {
     Mono<Void> recoverUnfinishedTasksOnce(boolean includePending) {
         return repository.listUnfinishedTasks()
                 // 按创建时间顺序恢复，避免同一模型的等待任务在并发订阅时乱序。
-                .concatMap(task -> {
+                .concatMap(task -> Mono.defer(() -> {
                     if (STATUS_PENDING.equals(task.getStatus())) {
                         return includePending ? dispatchRecoveredTask(task) : Mono.empty();
                     }
@@ -467,7 +468,7 @@ public class AiTaskService {
                         return recoverRunningTask(task, includePending);
                     }
                     return Mono.empty();
-                })
+                }).contextWrite(context -> MappedDiagnosticContext.withValues(context, taskLogValues(task))))
                 .then();
     }
 
@@ -604,7 +605,7 @@ public class AiTaskService {
                 })
                 : Mono.empty();
         // 校验视频请求后再解析风格，避免无效视频请求创建无关的优化任务。
-        return (TYPE_TEXT.equals(normalizedRequest.taskType()) ? Mono.<Void>empty() : persistenceService.requireStorageWritable(userId)).then(videoPreflight).then(Mono.defer(() -> prepareStyledRequest(userId, normalizedRequest))).flatMap(preparedRequest -> Mono.defer(() -> {
+        return (TYPE_TEXT.equals(normalizedRequest.taskType()) ? Mono.<Void>empty() : persistenceService.requireStorageWritable(userId)).then(videoPreflight).then(Mono.defer(() -> prepareStyledRequest(userId, normalizedRequest))).flatMap(preparedRequest -> Mono.deferContextual(context -> {
             validateTaskType(preparedRequest.taskType());
             validateGenerationSource(preparedRequest.taskType(), preparedRequest.generationSource());
             return resolveModel(preparedRequest.taskType(), preparedRequest.model()).flatMap(resolvedModel -> {
@@ -623,6 +624,11 @@ public class AiTaskService {
                         preparedRequest.audioReferences() == null ? 0 : preparedRequest.audioReferences().size());
                 AiGenerationTask task = new AiGenerationTask();
                 task.setId(taskId);
+                // 在入队前保存链路。独立后台任务自行建立链路，不伪造 HTTP 请求标识。
+                Map<String, String> diagnostics = MappedDiagnosticContext.values(context);
+                String traceId = diagnostics.get(MappedDiagnosticContext.TRACE_ID);
+                task.setTraceId(traceId == null ? MappedDiagnosticContext.newTraceId() : traceId);
+                task.setOriginRequestId(diagnostics.get(MappedDiagnosticContext.ORIGIN_REQUEST_ID));
                 task.setUserId(userId);
                 task.setTaskType(preparedRequest.taskType());
                 task.setModel(resolvedModel.model());
@@ -1016,7 +1022,23 @@ public class AiTaskService {
      * @return Mono<Void> 执行结果
      */
     public Mono<Void> executeQueuedTask(String taskId) {
-        return teamTaskScopeService.execute("ai_generation_tasks", taskId, () -> executeQueuedTaskInTeam(taskId));
+        return teamTaskScopeService.execute("ai_generation_tasks", taskId, () -> executeQueuedTaskInTeam(taskId))
+                .contextWrite(context -> MappedDiagnosticContext.withValues(context, Map.of(MappedDiagnosticContext.TASK_ID, taskId)));
+    }
+
+    /**
+     * 从持久化任务恢复日志上下文，避免继承其他请求触发的调度日志字段。
+     *
+     * @param task 已读取的任务
+     * @return 任务执行和恢复流程共用的日志字段
+     */
+    private Map<String, String> taskLogValues(AiGenerationTask task) {
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put(MappedDiagnosticContext.TASK_ID, task.getId());
+        values.put(MappedDiagnosticContext.USER_ID, task.getUserId().toString());
+        if (task.getTraceId() != null) values.put(MappedDiagnosticContext.TRACE_ID, task.getTraceId());
+        if (task.getOriginRequestId() != null) values.put(MappedDiagnosticContext.ORIGIN_REQUEST_ID, task.getOriginRequestId());
+        return values;
     }
 
     /**
@@ -1028,7 +1050,8 @@ public class AiTaskService {
         // 每次执行前从数据库读取最新任务，避免处理已终止任务。
         return repository.getTaskById(taskId)
                 .switchIfEmpty(Mono.fromRunnable(() -> log.info("跳过AI生成任务执行: taskId={}, reason={}", taskId, "任务不存在")).then(Mono.empty()))
-                .flatMap(task -> {
+                .onErrorResume(exception -> handleExecutionFailure(taskId, exception).then(Mono.empty()))
+                .flatMap(task -> Mono.defer(() -> {
                     if (isTerminal(task.getStatus())) {
                         log.info("跳过AI生成任务执行: taskId={}, reason={}", taskId, "任务已终止");
                         return Mono.empty();
@@ -1100,22 +1123,32 @@ public class AiTaskService {
                                         });
                             });
                 })
-                .onErrorResume(exception -> {
-                    if (shuttingDown.get()) {
-                        log.info("服务正在关闭，保留AI任务运行中状态等待重启后恢复轮询: taskId={}", taskId);
-                        return Mono.empty();
-                    }
-                    return eventPublisher.isCancelRequested(taskId).flatMap(cancelRequested -> {
-                        if (Boolean.TRUE.equals(cancelRequested)) {
-                            log.info("AI生成任务已取消: taskId={}", taskId);
-                            return updateTaskState(taskId, STATUS_CANCELED, 100, SystemMessage.of("system.taskCanceled"), null);
-                        }
-                        log.error("AI生成任务执行失败: taskId={}", taskId, exception);
-                        AiErrorDetails error = AiErrorSupport.fromThrowable(exception, "task", "execution");
-                        return updateTaskState(taskId, STATUS_FAILED, 100, SystemMessage.fromThrowable(exception),
-                                toJson(AiErrorSupport.errorData(error)));
-                    });
-                });
+                        .onErrorResume(exception -> handleExecutionFailure(taskId, exception))
+                        .contextWrite(context -> MappedDiagnosticContext.withValues(context, taskLogValues(task))));
+    }
+
+    /**
+     * 在任务对应的日志上下文内处理读取或执行异常。
+     *
+     * @param taskId 任务标识
+     * @param exception 读取或执行异常
+     * @return 取消或失败收尾完成信号
+     */
+    private Mono<Void> handleExecutionFailure(String taskId, Throwable exception) {
+        if (shuttingDown.get()) {
+            log.info("服务正在关闭，保留AI任务运行中状态等待重启后恢复轮询: taskId={}", taskId);
+            return Mono.empty();
+        }
+        return eventPublisher.isCancelRequested(taskId).flatMap(cancelRequested -> {
+            if (Boolean.TRUE.equals(cancelRequested)) {
+                log.info("AI生成任务已取消: taskId={}", taskId);
+                return updateTaskState(taskId, STATUS_CANCELED, 100, SystemMessage.of("system.taskCanceled"), null);
+            }
+            log.error("AI生成任务执行失败: taskId={}", taskId, exception);
+            AiErrorDetails error = AiErrorSupport.fromThrowable(exception, "task", "execution");
+            return updateTaskState(taskId, STATUS_FAILED, 100, SystemMessage.fromThrowable(exception),
+                    toJson(AiErrorSupport.errorData(error)));
+        });
     }
 
     /**

@@ -7,6 +7,7 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 import reactor.util.context.Context;
@@ -48,12 +49,41 @@ class MappedDiagnosticContextTest {
 
         try (MappedDiagnosticContext.Scope ignored = MappedDiagnosticContext.open(
                 Map.of(MappedDiagnosticContext.TASK_ID, "task-123"))) {
-            assertEquals("trace-123", MDC.get("traceId"));
+            assertNull(MDC.get("traceId"));
             assertEquals("task-123", MDC.get(MappedDiagnosticContext.TASK_ID));
         }
 
         assertEquals("trace-123", MDC.get("traceId"));
         assertNull(MDC.get(MappedDiagnosticContext.TASK_ID));
+    }
+
+    /** 多个订阅共用工作线程时，阻塞调用与异常处理应隔离，完成后应清空。 */
+    @Test
+    void shouldIsolateConcurrentBlockingCallsAndRestoreAfterFailure() {
+        var configuration = new MappedDiagnosticContextConfiguration();
+        var scheduler = Schedulers.newSingle("trace-test");
+        configuration.registerReactorHook();
+        try {
+            Flux.range(1, 50).flatMap(index -> {
+                String traceId = "trace-" + index;
+                return Mono.fromCallable(() -> {
+                            assertEquals(traceId, MDC.get("traceId"));
+                            throw new IllegalStateException("模拟上游异常");
+                        })
+                        .subscribeOn(scheduler)
+                        .publishOn(Schedulers.parallel())
+                        .onErrorResume(IllegalStateException.class, error -> {
+                            assertEquals(traceId, MDC.get("traceId"));
+                            return Mono.empty();
+                        })
+                        .contextWrite(context -> MappedDiagnosticContext.put(context, "traceId", traceId));
+            }).blockLast();
+            assertNull(Mono.fromCallable(() -> MDC.get("traceId")).subscribeOn(scheduler).block());
+            assertNull(MDC.get("traceId"));
+        } finally {
+            scheduler.dispose();
+            configuration.removeReactorHook();
+        }
     }
 
     /**

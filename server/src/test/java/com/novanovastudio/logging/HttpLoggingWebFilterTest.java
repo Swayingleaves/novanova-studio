@@ -48,15 +48,19 @@ class HttpLoggingWebFilterTest {
                         .header(HttpLoggingWebFilter.REQUEST_ID_HEADER, "request-123")
                         .build()
         );
-        AtomicReference<String> contextRequestId = new AtomicReference<>();
+        AtomicReference<java.util.Map<String, String>> values = new AtomicReference<>();
 
         filter.filter(exchange, ignored -> reactor.core.publisher.Mono.deferContextual(context -> {
-            contextRequestId.set(MappedDiagnosticContext.values(context).get(MappedDiagnosticContext.REQUEST_ID));
+            values.set(MappedDiagnosticContext.values(context));
             return reactor.core.publisher.Mono.empty();
         })).block();
 
         assertEquals("request-123", exchange.getResponse().getHeaders().getFirst(HttpLoggingWebFilter.REQUEST_ID_HEADER));
-        assertEquals("request-123", contextRequestId.get());
+        assertEquals("request-123", values.get().get(MappedDiagnosticContext.REQUEST_ID));
+        assertEquals("request-123", values.get().get(MappedDiagnosticContext.ORIGIN_REQUEST_ID));
+        String traceId = exchange.getResponse().getHeaders().getFirst(HttpLoggingWebFilter.TRACE_ID_HEADER);
+        assertTrue(traceId != null && traceId.matches("[0-9a-f]{32}"));
+        assertEquals(traceId, values.get().get(MappedDiagnosticContext.TRACE_ID));
     }
 
     /**

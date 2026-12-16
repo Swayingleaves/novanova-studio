@@ -30,6 +30,9 @@ import reactor.core.publisher.Mono;
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class HttpLoggingWebFilter implements WebFilter {
 
+    /** 服务端生成的链路标识响应头 */
+    static final String TRACE_ID_HEADER = "X-Trace-Id";
+
     /** 请求标识请求头 */
     static final String REQUEST_ID_HEADER = "X-Request-Id";
 
@@ -57,7 +60,25 @@ public class HttpLoggingWebFilter implements WebFilter {
             return chain.filter(exchange);
         }
         String requestId = requestId(exchange);
+        String traceId = MappedDiagnosticContext.newTraceId();
         exchange.getResponse().getHeaders().set(REQUEST_ID_HEADER, requestId);
+        exchange.getResponse().getHeaders().set(TRACE_ID_HEADER, traceId);
+        return Mono.defer(() -> logRequest(exchange, chain, path))
+                .contextWrite(context -> MappedDiagnosticContext.putAll(context, Map.of(
+                        MappedDiagnosticContext.REQUEST_ID, requestId,
+                        MappedDiagnosticContext.ORIGIN_REQUEST_ID, requestId,
+                        MappedDiagnosticContext.TRACE_ID, traceId)));
+    }
+
+    /**
+     * 在请求日志上下文生效后调用后续过滤器。
+     *
+     * @param exchange 当前请求
+     * @param chain 后续过滤器链
+     * @param path 请求路径
+     * @return 请求处理结果
+     */
+    private Mono<Void> logRequest(ServerWebExchange exchange, WebFilterChain chain, String path) {
         Mono<Void> loggingChain;
         // SSE 长连接不缓冲响应，直接透传并记录摘要
         if (SSE_TASK_SUBSCRIBE_PATH.equals(path) || SSE_AGENT_EVENTS_PATH.equals(path)) {
@@ -69,8 +90,7 @@ public class HttpLoggingWebFilter implements WebFilter {
         } else {
             loggingChain = logRequestWithBody(exchange, chain);
         }
-        return loggingChain.contextWrite(context -> MappedDiagnosticContext.put(
-                context, MappedDiagnosticContext.REQUEST_ID, requestId));
+        return loggingChain;
     }
 
     /**

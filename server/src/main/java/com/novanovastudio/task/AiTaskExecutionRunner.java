@@ -88,12 +88,13 @@ public class AiTaskExecutionRunner {
                     }
                     Disposable renewDisposable = Flux.interval(Duration.ofSeconds(properties.getAi().getTask().getLockRenewSeconds()))
                             .flatMap(ignored -> taskLock.renew(taskId, lockValue))
-                            .contextWrite(context -> MappedDiagnosticContext.put(context, MappedDiagnosticContext.TASK_ID, taskId))
-                            .subscribe(renewed -> {
+                            .doOnNext(renewed -> {
                                 if (!Boolean.TRUE.equals(renewed)) {
                                     log.info("AI任务锁续期未生效: taskId={}", taskId);
                                 }
-                            });
+                            })
+                            .contextWrite(context -> MappedDiagnosticContext.withValues(context, Map.of(MappedDiagnosticContext.TASK_ID, taskId)))
+                            .subscribe();
                     ActiveLock activeLock = new ActiveLock(lockValue, renewDisposable);
                     activeLocks.put(taskId, activeLock);
                     return aiTaskServiceProvider.getObject().executeQueuedTask(taskId)
@@ -102,15 +103,16 @@ public class AiTaskExecutionRunner {
                                 // 正常结束时由本链路释放；停机期间由 releaseActiveLocksOnShutdown 统一同步释放，避免竞态漏释放。
                                 if (!shuttingDown.get() && activeLocks.remove(taskId, activeLock)) {
                                     taskLock.release(taskId, lockValue)
-                                            .contextWrite(context -> MappedDiagnosticContext.put(context, MappedDiagnosticContext.TASK_ID, taskId))
-                                            .subscribe(
-                                                    ignored -> {
-                                                    },
-                                                    exception -> log.error("释放AI任务锁失败: taskId={}", taskId, exception)
-                                            );
+                                            .onErrorResume(exception -> {
+                                                log.error("释放AI任务锁失败: taskId={}", taskId, exception);
+                                                return Mono.empty();
+                                            })
+                                            .contextWrite(context -> MappedDiagnosticContext.withValues(context, Map.of(MappedDiagnosticContext.TASK_ID, taskId)))
+                                            .subscribe();
                                 }
                             });
-                });
+                })
+                .contextWrite(context -> MappedDiagnosticContext.withValues(context, Map.of(MappedDiagnosticContext.TASK_ID, taskId)));
     }
 
     /** 记录本实例持有的单条任务锁及其续期句柄。 */

@@ -32,14 +32,16 @@ public class AiTaskRepository {
     public Mono<Void> createTask(AiGenerationTask task) {
         // 创建任务时保存请求快照和初始结果空对象。
         DatabaseClient.GenericExecuteSpec specification = databaseClient.sql("""
-                INSERT INTO ai_generation_tasks(id, user_id, task_type, model, provider, model_config_id, status, progress, request_data, result_data)
-                VALUES (:id, :userId, :taskType, :model, :provider, :modelConfigId, :status, :progress, CAST(:requestData AS jsonb), CAST(:resultData AS jsonb))
+                INSERT INTO ai_generation_tasks(id, trace_id, origin_request_id, user_id, task_type, model, provider, model_config_id, status, progress, request_data, result_data)
+                VALUES (:id, :traceId, :originRequestId, :userId, :taskType, :model, :provider, :modelConfigId, :status, :progress, CAST(:requestData AS jsonb), CAST(:resultData AS jsonb))
                 """)
                 .bind("id", task.getId())
                 .bind("userId", task.getUserId())
                 .bind("taskType", task.getTaskType())
                 .bind("model", task.getModel())
                 .bind("provider", task.getProvider());
+        specification = R2dbcBindings.bindNullable(specification, "traceId", task.getTraceId(), String.class);
+        specification = R2dbcBindings.bindNullable(specification, "originRequestId", task.getOriginRequestId(), String.class);
         specification = task.getModelConfigId() == null
                 ? specification.bindNull("modelConfigId", String.class)
                 : specification.bind("modelConfigId", task.getModelConfigId());
@@ -63,7 +65,7 @@ public class AiTaskRepository {
     public Mono<AiGenerationTask> getTask(Long userId, String taskId) {
         // 前端查询任务时限定用户ID，避免跨用户读取。
         return databaseClient.sql("""
-                SELECT id, user_id, task_type, model, provider, model_config_id, status, progress, provider_request_sent, provider_task_id, request_data::text AS request_data, result_data::text AS result_data,
+                SELECT id, trace_id, origin_request_id, user_id, task_type, model, provider, model_config_id, status, progress, provider_request_sent, provider_task_id, request_data::text AS request_data, result_data::text AS result_data,
                        error_message, error_message_key, error_message_arguments::text AS error_message_arguments, started_at, completed_at, created_at, updated_at
                 FROM ai_generation_tasks
                 WHERE user_id = :userId AND id = :taskId AND NOT data_purged
@@ -83,7 +85,7 @@ public class AiTaskRepository {
     public Mono<AiGenerationTask> getTaskById(String taskId) {
         // 异步执行线程按任务ID读取任务，不依赖请求上下文。
         return databaseClient.sql("""
-                SELECT id, user_id, task_type, model, provider, model_config_id, status, progress, provider_request_sent, provider_task_id, request_data::text AS request_data, result_data::text AS result_data,
+                SELECT id, trace_id, origin_request_id, user_id, task_type, model, provider, model_config_id, status, progress, provider_request_sent, provider_task_id, request_data::text AS request_data, result_data::text AS result_data,
                        error_message, error_message_key, error_message_arguments::text AS error_message_arguments, started_at, completed_at, created_at, updated_at
                 FROM ai_generation_tasks
                 WHERE id = :taskId AND NOT data_purged
@@ -103,7 +105,7 @@ public class AiTaskRepository {
     public Flux<AiGenerationTask> listTasks(Long userId, List<String> statuses) {
         // 基础查询限定用户ID。
         String sql = """
-                SELECT id, user_id, task_type, model, provider, model_config_id, status, progress, provider_request_sent, provider_task_id, request_data::text AS request_data, result_data::text AS result_data,
+                SELECT id, trace_id, origin_request_id, user_id, task_type, model, provider, model_config_id, status, progress, provider_request_sent, provider_task_id, request_data::text AS request_data, result_data::text AS result_data,
                        error_message, error_message_key, error_message_arguments::text AS error_message_arguments, started_at, completed_at, created_at, updated_at
                 FROM ai_generation_tasks
                 WHERE user_id = :userId AND NOT data_purged
@@ -223,7 +225,7 @@ public class AiTaskRepository {
     public Flux<AiGenerationTask> listRecoverableTasks(OffsetDateTime runningRecoverBefore) {
         // 恢复时需要保留模型配置ID，才能返回对应的模型并发队列。
         return databaseClient.sql("""
-                SELECT id, user_id, task_type, model, provider, model_config_id, status, progress, provider_request_sent, provider_task_id, request_data::text AS request_data, result_data::text AS result_data,
+                SELECT id, trace_id, origin_request_id, user_id, task_type, model, provider, model_config_id, status, progress, provider_request_sent, provider_task_id, request_data::text AS request_data, result_data::text AS result_data,
                        error_message, error_message_key, error_message_arguments::text AS error_message_arguments, started_at, completed_at, created_at, updated_at
                 FROM ai_generation_tasks
                 WHERE NOT data_purged AND (status = 'pending'
@@ -243,7 +245,7 @@ public class AiTaskRepository {
      */
     public Flux<AiGenerationTask> listUnfinishedTasks() {
         return databaseClient.sql("""
-                SELECT id, user_id, task_type, model, provider, model_config_id, status, progress, provider_request_sent, provider_task_id, request_data::text AS request_data, result_data::text AS result_data,
+                SELECT id, trace_id, origin_request_id, user_id, task_type, model, provider, model_config_id, status, progress, provider_request_sent, provider_task_id, request_data::text AS request_data, result_data::text AS result_data,
                        error_message, error_message_key, error_message_arguments::text AS error_message_arguments, started_at, completed_at, created_at, updated_at
                 FROM ai_generation_tasks
                 WHERE NOT data_purged AND status IN ('pending', 'running')
