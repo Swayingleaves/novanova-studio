@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { configFromModelConfigs, normalizeServerModelConfig, defaultConfig, type AiConfig } from "@/features/settings/stores/use-config-store";
-import { availableVideoResolutions, quoteVideoGeneration, resolveVideoModeForInput, videoGenerationReferenceIssue, videoModelSupportsMode } from "./video-billing";
+import { availableVideoResolutions, quoteVideoGeneration, reconcileVideoSettingsForModel, resolveVideoModeForInput, videoGenerationReferenceIssue, videoModelSupportsMode } from "./video-billing";
 
 function configFor(billingUnit: "generation" | "second" = "generation"): AiConfig {
     return {
@@ -26,6 +26,31 @@ function configFor(billingUnit: "generation" | "second" = "generation"): AiConfi
         ],
     };
 }
+
+test("首帧和首尾帧按实际渠道协议校准，普通参考、直连 2.0 和自定义模型保留画幅", () => {
+    const config = configFor();
+    config.size = "16:9";
+    config.apiFormat = "nana";
+    const entry = config.videoModelBillingConfigurations[0];
+    entry.capabilities.push("first-last-frame-to-video");
+    entry.videoBillingConfiguration!.modePrices["first-last-frame-to-video"] = { "720p": 10 };
+    entry.videoBillingConfiguration!.videoProtocol = "seedance";
+    const size = (mode: AiConfig["videoGenerationMode"]) => reconcileVideoSettingsForModel(config, entry.model, mode).size;
+    assert.equal(size("image-to-video"), "adaptive");
+    assert.equal(size("first-last-frame-to-video"), "adaptive");
+    assert.equal(size("text-to-video"), undefined);
+    assert.equal(size("reference-to-video"), undefined);
+    entry.videoBillingConfiguration!.videoProtocol = "dashscope";
+    assert.equal(size("image-to-video"), undefined);
+    config.apiFormat = "seedance";
+    entry.model = "doubao-seedance-2-0-fast";
+    assert.equal(size("image-to-video"), undefined);
+    entry.model = "doubao-seedance-2-5-260628";
+    assert.equal(size("first-last-frame-to-video"), "adaptive");
+    assert.equal(size("reference-to-video"), undefined);
+    entry.isCustomModel = true;
+    assert.equal(size("image-to-video"), undefined);
+});
 
 test("统一视频报价支持三种模式和Auto/具体分辨率", () => {
     const config = configFor();

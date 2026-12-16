@@ -242,3 +242,42 @@ test("深度动作捕捉模式不参与自动切换", () => {
     assert.equal(readVideoMode(result.nodes, "deep-motion-capture-node"), "deep-motion-capture");
     assert.equal(result.nodes, nodes);
 });
+
+test("深度动作捕捉和视频超分跟随原片比例，换片后同步，重复同步不改变节点", () => {
+    for (const mode of ["deep-motion-capture", "video-upscale"] as const) {
+        const source = createVideoWithSource("source");
+        source.frame.naturalWidth = 720;
+        source.frame.naturalHeight = 1280;
+        const target = createTargetVideo("output", mode);
+        target.generation.size = "16:9";
+        const connections = [createCanvasConnection("edge", source.id, target.id)];
+        const { nodes } = synchronizeVideoNodeGenerationModes([source, target], connections);
+        const frame = nodes[1].frame;
+        assert.equal(frame.width / frame.height, 9 / 16);
+        assert.equal(frame.position.y + frame.height / 2, target.frame.position.y + target.frame.height / 2);
+        assert.equal(synchronizeVideoNodeGenerationModes(nodes, connections).nodes, nodes);
+        const replacement = createVideoWithSource("source");
+        replacement.frame.width = 480;
+        replacement.frame.height = 270;
+        replacement.frame.naturalWidth = 720;
+        const updated = synchronizeVideoNodeGenerationModes([replacement, nodes[1]], connections).nodes[1];
+        assert.equal(updated.frame.width / updated.frame.height, 16 / 9);
+        assert.equal(updated.kind, "video");
+        assert.equal(updated.generation.videoGenerationMode, mode);
+        assert.equal(updated.generation.size, "16:9");
+    }
+});
+
+test("更换单视频来源不会重排已生成或正在生成的结果", () => {
+    const source = createVideoWithSource("source");
+    source.frame.naturalWidth = 720;
+    source.frame.naturalHeight = 1280;
+    const target = createTargetVideo("output", "deep-motion-capture");
+    const connections = [createCanvasConnection("edge", source.id, target.id)];
+    target.execution.phase = "running";
+    const nodes = [source, target];
+    assert.equal(synchronizeVideoNodeGenerationModes(nodes, connections).nodes, nodes);
+    target.execution.phase = "succeeded";
+    target.content.source = "video:stored";
+    assert.equal(synchronizeVideoNodeGenerationModes(nodes, connections).nodes, nodes);
+});

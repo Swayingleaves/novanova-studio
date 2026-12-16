@@ -10,7 +10,7 @@ import { Info } from "lucide-react";
 import { ImageSettingsTheme } from "@/features/generation/components/image-settings-panel";
 import { agnesVideoRatioOptions, isAgnesVideoConfig, normalizeAgnesVideoRatio, normalizeAgnesVideoSeconds } from "@/features/generation/lib/agnes-video";
 import { isMiniMaxH3VideoConfig, normalizeMiniMaxH3Duration, normalizeMiniMaxH3Ratio } from "@/features/generation/lib/minimax-h3-video";
-import { isSeedanceVideoConfig, normalizeSeedanceRatio } from "@/features/generation/lib/seedance-video";
+import { isSeedanceVideoConfig, normalizeSeedanceRatio, requiresSeedanceFrameRatio } from "@/features/generation/lib/seedance-video";
 import { readVideoAudioOutput, videoAudioOn } from "@/features/generation/lib/video-audio";
 import { readVideoDurationRange } from "@/features/generation/lib/video-duration";
 import { isSingleVideoMode, readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
@@ -27,6 +27,8 @@ type VideoSettingsPanelProps = {
     theme: CanvasTheme;
     showTitle?: boolean;
     showGenerationMode?: boolean;
+    /** 工作流用显式首尾帧角色时，按首帧锁定比例，不改变实际计费模式。 */
+    followsFirstFrame?: boolean;
     showDuration?: boolean;
     /** 显示「生成音频」开关（按模型能力禁用做不到的选项）。 */
     showAudio?: boolean;
@@ -74,6 +76,7 @@ export function VideoSettingsPanel({
     theme,
     showTitle = true,
     showGenerationMode = true,
+    followsFirstFrame = requiresSeedanceFrameRatio(config),
     showDuration = true,
     showAudio = true,
     resolutionOptions,
@@ -92,7 +95,8 @@ export function VideoSettingsPanel({
     const customVideo = Boolean(modelConfiguration?.isCustomModel);
     const constraints = modelConfiguration?.videoGenerationConstraints?.[config.videoGenerationMode];
     const constraintIssue = readVideoGenerationConstraintIssue({ config, requireReferences: false });
-    const ratio = customVideo ? resolved.size === "auto" ? "adaptive" : resolved.size : resolveRatio(resolved.size, seedance, agnes, miniMaxH3);
+    const ratio = customVideo ? (resolved.size === "auto" ? "adaptive" : resolved.size)
+        : followsFirstFrame ? "adaptive" : resolveRatio(resolved.size, seedance, agnes, miniMaxH3);
     const resolution = normalizeConfiguredResolution(resolved.vquality);
     const pricedResolutions = resolutionOptions || availableVideoResolutions(config, config.videoModel || config.model, config.videoGenerationMode);
     const resolutionPresets = [
@@ -129,13 +133,14 @@ export function VideoSettingsPanel({
         if (patch.vquality && patch.vquality !== config.vquality) {
             onConfigChange("vquality", patch.vquality);
         }
-        if (!singleVideoMode && patch.size && patch.size !== config.size) {
-            onConfigChange("size", patch.size);
+        const size = followsFirstFrame ? "adaptive" : patch.size;
+        if (!singleVideoMode && size && size !== config.size) {
+            onConfigChange("size", size);
         }
         if (!singleVideoMode && patch.videoSeconds && patch.videoSeconds !== config.videoSeconds) {
             onConfigChange("videoSeconds", patch.videoSeconds);
         }
-    }, [config, onConfigChange, resolutionOptions, singleVideoMode]);
+    }, [config, followsFirstFrame, onConfigChange, resolutionOptions, singleVideoMode]);
 
     const commitDuration = (value: number) => {
         if (!durationRange) return;
@@ -162,9 +167,12 @@ export function VideoSettingsPanel({
 
                 {!singleVideoMode ? (
                     <Field label={translate("generation.aspectRatio")} theme={theme}>
+                        {followsFirstFrame ? <p className="text-xs" style={{ color: theme.node.muted }}>{translate("generation.aspectRatioFollowsFirstFrame")}</p> : null}
                         <div className="grid grid-cols-5 gap-2">
                             {RATIO_PRESETS.map((preset) => {
-                                const disabled = customVideo ? !constraints?.supportedAspectRatios?.includes(preset.value === "adaptive" ? "auto" : preset.value) : !supportsRatio(preset.value, seedance, agnes, miniMaxH3);
+                                const disabled = followsFirstFrame ? preset.value !== "adaptive"
+                                    : customVideo ? !constraints?.supportedAspectRatios?.includes(preset.value === "adaptive" ? "auto" : preset.value)
+                                    : !supportsRatio(preset.value, seedance, agnes, miniMaxH3);
                                 return <RatioButton key={preset.value} preset={preset} active={ratio === preset.value} disabled={disabled} theme={theme} onClick={() => updateRatio(preset.value)} />;
                             })}
                         </div>

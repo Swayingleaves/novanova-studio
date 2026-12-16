@@ -1,6 +1,8 @@
+import { isSingleVideoMode } from "@/features/generation/lib/video-generation-constraints";
+import { centeredNodeFrame, generationNodeSize, videoSourceSize } from "../domain/canvas-page-node";
 import type { Asset } from "@/features/assets/stores/use-asset-store";
 import type { VideoGenerationMode } from "@/features/settings/stores/use-config-store";
-import { applyCanvasNodeAttributes, isAssetCardNode, isAudioNode, isImageNode, isVideoNode } from "../domain/canvas-node";
+import { applyCanvasNodeAttributes, isAssetCardNode, isAudioNode, isImageNode, isVideoNode, updateCanvasNodeFrame } from "../domain/canvas-node";
 import type { CanvasConnection, CanvasNode, CanvasVideoNode } from "../types";
 import { resolveAssetCardOutputs } from "./asset-card-references";
 import { buildNodeGenerationReferences, getGenerationResourceNodes } from "./canvas-resource-references";
@@ -41,12 +43,16 @@ export function readCanvasVideoNodeReferenceCounts(
     connections: CanvasConnection[],
     options?: CanvasVideoModeSyncOptions,
 ): CanvasVideoNodeReferenceCounts {
+    return countVideoReferences(node, getGenerationResourceNodes(node.id, nodes, connections, options?.assets), options);
+}
+
+function countVideoReferences(node: CanvasVideoNode, resources: CanvasNode[], options?: CanvasVideoModeSyncOptions): CanvasVideoNodeReferenceCounts {
     const counts: CanvasVideoNodeReferenceCounts = {
         connected: { image: 0, video: 0, audio: 0 },
         persisted: { image: 0, video: 0, audio: 0 },
     };
     const supportsAudio = options?.supportsAudioInput?.(node) ?? false;
-    for (const resource of getGenerationResourceNodes(node.id, nodes, connections, options?.assets)) {
+    for (const resource of resources) {
         if (isAudioNode(resource) && resource.content.source) counts.connected.audio += 1;
         else if (isImageNode(resource) && resource.content.source) counts.connected.image += 1;
         else if (isVideoNode(resource) && resource.content.source) counts.connected.video += 1;
@@ -128,13 +134,25 @@ export function synchronizeVideoNodeGenerationModes(
     let changed = false;
     const synchronizedNodes = nodes.map((node) => {
         if (!isVideoNode(node)) return node;
-        const counts = readCanvasVideoNodeReferenceCounts(node, nodes, connections, options);
+        const resources = getGenerationResourceNodes(node.id, nodes, connections, options?.assets);
+        const counts = countVideoReferences(node, resources, options);
         const connectedMediaCount = counts.connected.image + counts.connected.video + counts.connected.audio;
         connectedMediaCounts.set(node.id, connectedMediaCount);
         const currentMode = node.generation.videoGenerationMode || "text-to-video";
         // 只有连线原本带来参考、又被全部移除时才回落文生视频，避免用户主动选择图片或全能参考模式后被立即改回。
         const revertEmpty = connectedMediaCount === 0 && (previousConnectedMediaCounts.get(node.id) || 0) > 0;
         const mode = resolveVideoNodeGenerationMode(currentMode, counts, revertEmpty);
+        // 换片、重新连线或原片元数据晚到时，空的单视频处理节点也要同步方向。
+        if (isSingleVideoMode(mode) && !node.content.source && counts.connected.video === 1 && node.execution.phase !== "running") {
+            const source = resources.find((item) => isVideoNode(item) && item.content.source);
+            if (source) {
+                const size = generationNodeSize("video", videoSourceSize(source.frame), node.frame);
+                if (size.width !== node.frame.width || size.height !== node.frame.height) {
+                    changed = true;
+                    return updateCanvasNodeFrame(node, centeredNodeFrame(node.frame, size));
+                }
+            }
+        }
         if (mode === currentMode) return node;
         changed = true;
         return applyCanvasNodeAttributes(node, { videoGenerationMode: mode });

@@ -3,6 +3,7 @@ import type { CreditAmount } from "@/shared/lib/credit-amounts";
 
 import { translateMessage as translate } from "@/features/locale/translate";
 import type { AiConfig, VideoBillingConfiguration, VideoGenerationMode, VideoResolution } from "@/features/settings/stores/use-config-store";
+import { requiresSeedanceFrameRatio } from "./seedance-video";
 import { estimateVideoTokenPreCharge } from "./media-token-billing";
 import { readVideoGenerationConstraintIssue, readVideoModeDurationRange } from "./video-generation-constraints";
 
@@ -229,7 +230,9 @@ export function reconcileVideoSettingsForModel(
     const billingEntry = readVideoModelBillingConfiguration(config, trimmedModel);
     const constraints = billingEntry?.videoGenerationConstraints?.[effectiveMode];
     const supportedRatios = constraints?.supportedAspectRatios;
-    if (supportedRatios?.length) {
+    if (requiresSeedanceFrameRatio(config, trimmedModel, effectiveMode)) {
+        if (config.size !== "adaptive") patch.size = "adaptive";
+    } else if (supportedRatios?.length) {
         const rawSize = (config.size || "").trim();
         const normalizedSize = rawSize === "adaptive" ? "auto" : rawSize;
         if (!supportedRatios.includes(normalizedSize)) {

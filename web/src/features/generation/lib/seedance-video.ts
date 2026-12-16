@@ -1,6 +1,7 @@
 
 import { translateMessage as translate } from "@/features/locale/translate";
-import { modelOptionName, resolveModelRequestConfig, type AiConfig } from "@/features/settings/stores/use-config-store";
+import { modelOptionName, resolveModelRequestConfig, type AiConfig, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
+import { readVideoModelConfiguration } from "./video-generation-constraints";
 import type { ReferenceImage } from "@/features/generation/types/image";
 import type { ReferenceVideo } from "@/features/generation/types/media";
 
@@ -78,6 +79,16 @@ export function isSeedanceVideoConfig(config: AiConfig | Pick<AiConfig, "model" 
     return requestConfig.apiFormat === "seedance"
         || isSeedanceVideoModel(modelOptionName(requestConfig.model || requestConfig.videoModel))
         || isArkPlanBaseUrl(requestConfig.baseUrl);
+}
+
+/** 官转首帧随图适配，方舟直连仅 2.5 系列限制画幅。普通参考素材不锁定比例。 */
+export function requiresSeedanceFrameRatio(config: AiConfig, model = config.videoModel || config.model, mode: VideoGenerationMode = config.videoGenerationMode) {
+    if (mode !== "image-to-video" && mode !== "first-last-frame-to-video") return false;
+    const configuration = readVideoModelConfiguration(config, model);
+    if (configuration?.isCustomModel) return false;
+    const resolved = resolveModelRequestConfig(config, model);
+    if (resolved.apiFormat === "nana") return configuration?.videoBillingConfiguration?.videoProtocol === "seedance";
+    return resolved.apiFormat === "seedance" && /seedance-?2[-.]5(?!\d)/i.test(resolved.model);
 }
 
 export function isSeedanceVideoModel(model: string) {

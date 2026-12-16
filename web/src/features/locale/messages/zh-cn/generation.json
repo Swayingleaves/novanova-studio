@@ -181,6 +181,7 @@
     "minimumOutputCountForThisConfiguration": "当前配置要求最少生成",
     "sButThisModelSupportsUpTo": "秒，但该模型最多支持",
     "sGenerationUnavailable": "秒，暂时无法生成",
+    "aspectRatioFollowsFirstFrame": "视频比例跟随首帧图片，仅支持自动适配。",
     "thisVideoModelDoesNotSupportThisAspectRatio": "当前视频模型不支持该比例",
     "smart": "智能",
     "costsCredits": "当前会消耗 {value0} 积分",

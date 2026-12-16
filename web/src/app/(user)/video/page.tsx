@@ -33,7 +33,7 @@ import { useVideoListCover, VideoListCover } from "@/features/generation/compone
 import { sizeFromAspectRatio, VideoSettingsPanel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@/features/generation/components/video-settings-panel";
 import { videoAudioParameter } from "@/features/generation/lib/video-audio";
 import type { CreationComposerAction, CreationConversationItem, CreationReferenceChip, CreationStyleOption, CreationThreadRound, CreationThreadSection } from "@/features/generation/components/creation-workspace-types";
-import { seedanceReferenceLabel, SEEDANCE_REFERENCE_LIMITS } from "@/features/generation/lib/seedance-video";
+import { requiresSeedanceFrameRatio, seedanceReferenceLabel, SEEDANCE_REFERENCE_LIMITS } from "@/features/generation/lib/seedance-video";
 import { readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
 import { probeVideoDurationSeconds, readVideoDurationRange } from "@/features/generation/lib/video-duration";
 import { formatBytes, formatDuration } from "@/features/generation/lib/image-utils";
@@ -639,7 +639,12 @@ export default function VideoPage() {
     // 未显式选择时回退有效配置默认值（与视频设置面板默认勾选一致），仅当用户显式修改时才记录覆盖值。
     const workflowImageConfirmRoundId = liveImageConfirmChoiceRound?.id ?? (historyWorkflowImageConfirmNext ? (latestRound?.id ?? null) : null);
     const activeWorkflowVideoSelection = workflowImageConfirmRoundId && workflowVideoSelection?.roundId === workflowImageConfirmRoundId ? workflowVideoSelection : null;
-    const workflowVideoSize = activeWorkflowVideoSelection?.size || config.size || "16:9";
+    // 工作流的图片确认轮已绑定首尾帧，不能沿用进入工作流前的文生视频画幅。
+    const model = effectiveConfig.videoModel || effectiveConfig.model;
+    const followsFirstFrame = requiresSeedanceFrameRatio(effectiveConfig, model);
+    const workflowFollowsFirstFrame = selectedSkill?.workflowType === "first-last-frame"
+        ? requiresSeedanceFrameRatio(effectiveConfig, model, "first-last-frame-to-video") : followsFirstFrame;
+    const workflowVideoSize = workflowFollowsFirstFrame ? "adaptive" : activeWorkflowVideoSelection?.size || config.size || "16:9";
     const workflowVideoResolution = activeWorkflowVideoSelection?.resolution || config.vquality || "720p";
     const workflowVideoSeconds = activeWorkflowVideoSelection?.seconds || config.videoSeconds || "5";
     const workflowVideoSelectionComplete = Boolean(workflowVideoSize && workflowVideoResolution && workflowVideoSeconds);
@@ -657,13 +662,13 @@ export default function VideoPage() {
         else if (key === "videoSeconds") updateWorkflowVideoSelection({ seconds: value });
         else if (key === "videoAudio") handleVideoSettingsChange("videoAudio", value);
     };
-    const model = effectiveConfig.videoModel || effectiveConfig.model;
     const videoResolution = config.vquality || "720p";
+    const videoSize = followsFirstFrame ? "adaptive" : config.size || "16:9";
     const agentCreationSettings = {
         model,
         imageModel: workflowImageModel,
         // 图片确认轮按用户确认的视频参数覆盖；草案轮/普通视频按页面配置
-        size: workflowImageConfirmNext ? workflowVideoSize : selectedSkill?.aspectRatio || config.size || "16:9",
+        size: workflowImageConfirmNext ? workflowVideoSize : followsFirstFrame ? videoSize : selectedSkill?.aspectRatio || videoSize,
         resolution: workflowImageConfirmNext ? workflowVideoResolution : videoResolution,
         quality: workflowImageConfirmNext ? (workflowVideoResolution.includes("1080") ? "high" : workflowVideoResolution.includes("480") ? "low" : "medium") : videoResolution.includes("1080") ? "high" : videoResolution.includes("480") ? "low" : "medium",
         seconds: workflowImageConfirmNext ? workflowVideoSeconds : config.videoSeconds || "5",
@@ -1087,7 +1092,7 @@ export default function VideoPage() {
     const balanceInsufficient = useInsufficientCreditsPrompt({ requiredCredits: creditRequirement.requiredCredits, availableCredits: creditRequirement.availableCredits });
     const workflowBalanceInsufficient = Boolean(selectedSkill?.workflowType) && balanceInsufficient;
     // 新对话没有可回显的历史轮次时，直接展示进入页面后已载入的默认配置，样式与改过「更多设置」后一致。
-    const pageSettingsSummary = buildVideoSettingsSummary(config, effectiveConfig, model);
+    const pageSettingsSummary = buildVideoSettingsSummary({ ...config, size: videoSize }, effectiveConfig, model);
     const historySettingsSummary = !videoDraftSettingsModified && activeId && latestRound?.config ? buildVideoSettingsSummary({ ...latestRound.config, videoGenerationMode: latestRound.config.videoGenerationMode || config.videoGenerationMode }, effectiveConfig, latestRound.config.videoModel || latestRound.config.model || "") : "";
     const settingsSummary = historySettingsSummary || pageSettingsSummary;
     const activeConversationPending = activeConversation ? hasPendingVideoConversation(activeConversation) : false;
@@ -1383,7 +1388,7 @@ export default function VideoPage() {
         resetThinkings();
 
         const videoModel = effectiveConfig.videoModel || effectiveConfig.model || model;
-        const size = config.size || "16:9";
+        const size = videoSize;
         const seconds = config.videoSeconds || "5";
         const quality = config.vquality || "720p";
         const watermark = config.videoWatermark ?? true;
@@ -1804,7 +1809,8 @@ export default function VideoPage() {
         if (isStreaming || isQueued) return;
         const videoModel = round.config.videoModel || round.config.model || model;
         if (!ensureModelConfiguration("video", videoModel) || !ensureModelConfiguration("text")) return;
-        const size = round.config.size;
+        const mode = round.config.videoGenerationMode || "text-to-video";
+        const size = requiresSeedanceFrameRatio(effectiveConfig, videoModel, mode) ? "adaptive" : round.config.size;
         const resolution = round.config.vquality;
         const attachments = [...imageReferenceAttachments(round.references), ...videoReferenceAttachments(round.videoReferences)];
         if (size) pendingVideoSizeRef.current = size;
@@ -1837,7 +1843,7 @@ export default function VideoPage() {
                       }
                     : {}),
                 ...(round.config.videoSeconds ? { seconds: round.config.videoSeconds } : {}),
-                videoGenerationMode: round.config.videoGenerationMode || "text-to-video",
+                videoGenerationMode: mode,
                 ...(round.config.videoWatermark !== undefined && round.config.videoWatermark !== null ? { watermark: String(round.config.videoWatermark).toLowerCase() === "true" } : {}),
                 // 历史轮次的模型可能和当前不同：生成音频按轮次的模型重新判断，只有能开关声音的才带
                 ...videoAudioParameter({ ...effectiveConfig, videoAudio: String(round.config.videoAudio ?? round.config.generateAudio ?? effectiveConfig.videoAudio) }, videoModel),
@@ -2337,6 +2343,7 @@ export default function VideoPage() {
             <p className="text-xs leading-relaxed text-[var(--studio-muted)]">{translate("video.confirmVideoAspectRatioResolutionAndDurationToGenerate")}</p>
             <VideoSettingsPanel
                 config={{ ...effectiveConfig, size: workflowVideoSize, vquality: workflowVideoResolution, videoSeconds: workflowVideoSeconds }}
+                followsFirstFrame={workflowFollowsFirstFrame}
                 onConfigChange={handleWorkflowVideoSettingChange}
                 theme={theme}
                 showTitle={false}

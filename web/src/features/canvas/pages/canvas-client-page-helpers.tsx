@@ -12,8 +12,8 @@ import { useCanvasTheme } from "../components/canvas-theme-provider";
 import { readCanvasLastUsedGenerationSettings } from "../services/canvas-last-used-generation-settings";
 import { formatGroupedGenerationStyleMessage } from "@/features/generation/lib/style-command";
 import { createAssetCardNode, createAudioNode, createBackgroundNode, createDirectorDeskNode, createImageNode, createStoryboardNode, createTextNode, createVideoCompositionNode, createVideoNode, getCanvasNodeTemplate } from "../constants";
-import { applyCanvasNodeAttributes, isBackgroundNode, isImageNode, isStoryboardNode, isTextNode, isVideoCompositionNode, isVideoNode, updateCanvasNodeFrame, type CanvasNodeAttributes } from "../domain/canvas-node";
-import { MINIMUM_CONTENT_NODE_DIMENSION, nodeSizeFromRatioWithMinimum } from "../utils/canvas-node-size";
+import { isBackgroundNode, isImageNode, isStoryboardNode, isTextNode, isVideoCompositionNode, isVideoNode, type CanvasNodeAttributes } from "../domain/canvas-node";
+import { applyCanvasNodeConfig } from "../domain/canvas-page-node";
 import {
     type CanvasAssistantMessage,
     type CanvasAssistantSession,
@@ -64,15 +64,8 @@ const CONNECTION_CREATE_MENU_WIDTH = 300;
 const CONNECTION_CREATE_MENU_HEIGHT = 400;
 const AGENT_HISTORY_MESSAGE_LIMIT = 12;
 
-export function createCanvasNode(kind: CanvasNodeKind, position: CanvasPoint, attributes?: CanvasNodeAttributes): CanvasNode {
-    const template = getCanvasNodeTemplate(kind);
-    const configuredRatio = typeof attributes?.size === "string"
-        ? attributes.size
-        : kind === "image" ? attributes?.settingGraph?.aspectRatio : undefined;
-    const ratioSize = (kind === "text" || kind === "storyboard" || kind === "image") && configuredRatio
-        ? nodeSizeFromRatioWithMinimum(configuredRatio, template.width, template.height, kind === "image" ? 1 : MINIMUM_CONTENT_NODE_DIMENSION)
-        : null;
-    const frameSize = ratioSize || template;
+export function createCanvasNode(kind: CanvasNodeKind, position: CanvasPoint, attributes?: CanvasNodeAttributes, defaultSize?: string): CanvasNode {
+    const frameSize = getCanvasNodeTemplate(kind);
     const input = {
         id: `${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         position: {
@@ -95,8 +88,7 @@ export function createCanvasNode(kind: CanvasNodeKind, position: CanvasPoint, at
                             : kind === "assetCard"
                                 ? createAssetCardNode(input)
                                 : createTextNode(input);
-    const withFrame = ratioSize ? updateCanvasNodeFrame(node, ratioSize) : node;
-    return applyCanvasNodeAttributes(withFrame, { ...readCanvasLastUsedGenerationSettings(kind), ...attributes });
+    return applyCanvasNodeConfig(node, { ...readCanvasLastUsedGenerationSettings(kind), ...attributes }, defaultSize);
 }
 
 export function buildAgentChatHistory(messages: CanvasAssistantMessage[]) {

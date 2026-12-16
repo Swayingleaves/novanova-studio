@@ -120,7 +120,26 @@ class SeedanceProviderAdapterTest {
                 "image-to-video"
         ));
 
+        Assertions.assertEquals("16:9", payload.getString("ratio"));
         Assertions.assertEquals("first_frame", payload.getJSONArray("content").getJSONObject(1).getString("role"));
+    }
+
+    /**
+     * 方舟 2.5 的首帧和首尾帧跟随首图，普通参考图和视频仍可指定画幅。
+     */
+    @Test
+    void shouldApplyFrameConstraintsToSeedance25() {
+        String model = "doubao-seedance-2-5-260628";
+        Map<String, Object> settings = Map.of("size", "9:16");
+        Assertions.assertEquals("adaptive", SeedanceProviderAdapter.buildRequestPayload(model, "首帧", settings,
+                List.of("first.png"), List.of(), "image-to-video").get("ratio"));
+        JSONObject pair = toJsonObject(SeedanceProviderAdapter.buildRequestPayload(model, "首尾帧", settings,
+                List.of("first.png", "last.png"), List.of(), "first-last-frame-to-video"));
+        Assertions.assertEquals("adaptive", pair.getString("ratio"));
+        Assertions.assertEquals("first_frame", pair.getJSONArray("content").getJSONObject(1).getString("role"));
+        Assertions.assertEquals("last_frame", pair.getJSONArray("content").getJSONObject(2).getString("role"));
+        Assertions.assertEquals("9:16", SeedanceProviderAdapter.buildRequestPayload(model, "参考素材", settings,
+                List.of("image.png"), List.of("video.mp4"), "reference-to-video").get("ratio"));
     }
 
     /**

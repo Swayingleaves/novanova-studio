@@ -30,6 +30,10 @@ export function nodeSizeFromRatio(size: string, baseWidth: number, baseHeight: n
         return { width: safeBaseWidth, height: safeBaseHeight };
     }
 
+    return fitAspectRatio(ratio, safeBaseWidth, safeBaseHeight);
+}
+
+export function fitAspectRatio(ratio: number, safeBaseWidth: number, safeBaseHeight: number): NodeRect {
     const baseRatio = safeBaseWidth / safeBaseHeight;
     if (ratio >= baseRatio) {
         return { width: safeBaseWidth, height: safeBaseWidth / ratio };
@@ -58,8 +62,8 @@ export function nodeSizeFromRatioWithMinimum(size: string, baseWidth: number, ba
     };
 }
 
-function parseAspectRatio(size: string): number | null {
-    const match = String(size || "").trim().match(/^(\d+(?:\.\d+)?)(?:x|:)(\d+(?:\.\d+)?)/i);
+export function parseAspectRatio(size: string): number | null {
+    const match = String(size || "").trim().match(/^(\d+(?:\.\d+)?)\s*[x:×]\s*(\d+(?:\.\d+)?)/i);
     if (!match) return null;
 
     const width = Number(match[1]);

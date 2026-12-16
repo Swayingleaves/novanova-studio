@@ -1,8 +1,9 @@
 
+import { isSingleVideoMode } from "@/features/generation/lib/video-generation-constraints";
 import { translateMessage as translate } from "@/features/locale/translate";
 import { CANVAS_BACKGROUND_DEFAULT_COLOR, CANVAS_BACKGROUND_LABEL_DEFAULT_COLOR, CANVAS_BACKGROUND_LABEL_DEFAULT_FONT_SIZE, CANVAS_BACKGROUND_LABEL_LEGACY_COLOR, CANVAS_BACKGROUND_LABEL_MAX_FONT_SIZE, CANVAS_BACKGROUND_LABEL_MIN_BOX_HEIGHT, CANVAS_BACKGROUND_LABEL_MIN_BOX_WIDTH, CANVAS_BACKGROUND_LABEL_MIN_FONT_SIZE, CANVAS_BACKGROUND_LABEL_PADDING, CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKGROUND_PADDING, getCanvasNodeTemplate } from "../constants.ts";
 import type { CanvasBackgroundLabel, CanvasBackgroundNode, CanvasConnection, CanvasNode, CanvasNodeFrame, CanvasPoint } from "../types.ts";
-import { MINIMUM_CONTENT_NODE_DIMENSION, nodeSizeFromRatio, nodeSizeFromRatioWithMinimum } from "../utils/canvas-node-size.ts";
+import { fitAspectRatio, MINIMUM_CONTENT_NODE_DIMENSION, nodeSizeFromRatioWithMinimum, parseAspectRatio } from "../utils/canvas-node-size.ts";
 import {
     applyCanvasNodeAttributes,
     isAudioNode,
@@ -10,28 +11,61 @@ import {
     isBackgroundNode,
     isStoryboardNode,
     isTextNode,
+    isVideoNode,
     updateCanvasNodeExecution,
     updateCanvasNodeFrame,
     type CanvasNodeAttributes,
 } from "./canvas-node.ts";
 
-export function applyCanvasNodeConfig(node: CanvasNode, attributes: CanvasNodeAttributes): CanvasNode {
-    const updated = applyCanvasNodeAttributes(node, attributes);
-    if (typeof attributes.size !== "string" || (isImageNode(updated) && updated.content.source) || (!isImageNode(updated) && !isTextNode(updated) && !isStoryboardNode(updated))) return updated;
+type NodeSize = Pick<CanvasNodeFrame, "width" | "height">;
 
-    const template = getCanvasNodeTemplate(updated.kind);
-    const size = isTextNode(updated) || isStoryboardNode(updated)
-        ? nodeSizeFromRatioWithMinimum(attributes.size, template.width, template.height, MINIMUM_CONTENT_NODE_DIMENSION)
-        : nodeSizeFromRatio(attributes.size, template.width, template.height);
-    if (!size) return updated;
+/** 单视频处理优先使用原片尺寸，元数据尚未加载时使用同一个来源节点的显示比例。 */
+export function videoSourceSize(frame: CanvasNodeFrame): NodeSize {
+    return frame.naturalWidth && frame.naturalHeight && frame.naturalWidth > 0 && frame.naturalHeight > 0
+        ? { width: frame.naturalWidth, height: frame.naturalHeight }
+        : { width: frame.width, height: frame.height };
+}
 
-    return updateCanvasNodeFrame(updated, {
-        ...size,
+/** 空节点、生成中的占位框和避让布局共用同一比例。自动比例保留当前框，已有正确比例时保留缩放。 */
+export function generationNodeSize(kind: "image" | "video", size: string | Partial<NodeSize> | undefined, current?: CanvasNodeFrame): NodeSize {
+    const template = getCanvasNodeTemplate(kind);
+    const { width, height } = current || template;
+    const ratio = typeof size === "string" ? parseAspectRatio(size) : readMediaAspectRatio(size);
+    if (!ratio || current?.freeResize || Math.abs(width - height * ratio) < 0.001) return { width, height };
+    // 视频成片的宽高上限相同，竖屏不应受横屏模板短边限制。
+    return fitAspectRatio(ratio, template.width, kind === "video" ? template.width : template.height);
+}
+
+function readMediaAspectRatio(size?: Partial<NodeSize>) {
+    if (!size?.width || !size.height || size.width <= 0 || size.height <= 0) return null;
+    const ratio = size.width / size.height;
+    return Number.isFinite(ratio) ? ratio : null;
+}
+
+export function centeredNodeFrame(frame: CanvasNodeFrame, size: NodeSize) {
+    return {
+        width: size.width,
+        height: size.height,
         position: {
-            x: node.frame.position.x + node.frame.width / 2 - size.width / 2,
-            y: node.frame.position.y + node.frame.height / 2 - size.height / 2,
+            x: frame.position.x + (frame.width - size.width) / 2,
+            y: frame.position.y + (frame.height - size.height) / 2,
         },
-    });
+    };
+}
+
+export function applyCanvasNodeConfig(node: CanvasNode, attributes: CanvasNodeAttributes, defaultSize?: string): CanvasNode {
+    const updated = applyCanvasNodeAttributes(node, attributes);
+    if (isImageNode(updated) || isVideoNode(updated)) {
+        if (updated.content.source || updated.frame.freeResize || (isImageNode(updated) && updated.grouping.isRoot)) return updated;
+        if (isVideoNode(updated) && isSingleVideoMode(updated.generation.videoGenerationMode)) return updated;
+        if (attributes.size === undefined && !attributes.settingGraph && !attributes.videoGenerationMode && !defaultSize) return updated;
+        const ratio = (isImageNode(updated) && updated.generation.settingGraph?.aspectRatio) || updated.generation.size || defaultSize;
+        return updateCanvasNodeFrame(updated, centeredNodeFrame(updated.frame, generationNodeSize(updated.kind, ratio, updated.frame)));
+    }
+    if (!attributes.size || (!isTextNode(updated) && !isStoryboardNode(updated))) return updated;
+    const template = getCanvasNodeTemplate(updated.kind);
+    const size = nodeSizeFromRatioWithMinimum(attributes.size, template.width, template.height, MINIMUM_CONTENT_NODE_DIMENSION);
+    return size ? updateCanvasNodeFrame(updated, centeredNodeFrame(updated.frame, size)) : updated;
 }
 
 export function normalizeCanvasConnection(firstNodeId: string, secondNodeId: string, nodes: CanvasNode[]): Omit<CanvasConnection, "id"> | null {

@@ -181,6 +181,7 @@
     "minimumOutputCountForThisConfiguration": "Minimum output count for this configuration",
     "sButThisModelSupportsUpTo": "s, but this model supports up to",
     "sGenerationUnavailable": "s; generation unavailable",
+    "aspectRatioFollowsFirstFrame": "The video follows the first frame’s aspect ratio. Only Auto is available.",
     "thisVideoModelDoesNotSupportThisAspectRatio": "This video model does not support this aspect ratio",
     "smart": "Smart",
     "costsCredits": "Costs {value0} credits",

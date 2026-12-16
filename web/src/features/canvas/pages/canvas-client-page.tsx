@@ -60,7 +60,7 @@ import { downloadAsset } from "@/features/assets/lib/asset-download";
 import { useAssetStore, type Asset, type AssetLibrary } from "@/features/assets/stores/use-asset-store";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { cropDataUrl, splitDataUrl } from "../utils/canvas-image-data";
-import { fitNodeSize, nodeSizeFromRatio } from "../utils/canvas-node-size";
+import { fitNodeSize } from "../utils/canvas-node-size";
 import { App } from "antd";
 import type { OnConnectEnd, OnConnectStartParams } from "@xyflow/react";
 import { CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKGROUND_PADDING, createAssetCardNode, createAudioNode, createBackgroundNode, getCanvasNodeTemplate } from "../constants";
@@ -90,6 +90,9 @@ import {
 } from "../domain/canvas-node";
 import {
     applyCanvasNodeConfig,
+    centeredNodeFrame,
+    generationNodeSize,
+    videoSourceSize,
     applyGeneratedImageToBatchNodes,
     arrangeCanvasAgentTaskNodes,
     createCanvasConnection,
@@ -1339,9 +1342,8 @@ function CanvasWorkspacePage() {
                     ...(defaultStoryboardModel ? { model: defaultStoryboardModel } : {}),
                     ...(defaultAudioVideoModel ? { model: defaultAudioVideoModel } : {}),
                     ...(hasAudioSource ? { videoGenerationMode: "reference-to-video" as const } : {}),
-                    ...(settingGraph ? { settingGraph } : {}),
-                    ...(settingGraph ? { count: 1 } : {}),
-                }),
+                    ...(settingGraph ? { settingGraph, size: settingGraph.aspectRatio, count: 1 } : {}),
+                }, effectiveConfig.size),
                 ...(settingGraphSkill ? { title: translate("canvas.referenceSheet_39d23c", { value0: settingGraphSkill.name }) } : {}),
             };
             // 连接菜单的释放点通常紧贴源节点手柄，不能直接作为新节点位置；统一按来源节点整体外接边缘布局。
@@ -1388,7 +1390,7 @@ function CanvasWorkspacePage() {
             setPendingConnectionCreate(null);
             setConnecting(null);
         },
-        [effectiveConfig.channels, effectiveConfig.modelCapabilities, effectiveConfig.textModel, effectiveConfig.videoModel, effectiveConfig.videoModels, message, readVideoReferenceAdditionIssue, requestFocusNodes, setConnecting],
+        [effectiveConfig.channels, effectiveConfig.modelCapabilities, effectiveConfig.size, effectiveConfig.textModel, effectiveConfig.videoModel, effectiveConfig.videoModels, message, readVideoReferenceAdditionIssue, requestFocusNodes, setConnecting],
     );
 
     const cancelPendingConnectionCreate = useCallback(() => {
@@ -1742,6 +1744,7 @@ function CanvasWorkspacePage() {
                 type,
                 { x: targetPosition.x + offset.x, y: targetPosition.y + offset.y },
                 defaultModel ? { model: normalizeModelOptionValue(defaultModel, effectiveConfig.channels) } : undefined,
+                effectiveConfig.size,
             );
             const safePosition = findNonOverlappingCanvasNodePosition(nodesRef.current, newNode.frame.position, newNode.frame.width, newNode.frame.height);
             const positionedNode = updateCanvasNodeFrame(newNode, { position: safePosition });
@@ -1787,7 +1790,11 @@ function CanvasWorkspacePage() {
 
     const createFirstLastFrameVideoTemplateNodes = useCallback((position: CanvasPoint) => {
         let serial = 0;
-        const created = createFirstLastFrameVideoTemplate(position, () => `template-${Date.now()}-${serial++}-${Math.random().toString(36).slice(2, 7)}`);
+        const created = createFirstLastFrameVideoTemplate(position, () => `template-${Date.now()}-${serial++}-${Math.random().toString(36).slice(2, 7)}`, {
+            image: readCanvasLastUsedGenerationSettings("image"),
+            video: readCanvasLastUsedGenerationSettings("video"),
+            defaultSize: effectiveConfig.size,
+        });
         const bounds = readCanvasNodesBounds(created.nodes);
         if (!bounds) return;
         const safePosition = findNonOverlappingCanvasNodePosition(nodesRef.current, { x: bounds.left, y: bounds.top }, bounds.width, bounds.height);
@@ -1795,10 +1802,7 @@ function CanvasWorkspacePage() {
         const offsetY = safePosition.y - bounds.top;
         const placedNodes = created.nodes.map((node) => {
             // 说明相对背景板定位，只平移节点框，避免背景板尺寸更新把说明钉在原处。
-            const moved = offsetX === 0 && offsetY === 0 ? node : updateCanvasNodeFrame(node, { position: { x: node.frame.position.x + offsetX, y: node.frame.position.y + offsetY } });
-            if (!isImageNode(moved) && !isVideoNode(moved)) return moved;
-            const withSettings = applyCanvasNodeAttributes(moved, readCanvasLastUsedGenerationSettings(moved.kind));
-            return isVideoNode(withSettings) ? applyCanvasNodeAttributes(withSettings, { videoGenerationMode: "first-last-frame-to-video" }) : withSettings;
+            return offsetX === 0 && offsetY === 0 ? node : updateCanvasNodeFrame(node, { position: { x: node.frame.position.x + offsetX, y: node.frame.position.y + offsetY } });
         });
         setNodes((prev) => [...prev, ...placedNodes]);
         setConnections((prev) => [...prev, ...created.connections]);
@@ -1806,12 +1810,12 @@ function CanvasWorkspacePage() {
         setSelectedNodeIds(new Set(placedNodes.map((node) => node.id)));
         setSelectedConnectionId(null);
         setDialogNodeId(null);
-    }, [requestFocusNodes]);
+    }, [effectiveConfig.size, requestFocusNodes]);
 
     const createVideoProcessingNode = useCallback(
         (sourceNode: CanvasDomainNode, mode: "video-upscale" | "deep-motion-capture") => {
             if (!isVideoNode(sourceNode) || !sourceNode.content.source) return;
-            const spec = getCanvasNodeTemplate("video");
+            const spec = generationNodeSize("video", videoSourceSize(sourceNode.frame));
             const preferredPosition = {
                 x: sourceNode.frame.position.x + sourceNode.frame.width + CONNECTED_NODE_GAP,
                 y: sourceNode.frame.position.y,
@@ -1823,15 +1827,13 @@ function CanvasWorkspacePage() {
             const targetModel = models[0] || resolvedCanvasVideoModel;
             const targetResolution = motionCapture ? "auto" : (targetModel ? availableVideoResolutions(canvasEffectiveConfig, targetModel, mode)[0] : undefined) || canvasEffectiveConfig.vquality;
             const initialSeconds = normalizeUpscaleVideoSeconds(sourceNode.content.durationMilliseconds);
-            // 避让计算返回左上角，节点工厂接收中心点。
-            const center = { x: safePosition.x + spec.width / 2, y: safePosition.y + spec.height / 2 };
-            const newNode = createCanvasNode("video", center, {
+            const newNode = updateCanvasNodeFrame(createCanvasNode("video", safePosition, {
                 videoGenerationMode: mode,
                 ...(motionCapture ? { count: 1 } : {}),
                 ...(targetModel ? { model: normalizeModelOptionValue(targetModel, canvasEffectiveConfig.channels) } : {}),
                 ...(targetResolution ? { vquality: targetResolution } : {}),
                 ...(initialSeconds !== null ? { seconds: String(initialSeconds) } : {}),
-            });
+            }), { position: safePosition, ...spec });
             if (motionCapture) newNode.title = translate("generation.deepMotionCapture");
             const connection = createRightToLeftConnection(sourceNode.id, newNode.id);
             setNodes((prev) => [...prev, newNode]);
@@ -3020,23 +3022,8 @@ function CanvasWorkspacePage() {
         if (node && !(isVideoNode(node) && node.generation.videoGenerationMode === "deep-motion-capture")) {
             saveCanvasLastUsedGenerationSettings(node.kind, nextPatch);
         }
-        setNodes((prev) =>
-            prev.map((current) => {
-                if (current.id !== nodeId) return current;
-                const updated = applyCanvasNodeConfig(current, nextPatch);
-                if (!isImageNode(updated) || !nextPatch.settingGraph?.aspectRatio || updated.frame.freeResize) return updated;
-                const nextSize = nodeSizeFromRatio(nextPatch.settingGraph.aspectRatio, updated.frame.width, updated.frame.height);
-                if (!nextSize) return updated;
-                return updateCanvasNodeFrame(updated, {
-                    ...nextSize,
-                    position: {
-                        x: updated.frame.position.x + (updated.frame.width - nextSize.width) / 2,
-                        y: updated.frame.position.y + (updated.frame.height - nextSize.height) / 2,
-                    },
-                });
-            }),
-        );
-    }, []);
+        setNodes((prev) => prev.map((current) => current.id === nodeId ? applyCanvasNodeConfig(current, nextPatch, nextPatch.videoGenerationMode ? effectiveConfig.size : undefined) : current));
+    }, [effectiveConfig.size]);
 
     const resolveStoryboardRequest = useCallback(
         (node: CanvasStoryboardNode, selectedModel?: string) => {
@@ -3334,7 +3321,7 @@ function CanvasWorkspacePage() {
                 );
             }
 
-            const videoTemplate = nodeSizeFromRatio(generationConfig.size, getCanvasNodeTemplate("video").width, getCanvasNodeTemplate("video").height) || getCanvasNodeTemplate("video");
+            const videoTemplate = generationNodeSize("video", generationConfig.size);
             const occupiedStoryboardVideoNodes = nodesRef.current;
             const placedStoryboardVideoNodes: CanvasDomainNode[] = [];
             const createdVideoNodes = selectedShots.map((shot, index) => {
@@ -5567,8 +5554,9 @@ function CanvasWorkspacePage() {
                     const storedReferences = markedSource && originalReference.length ? originalReference : referenceImages;
                     const generationType = referenceImages.length ? ("edit" as const) : ("generation" as const);
                     const generationAttributes = buildImageGenerationAttributes(generationType, { ...generationConfig, size: generationSize }, count, storedReferences, styleIds, styleSnapshots);
-                    const parentConfig = getCanvasNodeTemplate(sourceIsImage ? "image" : "text");
+                    const parentConfig = sourceNode?.frame || getCanvasNodeTemplate(sourceIsImage ? "image" : "text");
                     const imageConfig = getCanvasNodeTemplate("image");
+                    const childSize = generationNodeSize("image", generationSize);
                     const parentPosition = sourceNode?.frame.position || { x: 0, y: 0 };
                     const gap = 144;
                     const rowGap = 54;
@@ -5578,14 +5566,13 @@ function CanvasWorkspacePage() {
                     const childIds = count > 1 ? Array.from({ length: count }, () => `image-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`) : [];
                     const targetIds = count > 1 ? childIds : [rootId];
                     pendingChildIds = reuseImageNode ? childIds : [rootId, ...childIds];
-                    const rootSize = {
-                        width: count > 1 ? IMAGE_GENERATION_NODE_WIDTH : reuseImageNode ? sourceNode?.frame.width || imageConfig.width : imageConfig.width,
-                        height: count > 1 ? IMAGE_GENERATION_NODE_HEIGHT : reuseImageNode ? sourceNode?.frame.height || imageConfig.height : imageConfig.height,
-                    };
-                    const preferredRootPosition = {
-                        x: reuseImageNode ? sourceNode?.frame.position.x || parentPosition.x : parentPosition.x + parentConfig.width + gap,
-                        y: reuseImageNode ? sourceNode?.frame.position.y || parentPosition.y : parentPosition.y + parentConfig.height / 2 - rootSize.height / 2,
-                    };
+                    // 批次根节点展示任务信息，只有实际出图的节点使用模型比例。
+                    const rootSize = count > 1
+                        ? { width: IMAGE_GENERATION_NODE_WIDTH, height: IMAGE_GENERATION_NODE_HEIGHT }
+                        : reuseImageNode ? generationNodeSize("image", generationSize, sourceNode?.frame) : childSize;
+                    const preferredRootPosition = reuseImageNode && sourceNode
+                        ? centeredNodeFrame(sourceNode.frame, rootSize).position
+                        : { x: parentPosition.x + parentConfig.width + gap, y: parentPosition.y + (parentConfig.height - rootSize.height) / 2 };
                     const occupiedNodes = reuseImageNode ? nodesRef.current.filter((node) => node.id !== nodeId) : nodesRef.current;
                     const rootPosition = reuseImageNode ? preferredRootPosition : findNonOverlappingCanvasNodePosition(occupiedNodes, preferredRootPosition, rootSize.width, rootSize.height);
                     const rootNode = updateCanvasNodeFrame(
@@ -5616,10 +5603,10 @@ function CanvasWorkspacePage() {
                         const col = Math.floor(index / rowCount);
                         const row = index % rowCount;
                         const preferredPosition = {
-                            x: rootNode.frame.position.x + rootNode.frame.width + 180 + col * (imageConfig.width + 54),
-                            y: rootNode.frame.position.y + row * (imageConfig.height + rowGap),
+                            x: rootNode.frame.position.x + rootNode.frame.width + 180 + col * (childSize.width + 54),
+                            y: rootNode.frame.position.y + row * (childSize.height + rowGap),
                         };
-                        const position = findNonOverlappingCanvasNodePosition([...occupiedNodes, rootNode, ...childNodes], preferredPosition, imageConfig.width, imageConfig.height);
+                        const position = findNonOverlappingCanvasNodePosition([...occupiedNodes, rootNode, ...childNodes], preferredPosition, childSize.width, childSize.height);
                         childNodes.push(
                             updateCanvasNodeFrame(
                                 {
@@ -5627,11 +5614,7 @@ function CanvasWorkspacePage() {
                                     id,
                                     title: `${index + 1}/${count}`,
                                 },
-                                {
-                                    position,
-                                    width: imageConfig.width,
-                                    height: imageConfig.height,
-                                },
+                                { position, ...childSize },
                             ),
                         );
                     });
@@ -5761,9 +5744,10 @@ function CanvasWorkspacePage() {
                     }
                     if (runController.signal.aborted) return canceledCanvasGenerationResult();
                     const videoGenerationContext = { ...generationContext, referenceImages, referenceAudios };
-                    const spec = nodeSizeFromRatio(generationConfig.size, getCanvasNodeTemplate("video").width, getCanvasNodeTemplate("video").height) || getCanvasNodeTemplate("video");
                     const isEmptyVideoNode = Boolean(sourceNode && isVideoNode(sourceNode) && !sourceNode.content.source);
-                    const parent = sourceNode?.frame.position || { x: 0, y: 0 };
+                    const videoRatio = isSingleVideoMode(generationConfig.videoGenerationMode) ? videoGenerationContext.referenceVideos[0] : generationConfig.size;
+                    const spec = generationNodeSize("video", videoRatio, isEmptyVideoNode ? sourceNode?.frame : undefined);
+                    const parent = isEmptyVideoNode && sourceNode ? centeredNodeFrame(sourceNode.frame, spec) : sourceNode?.frame;
                     const videoIds = Array.from({ length: count }, (_, index) => (isEmptyVideoNode && index === 0 ? nodeId : nanoid()));
                     const additionalOffset = isEmptyVideoNode ? 1 : 0;
                     const occupiedVideoNodes = isEmptyVideoNode ? nodesRef.current.filter((node) => node.id !== nodeId) : nodesRef.current;
@@ -5773,14 +5757,13 @@ function CanvasWorkspacePage() {
                         const column = Math.max(0, additionalIndex % 2);
                         const row = Math.max(0, Math.floor(additionalIndex / 2));
                         const preferredVideoPosition =
-                            isEmptyVideoNode && index === 0 && sourceNode
-                                ? sourceNode.frame.position
+                            isEmptyVideoNode && index === 0 && parent
+                                ? parent.position
                                 : {
-                                      x: parent.x + (sourceNode?.frame.width || spec.width) + CONNECTED_NODE_GAP + column * (spec.width + 54),
-                                      y: parent.y + row * (spec.height + 54),
+                                      x: (parent?.position.x || 0) + (parent?.width || spec.width) + CONNECTED_NODE_GAP + column * (spec.width + 54),
+                                      y: (parent?.position.y || 0) + row * (spec.height + 54),
                                   };
-                        const videoSize = isEmptyVideoNode && index === 0 && sourceNode ? { width: sourceNode.frame.width, height: sourceNode.frame.height } : spec;
-                        const videoPosition = isEmptyVideoNode && index === 0 ? preferredVideoPosition : findNonOverlappingCanvasNodePosition([...occupiedVideoNodes, ...placedVideoNodes], preferredVideoPosition, videoSize.width, videoSize.height);
+                        const videoPosition = isEmptyVideoNode && index === 0 ? preferredVideoPosition : findNonOverlappingCanvasNodePosition([...occupiedVideoNodes, ...placedVideoNodes], preferredVideoPosition, spec.width, spec.height);
                         const videoNode = updateCanvasNodeFrame(
                             {
                                 ...createCanvasNode(
@@ -5804,7 +5787,7 @@ function CanvasWorkspacePage() {
                                 id: videoId,
                                 title: motionCapture ? translate("generation.deepMotionCapture") : count > 1 ? `${index + 1}/${count}` : effectivePrompt.slice(0, 32) || translate("canvas.generateVideo_56e566"),
                             },
-                            { position: videoPosition, width: videoSize.width, height: videoSize.height },
+                            { position: videoPosition, ...spec },
                         );
                         placedVideoNodes.push(videoNode);
                         return videoNode;
@@ -6174,7 +6157,13 @@ function CanvasWorkspacePage() {
             if (externalSignal?.aborted) return canceledCanvasGenerationResult();
 
             setRunningNodeId(node.id);
-            setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { phase: "running", progress: 0, errorMessage: "" }) : item)));
+            setNodes((prev) => prev.map((item) => {
+                if (item.id !== node.id) return item;
+                const running = updateCanvasNodeExecution(item, { phase: "running", progress: 0, errorMessage: "" });
+                if ((!isImageNode(item) && !isVideoNode(item)) || item.content.source || (isImageNode(item) && item.grouping.isRoot)) return running;
+                const ratio = isVideoNode(item) && isSingleVideoMode(generationConfig.videoGenerationMode) ? retryVideoReferences[0] : generationConfig.size;
+                return updateCanvasNodeFrame(running, centeredNodeFrame(item.frame, generationNodeSize(item.kind, ratio, item.frame)));
+            }));
             const controller = startGenerationRequest(node.id, sourceNode.id, node.id);
             const detachExternalAbort = bindAbortSignal(externalSignal, controller);
 
@@ -6553,7 +6542,7 @@ function CanvasWorkspacePage() {
                     y: resultPosition.y + resultTemplate.height / 2,
                 };
                 const resultNode = {
-                    ...createCanvasNode("video", resultCenter, { status: NODE_STATUS_LOADING, taskId: task.id, progress: task.progress }),
+                    ...createCanvasNode("video", resultCenter, { status: NODE_STATUS_LOADING, taskId: task.id, progress: task.progress, size: "" }),
                     id: resultId,
                     title: translate("canvas.composeVideo"),
                 };

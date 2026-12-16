@@ -24,6 +24,7 @@ import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskSources;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.ai.MediaTokenBillingSupport;
+import com.novanovastudio.ai.SeedanceFrameSupport;
 import com.novanovastudio.ai.ThinkingEffortSupport;
 import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
@@ -629,7 +630,11 @@ public class AiTaskService {
                 task.setModelConfigId(resolvedModel.modelConfigId());
                 task.setStatus(STATUS_PENDING);
                 task.setProgress(0);
-                task.setRequestData(toTaskRequestSnapshot(preparedRequest, videoBillingQuote, creditCost));
+                AiTaskDtos.CreateAiTaskRequest effectiveRequest = videoBillingQuote != null && !resolvedModel.isCustomModel()
+                        ? SeedanceFrameSupport.normalizeRequest(preparedRequest, resolvedModel.channel().apiFormat(),
+                                resolvedModel.model(), resolvedModel.videoBillingConfiguration().effectiveVideoProtocol())
+                        : preparedRequest;
+                task.setRequestData(toTaskRequestSnapshot(effectiveRequest, videoBillingQuote, creditCost));
                 task.setResultData("{}");
                 Mono<Void> chargeOrPass = chargeImageTaskWithPassFallback(userId, taskId, preparedRequest, resolvedModel, creditCost);
                 return teamTaskScopeService.usingModel(resolvedModel.modelConfigId(), repository.createTask(task)
@@ -637,7 +642,7 @@ public class AiTaskService {
                         .then(getTaskResponse(taskId, userId))
                         .flatMap(response -> beforeEnqueue.apply(response).thenReturn(response))
                         .as(transactionalOperator::transactional))
-                        .flatMap(response -> Mono.fromRunnable(() -> orchestrator.prepareTask(taskId, preparedRequest))
+                        .flatMap(response -> Mono.fromRunnable(() -> orchestrator.prepareTask(taskId, effectiveRequest))
                                 .subscribeOn(Schedulers.boundedElastic())
                                 .then(Mono.defer(() -> eventPublisher.publish(userId, new AiTaskDtos.AiTaskEvent(EVENT_TASK, response))
                                         .then(dispatchTask(task, resolvedModel))

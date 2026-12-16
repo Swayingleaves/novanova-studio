@@ -9,7 +9,7 @@ import {
     updateCanvasNodeTitle,
     type CanvasNodeAttributes,
 } from "../domain/canvas-node.ts";
-import { findNonOverlappingCanvasNodePosition } from "../domain/canvas-page-node.ts";
+import { applyCanvasNodeConfig, findNonOverlappingCanvasNodePosition } from "../domain/canvas-page-node.ts";
 import { readVideoCompositionConnectionError, synchronizeVideoCompositionInputs } from "../domain/video-composition";
 import type { CanvasConnection, CanvasGenerationMode, CanvasNode, CanvasViewTransform } from "../types.ts";
 
@@ -119,12 +119,12 @@ function reduceAddNode(snapshot: CanvasAgentSnapshot, op: CanvasAgentOp, index: 
     const position = readPosition(op, index);
     const input = { id: op.id || `${kind}-${Date.now()}-${index}`, title: op.title, position };
     const created = kind === "audio" ? createAudioNode(input) : kind === "image" ? createImageNode(input) : kind === "video" ? createVideoNode(input) : createTextNode(input);
-    const framed = updateCanvasNodeFrame(created, {
-        width: readDimension(op.width, created.frame.width),
-        height: readDimension(op.height, created.frame.height),
+    const configured = applyAgentNodeAttributes(created, op.attributes, op);
+    const nextNode = updateCanvasNodeFrame(configured, {
+        width: readDimension(op.width, configured.frame.width),
+        height: readDimension(op.height, configured.frame.height),
     });
-    const nextNode = applyCanvasNodeAttributes(framed, op.attributes);
-    const safePosition = findNonOverlappingCanvasNodePosition(snapshot.nodes, nextNode.frame.position, nextNode.frame.width, nextNode.frame.height);
+    const safePosition = findNonOverlappingCanvasNodePosition(snapshot.nodes, position, nextNode.frame.width, nextNode.frame.height);
     return { ...snapshot, nodes: [...snapshot.nodes, updateCanvasNodeFrame(nextNode, { position: safePosition })], selectedNodeIds: [nextNode.id] };
 }
 
@@ -158,12 +158,20 @@ function reduceUpdateNode(snapshot: CanvasAgentSnapshot, op: CanvasAgentOp): Can
 function applyNodeUpdate(node: CanvasNode, op: CanvasAgentOp): CanvasNode {
     const patch = op.patch || {};
     const titled = updateCanvasNodeTitle(node, op.title || patch.title || node.title);
-    const framed = updateCanvasNodeFrame(titled, {
+    const configured = applyAgentNodeAttributes(titled, op.attributes, patch);
+    return updateCanvasNodeFrame(configured, {
         position: patch.position,
-        width: readDimension(patch.width, titled.frame.width),
-        height: readDimension(patch.height, titled.frame.height),
+        width: readDimension(patch.width, configured.frame.width),
+        height: readDimension(patch.height, configured.frame.height),
     });
-    return applyCanvasNodeAttributes(framed, op.attributes);
+}
+
+/** Agent 明确指定布局尺寸时尊重布局，否则按生成比例调整空媒体节点。 */
+function applyAgentNodeAttributes(node: CanvasNode, attributes: CanvasAgentNodeAttributes | undefined, layout: CanvasAgentNodePatch) {
+    if ((node.kind === "image" || node.kind === "video") && attributes && !layout.width && !layout.height) {
+        return applyCanvasNodeConfig(node, attributes);
+    }
+    return applyCanvasNodeAttributes(node, attributes);
 }
 
 function reduceDeleteNodes(snapshot: CanvasAgentSnapshot, op: CanvasAgentOp): CanvasAgentSnapshot {

@@ -117,3 +117,19 @@ function emptySnapshot(): CanvasAgentSnapshot {
         viewport: { x: 0, y: 0, k: 1 },
     };
 }
+
+test("Agent 新增和更新空媒体节点时使用生成比例并尊重指定位置与尺寸", () => {
+    for (const nodeType of ["video", "image"] as const) {
+        const position = { x: 20, y: 50 };
+        const created = applyCanvasAgentOps(emptySnapshot(), [{ type: "add_node", nodeType, id: "out", position, attributes: { size: "9:16" } }]);
+        const original = created.nodes[0].frame;
+        assert.deepEqual(original.position, position);
+        assert.equal(original.width / original.height, 9 / 16);
+        const updated = applyCanvasAgentOps(created, [{ type: "update_node", id: "out", attributes: { size: "16:9" } }]);
+        const next = updated.nodes[0].frame;
+        assert.equal(next.width / next.height, 16 / 9);
+        assert.equal(next.position.y + next.height / 2, position.y + original.height / 2);
+        const fixed = applyCanvasAgentOps(updated, [{ type: "update_node", id: "out", patch: { width: 240, height: 240, position }, attributes: { size: "9:16" } }]);
+        assert.deepEqual(fixed.nodes[0].frame, { width: 240, height: 240, position });
+    }
+});

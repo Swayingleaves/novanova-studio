@@ -18,6 +18,7 @@ import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.ai.MediaTokenBillingSupport;
+import com.novanovastudio.ai.SeedanceFrameSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -262,11 +263,10 @@ public class NanaProviderAdapter implements AiProviderAdapter {
                 .flatMap(urls -> {
                     Map<String, Object> payload = buildSeedancePayload(context.model(), context.request().prompt(), context.request().parameters(),
                             urls.getT1(), urls.getT2(), urls.getT3(), context.request().videoGenerationMode(),
-                            imageReferences.stream().map(AiTaskDtos.AiTaskMediaReference::role).toList());
+                            imageReferences.stream().map(AiTaskDtos.AiTaskMediaReference::role).toList(), context.customBodyParameters());
                     log.info("创建NANA-API Seedance视频任务: taskId={}, model={}, imageCount={}, videoCount={}, audioCount={}",
                             context.task().getId(), context.model(), urls.getT1().size(), urls.getT2().size(), urls.getT3().size());
-                    return aiHttpClient.sendJsonRequest(channel, "POST", SEEDANCE_TASK_PATH,
-                                    AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
+                    return aiHttpClient.sendJsonRequest(channel, "POST", SEEDANCE_TASK_PATH, payload)
                             .map(AiJsonUtils::responsePayload)
                             .flatMap(created -> {
                                 String providerTaskId = AiTaskParameterReader.firstNonEmpty(created.getString("id"), created.getString("task_id"));
@@ -457,17 +457,19 @@ public class NanaProviderAdapter implements AiProviderAdapter {
      * @param audioUrls List<String> 参考音频地址
      * @param videoGenerationMode String 视频生成模式
      * @param imageRoles List<String> 图片角色
+     * @param customBodyParameters 模型自定义请求参数
      * @return Map<String, Object> Seedance 请求体
      */
     static Map<String, Object> buildSeedancePayload(String model, String prompt, Map<String, Object> parameters,
                                                      List<String> imageUrls, List<String> videoUrls, List<String> audioUrls,
-                                                     String videoGenerationMode, List<String> imageRoles) {
+                                                     String videoGenerationMode, List<String> imageRoles,
+                                                     JSONObject customBodyParameters) {
         String mode = VideoGenerationMode.defaultIfBlank(videoGenerationMode);
         List<Map<String, Object>> content = new ArrayList<>();
         content.add(Map.of("type", "text", "text", referenceAwarePrompt(prompt, imageUrls.size(), videoUrls.size(), audioUrls.size())));
         for (int index = 0; index < imageUrls.size(); index++) {
             content.add(Map.of("type", "image_url", "image_url", Map.of("url", imageUrls.get(index)),
-                    "role", imageRole(imageRoles, index, mode)));
+                    "role", VideoGenerationMode.imageRole(imageRoles, index, mode)));
         }
         for (String videoUrl : videoUrls) {
             content.add(Map.of("type", "video_url", "video_url", Map.of("url", videoUrl), "role", "reference_video"));
@@ -478,12 +480,13 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", model);
         payload.put("content", content);
-        payload.put("ratio", normalizeAspectRatio(AiTaskParameterReader.parameterText(parameters, "size", "adaptive")));
+        boolean adaptiveRequired = SeedanceFrameSupport.requiresAdaptiveRatio(model, true, mode, imageRoles);
+        if (!adaptiveRequired) payload.put("ratio", normalizeAspectRatio(AiTaskParameterReader.parameterText(parameters, "size", "adaptive")));
         payload.put("resolution", normalizeSeedanceResolution(AiTaskParameterReader.parameterText(parameters, "resolution", "720p")));
         payload.put("duration", normalizeDuration(parameters, 1, 15, 5));
         Boolean watermark = booleanParameter(parameters, "watermark");
         if (watermark != null) payload.put("watermark", watermark);
-        return payload;
+        return SeedanceFrameSupport.mergeParameters(payload, customBodyParameters, adaptiveRequired);
     }
 
     /**
@@ -505,7 +508,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         String mode = VideoGenerationMode.defaultIfBlank(videoGenerationMode);
         List<Map<String, Object>> media = new ArrayList<>();
         for (int index = 0; index < imageUrls.size(); index++) {
-            media.add(Map.of("type", imageRole(imageRoles, index, mode), "url", imageUrls.get(index)));
+            media.add(Map.of("type", VideoGenerationMode.imageRole(imageRoles, index, mode), "url", imageUrls.get(index)));
         }
         for (String videoUrl : videoUrls) media.add(Map.of("type", "reference_video", "url", videoUrl));
         for (String audioUrl : audioUrls) media.add(Map.of("type", "reference_audio", "url", audioUrl));
@@ -623,26 +626,6 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     private static AiTaskDtos.AiChannelConfig channelWithBaseUrl(AiTaskDtos.AiChannelConfig channel, String baseUrl) {
         return new AiTaskDtos.AiChannelConfig(channel.id(), channel.name(), baseUrl, channel.apiKey(),
                 channel.apiFormat(), channel.models(), channel.modelGroups());
-    }
-
-    /**
-     * 读取图片角色。
-     *
-     * @param imageRoles List<String> 显式图片角色
-     * @param index int 图片序号
-     * @param mode String 视频生成模式
-     * @return String 图片角色
-     */
-    private static String imageRole(List<String> imageRoles, int index, String mode) {
-        if (imageRoles != null && index < imageRoles.size() && StringUtils.hasText(imageRoles.get(index))) {
-            return imageRoles.get(index);
-        }
-        if (VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO.equals(mode)) {
-            if (index == 0) return "first_frame";
-            if (index == 1) return "last_frame";
-        }
-        if (VideoGenerationMode.IMAGE_TO_VIDEO.equals(mode) && index == 0) return "first_frame";
-        return "reference_image";
     }
 
     /**

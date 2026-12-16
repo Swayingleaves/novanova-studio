@@ -4,6 +4,8 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.ai.SeedanceFrameSupport;
+import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.config.NovanovaProperties;
 import java.util.List;
 import java.util.Map;
@@ -44,7 +46,7 @@ class NanaProviderAdapterTest {
                 "doubao-seedance-2-0-mini-260615", "让图片1中的人物动起来",
                 Map.of("size", "1280x720", "resolution", "1080p", "seconds", "8", "watermark", false),
                 List.of("https://example.com/first.png"), List.of("https://example.com/reference.mp4"), List.of("https://example.com/audio.mp3"),
-                "image-to-video", List.of()));
+                "reference-to-video", List.of(), null));
 
         Assertions.assertEquals("doubao-seedance-2-0-mini-260615", payload.getString("model"));
         Assertions.assertEquals("16:9", payload.getString("ratio"));
@@ -53,9 +55,51 @@ class NanaProviderAdapterTest {
         Assertions.assertFalse(payload.getBooleanValue("watermark"));
         JSONArray content = payload.getJSONArray("content");
         Assertions.assertEquals("让图片1中的人物动起来", content.getJSONObject(0).getString("text"));
-        Assertions.assertEquals("first_frame", content.getJSONObject(1).getString("role"));
+        Assertions.assertEquals("reference_image", content.getJSONObject(1).getString("role"));
         Assertions.assertEquals("reference_video", content.getJSONObject(2).getString("role"));
         Assertions.assertEquals("reference_audio", content.getJSONObject(3).getString("role"));
+    }
+
+    /**
+     * 官转使用首帧时必须覆盖固定比例和自定义请求中的比例，普通参考视频不受影响。
+     */
+    @Test
+    void shouldForceAdaptiveForSeedanceFramesOnly() {
+        Map<String, Object> settings = Map.of("size", "16:9", "resolution", "720p", "seconds", "6");
+        String model = "doubao-seedance-2-0-fast";
+        JSONObject custom = JSONObject.of("ratio", "4:3", "watermark", true);
+        JSONObject single = toJsonObject(NanaProviderAdapter.buildSeedancePayload(model, "生成产品视频", settings,
+                List.of("first.png"), List.of(), List.of(), "image-to-video", List.of(), custom));
+        Assertions.assertEquals("adaptive", single.getString("ratio"));
+        Assertions.assertEquals("first_frame", single.getJSONArray("content").getJSONObject(1).getString("role"));
+        Assertions.assertTrue(single.getBooleanValue("watermark"));
+        Assertions.assertEquals(6, single.getIntValue("duration"));
+        for (String mode : List.of("first-last-frame-to-video", "reference-to-video")) {
+            List<String> roles = mode.equals("reference-to-video") ? List.of("first_frame", "last_frame") : List.of();
+            JSONObject pair = toJsonObject(NanaProviderAdapter.buildSeedancePayload(model, "转场", settings,
+                    List.of("first.png", "last.png"), List.of(), List.of(), mode, roles, null));
+            Assertions.assertEquals("adaptive", pair.getString("ratio"));
+            Assertions.assertEquals("last_frame", pair.getJSONArray("content").getJSONObject(2).getString("role"));
+        }
+        Assertions.assertEquals("4:3", NanaProviderAdapter.buildSeedancePayload(model, "参考视频", settings,
+                List.of(), List.of("video.mp4"), List.of(), "reference-to-video", List.of(), custom).get("ratio"));
+    }
+
+    /**
+     * 任务快照只在受限协议下改写画幅，保留没有显式角色的首帧和其他参数。
+     */
+    @Test
+    void shouldRecordEffectiveFrameRatioWithoutChangingOtherProtocols() {
+        String model = "doubao-seedance-2-0-fast";
+        var image = new AiTaskDtos.AiTaskMediaReference("1", "产品", "image/png", "first.png", "");
+        var request = new AiTaskDtos.CreateAiTaskRequest("video", "产品展示", model,
+                Map.of("size", "16:9", "seconds", "6"), List.of(image), List.of(), "videoPage", null, null, "image-to-video");
+        var normalized = SeedanceFrameSupport.normalizeRequest(request, "nana", model, "seedance");
+        Assertions.assertEquals(Map.of("size", "adaptive", "seconds", "6"), normalized.parameters());
+        Assertions.assertSame(request.references(), normalized.references());
+        Assertions.assertSame(request, SeedanceFrameSupport.normalizeRequest(request, "nana", model, "dashscope"));
+        Assertions.assertSame(request, SeedanceFrameSupport.normalizeRequest(request, "seedance", model, "openai"));
+        Assertions.assertEquals("16:9", request.parameters().get("size"));
     }
 
     /**
