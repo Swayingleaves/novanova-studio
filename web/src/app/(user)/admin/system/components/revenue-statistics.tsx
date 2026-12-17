@@ -129,9 +129,13 @@ export function RevenueStatistics({ userId, startDate, endDate }: RevenueStatist
                 const firstPurchase = creditAmount(record.changeAmount).minus(record.credits);
                 return (
                     <div>
-                        <div className="flex items-center gap-1.5 text-[var(--studio-ink)]">
-                            <span className="truncate">{translate("administration.creditPackage", { value0: formatCredits(baseCredits) })}</span>
-                            {firstPurchase.greaterThan(0) ? <Tag className="m-0" color="gold">{translate("administration.revenueFirstPurchaseBonus")} {formatCredits(firstPurchase.toFixed())}</Tag> : null}
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[var(--studio-ink)]">
+                            <span>{translate("administration.creditPackage", { value0: formatCredits(baseCredits) })}</span>
+                            {firstPurchase.greaterThan(0) ? (
+                                <Tag className="m-0 whitespace-normal!" color="gold">
+                                    {translate("administration.revenueFirstPurchaseBonusCredits")} {formatCredits(firstPurchase.toFixed())}
+                                </Tag>
+                            ) : null}
                         </div>
                         {productBonus.greaterThan(0) ? <div className="text-xs text-[var(--studio-muted)]">{translate("administration.creditPackageBonus", { value0: formatCredits(productBonus.toFixed()) })}</div> : null}
                     </div>
