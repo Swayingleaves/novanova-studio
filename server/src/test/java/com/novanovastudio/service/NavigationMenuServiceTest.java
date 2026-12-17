@@ -80,7 +80,12 @@ class NavigationMenuServiceTest {
                             .containsExactlyElementsOf(NavigationMenuService.DEFAULT_MENU_KEYS);
                     assertThat(items).allMatch(NavigationMenuDtos.NavigationMenuConfig::enabled);
                     assertThat(items).extracting(NavigationMenuDtos.NavigationMenuConfig::sortOrder)
-                            .containsExactly(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+                            .containsExactly(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+                    assertThat(items.stream().filter(item -> "plugin".equals(item.menuKey())).findFirst())
+                            .isPresent()
+                            .get()
+                            .extracting(NavigationMenuDtos.NavigationMenuConfig::badgeText)
+                            .isEqualTo("NEW");
                 })
                 .verifyComplete();
     }
@@ -97,12 +102,12 @@ class NavigationMenuServiceTest {
                 .assertNext(items -> {
                     assertThat(items).extracting(NavigationMenuDtos.NavigationMenuConfig::menuKey)
                             .containsExactly("assets", "image", "video", "canvas", "script", "comic-drama",
-                                    "ecommerce", "viral-clone", "prompts", "skill-market");
+                                    "ecommerce", "viral-clone", "prompts", "skill-market", "plugin");
                     assertThat(items.get(0).enabled()).isFalse();
                     assertThat(items.get(1).enabled()).isTrue();
                     assertThat(items.get(2).enabled()).isTrue();
                     assertThat(items).extracting(NavigationMenuDtos.NavigationMenuConfig::sortOrder)
-                            .containsExactly(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+                            .containsExactly(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
                 })
                 .verifyComplete();
     }
@@ -128,7 +133,7 @@ class NavigationMenuServiceTest {
         assertThat(saved).extracting(PlatformNavigationMenuConfigRecords.NavigationMenuConfigRecord::getMenuKey)
                 .containsExactlyElementsOf(reordered);
         assertThat(saved).extracting(PlatformNavigationMenuConfigRecords.NavigationMenuConfigRecord::getSortOrder)
-                .containsExactly(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+                .containsExactly(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
         assertThat(saved.stream().filter(item -> "prompts".equals(item.getMenuKey())).findFirst())
                 .isPresent()
                 .get()
