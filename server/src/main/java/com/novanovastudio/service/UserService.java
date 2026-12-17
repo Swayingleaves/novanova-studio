@@ -168,6 +168,9 @@ public class UserService {
     /** 平台站点配置服务 */
     private final SiteSettingsService siteSettingsService;
 
+    /** 第三方账号关联信息 */
+    private final ThirdPartyAuthenticationService thirdPartyAuthenticationService;
+
     /**
      * 初始化管理员账号
      */
@@ -710,6 +713,29 @@ public class UserService {
     }
 
     /**
+     * 查询管理端用户详情，包含已禁用账号。
+     *
+     * @param userId 目标用户标识
+     * @return 用户资料、已关联的第三方账号及累计统计
+     * @throws BusinessException 用户不存在时返回业务异常
+     */
+    public Mono<UserDtos.UserDetailResponse> getUserDetail(Long userId) {
+        return userRepository.findById(userId)
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.userNotFound"))))
+                .flatMap(user -> Mono.zip(
+                        passwordLoginLockService.lockedUntilByUserIds(List.of(userId))
+                                .flatMap(locks -> userProfile(user, locks.get(userId), user.getEmail() == null, true)),
+                        thirdPartyAuthenticationService.listLinkedIdentities(userId),
+                        // 仅统计查询跨空间，既包括团队任务，也包括在团队中使用个人钱包支付的流水。
+                        userRepository.getUserDetailStatistics(userId)
+                                .contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true)))
+                        .map(result -> new UserDtos.UserDetailResponse(result.getT1(), formatTime(user.getRegisteredAt()),
+                                result.getT2().identities(), result.getT3())))
+                .doOnSuccess(ignored -> log.info("查询管理端用户详情成功，用户标识={}", userId))
+                .doOnError(error -> log.error("查询管理端用户详情失败，用户标识={}", userId, error));
+    }
+
+    /**
      * 查询用户总量与新增统计。
      *
      * @return Mono<UserStatisticsResponse> 用户统计
@@ -987,7 +1013,7 @@ public class UserService {
      * @param user User 用户信息
      * @param passwordLockedUntil OffsetDateTime 密码锁定截止时间
      * @param canResetPassword 是否可由当前管理入口重置密码
-     * @param includeRemark 是否包含管理员备注（仅管理端列表为 true）
+     * @param includeRemark 是否包含管理员备注（仅管理端为 true）
      * @return Mono<UserProfile> 用户公开资料
      */
     private Mono<UserDtos.UserProfile> userProfile(User user, OffsetDateTime passwordLockedUntil, boolean canResetPassword, boolean includeRemark) {

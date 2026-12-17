@@ -93,10 +93,10 @@ public final class UserDtos {
      * @param welcomeRead boolean 欢迎引导是否已读
      * @param onboardingVersion int 已完成的产品引导版本
      * @param creationTourVersion int 已完成创作页产品导览的版本
-     * @param passwordLockedUntil String 密码锁定截止时间，仅管理端列表使用
+     * @param passwordLockedUntil String 密码锁定截止时间，仅管理端使用
      * @param canResetPassword 当前管理入口是否可重置无邮箱账号密码
      * @param emailBindingRequired boolean 当前账号是否使用不可收信的隐私中转邮箱并需要强制绑定真实邮箱
-     * @param remark String 管理员备注（仅管理端列表返回，普通用户接口为空）
+     * @param remark String 管理员备注（仅管理端返回，普通用户接口为空）
      */
     public record UserProfile(Long id, String email, String username, String nickname, String avatar, String role, Integer status, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal creditBalance, String createdAt, String lastLoginAt, boolean welcomeRead, int onboardingVersion, int creationTourVersion, String passwordLockedUntil, boolean canResetPassword, boolean emailBindingRequired, String remark) {
     }
@@ -151,6 +151,37 @@ public final class UserDtos {
      * @param total long 总数
      */
     public record UserListResponse(List<UserProfile> users, long total) {
+    }
+
+    /**
+     * 管理端用户详情。
+     *
+     * @param user 管理端用户资料
+     * @param registeredAt 注册时间
+     * @param linkedIdentities 已关联的第三方登录账号摘要
+     * @param statistics 用户累计统计
+     */
+    public record UserDetailResponse(UserProfile user, String registeredAt,
+                                     List<OAuth2Dtos.LinkedIdentityInfo> linkedIdentities,
+                                     UserDetailStatistics statistics) {
+    }
+
+    /**
+     * 单个用户的个人钱包和使用统计。
+     *
+     * @param rechargeAmount 积分充值实付金额（元）
+     * @param imagePassAmount 生图畅享卡实付金额（元）
+     * @param totalPaidAmount 累计实付金额（元）
+     * @param consumedCredits 个人钱包扣除退款后的累计消耗积分
+     * @param imageTaskCount 成功的图片任务数
+     * @param videoTaskCount 成功的视频任务数
+     * @param invitedUserCount 直接邀请注册人数
+     */
+    public record UserDetailStatistics(@JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal rechargeAmount,
+                                       @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal imagePassAmount,
+                                       @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal totalPaidAmount,
+                                       @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal consumedCredits,
+                                       long imageTaskCount, long videoTaskCount, long invitedUserCount) {
     }
 
     /**

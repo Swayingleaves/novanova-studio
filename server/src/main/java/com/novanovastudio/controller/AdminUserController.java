@@ -62,6 +62,19 @@ public class AdminUserController {
     }
 
     /**
+     * 查询平台管理员可见的单个用户详情。
+     *
+     * @param userId 目标用户标识
+     * @return 用户资料、第三方账号与累计统计
+     */
+    @GetMapping("/getUserDetail")
+    public Mono<ApiResponse<UserDtos.UserDetailResponse>> getUserDetail(@RequestParam Long userId) {
+        return adminGuard.requireAdmin()
+                .flatMap(ignored -> userService.getUserDetail(userId))
+                .map(ApiResponse::ok);
+    }
+
+    /**
      * 查询用户总量与新增统计。
      *
      * @return Mono<ApiResponse<UserStatisticsResponse>> 用户统计

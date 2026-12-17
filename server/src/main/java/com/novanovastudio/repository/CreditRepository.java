@@ -22,6 +22,11 @@ import reactor.core.publisher.Mono;
 @Repository
 public class CreditRepository {
 
+    /** 个人与团队共用的净消耗流水类型，补扣和退款按流水正负相抵。 */
+    static final String CONSUMPTION_TYPES =
+            "'task_charge', 'task_refund', 'task_requery_charge', 'task_token_charge', 'task_token_refund', "
+                    + "'token_charge', 'storage_charge', 'storage_purchase'";
+
     /** 生成任务与文本Token实际消耗的基础查询条件 */
     private static final String CONSUMPTION_QUERY = """
             FROM user_credit_transactions credit_transactions

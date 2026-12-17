@@ -16,6 +16,7 @@ import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.CreditDtos;
+import com.novanovastudio.dto.OAuth2Dtos;
 import com.novanovastudio.dto.UserDtos;
 import com.novanovastudio.entity.PasswordResetToken;
 import com.novanovastudio.entity.User;
@@ -23,6 +24,7 @@ import com.novanovastudio.entity.EmailVerificationCode;
 import com.novanovastudio.repository.UserRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.security.PasswordLoginLockService;
+import com.novanovastudio.security.TeamScope;
 import com.novanovastudio.security.TokenService;
 import com.novanovastudio.task.AiTaskEventPublisher;
 import jakarta.mail.Session;
@@ -38,9 +40,11 @@ import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Flux;
 import reactor.test.StepVerifier;
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.stream.Stream;
@@ -52,6 +56,54 @@ import java.util.stream.Stream;
  * @date     2026-07-16 00:00
  */
 class UserServiceTest {
+
+    /** 已禁用的账号仍可查看，只有累计统计需要跨空间查询。 */
+    @Test
+    void shouldLoadAdminUserDetailForTargetUser() {
+        TestContext context = testContext();
+        User user = normalUser(8L);
+        user.setStatus(UserService.STATUS_DISABLED);
+        user.setRemark("重点跟进");
+        user.setRegisteredAt(OffsetDateTime.parse("2026-04-20T05:00:00Z"));
+        user.setCreatedAt(user.getRegisteredAt().plusSeconds(1));
+        user.setCreditBalance(new BigDecimal("-1.123456"));
+        OffsetDateTime lockedUntil = OffsetDateTime.now().plusMinutes(5);
+        var identity = new OAuth2Dtos.LinkedIdentityInfo("wechat", "微信", "创作者", "", "2026-05-01T08:00:00Z");
+        var statistics = new UserDtos.UserDetailStatistics(BigDecimal.TEN, BigDecimal.ONE, BigDecimal.valueOf(11),
+                new BigDecimal("1.234567"), 4, 2, 1);
+        when(context.userRepository.findById(8L)).thenReturn(Mono.just(user));
+        when(context.passwordLoginLockService.lockedUntilByUserIds(List.of(8L))).thenReturn(Mono.just(Map.of(8L, lockedUntil)));
+        when(context.thirdPartyAuthenticationService.listLinkedIdentities(8L)).thenReturn(Mono.deferContextual(scope -> {
+            assertFalse(scope.hasKey(TeamScope.SYSTEM_KEY));
+            return Mono.just(new OAuth2Dtos.LinkedIdentityListResponse(List.of(identity)));
+        }));
+        when(context.userRepository.getUserDetailStatistics(8L)).thenReturn(Mono.deferContextual(scope -> {
+            assertTrue(scope.<Boolean>get(TeamScope.SYSTEM_KEY));
+            return Mono.just(statistics);
+        }));
+
+        StepVerifier.create(context.service.getUserDetail(8L))
+                .assertNext(detail -> {
+                    assertEquals(8L, detail.user().id());
+                    assertEquals(UserService.STATUS_DISABLED, detail.user().status());
+                    assertEquals("重点跟进", detail.user().remark());
+                    assertEquals(user.getCreditBalance(), detail.user().creditBalance());
+                    assertEquals("2026-04-20T05:00:00Z", detail.registeredAt());
+                    assertEquals(DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(lockedUntil), detail.user().passwordLockedUntil());
+                    assertEquals(List.of(identity), detail.linkedIdentities());
+                    assertEquals(statistics, detail.statistics());
+                }).verifyComplete();
+    }
+
+    /** 用户不存在时不能返回空白详情或继续统计。 */
+    @Test
+    void shouldRejectMissingUserBeforeLoadingDetail() {
+        TestContext context = testContext();
+        when(context.userRepository.findById(8L)).thenReturn(Mono.empty());
+        StepVerifier.create(context.service.getUserDetail(8L)).expectError(BusinessException.class).verify();
+        verify(context.userRepository, never()).getUserDetailStatistics(any());
+        verify(context.thirdPartyAuthenticationService, never()).listLinkedIdentities(any());
+    }
 
     /**
      * 白名单外邮箱不能获取注册验证码，也不能直接提交注册绕过检查。
@@ -776,10 +828,11 @@ class UserServiceTest {
                         "Novanova Studio",
                         "https://www.novanovastudio.cn/logo/novanovastudio-108x108.png",
                         "https://www.novanovastudio.cn")));
+        ThirdPartyAuthenticationService thirdPartyAuthenticationService = mock(ThirdPartyAuthenticationService.class);
         UserService service = new UserService(userRepository, passwordEncoder, tokenService, currentUserProvider,
                 com.novanovastudio.MediaAccessTestSupport.echo(), passwordLoginLockService, properties, new EmailRegistrationPolicy(properties),
-                mailSender, creditService, invitationService, eventPublisher, transactionalOperator, onlineUserService, siteSettingsService);
-        return new TestContext(service, userRepository, passwordEncoder, tokenService, currentUserProvider, passwordLoginLockService, properties, mailSender, creditService, invitationService, eventPublisher);
+                mailSender, creditService, invitationService, eventPublisher, transactionalOperator, onlineUserService, siteSettingsService, thirdPartyAuthenticationService);
+        return new TestContext(service, userRepository, passwordEncoder, tokenService, currentUserProvider, passwordLoginLockService, properties, mailSender, creditService, invitationService, eventPublisher, thirdPartyAuthenticationService);
     }
 
     /**
@@ -817,6 +870,7 @@ class UserServiceTest {
                                JavaMailSender mailSender,
                                CreditService creditService,
                                InvitationService invitationService,
-                               AiTaskEventPublisher eventPublisher) {
+                               AiTaskEventPublisher eventPublisher,
+                               ThirdPartyAuthenticationService thirdPartyAuthenticationService) {
     }
 }
