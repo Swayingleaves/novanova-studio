@@ -17,6 +17,7 @@ import { ColorOptions, DesignOptions, StudioOptions } from "./creation-options";
 import { ProductAssetPicker, ProductLibrary, productsKey, restorePhoto } from "./product-library";
 import { PosterCopy, PosterEditor } from "./poster-editor";
 import { applyLayout, posterOptions, pricePattern, updateCopy } from "@/features/ecommerce/poster";
+import { PromptExpandButton } from "@/features/generation/components/prompt-expand-button";
 import { LocalEditor } from "./local-editor";
 
 export function CreationTool({ toolKey }: { toolKey: CreationKey }) {
@@ -264,8 +265,24 @@ export function CreationTool({ toolKey }: { toolKey: CreationKey }) {
                         }} onSelect={selectProduct} input={input} onBusy={setBusy} />}
                     {local && <p className="text-xs">本机处理 · 不消耗积分</p>}
                     {!editing && !local && <>
-                        {selected && <button aria-label="取消选择模板" className="flex items-center gap-2 rounded-full bg-[var(--studio-primary-soft)] px-3 py-1 text-xs! text-[var(--studio-action)]!"
-                            onClick={() => setOptions({ ...options, templateKey: "" })}>模板 · {selected.name}<X size={12} /></button>}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            {selected ? (
+                                <button type="button" aria-label="取消选择模板" className="flex items-center gap-2 rounded-full bg-[var(--studio-primary-soft)] px-3 py-1 text-xs! text-[var(--studio-action)]!"
+                                    onClick={() => setOptions({ ...options, templateKey: "" })}>模板 · {selected.name}<X size={12} /></button>
+                            ) : (
+                                <span className="text-xs text-[var(--studio-muted)]">补充要求</span>
+                            )}
+                            <span className="inline-flex items-center gap-1.5 text-xs text-[var(--studio-muted)]">
+                                <span>共 {options.notes.length} 字</span>
+                                <PromptExpandButton
+                                    title="补充要求"
+                                    value={options.notes}
+                                    maxLength={1000}
+                                    placeholder={recolor ? "描述想调整的部位，例如仅修改手柄颜色" : "描述想要的画面、构图或商品卖点…"}
+                                    onChange={next => setOptions({ ...options, notes: next })}
+                                />
+                            </span>
+                        </div>
                         <textarea aria-label="补充要求" className="block w-full resize-none bg-transparent py-1 text-sm!" rows={2} maxLength={1000}
                             placeholder={recolor ? "描述想调整的部位，例如仅修改手柄颜色" : "描述想要的画面、构图或商品卖点…"} value={options.notes} onChange={event => setOptions({ ...options, notes: event.target.value })} />
                         <div className="flex flex-wrap items-center gap-1.5">

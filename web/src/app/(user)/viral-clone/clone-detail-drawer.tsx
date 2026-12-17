@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Drawer } from "antd";
+import { PromptExpandButton } from "@/features/generation/components/prompt-expand-button";
 import {
     BookmarkPlus,
     CheckCircle2,
@@ -575,9 +576,27 @@ export function CloneDetailDrawer({
                                                     className="mt-1 block w-full rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2.5 py-1.5"
                                                 />
                                             </label>
-                                            <label className="block">
-                                                <span className="text-[var(--studio-muted)]">口播 / 台词</span>
+                                            <div>
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <label htmlFor={`shot-dialogue-${shot.shotIndex}`} className="block text-[var(--studio-muted)]">口播 / 台词</label>
+                                                    <span className="inline-flex items-center gap-1.5 text-[var(--studio-muted)]">
+                                                        <span>共 {(draft.dialogue || "").length} 字</span>
+                                                        <PromptExpandButton
+                                                            title={`镜头 ${shot.shotIndex} · 口播 / 台词`}
+                                                            value={draft.dialogue || ""}
+                                                            readOnly={!canEditScript}
+                                                            placeholder="无口播台词"
+                                                            onChange={(next) =>
+                                                                setScriptEdits((prev) => ({
+                                                                    ...prev,
+                                                                    [shot.shotIndex]: { ...draft, dialogue: next },
+                                                                }))
+                                                            }
+                                                        />
+                                                    </span>
+                                                </div>
                                                 <input
+                                                    id={`shot-dialogue-${shot.shotIndex}`}
                                                     readOnly={!canEditScript}
                                                     value={draft.dialogue || ""}
                                                     onChange={(e) =>
@@ -589,10 +608,27 @@ export function CloneDetailDrawer({
                                                     placeholder="无口播台词"
                                                     className="mt-1 block w-full rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2.5 py-1.5"
                                                 />
-                                            </label>
-                                            <label className="block">
-                                                <span className="text-[var(--studio-muted)]">首帧实景图提示词</span>
+                                            </div>
+                                            <div>
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <label htmlFor={`shot-image-prompt-${shot.shotIndex}`} className="block text-[var(--studio-muted)]">首帧实景图提示词</label>
+                                                    <span className="inline-flex items-center gap-1.5 text-[var(--studio-muted)]">
+                                                        <span>共 {(draft.imagePrompt || "").length} 字</span>
+                                                        <PromptExpandButton
+                                                            title={`镜头 ${shot.shotIndex} · 首帧实景图提示词`}
+                                                            value={draft.imagePrompt || ""}
+                                                            readOnly={!canEditScript && !canRedoFrame}
+                                                            onChange={(next) =>
+                                                                setScriptEdits((prev) => ({
+                                                                    ...prev,
+                                                                    [shot.shotIndex]: { ...draft, imagePrompt: next },
+                                                                }))
+                                                            }
+                                                        />
+                                                    </span>
+                                                </div>
                                                 <textarea
+                                                    id={`shot-image-prompt-${shot.shotIndex}`}
                                                     rows={2}
                                                     readOnly={!canEditScript && !canRedoFrame}
                                                     value={draft.imagePrompt || ""}
@@ -604,10 +640,27 @@ export function CloneDetailDrawer({
                                                     }
                                                     className="mt-1 block w-full rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2.5 py-1.5"
                                                 />
-                                            </label>
-                                            <label className="block">
-                                                <span className="text-[var(--studio-muted)]">视频生成提示词</span>
+                                            </div>
+                                            <div>
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <label htmlFor={`shot-video-prompt-${shot.shotIndex}`} className="block text-[var(--studio-muted)]">视频生成提示词</label>
+                                                    <span className="inline-flex items-center gap-1.5 text-[var(--studio-muted)]">
+                                                        <span>共 {(draft.videoPrompt || "").length} 字</span>
+                                                        <PromptExpandButton
+                                                            title={`镜头 ${shot.shotIndex} · 视频生成提示词`}
+                                                            value={draft.videoPrompt || ""}
+                                                            readOnly={!canEditScript && !canRedoVideo}
+                                                            onChange={(next) =>
+                                                                setScriptEdits((prev) => ({
+                                                                    ...prev,
+                                                                    [shot.shotIndex]: { ...draft, videoPrompt: next },
+                                                                }))
+                                                            }
+                                                        />
+                                                    </span>
+                                                </div>
                                                 <textarea
+                                                    id={`shot-video-prompt-${shot.shotIndex}`}
                                                     rows={2}
                                                     readOnly={!canEditScript && !canRedoVideo}
                                                     value={draft.videoPrompt || ""}
@@ -619,7 +672,7 @@ export function CloneDetailDrawer({
                                                     }
                                                     className="mt-1 block w-full rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2.5 py-1.5"
                                                 />
-                                            </label>
+                                            </div>
                                         </div>
                                         {shot.errorMessage && <p role="alert" className="text-xs">{shot.errorMessage}</p>}
                                     </article>

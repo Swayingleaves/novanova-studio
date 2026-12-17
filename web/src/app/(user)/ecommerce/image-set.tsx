@@ -17,6 +17,7 @@ import { createImageSet, generateProductImage, getProductImageTool, listImageSet
 import { waitAiTask } from "@/services/api/server";
 import { ProductAssetPicker, ProductLibrary, productsKey, restorePhoto } from "./product-library";
 import { field } from "./creation-options";
+import { PromptExpandButton } from "@/features/generation/components/prompt-expand-button";
 import { ImageSetResults, submitPositions } from "./image-set-results";
 
 const control = "min-w-0 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2 py-2";
@@ -246,7 +247,24 @@ export function ImageSetTool() {
                         <EcommerceImageSettings title="套图设置" value={{ quality: generated ? options.quality : undefined, resolution: options.resolution }}
                             onChange={patch => setOptions(previous => ({ ...previous, ...patch }))} />
                     </div>
-                    {generated && <label className="block">补充要求<textarea rows={2} maxLength={1000} className={field} value={options.notes} placeholder="如浅色台面、柔和自然光" onChange={event => setOptions({ ...options, notes: event.target.value })} /></label>}
+                    {generated && (
+                        <div>
+                            <div className="flex items-center justify-between gap-2">
+                                <label htmlFor="ecommerce-image-set-notes" className="block">补充要求</label>
+                                <span className="inline-flex items-center gap-1.5 text-xs text-[var(--studio-muted)]">
+                                    <span>共 {options.notes.length} 字</span>
+                                    <PromptExpandButton
+                                        title="补充要求"
+                                        value={options.notes}
+                                        maxLength={1000}
+                                        placeholder="如浅色台面、柔和自然光"
+                                        onChange={next => setOptions({ ...options, notes: next })}
+                                    />
+                                </span>
+                            </div>
+                            <textarea id="ecommerce-image-set-notes" rows={2} maxLength={1000} className={field} value={options.notes} placeholder="如浅色台面、柔和自然光" onChange={event => setOptions({ ...options, notes: event.target.value })} />
+                        </div>
+                    )}
                     <div className="flex items-center gap-2">
                         <ModelPicker config={config} capability="text" modelOptions={config.textModels} showChannel={false}
                             value={config.textModels.includes(textModel) ? textModel : ""} onChange={setPlanner}

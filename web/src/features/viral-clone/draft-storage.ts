@@ -115,3 +115,33 @@ export async function clearViralCloneDraft(
         // 本地存储不可用时静默忽略。
     }
 }
+
+/** 构造切换到多镜头复刻时的目标草稿，保留目标模式既有模板与独立参数。 */
+export function buildMultiShotTransferDraft(
+    current: ViralCloneDraft,
+    existingTarget: ViralCloneDraft | null,
+): ViralCloneDraft {
+    const hasCharacters = current.characterKeys.length > 0;
+    const hasProducts = current.productKeys.length > 0;
+    return {
+        sourceVideoKey: current.sourceVideoKey,
+        trimRange: undefined,
+        characterKeys: hasCharacters ? [...current.characterKeys] : [...(existingTarget?.characterKeys ?? [])],
+        personaId: hasCharacters ? current.personaId : existingTarget?.personaId,
+        personaSnapshot: hasCharacters ? current.personaSnapshot : existingTarget?.personaSnapshot,
+        productKeys: hasProducts ? [...current.productKeys] : [...(existingTarget?.productKeys ?? [])],
+        productId: hasProducts ? current.productId : existingTarget?.productId,
+        productDetails: hasProducts ? current.productDetails : existingTarget?.productDetails,
+        templateKey: existingTarget?.templateKey,
+        aspectRatio: current.aspectRatio,
+        resolution: current.resolution,
+        imageModel: existingTarget?.imageModel || current.imageModel,
+        videoModel: existingTarget?.videoModel || current.videoModel,
+        notes: current.notes.trim() ? current.notes : (existingTarget?.notes || ""),
+        audioStrategy: current.audioStrategy,
+        pauseAtCheckpoints: current.pauseAtCheckpoints,
+        imageQuality: current.imageQuality,
+        imageResolution: current.imageResolution,
+        updatedAt: Date.now(),
+    };
+}

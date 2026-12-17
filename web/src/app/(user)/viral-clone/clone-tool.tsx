@@ -13,11 +13,12 @@ import {
     Video,
     X,
 } from "lucide-react";
-import Link from "@/shared/lib/team-navigation";
+import { useRouter } from "@/shared/lib/team-navigation";
 import { TemplateGallery, WorkPanels } from "../ecommerce/work-panels";
 import { EcommerceImageSettings } from "../ecommerce/image-settings";
 import { AssetPickerModal } from "@/features/assets/components/asset-picker-modal";
 import { CreationSettingsModal, SettingsRatioGlyph } from "@/features/generation/components/creation-settings-modal";
+import { PromptExpandButton } from "@/features/generation/components/prompt-expand-button";
 import {
     sizeFromAspectRatio,
     VideoSettingsPanel,
@@ -45,6 +46,7 @@ import {
     type ViralCloneKey,
 } from "@/features/viral-clone/modes";
 import {
+    buildMultiShotTransferDraft,
     clearViralCloneDraft,
     hasViralCloneDraftContent,
     loadViralCloneDraft,
@@ -74,6 +76,7 @@ type UploadedVideo = {
 const VALID_ASPECT_RATIOS = new Set<string>(["auto", "9:16", "16:9", "1:1", "3:4", "4:3", "21:9"]);
 
 export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
+    const router = useRouter();
     const client = useQueryClient();
     const config = useEffectiveConfig();
     const theme = useThemeStore((state) => canvasThemes[state.resolvedTheme]);
@@ -160,26 +163,33 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         setDraftHydrated(false);
         async function hydrateDraft() {
             try {
+                const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+                const urlSourceVideoKey = params?.get("sourceVideo")?.trim() || "";
                 const draft = await loadViralCloneDraft(userId, toolKey);
-                if (!active || !draft) return;
-                if (draft.templateKey) setTemplateKey(draft.templateKey);
-                if (draft.aspectRatio) setAspectRatio(draft.aspectRatio);
-                if (draft.resolution) setResolution(draft.resolution);
-                if (draft.imageModel) setImageModel(draft.imageModel);
-                if (draft.imageQuality) setImageQuality(draft.imageQuality);
-                if (draft.imageResolution) setImageResolution(draft.imageResolution);
-                if (draft.videoModel) setVideoModel(draft.videoModel);
-                if (draft.notes) setNotes(draft.notes);
-                if (draft.audioStrategy) setAudioStrategy(draft.audioStrategy);
-                setPauseAtCheckpoints(Boolean(draft.pauseAtCheckpoints));
-                if (draft.trimRange) {
-                    skipNextTrimReset.current = true;
-                    setTrimRange(draft.trimRange);
+                if (!active) return;
+                if (!draft && !urlSourceVideoKey) return;
+                if (draft) {
+                    if (draft.templateKey) setTemplateKey(draft.templateKey);
+                    if (draft.aspectRatio) setAspectRatio(draft.aspectRatio);
+                    if (draft.resolution) setResolution(draft.resolution);
+                    if (draft.imageModel) setImageModel(draft.imageModel);
+                    if (draft.imageQuality) setImageQuality(draft.imageQuality);
+                    if (draft.imageResolution) setImageResolution(draft.imageResolution);
+                    if (draft.videoModel) setVideoModel(draft.videoModel);
+                    if (draft.notes) setNotes(draft.notes);
+                    if (draft.audioStrategy) setAudioStrategy(draft.audioStrategy);
+                    setPauseAtCheckpoints(Boolean(draft.pauseAtCheckpoints));
+                    if (draft.trimRange && !urlSourceVideoKey) {
+                        skipNextTrimReset.current = true;
+                        setTrimRange(draft.trimRange);
+                    }
                 }
 
-                if (draft.sourceVideoKey) {
+                const resolvedSourceVideoKey = urlSourceVideoKey || draft?.sourceVideoKey;
+                if (resolvedSourceVideoKey) {
+                    if (active) setVideoLoading("loading");
                     try {
-                        const info = await getServerMediaInfo(draft.sourceVideoKey);
+                        const info = await getServerMediaInfo(resolvedSourceVideoKey);
                         if (active) {
                             setSourceVideo({
                                 storageKey: info.storageKey,
@@ -191,9 +201,18 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                         }
                     } catch {
                         // 原视频已清理时忽略恢复。
+                    } finally {
+                        if (active) setVideoLoading("");
                     }
                 }
-                if (draft.characterKeys.length) {
+                if (params && (params.has("sourceVideo") || params.has("t"))) {
+                    params.delete("sourceVideo");
+                    params.delete("t");
+                    const remaining = params.toString();
+                    const nextUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ""}${window.location.hash}`;
+                    window.history.replaceState(null, "", nextUrl);
+                }
+                if (draft?.characterKeys.length) {
                     const chars = (
                         await Promise.all(draft.characterKeys.map((k) => restorePhoto(k).catch(() => null)))
                     ).filter((item): item is Photo => Boolean(item));
@@ -208,7 +227,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                         }
                     }
                 }
-                if (draft.productKeys.length) {
+                if (draft?.productKeys.length) {
                     const prods = (
                         await Promise.all(draft.productKeys.map((k) => restorePhoto(k).catch(() => null)))
                     ).filter((item): item is Photo => Boolean(item));
@@ -287,6 +306,21 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         }, 350);
         return () => clearTimeout(timer);
     }, [currentDraft, draftHydrated, toolKey, userId]);
+
+    /** 将当前视频与素材写入多镜头复刻草稿，并通过 URL 参数触发跨模式恢复。 */
+    async function handleSwitchToMultiShot() {
+        if (!sourceVideo?.storageKey) return;
+        try {
+            const existing = await loadViralCloneDraft(userId, "multiShot");
+            const transferred = buildMultiShotTransferDraft(currentDraft, existing);
+            await saveViralCloneDraft(userId, "multiShot", transferred);
+        } catch {
+            // 本地草稿写入失败时仍通过 URL 携带原视频参数完成跳转。
+        }
+        router.push(
+            `/viral-clone/tools/multiShot?sourceVideo=${encodeURIComponent(sourceVideo.storageKey)}&t=${Date.now()}`,
+        );
+    }
 
     // 支持从角色档案页或电商商品页通过 URL 查询参数快速预填。
     useEffect(() => {
@@ -862,12 +896,14 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                                     {videoLoading === "clipping" ? "裁剪中…" : "快捷裁剪"}
                                                 </button>
                                                 {toolKey !== "multiShot" && (
-                                                    <Link
-                                                        href="/viral-clone/tools/multiShot"
-                                                        className="rounded-lg border border-[var(--studio-action)] px-2.5 py-1.5 text-[var(--studio-action)]"
+                                                    <button
+                                                        type="button"
+                                                        disabled={Boolean(videoLoading) || busy}
+                                                        onClick={() => void handleSwitchToMultiShot()}
+                                                        className="cursor-pointer rounded-lg border border-[var(--studio-action)] px-2.5 py-1.5 text-xs! text-[var(--studio-action)]! disabled:opacity-50"
                                                     >
                                                         切换多镜头复刻
-                                                    </Link>
+                                                    </button>
                                                 )}
                                             </div>
                                         </div>
@@ -1082,6 +1118,20 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                     />
                                     <span>关键节点暂停确认（脚本 / 首帧图可修改重抽）</span>
                                 </label>
+                                <span className="ml-auto inline-flex items-center gap-1.5 text-xs text-[var(--studio-muted)]">
+                                    <span>共 {notes.length} 字</span>
+                                    <PromptExpandButton
+                                        title="补充创作要求"
+                                        value={notes}
+                                        maxLength={2000}
+                                        placeholder={
+                                            toolKey === "talkingHead"
+                                                ? "输入改写后的口播台词、语速情绪或穿搭场景要求（可选）…"
+                                                : "描述需要重点保留或调整的动作细节、商品卖点、口播台词等（可选）…"
+                                        }
+                                        onChange={setNotes}
+                                    />
+                                </span>
                             </div>
 
                             <textarea

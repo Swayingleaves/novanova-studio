@@ -6,6 +6,7 @@ import { ArrowLeft, Edit3, ImagePlus, PackageOpen, Plus, Trash2, Users, X } from
 import Link from "@/shared/lib/team-navigation";
 import { reuseOrUploadImage, uploadImage } from "@/features/storage/services/image-storage";
 import { AssetPickerModal } from "@/features/assets/components/asset-picker-modal";
+import { PromptExpandButton } from "@/features/generation/components/prompt-expand-button";
 import { teamStorageKey } from "@/features/team/stores/use-team-store";
 import { listProducts, type Photo, type Product } from "@/services/api/ecommerce";
 import { productsKey, restorePhoto } from "../../ecommerce/product-library";
@@ -312,9 +313,22 @@ export default function ViralClonePersonasPage() {
                                         />
                                     </label>
                                 </div>
-                                <label className="block">
-                                    <span className="text-xs text-[var(--studio-muted)]">外貌与穿搭特征（用于首帧生成一致性约束）</span>
+                                <div>
+                                    <div className="flex items-center justify-between gap-2">
+                                        <label htmlFor="persona-appearance" className="block text-xs text-[var(--studio-muted)]">外貌与穿搭特征（用于首帧生成一致性约束）</label>
+                                        <span className="inline-flex items-center gap-1.5 text-xs text-[var(--studio-muted)]">
+                                            <span>共 {form.appearance.length} 字</span>
+                                            <PromptExpandButton
+                                                title="外貌与穿搭特征"
+                                                value={form.appearance}
+                                                maxLength={500}
+                                                placeholder="例如：齐肩微卷黑发，淡雅日常妆，气质亲和"
+                                                onChange={(next) => setForm({ ...form, appearance: next })}
+                                            />
+                                        </span>
+                                    </div>
                                     <textarea
+                                        id="persona-appearance"
                                         rows={2}
                                         maxLength={500}
                                         value={form.appearance}
@@ -322,7 +336,7 @@ export default function ViralClonePersonasPage() {
                                         placeholder="例如：齐肩微卷黑发，淡雅日常妆，气质亲和"
                                         className="mt-1.5 block w-full rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-3 py-2 text-sm"
                                     />
-                                </label>
+                                </div>
                                 <label className="block">
                                     <span className="text-xs text-[var(--studio-muted)]">口播语气与表达风格</span>
                                     <input
