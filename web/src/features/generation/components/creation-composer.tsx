@@ -70,8 +70,10 @@ export function CreationComposer({
     const { message } = App.useApp();
     const inputRef = useRef<TextAreaRef>(null);
     const referenceInputRef = useRef<ReferencePromptInputHandle>(null);
+    const expandedInputRef = useRef<ReferencePromptInputHandle>(null);
     const focusedValueRef = useRef(false);
     const [promptModalOpen, setPromptModalOpen] = useState(false);
+    const activeReferenceInput = promptModalOpen ? expandedInputRef : referenceInputRef;
     const [styleMenuOpen, setStyleMenuOpenState] = useState(false);
     const [styleQuery, setStyleQuery] = useState("");
     const [styleCommand, setStyleCommand] = useState<{ start: number; end: number } | null>(null);
@@ -93,8 +95,8 @@ export function CreationComposer({
 
     const focusInput = (start = value.length, end = start) => {
         if (imageReferences) {
-            referenceInputRef.current?.focus();
-            referenceInputRef.current?.setSelectionRange(start, end);
+            activeReferenceInput.current?.focus();
+            activeReferenceInput.current?.setSelectionRange(start, end);
         } else {
             const textarea = inputRef.current?.resizableTextArea?.textArea;
             textarea?.focus();
@@ -167,7 +169,7 @@ export function CreationComposer({
         const parsed = parseGenerationStyleMessage(pastedText, availableStyles);
         if (!parsed) return false;
         const textarea = inputRef.current?.resizableTextArea?.textArea;
-        const selection = referenceInputRef.current?.getSelection();
+        const selection = activeReferenceInput.current?.getSelection();
         const start = selection?.start ?? textarea?.selectionStart ?? value.length;
         const end = selection?.end ?? textarea?.selectionEnd ?? start;
         const additions = parsed.styles.filter((style) => !activeStyles.some((selected) => selected.id === style.id));
@@ -485,14 +487,27 @@ export function CreationComposer({
                     </div>
                 }
             >
-                <textarea
-                    value={value}
-                    placeholder={placeholder}
-                    aria-label="提示词内容"
-                    className="thin-scrollbar block h-[65vh] w-full resize-none rounded-xl border border-[var(--studio-line)] bg-[var(--studio-surface)] p-3.5 text-[15px] leading-7 text-[var(--studio-ink)] outline-none transition focus:border-[#2f80ff] focus:ring-2 focus:ring-[#2f80ff]/25"
-                    style={{ whiteSpace: "pre-wrap", overflowWrap: "break-word" }}
-                    onChange={(event) => onChange(event.target.value)}
-                />
+                <div className="h-[65dvh] rounded-xl border border-[var(--studio-line)] bg-[var(--studio-surface)] p-3.5 transition focus-within:border-[var(--studio-primary-line)] focus-within:ring-2 focus-within:ring-[var(--studio-primary-soft)]">
+                    {imageReferences ? (
+                        <ReferencePromptInput
+                            ref={expandedInputRef}
+                            expanded
+                            value={value}
+                            placeholder={placeholder}
+                            images={imageReferences}
+                            onChange={onChange}
+                            onPaste={handlePaste}
+                        />
+                    ) : (
+                        <textarea
+                            value={value}
+                            placeholder={placeholder}
+                            aria-label="提示词内容"
+                            className="thin-scrollbar block size-full resize-none bg-transparent text-[15px] leading-7 text-[var(--studio-ink)] outline-none"
+                            onChange={(event) => onChange(event.target.value)}
+                        />
+                    )}
+                </div>
             </Modal>
         </div>
     );
