@@ -1304,3 +1304,13 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | 表 | 新增字段 | 类型 | 说明 |
 | --- | --- | --- | --- |
 | `canvas_projects` | `revision` | `BIGINT NOT NULL DEFAULT 1` | 画布修订版本号，保存时校验并递增；仅允许更新 `status = 1` 且 `revision` 匹配的记录，防止多窗口旧内容覆盖与已删除画布迟到保存复活 |
+
+
+## 爆款复刻工作台（企业版 V160 / 社区版 V161）
+
+- `viral_clone_tools` 以 `tool_key` 为主键，维护 5 个复刻模式（`singleShot`、`multiShot`、`characterSwap`、`productPromo`、`talkingHead`）的启用状态、分析/生图/生视频模型限制、原视频时长与镜头上限、系统指令与效果模板列表，更新使用 `version` 乐观锁。
+- `viral_clone_personas` 以 `persona_id` 为主键，按 `(team_id, user_id, updated_at DESC, persona_id DESC)` 维护用户的专属爆款角色档案（角色名称、性别、外貌特征、口播风格与参考图存储键），修改与删除校验 `version`。
+- `viral_clone_jobs` 以 `id` 为主键，通过 `(team_id, user_id, request_id)` 防止重复提交，保存 `storage_id_snapshot` 供后台队列恢复团队存储作用域；维护工作流状态机（`pending`/`analyzing`/`waitingScript`/`generatingFrames`/`waitingFrames`/`generatingVideos`/`composing`/`success`/`failed`/`canceled`）、检查点开关 `pause_at_checkpoints`、音频策略 `audio_strategy`、输入快照 `inputs`、分析汇总 `analysis_summary`、成片结果 `result_data` 与执行租约 `lease_expires_at`。
+- `viral_clone_shots` 以 `(job_id, shot_index)` 为复合主键，保存原视频镜头时间区间、抽帧图 `source_frame_key`、原片段 `source_clip_key`、脚本提示词 `script_data`、首帧替换图结果与重试次数、单镜视频结果与生成轨模式，支持断点续跑与单镜重生成后重新合片。
+- 积分流水表 `user_credit_transactions` 的生成来源约束 `ck_user_credit_transactions_generation_source` 新增 `viralClone`。
+- 爆款复刻模板示意图回填（企业版 V161 / 社区版 V162）：为 12 个内置模板补充站内 `.webp` 示意图封面地址，已由管理员自定义上传的封面保留不变。

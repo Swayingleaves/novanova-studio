@@ -48,7 +48,7 @@ export function TemplateGallery({ templates, selected, onSelect }: {
                 className="group min-w-0 rounded-xl border border-[var(--studio-line)] bg-[var(--studio-surface)] p-1.5 text-left hover:border-[var(--studio-line-strong)] aria-pressed:border-[var(--studio-action)]">
                 {item.coverUrl && <div className="relative">
                     <img loading="lazy" className="aspect-[8/5] w-full rounded-lg object-cover" alt="" src={item.coverUrl} />
-                    {item.coverUrl.startsWith("/ecommerce/templates/") && <span className="absolute bottom-1 left-1 rounded bg-[var(--studio-panel)] px-1.5 text-xs">示意图</span>}
+                    {(item.coverUrl.startsWith("/ecommerce/templates/") || item.coverUrl.startsWith("/viral-clone/templates/")) && <span className="absolute bottom-1 left-1 rounded bg-[var(--studio-panel)] px-1.5 text-xs">示意图</span>}
                     {item.key === selected && <Check className="absolute right-1.5 bottom-1.5 rounded-full bg-[var(--studio-action)] p-1 text-[var(--studio-action-foreground)]" size={22} />}
                 </div>}
                 <strong className="studio-title mx-1 mt-2 block truncate text-sm">{item.name}</strong>

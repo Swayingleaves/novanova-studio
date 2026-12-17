@@ -37,13 +37,13 @@ test("隐藏部分菜单并重排顺序后只展示启用菜单且严格遵循 s
     const userTools = resolveVisibleNavigationTools(configs, false);
     assert.deepEqual(
         userTools.map((tool) => tool.slug),
-        ["assets", "prompts", "image", "canvas", "script", "skill-market", "ecommerce", "plugin"],
+        ["assets", "prompts", "image", "canvas", "script", "skill-market", "ecommerce", "viral-clone", "plugin"],
     );
 
     const adminTools = resolveVisibleNavigationTools(configs, true);
     assert.deepEqual(
         adminTools.map((tool) => tool.slug),
-        ["assets", "prompts", "image", "canvas", "script", "skill-market", "ecommerce", "plugin", "admin/system"],
+        ["assets", "prompts", "image", "canvas", "script", "skill-market", "ecommerce", "viral-clone", "plugin", "admin/system"],
     );
 });
 

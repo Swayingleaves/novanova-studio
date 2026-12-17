@@ -1,0 +1,861 @@
+package com.novanovastudio.service;
+
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.ai.AiHttpClient;
+import com.novanovastudio.ai.AiTaskSources;
+import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.ai.VideoAudioSupport;
+import com.novanovastudio.ai.VideoGenerationMode;
+import com.novanovastudio.common.BusinessException;
+import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.config.NovanovaProperties;
+import com.novanovastudio.dto.AiTaskDtos;
+import com.novanovastudio.dto.AiTaskDtos.AiGenerationTaskResponse;
+import com.novanovastudio.dto.AiTaskDtos.AiTaskMediaReference;
+import com.novanovastudio.dto.AiTaskDtos.CreateAiTaskRequest;
+import com.novanovastudio.dto.PersistenceDtos;
+import com.novanovastudio.dto.ViralCloneDtos.AnalysisSummary;
+import com.novanovastudio.dto.ViralCloneDtos.CloneInput;
+import com.novanovastudio.dto.ViralCloneDtos.PersonaProfile;
+import com.novanovastudio.dto.ViralCloneDtos.ResultData;
+import com.novanovastudio.dto.ViralCloneDtos.ShotScriptData;
+import com.novanovastudio.dto.ViralCloneDtos.Template;
+import com.novanovastudio.dto.ViralCloneDtos.Tool;
+import com.novanovastudio.repository.ViralCloneRepository;
+import com.novanovastudio.repository.ViralCloneRepository.JobRow;
+import com.novanovastudio.repository.ViralCloneRepository.ShotRow;
+import com.novanovastudio.storage.MediaAccessService;
+import com.novanovastudio.storage.VideoCoverExtractor;
+import com.novanovastudio.task.ViralCloneMediaProcessor;
+import com.novanovastudio.task.ViralCloneMediaProcessor.ComposeResult;
+import com.novanovastudio.task.ViralCloneMediaProcessor.ExtractedShot;
+import com.novanovastudio.task.ViralCloneMediaProcessor.VideoProbe;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
+
+/**
+ * 爆款复刻后台工作流执行器：串联视频拆解、首帧实景定妆、智能双轨视频生成及 FFmpeg 合片。
+ *
+ * @author   zhenglin.cn.cq@gmail.com
+ * @date     2026-12-17 16:40:00
+ */
+@Component
+@RequiredArgsConstructor
+@Slf4j
+public class ViralCloneWorkflowRunner {
+
+    private static final int LEASE_SECONDS = 300;
+    private static final long MAX_VIDEO_BYTES = 500L * 1024 * 1024;
+    private static final Set<String> TERMINAL_TASK_STATUSES = Set.of("success", "failed", "canceled");
+
+    private final TeamTaskScopeService teamTaskScopeService;
+    private final ViralCloneRepository repository;
+    private final AiTaskService aiTaskService;
+    private final PersistenceService persistenceService;
+    private final AiHttpClient aiHttpClient;
+    private final ViralCloneMediaProcessor mediaProcessor;
+    private final NovanovaProperties properties;
+
+    /**
+     * 在持久化作用域内认领并推进爆款复刻任务直到结束或人工检查点。
+     *
+     * @param jobId String 任务标识
+     * @return Mono<Void> 执行完成信号
+     */
+    public Mono<Void> process(String jobId) {
+        return teamTaskScopeService.execute("viral_clone_jobs", jobId, () -> runInScope(jobId));
+    }
+
+    private Mono<Void> runInScope(String jobId) {
+        return repository.claimJob(jobId, LEASE_SECONDS)
+                .flatMap(claimed -> {
+                    if (!Boolean.TRUE.equals(claimed)) {
+                        return Mono.empty();
+                    }
+                    Disposable renewer = Flux.interval(Duration.ofSeconds(30))
+                            .flatMap(ignored -> repository.renewLease(jobId, LEASE_SECONDS))
+                            .subscribe(ignored -> {}, err -> log.warn("爆款复刻任务租约续期失败: jobId={}", jobId, err));
+                    return executePipeline(jobId)
+                            .onErrorResume(error -> handlePipelineError(jobId, error))
+                            .doFinally(signal -> renewer.dispose());
+                });
+    }
+
+    private Mono<Void> executePipeline(String jobId) {
+        return repository.findJob(jobId).flatMap(job -> {
+            if (isInactive(job.status())) {
+                return Mono.empty();
+            }
+            return repository.tool(job.toolKey())
+                    .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "复刻模式配置不存在")))
+                    .flatMap(tool -> repository.listShots(jobId).collectList()
+                            .flatMap(shots -> advanceFromState(job, tool, shots)));
+        });
+    }
+
+    private Mono<Void> advanceFromState(JobRow job, Tool tool, List<ShotRow> shots) {
+        if (isInactive(job.status())) {
+            return Mono.empty();
+        }
+        if ("pending".equals(job.status()) || "analyzing".equals(job.status())) {
+            if (shots.isEmpty()) {
+                return runAnalysisStage(job, tool);
+            }
+            // 若镜头已存在，按是否开启暂停节点直接进入后续阶段。
+            String next = job.pauseAtCheckpoints() ? "waitingScript" : "generatingFrames";
+            int progress = job.pauseAtCheckpoints() ? 30 : 35;
+            return repository.updateJobState(job.id(), next, progress, "", job.pauseAtCheckpoints())
+                    .then(job.pauseAtCheckpoints() ? Mono.empty() : executePipeline(job.id()));
+        }
+        if ("generatingFrames".equals(job.status())) {
+            return runFramesStage(job, tool, shots);
+        }
+        if ("generatingVideos".equals(job.status())) {
+            return runVideosStage(job, tool, shots);
+        }
+        if ("composing".equals(job.status())) {
+            return runComposeStage(job, shots);
+        }
+        return Mono.empty();
+    }
+
+    private Mono<Void> runAnalysisStage(JobRow job, Tool tool) {
+        CloneInput input = job.inputs();
+        String videoModel = firstNonEmpty(input.videoModel(), tool.settings().defaultVideoModel());
+        String analysisModel = firstNonEmpty(tool.settings().analysisModel(), "");
+        return repository.updateJobState(job.id(), "analyzing", 10, "", false)
+                .then(aiTaskService.resolveVideoCloneModelProfile(videoModel, input.resolution()))
+                .flatMap(videoProfile -> persistenceService.getMediaInfoForUser(
+                                job.userId(), input.sourceVideoKey(), MediaAccessService.Purpose.THIRD_PARTY)
+                        .flatMap(sourceMedia -> Mono.usingWhen(
+                                Mono.fromCallable(() -> Files.createTempDirectory("novanova-vc-analyze-"))
+                                        .subscribeOn(Schedulers.boundedElastic()),
+                                dir -> {
+                                    Path sourcePath = dir.resolve("source" + extensionFromMime(sourceMedia.mimeType()));
+                                    return aiHttpClient.downloadRemoteMediaToFile(
+                                                    sourceMedia.url(), sourceMedia.mimeType(), sourcePath, MAX_VIDEO_BYTES)
+                                            .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, "原视频下载失败")))
+                                            .flatMap(ignored -> Mono.fromCallable(() -> {
+                                                VideoProbe probe = mediaProcessor.probe(sourcePath);
+                                                int maxDuration = Math.max(5, tool.settings().maxDurationSeconds());
+                                                if (probe.durationMs() > (maxDuration + 1L) * 1000L) {
+                                                    throw new BusinessException(ErrorCode.PARAM_INVALID,
+                                                            "原视频时长超出当前模式上限（" + maxDuration + " 秒），请裁剪或切换多镜头模式");
+                                                }
+                                                boolean multiShot = tool.settings().maxShots() > 1 && probe.durationMs() > 6000L;
+                                                List<ExtractedShot> extracted = mediaProcessor.segmentAndExtract(
+                                                        sourcePath, probe, multiShot, tool.settings().maxShots(),
+                                                        videoProfile.supportsReferenceToVideo(), dir);
+                                                return new AnalysisPreparation(probe, extracted);
+                                            }).subscribeOn(Schedulers.boundedElastic()))
+                                            .flatMap(prep -> storeExtractedAndAnalyze(job, tool, prep, analysisModel));
+                                },
+                                dir -> Mono.fromRunnable(() -> deleteDir(dir)).subscribeOn(Schedulers.boundedElastic()),
+                                (dir, err) -> Mono.fromRunnable(() -> deleteDir(dir)).subscribeOn(Schedulers.boundedElastic()),
+                                dir -> Mono.fromRunnable(() -> deleteDir(dir)).subscribeOn(Schedulers.boundedElastic())
+                        )));
+    }
+
+    private record AnalysisPreparation(VideoProbe probe, List<ExtractedShot> shots) {}
+
+    private record StoredShotAsset(ExtractedShot shot, PersistenceDtos.UploadedMediaResponse frameMedia,
+                                   PersistenceDtos.UploadedMediaResponse clipMedia) {}
+
+    private Mono<Void> storeExtractedAndAnalyze(JobRow job, Tool tool, AnalysisPreparation prep, String analysisModel) {
+        return Flux.fromIterable(prep.shots())
+                .concatMap(shot -> storeShotAssets(job.userId(), shot))
+                .collectList()
+                .flatMap(storedShots -> {
+                    List<AiTaskMediaReference> frameRefs = storedShots.stream()
+                            .map(item -> new AiTaskMediaReference(
+                                    "shot-" + item.shot().shotIndex(),
+                                    "镜头" + item.shot().shotIndex() + "首帧",
+                                    item.frameMedia().mimeType(),
+                                    item.frameMedia().storageKey(),
+                                    item.frameMedia().url()))
+                            .toList();
+                    String prompt = buildAnalysisPrompt(job, tool, prep.probe(), storedShots);
+                    CreateAiTaskRequest req = new CreateAiTaskRequest(
+                            AiTaskTypes.TEXT, prompt, analysisModel, Map.of(),
+                            frameRefs, List.of(), AiTaskSources.VIRAL_CLONE);
+                    return checkNotCanceled(job.id())
+                            .then(aiTaskService.createTaskForUser(job.userId(), req,
+                                    task -> repository.updateAnalysisTaskId(job.id(), task.id()).then()))
+                            .flatMap(task -> waitTaskCompletion(job.id(), job.userId(), task.id()))
+                            .flatMap(doneTask -> {
+                                String rawText = extractTextResult(doneTask.resultData());
+                                ParsedAnalysis parsed = parseAnalysisJson(rawText, storedShots, job.inputs());
+                                List<ShotRow> rows = buildShotRows(job.id(), storedShots, parsed.scripts());
+                                String nextStatus = job.pauseAtCheckpoints() ? "waitingScript" : "generatingFrames";
+                                int progress = job.pauseAtCheckpoints() ? 30 : 35;
+                                return repository.replaceShots(job.id(), rows)
+                                        .then(repository.updateJobAnalysis(
+                                                job.id(), parsed.summary(), nextStatus, progress, job.pauseAtCheckpoints()))
+                                        .then(job.pauseAtCheckpoints() ? Mono.empty() : executePipeline(job.id()));
+                            });
+                });
+    }
+
+    private Mono<StoredShotAsset> storeShotAssets(long userId, ExtractedShot shot) {
+        Mono<PersistenceDtos.UploadedMediaResponse> frameMono = persistenceService.storeGeneratedMediaFileForUser(
+                userId, "image", "shot-frame-" + shot.shotIndex() + ".jpg", "image/jpeg",
+                shot.frameFile(), null, null, null);
+        Mono<PersistenceDtos.UploadedMediaResponse> clipMono = shot.clipFile() == null
+                ? Mono.empty()
+                : persistenceService.storeGeneratedMediaFileForUser(
+                        userId, "video", "shot-clip-" + shot.shotIndex() + ".mp4", "video/mp4",
+                        shot.clipFile(), null, null, shot.endMs() - shot.startMs());
+        return frameMono.flatMap(frame -> clipMono
+                .map(clip -> new StoredShotAsset(shot, frame, clip))
+                .defaultIfEmpty(new StoredShotAsset(shot, frame, null)));
+    }
+
+    private Mono<Void> runFramesStage(JobRow job, Tool tool, List<ShotRow> shots) {
+        CloneInput input = job.inputs();
+        String imageModel = firstNonEmpty(input.imageModel(), tool.settings().defaultImageModel());
+        Template template = findTemplate(tool, input.templateKey());
+
+        return resolveCharacterAndProductRefs(job.userId(), input)
+                .flatMap(extraRefs -> resolveAspectRatio(job.userId(), input.sourceVideoKey(), input.aspectRatio())
+                        .flatMap(aspectRatio -> Flux.fromIterable(shots)
+                                .concatMap(shot -> {
+                                    if (StringUtils.hasText(shot.frameStorageKey())) {
+                                        return Mono.empty();
+                                    }
+                                    return generateSingleShotFrame(job, tool, template, shot, extraRefs, imageModel, aspectRatio)
+                                            .then(updateFrameStageProgress(job.id(), shots.size()));
+                                })
+                                .then()))
+                .then(checkNotCanceled(job.id()))
+                .then(Mono.defer(() -> {
+                    String next = job.pauseAtCheckpoints() ? "waitingFrames" : "generatingVideos";
+                    int progress = job.pauseAtCheckpoints() ? 60 : 65;
+                    return repository.updateJobState(job.id(), next, progress, "", job.pauseAtCheckpoints())
+                            .then(job.pauseAtCheckpoints() ? Mono.empty() : executePipeline(job.id()));
+                }));
+    }
+
+    private Mono<Void> generateSingleShotFrame(JobRow job, Tool tool, Template template, ShotRow shot,
+                                               List<AiTaskMediaReference> extraRefs, String imageModel,
+                                               String aspectRatio) {
+        return checkNotCanceled(job.id())
+                .then(toImageReference(job.userId(), shot.sourceFrameKey(), "原镜头首帧"))
+                .flatMap(sourceFrameRef -> {
+                    List<AiTaskMediaReference> refs = new ArrayList<>();
+                    refs.add(sourceFrameRef);
+                    refs.addAll(extraRefs);
+
+                    StringBuilder prompt = new StringBuilder();
+                    prompt.append(tool.settings().instruction()).append('\n');
+                    if (template != null && StringUtils.hasText(template.instruction())) {
+                        prompt.append(template.instruction()).append('\n');
+                    }
+                    prompt.append("图1为原参考视频第 ").append(shot.shotIndex()).append(" 镜头首帧画面。");
+                    if (!job.inputs().characterKeys().isEmpty()) {
+                        prompt.append("请将画面人物外貌替换为后续人物参考图中的角色，保持原镜头构图、光影和动作姿态。");
+                    }
+                    if (!job.inputs().productKeys().isEmpty()) {
+                        prompt.append("请准确保留替换商品参考图中的商品外观与标签细节。");
+                    }
+                    if (job.inputs().personaSnapshot() != null) {
+                        PersonaProfile p = job.inputs().personaSnapshot();
+                        prompt.append("角色设定：").append(safeText(p.name())).append("，")
+                                .append(safeText(p.appearance())).append("。");
+                    }
+                    if (shot.scriptData() != null && StringUtils.hasText(shot.scriptData().imagePrompt())) {
+                        prompt.append("\n镜头首帧描述：").append(shot.scriptData().imagePrompt());
+                    }
+                    if (StringUtils.hasText(job.inputs().notes())) {
+                        prompt.append("\n用户要求：").append(job.inputs().notes());
+                    }
+
+                    String imgQuality = firstNonEmpty(job.inputs().imageQuality(), "medium");
+                    String imgResolution = firstNonEmpty(job.inputs().imageResolution(), "2K");
+                    CreateAiTaskRequest req = new CreateAiTaskRequest(
+                            AiTaskTypes.IMAGE, prompt.toString(), imageModel,
+                            Map.of("size", aspectRatio, "count", 1, "quality", imgQuality, "resolution", imgResolution),
+                            refs, List.of(), AiTaskSources.VIRAL_CLONE);
+                    return aiTaskService.createTaskForUser(job.userId(), req,
+                                    task -> repository.updateShotFrameTask(job.id(), shot.shotIndex(), task.id(), "frameRunning").then())
+                            .flatMap(task -> waitTaskCompletion(job.id(), job.userId(), task.id()))
+                            .flatMap(done -> {
+                                String frameKey = extractStorageKey(done.resultData());
+                                if (!StringUtils.hasText(frameKey)) {
+                                    return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
+                                            "镜头 " + shot.shotIndex() + " 首帧生图未返回有效图片"));
+                                }
+                                return repository.updateShotFrameResult(
+                                        job.id(), shot.shotIndex(), frameKey, "frameReady", "").then();
+                            });
+                });
+    }
+
+    private Mono<Void> runVideosStage(JobRow job, Tool tool, List<ShotRow> shots) {
+        CloneInput input = job.inputs();
+        String videoModel = firstNonEmpty(input.videoModel(), tool.settings().defaultVideoModel());
+        Template template = findTemplate(tool, input.templateKey());
+
+        return aiTaskService.resolveVideoCloneModelProfile(videoModel, input.resolution())
+                .flatMap(profile -> resolveCharacterAndProductRefs(job.userId(), input)
+                        .flatMap(extraRefs -> resolveAspectRatio(job.userId(), input.sourceVideoKey(), input.aspectRatio())
+                                .flatMap(sourceRatio -> Flux.fromIterable(shots)
+                                        .concatMap(shot -> {
+                                            if (StringUtils.hasText(shot.videoStorageKey())) {
+                                                return Mono.empty();
+                                            }
+                                            return generateSingleShotVideo(job, tool, template, shot, extraRefs, profile, sourceRatio)
+                                                    .then(updateVideoStageProgress(job.id(), shots.size()));
+                                        })
+                                        .then())))
+                .then(checkNotCanceled(job.id()))
+                .then(repository.updateJobState(job.id(), "composing", 90, "", false))
+                .then(executePipeline(job.id()));
+    }
+
+    private Mono<Void> generateSingleShotVideo(JobRow job, Tool tool, Template template, ShotRow shot,
+                                               List<AiTaskMediaReference> extraRefs,
+                                               AiTaskService.VideoCloneModelProfile profile, String sourceRatio) {
+        if (!StringUtils.hasText(shot.frameStorageKey())) {
+            return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
+                    "镜头 " + shot.shotIndex() + " 缺少首帧实景图"));
+        }
+        boolean useReferenceTrack = profile.supportsReferenceToVideo() && StringUtils.hasText(shot.sourceClipKey());
+        String mode = useReferenceTrack ? VideoGenerationMode.REFERENCE_TO_VIDEO : VideoGenerationMode.IMAGE_TO_VIDEO;
+        int minSec = useReferenceTrack ? profile.referenceMinSeconds() : profile.imageMinSeconds();
+        int maxSec = useReferenceTrack ? profile.referenceMaxSeconds() : profile.imageMaxSeconds();
+        int seconds = Math.max(minSec, Math.min(maxSec, shot.durationSeconds()));
+        List<String> allowedRatios = useReferenceTrack ? profile.referenceAspectRatios() : profile.imageAspectRatios();
+        String ratio = pickAllowedAspectRatio(sourceRatio, allowedRatios);
+        String audioOutput = useReferenceTrack ? profile.referenceAudioOutput() : profile.imageAudioOutput();
+
+        return checkNotCanceled(job.id())
+                .then(toImageReference(job.userId(), shot.frameStorageKey(), "first_frame"))
+                .flatMap(frameRef -> {
+                    List<AiTaskMediaReference> imageRefs = new ArrayList<>();
+                    imageRefs.add(new AiTaskMediaReference(
+                            frameRef.id(), frameRef.name(), frameRef.mimeType(), frameRef.storageKey(), frameRef.url(),
+                            VideoGenerationMode.IMAGE_TO_VIDEO.equals(mode) ? "first_frame" : "reference_image"));
+                    if (useReferenceTrack) {
+                        int room = Math.max(0, profile.referenceMaxImages() - 1);
+                        for (int i = 0; i < Math.min(room, extraRefs.size()); i++) {
+                            AiTaskMediaReference extra = extraRefs.get(i);
+                            imageRefs.add(new AiTaskMediaReference(
+                                    extra.id(), extra.name(), extra.mimeType(), extra.storageKey(), extra.url(), "reference_image"));
+                        }
+                    }
+
+                    Mono<List<AiTaskMediaReference>> videoRefsMono = useReferenceTrack
+                            ? toVideoReference(job.userId(), shot.sourceClipKey(), "原镜头动作参考视频").map(List::of)
+                            : Mono.just(List.of());
+
+                    return videoRefsMono.flatMap(videoRefs -> {
+                        StringBuilder prompt = new StringBuilder();
+                        prompt.append(tool.settings().instruction()).append('\n');
+                        if (template != null && StringUtils.hasText(template.instruction())) {
+                            prompt.append(template.instruction()).append('\n');
+                        }
+                        if (shot.scriptData() != null) {
+                            if (StringUtils.hasText(shot.scriptData().videoPrompt())) {
+                                prompt.append(shot.scriptData().videoPrompt());
+                            } else if (StringUtils.hasText(shot.scriptData().actionDescription())) {
+                                prompt.append(shot.scriptData().actionDescription());
+                            }
+                            if ("native".equals(job.audioStrategy()) && StringUtils.hasText(shot.scriptData().dialogue())) {
+                                prompt.append("\n人物口播台词：").append(shot.scriptData().dialogue());
+                            }
+                        }
+                        if (StringUtils.hasText(job.inputs().notes())) {
+                            prompt.append("\n补充要求：").append(job.inputs().notes());
+                        }
+
+                        Map<String, Object> params = new LinkedHashMap<>();
+                        params.put("size", ratio);
+                        params.put("resolution", profile.resolvedResolution());
+                        params.put("seconds", String.valueOf(seconds));
+                        params.put("quality", qualityFromResolution(profile.resolvedResolution()));
+                        if (VideoAudioSupport.SWITCHABLE.equals(audioOutput)) {
+                            params.put(VideoAudioSupport.PARAMETER, "native".equals(job.audioStrategy()));
+                        }
+
+                        CreateAiTaskRequest req = new CreateAiTaskRequest(
+                                AiTaskTypes.VIDEO, prompt.toString(), profile.model(), params,
+                                imageRefs, videoRefs, AiTaskSources.VIRAL_CLONE,
+                                null, null, mode, List.of());
+                        return aiTaskService.createTaskForUser(job.userId(), req,
+                                        task -> repository.updateShotVideoTask(
+                                                job.id(), shot.shotIndex(), task.id(), mode, "videoRunning").then())
+                                .flatMap(task -> waitTaskCompletion(job.id(), job.userId(), task.id()))
+                                .flatMap(done -> {
+                                    String videoKey = extractStorageKey(done.resultData());
+                                    if (!StringUtils.hasText(videoKey)) {
+                                        return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
+                                                "镜头 " + shot.shotIndex() + " 未返回生成视频"));
+                                    }
+                                    return repository.updateShotVideoResult(
+                                            job.id(), shot.shotIndex(), videoKey, mode, "success", "").then();
+                                });
+                    });
+                });
+    }
+
+    private Mono<Void> runComposeStage(JobRow job, List<ShotRow> shots) {
+        if (shots.isEmpty() || shots.stream().anyMatch(s -> !StringUtils.hasText(s.videoStorageKey()))) {
+            return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "存在未完成视频生成的镜头，无法合片"));
+        }
+        List<ShotRow> ordered = shots.stream().sorted(Comparator.comparingInt(ShotRow::shotIndex)).toList();
+        return checkNotCanceled(job.id())
+                .then(Mono.usingWhen(
+                        Mono.fromCallable(() -> Files.createTempDirectory("novanova-vc-compose-"))
+                                .subscribeOn(Schedulers.boundedElastic()),
+                        dir -> downloadShotVideosAndCompose(job, ordered, dir),
+                        dir -> Mono.fromRunnable(() -> deleteDir(dir)).subscribeOn(Schedulers.boundedElastic()),
+                        (dir, err) -> Mono.fromRunnable(() -> deleteDir(dir)).subscribeOn(Schedulers.boundedElastic()),
+                        dir -> Mono.fromRunnable(() -> deleteDir(dir)).subscribeOn(Schedulers.boundedElastic())
+                ));
+    }
+
+    private Mono<Void> downloadShotVideosAndCompose(JobRow job, List<ShotRow> ordered, Path dir) {
+        Mono<List<Path>> shotsMono = Flux.fromIterable(ordered)
+                .concatMap(shot -> downloadUserMedia(
+                        job.userId(), shot.videoStorageKey(), dir.resolve("shot-" + shot.shotIndex() + ".mp4")))
+                .collectList();
+        Mono<Path> sourceAudioMono = "keepSource".equals(job.audioStrategy())
+                ? downloadUserMedia(job.userId(), job.inputs().sourceVideoKey(), dir.resolve("source-audio.mp4"))
+                : Mono.empty();
+
+        return shotsMono.flatMap(shotPaths -> sourceAudioMono
+                .map(src -> new ComposeInputs(shotPaths, src))
+                .defaultIfEmpty(new ComposeInputs(shotPaths, null))
+                .flatMap(inputs -> Mono.fromCallable(() -> {
+                            Path out = dir.resolve("viral-clone-final.mp4");
+                            ComposeResult composed = mediaProcessor.composeFinalVideo(
+                                    inputs.shotPaths(), inputs.sourceVideo(), job.audioStrategy(), out);
+                            String ffmpegExec = properties.getAi().getVideoComposition().getFfmpegExecutable();
+                            byte[] coverBytes = VideoCoverExtractor.extract(out, ffmpegExec, VideoCoverExtractor.SHARE_EDGE);
+                            return new ComposedArtifact(out, composed, coverBytes);
+                        }).subscribeOn(Schedulers.boundedElastic()))
+                .flatMap(artifact -> {
+                    Mono<PersistenceDtos.UploadedMediaResponse> videoSave = persistenceService.storeGeneratedMediaFileForUser(
+                            job.userId(), "video", "viral-clone-" + job.id() + ".mp4", "video/mp4",
+                            artifact.outputFile(), artifact.composed().width(), artifact.composed().height(),
+                            (int) artifact.composed().durationMs());
+                    Mono<String> coverSave = artifact.coverBytes() == null
+                            ? Mono.just("")
+                            : persistenceService.storeGeneratedMediaForUser(
+                                    job.userId(), "image", "viral-clone-cover-" + job.id() + ".jpg", "image/jpeg",
+                                    artifact.coverBytes(), null, null, null)
+                                    .map(PersistenceDtos.UploadedMediaResponse::storageKey);
+                    return Mono.zip(videoSave, coverSave).flatMap(pair -> {
+                        String primaryTrack = ordered.stream()
+                                .map(ShotRow::videoMode)
+                                .filter(StringUtils::hasText)
+                                .findFirst()
+                                .orElse(VideoGenerationMode.IMAGE_TO_VIDEO);
+                        ResultData resultData = new ResultData(
+                                pair.getT1().storageKey(),
+                                null,
+                                artifact.composed().width(),
+                                artifact.composed().height(),
+                                artifact.composed().durationMs(),
+                                StringUtils.hasText(pair.getT2()) ? pair.getT2() : null,
+                                null,
+                                primaryTrack,
+                                job.audioStrategy());
+                        return repository.updateJobSuccess(job.id(), resultData).then();
+                    });
+                }));
+    }
+
+    private record ComposeInputs(List<Path> shotPaths, Path sourceVideo) {}
+
+    private record ComposedArtifact(Path outputFile, ComposeResult composed, byte[] coverBytes) {}
+
+    private Mono<Path> downloadUserMedia(long userId, String storageKey, Path targetPath) {
+        return persistenceService.getMediaInfoForUser(userId, storageKey, MediaAccessService.Purpose.THIRD_PARTY)
+                .flatMap(media -> aiHttpClient.downloadRemoteMediaToFile(media.url(), media.mimeType(), targetPath, MAX_VIDEO_BYTES))
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, "下载媒体文件失败: " + storageKey)))
+                .thenReturn(targetPath);
+    }
+
+    private static final class JobCanceledException extends RuntimeException {
+        private JobCanceledException(String message) {
+            super(message);
+        }
+    }
+
+    private Mono<AiGenerationTaskResponse> waitTaskCompletion(String jobId, long userId, String taskId) {
+        return checkNotCanceled(jobId)
+                .then(aiTaskService.getTaskForUser(userId, taskId))
+                .flatMap(current -> {
+                    if (TERMINAL_TASK_STATUSES.contains(current.status())) {
+                        return Mono.just(current);
+                    }
+                    Flux<AiGenerationTaskResponse> events = aiTaskService.watchTask(taskId);
+                    Flux<AiGenerationTaskResponse> polling = Flux.interval(Duration.ofSeconds(3))
+                            .flatMap(ignored -> checkNotCanceled(jobId)
+                                    .then(aiTaskService.getTaskForUser(userId, taskId))
+                                    .onErrorResume(JobCanceledException.class, ex -> aiTaskService.cancelTaskForUser(userId, taskId, false)
+                                            .onErrorResume(ignoredErr -> Mono.empty())
+                                            .then(Mono.error(ex))));
+                    return Flux.merge(events, polling)
+                            .filter(task -> TERMINAL_TASK_STATUSES.contains(task.status()))
+                            .next();
+                })
+                .flatMap(done -> {
+                    if ("success".equals(done.status())) {
+                        return Mono.just(done);
+                    }
+                    if ("canceled".equals(done.status())) {
+                        return Mono.error(new JobCanceledException("子任务已取消"));
+                    }
+                    String err = StringUtils.hasText(done.errorMessage()) ? done.errorMessage() : "子任务执行失败";
+                    return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, err));
+                });
+    }
+
+    private Mono<Void> checkNotCanceled(String jobId) {
+        return repository.findJob(jobId)
+                .flatMap(job -> "canceled".equals(job.status())
+                        ? Mono.error(new JobCanceledException("爆款复刻任务已取消"))
+                        : Mono.empty());
+    }
+
+    private Mono<Void> handlePipelineError(String jobId, Throwable error) {
+        if (error instanceof JobCanceledException) {
+            log.info("爆款复刻任务已中止（取消）: jobId={}", jobId);
+            return repository.updateJobState(jobId, "canceled", 0, "", true).then();
+        }
+        String msg = StringUtils.hasText(error.getMessage()) ? error.getMessage() : "爆款复刻执行失败";
+        if (msg.length() > 500) {
+            msg = msg.substring(0, 500);
+        }
+        log.error("爆款复刻工作流执行失败: jobId={}, reason={}", jobId, msg, error);
+        return repository.updateJobState(jobId, "failed", 0, msg, true).then();
+    }
+
+    private Mono<Void> updateFrameStageProgress(String jobId, int totalShots) {
+        if (totalShots <= 0) return Mono.empty();
+        return repository.listShots(jobId).collectList()
+                .flatMap(shots -> {
+                    long ready = shots.stream().filter(s -> StringUtils.hasText(s.frameStorageKey())).count();
+                    int progress = 35 + (int) Math.round(ready * 25.0 / totalShots);
+                    return repository.updateJobState(jobId, "generatingFrames", Math.min(60, progress), "", false).then();
+                });
+    }
+
+    private Mono<Void> updateVideoStageProgress(String jobId, int totalShots) {
+        if (totalShots <= 0) return Mono.empty();
+        return repository.listShots(jobId).collectList()
+                .flatMap(shots -> {
+                    long ready = shots.stream().filter(s -> StringUtils.hasText(s.videoStorageKey())).count();
+                    int progress = 65 + (int) Math.round(ready * 25.0 / totalShots);
+                    return repository.updateJobState(jobId, "generatingVideos", Math.min(89, progress), "", false).then();
+                });
+    }
+
+    private Mono<List<AiTaskMediaReference>> resolveCharacterAndProductRefs(long userId, CloneInput input) {
+        List<Mono<AiTaskMediaReference>> list = new ArrayList<>();
+        if (input.characterKeys() != null) {
+            for (int i = 0; i < input.characterKeys().size(); i++) {
+                list.add(toImageReference(userId, input.characterKeys().get(i), "替换人物参考图" + (i + 1)));
+            }
+        }
+        if (input.productKeys() != null) {
+            for (int i = 0; i < input.productKeys().size(); i++) {
+                list.add(toImageReference(userId, input.productKeys().get(i), "替换商品参考图" + (i + 1)));
+            }
+        }
+        return Flux.concat(list).collectList();
+    }
+
+    private Mono<AiTaskMediaReference> toImageReference(long userId, String storageKey, String role) {
+        return persistenceService.getMediaInfoForUser(userId, storageKey, MediaAccessService.Purpose.THIRD_PARTY)
+                .map(media -> new AiTaskMediaReference(storageKey, role, firstNonEmpty(media.mimeType(), "image/png"), storageKey, media.url()));
+    }
+
+    private Mono<AiTaskMediaReference> toVideoReference(long userId, String storageKey, String role) {
+        return persistenceService.getMediaInfoForUser(userId, storageKey, MediaAccessService.Purpose.THIRD_PARTY)
+                .map(media -> new AiTaskMediaReference(storageKey, role, firstNonEmpty(media.mimeType(), "video/mp4"), storageKey, media.url()));
+    }
+
+    private Mono<String> resolveAspectRatio(long userId, String sourceVideoKey, String requestedRatio) {
+        if (StringUtils.hasText(requestedRatio) && !"auto".equals(requestedRatio)) {
+            return Mono.just(requestedRatio);
+        }
+        return persistenceService.getMediaInfoForUser(userId, sourceVideoKey, MediaAccessService.Purpose.THIRD_PARTY)
+                .map(media -> {
+                    Integer w = media.width();
+                    Integer h = media.height();
+                    if (w == null || h == null || w <= 0 || h <= 0) {
+                        return "9:16";
+                    }
+                    double r = (double) w / h;
+                    if (r >= 1.6) return "16:9";
+                    if (r >= 1.15) return "4:3";
+                    if (r >= 0.85) return "1:1";
+                    if (r >= 0.65) return "3:4";
+                    return "9:16";
+                })
+                .onErrorReturn("9:16");
+    }
+
+    private static String pickAllowedAspectRatio(String ratio, List<String> allowed) {
+        if (allowed == null || allowed.isEmpty() || allowed.contains(ratio)) {
+            return ratio;
+        }
+        if (allowed.contains("auto")) {
+            return "auto";
+        }
+        return allowed.getFirst();
+    }
+
+    private static String buildAnalysisPrompt(JobRow job, Tool tool, VideoProbe probe, List<StoredShotAsset> shots) {
+        CloneInput input = job.inputs();
+        Template template = findTemplate(tool, input.templateKey());
+        StringBuilder sb = new StringBuilder();
+        sb.append("你是专业爆款短视频导演与分镜提示词编排师。请结合附带的按顺序排列的各镜头首帧抽帧画面，拆解原视频并生成复刻分镜方案。\n");
+        sb.append("模式名称：").append(tool.settings().name()).append('\n');
+        sb.append("模式要求：").append(tool.settings().instruction()).append('\n');
+        if (template != null) {
+            sb.append("效果模板「").append(template.name()).append("」：").append(template.instruction()).append('\n');
+        }
+        sb.append("原视频信息：分辨率 ").append(probe.width()).append("x").append(probe.height())
+                .append("，总时长 ").append(Math.round(probe.durationMs() / 1000.0)).append(" 秒。\n");
+        if (input.personaSnapshot() != null) {
+            PersonaProfile p = input.personaSnapshot();
+            sb.append("替换角色档案：姓名=").append(safeText(p.name()))
+                    .append("，外貌=").append(safeText(p.appearance()))
+                    .append("，口播风格=").append(safeText(p.speakingStyle())).append('\n');
+        } else if (!input.characterKeys().isEmpty()) {
+            sb.append("用户已提供 ").append(input.characterKeys().size()).append(" 张替换人物参考图，请在 imagePrompt 和 videoPrompt 中体现将主体自然替换为新人物。\n");
+        }
+        if (input.productDetails() != null) {
+            sb.append("替换商品资料：").append(JSON.toJSONString(input.productDetails())).append('\n');
+        } else if (!input.productKeys().isEmpty()) {
+            sb.append("用户已提供 ").append(input.productKeys().size()).append(" 张替换商品图，请在提示词中准确融入商品展示。\n");
+        }
+        if (StringUtils.hasText(input.notes())) {
+            sb.append("用户补充要求：").append(input.notes()).append('\n');
+        }
+        sb.append("分镜列表（必须严格使用 s1, s2... 作为 shot 字段）：\n");
+        for (StoredShotAsset s : shots) {
+            sb.append("- shot=s").append(s.shot().shotIndex())
+                    .append("（").append(s.shot().startMs()).append("ms ~ ").append(s.shot().endMs()).append("ms，目标时长 ")
+                    .append(s.shot().durationSeconds()).append("s）\n");
+        }
+        sb.append("""
+                请严格仅输出合法 JSON 对象，不要附加 markdown 代码块或额外解释：
+                {
+                  "overallStyle": "全片视觉风格与光影概括",
+                  "pacing": "镜头节奏与剪辑特点",
+                  "narrativeSummary": "内容结构与核心卖点/剧情摘要",
+                  "characterGuidance": "人物/商品替换与一致性要点",
+                  "shots": [
+                    {
+                      "shot": "s1",
+                      "title": "镜头简短标题",
+                      "cameraMotion": "景别与运镜方式",
+                      "actionDescription": "人物动作、神态及场景变化",
+                      "dialogue": "该镜头口播台词或留空",
+                      "imagePrompt": "用于图生图生成替换后首帧实景图的详细中文提示词",
+                      "videoPrompt": "用于视频模型生成本镜头动态视频的详细中文提示词（含运镜、动作节奏与表情）"
+                    }
+                  ]
+                }
+                """);
+        return sb.toString();
+    }
+
+    private record ParsedAnalysis(AnalysisSummary summary, Map<Integer, ShotScriptData> scripts) {}
+
+    private static ParsedAnalysis parseAnalysisJson(String rawText, List<StoredShotAsset> shots, CloneInput input) {
+        String cleaned = stripCodeFence(rawText);
+        JSONObject obj = null;
+        try {
+            obj = JSON.parseObject(cleaned);
+        } catch (Exception ignored) {
+            // 若模型未严格输出纯 JSON，尝试截取首尾大括号解析。
+            int start = cleaned.indexOf('{');
+            int end = cleaned.lastIndexOf('}');
+            if (start >= 0 && end > start) {
+                try {
+                    obj = JSON.parseObject(cleaned.substring(start, end + 1));
+                } catch (Exception ignoredAgain) {
+                    obj = null;
+                }
+            }
+        }
+        Map<Integer, ShotScriptData> scriptMap = new LinkedHashMap<>();
+        if (obj != null && obj.getJSONArray("shots") != null) {
+            JSONArray arr = obj.getJSONArray("shots");
+            for (int i = 0; i < arr.size(); i++) {
+                JSONObject item = arr.getJSONObject(i);
+                if (item == null) continue;
+                int index = parseShotIndex(item.getString("shot"), i + 1);
+                String title = firstNonEmpty(item.getString("title"), "镜头 " + index);
+                String camera = firstNonEmpty(item.getString("cameraMotion"), "中景稳定推镜");
+                String action = firstNonEmpty(item.getString("actionDescription"), "主体自然动作展示");
+                String dialogue = safeText(item.getString("dialogue"));
+                String imagePrompt = firstNonEmpty(item.getString("imagePrompt"),
+                        "保持原镜头构图与光线，" + action + (StringUtils.hasText(input.notes()) ? "，" + input.notes() : ""));
+                String videoPrompt = firstNonEmpty(item.getString("videoPrompt"),
+                        camera + "，" + action + (StringUtils.hasText(dialogue) ? "，自然口播：" + dialogue : ""));
+                scriptMap.put(index, new ShotScriptData(title, camera, action, dialogue, imagePrompt, videoPrompt));
+            }
+        }
+        for (StoredShotAsset s : shots) {
+            int idx = s.shot().shotIndex();
+            scriptMap.putIfAbsent(idx, new ShotScriptData(
+                    "镜头 " + idx,
+                    "参考原片景别与运镜",
+                    "按原视频动作节奏自然演绎",
+                    "",
+                    "参考原镜头构图与光影氛围，精准融入替换主体形象" + (StringUtils.hasText(input.notes()) ? "，" + input.notes() : ""),
+                    "沿用原镜头运镜与人物动作节奏生成自然流畅视频"));
+        }
+        AnalysisSummary summary = new AnalysisSummary(
+                obj == null ? "爆款短视频复刻风格" : firstNonEmpty(obj.getString("overallStyle"), "爆款短视频复刻风格"),
+                obj == null ? "紧凑自然" : firstNonEmpty(obj.getString("pacing"), "紧凑自然"),
+                obj == null ? "" : safeText(obj.getString("narrativeSummary")),
+                obj == null ? "" : safeText(obj.getString("characterGuidance")),
+                shots.size());
+        return new ParsedAnalysis(summary, scriptMap);
+    }
+
+    private static List<ShotRow> buildShotRows(String jobId, List<StoredShotAsset> storedShots,
+                                             Map<Integer, ShotScriptData> scripts) {
+        List<ShotRow> rows = new ArrayList<>(storedShots.size());
+        for (StoredShotAsset asset : storedShots) {
+            ExtractedShot s = asset.shot();
+            rows.add(new ShotRow(
+                    jobId,
+                    s.shotIndex(),
+                    s.startMs(),
+                    s.endMs(),
+                    s.durationSeconds(),
+                    asset.frameMedia().storageKey(),
+                    asset.clipMedia() == null ? null : asset.clipMedia().storageKey(),
+                    scripts.get(s.shotIndex()),
+                    null, null, 0,
+                    null, null, null, 0,
+                    "pending", ""));
+        }
+        return rows;
+    }
+
+    private static int parseShotIndex(String raw, int fallback) {
+        if (!StringUtils.hasText(raw)) return fallback;
+        String digits = raw.replaceAll("[^0-9]", "");
+        if (digits.isEmpty()) return fallback;
+        try {
+            int val = Integer.parseInt(digits);
+            return val > 0 ? val : fallback;
+        } catch (NumberFormatException ex) {
+            return fallback;
+        }
+    }
+
+    private static String extractTextResult(JSONObject resultData) {
+        if (resultData == null) return "";
+        String content = resultData.getString("content");
+        if (StringUtils.hasText(content)) return content;
+        return resultData.toJSONString();
+    }
+
+    private static String extractStorageKey(JSONObject resultData) {
+        if (resultData == null) return null;
+        JSONArray items = resultData.getJSONArray("items");
+        if (items != null && !items.isEmpty()) {
+            JSONObject first = items.getJSONObject(0);
+            if (first != null && StringUtils.hasText(first.getString("storageKey"))) {
+                return first.getString("storageKey");
+            }
+        }
+        JSONObject item = resultData.getJSONObject("item");
+        if (item != null && StringUtils.hasText(item.getString("storageKey"))) {
+            return item.getString("storageKey");
+        }
+        return resultData.getString("storageKey");
+    }
+
+    private static Template findTemplate(Tool tool, String templateKey) {
+        if (tool == null || tool.settings() == null || tool.settings().templates() == null) return null;
+        return tool.settings().templates().stream()
+                .filter(t -> templateKey.equals(t.key()))
+                .findFirst()
+                .orElse(null);
+    }
+
+    private static boolean isInactive(String status) {
+        return Set.of("waitingScript", "waitingFrames", "success", "failed", "canceled").contains(status);
+    }
+
+    private static String qualityFromResolution(String resolution) {
+        if (!StringUtils.hasText(resolution)) return "medium";
+        String lower = resolution.toLowerCase(Locale.ROOT);
+        if (lower.contains("1080") || lower.contains("2k") || lower.contains("4k")) return "high";
+        if (lower.contains("480")) return "low";
+        return "medium";
+    }
+
+    private static String stripCodeFence(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.startsWith("```")) {
+            int firstNl = s.indexOf('\n');
+            if (firstNl > 0) s = s.substring(firstNl + 1);
+            if (s.endsWith("```")) s = s.substring(0, s.length() - 3);
+        }
+        return s.trim();
+    }
+
+    private static String extensionFromMime(String mimeType) {
+        if (mimeType == null) return ".mp4";
+        String lower = mimeType.toLowerCase(Locale.ROOT);
+        if (lower.contains("quicktime")) return ".mov";
+        if (lower.contains("webm")) return ".webm";
+        return ".mp4";
+    }
+
+    private static String firstNonEmpty(String primary, String fallback) {
+        return StringUtils.hasText(primary) ? primary.trim() : (fallback == null ? "" : fallback.trim());
+    }
+
+    private static String safeText(String text) {
+        return text == null ? "" : text.trim();
+    }
+
+    private static void deleteDir(Path dir) {
+        if (dir == null || !Files.exists(dir)) return;
+        try (var walk = Files.walk(dir)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                    // 忽略临时文件清理异常
+                }
+            });
+        } catch (IOException ignored) {
+            // 忽略临时目录清理异常
+        }
+    }
+}

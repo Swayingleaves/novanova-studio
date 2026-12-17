@@ -280,6 +280,7 @@ export function creditTransactionDetail(
  */
 export function generationSourceLabel(generationSource: ServerGenerationSource | null) {
     if (generationSource === "ecommerce") return translate("common.ecommerce");
+    if (generationSource === "viralClone") return translate("common.viralClone");
     if (generationSource === "imagePage") return translate("credits.imageCreation");
     if (generationSource === "videoPage") return translate("credits.videoCreation");
     if (generationSource === "canvas") return translate("credits.infiniteCanvas");

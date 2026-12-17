@@ -538,6 +538,44 @@ public class AiTaskService {
     }
 
     /**
+     * 爆款复刻视频模型轨道能力画像。
+     *
+     * @param model String 规范化模型标识
+     * @param supportsReferenceToVideo boolean 是否可用全能参考视频轨
+     * @param supportsImageToVideo boolean 是否可用图生视频轨
+     * @param referenceMinSeconds int 全能参考最短秒数
+     * @param referenceMaxSeconds int 全能参考最长秒数
+     * @param referenceMaxImages int 全能参考最多图片数
+     * @param referenceAudioOutput String 全能参考声音输出能力
+     * @param referenceAspectRatios List<String> 全能参考支持的比例（自定义模型非空）
+     * @param imageMinSeconds int 图生视频最短秒数
+     * @param imageMaxSeconds int 图生视频最长秒数
+     * @param imageAudioOutput String 图生视频声音输出能力
+     * @param imageAspectRatios List<String> 图生视频支持的比例（自定义模型非空）
+     * @param resolvedResolution String 实际可用分辨率标识
+     */
+    public record VideoCloneModelProfile(
+            String model,
+            boolean supportsReferenceToVideo,
+            boolean supportsImageToVideo,
+            int referenceMinSeconds,
+            int referenceMaxSeconds,
+            int referenceMaxImages,
+            String referenceAudioOutput,
+            List<String> referenceAspectRatios,
+            int imageMinSeconds,
+            int imageMaxSeconds,
+            String imageAudioOutput,
+            List<String> imageAspectRatios,
+            String resolvedResolution
+    ) {
+        /** 选择优先执行轨：能全能参考时优先全能参考，否则走图生视频。 */
+        public String preferredMode() {
+            return supportsReferenceToVideo ? VideoGenerationMode.REFERENCE_TO_VIDEO : VideoGenerationMode.IMAGE_TO_VIDEO;
+        }
+    }
+
+    /**
      * 确认图片模型已启用图生图。自定义模型还必须有对应的调用配置。
      *
      * @param model 渠道与模型编码
@@ -553,6 +591,130 @@ public class AiTaskService {
             }
             return Mono.empty();
         });
+    }
+
+    /**
+     * 确认爆款复刻所选视频模型已启用图生视频或全能参考能力。
+     *
+     * @param model 渠道与模型编码（为空时检查默认视频模型）
+     * @return 校验通过信号
+     */
+    public Mono<Void> requireVideoCloneModel(String model) {
+        return resolveVideoCloneModelProfile(model, "720P").then();
+    }
+
+    /**
+     * 确认文本分析模型在系统内可用。
+     *
+     * @param model 渠道与模型编码（为空时检查默认文本模型）
+     * @return 校验通过信号
+     */
+    public Mono<Void> requireTextModel(String model) {
+        return resolveModel(TYPE_TEXT, model == null ? "" : model.trim()).then();
+    }
+
+    /**
+     * 解析爆款复刻所需的视频模型能力画像与可用分辨率，供智能双轨编排与报价复用。
+     *
+     * @param model String 视频模型标识（为空时回退平台默认视频模型）
+     * @param desiredResolution String 期望分辨率（如 720P、1080P）
+     * @return Mono<VideoCloneModelProfile> 视频模型能力画像
+     */
+    public Mono<VideoCloneModelProfile> resolveVideoCloneModelProfile(String model, String desiredResolution) {
+        return resolveModel(TYPE_VIDEO, model == null ? "" : model.trim()).map(resolved -> {
+            List<String> capabilities = resolved.capabilities() == null ? List.of() : resolved.capabilities();
+            VideoBillingConfiguration billing = resolved.videoBillingConfiguration();
+            String channelFormat = resolved.channel() == null ? null : resolved.channel().apiFormat();
+            String normalizedModel = resolved.channel().id() + CHANNEL_MODEL_SEPARATOR + resolved.model();
+            String resolution = StringUtils.hasText(desiredResolution)
+                    ? desiredResolution.trim().toLowerCase(Locale.ROOT)
+                    : VideoResolution.RESOLUTION_720P;
+            if (!VideoResolution.isSupported(resolution)) {
+                resolution = VideoResolution.RESOLUTION_720P;
+            }
+
+            boolean refCap = capabilities.contains(VideoGenerationMode.REFERENCE_TO_VIDEO);
+            boolean imgCap = capabilities.contains(VideoGenerationMode.IMAGE_TO_VIDEO);
+
+            int refMin = 4;
+            int refMax = 15;
+            int refMaxImg = VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_IMAGE_COUNT;
+            int imgMin = 4;
+            int imgMax = 15;
+            List<String> refRatios = List.of();
+            List<String> imgRatios = List.of();
+
+            if (resolved.isCustomModel()) {
+                var refGroup = resolved.customModelConfig() == null ? null : resolved.customModelConfig().get(VideoGenerationMode.REFERENCE_TO_VIDEO);
+                var imgGroup = resolved.customModelConfig() == null ? null : resolved.customModelConfig().get(VideoGenerationMode.IMAGE_TO_VIDEO);
+                var refConstraints = refGroup == null ? null : refGroup.videoGenerationConstraints();
+                var imgConstraints = imgGroup == null ? null : imgGroup.videoGenerationConstraints();
+                refCap = refCap && refConstraints != null
+                        && refConstraints.maximumVideoCount() != null && refConstraints.maximumVideoCount() >= 1
+                        && refConstraints.maximumImageCount() != null && refConstraints.maximumImageCount() >= 1;
+                imgCap = imgCap && imgConstraints != null
+                        && imgConstraints.maximumImageCount() != null && imgConstraints.maximumImageCount() >= 1;
+                if (refConstraints != null && refConstraints.minimumDurationSeconds() != null && refConstraints.maximumDurationSeconds() != null) {
+                    refMin = refConstraints.minimumDurationSeconds();
+                    refMax = refConstraints.maximumDurationSeconds();
+                }
+                if (refConstraints != null && refConstraints.maximumImageCount() != null) {
+                    refMaxImg = refConstraints.maximumImageCount();
+                }
+                if (refConstraints != null && refConstraints.supportedAspectRatios() != null) {
+                    refRatios = List.copyOf(refConstraints.supportedAspectRatios());
+                }
+                if (imgConstraints != null && imgConstraints.minimumDurationSeconds() != null && imgConstraints.maximumDurationSeconds() != null) {
+                    imgMin = imgConstraints.minimumDurationSeconds();
+                    imgMax = imgConstraints.maximumDurationSeconds();
+                }
+                if (imgConstraints != null && imgConstraints.supportedAspectRatios() != null) {
+                    imgRatios = List.copyOf(imgConstraints.supportedAspectRatios());
+                }
+            } else if (billing != null) {
+                int minD = billing.minimumDurationSeconds() == null ? 1 : Math.max(1, billing.minimumDurationSeconds());
+                Integer maxOpt = billing.effectiveMaximumDurationSeconds();
+                int maxD = maxOpt == null ? 15 : Math.max(minD, maxOpt);
+                refMin = minD;
+                refMax = maxD;
+                refMaxImg = Math.max(1, billing.effectiveMaximumReferenceImageCount());
+                imgMin = minD;
+                imgMax = maxD;
+            }
+
+            // 校验所选分辨率在目标模式下的定价可用性，不可用时在常见档位中回退。
+            String resolvedResolution = resolveUsableVideoResolution(billing, resolved.isCustomModel(),
+                    refCap ? VideoGenerationMode.REFERENCE_TO_VIDEO : VideoGenerationMode.IMAGE_TO_VIDEO, resolution, refCap);
+            if (!resolved.isCustomModel() && billing != null) {
+                refCap = refCap && billing.hasPrice(VideoGenerationMode.REFERENCE_TO_VIDEO, resolvedResolution, true);
+                imgCap = imgCap && billing.hasPrice(VideoGenerationMode.IMAGE_TO_VIDEO, resolvedResolution, false);
+            }
+            if (!refCap && !imgCap) {
+                throw new BusinessException(ErrorCode.BUSINESS_ERROR, "所选视频模型未启用图生视频或全能参考能力");
+            }
+            String refAudio = VideoAudioSupport.output(channelFormat, resolved.model(), resolved.isCustomModel(),
+                    resolved.customModelConfig(), VideoGenerationMode.REFERENCE_TO_VIDEO);
+            String imgAudio = VideoAudioSupport.output(channelFormat, resolved.model(), resolved.isCustomModel(),
+                    resolved.customModelConfig(), VideoGenerationMode.IMAGE_TO_VIDEO);
+            return new VideoCloneModelProfile(normalizedModel, refCap, imgCap, refMin, refMax, refMaxImg,
+                    refAudio, refRatios, imgMin, imgMax, imgAudio, imgRatios, resolvedResolution);
+        });
+    }
+
+    private String resolveUsableVideoResolution(VideoBillingConfiguration billing, boolean customModel, String mode,
+            String desired, boolean hasVideoRef) {
+        if (customModel || billing == null) {
+            return desired;
+        }
+        if (billing.hasPrice(mode, desired, hasVideoRef)) {
+            return desired;
+        }
+        for (String candidate : List.of("720p", "1080p", "480p", "auto")) {
+            if (billing.hasPrice(mode, candidate, hasVideoRef)) {
+                return candidate;
+            }
+        }
+        return desired;
     }
 
     /**
@@ -1324,8 +1486,9 @@ public class AiTaskService {
      */
     private Mono<AiTaskDtos.AiGenerationTaskResponse> taskResponse(AiGenerationTask task) {
         JSONObject requestData = parseJson(task.getRequestData());
-        // 任务详情、列表和实时事件共用此响应，电商模板指令仅供内部执行。
-        if (AiTaskSources.ECOMMERCE.equals(requestData.getString("generationSource"))) {
+        // 任务详情、列表和实时事件共用此响应，电商模板及爆款复刻内部模板指令仅供内部执行。
+        if (AiTaskSources.ECOMMERCE.equals(requestData.getString("generationSource"))
+                || AiTaskSources.VIRAL_CLONE.equals(requestData.getString("generationSource"))) {
             requestData.remove("prompt");
         }
         JSONObject resultData = parseJson(task.getResultData());
