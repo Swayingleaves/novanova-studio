@@ -2,6 +2,7 @@
 import { saveCanvasForShare } from "../stores/use-canvas-store";
 import { useSharedWorkStore } from "@/features/shared-work/stores/use-shared-work-store";
 import { isInsufficientCreditsError, showInsufficientCredits } from "@/features/credits/insufficient-credits";
+import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { modelCreditBalance } from "@/features/team/credit-balance";
 import { getWalletBalances } from "@/services/api/team";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
@@ -3902,6 +3903,7 @@ function CanvasWorkspacePage() {
                     const completed = await waitAiTask(task.id, { signal: controller.signal });
                     const content = ((completed.resultData as { content?: string } | null)?.content || streamed).trim();
                     setNodes((prev) => prev.map((item) => (item.id === childId ? replaceCanvasNodeWithText(item, content, item.title, "succeeded") : item)));
+                    void refreshCreditWallets({ force: true }).catch(() => undefined);
                 } finally {
                     unsubscribe();
                 }
@@ -5877,9 +5879,10 @@ function CanvasWorkspacePage() {
                 const childIds = editingTextNode ? Array.from({ length: 1 }, () => nanoid()) : [];
                 pendingChildIds = childIds;
                 if (editingTextNode) {
+                    const sourceTextModel = sourceNode && isTextNode(sourceNode) ? sourceNode.content.model : undefined;
                     const childNodes: CanvasDomainNode[] = childIds.map((id, index) =>
                         updateCanvasNodeFrame(
-                            { ...createCanvasNode("text", { x: 0, y: 0 }, { content: "", status: NODE_STATUS_LOADING, fontSize: 20 }), id, title: effectivePrompt.slice(0, 32) || translate("canvas.generateText") },
+                            { ...createCanvasNode("text", { x: 0, y: 0 }, { content: "", status: NODE_STATUS_LOADING, fontSize: 20, ...(sourceTextModel ? { model: sourceTextModel } : {}) }), id, title: effectivePrompt.slice(0, 32) || translate("canvas.generateText") },
                             {
                                 position: findNonOverlappingCanvasNodePosition(
                                     nodesRef.current,
@@ -5914,7 +5917,7 @@ function CanvasWorkspacePage() {
                             return Promise.reject(new DOMException("Aborted", "AbortError"));
                         }
                         // 后端任务体系下，每个目标节点创建一个文本任务，订阅text-delta增量回写节点内容。
-                        return createAiTask({ taskType: "text", prompt: effectivePrompt, model: textModel, references: textReferences })
+                        return createAiTask({ taskType: "text", prompt: effectivePrompt, model: textModel, references: textReferences, generationSource: "canvas" })
                             .then((task) => {
                                 // 任务号写回节点，刷新后可以按任务号续订进度。
                                 setNodes((prev) => prev.map((node) => (node.id === targetNodeId ? updateCanvasNodeExecution(node, { taskId: task.id }) : node)));
@@ -5951,6 +5954,7 @@ function CanvasWorkspacePage() {
                               : node,
                     ),
                 );
+                void refreshCreditWallets({ force: true }).catch(() => undefined);
                 return canvasGenerationResult(textTargetIds, [], actualToolArguments);
             } catch (error) {
                 if (isGenerationCanceled(error)) {
@@ -8257,8 +8261,8 @@ function createRightToLeftConnection(sourceNodeId: string, targetNodeId: string)
 function buildGenerationConfig(config: AiConfig, node: CanvasDomainNode | undefined, mode: CanvasNodeGenerationMode): AiConfig {
     const defaultModel = mode === "image" ? config.imageModel : mode === "video" ? config.videoModel : mode === "audio" ? config.audioModel : config.textModel;
     const generation = node && (isImageNode(node) || isVideoNode(node)) ? node.generation : null;
-    const savedAudioModel = node && isAudioNode(node) ? node.content.model : "";
-    const model = normalizeModelOptionValue(generation?.model || savedAudioModel || defaultModel || config.model || defaultConfig.model, config.channels);
+    const savedNodeModel = node && (isAudioNode(node) || isTextNode(node)) ? node.content.model : "";
+    const model = normalizeModelOptionValue(generation?.model || savedNodeModel || defaultModel || config.model || defaultConfig.model, config.channels);
     const rawImageResolution = node && isImageNode(node) ? (node.generation.resolution || "").trim().toUpperCase() : "";
     const validNodeImageResolution = IMAGE_RESOLUTIONS.includes(rawImageResolution as ImageResolution) ? rawImageResolution : "";
     return {

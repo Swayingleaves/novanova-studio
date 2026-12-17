@@ -356,6 +356,8 @@ export type CanvasTextNode = CanvasNodeBase<"text"> & {
     content: {
         text: string;
         fontSize: number;
+        /** 文本生成模型，未设置时使用默认文本模型。 */
+        model?: string;
     };
 }
 

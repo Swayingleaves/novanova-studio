@@ -9,6 +9,7 @@ import com.novanovastudio.common.ErrorCode;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -95,11 +96,23 @@ public class AnthropicProviderAdapter implements AiProviderAdapter {
                     }
                     payload.put("messages", List.of(Map.of("role", "user", "content", contentBlocks)));
                     payload.put("stream", true);
+                    AtomicReference<JSONObject> messageStartUsage = new AtomicReference<>();
+                    AtomicReference<JSONObject> messageDeltaUsage = new AtomicReference<>();
                     // 建立连接前上报进度10%。
                     return context.updateRunningProgress(10)
                             .thenMany(aiHttpClient.sendAnthropicStreamingRequest(context.channel(), "/v1/messages", AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters())))
+                            .doOnNext(event -> {
+                                if ("message_start".equals(event.event()) && event.data() != null) {
+                                    JSONObject message = event.data().getJSONObject("message");
+                                    if (message != null && message.getJSONObject("usage") != null) {
+                                        messageStartUsage.set(message.getJSONObject("usage"));
+                                    }
+                                } else if ("message_delta".equals(event.event()) && event.data() != null && event.data().getJSONObject("usage") != null) {
+                                    messageDeltaUsage.set(event.data().getJSONObject("usage"));
+                                }
+                            })
+                            .filter(event -> "content_block_delta".equals(event.event()))
                             .index()
-                            .filter(tuple -> "content_block_delta".equals(tuple.getT2().event()))
                             .concatMap(tuple -> {
                                 long index = tuple.getT1();
                                 JSONObject data = tuple.getT2().data();
@@ -118,7 +131,11 @@ public class AnthropicProviderAdapter implements AiProviderAdapter {
                                 });
                             })
                             .collectList()
-                            .map(deltas -> AiJsonUtils.jsonObject(Map.of("content", String.join("", deltas))));
+                            .map(deltas -> {
+                                JSONObject result = AiJsonUtils.jsonObject(Map.of("content", String.join("", deltas)));
+                                TextTaskUsageSupport.attachAnthropicStreamUsage(result, messageStartUsage.get(), messageDeltaUsage.get());
+                                return result;
+                            });
                 });
     }
 

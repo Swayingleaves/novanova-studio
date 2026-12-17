@@ -13,6 +13,9 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.ai.AudioInputSupport;
 import com.novanovastudio.agent.AgentTaskOrchestrator;
+import com.novanovastudio.agent.TokenBillingContext;
+import com.novanovastudio.agent.TokenEstimator;
+import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.ai.AiProviderAdapter;
 import com.novanovastudio.ai.AiProviderAdapterRegistry;
 import com.novanovastudio.ai.AiErrorDetails;
@@ -25,6 +28,7 @@ import com.novanovastudio.ai.AiTaskSources;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.ai.MediaTokenBillingSupport;
 import com.novanovastudio.ai.SeedanceFrameSupport;
+import com.novanovastudio.ai.TextTaskUsageSupport;
 import com.novanovastudio.ai.ThinkingEffortSupport;
 import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
@@ -40,6 +44,7 @@ import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.GenerationStyleDtos;
 import com.novanovastudio.dto.ImageBillingConfiguration;
 import com.novanovastudio.dto.PersistenceDtos;
+import com.novanovastudio.dto.TextBillingConfiguration;
 import com.novanovastudio.dto.VideoBillingConfiguration;
 import com.novanovastudio.entity.AiGenerationTask;
 import com.novanovastudio.logging.MappedDiagnosticContext;
@@ -197,6 +202,15 @@ public class AiTaskService {
     /** 生图畅享卡服务（可选注入，兼容既有单元测试）。 */
     @Autowired(required = false)
     private ImagePassService imagePassService;
+
+    /** 文本模型按 Token 实时计费服务（可选注入，兼容既有单元测试）。 */
+    @Autowired(required = false)
+    private TextTokenBillingService textTokenBillingService;
+
+    /** 仅用于单元测试注入文本模型按 Token 计费服务。 */
+    void setTextTokenBillingService(TextTokenBillingService textTokenBillingService) {
+        this.textTokenBillingService = textTokenBillingService;
+    }
 
     /** 模型调用成功率统计服务。 */
     @Autowired(required = false)
@@ -770,7 +784,8 @@ public class AiTaskService {
         return (TYPE_TEXT.equals(normalizedRequest.taskType()) ? Mono.<Void>empty() : persistenceService.requireStorageWritable(userId)).then(videoPreflight).then(Mono.defer(() -> prepareStyledRequest(userId, normalizedRequest))).flatMap(preparedRequest -> Mono.deferContextual(context -> {
             validateTaskType(preparedRequest.taskType());
             validateGenerationSource(preparedRequest.taskType(), preparedRequest.generationSource());
-            return resolveModel(preparedRequest.taskType(), preparedRequest.model()).flatMap(resolvedModel -> {
+            return resolveModel(preparedRequest.taskType(), preparedRequest.model()).flatMap(resolvedModel ->
+                    requireTextTaskPositiveBalance(userId, preparedRequest, resolvedModel).then(Mono.defer(() -> {
                 String taskId = UUID.randomUUID().toString();
                 VideoBillingQuote videoBillingQuote = TYPE_VIDEO.equals(preparedRequest.taskType())
                         ? validateVideoTask(preparedRequest, resolvedModel) : null;
@@ -821,7 +836,7 @@ public class AiTaskService {
                                                         : Mono.empty())
                                                 .then(Mono.error(exception)))))
                                 .thenReturn(response));
-            });
+            })));
         }));
     }
 
@@ -1243,7 +1258,9 @@ public class AiTaskService {
                                                         Mono<Void> executionPreflight = TYPE_VIDEO.equals(task.getTaskType()) && !resumingProviderTask
                                                                 ? Mono.fromRunnable(() -> validateVideoTask(request, resolvedModel))
                                                                         .then(validateVideoReferences(task.getUserId(), request, resolvedModel))
-                                                                : Mono.empty();
+                                                                : TYPE_TEXT.equals(task.getTaskType())
+                                                                        ? requireTextTaskPositiveBalance(task.getUserId(), request, resolvedModel)
+                                                                        : Mono.empty();
                                                         return (TYPE_TEXT.equals(task.getTaskType()) ? Mono.<Void>empty() : persistenceService.requireStorageWritable(task.getUserId())).then(executionPreflight).then(Mono.defer(() -> {
                                                         // 自定义模型任务直接使用自定义适配器，不经过适配器注册表。
                                                         AiProviderAdapter adapter = resolvedModel.isCustomModel()
@@ -1271,6 +1288,7 @@ public class AiTaskService {
                                                         );
                                                         return teamTaskScopeService.requireActive(task.getUserId()).then(Mono.defer(() -> adapter.execute(context))
                                                                 .flatMap(result -> settleMediaTokenBillingIfNeeded(task, request, resolvedModel, result))
+                                                                .flatMap(result -> settleTextTokenBillingIfNeeded(task, request, resolvedModel, result))
                                                                 .contextWrite(teamContext -> {
                                                                     reactor.util.context.Context contextWithTeam = teamContext.put(com.novanovastudio.security.TeamScope.IN_FLIGHT_KEY, true);
                                                                     if (!isImageOrVideo(task.getTaskType())) {
@@ -1577,7 +1595,7 @@ public class AiTaskService {
                             reasoningEffort(selectedConfig.reasoningEffort()), selectedConfig.customBodyParameters(),
                             Boolean.TRUE.equals(selectedConfig.isCustomModel()), selectedConfig.customModelConfig(),
                             TYPE_IMAGE.equals(capability) && Boolean.TRUE.equals(selectedConfig.convertImageSizeToPixels()), selectedConfig.imageSizeMappings(),
-                            selectedConfig.imageBillingConfiguration());
+                            selectedConfig.imageBillingConfiguration(), selectedConfig.textBillingConfiguration());
                 });
     }
 
@@ -1616,7 +1634,7 @@ public class AiTaskService {
                             thinkingEnabled(modelConfig.thinkingEnabled()), reasoningEffort(modelConfig.reasoningEffort()), modelConfig.customBodyParameters(),
                             Boolean.TRUE.equals(modelConfig.isCustomModel()), modelConfig.customModelConfig(),
                             TYPE_IMAGE.equals(task.getTaskType()) && Boolean.TRUE.equals(modelConfig.convertImageSizeToPixels()), modelConfig.imageSizeMappings(),
-                            modelConfig.imageBillingConfiguration());
+                            modelConfig.imageBillingConfiguration(), modelConfig.textBillingConfiguration());
                 });
     }
 
@@ -1678,7 +1696,7 @@ public class AiTaskService {
         validateChannelSupport(channel, capability);
         validateUserChannelAccess(channel);
         return new ResolvedModel(channel, model, "", BigDecimal.ZERO, CREDIT_UNIT_GENERATION, List.of(), null, true, "high", new JSONObject(),
-                false, null, false, null, null);
+                false, null, false, null, null, null);
     }
 
 
@@ -2041,6 +2059,111 @@ public class AiTaskService {
         } catch (ArithmeticException exception) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.generationCreditCalculationExceedsRange"));
         }
+    }
+
+    /**
+     * 对启用按 Token 计费的文本任务执行余额前置校验，避免账户余额不足时创建或执行任务。
+     *
+     * @param userId        Long 当前用户 ID
+     * @param request       CreateAiTaskRequest 任务请求
+     * @param resolvedModel ResolvedModel 已解析模型配置
+     * @return Mono&lt;Void&gt; 校验完成信号
+     */
+    private Mono<Void> requireTextTaskPositiveBalance(Long userId, AiTaskDtos.CreateAiTaskRequest request, ResolvedModel resolvedModel) {
+        if (request == null || !TYPE_TEXT.equals(request.taskType()) || textTokenBillingService == null || resolvedModel == null) {
+            return Mono.empty();
+        }
+        return textTokenBillingService.requirePositiveBalance(
+                userId,
+                resolvedModel.modelConfigId(),
+                resolvedModel.textBillingConfiguration(),
+                textTaskOperationName(request));
+    }
+
+    private static String textTaskOperationName(AiTaskDtos.CreateAiTaskRequest request) {
+        return request != null && AiTaskSources.CANVAS.equals(request.generationSource()) ? "画布文本生成" : "文本生成";
+    }
+
+    /**
+     * 对文本任务执行完成后按 Token 实时结算，并在结果中写入 {@code tokenUsage} 明细。
+     *
+     * @param task          AiGenerationTask 当前任务
+     * @param request       CreateAiTaskRequest 任务请求快照
+     * @param resolvedModel ResolvedModel 已解析模型配置
+     * @param result        JSONObject 任务结果
+     * @return Mono&lt;JSONObject&gt; 写入 tokenUsage 后的结果对象
+     */
+    private Mono<JSONObject> settleTextTokenBillingIfNeeded(AiGenerationTask task,
+                                                            AiTaskDtos.CreateAiTaskRequest request,
+                                                            ResolvedModel resolvedModel,
+                                                            JSONObject result) {
+        if (task == null || result == null || !TYPE_TEXT.equals(task.getTaskType())
+                || textTokenBillingService == null || resolvedModel == null) {
+            return Mono.just(result);
+        }
+        TextTaskUsageSupport.TextTaskUsage usage = TextTaskUsageSupport.readAttachedUsage(result);
+        boolean estimated = !usage.hasUsage();
+        long inputTokens;
+        long outputTokens;
+        long cachedTokens;
+        long cacheWriteTokens;
+        if (estimated) {
+            String systemPrompt = AiTaskParameterReader.stringParameter(request == null ? null : request.parameters(), "systemPrompt", "");
+            long promptTokens = TokenEstimator.estimateTextTokens(request == null ? "" : request.prompt());
+            long systemTokens = TokenEstimator.estimateTextTokens(systemPrompt);
+            long refImageTokens = (request == null || request.references() == null) ? 0L : request.references().size() * 1000L;
+            inputTokens = systemTokens + promptTokens + refImageTokens;
+            outputTokens = TokenEstimator.estimateTextTokens(result.getString("content"));
+            if (inputTokens <= 0 && outputTokens <= 0) {
+                return Mono.just(result);
+            }
+            cachedTokens = 0L;
+            cacheWriteTokens = 0L;
+        } else {
+            inputTokens = usage.inputTokens();
+            outputTokens = usage.outputTokens();
+            cachedTokens = usage.cachedTokens();
+            cacheWriteTokens = usage.cacheWriteTokens();
+        }
+        TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+        String source = request != null && StringUtils.hasText(request.generationSource())
+                ? request.generationSource().trim()
+                : AiTaskSources.CANVAS;
+        TokenBillingContext billingContext = new TokenBillingContext(
+                task.getUserId(),
+                source,
+                textTaskOperationName(request),
+                task.getId(),
+                accumulator,
+                null,
+                "task:" + task.getId());
+        return textTokenBillingService.settleCall(
+                        billingContext,
+                        resolvedModel.modelConfigId(),
+                        resolvedModel.model(),
+                        resolvedModel.textBillingConfiguration(),
+                        inputTokens,
+                        outputTokens,
+                        cachedTokens,
+                        cacheWriteTokens,
+                        estimated)
+                .map(settledCredits -> {
+                    BigDecimal safeCredits = settledCredits == null ? BigDecimal.ZERO : CreditAmounts.of(settledCredits);
+                    long totalTokens = usage.hasUsage() && usage.totalTokens() > 0
+                            ? usage.totalTokens()
+                            : (inputTokens + outputTokens);
+                    Map<String, Object> tokenUsage = new LinkedHashMap<>();
+                    tokenUsage.put("inputTokens", inputTokens);
+                    tokenUsage.put("outputTokens", outputTokens);
+                    tokenUsage.put("cachedTokens", cachedTokens);
+                    tokenUsage.put("cacheWriteTokens", cacheWriteTokens);
+                    tokenUsage.put("totalTokens", totalTokens);
+                    tokenUsage.put("callCount", 1);
+                    tokenUsage.put("estimated", estimated);
+                    tokenUsage.put("consumedCredits", CreditAmounts.text(safeCredits));
+                    result.put("tokenUsage", tokenUsage);
+                    return result;
+                });
     }
 
     /**
@@ -2528,7 +2651,19 @@ public class AiTaskService {
                                  boolean thinkingEnabled, String reasoningEffort, JSONObject customBodyParameters,
                                  boolean isCustomModel, Map<String, PersistenceDtos.CustomModelGroupConfig> customModelConfig,
                                  boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
-                                 ImageBillingConfiguration imageBillingConfiguration) {
+                                 ImageBillingConfiguration imageBillingConfiguration,
+                                 TextBillingConfiguration textBillingConfiguration) {
+        /** 兼容既有多参数反射调用（未携带文本按 Token 计费配置）。 */
+        ResolvedModel(AiTaskDtos.AiChannelConfig channel, String model, String modelConfigId, BigDecimal creditCost,
+                      String creditUnit, List<String> capabilities, VideoBillingConfiguration videoBillingConfiguration,
+                      boolean thinkingEnabled, String reasoningEffort, JSONObject customBodyParameters,
+                      boolean isCustomModel, Map<String, PersistenceDtos.CustomModelGroupConfig> customModelConfig,
+                      boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                      ImageBillingConfiguration imageBillingConfiguration) {
+            this(channel, model, modelConfigId, creditCost, creditUnit, capabilities, videoBillingConfiguration,
+                    thinkingEnabled, reasoningEffort, customBodyParameters, isCustomModel, customModelConfig,
+                    convertImageSizeToPixels, imageSizeMappings, imageBillingConfiguration, null);
+        }
     }
 
     /**

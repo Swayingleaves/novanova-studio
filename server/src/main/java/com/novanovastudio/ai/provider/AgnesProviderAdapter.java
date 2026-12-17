@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -108,6 +109,7 @@ public class AgnesProviderAdapter implements AiProviderAdapter {
                     payload.put("model", context.model());
                     payload.put("messages", messages);
                     payload.put("stream", true);
+                    AtomicReference<TextTaskUsageSupport.TextTaskUsage> latestUsage = new AtomicReference<>(TextTaskUsageSupport.TextTaskUsage.EMPTY);
                     // 建立连接前上报进度10%，表示任务已开始进入流式调用阶段。
                     return context.updateRunningProgress(10)
                             .thenMany(aiHttpClient.sendStreamingJsonRequest(context.channel(), "/chat/completions", com.novanovastudio.ai.AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters())))
@@ -119,6 +121,10 @@ public class AgnesProviderAdapter implements AiProviderAdapter {
                                     if (Boolean.TRUE.equals(cancelRequested)) {
                                         return Mono.<String>error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.taskCanceled")));
                                     }
+                                    TextTaskUsageSupport.TextTaskUsage chunkUsage = TextTaskUsageSupport.extractFromStreamChunk(data);
+                                    if (chunkUsage.hasUsage()) {
+                                        latestUsage.set(chunkUsage);
+                                    }
                                     return Mono.fromCallable(() -> parseAgnesChatDelta(data));
                                 }).flatMap(delta -> {
                                     // 首个delta到达时上报运行进度50%，并在推送前将进度与增量文本串联执行。
@@ -127,7 +133,11 @@ public class AgnesProviderAdapter implements AiProviderAdapter {
                                 });
                             })
                             .collectList()
-                            .map(deltas -> AiJsonUtils.jsonObject(Map.of("content", String.join("", deltas))));
+                            .map(deltas -> {
+                                JSONObject result = AiJsonUtils.jsonObject(Map.of("content", String.join("", deltas)));
+                                TextTaskUsageSupport.attachUsage(result, latestUsage.get());
+                                return result;
+                            });
                 });
     }
 

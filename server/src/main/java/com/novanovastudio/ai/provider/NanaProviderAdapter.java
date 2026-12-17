@@ -19,6 +19,7 @@ import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.ai.MediaTokenBillingSupport;
 import com.novanovastudio.ai.SeedanceFrameSupport;
+import com.novanovastudio.ai.TextTaskUsageSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -143,7 +144,11 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         return aiHttpClient.sendJsonRequest(openAiChannel(context), "POST", CHAT_COMPLETIONS_PATH,
                         AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
                 .map(AiJsonUtils::responsePayload)
-                .map(response -> AiJsonUtils.jsonObject(Map.of("content", requireChatCompletionsText(response))));
+                .map(response -> {
+                    JSONObject result = AiJsonUtils.jsonObject(Map.of("content", requireChatCompletionsText(response)));
+                    TextTaskUsageSupport.attachUsage(result, response);
+                    return result;
+                });
     }
 
     /**
