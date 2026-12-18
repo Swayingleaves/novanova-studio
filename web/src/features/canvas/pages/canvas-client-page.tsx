@@ -31,6 +31,7 @@ import { cancelAiTask, clipAudioMedia, clipVideoMedia, createAiTask, getAiTaskIn
 import { cancelCompositionTask, composeVideo, waitVideoCompositionTask, type VideoCompositionTask } from "@/services/api/video-composition";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
+import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
 import { normalizeVideoGenerationCount } from "@/features/generation/components/video-settings-panel";
 import { availableVideoModelsForMode, availableVideoResolutions, readVideoModelBillingConfiguration, quoteVideoGeneration, reconcileVideoSettingsForModel, resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
@@ -5153,7 +5154,11 @@ function CanvasWorkspacePage() {
                         watermark: String(config.videoWatermark).toLowerCase() === "true",
                         videoGenerationMode: effectiveVideoMode,
                         imageModel: resolvedCanvasImageModel || undefined,
-                        imageResolution: config.imageResolution || "2K",
+                        imageResolution: resolveSupportedImageResolution(
+                            canvasEffectiveConfig.modelCosts,
+                            resolvedCanvasImageModel,
+                            config.imageResolution || "2K",
+                        ),
                         imageQuality: config.quality || "medium",
                         videoModel: resolvedCanvasVideoModel || undefined,
                         textModel: canvasEffectiveConfig.agentModel || resolvedCanvasTextModel || undefined,
@@ -5228,7 +5233,11 @@ function CanvasWorkspacePage() {
                         watermark: String(config.videoWatermark).toLowerCase() === "true",
                         videoGenerationMode: reconciledVideo.videoGenerationMode || config.videoGenerationMode,
                         imageModel: resolvedCanvasImageModel || undefined,
-                        imageResolution: config.imageResolution || "2K",
+                        imageResolution: resolveSupportedImageResolution(
+                            canvasEffectiveConfig.modelCosts,
+                            resolvedCanvasImageModel,
+                            config.imageResolution || "2K",
+                        ),
                         imageQuality: config.quality || "medium",
                         videoModel: resolvedCanvasVideoModel || undefined,
                         textModel: canvasEffectiveConfig.agentModel || resolvedCanvasTextModel || undefined,
@@ -8268,9 +8277,17 @@ function buildGenerationConfig(config: AiConfig, node: CanvasDomainNode | undefi
     return {
         ...config,
         model,
+        imageModel: mode === "image" ? model : config.imageModel,
         videoModel: mode === "video" ? model : config.videoModel,
         quality: node && isImageNode(node) ? node.generation.quality || config.quality || defaultConfig.quality : config.quality || defaultConfig.quality,
-        imageResolution: validNodeImageResolution || config.imageResolution || defaultConfig.imageResolution,
+        imageResolution:
+            mode === "image"
+                ? resolveSupportedImageResolution(
+                      config.modelCosts,
+                      model,
+                      validNodeImageResolution || config.imageResolution || defaultConfig.imageResolution,
+                  )
+                : validNodeImageResolution || config.imageResolution || defaultConfig.imageResolution,
         size: generation?.size || config.size || defaultConfig.size,
         videoSeconds: node && isVideoNode(node) ? node.generation.seconds || config.videoSeconds || defaultConfig.videoSeconds : config.videoSeconds || defaultConfig.videoSeconds,
         vquality: node && isVideoNode(node) ? node.generation.quality || config.vquality || defaultConfig.vquality : config.vquality || defaultConfig.vquality,

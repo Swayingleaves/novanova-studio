@@ -93,6 +93,7 @@ import { reconcileImageMentions, type PromptImageReference } from "@/features/ge
 import { loadVideoLastUsedSettings, saveVideoLastUsedSettings, type VideoLastUsedSettings } from "@/features/generation/lib/last-used-generation-settings";
 import { resolveDefaultVideoConversationSettings, resolveVideoConversationSettings, type RestoredVideoConversationSettings } from "@/features/generation/lib/conversation-settings-restore";
 import { formatGenerationStyleMessage } from "@/features/generation/lib/style-command";
+import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { availableVideoModelsForMode, quoteVideoGeneration, readVideoModelBillingConfiguration, reconcileVideoSettingsForModel, resolveBuiltinVideoReferenceLimits, resolveVideoModeForInput, videoGenerationReferenceIssue } from "@/features/generation/lib/video-billing";
 import { requestCreditCost } from "@/features/generation/constants/credits";
 import { cancelAiTasksWithRefundPolicy, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
@@ -625,7 +626,11 @@ export default function VideoPage() {
     // 仅当模型也没有默认配置（effectiveConfig.imageModel 为空）时，才需要用户显式选择模型。
     const workflowImageModel = activeWorkflowImageSelection?.imageModel || effectiveConfig.imageModel || "";
     const workflowImageSize = activeWorkflowImageSelection?.size || effectiveConfig.size || "1:1";
-    const workflowImageResolution = activeWorkflowImageSelection?.imageResolution || effectiveConfig.imageResolution || "2K";
+    const workflowImageResolution = resolveSupportedImageResolution(
+        effectiveConfig.modelCosts,
+        workflowImageModel,
+        activeWorkflowImageSelection?.imageResolution || effectiveConfig.imageResolution || "2K",
+    );
     const workflowImageQuality = activeWorkflowImageSelection?.quality || effectiveConfig.quality || "medium";
     const workflowImageSelectionComplete = Boolean(workflowImageModel && workflowImageSize && workflowImageResolution && workflowImageQuality);
     const updateWorkflowImageSelection = (patch: Partial<Omit<WorkflowImageSelection, "roundId">>) => {
@@ -2316,7 +2321,7 @@ export default function VideoPage() {
             <div className="text-sm font-semibold text-[var(--studio-ink)]">{translate("video.imageGenerationSettings")}</div>
             <p className="text-xs leading-relaxed text-[var(--studio-muted)]">{translate("video.selectQualityResolutionAspectRatioAndModelBeforeConfirming")}</p>
             <ImageSettingsPanel
-                config={{ ...effectiveConfig, size: workflowImageSize, quality: workflowImageQuality, imageResolution: workflowImageResolution }}
+                config={{ ...effectiveConfig, imageModel: workflowImageModel, size: workflowImageSize, quality: workflowImageQuality, imageResolution: workflowImageResolution }}
                 onConfigChange={handleWorkflowImageSettingChange}
                 theme={theme}
                 showTitle={false}
@@ -2328,7 +2333,12 @@ export default function VideoPage() {
                 <ModelPicker
                     config={effectiveConfig}
                     value={workflowImageModel}
-                    onChange={(value) => updateWorkflowImageSelection({ imageModel: value })}
+                    onChange={(value) =>
+                        updateWorkflowImageSelection({
+                            imageModel: value,
+                            imageResolution: resolveSupportedImageResolution(effectiveConfig.modelCosts, value, workflowImageResolution),
+                        })
+                    }
                     capability="image"
                     fullWidth
                 />

@@ -164,3 +164,31 @@ test("历史任务所用模型已下线时回退系统默认模型，新建视�
         videoAudio: "true",
     });
 });
+
+test("图片模型仅配置部分清晰度价格时，新建与恢复会话自动校准为支持的清晰度", () => {
+    const config: AiConfig = {
+        ...createTestConfig(),
+        modelCosts: [
+            {
+                model: "1::img-default",
+                taskType: "image",
+                credits: "1",
+                unit: "generation",
+                resolutionPrices: { "1K": "1", "4K": "3" },
+            },
+        ],
+    };
+
+    assert.equal(resolveDefaultImageConversationSettings(config).imageResolution, "1K");
+
+    const restored = resolveImageConversationSettings(
+        [
+            {
+                results: [{ id: "r1" }],
+                config: { imageModel: "1::img-default", quality: "medium", imageResolution: "2K", size: "1:1", count: "1" },
+            },
+        ],
+        config,
+    );
+    assert.equal(restored.imageResolution, "1K");
+});

@@ -13,7 +13,7 @@ import { Bot, Check, Copy, ExternalLink, ImagePlus, Layers, Plus, RefreshCw, Spa
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { estimateComicDramaGeneration, listComicDramaAssetVersions, readComicDramaMediaUrl } from "@/services/api/comic-drama";
-import { IMAGE_RESOLUTIONS } from "@/features/generation/lib/image-size-mappings";
+import { availableImageResolutions, resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { AssetFormDrawer } from "./asset-form-drawer";
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
 import { assetImageShapeHint, defaultAssetGenSize, getAssetGenSizeOptions } from "../lib/asset-image-options";
@@ -357,11 +357,18 @@ export function StageAssets() {
             return;
         }
         const lastUsed = readAssetImageLastUsedSettingsCache();
+        const nextModel = lastUsed.model && config.imageModels.includes(lastUsed.model) ? lastUsed.model : config.imageModel || "";
         setTargetAsset(asset);
         setTargetVersion(version);
-        setGenModel(lastUsed.model && config.imageModels.includes(lastUsed.model) ? lastUsed.model : config.imageModel || "");
+        setGenModel(nextModel);
         setGenQuality(lastUsed.quality || config.quality || "medium");
-        setGenResolution(lastUsed.resolution || config.imageResolution || "2K");
+        setGenResolution(
+            resolveSupportedImageResolution(
+                config.modelCosts,
+                nextModel,
+                lastUsed.resolution || config.imageResolution || "2K",
+            ),
+        );
         setGenSize(lastUsed.sizeByCategory?.[asset.assetType] || defaultAssetGenSize([asset.assetType], workspace.settings.aspectRatio));
         setEstimatedCredits(null);
         setUseReferenceAssets(false);
@@ -829,7 +836,13 @@ export function StageAssets() {
                                     value={genModel}
                                     onChange={(val) => {
                                         setGenModel(val);
-                                        rememberSingleAssetSettings({ model: val });
+                                        const nextResolution = resolveSupportedImageResolution(config.modelCosts, val, genResolution);
+                                        if (nextResolution !== genResolution) {
+                                            setGenResolution(nextResolution);
+                                            rememberSingleAssetSettings({ model: val, resolution: nextResolution });
+                                        } else {
+                                            rememberSingleAssetSettings({ model: val });
+                                        }
                                     }}
                                     fullWidth
                                 />
@@ -862,7 +875,7 @@ export function StageAssets() {
                                         setGenResolution(val);
                                         rememberSingleAssetSettings({ resolution: val });
                                     }}
-                                    options={IMAGE_RESOLUTIONS.map((value) => ({ value, label: value }))}
+                                    options={availableImageResolutions(config.modelCosts, genModel).map((value) => ({ value, label: value }))}
                                 />
                             </div>
                             <div>

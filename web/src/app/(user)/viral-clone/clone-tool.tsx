@@ -25,6 +25,7 @@ import {
     videoResolutionLabel,
     videoSizeLabel,
 } from "@/features/generation/components/video-settings-panel";
+import { reconcileImageResolutionForModel } from "@/features/generation/lib/image-billing";
 import { reconcileVideoSettingsForModel } from "@/features/generation/lib/video-billing";
 import { RecentReferenceAssetPicker } from "@/features/generation/components/recent-reference-asset-picker";
 import { useRecentReferenceAssets } from "@/features/generation/hooks/use-recent-reference-assets";
@@ -146,6 +147,14 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
     const effectiveTemplateKey = templateKey || settings?.templates[0]?.key || "";
     const effectiveImageModel = imageModel || settings?.defaultImageModel || config.defaultImageModel || imageModels[0] || "";
     const effectiveVideoModel = videoModel || settings?.defaultVideoModel || config.defaultVideoModel || videoModels[0] || "";
+
+    useEffect(() => {
+        if (!effectiveImageModel) return;
+        const nextResolution = reconcileImageResolutionForModel(config, effectiveImageModel, imageResolution);
+        if (nextResolution) {
+            setImageResolution(nextResolution);
+        }
+    }, [effectiveImageModel, imageResolution, config.modelCosts]);
 
     useEffect(() => {
         if (!sourceVideo?.durationMs || !settings) return;
@@ -1214,11 +1223,18 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                         showChannel={false}
                                         value={imageModels.includes(effectiveImageModel) ? effectiveImageModel : ""}
                                         placeholder="选择生图模型"
-                                        onChange={setImageModel}
+                                        onChange={(nextModel) => {
+                                            setImageModel(nextModel);
+                                            const nextResolution = reconcileImageResolutionForModel(config, nextModel, imageResolution);
+                                            if (nextResolution) {
+                                                setImageResolution(nextResolution);
+                                            }
+                                        }}
                                         className="creation-composer-model-picker min-w-0 max-w-52"
                                     />
                                     <EcommerceImageSettings
                                         title="首帧图设置"
+                                        model={effectiveImageModel}
                                         value={{ quality: imageQuality, resolution: imageResolution }}
                                         onChange={(patch) => {
                                             if (patch.quality) setImageQuality(patch.quality);

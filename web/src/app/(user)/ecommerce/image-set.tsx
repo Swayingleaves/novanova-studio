@@ -8,6 +8,7 @@ import { TemplateGallery, WorkPanels, WorkView } from "./work-panels";
 import { WorkList } from "./product-history";
 import { EcommerceImageSettings } from "./image-settings";
 import { ModelPicker } from "@/features/settings/components/model-picker";
+import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { modelOptionLabel, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { teamStorageKey } from "@/features/team/stores/use-team-store";
 import { uploadImage } from "@/features/storage/services/image-storage";
@@ -66,6 +67,13 @@ export function ImageSetTool() {
         const timer = setTimeout(() => setStable(key), 350);
         return () => clearTimeout(timer);
     }, [key]);
+    useEffect(() => {
+        if (!generated || !model) return;
+        const nextResolution = resolveSupportedImageResolution(config.modelCosts, model, options.resolution);
+        if (nextResolution !== options.resolution) {
+            setOptions(previous => ({ ...previous, resolution: nextResolution }));
+        }
+    }, [generated, model, options.resolution, config.modelCosts]);
     const ready = !!settings?.enabled && !!photos.length && main >= 0 && (!generated || models.includes(model)) && stable === key && !busy && !setId;
     const quote = useQuery({ queryKey: [...historyKey, "quote", key], queryFn: () => quoteImageSet(plan), enabled: ready, retry: false, staleTime: 30000 });
     const prices = ready && !quote.error && !quote.isFetching && quote.data?.length === items.length ? quote.data : undefined;
@@ -242,9 +250,13 @@ export function ImageSetTool() {
                     <div className="flex flex-wrap items-center gap-1.5">
                         {generated && <ModelPicker config={config} capability="image" modelOptions={models} showChannel={false}
                             value={models.includes(model) ? model : ""} placeholder={models.length ? "请选择模型" : "暂无可用的图生图模型"}
-                            onChange={model => setOptions({ ...options, model })}
+                            onChange={nextModel => setOptions({
+                                ...options,
+                                model: nextModel,
+                                resolution: resolveSupportedImageResolution(config.modelCosts, nextModel, options.resolution),
+                            })}
                             className="creation-composer-model-picker min-w-0 max-w-52" />}
-                        <EcommerceImageSettings title="套图设置" value={{ quality: generated ? options.quality : undefined, resolution: options.resolution }}
+                        <EcommerceImageSettings title="套图设置" model={generated ? model : undefined} value={{ quality: generated ? options.quality : undefined, resolution: options.resolution }}
                             onChange={patch => setOptions(previous => ({ ...previous, ...patch }))} />
                     </div>
                     {generated && (

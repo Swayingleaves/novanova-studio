@@ -77,6 +77,7 @@ import type { ObjectStorageConfig, ObjectStorageProvider } from "@/shared/types/
 import { blockingModelConfigDependencyIssues, createDraftModelConfigs, modelConfigDependencyIssues, reconcileModelConfigDraft, updateModelConfigSelection } from "./model-config-draft";
 import { useConfigurationLeaveGuard } from "../use-configuration-leave-guard";
 import { cloneImageSizeMappings, IMAGE_RESOLUTIONS, normalizeImageSizeMappings, type ImageResolution, type ImageSizeMappings } from "@/features/generation/lib/image-size-mappings";
+import { isValidImageResolutionPrice } from "@/features/generation/lib/image-billing";
 import { ImageSizeMappingsEditor } from "./image-size-mappings-editor";
 import { ModelSelectModal, type ChannelModelGroup } from "./model-select-modal";
 import { ModelConfigCopyModal } from "./model-config-copy-modal";
@@ -882,7 +883,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         if (filledFields.length) message.success(translate("appShell.autoFilledFields", { value0: filledFields.length }));
     };
 
-    /** 图片分辨率价格留空表示该档位沿用模型单价。 */
+    /** 更新图片分辨率价格；若任意档位已设置价格，其余留空档位表示不支持；全部留空则支持全部档位并沿用模型单价。 */
     const updateImageResolutionPrice = (resolution: ImageResolution, value: string) => {
         setEditingModelConfig((configItem) => {
             if (!configItem) return configItem;
@@ -3798,28 +3799,36 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                             </div>
                                             <p className="text-xs text-[var(--studio-muted)]">{translate("appShell.imageTokenBillingHint")}</p>
                                         </div>
-                                    ) : isImage ? (
-                                        <div className="border-t border-[var(--studio-line)] pt-3">
-                                            <div className="text-sm font-semibold">{translate("appShell.imageResolutionPricing")}</div>
-                                            <div className="mt-0.5 text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.imageResolutionPricingHint")}</div>
-                                            <div className="mt-2.5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-                                                {IMAGE_RESOLUTIONS.map((resolution) => (
-                                                    <label key={resolution} className="block">
-                                                        <span className="mb-1 block text-xs text-[var(--studio-muted)]">{resolution}</span>
-                                                        <InputNumber<string>
-                                                            stringMode
-                                                            min="0"
-                                                            precision={6}
-                                                            className="w-full!"
-                                                            placeholder={translate("appShell.inheritModelUnitPrice")}
-                                                            value={formatImageResolutionPrice(editingModelConfig.imageBillingConfiguration?.resolutionPrices?.[resolution])}
-                                                            onChange={(value) => updateImageResolutionPrice(resolution, value === null || String(value).trim() === "" ? "" : creditText(value))}
-                                                        />
-                                                    </label>
-                                                ))}
+                                    ) : isImage ? (() => {
+                                        const hasAnyImageResolutionPrice = IMAGE_RESOLUTIONS.some((res) =>
+                                            isValidImageResolutionPrice(editingModelConfig.imageBillingConfiguration?.resolutionPrices?.[res]),
+                                        );
+                                        const resolutionPricePlaceholder = hasAnyImageResolutionPrice
+                                            ? translate("appShell.notSupported")
+                                            : translate("appShell.inheritModelUnitPrice");
+                                        return (
+                                            <div className="border-t border-[var(--studio-line)] pt-3">
+                                                <div className="text-sm font-semibold">{translate("appShell.imageResolutionPricing")}</div>
+                                                <div className="mt-0.5 text-xs leading-5 text-[var(--studio-muted)]">{translate("appShell.imageResolutionPricingHint")}</div>
+                                                <div className="mt-2.5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                                                    {IMAGE_RESOLUTIONS.map((resolution) => (
+                                                        <label key={resolution} className="block">
+                                                            <span className="mb-1 block text-xs text-[var(--studio-muted)]">{resolution}</span>
+                                                            <InputNumber<string>
+                                                                stringMode
+                                                                min="0"
+                                                                precision={6}
+                                                                className="w-full!"
+                                                                placeholder={resolutionPricePlaceholder}
+                                                                value={formatImageResolutionPrice(editingModelConfig.imageBillingConfiguration?.resolutionPrices?.[resolution])}
+                                                                onChange={(value) => updateImageResolutionPrice(resolution, value === null || String(value).trim() === "" ? "" : creditText(value))}
+                                                            />
+                                                        </label>
+                                                    ))}
+                                                </div>
                                             </div>
-                                        </div>
-                                    ) : null}
+                                        );
+                                    })() : null}
                                 </section>
                             )}
                         </div>
@@ -4435,7 +4444,7 @@ function formatImageResolutionPrice(price: CreditAmount | null | undefined) {
     return price === null || price === undefined || String(price).trim() === "" ? "" : creditText(price);
 }
 
-/** 图片分辨率价目表只保留1K、2K、4K的已填写价格，全空表示沿用模型单价。 */
+/** 图片分辨率价目表只保留已填写价格的档位（留空即表示不支持）；全空表示支持全部清晰度并沿用模型单价。 */
 function normalizeImageBillingConfiguration(configuration: ServerModelConfig["imageBillingConfiguration"]): ServerModelConfig["imageBillingConfiguration"] {
     const prices = Object.fromEntries(IMAGE_RESOLUTIONS.map((resolution) => [resolution, configuration?.resolutionPrices?.[resolution]]).filter(([, price]) => String(price ?? "").trim() !== "")) as Record<string, CreditAmount>;
     if (configuration?.billingUnit === "token") {
@@ -4535,12 +4544,7 @@ function formatModelBillingSummary(config: ServerModelConfig, translator: typeof
                 return [`${resolution} ${creditText(raw)}`];
             });
             if (configured.length) {
-                const resolutionSummary = `${configured.join(" / ")} ${translator("appShell.creditsRun")}`;
-                const baseCost = creditText(config.creditCost || 0);
-                if (Number(baseCost) > 0 && configured.length < IMAGE_RESOLUTIONS.length) {
-                    return `${resolutionSummary}（默认 ${baseCost}）`;
-                }
-                return resolutionSummary;
+                return `${configured.join(" / ")} ${translator("appShell.creditsRun")}`;
             }
         }
     }

@@ -1,5 +1,6 @@
 import { modelOptionName, type AiConfig, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
 import { DEFAULT_IMAGE_LAST_USED_SETTINGS, DEFAULT_VIDEO_LAST_USED_SETTINGS } from "./last-used-generation-settings";
+import { resolveSupportedImageResolution } from "./image-billing";
 import { reconcileVideoSettingsForModel } from "./video-billing";
 
 const VALID_VIDEO_MODES = new Set<VideoGenerationMode>([
@@ -84,10 +85,15 @@ function resolveDefaultVideoModel(config: AiConfig): string {
 
 /** 返回新建图片对话时应恢复的系统默认配置。 */
 export function resolveDefaultImageConversationSettings(config: AiConfig): RestoredImageConversationSettings {
+    const imageModel = resolveDefaultImageModel(config);
     return {
-        imageModel: resolveDefaultImageModel(config),
+        imageModel,
         quality: DEFAULT_IMAGE_LAST_USED_SETTINGS.quality,
-        imageResolution: DEFAULT_IMAGE_LAST_USED_SETTINGS.imageResolution,
+        imageResolution: resolveSupportedImageResolution(
+            config.modelCosts,
+            imageModel,
+            DEFAULT_IMAGE_LAST_USED_SETTINGS.imageResolution,
+        ),
         size: DEFAULT_IMAGE_LAST_USED_SETTINGS.size,
         count: DEFAULT_IMAGE_LAST_USED_SETTINGS.count,
     };
@@ -108,10 +114,15 @@ export function resolveImageConversationSettings(
     if (!roundConfig) return defaults;
 
     const restoredModel = matchAvailableModel(roundConfig.imageModel || roundConfig.model, config.imageModels);
+    const imageModel = restoredModel || defaults.imageModel;
     return {
-        imageModel: restoredModel || defaults.imageModel,
+        imageModel,
         quality: roundConfig.quality?.trim() || defaults.quality,
-        imageResolution: (roundConfig.imageResolution || roundConfig.resolution || "").trim() || defaults.imageResolution,
+        imageResolution: resolveSupportedImageResolution(
+            config.modelCosts,
+            imageModel,
+            (roundConfig.imageResolution || roundConfig.resolution || "").trim() || defaults.imageResolution,
+        ),
         size: roundConfig.size?.trim() || defaults.size,
         count: roundConfig.count !== undefined && String(roundConfig.count).trim() ? String(roundConfig.count).trim() : defaults.count,
     };

@@ -42,6 +42,7 @@ import { ChoiceGroup, ChoiceHistoryBar } from "@/features/generation/components/
 import { ResultDetailDialog, type ResultDetail } from "@/features/generation/components/result-detail-dialog";
 import { createToolExecutionActivity, finishRoundAgentActivities, finishRunningAgentActivities, mergePlanTaskActivityMessage, normalizeHistoricalAgentActivities, updateAgentActivityMessage, upsertAgentActivityMessage } from "@/features/generation/components/agent-activity";
 import { cancelAiTasksWithRefundPolicy, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
+import { reconcileImageResolutionForModel, resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { findLatestPendingConversation, hasPendingImageConversation } from "@/features/generation/lib/generation-conversation-recovery";
 import { useGenerationConversations } from "@/features/generation/hooks/use-generation-conversations";
 import { getGenerationConversationStatus, hasRunningGeneration, type GenerationLogStatusFields } from "@/features/generation/lib/generation-log-status";
@@ -379,12 +380,28 @@ export default function ImagePage() {
         void loadImageLastUsedSettings()
             .then((settings) => {
                 updateConfig("quality", settings.quality);
-                updateConfig("imageResolution", settings.imageResolution);
+                updateConfig(
+                    "imageResolution",
+                    resolveSupportedImageResolution(
+                        effectiveConfig.modelCosts,
+                        effectiveConfig.imageModel || effectiveConfig.model,
+                        settings.imageResolution,
+                    ),
+                );
                 updateConfig("size", settings.size);
                 updateConfig("count", settings.count);
             })
             .catch((error) => console.error("读取上次图片生成设置失败", error));
     }, [configHydrated, updateConfig]);
+
+    const currentImageModel = effectiveConfig.imageModel || effectiveConfig.model;
+    useEffect(() => {
+        if (!configHydrated || !currentImageModel) return;
+        const nextResolution = reconcileImageResolutionForModel(effectiveConfig, currentImageModel, config.imageResolution);
+        if (nextResolution) {
+            updateConfig("imageResolution", nextResolution);
+        }
+    }, [configHydrated, currentImageModel, config.imageResolution, effectiveConfig.modelCosts, updateConfig]);
 
     const updateImageSettings = (key: keyof ImageLastUsedSettings, value: string) => {
         updateConfig(key, value);
@@ -1358,6 +1375,10 @@ export default function ImagePage() {
                             setImageDraftSettingsModified(true);
                         }
                         updateConfig("imageModel", value);
+                        const nextResolution = reconcileImageResolutionForModel(effectiveConfig, value, config.imageResolution);
+                        if (nextResolution) {
+                            updateImageSettings("imageResolution", nextResolution);
+                        }
                     }}
                     capability="image"
                     showChannel={false}
@@ -1613,7 +1634,7 @@ export default function ImagePage() {
                     onClose: closeImageSettings,
                     content: (
                         <div className="space-y-4">
-                            <ImageSettingsPanel config={config} onConfigChange={handleImageSettingsChange} theme={theme} showTitle={false} showCount={false} className="space-y-4 px-0 py-0" />
+                            <ImageSettingsPanel config={effectiveConfig} model={historyModel || model} onConfigChange={handleImageSettingsChange} theme={theme} showTitle={false} showCount={false} className="space-y-4 px-0 py-0" />
                         </div>
                     ),
                 }}

@@ -46,6 +46,7 @@ import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { ImageSettingsPanel } from "@/features/generation/components/image-settings-panel";
 import { VideoSettingsPanel, sizeFromAspectRatio } from "@/features/generation/components/video-settings-panel";
+import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { readVideoGenerationConstraintIssue } from "@/features/generation/lib/video-generation-constraints";
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";
 import { estimateComicDramaGeneration, listComicDramaAssetVersions, readComicDramaMediaUrl } from "@/services/api/comic-drama";
@@ -234,7 +235,14 @@ export function StageMedia() {
                 ? (lastVideo.size || sizeForMediaType("video", resolvedModel))
                 : (lastImage.size || sizeForMediaType("image", resolvedModel)),
             quality: lastImage.quality || config.quality || "medium",
-            imageResolution: lastImage.imageResolution || config.imageResolution || "2K",
+            imageResolution:
+                defaultMediaType === "image"
+                    ? resolveSupportedImageResolution(
+                          config.modelCosts,
+                          resolvedModel,
+                          lastImage.imageResolution || config.imageResolution || "2K",
+                      )
+                    : lastImage.imageResolution || config.imageResolution || "2K",
             vquality: lastVideo.vquality || config.vquality || "720p",
             videoSeconds: config.videoSeconds || "5",
         });
@@ -710,7 +718,15 @@ export function StageMedia() {
                                         : (lastImage.size || sizeForMediaType("image", nextModel)),
                                     ...(val === "video" && lastVideo.vquality ? { vquality: lastVideo.vquality } : {}),
                                     ...(val === "image" && lastImage.quality ? { quality: lastImage.quality } : {}),
-                                    ...(val === "image" && lastImage.imageResolution ? { imageResolution: lastImage.imageResolution } : {}),
+                                    ...(val === "image"
+                                        ? {
+                                              imageResolution: resolveSupportedImageResolution(
+                                                  config.modelCosts,
+                                                  nextModel,
+                                                  lastImage.imageResolution || current.imageResolution,
+                                              ),
+                                          }
+                                        : {}),
                                 }));
                                 setEstimatedCredits(null);
                             }}
@@ -734,7 +750,13 @@ export function StageMedia() {
                                     if (mediaType === "video") {
                                         void saveShotGenerationLastUsedSettings({ model: val, size: mediaSettings.size, vquality: mediaSettings.vquality }).catch(() => undefined);
                                     } else {
-                                        void saveShotImageLastUsedSettings({ model: val }).catch(() => undefined);
+                                        const nextResolution = resolveSupportedImageResolution(config.modelCosts, val, mediaSettings.imageResolution);
+                                        if (nextResolution !== mediaSettings.imageResolution) {
+                                            setMediaSettings((current) => ({ ...current, imageResolution: nextResolution }));
+                                            void saveShotImageLastUsedSettings({ model: val, imageResolution: nextResolution }).catch(() => undefined);
+                                        } else {
+                                            void saveShotImageLastUsedSettings({ model: val }).catch(() => undefined);
+                                        }
                                     }
                                 }}
                                 fullWidth
@@ -811,6 +833,7 @@ export function StageMedia() {
                             <ImageSettingsPanel
                                 config={{
                                     ...config,
+                                    imageModel: model || config.imageModel,
                                     size: mediaSettings.size,
                                     quality: mediaSettings.quality,
                                     imageResolution: mediaSettings.imageResolution,

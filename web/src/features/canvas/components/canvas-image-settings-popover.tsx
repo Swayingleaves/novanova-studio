@@ -5,6 +5,7 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { Cog } from "lucide-react";
 
 import type { AiConfig } from "@/features/settings/stores/use-config-store";
+import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { ImageSettingsPanel, imageQualityLabel, imageResolutionLabel, imageSizeLabel, normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
 import { SettingsPopoverShell } from "./settings-popover-shell";
 import { useCanvasTheme } from "./canvas-theme-provider";
@@ -51,7 +52,11 @@ export function CanvasImageSettingsPopover({
 
 function buildImageSettingsSummary(config: AiConfig) {
     const quality = config.quality || "auto";
-    const resolution = config.imageResolution || "2K";
+    const resolution = resolveSupportedImageResolution(
+        config.modelCosts,
+        config.imageModel || config.model,
+        config.imageResolution || "2K",
+    );
     const size = config.size || "auto";
     const count = normalizeImageGenerationCount(config.count);
     return `${imageResolutionLabel(resolution)} · ${imageSizeLabel(size)} · ${imageQualityLabel(quality)} · ${count}张`;

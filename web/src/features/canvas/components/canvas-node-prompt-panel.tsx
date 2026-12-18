@@ -21,6 +21,7 @@ import { ModelPicker } from "@/features/settings/components/model-picker";
 import { listSkills, type SkillOption } from "@/services/api/server";
 import { defaultConfig, normalizeModelOptionValue, useEffectiveConfig, type AiConfig } from "@/features/settings/stores/use-config-store";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
+import { reconcileImageResolutionForModel, resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
 import { normalizeVideoGenerationCount } from "@/features/generation/components/video-settings-panel";
 import { modelCreditBalance } from "@/features/team/credit-balance";
@@ -770,7 +771,21 @@ export function CanvasNodePromptPanel({
                     ) : null}
                     {mode === "image" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" showChannel={false} className="!h-10 !min-w-0 !max-w-[180px] flex-1" onMissingConfig={() => onMissingConfig("image")} />
+                            <ModelPicker
+                                config={config}
+                                value={config.model}
+                                onChange={(model) => {
+                                    const nextResolution = reconcileImageResolutionForModel(config, model, config.imageResolution);
+                                    onConfigChange(node.id, {
+                                        model,
+                                        ...(nextResolution ? { imageResolution: nextResolution } : {}),
+                                    });
+                                }}
+                                capability="image"
+                                showChannel={false}
+                                className="!h-10 !min-w-0 !max-w-[180px] flex-1"
+                                onMissingConfig={() => onMissingConfig("image")}
+                            />
                             <CanvasImageSettingsPopover
                                 config={config}
                                 placement="topLeft"
@@ -1012,9 +1027,17 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNode, mode: CanvasN
     return {
         ...globalConfig,
         model,
+        imageModel: mode === "image" ? model : globalConfig.imageModel,
         videoModel: mode === "video" ? model : globalConfig.videoModel,
         quality: isImageNode(node) ? node.generation.quality || globalConfig.quality || defaultConfig.quality : globalConfig.quality || defaultConfig.quality,
-        imageResolution: validImageResolution || globalConfig.imageResolution || defaultConfig.imageResolution,
+        imageResolution:
+            mode === "image"
+                ? resolveSupportedImageResolution(
+                      globalConfig.modelCosts,
+                      model,
+                      validImageResolution || globalConfig.imageResolution || defaultConfig.imageResolution,
+                  )
+                : validImageResolution || globalConfig.imageResolution || defaultConfig.imageResolution,
         size: generation?.size || globalConfig.size || defaultConfig.size,
         videoSeconds: isVideoNode(node) ? node.generation.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds : globalConfig.videoSeconds || defaultConfig.videoSeconds,
         vquality: isVideoNode(node) ? node.generation.quality || globalConfig.vquality || defaultConfig.vquality : globalConfig.vquality || defaultConfig.vquality,
