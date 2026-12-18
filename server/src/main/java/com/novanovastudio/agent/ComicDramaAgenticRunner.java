@@ -103,6 +103,7 @@ public class ComicDramaAgenticRunner {
             String sessionId,
             ComicDramaDtos.AgentChatRequest request) {
         String requestId = UUID.randomUUID().toString();
+        AgenticLoopRunner.ActiveRun activeRun = loopRunner.registerActiveRun(userId, sessionId, requestId);
         executionRegistry.open(userId, sessionId);
         eventEmitter.bindRequest(sessionId, requestId);
         return Mono.deferContextual(ctx -> {
@@ -112,6 +113,7 @@ public class ComicDramaAgenticRunner {
                     .contextWrite(ctx)
                     .onErrorResume(error -> emitFailure(userId, sessionId, requestId, error))
                     .doFinally(signal -> {
+                        loopRunner.clearActiveRun(sessionId, activeRun);
                         executionRegistry.complete(sessionId);
                         eventEmitter.unbindRequest(sessionId, requestId);
                     })
@@ -129,6 +131,7 @@ public class ComicDramaAgenticRunner {
             ComicDramaDtos.SubmitQuestionAnswersRequest request) {
         String sessionId = request.sessionId();
         String requestId = UUID.randomUUID().toString();
+        AgenticLoopRunner.ActiveRun activeRun = loopRunner.registerActiveRun(userId, sessionId, requestId);
         executionRegistry.open(userId, sessionId);
         eventEmitter.bindRequest(sessionId, requestId);
         return Mono.deferContextual(ctx -> {
@@ -138,6 +141,7 @@ public class ComicDramaAgenticRunner {
                     .contextWrite(ctx)
                     .onErrorResume(error -> emitFailure(userId, sessionId, requestId, error))
                     .doFinally(signal -> {
+                        loopRunner.clearActiveRun(sessionId, activeRun);
                         executionRegistry.complete(sessionId);
                         eventEmitter.unbindRequest(sessionId, requestId);
                     })
@@ -145,6 +149,22 @@ public class ComicDramaAgenticRunner {
             executionRegistry.attachSubscription(sessionId, subscription);
             return Mono.just(new ComicDramaDtos.AgentStreamStartResponse(sessionId, requestId, "running"));
         });
+    }
+
+    /**
+     * 读取指定用户会话当前仍在运行中的回合实时快照（未在运行或已完成落库时返回 null）。
+     *
+     * @param userId Long 当前用户 ID
+     * @param sessionId String 会话 ID
+     * @return ComicDramaDtos.ActiveAgentTurn 运行中的回合快照或 null
+     */
+    public ComicDramaDtos.ActiveAgentTurn getActiveTurn(Long userId, String sessionId) {
+        AgenticLoopRunner.ActiveTurnSnapshot snapshot = loopRunner.getActiveTurn(userId, sessionId);
+        if (snapshot == null) {
+            return null;
+        }
+        return new ComicDramaDtos.ActiveAgentTurn(
+                snapshot.requestId(), snapshot.status(), snapshot.liveTimeline(), snapshot.streamingText());
     }
 
     /** 请求停止当前正在执行的漫剧流式回合。 */

@@ -231,12 +231,23 @@ export async function agentSubmitToolResult(params: AgentToolResultParams): Prom
     await serverPost("/ai/agent/tool-result", params);
 }
 
+/** 后端运行中对话回合实时快照（供切页返回恢复思考流、工具批次与流式正文）。 */
+export type AgentActiveTurnSnapshot = {
+    requestId: string;
+    status: string;
+    assistantMessageId?: string | null;
+    liveTimeline?: AgentTimelineItem[];
+    streamingText?: string;
+    draftIds?: string[];
+};
+
 /** 获取画布长程会话状态（时间线、工作区文档与挂起多步提问卡片）。 */
 export function getCanvasAgentState(sessionId: string) {
     return serverGet<{
         timeline: AgentTimelineItem[];
         workspaceDocs: AgentWorkspaceDoc[];
         suspendedQuestion: SuspendedQuestionPayload | null;
+        activeTurn?: AgentActiveTurnSnapshot | null;
     }>(`/ai/agent/getCanvasAgentState?sessionId=${encodeURIComponent(sessionId)}`);
 }
 
@@ -246,6 +257,7 @@ export function getAgentSessionState(sessionId: string) {
         timeline: AgentTimelineItem[];
         workspaceDocs: AgentWorkspaceDoc[];
         suspendedQuestion: SuspendedQuestionPayload | null;
+        activeTurn?: AgentActiveTurnSnapshot | null;
     }>(`/ai/agent/getSessionState?sessionId=${encodeURIComponent(sessionId)}`);
 }
 

@@ -61,6 +61,13 @@ export type ComicDramaAgentActionSuggestion = { actionType: "oneClickEpisode" | 
 export type ComicDramaAgentChatResponse = { sessionId: string; messageId: string; reply: string; appliedEdits: ComicDramaAgentAppliedEdit[]; suggestions: ComicDramaAgentActionSuggestion[]; workspaceChanged: boolean; tokenUsage?: TokenUsageSummary };
 /** 制片助手历史会话消息。 */
 export type ComicDramaAgentHistoryMessage = { id: string; role: "user" | "assistant"; text: string; meta?: string | null; createdAt?: string };
+/** 制片助手运行中的回合实时快照。 */
+export type ComicDramaAgentActiveTurn = {
+    requestId: string;
+    status: string;
+    liveTimeline: AgentTimelineItem[];
+    streamingText: string;
+};
 /** 制片助手历史会话响应。 */
 export type ComicDramaAgentHistoryResponse = {
     sessionId: string;
@@ -68,6 +75,7 @@ export type ComicDramaAgentHistoryResponse = {
     skillIds?: number[];
     timeline?: AgentTimelineItem[];
     suspendedQuestion?: SuspendedQuestionPayload | null;
+    activeTurn?: ComicDramaAgentActiveTurn | null;
 };
 /** 单集一键出集流水线记录。 */
 export type ComicDramaEpisodePipeline = { id: string; projectId: string; episodeId?: string | null; executionMode: "review" | "auto"; currentStep: string; status: "idle" | "running" | "paused" | "completed" | "failed" | "canceled"; config: Record<string, unknown>; progress: Record<string, unknown>; errorMessage: string; createdAt?: string; updatedAt?: string };

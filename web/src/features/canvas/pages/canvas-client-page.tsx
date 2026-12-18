@@ -4147,7 +4147,7 @@ function CanvasWorkspacePage() {
         [updateAssistantSession],
     );
 
-    const { appendTextDelta, completeTextMessage, resetTextStream } = useAssistantMessageStream({
+    const { appendTextDelta, completeTextMessage, hydrateTextMessage, resetTextStream } = useAssistantMessageStream({
         onMessageDrain: upsertAssistantMessage,
         onDisplayText: upsertAssistantMessage,
         onTaskDisplayComplete: () => {
@@ -4734,16 +4734,43 @@ function CanvasWorkspacePage() {
             setAssistantMounted(true);
             setAgentQueued(active.status === "queued");
             setAgentRunning(active.status === "running");
-            const replayed = await agentReplayPendingTools({
-                sessionId: active.sessionId,
-                requestId: active.requestId,
-                activeToolCallIds: readActiveToolCallIds(),
-            }).catch(() => 0);
+            const [replayed, state] = await Promise.all([
+                agentReplayPendingTools({
+                    sessionId: active.sessionId,
+                    requestId: active.requestId,
+                    activeToolCallIds: readActiveToolCallIds(),
+                }).catch(() => 0),
+                getCanvasAgentState(active.sessionId).catch(() => null),
+            ]);
+            if (state) {
+                const docMap: Record<string, AgentWorkspaceDoc> = {};
+                (state.workspaceDocs || []).forEach((doc) => {
+                    docMap[doc.docKey] = doc;
+                });
+                setWorkspaceDocsByKey(docMap);
+                const activeTurn = state.activeTurn;
+                if (activeTurn && (!activeTurn.requestId || activeTurn.requestId === active.requestId)) {
+                    for (const item of activeTurn.liveTimeline || []) {
+                        if (!item?.id || item.kind === "text") continue;
+                        upsertLiveTimelineItem(item.id, (existing) => {
+                            if (!existing) return item;
+                            const prevLen = existing.text?.length ?? 0;
+                            const nextLen = item.text?.length ?? 0;
+                            return item.status === "done" || nextLen >= prevLen ? item : existing;
+                        });
+                    }
+                    if (activeTurn.streamingText) {
+                        const streamMsgId = activeTurn.assistantMessageId || activeAgentAssistantMessageIdRef.current || nanoid();
+                        activeAgentAssistantMessageIdRef.current = streamMsgId;
+                        hydrateTextMessage(active.sessionId, streamMsgId, activeTurn.streamingText);
+                    }
+                }
+            }
             if (notify || replayed > 0) {
                 message.info(replayed > 0 ? translate("canvas.resumedThePreviousCanvasTask") : translate("canvas.reconnectedToThePreviousCanvasTask"));
             }
         },
-        [attachAgentRequest, detachAgentRequest, message, projectId, readActiveToolCallIds, readAttachedRequestId],
+        [attachAgentRequest, detachAgentRequest, hydrateTextMessage, message, projectId, readActiveToolCallIds, readAttachedRequestId, upsertLiveTimelineItem],
     );
     // 定时器只依赖同步函数的最新实现，避免画布高频重渲染把对账间隔无限顺延。
     const syncActiveAgentRequestRef = useRef(syncActiveAgentRequest);

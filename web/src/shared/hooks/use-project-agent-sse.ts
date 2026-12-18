@@ -32,6 +32,7 @@ export type ProjectStreamStart = {
 };
 
 type UseProjectAgentSSECallbacks = {
+    onConnected?: () => void;
     onToolResult?: (callId: string, ok: boolean, message: string, data?: Record<string, unknown>) => void;
     onAskUserQuestion?: (payload: SuspendedQuestionPayload) => void;
     onTaskComplete?: (payload: {
@@ -70,6 +71,7 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
     const esRef = useRef<EventSource | null>(null);
     const reconnectRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const enabledRef = useRef(false);
+    const sseOpenSeqRef = useRef(0);
 
     const updateTimeline = useCallback((updater: (prev: AgentTimelineItem[]) => AgentTimelineItem[]) => {
         const next = updater(liveTimelineRef.current);
@@ -102,8 +104,19 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
         const activeRid = activeRequestIdRef.current;
         if (activeRid && data.requestId && data.requestId !== activeRid) return;
 
+        const ensureRunningFromEvent = (eventRequestId?: string) => {
+            if (!isRunningRef.current) {
+                isRunningRef.current = true;
+                setIsRunning(true);
+            }
+            if (!activeRequestIdRef.current && eventRequestId) {
+                activeRequestIdRef.current = eventRequestId;
+            }
+        };
+
         switch (data.type) {
             case "thought-delta": {
+                ensureRunningFromEvent(data.requestId);
                 const thoughtId = data.thoughtId || `thought:${activeRid || "live"}`;
                 const delta = data.thoughtDelta || "";
                 if (!delta) return;
@@ -128,6 +141,7 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
                 return;
             }
             case "thought-complete": {
+                ensureRunningFromEvent(data.requestId);
                 const thoughtId = data.thoughtId || "";
                 const durationMs = data.thoughtDurationMs ?? 0;
                 updateTimeline((prev) =>
@@ -140,6 +154,7 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
                 return;
             }
             case "tool-batch": {
+                ensureRunningFromEvent(data.requestId);
                 const batchId = data.callId || String(data.resultData?.id || `batch-${Date.now()}`);
                 const tools = Array.isArray(data.resultData?.tools)
                     ? (data.resultData.tools as Array<{ callId: string; name: string; status: string }>)
@@ -171,6 +186,7 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
             }
             case "text-delta": {
                 if (!data.delta) return;
+                ensureRunningFromEvent(data.requestId);
                 updateStreamingText((prev) => prev + data.delta);
                 return;
             }
@@ -241,12 +257,18 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
         esRef.current = es;
 
         const dispatch = (event: AgentEvent) => {
-            if (isRunningRef.current && !activeRequestIdRef.current) {
+            if (!activeSessionIdRef.current || (isRunningRef.current && !activeRequestIdRef.current)) {
                 if (pendingEventsRef.current.length >= 256) pendingEventsRef.current.shift();
                 pendingEventsRef.current.push(event);
                 return;
             }
             handleEventRef.current(event);
+        };
+
+        es.onopen = () => {
+            if (!enabledRef.current || esRef.current !== es) return;
+            sseOpenSeqRef.current += 1;
+            callbacksRef.current.onConnected?.();
         };
 
         for (const type of EVENT_TYPES) {
@@ -317,6 +339,69 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
         setPendingQuestion(null);
     }, [clearRoundBuffer]);
 
+    const getOpenSeq = useCallback(() => sseOpenSeqRef.current, []);
+
+    /** 恢复并接管后端仍在执行的对话回合（切页返回或断线重连后对账）。 */
+    const attachActiveTurn = useCallback((params: {
+        sessionId: string;
+        requestId: string;
+        timeline?: AgentTimelineItem[];
+        streamingText?: string;
+    }) => {
+        const sameRequest = activeSessionIdRef.current === params.sessionId
+            && activeRequestIdRef.current === params.requestId
+            && isRunningRef.current;
+        activeSessionIdRef.current = params.sessionId;
+        activeRequestIdRef.current = params.requestId;
+        isRunningRef.current = true;
+        setIsRunning(true);
+        setPendingQuestion(null);
+
+        const incomingTimeline = params.timeline || [];
+        const nextTimeline = sameRequest
+            ? (() => {
+                  const byId = new Map<string, AgentTimelineItem>();
+                  const merged: AgentTimelineItem[] = [];
+                  for (const item of [...incomingTimeline, ...liveTimelineRef.current]) {
+                      if (!item?.id) continue;
+                      if (!byId.has(item.id)) {
+                          byId.set(item.id, item);
+                          merged.push(item);
+                      } else {
+                          const prev = byId.get(item.id)!;
+                          const prevTextLen = prev.text?.length ?? 0;
+                          const curTextLen = item.text?.length ?? 0;
+                          const preferred = item.status === "done" || curTextLen >= prevTextLen ? item : prev;
+                          byId.set(item.id, preferred);
+                          const idx = merged.findIndex((entry) => entry.id === item.id);
+                          if (idx >= 0) merged[idx] = preferred;
+                      }
+                  }
+                  return merged;
+              })()
+            : incomingTimeline;
+        liveTimelineRef.current = nextTimeline;
+        setLiveTimeline(nextTimeline);
+
+        const incomingText = params.streamingText || "";
+        const nextText = sameRequest && streamingTextRef.current.length > incomingText.length
+            ? streamingTextRef.current
+            : incomingText;
+        streamingTextRef.current = nextText;
+        setStreamingText(nextText);
+
+        const queued = pendingEventsRef.current;
+        pendingEventsRef.current = [];
+        const replayTypes = new Set(["tool-batch", "tool-result", "task-complete", "ask-user-question", "canceled", "error"]);
+        for (const ev of queued) {
+            if (ev.sessionId === params.sessionId
+                    && (!ev.requestId || ev.requestId === params.requestId)
+                    && replayTypes.has(ev.type)) {
+                handleEventRef.current(ev);
+            }
+        }
+    }, []);
+
     const executeStart = useCallback(async (starter: () => Promise<ProjectStreamStart>, keepTimeline = false) => {
         if (isRunningRef.current) return;
         isRunningRef.current = true;
@@ -369,6 +454,8 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
         pendingQuestion,
         setPendingQuestion,
         bindSession,
+        attachActiveTurn,
+        getOpenSeq,
         runTurn,
         resumeQuestion,
         cancelTurn,

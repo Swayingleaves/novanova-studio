@@ -526,24 +526,43 @@ public final class ScriptDtos {
         }
     }
 
+    /** 剧本对话助手运行中的回合实时快照，用于切页返回或刷新后的实时状态恢复。 */
+    public record ActiveAgentTurn(
+            String requestId,
+            String status,
+            List<com.novanovastudio.agent.dto.AgentTimelineItem> liveTimeline,
+            String streamingText,
+            List<String> draftIds) {
+    }
+
     /** 剧本对话助手历史会话响应。 */
     public record AgentHistoryResponse(
             String sessionId,
             List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages,
             List<Long> skillIds,
             List<com.novanovastudio.agent.dto.AgentTimelineItem> timeline,
-            Map<String, Object> suspendedQuestion) {
+            Map<String, Object> suspendedQuestion,
+            ActiveAgentTurn activeTurn) {
         /** 保留两参数构造方式。 */
         public AgentHistoryResponse(String sessionId,
                                     List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages) {
-            this(sessionId, messages, List.of(), List.of(), null);
+            this(sessionId, messages, List.of(), List.of(), null, null);
         }
 
         /** 保留三参数构造方式。 */
         public AgentHistoryResponse(String sessionId,
                                     List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages,
                                     List<Long> skillIds) {
-            this(sessionId, messages, skillIds, List.of(), null);
+            this(sessionId, messages, skillIds, List.of(), null, null);
+        }
+
+        /** 保留五参数构造方式。 */
+        public AgentHistoryResponse(String sessionId,
+                                    List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages,
+                                    List<Long> skillIds,
+                                    List<com.novanovastudio.agent.dto.AgentTimelineItem> timeline,
+                                    Map<String, Object> suspendedQuestion) {
+            this(sessionId, messages, skillIds, timeline, suspendedQuestion, null);
         }
     }
 

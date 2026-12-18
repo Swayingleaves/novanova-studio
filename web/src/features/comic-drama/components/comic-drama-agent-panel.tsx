@@ -125,6 +125,11 @@ export function ComicDramaAgentPanel({
     const [suggestionStates, setSuggestionStates] = useState<Record<string, "running" | "done">>({});
     const scrollRef = useRef<HTMLDivElement>(null);
     const workspaceDirtyRef = useRef(false);
+    const isActiveTurnAttachedRef = useRef(false);
+    const syncingHistoryRef = useRef(false);
+    const streamingRunningRef = useRef(false);
+    const sessionIdRef = useRef("");
+    const syncSessionHistoryRef = useRef<(targetProjectId: string, initialLoad: boolean) => Promise<void>>(async () => undefined);
     const trailingHistoryTimelineRef = useRef<AgentTimelineItem[]>([]);
     const resumingHistoryTurnRef = useRef(false);
 
@@ -137,10 +142,18 @@ export function ComicDramaAgentPanel({
         pendingQuestion,
         setPendingQuestion,
         bindSession,
+        attachActiveTurn,
+        getOpenSeq,
         runTurn,
         resumeQuestion,
         cancelTurn,
     } = useProjectAgentSSE({
+        onConnected: () => {
+            const activePid = useComicDramaStore.getState().workspace?.projectId;
+            if (activePid && (streamingRunningRef.current || isActiveTurnAttachedRef.current || sessionIdRef.current)) {
+                void syncSessionHistoryRef.current(activePid, false);
+            }
+        },
         onToolResult: (_callId, ok, _msg, data) => {
             if (ok && data?.workspaceChanged) {
                 workspaceDirtyRef.current = true;
@@ -153,6 +166,7 @@ export function ComicDramaAgentPanel({
             }
         },
         onTaskComplete: ({ messageId, text, tokenUsage, timeline }) => {
+            isActiveTurnAttachedRef.current = false;
             const mergedTimeline = resumingHistoryTurnRef.current
                 ? mergeTimelineItems(trailingHistoryTimelineRef.current, timeline)
                 : timeline;
@@ -183,6 +197,7 @@ export function ComicDramaAgentPanel({
             }
         },
         onCanceled: (stoppedMsg, timeline) => {
+            isActiveTurnAttachedRef.current = false;
             const mergedTimeline = resumingHistoryTurnRef.current
                 ? mergeTimelineItems(trailingHistoryTimelineRef.current, timeline)
                 : timeline;
@@ -200,10 +215,13 @@ export function ComicDramaAgentPanel({
             ]);
         },
         onError: (err) => {
+            isActiveTurnAttachedRef.current = false;
             resumingHistoryTurnRef.current = false;
             message.error(err || `${assistantName}执行失败`);
         },
     });
+    streamingRunningRef.current = streamingRunning;
+    sessionIdRef.current = sessionId;
 
     const isBusy = sending || streamingRunning;
     const historyTimelineGroups = useMemo(
@@ -240,27 +258,72 @@ export function ComicDramaAgentPanel({
         }
     }, [config.textModel, model]);
 
+    const syncSessionHistory = useCallback(async (targetProjectId: string, initialLoad: boolean) => {
+        if (!initialLoad && syncingHistoryRef.current) return;
+        syncingHistoryRef.current = true;
+        const openSeqBefore = getOpenSeq();
+        try {
+            const res = await getComicDramaAgentHistory(targetProjectId);
+            if (useComicDramaStore.getState().workspace?.projectId !== targetProjectId) return;
+            const sid = res.sessionId || "";
+            setSessionId(sid);
+            sessionIdRef.current = sid;
+            const nextMessages = res.messages || [];
+            const nextTimeline = res.timeline || [];
+            setMessages(nextMessages);
+            setHistoryTimeline(nextTimeline);
+            if (initialLoad) {
+                setPersistedSkillIds(res.skillIds || []);
+                if (!(res.skillIds || []).length) setSelectedSkills([]);
+            }
+            if (res.activeTurn?.requestId) {
+                if (partitionTimelineByAssistantMessage(nextTimeline).trailing.length > 0) {
+                    resumingHistoryTurnRef.current = true;
+                }
+                isActiveTurnAttachedRef.current = true;
+                attachActiveTurn({
+                    sessionId: sid,
+                    requestId: res.activeTurn.requestId,
+                    timeline: res.activeTurn.liveTimeline || [],
+                    streamingText: res.activeTurn.streamingText || "",
+                });
+                if (initialLoad && getOpenSeq() !== openSeqBefore) {
+                    syncingHistoryRef.current = false;
+                    void syncSessionHistoryRef.current(targetProjectId, false);
+                }
+                return;
+            }
+            const wasAttached = isActiveTurnAttachedRef.current || streamingRunningRef.current;
+            isActiveTurnAttachedRef.current = false;
+            if (initialLoad || wasAttached) {
+                bindSession(sid);
+                setPendingQuestion(res.suspendedQuestion?.questions?.length ? res.suspendedQuestion : null);
+            }
+            if (!initialLoad && wasAttached) {
+                void reloadWorkspace();
+            }
+        } finally {
+            syncingHistoryRef.current = false;
+        }
+    }, [attachActiveTurn, bindSession, getOpenSeq, reloadWorkspace, setPendingQuestion]);
+    syncSessionHistoryRef.current = syncSessionHistory;
+
     useEffect(() => {
         if (!projectId) return;
         let cancelled = false;
         setLoadingHistory(true);
         setAnimatingMsgId(null);
         setSuggestionStates({});
-        getComicDramaAgentHistory(projectId)
-            .then((res) => {
-                if (cancelled) return;
-                const sid = res.sessionId || "";
-                setSessionId(sid);
-                bindSession(sid);
-                setMessages(res.messages || []);
-                setHistoryTimeline(res.timeline || []);
-                setPendingQuestion(res.suspendedQuestion?.questions?.length ? res.suspendedQuestion : null);
-                setPersistedSkillIds(res.skillIds || []);
-                if (!(res.skillIds || []).length) setSelectedSkills([]);
-            })
+        isActiveTurnAttachedRef.current = false;
+        syncingHistoryRef.current = false;
+        resumingHistoryTurnRef.current = false;
+        sessionIdRef.current = "";
+        syncSessionHistory(projectId, true)
             .catch(() => {
                 if (!cancelled) {
+                    isActiveTurnAttachedRef.current = false;
                     setSessionId("");
+                    sessionIdRef.current = "";
                     bindSession("");
                     setMessages([]);
                     setHistoryTimeline([]);
@@ -273,7 +336,7 @@ export function ComicDramaAgentPanel({
         return () => {
             cancelled = true;
         };
-    }, [projectId, bindSession, setPendingQuestion]);
+    }, [projectId, bindSession, syncSessionHistory]);
 
     const scrollToBottom = useCallback(() => {
         const container = scrollRef.current;

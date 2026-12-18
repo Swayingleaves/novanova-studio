@@ -22,6 +22,8 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Assertions;
@@ -184,6 +186,82 @@ class ScriptAgenticRunnerTest {
                         && e.resultData() != null
                         && "draft-1".equals(e.resultData().get("draftId"))
                         && "1.5".equals(String.valueOf(e.resultData().get("chargedCredits")))));
+        String persistedMeta = h.assistantMetaRef.get();
+        Assertions.assertNotNull(persistedMeta);
+        Assertions.assertTrue(persistedMeta.contains("draftIds"));
+        Assertions.assertTrue(persistedMeta.contains("draft-1"));
+    }
+
+    @Test
+    void shouldExposeActiveTurnSnapshotWhileRunningAndClearAfterCompletion() throws Exception {
+        CountDownLatch toolEntered = new CountDownLatch(1);
+        CountDownLatch releaseTool = new CountDownLatch(1);
+        AtomicInteger turn = new AtomicInteger(0);
+        Model fakeModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                int step = turn.incrementAndGet();
+                if (step == 1) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("sc-act-1")
+                            .content(List.of(toolUse("call-act-draft", "script_generate_draft", Map.of(
+                                    "actionType", "outline",
+                                    "instruction", "先起草三幕结构"))))
+                            .build());
+                }
+                return Flux.just(
+                        ChatResponse.builder()
+                                .id("sc-act-2")
+                                .content(List.of(TextBlock.builder().text("已生成大纲草稿。").build()))
+                                .build());
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-script-active-model";
+            }
+        };
+
+        Harness h = newHarness(fakeModel);
+        AgentSession session = defaultSession("sess-sc-active");
+        Mockito.when(h.sessionService.findSession(1L, "sess-sc-active")).thenReturn(Mono.just(session));
+        Mockito.when(h.scriptService.getProject("sc-proj-1")).thenReturn(Mono.just(sampleProject()));
+        Mockito.when(h.scriptAgentService.generateDraft(Mockito.any()))
+                .thenReturn(Mono.defer(() -> {
+                    toolEntered.countDown();
+                    try {
+                        Assertions.assertTrue(releaseTool.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return Mono.just(new ScriptDtos.AiDraft(
+                            "draft-live-1", "sc-proj-1", "outline", "outline", "", 1L,
+                            "先起草三幕结构", new JSONObject(), new JSONObject(),
+                            "ch-1::deepseek", BigDecimal.ONE, "pending", OffsetDateTime.now()));
+                }).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic()));
+
+        ScriptDtos.AgentChatRequest req = new ScriptDtos.AgentChatRequest(
+                "sc-proj-1", "outline", null, null, null, null,
+                "帮我生成一个大纲草稿", "ch-1::deepseek");
+
+        ScriptDtos.AgentStreamStartResponse started = h.runner.startTurn(1L, "sess-sc-active", req).block();
+        Assertions.assertNotNull(started);
+        Assertions.assertTrue(toolEntered.await(5, TimeUnit.SECONDS));
+
+        ScriptDtos.ActiveAgentTurn activeTurn = h.runner.getActiveTurn(1L, "sess-sc-active");
+        Assertions.assertNotNull(activeTurn);
+        Assertions.assertEquals(started.requestId(), activeTurn.requestId());
+        Assertions.assertEquals("running", activeTurn.status());
+        Assertions.assertFalse(activeTurn.liveTimeline().isEmpty());
+        Assertions.assertNull(h.runner.getActiveTurn(2L, "sess-sc-active"));
+
+        releaseTool.countDown();
+        long deadline = System.currentTimeMillis() + 5000;
+        while (h.runner.getActiveTurn(1L, "sess-sc-active") != null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        Assertions.assertNull(h.runner.getActiveTurn(1L, "sess-sc-active"));
+        Assertions.assertTrue(h.assistantMetaRef.get() != null && h.assistantMetaRef.get().contains("draft-live-1"));
     }
 
     private Harness newHarness(Model fakeModel) {
@@ -212,10 +290,14 @@ class ScriptAgenticRunnerTest {
 
         AtomicReference<String> suspendedRef = new AtomicReference<>();
         AtomicReference<List<AgentTimelineItem>> timelineRef = new AtomicReference<>(List.of());
+        AtomicReference<String> assistantMetaRef = new AtomicReference<>();
         Mockito.when(sessionService.appendUserMessage(Mockito.anyString(), Mockito.anyString(), Mockito.anyString()))
                 .thenReturn(Mono.empty());
         Mockito.when(sessionService.appendAssistantMessage(Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.any()))
-                .thenReturn(Mono.empty());
+                .thenAnswer(inv -> {
+                    assistantMetaRef.set(inv.getArgument(3));
+                    return Mono.empty();
+                });
         Mockito.when(sessionService.updateSuspendedState(Mockito.anyLong(), Mockito.anyString(), Mockito.any()))
                 .thenAnswer(inv -> {
                     suspendedRef.set(inv.getArgument(2));
@@ -231,7 +313,7 @@ class ScriptAgenticRunnerTest {
         ScriptAgenticRunner runner = new ScriptAgenticRunner(
                 modelFactory, skillAssembler, sessionService, eventEmitter, execRegistry,
                 loopRunner, repo, scriptService, scriptAgentService);
-        return new Harness(runner, scriptService, scriptAgentService, events, suspendedRef, timelineRef);
+        return new Harness(runner, sessionService, scriptService, scriptAgentService, events, suspendedRef, timelineRef, assistantMetaRef);
     }
 
     private ScriptDtos.ProjectDetail sampleProject() {
@@ -254,9 +336,11 @@ class ScriptAgenticRunnerTest {
 
     private record Harness(
             ScriptAgenticRunner runner,
+            AgentSessionService sessionService,
             ScriptService scriptService,
             ScriptAgentService scriptAgentService,
             List<AgentEvent> events,
             AtomicReference<String> suspendedRef,
-            AtomicReference<List<AgentTimelineItem>> timelineRef) {}
+            AtomicReference<List<AgentTimelineItem>> timelineRef,
+            AtomicReference<String> assistantMetaRef) {}
 }

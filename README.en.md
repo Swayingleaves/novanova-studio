@@ -291,15 +291,19 @@ Once running, open `http://127.0.0.1:5554` (update default admin credentials, `A
     <tr>
       <th align="center">Contact the Author</th>
       <th align="center">WeChat Community Group</th>
+      <th align="center">WeChat Community Group2</th>
     </tr>
   </thead>
   <tbody>
     <tr>
-      <td align="center" width="50%">
+      <td align="center" width="33%">
         <img src="github_images/wechat_me.png" alt="Author WeChat QR Code" width="200" />
       </td>
-      <td align="center" width="50%">
+      <td align="center" width="33%">
         <img src="github_images/wechat-group4.png" alt="WeChat Community Group QR Code" width="200" />
+      </td>
+      <td align="center" width="33%">
+        <img src="github_images/wx_4g.png" alt="Novanova Studio 交流群二维码2" width="200" />
       </td>
     </tr>
   </tbody>

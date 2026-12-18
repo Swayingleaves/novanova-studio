@@ -22,6 +22,7 @@ import com.novanovastudio.agent.CanvasAgenticRunner;
 import com.novanovastudio.agent.CreationAgentOrchestrator;
 import com.novanovastudio.agent.CreationEntrySource;
 import com.novanovastudio.agent.AgentToolResultRelay;
+import com.novanovastudio.agent.AgenticLoopRunner;
 import com.novanovastudio.agent.dto.AgentActiveRequestResponse;
 import com.novanovastudio.agent.dto.AgentCancelRequest;
 import com.novanovastudio.agent.dto.AgentChatRequest;
@@ -81,6 +82,8 @@ public class AgentController {
     private final SkillPromptAssembler skillPromptAssembler;
     /** 工作区文档服务。 */
     private final AgentWorkspaceDocService workspaceDocService;
+    /** 通用 ReAct 执行引擎（提供运行中回合的实时快照）。 */
+    private final ObjectProvider<AgenticLoopRunner> loopRunnerProvider;
     /** AgentScope任务编排器，延迟获取避免与CreationAgentOrchestrator形成构造器循环 */
     private final ObjectProvider<AgentTaskOrchestrator> agentTaskOrchestratorProvider;
 
@@ -171,14 +174,22 @@ public class AgentController {
                         .then(Mono.zip(
                                 agentSessionService.getOrCreateSession(userId, sessionId, CreationEntrySource.CANVAS)
                                         .onErrorResume(err -> Mono.empty()),
-                                workspaceDocService.listDocs(userId, sessionId))))
-                .map(tuple -> {
-                    var session = tuple.getT1();
-                    List<AgentTimelineItem> timeline = session.timeline() == null ? List.of() : session.timeline();
-                    Map<String, Object> suspendedQuestion = parseSuspendedQuestion(session.suspendedState());
-                    return ApiResponse.ok(new CanvasAgentStateResponse(timeline, tuple.getT2(), suspendedQuestion));
-                })
-                .defaultIfEmpty(ApiResponse.ok(new CanvasAgentStateResponse(List.of(), List.of(), null)));
+                                workspaceDocService.listDocs(userId, sessionId)))
+                        .map(tuple -> {
+                            var session = tuple.getT1();
+                            List<AgentTimelineItem> timeline = session.timeline() == null ? List.of() : session.timeline();
+                            Map<String, Object> suspendedQuestion = parseSuspendedQuestion(session.suspendedState());
+                            AgenticLoopRunner loopRunner = loopRunnerProvider.getIfAvailable();
+                            AgenticLoopRunner.ActiveTurnSnapshot activeTurn = loopRunner == null
+                                    ? null : loopRunner.getActiveTurn(userId, sessionId);
+                            return ApiResponse.ok(new CanvasAgentStateResponse(timeline, tuple.getT2(), suspendedQuestion, activeTurn));
+                        })
+                        .switchIfEmpty(Mono.fromSupplier(() -> {
+                            AgenticLoopRunner loopRunner = loopRunnerProvider.getIfAvailable();
+                            AgenticLoopRunner.ActiveTurnSnapshot activeTurn = loopRunner == null
+                                    ? null : loopRunner.getActiveTurn(userId, sessionId);
+                            return ApiResponse.ok(new CanvasAgentStateResponse(List.of(), List.of(), null, activeTurn));
+                        })));
     }
 
     /**
@@ -195,13 +206,21 @@ public class AgentController {
         return currentUserProvider.currentUserId()
                 .flatMap(userId -> teamTaskScopeService.requireSessionAccess(userId, sessionId)
                         .then(agentSessionService.findSession(userId, sessionId)
-                                .onErrorResume(err -> Mono.empty())))
-                .map(session -> {
-                    List<AgentTimelineItem> timeline = session.timeline() == null ? List.of() : session.timeline();
-                    Map<String, Object> suspendedQuestion = parseSuspendedQuestion(session.suspendedState());
-                    return ApiResponse.ok(new CanvasAgentStateResponse(timeline, List.of(), suspendedQuestion));
-                })
-                .defaultIfEmpty(ApiResponse.ok(new CanvasAgentStateResponse(List.of(), List.of(), null)));
+                                .onErrorResume(err -> Mono.empty()))
+                        .map(session -> {
+                            List<AgentTimelineItem> timeline = session.timeline() == null ? List.of() : session.timeline();
+                            Map<String, Object> suspendedQuestion = parseSuspendedQuestion(session.suspendedState());
+                            AgenticLoopRunner loopRunner = loopRunnerProvider.getIfAvailable();
+                            AgenticLoopRunner.ActiveTurnSnapshot activeTurn = loopRunner == null
+                                    ? null : loopRunner.getActiveTurn(userId, sessionId);
+                            return ApiResponse.ok(new CanvasAgentStateResponse(timeline, List.of(), suspendedQuestion, activeTurn));
+                        })
+                        .switchIfEmpty(Mono.fromSupplier(() -> {
+                            AgenticLoopRunner loopRunner = loopRunnerProvider.getIfAvailable();
+                            AgenticLoopRunner.ActiveTurnSnapshot activeTurn = loopRunner == null
+                                    ? null : loopRunner.getActiveTurn(userId, sessionId);
+                            return ApiResponse.ok(new CanvasAgentStateResponse(List.of(), List.of(), null, activeTurn));
+                        })));
     }
 
     /**
@@ -274,8 +293,16 @@ public class AgentController {
     public record CanvasAgentStateResponse(
             List<AgentTimelineItem> timeline,
             List<AgentWorkspaceDoc> workspaceDocs,
-            Map<String, Object> suspendedQuestion
+            Map<String, Object> suspendedQuestion,
+            AgenticLoopRunner.ActiveTurnSnapshot activeTurn
     ) {
+        /** 保留三参数构造方式。 */
+        public CanvasAgentStateResponse(
+                List<AgentTimelineItem> timeline,
+                List<AgentWorkspaceDoc> workspaceDocs,
+                Map<String, Object> suspendedQuestion) {
+            this(timeline, workspaceDocs, suspendedQuestion, null);
+        }
     }
 
     /** 提交提问卡片回答请求。 */

@@ -65,6 +65,18 @@ export function useAssistantMessageStream({ onMessageDrain, onDisplayText, onTas
         callbacksRef.current.onTaskDisplayComplete();
     }, []);
 
+    const hydrateTextMessage = useCallback((sessionId: string, messageId: string, text: string) => {
+        if (!messageId || !text) return;
+        const existing = streamMessagesRef.current.get(messageId);
+        if (existing && existing.receivedText.length >= text.length) return;
+        streamMessagesRef.current.set(messageId, { sessionId, messageId, receivedText: text });
+        callbacksRef.current.onDisplayText?.(sessionId, messageId, text);
+        setDisplayedTextByMessageId((previous) => ({
+            ...previous,
+            [messageId]: text,
+        }));
+    }, []);
+
     const resetTextStream = useCallback((persistReceivedText = false) => {
         if (persistReceivedText) {
             for (const streamMessage of streamMessagesRef.current.values()) {
@@ -79,5 +91,5 @@ export function useAssistantMessageStream({ onMessageDrain, onDisplayText, onTas
         streamMessagesRef.current.clear();
     }, []);
 
-    return { displayedTextByMessageId, appendTextDelta, completeTextMessage, resetTextStream };
+    return { displayedTextByMessageId, appendTextDelta, completeTextMessage, hydrateTextMessage, resetTextStream };
 }

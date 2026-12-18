@@ -86,8 +86,82 @@ public class AgenticLoopRunner {
     private final AgentSessionService sessionService;
     private final AgentEventEmitter eventEmitter;
     private final AgentExecutionRegistry executionRegistry;
+    /** 当前实例正在运行中的对话回合实时索引（按 sessionId 存储，供切页返回后恢复）。 */
+    private final ConcurrentHashMap<String, ActiveRun> activeRuns = new ConcurrentHashMap<>();
     private PersistenceService persistenceService;
     private NovanovaProperties properties;
+
+    /** 运行中对话回合的内存登记句柄（按 sessionId 索引）。 */
+    public record ActiveRun(
+            Long userId,
+            String requestId,
+            AtomicReference<TimelineRecorder> recorderRef,
+            AtomicReference<String> assistantMessageIdRef) {
+    }
+
+    /** 供各工作台查询当前会话运行中回合的实时快照。 */
+    public record ActiveTurnSnapshot(
+            String requestId,
+            String status,
+            String assistantMessageId,
+            List<AgentTimelineItem> liveTimeline,
+            String streamingText,
+            List<String> draftIds) {
+    }
+
+    /**
+     * 在异步执行起点预登记一个运行中回合，确保进入模型解析前查询历史即可感知任务正在运行。
+     *
+     * @param userId Long 当前用户 ID
+     * @param sessionId String 会话 ID
+     * @param requestId String 本轮请求 ID
+     * @return ActiveRun 登记句柄，需在 {@code doFinally} 中传回 {@link #clearActiveRun}
+     */
+    public ActiveRun registerActiveRun(Long userId, String sessionId, String requestId) {
+        ActiveRun activeRun = new ActiveRun(userId, requestId, new AtomicReference<>(), new AtomicReference<>());
+        if (StringUtils.hasText(sessionId) && StringUtils.hasText(requestId)) {
+            activeRuns.put(sessionId, activeRun);
+        }
+        return activeRun;
+    }
+
+    /**
+     * 原子清理已结束的运行中回合登记（仅当当前映射仍为本句柄时移除）。
+     *
+     * @param sessionId String 会话 ID
+     * @param activeRun ActiveRun 启动时获得的登记句柄
+     */
+    public void clearActiveRun(String sessionId, ActiveRun activeRun) {
+        if (StringUtils.hasText(sessionId) && activeRun != null) {
+            activeRuns.remove(sessionId, activeRun);
+        }
+    }
+
+    /**
+     * 读取指定用户会话当前仍在运行中的回合实时快照；未运行或已完成落库时返回 null。
+     *
+     * @param userId Long 当前用户 ID
+     * @param sessionId String 会话 ID
+     * @return ActiveTurnSnapshot 运行中回合实时快照或 null
+     */
+    public ActiveTurnSnapshot getActiveTurn(Long userId, String sessionId) {
+        if (userId == null || !StringUtils.hasText(sessionId)) {
+            return null;
+        }
+        ActiveRun activeRun = activeRuns.get(sessionId);
+        if (activeRun == null || !userId.equals(activeRun.userId())) {
+            return null;
+        }
+        TimelineRecorder recorder = activeRun.recorderRef().get();
+        if (recorder != null && recorder.isCompleted()) {
+            return null;
+        }
+        List<AgentTimelineItem> liveTimeline = recorder == null ? List.of() : recorder.roundSnapshot();
+        String streamingText = recorder == null ? "" : recorder.streamText();
+        List<String> draftIds = recorder == null ? List.of() : recorder.messageMetaStrings("draftIds");
+        String assistantMessageId = activeRun.assistantMessageIdRef().get();
+        return new ActiveTurnSnapshot(activeRun.requestId(), "running", assistantMessageId, liveTimeline, streamingText, draftIds);
+    }
 
     /**
      * 注入持久化服务，用于读取当前项目已启用的渠道与生成模型目录。
@@ -173,6 +247,17 @@ public class AgenticLoopRunner {
                 .build();
 
         String assistantMessageId = UUID.randomUUID().toString();
+        ActiveRun existingRun = activeRuns.get(spec.session().id());
+        ActiveRun loopOwnedRun = null;
+        if (existingRun != null && spec.requestId() != null && spec.requestId().equals(existingRun.requestId())) {
+            existingRun.recorderRef().set(recorder);
+            existingRun.assistantMessageIdRef().set(assistantMessageId);
+        } else if (StringUtils.hasText(spec.session().id()) && StringUtils.hasText(spec.requestId())) {
+            loopOwnedRun = new ActiveRun(spec.userId(), spec.requestId(),
+                    new AtomicReference<>(recorder), new AtomicReference<>(assistantMessageId));
+            activeRuns.put(spec.session().id(), loopOwnedRun);
+        }
+        final ActiveRun ownedRun = loopOwnedRun;
         AtomicReference<Msg> finalResultRef = new AtomicReference<>();
         StringBuilder finalTextBuffer = new StringBuilder();
         Map<String, Long> thinkingStarts = new ConcurrentHashMap<>();
@@ -202,14 +287,19 @@ public class AgenticLoopRunner {
                 .onErrorResume(error -> {
                     if (executionRegistry.isCancelRequested(spec.session().id())) {
                         return sessionService.updateSessionTimeline(spec.userId(), spec.session().id(), recorder.snapshot())
+                                .then(Mono.fromRunnable(recorder::markCompleted))
                                 .thenReturn(TurnOutcome.canceled("已停止生成"));
                     }
                     log.error("ReAct Agent 执行异常: agent={}, sessionId={}, requestId={}",
                             spec.agentName(), spec.session().id(), spec.requestId(), error);
                     return sessionService.updateSessionTimeline(spec.userId(), spec.session().id(), recorder.snapshot())
+                            .then(Mono.fromRunnable(recorder::markCompleted))
                             .thenReturn(TurnOutcome.failed(error.getMessage() == null ? "执行失败" : error.getMessage()));
                 })
                 .doFinally(signal -> {
+                    if (ownedRun != null) {
+                        activeRuns.remove(spec.session().id(), ownedRun);
+                    }
                     ReActAgent created = agentRef.get();
                     if (created != null) {
                         created.close();
@@ -289,6 +379,7 @@ public class AgenticLoopRunner {
             String delta = textDelta.getDelta();
             if (StringUtils.hasLength(delta)) {
                 finalTextBuffer.append(delta);
+                recorder.appendStreamText(delta);
                 eventEmitter.emit(userId, AgentEvent.textDelta(sessionId, assistantMessageId, delta));
             }
         } else if (event instanceof ExceedMaxItersEvent) {
@@ -334,6 +425,7 @@ public class AgenticLoopRunner {
 
         if (executionRegistry.isCancelRequested(session.id())) {
             return sessionService.updateSessionTimeline(userId, session.id(), recorder.snapshot())
+                    .then(Mono.fromRunnable(recorder::markCompleted))
                     .thenReturn(TurnOutcome.canceled("已停止生成"));
         }
 
@@ -356,9 +448,12 @@ public class AgenticLoopRunner {
                 List<AgentTimelineItem> timelineSnapshot = recorder.snapshot();
                 return sessionService.updateSuspendedState(userId, session.id(), JSON.toJSONString(snapshot))
                         .then(sessionService.updateSessionTimeline(userId, session.id(), timelineSnapshot))
-                        .then(Mono.fromRunnable(() -> eventEmitter.emit(userId,
-                                AgentEvent.askUserQuestion(session.id(), requestId, askTool.getId(), questions)
-                                        .withTokenUsage(billableUsage))))
+                        .then(Mono.fromRunnable(() -> {
+                            recorder.markCompleted();
+                            eventEmitter.emit(userId,
+                                    AgentEvent.askUserQuestion(session.id(), requestId, askTool.getId(), questions)
+                                            .withTokenUsage(billableUsage));
+                        }))
                         .thenReturn(TurnOutcome.waitingUser("等待用户确认"));
             }
             ToolUseBlock choicesTool = resultMsg.getContentBlocks(ToolUseBlock.class).stream()
@@ -408,12 +503,23 @@ public class AgenticLoopRunner {
         recorder.recordFinalText(assistantMessageId, finalText, tokenUsage);
         List<AgentTimelineItem> timelineSnapshot = recorder.snapshot();
         String finalReplyCopy = finalText == null ? "" : finalText;
-        String metaJson = billableUsage != null ? JSONObject.of("tokenUsage", billableUsage).toJSONString() : null;
+        JSONObject meta = new JSONObject();
+        if (billableUsage != null) {
+            meta.put("tokenUsage", billableUsage);
+        }
+        Map<String, Object> extraMeta = recorder.messageMeta();
+        if (!extraMeta.isEmpty()) {
+            meta.putAll(extraMeta);
+        }
+        String metaJson = meta.isEmpty() ? null : meta.toJSONString();
         return sessionService.appendAssistantMessage(session.id(), assistantMessageId, finalReplyCopy, metaJson)
                 .then(sessionService.updateSessionTimeline(userId, session.id(), timelineSnapshot))
-                .then(Mono.fromRunnable(() -> eventEmitter.emit(userId,
-                        AgentEvent.taskComplete(session.id(), assistantMessageId, finalReplyCopy, action)
-                                .withTokenUsage(billableUsage))))
+                .then(Mono.fromRunnable(() -> {
+                    recorder.markCompleted();
+                    eventEmitter.emit(userId,
+                            AgentEvent.taskComplete(session.id(), assistantMessageId, finalReplyCopy, action)
+                                    .withTokenUsage(billableUsage));
+                }))
                 .thenReturn(TurnOutcome.completed("success", finalReplyCopy, safeChoices));
     }
 
@@ -1128,10 +1234,107 @@ public class AgenticLoopRunner {
         private final String roundId;
         private final List<AgentTimelineItem> baseItems;
         private final LinkedHashMap<String, AgentTimelineItem> roundItems = new LinkedHashMap<>();
+        private final Map<String, Object> extraMessageMeta = new LinkedHashMap<>();
+        private final StringBuilder streamText = new StringBuilder();
+        private boolean completed;
 
         public TimelineRecorder(List<AgentTimelineItem> existing, String roundId) {
             this.baseItems = existing == null ? List.of() : List.copyOf(existing);
             this.roundId = roundId;
+        }
+
+        /**
+         * 追加当前回合的流式回复片段。
+         *
+         * @param delta String 模型输出的文本增量
+         */
+        public synchronized void appendStreamText(String delta) {
+            if (StringUtils.hasLength(delta)) {
+                streamText.append(delta);
+            }
+        }
+
+        /**
+         * 读取当前回合已累计的流式回复文本快照。
+         *
+         * @return String 已累计的流式正文
+         */
+        public synchronized String streamText() {
+            return streamText.toString();
+        }
+
+        /**
+         * 读取当前执行回合的时间线项（不包含历史轮次）。
+         *
+         * @return List&lt;AgentTimelineItem&gt; 当前回合时间线快照
+         */
+        public synchronized List<AgentTimelineItem> roundSnapshot() {
+            return new ArrayList<>(roundItems.values());
+        }
+
+        /**
+         * 读取指定 meta 键的字符串列表副本。
+         *
+         * @param key String meta 键名
+         * @return List&lt;String&gt; 已登记的值列表
+         */
+        public synchronized List<String> messageMetaStrings(String key) {
+            if (!StringUtils.hasText(key)) {
+                return List.of();
+            }
+            Object value = extraMessageMeta.get(key);
+            if (!(value instanceof List<?> list) || list.isEmpty()) {
+                return List.of();
+            }
+            List<String> copy = new ArrayList<>(list.size());
+            for (Object item : list) {
+                if (item instanceof String str && StringUtils.hasText(str)) {
+                    copy.add(str);
+                }
+            }
+            return copy;
+        }
+
+        /**
+         * 标记本回合已完成最终状态落库（后续状态请从数据库历史读取）。
+         */
+        public synchronized void markCompleted() {
+            this.completed = true;
+        }
+
+        /**
+         * 判断本回合是否已完成持久化落库。
+         *
+         * @return boolean 已完成落库时返回 true
+         */
+        public synchronized boolean isCompleted() {
+            return completed;
+        }
+
+        /**
+         * 记录需合并写入最终助手消息 meta 的去重字符串集合字段。
+         *
+         * @param key String meta 键名
+         * @param value String 需要追加的值
+         */
+        @SuppressWarnings("unchecked")
+        public synchronized void appendMessageMeta(String key, String value) {
+            if (!StringUtils.hasText(key) || !StringUtils.hasText(value)) {
+                return;
+            }
+            List<String> values = (List<String>) extraMessageMeta.computeIfAbsent(key, ignored -> new ArrayList<String>());
+            if (!values.contains(value)) {
+                values.add(value);
+            }
+        }
+
+        /**
+         * 获取本轮附加的助手消息 meta 快照。
+         *
+         * @return Map&lt;String, Object&gt; 本轮附加的 meta 字段浅拷贝
+         */
+        public synchronized Map<String, Object> messageMeta() {
+            return new LinkedHashMap<>(extraMessageMeta);
         }
 
         public synchronized void ensureThinking(String thoughtId) {
