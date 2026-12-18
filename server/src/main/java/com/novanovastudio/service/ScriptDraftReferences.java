@@ -8,6 +8,7 @@ import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.ScriptDtos;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.util.StringUtils;
 
 /**
@@ -17,6 +18,17 @@ import org.springframework.util.StringUtils;
  * @date     2026-10-28 11:00
  */
 final class ScriptDraftReferences {
+
+    /** 局部及分集正文生成共用的短序号引用规则说明。 */
+    static final String REFERENCE_RULES = "正式人物和地点列表位于context.project.characters/locations，"
+            + "小说改编时位于context.characters/locations。列表id是本次调用的短序号，"
+            + "人物为character1起，地点为location1起。所有characterIds、对白characterId和locationId"
+            + "必须原样使用对应列表中的id，不得使用名称、故事事实id或自行编造标识。"
+            + "新增场次也只能引用正式地点；没有对应地点时locationId填空字符串，不得新增地点引用。"
+            + "非对白块characterId留空。人物关系与现有正文中的引用使用同一套短序号。";
+
+    /** 不允许关联人物的非对白正文块类型集合。 */
+    private static final Set<String> NON_DIALOGUE_BLOCK_TYPES = Set.of("action", "narration", "transition");
 
     /** 仅供本次模型调用使用的上下文副本。 */
     private final JSONObject context;
@@ -69,10 +81,27 @@ final class ScriptDraftReferences {
      */
     private static Map<String, String> identifiers(JSONArray entries, String prefix) {
         Map<String, String> result = new LinkedHashMap<>();
+        if (entries == null) {
+            return result;
+        }
         for (int index = 0; index < entries.size(); index++) {
             result.put(entries.getJSONObject(index).getString("id"), prefix + (index + 1));
         }
         return result;
+    }
+
+    /**
+     * 判断 JSON 对象是否明确表示非对白正文块（动作、旁白、转场）。
+     *
+     * @param object JSONObject 待判断的正文块对象
+     * @return boolean 属于非对白正文块时返回 true
+     */
+    static boolean isNonDialogueBlock(JSONObject object) {
+        if (object == null) {
+            return false;
+        }
+        String blockType = object.getString("blockType");
+        return blockType != null && NON_DIALOGUE_BLOCK_TYPES.contains(blockType);
     }
 
     /**
@@ -114,6 +143,9 @@ final class ScriptDraftReferences {
     private static Object translate(Object value, String field, Map<String, Map<String, String>> identifiers,
                                     String path, boolean restoring) {
         if (value instanceof JSONObject object) {
+            if (restoring && isNonDialogueBlock(object) && StringUtils.hasText(object.getString("characterId"))) {
+                object.put("characterId", "");
+            }
             object.replaceAll((key, child) -> translate(child,
                     "id".equals(key) && ("characters".equals(field) || "locations".equals(field)) ? field : key,
                     identifiers, path + "." + key, restoring));

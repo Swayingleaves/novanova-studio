@@ -109,6 +109,39 @@ class ScriptDraftReferencesTest {
     }
 
     /**
+     * 验证非对白正文块（动作、旁白、转场）误填 characterId 时在还原阶段自动清空，
+     * 对白块与缺少 blockType 的非法人物引用仍严格报错。
+     */
+    @Test
+    void shouldClearNonDialogueCharacterIdWhileRejectingInvalidDialogueReference() {
+        ScriptDraftReferences references = new ScriptDraftReferences(context());
+        JSONObject validDraft = JSON.parseObject("""
+                {"scenes":[{"id":"scene-1","locationId":"location1","characterIds":["character1"],
+                  "blocks":[
+                    {"id":"b1","blockType":"action","characterId":"character1","content":"推门而入。"},
+                    {"id":"b2","blockType":"narration","characterId":"invented-character","content":"夜色渐深。"},
+                    {"id":"b3","blockType":"transition","characterId":"character2","content":"切至次日。"},
+                    {"id":"b4","blockType":"dialogue","characterId":"character2","content":"走吧。"}]}]}
+                """);
+
+        JSONObject restored = references.restore(new ScriptDtos.GeneratedDraft(validDraft)).draftData();
+        var blocks = restored.getJSONArray("scenes").getJSONObject(0).getJSONArray("blocks");
+        assertEquals("", blocks.getJSONObject(0).getString("characterId"));
+        assertEquals("", blocks.getJSONObject(1).getString("characterId"));
+        assertEquals("", blocks.getJSONObject(2).getString("characterId"));
+        assertEquals("character1", blocks.getJSONObject(3).getString("characterId"));
+
+        JSONObject invalidDialogue = JSON.parseObject("""
+                {"scenes":[{"id":"scene-1","locationId":"location1","characterIds":["character1"],
+                  "blocks":[{"id":"b5","blockType":"dialogue","characterId":"invented-character","content":"谁在那里？"}]}]}
+                """);
+        BusinessException exception = assertThrows(BusinessException.class,
+                () -> references.restore(new ScriptDtos.GeneratedDraft(invalidDialogue)));
+        assertTrue(exception.getMessage().contains("draftData.scenes[0].blocks[0].characterId"));
+        assertTrue(exception.getMessage().contains("invented-character"));
+    }
+
+    /**
      * 构造包含标识冲突与重复正式引用的普通剧本上下文。
      *
      * @return JSONObject 含正式列表、人物关系和目标快照的上下文
