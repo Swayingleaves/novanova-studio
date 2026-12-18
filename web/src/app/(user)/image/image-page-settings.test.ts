@@ -5,14 +5,17 @@ import test from "node:test";
 const imagePageSource = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
 const videoPageSource = readFileSync(new URL("../video/page.tsx", import.meta.url), "utf8");
 
-test("历史任务的更多设置回显该轮模型渠道", () => {
-    assert.ok(imagePageSource.includes('const historyModel = !imageDraftSettingsModified && activeId && latestRound?.config ? latestRound.config.imageModel || latestRound.config.model || "" : "";'), "历史任务模型未从该轮配置读取");
-    assert.ok(imagePageSource.includes("value={historyModel || model}"), "更多设置模型未优先使用历史任务模型");
-    assert.ok(imagePageSource.includes("const pageSettingsSummary = buildImageSettingsSummary(config, effectiveConfig, model);"), "新对话未使用页面默认配置生成设置摘要");
-    assert.ok(imagePageSource.includes("const settingsSummary = historySettingsSummary || pageSettingsSummary;"), "新对话仍回退为更多设置文案");
+test("图片页统一基于已恢复或默认配置生成模型与参数摘要，且不在挂载时异步覆盖会话", () => {
+    assert.ok(imagePageSource.includes("const settingsSummary = buildImageSettingsSummary(config, effectiveConfig, model);"), "图片页未使用统一 config 生成设置摘要");
+    assert.ok(imagePageSource.includes("value={model}"), "图片页 ModelPicker 未使用统一 model");
+    assert.ok(imagePageSource.includes("applyImageConversationSettings(resolveDefaultImageConversationSettings(effectiveConfig));"), "图片页未在新建/初始化时恢复系统默认配置");
+    assert.ok(imagePageSource.includes("applyImageConversationSettings(resolveImageConversationSettings(activeConversation.rounds, effectiveConfig));"), "图片页未在 hydration 后恢复当前会话配置");
+    assert.ok(!imagePageSource.includes("loadImageLastUsedSettings"), "图片页挂载时仍存在异步读取上次设置覆盖会话的竞态");
 });
 
-test("视频页新对话直接显示页面默认设置", () => {
-    assert.ok(videoPageSource.includes("const pageSettingsSummary = buildVideoSettingsSummary(config, effectiveConfig, model);"), "新对话未使用页面默认配置生成设置摘要");
-    assert.ok(videoPageSource.includes("const settingsSummary = historySettingsSummary || pageSettingsSummary;"), "新对话仍回退为更多设置文案");
+test("视频页统一基于已恢复或默认配置生成参数摘要，且不在挂载时异步覆盖会话", () => {
+    assert.ok(videoPageSource.includes("const settingsSummary = buildVideoSettingsSummary({ ...config, size: videoSize }, effectiveConfig, model);"), "视频页未使用统一 config 生成设置摘要");
+    assert.ok(videoPageSource.includes("applyVideoConversationSettings(resolveDefaultVideoConversationSettings(effectiveConfig));"), "视频页未在新建/初始化时恢复系统默认配置");
+    assert.ok(videoPageSource.includes("applyVideoConversationSettings(resolveVideoConversationSettings(activeConversation.rounds, effectiveConfig));"), "视频页未在 hydration 后恢复当前会话配置");
+    assert.ok(!videoPageSource.includes("loadVideoLastUsedSettings"), "视频页挂载时仍存在异步读取上次设置覆盖会话的竞态");
 });

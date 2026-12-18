@@ -8,6 +8,8 @@ const VALID_VIDEO_MODES = new Set<VideoGenerationMode>([
     "image-to-video",
     "reference-to-video",
     "first-last-frame-to-video",
+    "video-upscale",
+    "deep-motion-capture",
 ]);
 
 /** 图片会话恢复/重置后的完整参数快照。 */
@@ -59,6 +61,7 @@ type VideoHistoryRound = {
         videoSeconds?: string | number;
         seconds?: string | number;
         videoWatermark?: boolean | string;
+        watermark?: boolean | string;
         videoAudio?: boolean | string;
         generateAudio?: boolean | string;
     };
@@ -108,7 +111,7 @@ export function resolveImageConversationSettings(
     if (!rounds?.length) return defaults;
 
     const targetRound =
-        [...rounds].reverse().find((round) => Boolean(round.results?.length) && Boolean(round.config))
+        [...rounds].reverse().find((round) => Boolean(round.results?.length) && hasAnyImageConfig(round.config))
         || [...rounds].reverse().find((round) => hasAnyImageConfig(round.config));
     const roundConfig = targetRound?.config;
     if (!roundConfig) return defaults;
@@ -152,7 +155,7 @@ export function resolveVideoConversationSettings(
     if (!rounds?.length) return defaults;
 
     const targetRound =
-        [...rounds].reverse().find((round) => isVideoGenerationRound(round) && Boolean(round.config))
+        [...rounds].reverse().find((round) => isVideoGenerationRound(round) && hasAnyVideoConfig(round.config))
         || [...rounds].reverse().find((round) => hasAnyVideoConfig(round.config));
     const roundConfig = targetRound?.config;
     if (!roundConfig) return defaults;
@@ -168,17 +171,15 @@ export function resolveVideoConversationSettings(
                 : DEFAULT_VIDEO_LAST_USED_SETTINGS.videoGenerationMode;
 
     const rawSeconds = roundConfig.videoSeconds ?? roundConfig.seconds;
+    const rawWatermark = roundConfig.videoWatermark ?? roundConfig.watermark;
     const rawAudio = roundConfig.videoAudio ?? roundConfig.generateAudio;
     const base: RestoredVideoConversationSettings = {
         videoModel: restoredModel || defaults.videoModel,
         videoGenerationMode: inferredMode,
-        vquality: (roundConfig.vquality || roundConfig.resolution || "").trim() || DEFAULT_VIDEO_LAST_USED_SETTINGS.vquality,
+        vquality: (roundConfig.vquality || roundConfig.resolution || "").trim().toLowerCase() || DEFAULT_VIDEO_LAST_USED_SETTINGS.vquality,
         size: roundConfig.size?.trim() || DEFAULT_VIDEO_LAST_USED_SETTINGS.size,
         videoSeconds: rawSeconds !== undefined && String(rawSeconds).trim() ? String(rawSeconds).trim() : DEFAULT_VIDEO_LAST_USED_SETTINGS.videoSeconds,
-        videoWatermark:
-            roundConfig.videoWatermark !== undefined && String(roundConfig.videoWatermark).trim()
-                ? String(roundConfig.videoWatermark).trim()
-                : DEFAULT_VIDEO_LAST_USED_SETTINGS.videoWatermark,
+        videoWatermark: normalizeBooleanText(rawWatermark, DEFAULT_VIDEO_LAST_USED_SETTINGS.videoWatermark),
         videoAudio: normalizeBooleanText(rawAudio, DEFAULT_VIDEO_LAST_USED_SETTINGS.videoAudio),
     };
     return reconcileRestoredVideoSettings(config, base);

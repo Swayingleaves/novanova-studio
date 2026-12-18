@@ -56,7 +56,7 @@ import { useRecentReferenceAssets } from "@/features/generation/hooks/use-recent
 import type { RecentReferenceAsset } from "@/features/generation/lib/recent-reference-assets";
 import { imageReferenceLabel } from "@/features/generation/lib/image-reference-prompt";
 import { formatImageGenerationSettingsSummary } from "@/features/generation/lib/generation-settings-summary";
-import { loadImageLastUsedSettings, saveImageLastUsedSettings, type ImageLastUsedSettings } from "@/features/generation/lib/last-used-generation-settings";
+import { saveImageLastUsedSettings, type ImageLastUsedSettings } from "@/features/generation/lib/last-used-generation-settings";
 import { resolveDefaultImageConversationSettings, resolveImageConversationSettings, type RestoredImageConversationSettings } from "@/features/generation/lib/conversation-settings-restore";
 import { clearNewConversationDraft, loadNewConversationDraft, peekNewConversationDraft, sanitizeDraftReferences, saveNewConversationDraft } from "@/features/generation/lib/new-conversation-draft";
 import { formatGenerationStyleMessage } from "@/features/generation/lib/style-command";
@@ -214,7 +214,8 @@ export default function ImagePage() {
     const [modelConfigContinueReady, setModelConfigContinueReady] = useState(false);
     const [modelConfigRoundId, setModelConfigRoundId] = useState("");
     const modelConfigPendingRef = useRef(false);
-    const [imageDraftSettingsModified, setImageDraftSettingsModified] = useState(false);
+    const initialDefaultsAppliedRef = useRef(false);
+    const restoredConversationIdRef = useRef<string | null>(null);
     const [promptDialogOpen, setPromptDialogOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -290,6 +291,8 @@ export default function ImagePage() {
         skillHandoffAppliedRef.current = true;
         // 技能市场的「去创作」每次都新开对话，不接着上次的技能会话。
         clearResumedSkillConversation("image");
+        restoredConversationIdRef.current = null;
+        initialDefaultsAppliedRef.current = false;
         historyRequestVersion.current += 1;
         activeIdRef.current = null;
         setActiveId(null);
@@ -375,24 +378,13 @@ export default function ImagePage() {
         [],
     );
 
-    useEffect(() => {
-        if (!configHydrated || peekHomepageCreationHandoff("image")) return;
-        void loadImageLastUsedSettings()
-            .then((settings) => {
-                updateConfig("quality", settings.quality);
-                updateConfig(
-                    "imageResolution",
-                    resolveSupportedImageResolution(
-                        effectiveConfig.modelCosts,
-                        effectiveConfig.imageModel || effectiveConfig.model,
-                        settings.imageResolution,
-                    ),
-                );
-                updateConfig("size", settings.size);
-                updateConfig("count", settings.count);
-            })
-            .catch((error) => console.error("读取上次图片生成设置失败", error));
-    }, [configHydrated, updateConfig]);
+    const applyImageConversationSettings = useCallback((settings: RestoredImageConversationSettings) => {
+        updateConfig("imageModel", settings.imageModel);
+        updateConfig("quality", settings.quality);
+        updateConfig("imageResolution", settings.imageResolution);
+        updateConfig("size", settings.size);
+        updateConfig("count", settings.count);
+    }, [updateConfig]);
 
     const currentImageModel = effectiveConfig.imageModel || effectiveConfig.model;
     useEffect(() => {
@@ -409,9 +401,6 @@ export default function ImagePage() {
     };
 
     const handleImageSettingsChange = (key: keyof ImageLastUsedSettings, value: string) => {
-        if (String(config[key]) !== value) {
-            setImageDraftSettingsModified(true);
-        }
         updateImageSettings(key, value);
     };
 
@@ -687,6 +676,21 @@ export default function ImagePage() {
     const creditBalance = useModelCreditBalance("image");
     const balanceInsufficient = useInsufficientCreditsPrompt({ enabled: !passCovered && effectiveConfig.modelCosts.some((item) => item.model === model && item.taskType === "image"), requiredCredits: creditCost, availableCredits: creditBalance });
     const activeConversation = conversations.find((item) => item.id === activeId) || null;
+    useEffect(() => {
+        if (!configHydrated) return;
+        if (!activeId) {
+            if (!initialDefaultsAppliedRef.current && !homepageDraft && !homepageStartedRef.current && !peekHomepageCreationHandoff("image")) {
+                initialDefaultsAppliedRef.current = true;
+                applyImageConversationSettings(resolveDefaultImageConversationSettings(effectiveConfig));
+            }
+            return;
+        }
+        if (activeConversation && restoredConversationIdRef.current !== activeConversation.id) {
+            restoredConversationIdRef.current = activeConversation.id;
+            applyImageConversationSettings(resolveImageConversationSettings(activeConversation.rounds, effectiveConfig));
+        }
+    }, [configHydrated, activeId, activeConversation, effectiveConfig, homepageDraft, applyImageConversationSettings]);
+
     const currentTaskUsesSkill = skillMarketTaskActive || chatMessages.some((message) => Boolean(message.skill)) || Boolean(activeConversation?.rounds.some((round) => round.skill));
     skillTaskLockedRef.current = currentTaskUsesSkill;
     useEffect(() => {
@@ -694,11 +698,8 @@ export default function ImagePage() {
         changeCreationMode("agent");
     }, [currentTaskUsesSkill, creationMode, changeCreationMode]);
     const latestRound = activeConversation?.rounds.at(-1);
-    const historyModel = !imageDraftSettingsModified && activeId && latestRound?.config ? latestRound.config.imageModel || latestRound.config.model || "" : "";
-    // 新对话没有可回显的历史轮次时，直接展示进入页面后已载入的默认配置，样式与改过「更多设置」后一致。
-    const pageSettingsSummary = buildImageSettingsSummary(config, effectiveConfig, model);
-    const historySettingsSummary = !imageDraftSettingsModified && activeId && latestRound?.config ? buildImageSettingsSummary(latestRound.config, effectiveConfig, historyModel) : "";
-    const settingsSummary = historySettingsSummary || pageSettingsSummary;
+    // 统一从已同步的页面 config（历史对话为还原后的轮次配置，新对话为系统默认配置）生成摘要，避免末尾空 config 的对话轮次覆盖显示。
+    const settingsSummary = buildImageSettingsSummary(config, effectiveConfig, model);
     const activeConversationPending = activeConversation ? hasPendingImageConversation(activeConversation) : false;
     const activeImageTaskIds = () => {
         const conversation = conversationsRef.current.find((item) => item.id === activeIdRef.current);
@@ -733,6 +734,7 @@ export default function ImagePage() {
 
     useEffect(() => {
         if (!sessionId || sessionId === activeIdRef.current) return;
+        restoredConversationIdRef.current = sessionId;
         activeIdRef.current = sessionId;
         setActiveId(sessionId);
     }, [sessionId]);
@@ -743,6 +745,7 @@ export default function ImagePage() {
             if (cancelled || activeIdRef.current || hasInflightWork() || skillHandoff || peekSkillCreationHandoff("image")) return;
             const pendingConversation = findLatestPendingConversation(nextConversations, hasPendingImageConversation);
             if (!pendingConversation) return;
+            restoredConversationIdRef.current = null;
             activeIdRef.current = pendingConversation.id;
             setActiveId(pendingConversation.id);
             restoreSession(pendingConversation.id);
@@ -825,7 +828,6 @@ export default function ImagePage() {
         const ratio = selectedSkill?.aspectRatio?.trim();
         if (ratio && ratio !== config.size) {
             updateImageSettings("size", ratio);
-            setImageDraftSettingsModified(true);
         }
         modelConfigPendingRef.current = true;
         setModelConfigContinueReady(false);
@@ -1014,21 +1016,14 @@ export default function ImagePage() {
         await refreshConversations();
     };
 
-    const applyImageConversationSettings = (settings: RestoredImageConversationSettings) => {
-        updateConfig("imageModel", settings.imageModel);
-        updateConfig("quality", settings.quality);
-        updateConfig("imageResolution", settings.imageResolution);
-        updateConfig("size", settings.size);
-        updateConfig("count", settings.count);
-    };
-
     const newConversation = () => {
         const savedDraft = peekNewConversationDraft("image", userId);
+        restoredConversationIdRef.current = null;
+        initialDefaultsAppliedRef.current = true;
         setActiveId(null);
         activeIdRef.current = null;
         historyRequestVersion.current += 1;
         setConversationHistory(null);
-        setImageDraftSettingsModified(false);
         applyImageConversationSettings(resolveDefaultImageConversationSettings(effectiveConfig));
         setPrompt(savedDraft?.prompt || "");
         setReferences(savedDraft?.references || []);
@@ -1076,8 +1071,12 @@ export default function ImagePage() {
         }
         setActiveId(conversation.id);
         activeIdRef.current = conversation.id;
-        setImageDraftSettingsModified(false);
-        applyImageConversationSettings(resolveImageConversationSettings(conversation.rounds, effectiveConfig));
+        if (configHydrated) {
+            restoredConversationIdRef.current = conversation.id;
+            applyImageConversationSettings(resolveImageConversationSettings(conversation.rounds, effectiveConfig));
+        } else {
+            restoredConversationIdRef.current = null;
+        }
         clearModelConfigContinue();
         // 清空 chat 状态，切换为历史记录视图
         setChatMessages([]);
@@ -1129,9 +1128,10 @@ export default function ImagePage() {
             .flatMap((conversation) => conversation.rounds.flatMap((round) => round.results.flatMap((result) => (result.image?.storageKey ? [result.image.storageKey] : []))));
         void deleteGenerationLogs(selectedIds, imageKeys).then(refreshConversations);
         if (activeId && selectedIds.includes(activeId)) {
+            restoredConversationIdRef.current = null;
+            initialDefaultsAppliedRef.current = true;
             setActiveId(null);
             activeIdRef.current = null;
-            setImageDraftSettingsModified(false);
             applyImageConversationSettings(resolveDefaultImageConversationSettings(effectiveConfig));
             setPrompt("");
             setReferences([]);
@@ -1369,11 +1369,8 @@ export default function ImagePage() {
             trailing: (
                 <ModelPicker
                     config={effectiveConfig}
-                    value={historyModel || model}
+                    value={model}
                     onChange={(value) => {
-                        if (value !== (historyModel || model)) {
-                            setImageDraftSettingsModified(true);
-                        }
                         updateConfig("imageModel", value);
                         const nextResolution = reconcileImageResolutionForModel(effectiveConfig, value, config.imageResolution);
                         if (nextResolution) {
@@ -1634,7 +1631,7 @@ export default function ImagePage() {
                     onClose: closeImageSettings,
                     content: (
                         <div className="space-y-4">
-                            <ImageSettingsPanel config={effectiveConfig} model={historyModel || model} onConfigChange={handleImageSettingsChange} theme={theme} showTitle={false} showCount={false} className="space-y-4 px-0 py-0" />
+                            <ImageSettingsPanel config={effectiveConfig} model={model} onConfigChange={handleImageSettingsChange} theme={theme} showTitle={false} showCount={false} className="space-y-4 px-0 py-0" />
                         </div>
                     ),
                 }}
