@@ -636,7 +636,8 @@ public class ComicDramaService {
                         shot.dialogueVoiceover(), shot.soundDescription(), shot.cameraMovement(), "",
                         assets.stream().map(StoryboardDtos.StoryboardAsset::id).toList());
                 StoryboardDtos.ComposePromptsRequest agentRequest = new StoryboardDtos.ComposePromptsRequest(
-                        script, buildComposeInstruction(shot), settings.visualStyle(), modelValue, List.of(agentShot), assets);
+                        script, buildComposeInstruction(shot), settings.visualStyle(), modelValue,
+                        List.of(agentShot), assets, ComicDramaPromptReferences.agentReferenceImages(inputs.getT2()));
                 String operationId = id();
                 return storyboardAgentService.composePrompts(agentRequest, operationId)
                         .flatMap(response -> Mono.fromCallable(() -> {
@@ -1346,9 +1347,16 @@ public class ComicDramaService {
                         List<ComicDramaRepository.ShotReferenceImage> images = tuple.getT2();
                         boolean referenceImagesChanged = "video".equals(mediaType)
                                 && ComicDramaPromptReferences.hasReferenceChanges(version, images);
-                        // 图片任务只使用资产图片，重新编号；视频若参考图已变化则不再阻断，按当前参考图同步说明以便用户可选择直接生成。
+                        // 图片任务只使用资产图片，重新编号；视频若参考图已变化则不再阻断，按当前参考图同步说明并重映射行内 @图片N 引用。
+                        String body = ComicDramaPromptReferences.body(version);
+                        if (!"video".equals(mediaType) || referenceImagesChanged) {
+                            JSONArray savedRefs = version.sourceSnapshot() == null
+                                    ? null : version.sourceSnapshot().getJSONArray("referenceImages");
+                            body = ComicDramaPromptReferences.remapInlineImageRefs(
+                                    body, savedRefs, ComicDramaPromptReferences.mapping(images));
+                        }
                         JSONObject promptSnapshot = ComicDramaPromptReferences.snapshot(
-                                ComicDramaPromptReferences.body(version), images, new JSONObject());
+                                body, images, new JSONObject());
                         promptSnapshot.put("promptVersionId", version.id());
                         String prompt = "video".equals(mediaType) && !referenceImagesChanged
                                 ? version.prompt()
@@ -1855,21 +1863,37 @@ public class ComicDramaService {
      */
     static String buildComposeInstruction(ComicDramaDtos.Shot shot) {
         String base = shot.visualDescription() == null ? "" : shot.visualDescription().trim();
+        String subtitleRule;
         if (!shot.includeSubtitles()) {
-            return base;
+            subtitleRule = "本镜头不生成画面字幕：请在「【视觉风格与约束】」中明确写入「画面纯净无字幕、无文字、无水印」，「【分镜时间轴】」中不要出现任何字幕显示描述。";
+            return base.isEmpty() ? subtitleRule : base + "\n" + subtitleRule;
         }
         List<DialogueLine> lines = parseDialogueLines(shot.dialogueVoiceover());
-        String subtitleRule;
         if (!lines.isEmpty()) {
             String texts = lines.stream().map(line -> "「" + line.text() + "」").collect(java.util.stream.Collectors.joining("、"));
-            subtitleRule = "本镜头需要生成画面字幕：请在「画面内容」分段描述中，将字幕精确绑定到对应台词发生的时间段内（例如“2~4.5 秒：……，该时段画面底部居中同步显示清晰简洁的中文字幕”），字幕文字严格显示"
+            subtitleRule = "本镜头需要生成画面字幕：请勿在「【视觉风格与约束】」写“无字幕/无文字”（仅写“画面无水印”），"
+                    + "并在「【分镜时间轴】」对应台词发生的时间段内明确写明该时段画面底部居中同步显示清晰简洁的中文字幕"
                     + texts
                     + "（不带说话人名前缀），字体干净易读且不遮挡人物面部，并明确说明仅在对应台词时段出现、其余无台词时段画面保持干净无字幕。";
         } else {
-            subtitleRule = "本镜头需要生成画面字幕：请在「画面内容」对应的时间段内明确描述画面底部居中同步呈现简洁清晰的中文字幕，标注具体出现和消失的秒数区间，不遮挡画面主体。";
+            subtitleRule = "本镜头需要生成画面字幕：请勿在「【视觉风格与约束】」写“无字幕/无文字”（仅写“画面无水印”），"
+                    + "并在「【分镜时间轴】」对应时间段内明确描述画面底部居中同步呈现简洁清晰的中文字幕，标注具体出现和消失的秒数区间，不遮挡画面主体。";
         }
         return base.isEmpty() ? subtitleRule : base + "\n" + subtitleRule;
     }
+
+    /** 未开启字幕时的标准负向约束。 */
+    private static final String NO_SUBTITLE_CONSTRAINT = "画面纯净无字幕、无文字、无水印";
+
+    /** 开启字幕时保留的水印约束。 */
+    private static final String WATERMARK_ONLY_CONSTRAINT = "画面无水印";
+
+    /** 匹配完整的“画面纯净无字幕、无文字、无水印”短语，开启字幕时精确降级为“画面无水印”。 */
+    private static final Pattern NO_SUBTITLE_CONSTRAINT_PATTERN = Pattern.compile(
+            "画面纯净无字幕(?:[、，,]?无文字)?(?:[、，,]?无水印)?");
+
+    /** 匹配“画面无水印”，关闭字幕时升级为完整无字幕约束。 */
+    private static final Pattern WATERMARK_ONLY_PATTERN = Pattern.compile("画面无水印");
 
     /** 自动补齐或同步的字幕段落正则（兼容单句时间段、多句时间段及旧格式）。 */
     private static final Pattern AUTO_SUBTITLE_SEGMENT_PATTERN = Pattern.compile(
@@ -1879,15 +1903,21 @@ public class ComicDramaService {
 
     /** 提示词中表示禁止或关闭字幕的否定短语正则。 */
     private static final Pattern NEGATIVE_SUBTITLE_PHRASE_PATTERN = Pattern.compile(
-            "(?:画面)?(?:无|不要|不显示|不出现|不含|禁止出现|禁止)(?:任何)?(?:文字[与和、]?|中文)?字幕[，、。]?");
+            "(?:画面纯净)?(?:画面)?(?:无|不要|不显示|不出现|不含|禁止出现|禁止)(?:任何)?(?:文字[与和、]?|中文)?字幕(?:[、，,]?无文字)?[，、。]?");
 
     /** AI 生成的正向画面字幕描述句正则，用于在关闭字幕开关时清理。 */
     private static final Pattern AI_SUBTITLE_SENTENCE_PATTERN = Pattern.compile(
             "(?:\\r?\\n)?[^。！？\\r\\n]*(?:显示|呈现|叠加|配有)[^。！？\\r\\n]*字幕[^。！？\\r\\n]*[。！？]?");
 
-    /** 画面内容分段时间戳正则，例如 2~4.5 秒：... */
+    /** 画面内容分段时间戳正则，兼容方案 A 括号景别（如 9-13秒（硬切回中近景）：...）与旧格式（2~4.5 秒：...）。 */
     private static final Pattern TIME_SLICE_PATTERN = Pattern.compile(
-            "(\\d+(?:\\.\\d+)?)\\s*[~～\\-—至到]\\s*(\\d+(?:\\.\\d+)?)\\s*秒\\s*[：:]([^；;\\r\\n]+)");
+            "(\\d+(?:\\.\\d+)?)\\s*([~～\\-—至到])\\s*(\\d+(?:\\.\\d+)?)\\s*秒(?:\\s*[（(][^）)\\r\\n]*[）)])?\\s*[：:]([^；;\\r\\n]+)");
+
+    /** 方案 A 声音设计段标题匹配，用于把自动补齐的字幕说明放在时间轴末尾而非声音段后面。 */
+    private static final Pattern SOUND_SECTION_INSERT_PATTERN = Pattern.compile("\\n[ \\t]*\\n【声音设计】");
+
+    /** 方案 A 分镜时间轴段标题匹配，用于定位风格约束段结束位置。 */
+    private static final Pattern TIMELINE_SECTION_BOUNDARY_PATTERN = Pattern.compile("\\n[ \\t]*\\n【分镜时间轴");
 
     /** 对白行中的说话人前缀正则，例如 林承岳：名字想要，自己挣回来。 */
     private static final Pattern SPEAKER_PREFIX_PATTERN = Pattern.compile(
@@ -1947,7 +1977,10 @@ public class ComicDramaService {
         List<TimeSlice> slices = new ArrayList<>();
         Matcher matcher = TIME_SLICE_PATTERN.matcher(promptText);
         while (matcher.find()) {
-            slices.add(new TimeSlice(matcher.group(1) + "~" + matcher.group(2) + " 秒", matcher.group(3)));
+            String rangeLabel = "-".equals(matcher.group(2))
+                    ? matcher.group(1) + "-" + matcher.group(3) + "秒"
+                    : matcher.group(1) + "~" + matcher.group(3) + " 秒";
+            slices.add(new TimeSlice(rangeLabel, matcher.group(4)));
         }
         return slices;
     }
@@ -2020,7 +2053,8 @@ public class ComicDramaService {
 
     /**
      * 按镜头当前「生成字幕」状态与对白内容同步最终提示词正文：
-     * 开启字幕时移除否定字幕词并补充/更新绑定时间段的字幕说明；关闭字幕时移除字幕显示说明。
+     * 开启字幕时将无字幕约束降级为“画面无水印”并补充/更新绑定时间段的字幕说明；
+     * 关闭字幕时移除字幕显示说明并在方案 A 风格约束段兜底写入“画面纯净无字幕、无文字、无水印”。
      *
      * @param finalPrompt 当前最终提示词正文
      * @param shot 最新镜头信息
@@ -2033,29 +2067,59 @@ public class ComicDramaService {
         String cleaned = AUTO_SUBTITLE_SEGMENT_PATTERN.matcher(finalPrompt).replaceAll("").trim();
         if (!shot.includeSubtitles()) {
             cleaned = AI_SUBTITLE_SENTENCE_PATTERN.matcher(cleaned).replaceAll("").trim();
-            return cleaned.replaceAll("\\n{3,}", "\n\n").trim();
+            cleaned = cleaned.replaceAll("\\n{3,}", "\n\n").trim();
+            return ensureNoSubtitleInStyleSection(cleaned);
         }
+        cleaned = NO_SUBTITLE_CONSTRAINT_PATTERN.matcher(cleaned).replaceAll(WATERMARK_ONLY_CONSTRAINT);
         cleaned = NEGATIVE_SUBTITLE_PHRASE_PATTERN.matcher(cleaned).replaceAll("").trim();
         if (cleaned.contains("字幕")) {
             return cleaned.replaceAll("\\n{3,}", "\n\n").trim();
         }
         String clause = buildSubtitleClause(cleaned, shot);
+        Matcher soundHeader = SOUND_SECTION_INSERT_PATTERN.matcher(cleaned);
+        if (soundHeader.find()) {
+            return cleaned.substring(0, soundHeader.start()) + "\n" + clause + cleaned.substring(soundHeader.start());
+        }
         int sceneSectionIndex = cleaned.indexOf("\n场景：");
         if (sceneSectionIndex > 0) {
             return cleaned.substring(0, sceneSectionIndex) + "\n" + clause + cleaned.substring(sceneSectionIndex);
         }
+        if (cleaned.contains("【分镜时间轴")) {
+            return cleaned + "\n" + clause;
+        }
         return cleaned.isEmpty() ? "【字幕】" + clause : cleaned + "\n【字幕】" + clause;
     }
 
+    /** 在方案 A【视觉风格与约束】段落中兜底确保包含无字幕约束。 */
+    private static String ensureNoSubtitleInStyleSection(String prompt) {
+        int styleIdx = prompt.indexOf("【视觉风格与约束】");
+        if (styleIdx < 0 || prompt.contains("无字幕")) {
+            return prompt;
+        }
+        Matcher boundary = TIMELINE_SECTION_BOUNDARY_PATTERN.matcher(prompt);
+        boundary.region(styleIdx, prompt.length());
+        int sectionEnd = boundary.find() ? boundary.start() : prompt.length();
+        String styleSection = prompt.substring(styleIdx, sectionEnd);
+        String updatedStyle;
+        if (WATERMARK_ONLY_PATTERN.matcher(styleSection).find()) {
+            updatedStyle = WATERMARK_ONLY_PATTERN.matcher(styleSection).replaceFirst(NO_SUBTITLE_CONSTRAINT);
+        } else {
+            String trimmedStyle = styleSection.stripTrailing();
+            String prefix = trimmedStyle.endsWith("。") || trimmedStyle.endsWith("；") ? "" : "；";
+            updatedStyle = trimmedStyle + prefix + NO_SUBTITLE_CONSTRAINT + "。";
+        }
+        return prompt.substring(0, styleIdx) + updatedStyle + prompt.substring(sectionEnd);
+    }
+
     /**
-     * 兜底保障勾选生成字幕的镜头在最终视频提示词中包含画面字幕显示描述，并保持八段固定结构不变。
+     * 兜底保障最终视频提示词与镜头字幕开关一致（开启时补齐画面字幕描述，关闭时清理正向字幕并补全无字幕约束）。
      *
      * @param finalPrompt 模型生成的最终提示词正文
      * @param shot 当前镜头
-     * @return 补齐字幕显示描述后的提示词
+     * @return 同步字幕约束与描述后的提示词
      */
     static String ensureSubtitleInFinalPrompt(String finalPrompt, ComicDramaDtos.Shot shot) {
-        if (!shot.includeSubtitles() || !StringUtils.hasText(finalPrompt)) {
+        if (!StringUtils.hasText(finalPrompt)) {
             return finalPrompt;
         }
         return syncSubtitleInFinalPrompt(finalPrompt, shot);

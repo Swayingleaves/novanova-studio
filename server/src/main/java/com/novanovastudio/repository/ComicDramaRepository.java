@@ -6,6 +6,7 @@ import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.ComicDramaDtos;
 import com.novanovastudio.dto.StoryboardDtos;
+import com.novanovastudio.service.ComicDramaPromptReferences;
 import io.r2dbc.spi.Row;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
@@ -496,19 +497,66 @@ public class ComicDramaRepository {
                 .map((row, metadata) -> row.get("id", String.class)).one();
     }
 
-    /** 查询镜头实际引用的资产版本并转换为分镜Agent资产输入。 */
+    /** 查询镜头实际引用的资产版本并转换为分镜Agent资产输入（清洗默认版本后缀并注入人物声线配置）。 */
     public Flux<StoryboardDtos.StoryboardAsset> listShotStoryboardAssets(String projectId, String shotId) {
         return databaseClient.sql("""
-                SELECT v.id,a.asset_type,a.name,v.version_name,v.appearance_description
+                SELECT v.id, a.asset_type, a.name, v.version_name, v.appearance_description,
+                       a.voice_preference, ch.age AS character_age, ch.speech_style AS character_speech_style
                 FROM comic_drama_shot_asset_versions sav
                 JOIN comic_drama_asset_versions v ON v.id=sav.asset_version_id
                 JOIN comic_drama_assets a ON a.id=v.asset_id
                 JOIN comic_drama_shots sh ON sh.id=sav.shot_id
-                WHERE sh.script_project_id=:projectId AND sh.id=:shotId ORDER BY sav.sort_order,v.id
+                LEFT JOIN LATERAL (
+                    SELECT c.age, c.speech_style
+                    FROM script_characters c
+                    WHERE a.asset_type='character'
+                      AND c.project_id=a.script_project_id
+                      AND (c.id=a.source_entity_id OR LOWER(TRIM(c.name))=LOWER(TRIM(a.name)))
+                    ORDER BY CASE WHEN a.source_entity_id IS NOT NULL AND c.id=a.source_entity_id THEN 0 ELSE 1 END,
+                             c.sort_order, c.id
+                    LIMIT 1
+                ) ch ON TRUE
+                WHERE sh.script_project_id=:projectId AND sh.id=:shotId ORDER BY sav.sort_order, v.id
                 """).bind("projectId", projectId).bind("shotId", shotId)
-                .map((row, metadata) -> new StoryboardDtos.StoryboardAsset(row.get("id", String.class),
-                        row.get("asset_type", String.class), row.get("name", String.class) + "-" + row.get("version_name", String.class),
-                        row.get("appearance_description", String.class))).all();
+                .map((row, metadata) -> {
+                    String assetType = row.get("asset_type", String.class);
+                    String displayName = ComicDramaPromptReferences.formatAssetDisplayName(
+                            row.get("name", String.class), row.get("version_name", String.class));
+                    String voiceProfile = resolveCharacterVoiceProfile(assetType,
+                            object(row, "voice_preference"),
+                            row.get("character_age", String.class),
+                            row.get("character_speech_style", String.class));
+                    return new StoryboardDtos.StoryboardAsset(
+                            row.get("id", String.class),
+                            assetType,
+                            displayName,
+                            row.get("appearance_description", String.class),
+                            voiceProfile);
+                }).all();
+    }
+
+    /** 解析角色资产声线提示：优先读取资产自定义声线，其次回退剧本人物年龄与说话风格。 */
+    private String resolveCharacterVoiceProfile(String assetType, JSONObject voicePreference,
+                                                String characterAge, String speechStyle) {
+        if (!"character".equals(assetType)) {
+            return null;
+        }
+        if (voicePreference != null) {
+            for (String key : List.of("voiceDescription", "timbre", "tone", "description")) {
+                String value = voicePreference.getString(key);
+                if (StringUtils.hasText(value)) {
+                    return value.trim();
+                }
+            }
+        }
+        List<String> fallback = new ArrayList<>();
+        if (StringUtils.hasText(characterAge)) {
+            fallback.add("年龄：" + characterAge.trim());
+        }
+        if (StringUtils.hasText(speechStyle)) {
+            fallback.add("说话风格：" + speechStyle.trim());
+        }
+        return fallback.isEmpty() ? null : String.join("；", fallback);
     }
 
     /** 保存待确认镜头草稿，并将同项目此前未处理的待确认草稿自动标记为已放弃。 */
@@ -858,7 +906,8 @@ public class ComicDramaRepository {
                 )
                 SELECT sa.version_id,
                        sa.asset_type,
-                       sa.asset_name || '-' || sa.version_name AS name,
+                       sa.asset_name,
+                       sa.version_name,
                        sa.reference_role,
                        sa.reference_media,
                        m.result_data, m.id AS media_id
@@ -879,7 +928,8 @@ public class ComicDramaRepository {
                 // 该行可能既没有已生成图、reference_media 也为空，必须用 Optional 兜住而不是把 null 交给下游（r2dbc 的 map 收到 null 会抛空值校验异常）
                 .map((row, metadata) -> {
                     String versionId = row.get("version_id", String.class);
-                    String name = row.get("name", String.class);
+                    String name = ComicDramaPromptReferences.formatAssetDisplayName(
+                            row.get("asset_name", String.class), row.get("version_name", String.class));
                     String role = row.get("reference_role", String.class);
                     JSONObject resultData = object(row, "result_data");
                     JSONArray refMediaArray = array(row, "reference_media");

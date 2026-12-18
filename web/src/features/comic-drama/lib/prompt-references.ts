@@ -12,19 +12,35 @@ export function readReferenceInstructions(version?: ComicDramaPromptVersion | nu
     return typeof instructions === "string" ? instructions : "";
 }
 
-/** 复制时合并当前正文与来源版本的系统说明。 */
+const TIMELINE_SECTION_HEADER_RE = /\n[ \t]*\n(?=【分镜时间轴)/;
+
+/** 复制时合并当前正文与来源版本的系统说明（方案 A 自动插在【分镜时间轴】之前，其余正文前置）。 */
 export function fullPromptWithBody(body: string, version?: ComicDramaPromptVersion | null): string {
+    const normalizedBody = body.trim();
     const instructions = readReferenceInstructions(version);
-    return body.trim() + (instructions ? `\n\n${instructions}` : "");
+    if (!instructions) return normalizedBody;
+    if (!normalizedBody) return instructions;
+    const match = TIMELINE_SECTION_HEADER_RE.exec(normalizedBody);
+    if (match && match.index !== undefined) {
+        return `${normalizedBody.slice(0, match.index)}\n\n${instructions}${normalizedBody.slice(match.index)}`;
+    }
+    return `${instructions}\n\n${normalizedBody}`;
 }
 
+const NO_SUBTITLE_CONSTRAINT = "画面纯净无字幕、无文字、无水印";
+const WATERMARK_ONLY_CONSTRAINT = "画面无水印";
+const NO_SUBTITLE_CONSTRAINT_RE = /画面纯净无字幕(?:[、，,]?无文字)?(?:[、，,]?无水印)?/g;
+const WATERMARK_ONLY_RE = /画面无水印/;
 const AUTO_SUBTITLE_SEGMENT_RE =
     /(?:\r?\n)?【字幕】[^\r\n]*|(?:\r?\n)?(?:(?:\d+(?:\.\d+)?\s*[~～\-—至到]\s*\d+(?:\.\d+)?\s*秒(?:台词时段)?|仅在人物开口说出台词的对应时段)[，,]?)?画面底部居中同步显示清晰简洁的中文字幕(?:「[^」]*」)?，字体干净易读且不遮挡(?:人物面部|画面主体)(?:，其余无台词时段不显示字幕)?。|(?:\r?\n)?(?:(?:\d+(?:\.\d+)?\s*[~～\-—至到]\s*\d+(?:\.\d+)?\s*秒|对应台词时段)显示中文字幕「[^」]*」[；;、，,]?)+画面底部居中、字体干净易读且不遮挡(?:人物面部|画面主体)(?:，其余无台词时段不显示字幕)?。/g;
 const NEGATIVE_SUBTITLE_PHRASE_RE =
-    /(?:画面)?(?:无|不要|不显示|不出现|不含|禁止出现|禁止)(?:任何)?(?:文字[与和、]?|中文)?字幕[，、。]?/g;
+    /(?:画面纯净)?(?:画面)?(?:无|不要|不显示|不出现|不含|禁止出现|禁止)(?:任何)?(?:文字[与和、]?|中文)?字幕(?:[、，,]?无文字)?[，、。]?/g;
 const AI_SUBTITLE_SENTENCE_RE =
     /(?:\r?\n)?[^。！？\r\n]*(?:显示|呈现|叠加|配有)[^。！？\r\n]*字幕[^。！？\r\n]*[。！？]?/g;
-const TIME_SLICE_RE = /(\d+(?:\.\d+)?)\s*[~～\-—至到]\s*(\d+(?:\.\d+)?)\s*秒\s*[：:]([^；;\r\n]+)/g;
+const TIME_SLICE_RE =
+    /(\d+(?:\.\d+)?)\s*([~～\-—至到])\s*(\d+(?:\.\d+)?)\s*秒(?:\s*[（(][^）)\r\n]*[）)])?\s*[：:]([^；;\r\n]+)/g;
+const SOUND_SECTION_INSERT_RE = /\n[ \t]*\n【声音设计】/;
+const TIMELINE_SECTION_BOUNDARY_RE = /\n[ \t]*\n【分镜时间轴/;
 const SPEAKER_PREFIX_RE = /^([\u4e00-\u9fa5A-Za-z0-9·]{1,12})[：:]\s*(.+)$/;
 const SPEECH_CUE_RE = /说出|开口|低声|沉声|喊|说道|台词|旁白|嘴唇开合|冷笑说|问道|轻声说|喝道/;
 
@@ -91,14 +107,34 @@ function findBestTimeRange(
     return "";
 }
 
+function ensureNoSubtitleInStyleSection(prompt: string): string {
+    const styleIdx = prompt.indexOf("【视觉风格与约束】");
+    if (styleIdx < 0 || prompt.includes("无字幕")) return prompt;
+    const afterStyle = prompt.slice(styleIdx);
+    const boundaryMatch = TIMELINE_SECTION_BOUNDARY_RE.exec(afterStyle);
+    const sectionEnd = boundaryMatch && boundaryMatch.index !== undefined ? styleIdx + boundaryMatch.index : prompt.length;
+    const styleSection = prompt.slice(styleIdx, sectionEnd);
+    let updatedStyle: string;
+    if (WATERMARK_ONLY_RE.test(styleSection)) {
+        updatedStyle = styleSection.replace(WATERMARK_ONLY_RE, NO_SUBTITLE_CONSTRAINT);
+    } else {
+        const trimmedStyle = styleSection.replace(/\s+$/, "");
+        const prefix = trimmedStyle.endsWith("。") || trimmedStyle.endsWith("；") ? "" : "；";
+        updatedStyle = `${trimmedStyle}${prefix}${NO_SUBTITLE_CONSTRAINT}。`;
+    }
+    return `${prompt.slice(0, styleIdx)}${updatedStyle}${prompt.slice(sectionEnd)}`;
+}
+
 /** 与服务端保持一致：切换「生成字幕」时同步增删最终提示词正文中的画面字幕说明（自动匹配台词所在秒数区间）。 */
 export function syncSubtitleInPromptBody(body: string, includeSubtitles: boolean, dialogueVoiceover?: string): string {
     if (!body.trim()) return body;
     let cleaned = body.replace(AUTO_SUBTITLE_SEGMENT_RE, "").trim();
     if (!includeSubtitles) {
         cleaned = cleaned.replace(AI_SUBTITLE_SENTENCE_RE, "").trim();
-        return cleaned.replace(/\n{3,}/g, "\n\n").trim();
+        cleaned = cleaned.replace(/\n{3,}/g, "\n\n").trim();
+        return ensureNoSubtitleInStyleSection(cleaned);
     }
+    cleaned = cleaned.replace(NO_SUBTITLE_CONSTRAINT_RE, WATERMARK_ONLY_CONSTRAINT);
     cleaned = cleaned.replace(NEGATIVE_SUBTITLE_PHRASE_RE, "").trim();
     if (cleaned.includes("字幕")) {
         return cleaned.replace(/\n{3,}/g, "\n\n").trim();
@@ -106,7 +142,8 @@ export function syncSubtitleInPromptBody(body: string, includeSubtitles: boolean
     const lines = parseDialogueLines(dialogueVoiceover);
     const slices: Array<{ rangeLabel: string; content: string }> = [];
     for (const match of cleaned.matchAll(TIME_SLICE_RE)) {
-        slices.push({ rangeLabel: `${match[1]}~${match[2]} 秒`, content: match[3] });
+        const rangeLabel = match[2] === "-" ? `${match[1]}-${match[3]}秒` : `${match[1]}~${match[3]} 秒`;
+        slices.push({ rangeLabel, content: match[4] });
     }
     let clause: string;
     if (lines.length === 0) {
@@ -122,9 +159,16 @@ export function syncSubtitleInPromptBody(body: string, includeSubtitles: boolean
         }).join("；");
         clause = `${joined}，画面底部居中、字体干净易读且不遮挡人物面部，其余无台词时段不显示字幕。`;
     }
+    const soundHeaderMatch = SOUND_SECTION_INSERT_RE.exec(cleaned);
+    if (soundHeaderMatch && soundHeaderMatch.index !== undefined) {
+        return `${cleaned.slice(0, soundHeaderMatch.index)}\n${clause}${cleaned.slice(soundHeaderMatch.index)}`;
+    }
     const sceneSectionIndex = cleaned.indexOf("\n场景：");
     if (sceneSectionIndex > 0) {
         return `${cleaned.slice(0, sceneSectionIndex)}\n${clause}${cleaned.slice(sceneSectionIndex)}`;
+    }
+    if (cleaned.includes("【分镜时间轴")) {
+        return `${cleaned}\n${clause}`;
     }
     return cleaned ? `${cleaned}\n【字幕】${clause}` : `【字幕】${clause}`;
 }

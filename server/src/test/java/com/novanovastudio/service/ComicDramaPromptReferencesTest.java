@@ -20,22 +20,66 @@ import org.junit.jupiter.api.Test;
  */
 class ComicDramaPromptReferencesTest {
 
-    /** 验证多角色、场景、道具和首帧使用连续编号及各自用途。 */
+    /** 验证多角色、场景、道具和首帧使用连续编号、前置插入及默认后缀清洗。 */
     @Test
     void shouldDescribeEveryReferenceInSubmissionOrder() {
         List<ShotReferenceImage> images = List.of(image("storyboard", "分镜画面", "frame", "frame.png", ""),
                 image("character", "林青—日常装", "actor-one", "actor.png", ""),
-                image("character", "小白", "actor-two", "actor-two.png", ""),
-                image("scene", "庭院", "garden", "garden.png", ""),
+                image("character", "陈钥-初始版本", "actor-two", "actor-two.png", ""),
+                image("scene", "修复舱—默认外观", "garden", "garden.png", ""),
                 image("prop", "折扇", "fan", "fan.png", ""));
-        JSONObject snapshot = ComicDramaPromptReferences.snapshot(" 正文 ", images, new JSONObject());
-        assertEquals("正文\n\n参考图片说明：\n使用 @图片1 作为分镜画面「分镜画面」的首帧与构图参考；"
-                + "使用 @图片2 作为角色「林青—日常装」的外观与服装参考；使用 @图片3 作为角色「小白」的外观与服装参考；"
-                + "使用 @图片4 作为场景「庭院」的背景与环境参考；使用 @图片5 作为道具「折扇」的外观参考。",
-                ComicDramaPromptReferences.fullPrompt(snapshot));
+        String schemeABody = """
+                【视觉风格与约束】
+                国漫写实 3D；画面纯净无字幕、无文字、无水印。
+
+                【分镜时间轴（5秒）】
+                0-5秒（中景推镜）：@图片3（陈钥）在 @图片4 内苏醒。
+                """.trim();
+        JSONObject snapshot = ComicDramaPromptReferences.snapshot(schemeABody, images, new JSONObject());
+        String expectedInstructions = "【参考资产】\n"
+                + "@图片1 为分镜首帧与构图参考；"
+                + "@图片2 为角色「林青—日常装」的外观与服装参考；"
+                + "@图片3 为角色「陈钥」的外观与服装参考；"
+                + "@图片4 为场景「修复舱」的背景与环境参考；"
+                + "@图片5 为道具「折扇」的外观参考。";
+        assertEquals(expectedInstructions, snapshot.getString("referenceInstructions"));
+        assertEquals("""
+                【视觉风格与约束】
+                国漫写实 3D；画面纯净无字幕、无文字、无水印。
+
+                %s
+
+                【分镜时间轴（5秒）】
+                0-5秒（中景推镜）：@图片3（陈钥）在 @图片4 内苏醒。
+                """.formatted(expectedInstructions).trim(), ComicDramaPromptReferences.fullPrompt(snapshot));
         assertEquals(List.of(1, 2, 3, 4, 5), snapshot.getJSONArray("referenceImages").stream()
                 .map(value -> ((JSONObject) value).getIntValue("imageNumber")).toList());
         assertDoesNotThrow(() -> ComicDramaPromptReferences.validate(version(JSON.parseObject(snapshot.toJSONString())), images, 1));
+
+        // 无分镜时间轴标题的普通正文，参考资产前置拼接
+        JSONObject plainSnapshot = ComicDramaPromptReferences.snapshot(" 正文 ", List.of(images.get(2)), new JSONObject());
+        assertEquals("【参考资产】\n@图片1 为角色「陈钥」的外观与服装参考。\n\n正文",
+                ComicDramaPromptReferences.fullPrompt(plainSnapshot));
+    }
+
+    /** 验证资产名清洗与重映射：移除默认版本后缀，并单遍互换/剔除行内 @图片N 引用。 */
+    @Test
+    void shouldCleanDefaultVersionNamesAndRemapInlineRefsSafely() {
+        assertEquals("陈钥", ComicDramaPromptReferences.formatAssetDisplayName("陈钥", "初始版本"));
+        assertEquals("修复舱", ComicDramaPromptReferences.formatAssetDisplayName("修复舱", "默认外观"));
+        assertEquals("林青（日常装）", ComicDramaPromptReferences.formatAssetDisplayName("林青", "日常装"));
+        assertEquals("陈钥", ComicDramaPromptReferences.cleanDisplayName("陈钥-初始版本"));
+        assertEquals("林青—日常装", ComicDramaPromptReferences.cleanDisplayName("林青—日常装"));
+
+        ShotReferenceImage frame = image("storyboard", "分镜画面", "frame", "frame.png", "");
+        ShotReferenceImage actor = image("character", "陈钥-初始版本", "actor", "actor.png", "");
+        ShotReferenceImage scene = image("scene", "修复舱-默认外观", "scene", "scene.png", "");
+        var savedRefs = ComicDramaPromptReferences.mapping(List.of(frame, actor, scene));
+        var imageTaskRefs = ComicDramaPromptReferences.mapping(List.of(scene, actor));
+
+        String originalBody = "以 @图片1 为首帧，@图片2（陈钥）站在 @图片3 中，随后 @图片2 转身。";
+        String remapped = ComicDramaPromptReferences.remapInlineImageRefs(originalBody, savedRefs, imageTaskRefs);
+        assertEquals("以 分镜画面 为首帧，@图片2（陈钥）站在 @图片1 中，随后 @图片2 转身。", remapped);
     }
 
     /** 存储键相同且媒体身份相同时，签名地址刷新不应让提示词过期。 */

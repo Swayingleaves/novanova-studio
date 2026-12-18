@@ -78,21 +78,14 @@ class StoryboardAgentServiceTest {
         List<StoryboardDtos.StoryboardShot> shots = List.of(shot("shot-1", 1));
         StoryboardDtos.PromptCompositionResult result = new StoryboardDtos.PromptCompositionResult(List.of(
                 new StoryboardDtos.StoryboardPrompt("shot-1", """
-                        镜头规格：远景，5 秒。
+                        【视觉风格与约束】
+                        %s。Dark wet cobblestones, cold blue neon reflections, no subtitles, no watermark, no background music.
 
-                        画面内容：A warrior walks through a rain-soaked street under cinematic lighting.
+                        【分镜时间轴（5秒）】
+                        0-5秒（远景缓推）：A warrior walks slowly through a rain-soaked street under cinematic lighting.
 
-                        场景：A dark street with neon signs and reflective puddles.
-
-                        道具：A sword and a lantern.
-
-                        光影氛围：Cold blue lighting with deep shadows.
-
-                        运镜：Slow push-in toward the character.
-
-                        声音：Rainfall and distant thunder.
-
-                        视觉风格：%s
+                        【声音设计】
+                        Rainfall and distant thunder with subtle footsteps.
                         """.formatted(VISUAL_STYLE).trim())));
 
         BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> invokePromptValidation(shots, result));
@@ -112,7 +105,7 @@ class StoryboardAgentServiceTest {
 
         List<StoryboardDtos.StoryboardPrompt> prompts = invokePromptValidation(shots, visualStyle, result);
 
-        Assertions.assertEquals("视觉风格：国风动漫3D", prompts.getFirst().finalPrompt().lines().reduce((first, second) -> second).orElseThrow());
+        Assertions.assertTrue(prompts.getFirst().finalPrompt().contains("【视觉风格与约束】\n国风动漫3D"));
     }
 
     /**
@@ -127,7 +120,7 @@ class StoryboardAgentServiceTest {
 
         List<StoryboardDtos.StoryboardPrompt> prompts = invokePromptValidation(shots, visualStyle, result);
 
-        Assertions.assertTrue(prompts.getFirst().finalPrompt().endsWith("视觉风格：" + visualStyle));
+        Assertions.assertTrue(prompts.getFirst().finalPrompt().contains("【视觉风格与约束】\n" + visualStyle));
     }
 
     /**
@@ -255,7 +248,47 @@ class StoryboardAgentServiceTest {
     }
 
     /**
-     * 合成Agent只应接收当前镜头关联的资产。
+     * 方案 A 格式违规场景（小数秒、时间断层、禁用旧字段、缺失声音设计等）应被严格拒绝，纯静默镜头允许省略声音设计。
+     */
+    @Test
+    void shouldValidateSchemeATimelineAndConstraintsStrictly() {
+        StoryboardDtos.StoryboardShot silentShot = new StoryboardDtos.StoryboardShot(
+                "shot-silent", 1, 5, "空旷雪原", "远景", "冷白微光", "", "", "固定", "", List.of());
+        String validSilent = """
+                【视觉风格与约束】
+                %s，冷白微光，真实雪粒质感；画面纯净无字幕、无文字、无水印，无背景音乐。
+
+                【分镜时间轴（5秒）】
+                0-5秒（远景固定）：雪原之上寒风掠过地面积雪，远处山脊冷雾微动。
+                """.formatted(VISUAL_STYLE).trim();
+        Assertions.assertDoesNotThrow(() -> invokePromptValidation(
+                List.of(silentShot), new StoryboardDtos.PromptCompositionResult(List.of(
+                        new StoryboardDtos.StoryboardPrompt("shot-silent", validSilent)))));
+
+        // 存在音效或对白但省略【声音设计】应被拒绝
+        Assertions.assertThrows(BusinessException.class, () -> invokePromptValidation(
+                List.of(shot("shot-1", 1)), new StoryboardDtos.PromptCompositionResult(List.of(
+                        new StoryboardDtos.StoryboardPrompt("shot-1", validSilent)))));
+
+        // 小数秒应被拒绝
+        String decimalTimeline = formattedPrompt("角色前行").replace("0-5秒", "0-2.5秒").replace("前行。", "前行。\n2.5-5秒（中景）：停步。");
+        Assertions.assertThrows(BusinessException.class, () -> invokePromptValidation(
+                List.of(shot("shot-1", 1)), new StoryboardDtos.PromptCompositionResult(List.of(
+                        new StoryboardDtos.StoryboardPrompt("shot-1", decimalTimeline)))));
+
+        // 出现【参考资产】或“声音：无”占位应被拒绝
+        String withForbiddenRef = formattedPrompt("角色前行") + "\n\n【参考资产】\n@图片1";
+        Assertions.assertThrows(BusinessException.class, () -> invokePromptValidation(
+                List.of(shot("shot-1", 1)), new StoryboardDtos.PromptCompositionResult(List.of(
+                        new StoryboardDtos.StoryboardPrompt("shot-1", withForbiddenRef)))));
+        String withForbiddenEmptySound = formattedPrompt("角色前行").replace("雨声沙沙作响，无背景音乐。", "声音：无。");
+        Assertions.assertThrows(BusinessException.class, () -> invokePromptValidation(
+                List.of(shot("shot-1", 1)), new StoryboardDtos.PromptCompositionResult(List.of(
+                        new StoryboardDtos.StoryboardPrompt("shot-1", withForbiddenEmptySound)))));
+    }
+
+    /**
+     * 合成Agent只应接收当前镜头关联的资产、声线描述与有序参考图片映射。
      */
     @Test
     void shouldPassOnlyAssociatedAssetsToComposeAgent() {
@@ -263,14 +296,17 @@ class StoryboardAgentServiceTest {
                 "shot-1", 1, 5, "雨夜街道中的角色", "远景", "霓虹反光", "", "雨声", "推进", "", List.of("asset-1"));
         StoryboardDtos.ComposePromptsRequest request = new StoryboardDtos.ComposePromptsRequest(
                 "剧本文本", "生成追逐片段", VISUAL_STYLE, "channel::story-model", List.of(shot), List.of(
-                new StoryboardDtos.StoryboardAsset("asset-1", "character", "主角", "年轻侦探"),
-                new StoryboardDtos.StoryboardAsset("asset-2", "prop", "手电筒", "金属手电筒")));
+                new StoryboardDtos.StoryboardAsset("asset-1", "character", "主角", "年轻侦探", "年轻男性，低沉克制"),
+                new StoryboardDtos.StoryboardAsset("asset-2", "prop", "手电筒", "金属手电筒")),
+                List.of(new StoryboardDtos.PromptReferenceImage("@图片1", "character", "主角", "外观与服装参考")));
 
         var shots = JSON.parseArray(JSON.toJSONString(invoke("buildComposeAgentShots", new Class<?>[]{StoryboardDtos.ComposePromptsRequest.class}, request)));
         var associatedAssets = shots.getJSONObject(0).getJSONArray("associatedAssets");
 
         Assertions.assertEquals(1, associatedAssets.size());
         Assertions.assertEquals("asset-1", associatedAssets.getJSONObject(0).getString("id"));
+        Assertions.assertEquals("年轻男性，低沉克制", associatedAssets.getJSONObject(0).getString("voiceProfile"));
+        Assertions.assertEquals("@图片1", request.referenceImages().getFirst().tag());
     }
 
     /**
@@ -501,22 +537,15 @@ class StoryboardAgentServiceTest {
      */
     private String formattedPrompt(String visualContent, String visualStyle) {
         return """
-                镜头规格：远景，5 秒。
+                【视觉风格与约束】
+                %s，霓虹冷光洒满潮湿街面，避免廉价塑料感；画面纯净无字幕、无文字、无水印，无背景音乐。
 
-                画面内容：%s。
+                【分镜时间轴（5秒）】
+                0-5秒（远景缓推）：%s。
 
-                场景：雨夜街道。
-
-                道具：无。
-
-                光影氛围：霓虹反光。
-
-                运镜：推进。
-
-                声音：雨声。
-
-                视觉风格：%s
-                """.formatted(visualContent, visualStyle).trim();
+                【声音设计】
+                雨声沙沙作响，无背景音乐。
+                """.formatted(visualStyle, visualContent).trim();
     }
 
     /**

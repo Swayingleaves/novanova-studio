@@ -44,6 +44,21 @@ public final class StoryboardDtos {
     }
 
     /**
+     * 合成最终提示词时提供给 Agent 的有序参考图片映射。
+     *
+     * @param tag String 行内引用标签，如 @图片1
+     * @param assetType String 资产类型：storyboard、character、scene、prop
+     * @param name String 清洗后的资产名称
+     * @param purpose String 参考用途
+     */
+    public record PromptReferenceImage(
+            @NotBlank @Size(max = 32) String tag,
+            @NotBlank @Size(max = 32) String assetType,
+            @NotBlank @Size(max = 200) String name,
+            @NotBlank @Size(max = 120) String purpose) {
+    }
+
+    /**
      * 合成全部提示词请求。
      *
      * @param scriptContent String 来源剧本文本
@@ -52,6 +67,7 @@ public final class StoryboardDtos {
      * @param model String 选择的channelId::model文本模型
      * @param shots List<StoryboardShot> 当前可编辑镜头
      * @param assets List<StoryboardAsset> 当前可编辑资产
+     * @param referenceImages List<PromptReferenceImage> 当前镜头可用参考图片有序映射
      */
     public record ComposePromptsRequest(
             @NotBlank(message = "business.scriptIsRequired") @Size(max = 40000, message = "business.scriptMustNotExceed40000Characters") String scriptContent,
@@ -59,7 +75,14 @@ public final class StoryboardDtos {
             @NotBlank(message = "business.visualStyleIsRequired") @Size(max = 8000, message = "business.visualStyleMustNotExceed8000Characters") String visualStyle,
             @NotBlank(message = "business.textModelIsRequired") @Size(max = 256, message = "business.invalidTextModelLength") String model,
             @NotEmpty(message = "business.atLeastOneShotIsRequired") @Size(max = MAX_SHOT_COUNT, message = "business.atMost100Shots") List<@Valid StoryboardShot> shots,
-            @Size(max = 300, message = "business.atMost300Assets") List<@Valid StoryboardAsset> assets) {
+            @Size(max = 300, message = "business.atMost300Assets") List<@Valid StoryboardAsset> assets,
+            @Size(max = 32) List<@Valid PromptReferenceImage> referenceImages) {
+
+        /** 兼容无参考图映射的 6 参构造。 */
+        public ComposePromptsRequest(String scriptContent, String instruction, String visualStyle, String model,
+                                     List<StoryboardShot> shots, List<StoryboardAsset> assets) {
+            this(scriptContent, instruction, visualStyle, model, shots, assets, List.of());
+        }
     }
 
     /**
@@ -127,12 +150,19 @@ public final class StoryboardDtos {
      * @param kind String 资产类别：character、scene、prop
      * @param name String 资产名称
      * @param description String 资产描述
+     * @param voiceProfile String 角色声线或音色描述（非人物资产可为空）
      */
     public record StoryboardAsset(
             @NotBlank(message = "business.assetIDIsRequired") @Size(max = 128, message = "business.invalidAssetIDLength") String id,
             @NotBlank(message = "business.assetCategoryIsRequired") @Size(max = 32, message = "business.invalidAssetCategoryLength") String kind,
             @NotBlank(message = "business.assetNameIsRequired") @Size(max = 200, message = "business.assetNameMustNotExceed200Characters") String name,
-            @Size(max = 4000, message = "business.assetDescriptionMustNotExceed4000Characters") String description) {
+            @Size(max = 4000, message = "business.assetDescriptionMustNotExceed4000Characters") String description,
+            @Size(max = 1000) String voiceProfile) {
+
+        /** 兼容无声线描述的 4 参构造。 */
+        public StoryboardAsset(String id, String kind, String name, String description) {
+            this(id, kind, name, description, null);
+        }
     }
 
     /**
@@ -194,7 +224,7 @@ public final class StoryboardDtos {
      */
     public record StoryboardPrompt(
             @ToolParam(name = "shotId", required = true, description = "与输入shots[].id严格一致的镜头标识") String shotId,
-            @ToolParam(name = "finalPrompt", required = true, description = "按固定八段格式生成的中文最终提示词") String finalPrompt) {
+            @ToolParam(name = "finalPrompt", required = true, description = "按【视觉风格与约束】、【分镜时间轴（N秒）】与可选【声音设计】结构生成的中文最终提示词") String finalPrompt) {
     }
 
     /**

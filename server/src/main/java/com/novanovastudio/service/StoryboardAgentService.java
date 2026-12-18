@@ -63,12 +63,16 @@ public class StoryboardAgentService {
     /** 标准资产类别集合。 */
     private static final Set<String> ASSET_KINDS = Set.of("character", "scene", "prop");
 
-    /** 最终提示词固定段落标题。 */
-    private static final List<String> FINAL_PROMPT_SECTION_TITLES = List.of(
-            "镜头规格：", "画面内容：", "场景：", "道具：", "光影氛围：", "运镜：", "声音：", "视觉风格：");
+    /** 方案A声音设计段落标题分隔符。 */
+    private static final Pattern SOUND_SECTION_HEADER_PATTERN = Pattern.compile("\\n[ \\t]*\\n【声音设计】\\n");
 
-    /** 前七个固定段落之间的分隔符，允许空白字符但不影响最后的多行视觉风格。 */
-    private static final Pattern PROMPT_SECTION_SEPARATOR = Pattern.compile("\\n[ \\t]*\\n");
+    /** 方案A时间轴单行格式：0-5秒（景别与运镜）：画面内容。 */
+    private static final Pattern TIMELINE_LINE_PATTERN = Pattern.compile(
+            "^(\\d+)\\s*[-~～]\\s*(\\d+)\\s*秒\\s*[（(]([^）)\\r\\n]+)[）)]\\s*[：:]\\s*(.+)$");
+
+    /** 禁止出现的旧表单空占位写法。 */
+    private static final Pattern FORBIDDEN_EMPTY_SECTION_PATTERN = Pattern.compile(
+            "(?:道具|声音)\\s*[：:]\\s*无(?:[。.]|\\s|$)");
 
     /** 资产图片提示词模板的类别段落标记，形如“# character”。 */
     private static final Pattern ASSET_PROMPT_SECTION = Pattern.compile("^#\\s*(\\S+)\\s*$");
@@ -297,6 +301,9 @@ public class StoryboardAgentService {
         input.put("instruction", request.instruction().trim());
         input.put("visualStyle", request.visualStyle().trim());
         input.put("shots", buildComposeAgentShots(request));
+        if (request.referenceImages() != null && !request.referenceImages().isEmpty()) {
+            input.put("referenceImages", request.referenceImages());
+        }
         return callValidatedAgent(userId, operationId, model, input,
                 StoryboardDtos.PromptCompositionResult.class,
                 result -> validatePromptComposition(request.shots(), request.visualStyle(), result));
@@ -704,7 +711,7 @@ public class StoryboardAgentService {
     }
 
     /**
-     * 校验最终提示词的固定段落结构和用户指定的视觉风格。
+     * 校验最终提示词是否符合 Seedance 2.0 方案 A（导演脚本流）结构、整秒连续时间轴及原样视觉风格要求。
      *
      * @param finalPrompt String Agent返回的最终提示词
      * @param shot StoryboardShot 当前镜头
@@ -712,31 +719,81 @@ public class StoryboardAgentService {
      * @return boolean 是否符合固定格式
      */
     private boolean isFixedPromptFormat(String finalPrompt, StoryboardDtos.StoryboardShot shot, String visualStyle) {
-        String normalizedPrompt = finalPrompt.replace("\r\n", "\n").replace('\r', '\n').trim();
-        String expectedSpecification = "镜头规格：" + shot.shotSize().trim() + "，" + shot.durationSeconds() + " 秒。";
-        int sectionStart = 0;
-        Matcher separatorMatcher = PROMPT_SECTION_SEPARATOR.matcher(normalizedPrompt);
-        for (int index = 0; index < FINAL_PROMPT_SECTION_TITLES.size() - 1; index++) {
-            separatorMatcher.region(sectionStart, normalizedPrompt.length());
-            if (!separatorMatcher.find()) {
-                return false;
-            }
-            String rawSection = normalizedPrompt.substring(sectionStart, separatorMatcher.start());
-            if (!rawSection.equals(rawSection.trim())) {
-                return false;
-            }
-            String section = rawSection.trim();
-            if (index == 0 && !expectedSpecification.equals(section)) {
-                return false;
-            }
-            String title = FINAL_PROMPT_SECTION_TITLES.get(index);
-            if (index > 0 && (!section.startsWith(title) || !StringUtils.hasText(section.substring(title.length()).trim()))) {
-                return false;
-            }
-            sectionStart = separatorMatcher.end();
+        if (shot == null || shot.durationSeconds() == null || shot.durationSeconds() <= 0) {
+            return false;
         }
-        String visualStyleSection = normalizedPrompt.substring(sectionStart).trim();
-        return visualStyleSection.equals("视觉风格：" + visualStyle);
+        String normalizedPrompt = finalPrompt.replace("\r\n", "\n").replace('\r', '\n').trim();
+        String styleHeader = "【视觉风格与约束】\n";
+        if (!normalizedPrompt.startsWith(styleHeader)
+                || normalizedPrompt.contains("【参考资产】")
+                || FORBIDDEN_EMPTY_SECTION_PATTERN.matcher(normalizedPrompt).find()) {
+            return false;
+        }
+        Matcher timelineMatcher = Pattern.compile(
+                "\\n[ \\t]*\\n【分镜时间轴（" + shot.durationSeconds() + "\\s*秒）】\\n")
+                .matcher(normalizedPrompt);
+        if (!timelineMatcher.find()) {
+            return false;
+        }
+        int timelineHeaderStart = timelineMatcher.start();
+        int timelineContentStart = timelineMatcher.end();
+        if (timelineMatcher.find()) {
+            return false;
+        }
+        String styleBody = normalizedPrompt.substring(styleHeader.length(), timelineHeaderStart).trim();
+        if (!StringUtils.hasText(styleBody) || !styleBody.contains(visualStyle)) {
+            return false;
+        }
+        Matcher soundMatcher = SOUND_SECTION_HEADER_PATTERN.matcher(normalizedPrompt);
+        soundMatcher.region(timelineContentStart, normalizedPrompt.length());
+        String timelineBody;
+        if (soundMatcher.find()) {
+            timelineBody = normalizedPrompt.substring(timelineContentStart, soundMatcher.start()).trim();
+            String soundBody = normalizedPrompt.substring(soundMatcher.end()).trim();
+            if (!StringUtils.hasText(soundBody) || "无".equals(soundBody) || "无。".equals(soundBody)) {
+                return false;
+            }
+            soundMatcher.region(soundMatcher.end(), normalizedPrompt.length());
+            if (soundMatcher.find()) {
+                return false;
+            }
+        } else {
+            timelineBody = normalizedPrompt.substring(timelineContentStart).trim();
+            if (StringUtils.hasText(shot.dialogueVoiceover()) || StringUtils.hasText(shot.soundEffect())) {
+                return false;
+            }
+        }
+        if (!StringUtils.hasText(timelineBody)) {
+            return false;
+        }
+        int expectedStart = 0;
+        boolean hasLine = false;
+        for (String rawLine : timelineBody.split("\n")) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            hasLine = true;
+            Matcher lineMatcher = TIMELINE_LINE_PATTERN.matcher(line);
+            if (!lineMatcher.matches()) {
+                return false;
+            }
+            int start;
+            int end;
+            try {
+                start = Integer.parseInt(lineMatcher.group(1));
+                end = Integer.parseInt(lineMatcher.group(2));
+            } catch (NumberFormatException exception) {
+                return false;
+            }
+            if (start != expectedStart || end <= start
+                    || !StringUtils.hasText(lineMatcher.group(3))
+                    || !StringUtils.hasText(lineMatcher.group(4))) {
+                return false;
+            }
+            expectedStart = end;
+        }
+        return hasLine && expectedStart == shot.durationSeconds();
     }
 
     /**
