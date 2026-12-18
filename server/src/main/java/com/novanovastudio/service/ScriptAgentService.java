@@ -130,6 +130,17 @@ public class ScriptAgentService {
      */
     public Mono<JSONObject> validateWholeBookDraft(JSONObject data, String targetType, String targetId,
                                                    ScriptDtos.ProjectSnapshot snapshot) {
+        // 批量正文只能写入已规划的目标集，分集身份与时长以正式快照为准。
+        if ("episode".equals(targetType) && data != null && data.get("episode") instanceof JSONObject episode) {
+            ScriptDtos.EpisodeSummary target = findTargetEpisode(snapshot, targetType, targetId).episode();
+            episode.put("id", target.id());
+            episode.put("episodeNumber", target.episodeNumber());
+            episode.put("sortOrder", target.sortOrder());
+            episode.put("targetDurationSeconds", target.targetDurationSeconds());
+            if (!StringUtils.hasText(episode.getString("completionStatus"))) {
+                episode.put("completionStatus", target.completionStatus());
+            }
+        }
         return validateGeneratedDraft(new ScriptDtos.GeneratedDraft(data), targetType, targetType, targetId, snapshot);
     }
 
@@ -652,7 +663,7 @@ public class ScriptAgentService {
                 case "world" -> validateWorldDraft(ScriptStructuredDraftParser.parseWorldDraft(draft));
                 case "episodes" -> validateEpisodePlanDraft(ScriptStructuredDraftParser.parseEpisodePlanDraft(draft));
                 case "episode" -> {
-                    syncDialogueCharactersIntoScenes(draft, snapshot);
+                    prepareEpisodeScenes(draft, snapshot);
                     validateEpisodeDetail(ScriptStructuredDraftParser.parseEpisodeDetail(draft), targetId, snapshot);
                 }
                 case "scene" -> {
@@ -790,12 +801,12 @@ public class ScriptAgentService {
     }
 
     /**
-     * 补齐整集草稿各场次的出场人物列表：对白块中合法的正式人物（如电话、画外音或模型漏列）自动并入所属场次。
+     * 在结构校验前按整集叙事顺序编排场次和正文块，并将合法的对白人物补入出场列表。
      *
      * @param episodeDraft JSONObject 整集草稿对象
      * @param snapshot ProjectSnapshot 当前正式项目快照
      */
-    private void syncDialogueCharactersIntoScenes(JSONObject episodeDraft, ScriptDtos.ProjectSnapshot snapshot) {
+    private void prepareEpisodeScenes(JSONObject episodeDraft, ScriptDtos.ProjectSnapshot snapshot) {
         JSONArray scenes = episodeDraft.getJSONArray("scenes");
         if (scenes == null || scenes.isEmpty()) {
             return;
@@ -804,6 +815,7 @@ public class ScriptAgentService {
         for (int index = 0; index < scenes.size(); index++) {
             JSONObject scene = scenes.getJSONObject(index);
             if (scene != null) {
+                ScriptService.renumberScene(scene, index);
                 syncDialogueCharactersIntoScene(scene, validCharacterIds);
             }
         }
