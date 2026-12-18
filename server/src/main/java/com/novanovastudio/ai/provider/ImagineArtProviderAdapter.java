@@ -242,9 +242,10 @@ public class ImagineArtProviderAdapter implements AiProviderAdapter {
         input.put("prompt", prompt);
         if (!imageUrls.isEmpty()) input.put("image_urls", imageUrls);
         String aspectRatio = aspectRatio(AiTaskParameterReader.parameterText(parameters, "size", ""));
-        // imagineart-2.0系列只接受auto、1:1、9:16、16:9，其余比例就近靠到支持的档位。
+        // imagineart-2.0系列接受目录里声明的十种比例（edit另有auto），其余就近靠档。
         if (model != null && model.trim().toLowerCase(Locale.ROOT).startsWith("imagineart-2.0")) {
-            aspectRatio = nearestRatio(aspectRatio, List.of("1:1", "9:16", "16:9"));
+            aspectRatio = nearestRatio(aspectRatio,
+                    List.of("1:1", "9:16", "16:9", "4:3", "3:4", "2:3", "3:2", "21:9", "4:5", "5:4"));
         }
         if (StringUtils.hasText(aspectRatio)) input.put("aspect_ratio", aspectRatio);
         // imagineart-2.0是纯文生图，带参考图要走它的edit变体；显式配置的模型不改。
@@ -302,18 +303,33 @@ public class ImagineArtProviderAdapter implements AiProviderAdapter {
         input.put("duration", AiTaskParameterReader.intParameter(parameters, "seconds", 5, 4, 15));
         input.put("resolution", normalizeResolution(AiTaskParameterReader.parameterText(parameters, "resolution", "720p")));
         String aspectRatio = aspectRatio(AiTaskParameterReader.parameterText(parameters, "size", "adaptive"));
-        // seedance-2.0系列只接受16:9、9:16、1:1、adaptive，其余比例就近靠到支持的档位。
+        // seedance-2.0系列接受目录里声明的比例加adaptive，其余就近靠档。
         if (model != null && model.trim().toLowerCase(Locale.ROOT).startsWith("seedance-2.0")) {
-            aspectRatio = nearestRatio(aspectRatio, List.of("16:9", "9:16", "1:1"));
+            aspectRatio = nearestRatio(aspectRatio, List.of("16:9", "9:16", "1:1", "4:3", "3:4", "21:9"));
         }
         if (StringUtils.hasText(aspectRatio)) input.put("aspect_ratio", aspectRatio);
         if (StringUtils.hasText(firstFrame)) input.put("image_url", firstFrame);
         if (StringUtils.hasText(lastFrame)) input.put("end_image_url", lastFrame);
+        String resolvedModel = resolveVideoModel(model, frames, references);
+        boolean seedance20 = resolvedModel != null
+                && resolvedModel.trim().toLowerCase(Locale.ROOT).startsWith("seedance-2.0");
+        // seedance-2.0-references在目录里只声明reference_image_urls，
+        // 没有reference_video_urls，发过去会被上游拒绝，显性报错而不是丢素材。
+        if (seedance20 && !videoUrls.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.imagineArtDoesNotSupportVideoReferences"));
+        }
         if (!referenceImages.isEmpty()) input.put("reference_image_urls", referenceImages);
         if (!videoUrls.isEmpty()) input.put("reference_video_urls", videoUrls);
-        String resolvedModel = resolveVideoModel(model, frames, references);
-        if (VideoAudioSupport.SWITCHABLE.equals(VideoAudioSupport.output("imagineart", resolvedModel))) {
-            input.put("generate_audio", !Boolean.FALSE.equals(VideoAudioSupport.requested(parameters)));
+        // generate_audio也只有-references变体在目录里声明；基础与首尾帧变体
+        // 发这个字段会被拒绝，所以只在声明过的模型上发送，显式要求开关时
+        // 做不到就报错，不静默丢弃。
+        Boolean audioRequested = VideoAudioSupport.requested(parameters);
+        if (seedance20 && !resolvedModel.trim().toLowerCase(Locale.ROOT).endsWith("-references")) {
+            if (audioRequested != null) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.imagineArtGenerateAudioOnlyForReferences"));
+            }
+        } else if (VideoAudioSupport.SWITCHABLE.equals(VideoAudioSupport.output("imagineart", resolvedModel))) {
+            input.put("generate_audio", !Boolean.FALSE.equals(audioRequested));
         }
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", resolvedModel);

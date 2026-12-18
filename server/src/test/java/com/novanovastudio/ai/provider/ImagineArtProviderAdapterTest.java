@@ -73,8 +73,9 @@ class ImagineArtProviderAdapterTest {
         Assertions.assertEquals("seedance-2.0", payload.getString("model"));
         Assertions.assertEquals(15, input.getIntValue("duration"));
         Assertions.assertEquals("720P", input.getString("resolution"));
-        Assertions.assertEquals("1:1", input.getString("aspect_ratio"));
-        Assertions.assertTrue(input.getBooleanValue("generate_audio"));
+        Assertions.assertEquals("4:3", input.getString("aspect_ratio"));
+        // generate_audio is only declared on the -references variant.
+        Assertions.assertFalse(input.containsKey("generate_audio"));
     }
 
     /**
@@ -95,11 +96,16 @@ class ImagineArtProviderAdapterTest {
         JSONObject referencePayload = toJsonObject(ImagineArtProviderAdapter.buildVideoPayload(
                 "seedance-2.0", "参考动作", Map.of("generateAudio", false), "reference-to-video",
                 List.of(new AiTaskDtos.AiTaskMediaReference("1", "参考图", "image/png", "k1", "https://example.com/ref.png")),
-                List.of("https://example.com/ref.png"), List.of("https://example.com/ref.mp4")));
+                List.of("https://example.com/ref.png"), List.of()));
         Assertions.assertEquals("seedance-2.0-references", referencePayload.getString("model"));
-        Assertions.assertEquals(List.of("https://example.com/ref.mp4"),
-                referencePayload.getJSONObject("input").getJSONArray("reference_video_urls").toJavaList(String.class));
+        Assertions.assertEquals(List.of("https://example.com/ref.png"),
+                referencePayload.getJSONObject("input").getJSONArray("reference_image_urls").toJavaList(String.class));
         Assertions.assertFalse(referencePayload.getJSONObject("input").getBooleanValue("generate_audio"));
+        // Video references are not declared on seedance-2.0-references.
+        Assertions.assertThrows(BusinessException.class, () -> ImagineArtProviderAdapter.buildVideoPayload(
+                "seedance-2.0", "参考动作", Map.of(), "reference-to-video",
+                List.of(new AiTaskDtos.AiTaskMediaReference("1", "参考图", "image/png", "k1", "https://example.com/ref.png")),
+                List.of("https://example.com/ref.png"), List.of("https://example.com/ref.mp4")));
 
         JSONObject explicit = toJsonObject(ImagineArtProviderAdapter.buildVideoPayload(
                 "kling-2.6-pro", "显式模型", Map.of(), "image-to-video",
