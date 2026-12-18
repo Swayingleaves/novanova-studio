@@ -1441,6 +1441,10 @@ html[data-theme="purple"] {
         width: 6px;
     }
 
+    .hover-scrollbar::-webkit-scrollbar-track {
+        background: transparent;
+    }
+
     .hover-scrollbar::-webkit-scrollbar-thumb {
         background: transparent;
         border-radius: 999px;
