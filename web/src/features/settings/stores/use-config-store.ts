@@ -22,7 +22,7 @@ import type { TextBillingConfiguration } from "@/shared/lib/token-billing";
 
 export type { OffPeakPricingConfiguration, PeakTimeWindow, StoryBibleCapacityConfiguration, TextBillingConfiguration } from "@/shared/lib/token-billing";
 
-export type ApiCallFormat = "openai" | "openrouter" | "nana" | "newapi" | "evolink" | "gemini" | "agnes" | "anthropic" | "seedance" | "minimax" | "dashscope" | "custom";
+export type ApiCallFormat = "openai" | "openrouter" | "nana" | "newapi" | "evolink" | "imagineart" | "gemini" | "agnes" | "anthropic" | "seedance" | "minimax" | "dashscope" | "custom";
 export type ModelCapability = "image" | "video" | "text" | "audio";
 export type ModelCreditUnit = "generation" | "second" | "token";
 export type VideoGenerationMode = "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale" | "deep-motion-capture";
@@ -228,6 +228,8 @@ const LEGACY_SERVER_CHANNEL_ID = "server";
 
 export const AGNES_IMAGE_MODEL = "agnes-image-2.1-flash";
 export const AGNES_VIDEO_MODEL = "agnes-video-v2.0";
+export const IMAGINEART_IMAGE_MODEL = "imagineart-2.0";
+export const IMAGINEART_VIDEO_MODEL = "seedance-2.0";
 
 const defaultChannels: ModelChannel[] = [];
 
@@ -497,6 +499,7 @@ export function defaultBaseUrlForApiFormat(apiFormat: ApiCallFormat) {
     if (apiFormat === "nana") return "https://api.nanai.tv/v1";
     if (apiFormat === "newapi") return "";
     if (apiFormat === "evolink") return "https://api.evolink.ai/v1";
+    if (apiFormat === "imagineart") return "https://api.imagine.art/v1";
     if (apiFormat === "gemini") return "https://generativelanguage.googleapis.com/v1beta";
     if (apiFormat === "anthropic") return "https://api.anthropic.com/v1";
     if (apiFormat === "seedance") return "https://ark.cn-beijing.volces.com/api/v3";
@@ -870,7 +873,7 @@ function parseModelOption(value: string) {
 }
 
 function normalizeApiFormat(value: unknown): ApiCallFormat {
-    if (value === "openrouter" || value === "nana" || value === "newapi" || value === "evolink" || value === "gemini" || value === "agnes" || value === "anthropic" || value === "seedance" || value === "minimax" || value === "dashscope" || value === "custom") return value;
+    if (value === "openrouter" || value === "nana" || value === "newapi" || value === "evolink" || value === "imagineart" || value === "gemini" || value === "agnes" || value === "anthropic" || value === "seedance" || value === "minimax" || value === "dashscope" || value === "custom") return value;
     return "openai";
 }
 
