@@ -92,7 +92,7 @@ public final class VideoAudioSupport {
             case "agnes", "minimax", "wenew" -> ALWAYS;
             case "seedance" -> seedanceOutput(name);
             case "dashscope" -> dashScopeOutput(name);
-            case "evolink", "newapi" -> name.contains("seedance") ? seedanceOutput(name) : alwaysAudible(name) ? ALWAYS : UNKNOWN;
+            case "evolink", "imagineart", "newapi" -> name.contains("seedance") ? seedanceOutput(name) : alwaysAudible(name) ? ALWAYS : UNKNOWN;
             case "openai" -> alwaysAudible(name) ? ALWAYS : UNKNOWN;
             default -> UNKNOWN;
         };

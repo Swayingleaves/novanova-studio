@@ -27,6 +27,7 @@ export function videoAudioOutput(apiFormat: string, model: string): VideoAudioOu
         case "dashscope":
             return dashScopeAudioOutput(name);
         case "evolink":
+        case "imagineart":
         case "newapi":
             return name.includes("seedance") ? seedanceAudioOutput(name) : alwaysAudible(name) ? "always" : "unknown";
         case "openai":
