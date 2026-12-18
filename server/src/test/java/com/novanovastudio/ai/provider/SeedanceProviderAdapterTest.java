@@ -125,13 +125,13 @@ class SeedanceProviderAdapterTest {
     }
 
     /**
-     * 方舟 2.5 的首帧和首尾帧跟随首图，普通参考图和视频仍可指定画幅。
+     * 方舟 2.5 仅首尾帧跟随首图，图生视频与普通参考素材仍可指定画幅。
      */
     @Test
     void shouldApplyFrameConstraintsToSeedance25() {
         String model = "doubao-seedance-2-5-260628";
         Map<String, Object> settings = Map.of("size", "9:16");
-        Assertions.assertEquals("adaptive", SeedanceProviderAdapter.buildRequestPayload(model, "首帧", settings,
+        Assertions.assertEquals("9:16", SeedanceProviderAdapter.buildRequestPayload(model, "首帧", settings,
                 List.of("first.png"), List.of(), "image-to-video").get("ratio"));
         JSONObject pair = toJsonObject(SeedanceProviderAdapter.buildRequestPayload(model, "首尾帧", settings,
                 List.of("first.png", "last.png"), List.of(), "first-last-frame-to-video"));
