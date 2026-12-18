@@ -130,6 +130,17 @@ public class ScriptAgentService {
      */
     public Mono<JSONObject> validateWholeBookDraft(JSONObject data, String targetType, String targetId,
                                                    ScriptDtos.ProjectSnapshot snapshot) {
+        // 批量正文只能写入已规划的目标集，分集身份与时长以正式快照为准。
+        if ("episode".equals(targetType) && data != null && data.get("episode") instanceof JSONObject episode) {
+            ScriptDtos.EpisodeSummary target = findTargetEpisode(snapshot, targetType, targetId).episode();
+            episode.put("id", target.id());
+            episode.put("episodeNumber", target.episodeNumber());
+            episode.put("sortOrder", target.sortOrder());
+            episode.put("targetDurationSeconds", target.targetDurationSeconds());
+            if (!StringUtils.hasText(episode.getString("completionStatus"))) {
+                episode.put("completionStatus", target.completionStatus());
+            }
+        }
         return validateGeneratedDraft(new ScriptDtos.GeneratedDraft(data), targetType, targetType, targetId, snapshot);
     }
 
@@ -431,12 +442,7 @@ public class ScriptAgentService {
         input.put("instruction", request.instruction());
         input.put("context", references == null ? context : references.context());
         if (references != null) {
-            input.put("referenceRules", "正式人物和地点列表位于context.project.characters/locations，"
-                    + "小说改编时位于context.characters/locations。列表id是本次调用的短序号，"
-                    + "人物为character1起，地点为location1起。所有characterIds、对白characterId和locationId"
-                    + "必须原样使用对应列表中的id，不得使用名称、故事事实id或自行编造标识。"
-                    + "新增场次也只能引用正式地点；没有对应地点时locationId填空字符串，不得新增地点引用。"
-                    + "非对白块characterId留空。人物关系与现有正文中的引用使用同一套短序号。");
+            input.put("referenceRules", ScriptDraftReferences.REFERENCE_RULES);
         }
         if ("storyDirections".equals(request.actionType())) {
             // 候选方向使用强类型返回，让AgentScope把内部必填字段写入结构化输出模式。
@@ -652,14 +658,17 @@ public class ScriptAgentService {
                 case "world" -> validateWorldDraft(ScriptStructuredDraftParser.parseWorldDraft(draft));
                 case "episodes" -> validateEpisodePlanDraft(ScriptStructuredDraftParser.parseEpisodePlanDraft(draft));
                 case "episode" -> {
-                    syncDialogueCharactersIntoScenes(draft, snapshot);
+                    prepareEpisodeScenes(draft, snapshot);
                     validateEpisodeDetail(ScriptStructuredDraftParser.parseEpisodeDetail(draft), targetId, snapshot);
                 }
                 case "scene" -> {
                     syncDialogueCharactersIntoScene(draft, formalCharacterIds(snapshot));
                     validateScene(ScriptStructuredDraftParser.parseScene(draft), targetId, snapshot);
                 }
-                case "block" -> validateBlock(ScriptStructuredDraftParser.parseScriptBlock(draft), targetId, snapshot);
+                case "block" -> {
+                    clearNonDialogueCharacterId(draft);
+                    validateBlock(ScriptStructuredDraftParser.parseScriptBlock(draft), targetId, snapshot);
+                }
                 default -> throw invalidAgentResult("剧本Agent返回了不支持的目标类型");
             }
         } catch (RuntimeException exception) {
@@ -790,12 +799,12 @@ public class ScriptAgentService {
     }
 
     /**
-     * 补齐整集草稿各场次的出场人物列表：对白块中合法的正式人物（如电话、画外音或模型漏列）自动并入所属场次。
+     * 在结构校验前按整集叙事顺序编排场次和正文块，并将合法的对白人物补入出场列表。
      *
      * @param episodeDraft JSONObject 整集草稿对象
      * @param snapshot ProjectSnapshot 当前正式项目快照
      */
-    private void syncDialogueCharactersIntoScenes(JSONObject episodeDraft, ScriptDtos.ProjectSnapshot snapshot) {
+    private void prepareEpisodeScenes(JSONObject episodeDraft, ScriptDtos.ProjectSnapshot snapshot) {
         JSONArray scenes = episodeDraft.getJSONArray("scenes");
         if (scenes == null || scenes.isEmpty()) {
             return;
@@ -804,6 +813,7 @@ public class ScriptAgentService {
         for (int index = 0; index < scenes.size(); index++) {
             JSONObject scene = scenes.getJSONObject(index);
             if (scene != null) {
+                ScriptService.renumberScene(scene, index);
                 syncDialogueCharactersIntoScene(scene, validCharacterIds);
             }
         }
@@ -832,7 +842,11 @@ public class ScriptAgentService {
         }
         for (int index = 0; index < blocks.size(); index++) {
             JSONObject block = blocks.getJSONObject(index);
-            if (block == null || !"dialogue".equals(block.getString("blockType"))) {
+            if (block == null) {
+                continue;
+            }
+            clearNonDialogueCharacterId(block);
+            if (!"dialogue".equals(block.getString("blockType"))) {
                 continue;
             }
             String speakerId = block.getString("characterId");
@@ -843,6 +857,17 @@ public class ScriptAgentService {
                 }
                 characterIds.add(speakerId);
             }
+        }
+    }
+
+    /**
+     * 清空非对白正文块（动作、旁白、转场）误填的人物引用，避免轻量模型顺手填入主语人物导致整集作废。
+     *
+     * @param block JSONObject 正文块草稿对象
+     */
+    private void clearNonDialogueCharacterId(JSONObject block) {
+        if (ScriptDraftReferences.isNonDialogueBlock(block) && StringUtils.hasText(block.getString("characterId"))) {
+            block.put("characterId", "");
         }
     }
 
@@ -904,9 +929,15 @@ public class ScriptAgentService {
         validateBean(block);
         requireAgentResult(block.id().equals(targetId), "剧本Agent改变了目标正文块标识");
         Set<String> characterIds = snapshot.project().characters().stream().map(ScriptDtos.Character::id).collect(java.util.stream.Collectors.toSet());
-        requireAgentResult(!"dialogue".equals(block.blockType()) && !StringUtils.hasText(block.characterId())
-                || "dialogue".equals(block.blockType()) && characterIds.contains(block.characterId()),
-                "剧本Agent返回了无效的正文人物引用");
+        if ("dialogue".equals(block.blockType())) {
+            requireAgentResult(StringUtils.hasText(block.characterId()) && characterIds.contains(block.characterId()),
+                    "剧本Agent返回了无效的正文人物引用：正文块=" + block.id()
+                            + "，类型=" + block.blockType() + "，人物标识=" + block.characterId());
+        } else {
+            requireAgentResult(!StringUtils.hasText(block.characterId()),
+                    "剧本Agent返回了无效的正文人物引用：非对白正文块不能关联人物，正文块=" + block.id()
+                            + "，类型=" + block.blockType() + "，人物标识=" + block.characterId());
+        }
     }
 
     /**

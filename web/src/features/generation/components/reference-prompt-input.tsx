@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ComponentRef, type KeyboardEvent } from "react";
 import { Popover } from "antd";
 import CodeMirror, { Compartment, Decoration, EditorState, EditorView, ExternalChange, StateField, Transaction, WidgetType, minimalSetup, type DecorationSet, type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 
@@ -18,8 +18,9 @@ type ReferencePromptInputProps = {
     placeholder: string;
     images: PromptImageReference[];
     compact?: boolean;
+    expanded?: boolean;
     onChange: (value: string, cursor: number) => void;
-    onKeyDown: (event: KeyboardEvent) => void;
+    onKeyDown?: (event: KeyboardEvent) => void;
     onPaste: (event: ClipboardEvent) => void;
 };
 
@@ -28,7 +29,7 @@ function createReferenceThumbnail(reference: PromptImageReference, size: number)
     const style = `width:${size}px;height:${size}px`;
     if (reference.kind === "video") {
         const wrapper = document.createElement("span");
-        wrapper.className = "relative inline-block shrink-0 overflow-hidden rounded-xs bg-black/70 align-middle";
+        wrapper.className = "relative mr-1 inline-block overflow-hidden rounded-xs bg-black/70 align-middle";
         wrapper.style.cssText = style;
         const frame = document.createElement("video");
         frame.src = reference.previewUrl;
@@ -47,7 +48,7 @@ function createReferenceThumbnail(reference: PromptImageReference, size: number)
     thumbnail.src = reference.previewUrl;
     thumbnail.alt = "";
     thumbnail.draggable = false;
-    thumbnail.className = "inline-block shrink-0 rounded-xs object-cover align-middle";
+    thumbnail.className = "mr-1 inline-block rounded-xs object-cover align-middle";
     thumbnail.style.cssText = style;
     return thumbnail;
 }
@@ -64,7 +65,8 @@ class ReferenceWidget extends WidgetType {
 
     toDOM() {
         const chip = document.createElement("span");
-        chip.className = "inline-flex items-center gap-1 rounded-sm bg-[var(--studio-surface-hover)] px-1 text-[var(--studio-action)] align-baseline whitespace-nowrap";
+        // 让编号文字与正文共用基线，缩略图只在行内居中，不参与决定文字基线。
+        chip.className = "inline-block rounded-sm bg-[var(--studio-surface-hover)] px-1 text-[var(--studio-action)] align-baseline whitespace-nowrap";
         chip.setAttribute("data-reference-id", this.reference.id);
         chip.title = this.reference.name;
         chip.append(createReferenceThumbnail(this.reference, 20), document.createTextNode(`@${this.reference.label}`));
@@ -106,9 +108,11 @@ const editingExtensions = minimalSetup({ highlightSpecialChars: false, syntaxHig
 const externalPromptChanges = EditorState.transactionExtender.of((transaction) => (transaction.annotation(ExternalChange) ? { annotations: Transaction.addToHistory.of(false) } : null));
 
 /** 支持 @ 引用图片与视频的提示词输入框，复用 CodeMirror 的编辑和历史记录能力。 */
-export const ReferencePromptInput = forwardRef<ReferencePromptInputHandle, ReferencePromptInputProps>(function ReferencePromptInput({ value, placeholder, images, compact, onChange, onKeyDown, onPaste }, ref) {
+export const ReferencePromptInput = forwardRef<ReferencePromptInputHandle, ReferencePromptInputProps>(function ReferencePromptInput({ value, placeholder, images, compact, expanded, onChange, onKeyDown, onPaste }, ref) {
     const translate = useTranslation();
     const editorRef = useRef<ReactCodeMirrorRef>(null);
+    const menuRef = useRef<ComponentRef<typeof Popover>>(null);
+    const promptLabel = expanded ? "提示词内容" : translate("generation.prompt");
     const previousImagesRef = useRef(images);
     const editingCompartment = useMemo(() => new Compartment(), []);
     const listId = useId();
@@ -121,14 +125,36 @@ export const ReferencePromptInput = forwardRef<ReferencePromptInputHandle, Refer
         () => [
             ...extensions,
             EditorView.contentAttributes.of({
-                "aria-label": translate("generation.videoPrompt"),
+                "aria-label": promptLabel,
                 "aria-autocomplete": "list",
                 "aria-haspopup": "listbox",
                 ...(command ? { "aria-controls": listId, ...(candidates.length ? { "aria-activedescendant": `${listId}-${activeIndex}` } : {}) } : {}),
             }),
         ],
-        [extensions, command, candidates.length, listId, activeIndex, translate.locale],
+        [extensions, command, candidates.length, listId, activeIndex, promptLabel],
     );
+
+    // 放大后编辑区上、下方空间都有限，将素材菜单定位在光标所在行。
+    useLayoutEffect(() => {
+        const view = editorRef.current?.view;
+        if (!expanded || !command || !view) return;
+        const positionMenu = () => {
+            const menu = menuRef.current;
+            const cursor = view.coordsAtPos(view.state.selection.main.head);
+            if (!menu || !cursor) return;
+            const bounds = view.dom.getBoundingClientRect();
+            menu.nativeElement.style.top = `${cursor.top - bounds.top}px`;
+            menu.nativeElement.style.bottom = `${bounds.bottom - cursor.bottom}px`;
+            menu.forceAlign();
+        };
+        positionMenu();
+        view.scrollDOM.addEventListener("scroll", positionMenu);
+        window.addEventListener("resize", positionMenu);
+        return () => {
+            view.scrollDOM.removeEventListener("scroll", positionMenu);
+            window.removeEventListener("resize", positionMenu);
+        };
+    }, [expanded, command]);
 
     useEffect(() => {
         if (command) document.getElementById(`${listId}-${activeIndex}`)?.scrollIntoView({ block: "nearest" });
@@ -167,13 +193,14 @@ export const ReferencePromptInput = forwardRef<ReferencePromptInputHandle, Refer
         view.focus();
     };
 
-    return (
+    const referenceMenu = (
         <Popover
+            ref={menuRef}
             open={command !== null}
             trigger={[]}
             placement="topLeft"
             content={
-                <div id={listId} role="listbox" aria-label={translate("generation.uploadedImages")} className="max-h-60 w-[min(19rem,calc(100vw-64px))] overflow-y-auto">
+                <div id={listId} role="listbox" aria-label={translate("generation.uploadedImages")} className="max-h-[min(15rem,35dvh)] w-[min(19rem,calc(100vw-64px))] overflow-y-auto">
                     <div className="px-2 pb-2 text-xs text-[var(--studio-muted)]">{translate("generation.uploadedImages")}</div>
                     {candidates.length ? (
                         candidates.map((reference, index) => (
@@ -209,57 +236,63 @@ export const ReferencePromptInput = forwardRef<ReferencePromptInputHandle, Refer
                 </div>
             }
         >
-            <div
-                className="min-w-0"
-                onBlur={() => setCommand(null)}
-                onPasteCapture={(event) => {
-                    onPaste(event);
-                    if (event.defaultPrevented) event.stopPropagation();
-                }}
-                onKeyDownCapture={(event) => {
-                    if (event.nativeEvent.isComposing || editorRef.current?.view?.composing) return;
-                    if (command && ["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(event.key) && !event.shiftKey) {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        if (event.key === "Escape") setCommand(null);
-                        else if (event.key === "Enter") {
-                            if (candidates[activeIndex]) chooseReference(candidates[activeIndex]);
-                        } else setHighlightedIndex(Math.max(0, Math.min(candidates.length - 1, activeIndex + (event.key === "ArrowDown" ? 1 : -1))));
-                        return;
-                    }
-                    onKeyDown(event);
-                    if (event.defaultPrevented) event.stopPropagation();
-                }}
-            >
-                <CodeMirror
-                    ref={editorRef}
-                    value={value}
-                    placeholder={placeholder}
-                    minHeight={compact ? "26px" : "79px"}
-                    maxHeight="158px"
-                    theme="none"
-                    basicSetup={false}
-                    indentWithTab={false}
-                    extensions={accessibleExtensions}
-                    onChange={(nextValue, update) => onChange(nextValue, update.state.selection.main.head)}
-                    onUpdate={(update) => {
-                        if (!update.docChanged && !update.selectionSet) return;
-                        const selection = update.state.selection.main;
-                        // 完整图片标签已显示为原子芯片，移动光标到芯片后无需再次弹出菜单。
-                        setCommand(
-                            selection.empty && update.view.hasFocus && !update.view.composing
-                                ? readImageMentionCommand(
-                                      update.state.doc.toString(),
-                                      selection.head,
-                                      images.map((image) => image.label),
-                                  )
-                                : null,
-                        );
-                        setHighlightedIndex(0);
-                    }}
-                    aria-label={translate("generation.videoPrompt")}
-                />
-            </div>
+            <span aria-hidden="true" className="pointer-events-none absolute inset-0" />
         </Popover>
+    );
+
+    return (
+        <div
+            className={expanded ? "relative h-full min-w-0" : "relative min-w-0"}
+            onBlur={() => setCommand(null)}
+            onPasteCapture={(event) => {
+                onPaste(event);
+                if (event.defaultPrevented) event.stopPropagation();
+            }}
+            onKeyDownCapture={(event) => {
+                if (event.nativeEvent.isComposing || editorRef.current?.view?.composing) return;
+                if (command && ["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(event.key) && !event.shiftKey) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (event.key === "Escape") setCommand(null);
+                    else if (event.key === "Enter") {
+                        if (candidates[activeIndex]) chooseReference(candidates[activeIndex]);
+                    } else setHighlightedIndex(Math.max(0, Math.min(candidates.length - 1, activeIndex + (event.key === "ArrowDown" ? 1 : -1))));
+                    return;
+                }
+                onKeyDown?.(event);
+                if (event.defaultPrevented) event.stopPropagation();
+            }}
+        >
+            {referenceMenu}
+            <CodeMirror
+                ref={editorRef}
+                value={value}
+                placeholder={placeholder}
+                className={expanded ? "h-full" : undefined}
+                height={expanded ? "100%" : undefined}
+                minHeight={expanded ? undefined : compact ? "26px" : "79px"}
+                maxHeight={expanded ? undefined : "158px"}
+                theme="none"
+                basicSetup={false}
+                indentWithTab={false}
+                extensions={accessibleExtensions}
+                onChange={(nextValue, update) => onChange(nextValue, update.state.selection.main.head)}
+                onUpdate={(update) => {
+                    if (!update.docChanged && !update.selectionSet) return;
+                    const selection = update.state.selection.main;
+                    // 完整图片标签已显示为原子芯片，移动光标到芯片后无需再次弹出菜单。
+                    setCommand(
+                        selection.empty && update.view.hasFocus && !update.view.composing
+                            ? readImageMentionCommand(
+                                  update.state.doc.toString(),
+                                  selection.head,
+                                  images.map((image) => image.label),
+                              )
+                            : null,
+                    );
+                    setHighlightedIndex(0);
+                }}
+            />
+        </div>
     );
 });

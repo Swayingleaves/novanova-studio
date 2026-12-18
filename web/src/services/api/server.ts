@@ -77,7 +77,7 @@ export type ServerAiTaskType = "image" | "video" | "text";
 /** 任务响应和创建请求使用的类型。音频不进入积分筛选里的图片/视频类型。 */
 export type ServerGenerationTaskType = ServerAiTaskType | "audio";
 export type ServerAiTaskStatus = "pending" | "running" | "success" | "failed" | "canceled";
-export type ServerGenerationSource = "ecommerce" | "imagePage" | "videoPage" | "canvas" | "storyboard" | "script" | "comicDrama" | "drama";
+export type ServerGenerationSource = "ecommerce" | "viralClone" | "imagePage" | "videoPage" | "canvas" | "storyboard" | "script" | "comicDrama" | "drama";
 
 export type ServerRuntimeConfig = {
     aiTaskPollingIntervalSeconds: number;
@@ -335,6 +335,22 @@ export type InvitationRewardSettings = {
 export type UserListResponse = {
     users: ServerUserProfile[];
     total: number;
+};
+
+/** 平台管理员查看的用户资料、登录关联和累计统计。 */
+export type AdminUserDetail = {
+    user: ServerUserProfile;
+    registeredAt: string;
+    linkedIdentities: OAuth2LinkedIdentity[];
+    statistics: {
+        rechargeAmount: string;
+        imagePassAmount: string;
+        totalPaidAmount: string;
+        consumedCredits: CreditAmount;
+        imageTaskCount: number;
+        videoTaskCount: number;
+        invitedUserCount: number;
+    };
 };
 
 export type UserStatisticsResponse = {
@@ -1032,6 +1048,11 @@ export function listServerUsers(params: { page: number; pageSize: number; filter
     if (params.createdAfter) query.set("createdAfter", params.createdAfter);
     if (params.createdBefore) query.set("createdBefore", params.createdBefore);
     return serverGet<UserListResponse>(`/admin/user/listUsers?${query}`);
+}
+
+/** 仅打开用户详情时查询，切换目标或关闭弹窗时可取消请求。 */
+export function getServerUserDetail(userId: number, signal?: AbortSignal) {
+    return serverGet<AdminUserDetail>(`/admin/user/getUserDetail?userId=${userId}`, { signal });
 }
 
 export function getServerUserStatistics(filterTeamId?: number) {

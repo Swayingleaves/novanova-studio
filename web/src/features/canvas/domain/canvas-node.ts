@@ -371,6 +371,7 @@ export function applyCanvasNodeAttributes(node: CanvasNode, attributes?: CanvasN
         return updateTextNodeContent(framed, {
             text: attributes.content ?? framed.content.text,
             fontSize: attributes.fontSize ?? framed.content.fontSize,
+            model: attributes.model,
         });
     }
     if (isImageNode(framed)) {

@@ -333,7 +333,7 @@ Docker 部署会自动执行 Flyway 迁移：
         <img src="github_images/wechat-group4.png" alt="Novanova Studio 交流群二维码" width="200" />
       </td>
       <td align="center" width="33%">
-        <img src="github_images/wx_3g.png" alt="Novanova Studio 交流群二维码2" width="200" />
+        <img src="github_images/wx_4g.png" alt="Novanova Studio 交流群二维码2" width="200" />
       </td>
     </tr>
   </tbody>

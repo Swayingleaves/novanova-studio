@@ -13,6 +13,7 @@ import com.novanovastudio.ai.AiTaskParameterReader;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.ai.AudioMediaProbe;
 import com.novanovastudio.ai.GeneratedBinary;
+import com.novanovastudio.ai.TextTaskUsageSupport;
 import com.novanovastudio.ai.ThinkingEffortSupport;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.common.BusinessException;
@@ -88,7 +89,11 @@ public class OpenRouterProviderAdapter implements AiProviderAdapter {
                     }
                     return aiHttpClient.sendJsonRequest(context.channel(), "POST", "/chat/completions", AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
                             .map(AiJsonUtils::responsePayload)
-                            .map(response -> AiJsonUtils.jsonObject(Map.of("content", requireText(response))));
+                            .map(response -> {
+                                JSONObject result = AiJsonUtils.jsonObject(Map.of("content", requireText(response)));
+                                TextTaskUsageSupport.attachUsage(result, response);
+                                return result;
+                            });
                 });
     }
 

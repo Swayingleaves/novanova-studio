@@ -8,14 +8,14 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * 统一 Seedance 首帧和首尾帧的图片角色与画幅限制。
+ * 统一 Seedance 首尾帧的画幅限制（图生视频与普通参考可自由指定画幅）。
  *
  * @author zhenglin.cn.cq@gmail.com
  * @date 2026-12-16 09:37
  */
 public final class SeedanceFrameSupport {
 
-    /** 方舟直连的 2.5 系列要求画幅跟随首帧，2.0 系列仍可指定比例。 */
+    /** 方舟直连的 2.5 系列首尾帧要求画幅跟随首帧，2.0 系列及图生视频仍可指定比例。 */
     private static final Pattern SEEDANCE_2_5 = Pattern.compile("seedance-?2[-.]5(?!\\d)", Pattern.CASE_INSENSITIVE);
 
     /** 禁止实例化。 */
@@ -23,7 +23,10 @@ public final class SeedanceFrameSupport {
     }
 
     /**
-     * 判断实际图片角色是否触发官转或方舟直连的自适应限制。
+     * 判断实际视频模式或图片角色是否触发官转或方舟直连的自适应画幅限制。
+     * <p>
+     * 仅首尾帧模式（first-last-frame-to-video 或显式包含 last_frame 角色）强制自适应比例；
+     * 图生视频（image-to-video）保持用户选择的比例。
      *
      * @param model 上游模型名称
      * @param nanaSeedance 是否走 NANA 的 Seedance 官转协议
@@ -33,8 +36,8 @@ public final class SeedanceFrameSupport {
      */
     public static boolean requiresAdaptiveRatio(String model, boolean nanaSeedance, String mode, List<String> roles) {
         if (!nanaSeedance && (model == null || !SEEDANCE_2_5.matcher(model).find())) return false;
-        if ("first_frame".equals(VideoGenerationMode.imageRole(roles, 0, mode))) return true;
-        return roles != null && roles.stream().anyMatch(role -> "first_frame".equals(role) || "last_frame".equals(role));
+        if (VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO.equals(mode)) return true;
+        return roles != null && roles.contains("last_frame");
     }
 
     /**

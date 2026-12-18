@@ -75,11 +75,15 @@ import {
     NanaChatBubble,
     NanaComposerShell,
     NanaHeaderStatus,
-    NanaTaskTimeline,
     NanaThinkingRow,
 } from "@/shared/components/nana-agent-ui";
 import { isScriptAiDraftStale } from "../lib/script-episode-editing";
 import { SCRIPT_AI_ACTIONS } from "../lib/script-ai-actions";
+import {
+    extractMessageDraftIds,
+    findPendingDraftInsertIndex,
+    formatScriptDraftSummary,
+} from "../lib/script-draft-chat";
 import { findNovelJobCardInsertIndex, parseStoryBibleTimestampMs } from "../lib/story-bible-progress-placement";
 import {
     EpisodeBodiesLiveProgressCard,
@@ -184,6 +188,7 @@ type ParsedMessageMeta = {
     recommendations?: ScriptAgentActionRecommendation[];
     proposedWrites?: ScriptAgentProposedWrite[];
     draftId?: string;
+    draftIds?: string[];
     actionType?: string;
     actionLabel?: string;
     targetLabel?: string;
@@ -510,6 +515,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     const [runningActionLabel, setRunningActionLabel] = useState("");
     const [animatingMsgId, setAnimatingMsgId] = useState<string | null>(null);
     const [discardingId, setDiscardingId] = useState("");
+    const [applyingDraftId, setApplyingDraftId] = useState("");
+    const [resolvedUnlinkedDraftIds, setResolvedUnlinkedDraftIds] = useState<string[]>([]);
+    const [syncingDraftIds, setSyncingDraftIds] = useState<string[]>([]);
 
     const [preview, setPreview] = useState<ScriptAiDraft | null>(null);
     const [draftJson, setDraftJson] = useState("");
@@ -521,7 +529,14 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     const [historyTimeline, setHistoryTimeline] = useState<AgentTimelineItem[]>([]);
     const [submittingQuestion, setSubmittingQuestion] = useState(false);
 
+    const projectId = project?.id;
     const projectDirtyRef = useRef(false);
+    const turnDraftIdsRef = useRef<string[]>([]);
+    const isActiveTurnAttachedRef = useRef(false);
+    const syncingHistoryRef = useRef(false);
+    const streamingRunningRef = useRef(false);
+    const sessionIdRef = useRef("");
+    const syncSessionHistoryRef = useRef<(targetProjectId: string, initialLoad: boolean) => Promise<void>>(async () => undefined);
     const trailingHistoryTimelineRef = useRef<AgentTimelineItem[]>([]);
     const resumingHistoryTurnRef = useRef(false);
     const {
@@ -531,17 +546,36 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         pendingQuestion,
         setPendingQuestion,
         bindSession,
+        attachActiveTurn,
+        getOpenSeq,
         runTurn,
         resumeQuestion,
         cancelTurn,
     } = useProjectAgentSSE({
+        onConnected: () => {
+            const activePid = useScriptStore.getState().project?.id;
+            if (activePid && (streamingRunningRef.current || isActiveTurnAttachedRef.current || sessionIdRef.current)) {
+                void syncSessionHistoryRef.current(activePid, false);
+            }
+        },
         onToolResult: (_callId, ok, _msg, data) => {
             if (ok && data?.sourceChanged) bumpNovelRefresh("source");
             if (ok && data?.storyBibleChanged) bumpNovelRefresh("storyBible");
             if (ok && data?.adaptationChanged) bumpNovelRefresh("adaptation");
+            const generatedDraftId = ok && data?.draftGenerated && typeof data.draftId === "string" ? data.draftId.trim() : "";
+            if (generatedDraftId) {
+                if (!turnDraftIdsRef.current.includes(generatedDraftId)) {
+                    turnDraftIdsRef.current.push(generatedDraftId);
+                }
+                setSyncingDraftIds((prev) => (prev.includes(generatedDraftId) ? prev : [...prev, generatedDraftId]));
+            }
             if (ok && (data?.workspaceChanged || data?.draftGenerated)) {
                 projectDirtyRef.current = true;
-                void reloadProject();
+                void reloadProject().finally(() => {
+                    if (generatedDraftId) {
+                        setSyncingDraftIds((prev) => prev.filter((id) => id !== generatedDraftId));
+                    }
+                });
             }
             const charged = data?.chargedCredits !== undefined ? String(data.chargedCredits) : "";
             if (ok && charged && creditAmount(charged).greaterThan(0)) {
@@ -550,9 +584,12 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             }
         },
         onTaskComplete: ({ messageId, text, tokenUsage, timeline }) => {
+            isActiveTurnAttachedRef.current = false;
             const mergedTimeline = resumingHistoryTurnRef.current
                 ? mergeTimelineItems(trailingHistoryTimelineRef.current, timeline)
                 : timeline;
+            const turnDraftIds = [...turnDraftIdsRef.current];
+            turnDraftIdsRef.current = [];
             resumingHistoryTurnRef.current = false;
             setHistoryTimeline((prev) => stripTrailingTimeline(prev));
             const assistantId = messageId || `local_a_${Date.now()}`;
@@ -567,6 +604,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                         kind: "scriptAgent",
                         tokenUsage: tokenUsage ?? undefined,
                         timeline: mergedTimeline,
+                        ...(turnDraftIds.length ? { draftIds: turnDraftIds } : {}),
                     }),
                     createdAt: new Date().toISOString(),
                 },
@@ -580,9 +618,12 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             }
         },
         onCanceled: (stoppedMsg, timeline) => {
+            isActiveTurnAttachedRef.current = false;
             const mergedTimeline = resumingHistoryTurnRef.current
                 ? mergeTimelineItems(trailingHistoryTimelineRef.current, timeline)
                 : timeline;
+            const turnDraftIds = [...turnDraftIdsRef.current];
+            turnDraftIdsRef.current = [];
             resumingHistoryTurnRef.current = false;
             setHistoryTimeline((prev) => stripTrailingTimeline(prev));
             setMessages((prev) => [
@@ -591,16 +632,24 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     id: `local_cancel_${Date.now()}`,
                     role: "assistant",
                     text: stoppedMsg || "已停止生成。",
-                    meta: JSON.stringify({ kind: "scriptAgent", timeline: mergedTimeline }),
+                    meta: JSON.stringify({
+                        kind: "scriptAgent",
+                        timeline: mergedTimeline,
+                        ...(turnDraftIds.length ? { draftIds: turnDraftIds } : {}),
+                    }),
                     createdAt: new Date().toISOString(),
                 },
             ]);
         },
         onError: (err) => {
+            isActiveTurnAttachedRef.current = false;
+            turnDraftIdsRef.current = [];
             resumingHistoryTurnRef.current = false;
             message.error(err || `${assistantName}执行失败`);
         },
     });
+    streamingRunningRef.current = streamingRunning;
+    sessionIdRef.current = sessionId;
     const historyTimelineGroups = useMemo(
         () => partitionTimelineByAssistantMessage(historyTimeline),
         [historyTimeline],
@@ -703,7 +752,60 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         [cardTarget, drafts],
     );
 
-    const projectId = project?.id;
+    const syncSessionHistory = useCallback(async (targetProjectId: string, initialLoad: boolean) => {
+        if (!initialLoad && syncingHistoryRef.current) return;
+        syncingHistoryRef.current = true;
+        const openSeqBefore = getOpenSeq();
+        try {
+            const res = await getScriptAgentHistory(targetProjectId);
+            if (useScriptStore.getState().project?.id !== targetProjectId) return;
+            const sid = res.sessionId || "";
+            setSessionId(sid);
+            sessionIdRef.current = sid;
+            const nextMessages = res.messages || [];
+            const nextTimeline = res.timeline || [];
+            setMessages(nextMessages);
+            setHistoryTimeline(nextTimeline);
+            if (initialLoad) {
+                setPersistedSkillIds(res.skillIds || []);
+                if (!(res.skillIds || []).length) setSelectedSkills([]);
+            }
+            if (res.activeTurn?.requestId) {
+                for (const draftId of res.activeTurn.draftIds || []) {
+                    if (draftId && !turnDraftIdsRef.current.includes(draftId)) {
+                        turnDraftIdsRef.current.push(draftId);
+                    }
+                }
+                if (partitionTimelineByAssistantMessage(nextTimeline).trailing.length > 0) {
+                    resumingHistoryTurnRef.current = true;
+                }
+                isActiveTurnAttachedRef.current = true;
+                attachActiveTurn({
+                    sessionId: sid,
+                    requestId: res.activeTurn.requestId,
+                    timeline: res.activeTurn.liveTimeline || [],
+                    streamingText: res.activeTurn.streamingText || "",
+                });
+                if (initialLoad && getOpenSeq() !== openSeqBefore) {
+                    syncingHistoryRef.current = false;
+                    void syncSessionHistoryRef.current(targetProjectId, false);
+                }
+                return;
+            }
+            const wasAttached = isActiveTurnAttachedRef.current || streamingRunningRef.current;
+            isActiveTurnAttachedRef.current = false;
+            if (initialLoad || wasAttached) {
+                bindSession(sid);
+                setPendingQuestion(res.suspendedQuestion?.questions?.length ? res.suspendedQuestion : null);
+            }
+            if (!initialLoad && wasAttached) {
+                void reloadProject();
+            }
+        } finally {
+            syncingHistoryRef.current = false;
+        }
+    }, [attachActiveTurn, bindSession, getOpenSeq, reloadProject, setPendingQuestion]);
+    syncSessionHistoryRef.current = syncSessionHistory;
 
     useEffect(() => { if (!model && config.textModel) setModel(config.textModel); }, [config.textModel, model]);
     useEffect(() => { if (model) setAssistantModel(model); }, [model, setAssistantModel]);
@@ -713,21 +815,12 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         let cancelled = false;
         setLoadingHistory(true);
         setAnimatingMsgId(null);
-        getScriptAgentHistory(projectId)
-            .then((res) => {
-                if (cancelled) return;
-                const sid = res.sessionId || "";
-                setSessionId(sid);
-                bindSession(sid);
-                setMessages(res.messages || []);
-                setHistoryTimeline(res.timeline || []);
-                setPendingQuestion(res.suspendedQuestion?.questions?.length ? res.suspendedQuestion : null);
-                setPersistedSkillIds(res.skillIds || []);
-                if (!(res.skillIds || []).length) setSelectedSkills([]);
-            })
+        syncSessionHistory(projectId, true)
             .catch(() => {
                 if (!cancelled) {
+                    isActiveTurnAttachedRef.current = false;
                     setSessionId("");
+                    sessionIdRef.current = "";
                     bindSession("");
                     setMessages([]);
                     setHistoryTimeline([]);
@@ -736,7 +829,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             })
             .finally(() => { if (!cancelled) setLoadingHistory(false); });
         return () => { cancelled = true; };
-    }, [projectId, bindSession, setPendingQuestion]);
+    }, [projectId, bindSession, syncSessionHistory]);
 
     useEffect(() => {
         if (cardTargetType === "scene") {
@@ -795,6 +888,14 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         setRunningActionLabel("");
         setSendingChat(false);
         setDiscardingId("");
+        setApplyingDraftId("");
+        setResolvedUnlinkedDraftIds([]);
+        setSyncingDraftIds([]);
+        turnDraftIdsRef.current = [];
+        isActiveTurnAttachedRef.current = false;
+        syncingHistoryRef.current = false;
+        resumingHistoryTurnRef.current = false;
+        sessionIdRef.current = "";
         setPendingConfirmation(null);
         setAppliedWriteIds(projectId ? readAppliedWriteIds(projectId) : []);
     }, [projectId]);
@@ -806,7 +907,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
 
     useEffect(() => {
         scrollToBottom();
-    }, [messages, sendingChat, streamingRunning, streamingText, liveTimeline, pendingQuestion, runningDraft, runningNovelAction, pendingConfirmation, pendingNovelAction, storyBibleJob?.processedUnits, storyBibleJob?.status, wholeBookJob?.processedUnits, wholeBookJob?.status, episodeBodiesJob?.processedEpisodes, episodeBodiesJob?.status, episodeBodiesJobs.length, scrollToBottom]);
+    }, [messages, sendingChat, streamingRunning, streamingText, liveTimeline, pendingQuestion, runningDraft, runningNovelAction, pendingConfirmation, pendingNovelAction, visibleDrafts.length, storyBibleJob?.processedUnits, storyBibleJob?.status, wholeBookJob?.processedUnits, wholeBookJob?.status, episodeBodiesJob?.processedEpisodes, episodeBodiesJob?.status, episodeBodiesJobs.length, scrollToBottom]);
 
     const hasSource = Boolean(project?.sourceType);
     const refreshStoryBibleJob = useCallback(async () => {
@@ -1032,6 +1133,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         if (typeof overrideText !== "string") setInputText("");
         setPendingQuestion(null);
         projectDirtyRef.current = false;
+        turnDraftIdsRef.current = [];
         resumingHistoryTurnRef.current = false;
         setHistoryTimeline((prev) => stripTrailingTimeline(prev));
 
@@ -1464,6 +1566,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             setSessionId(sid);
             bindSession(sid);
             setMessages([]);
+            turnDraftIdsRef.current = [];
             resumingHistoryTurnRef.current = false;
             setHistoryTimeline([]);
             setSelectedSkills([]);
@@ -1631,26 +1734,34 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         void commitProposedWrite(write);
     };
 
-    const applyDraft = async () => {
-        if (!preview) return;
+    /** 将已生成草稿应用到正式剧本（供对话卡片「确认应用」与差异弹窗共用）。 */
+    const applyDraftPayload = async (draft: ScriptAiDraft, draftData: Record<string, unknown>) => {
         if (!["saved", "idle"].includes(useScriptStore.getState().saveStatus)) {
             message.warning(translate("script.saveScriptChangesBeforeApplyingAnAiDraft"));
             return;
         }
-        let parsed: Record<string, unknown>;
-        try { parsed = JSON.parse(draftJson) as Record<string, unknown>; } catch { message.error(translate("script.theDraftIsNotValidJson")); return; }
         const latestProject = useScriptStore.getState().project;
         if (!latestProject || latestProject.id !== project.id) {
             message.warning(translate("script.theScriptProjectHasChangedSelectTheAiDraftAgain"));
             return;
         }
+        if (isScriptAiDraftStale(draft, latestProject.revision)) {
+            message.warning(translate("script.thisDraftIsBasedOnAnOlderRevisionAndCannot"));
+            return;
+        }
+        const isLinked = messages.some((item) => extractMessageDraftIds(parseMessageMeta(item.meta)).includes(draft.id));
         const generation = ++requestGeneration.current;
+        setApplyingDraftId(draft.id);
         setRunningDraft(true);
         try {
             const currentProjectId = latestProject.id;
-            await applyScriptAiDraft({ projectId: currentProjectId, expectedRevision: latestProject.revision, draftId: preview.id, draftData: parsed });
+            await applyScriptAiDraft({ projectId: currentProjectId, expectedRevision: latestProject.revision, draftId: draft.id, draftData });
             if (generation !== requestGeneration.current || useScriptStore.getState().project?.id !== currentProjectId) return;
-            setPreview(null);
+            replaceDrafts(useScriptStore.getState().drafts.map((item) => (item.id === draft.id ? { ...item, status: "applied" } : item)));
+            if (!isLinked) {
+                setResolvedUnlinkedDraftIds((prev) => (prev.includes(draft.id) ? prev : [...prev, draft.id]));
+            }
+            if (preview?.id === draft.id) setPreview(null);
             await reloadProject();
             message.success(translate("script.aiDraftAppliedAPreviousVersionWasSavedAutomatically"));
         } catch (error) {
@@ -1658,8 +1769,18 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 message.error(error instanceof Error ? error.message : translate("script.couldNotApplyTheAiDraft"));
             }
         } finally {
-            if (generation === requestGeneration.current) setRunningDraft(false);
+            if (generation === requestGeneration.current) {
+                setApplyingDraftId("");
+                setRunningDraft(false);
+            }
         }
+    };
+
+    const applyDraft = async () => {
+        if (!preview) return;
+        let parsed: Record<string, unknown>;
+        try { parsed = JSON.parse(draftJson) as Record<string, unknown>; } catch { message.error(translate("script.theDraftIsNotValidJson")); return; }
+        await applyDraftPayload(preview, parsed);
     };
 
     const discard = async (draft: ScriptAiDraft) => {
@@ -1668,13 +1789,17 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             message.warning(translate("script.theScriptProjectHasChangedSelectTheAiDraftAgain"));
             return;
         }
+        const isLinked = messages.some((item) => extractMessageDraftIds(parseMessageMeta(item.meta)).includes(draft.id));
         const currentProjectId = latestProject.id;
         const generation = ++discardGeneration.current;
         setDiscardingId(draft.id);
         try {
             await discardScriptAiDraft(currentProjectId, latestProject.revision, draft.id);
             if (generation !== discardGeneration.current || useScriptStore.getState().project?.id !== currentProjectId) return;
-            replaceDrafts(useScriptStore.getState().drafts.filter((item) => item.id !== draft.id));
+            replaceDrafts(useScriptStore.getState().drafts.map((item) => (item.id === draft.id ? { ...item, status: "discarded" } : item)));
+            if (!isLinked) {
+                setResolvedUnlinkedDraftIds((prev) => (prev.includes(draft.id) ? prev : [...prev, draft.id]));
+            }
             if (preview?.id === draft.id) setPreview(null);
             message.success(translate("script.draftDiscarded"));
         } catch (error) {
@@ -1851,6 +1976,139 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         .filter((entry) => messages.length === 0 || entry.insertIndex >= messages.length)
         .map((entry) => entry.node);
 
+    /** 在对话消息流中直接渲染待审核 / 已处理的剧本草稿确认卡片。 */
+    const renderDraftReviewCard = (
+        draftId: string,
+        options?: { fallbackLabel?: string; targetLabel?: string },
+    ): ReactNode => {
+        const draft = drafts.find((item) => item.id === draftId);
+        if (!draft) {
+            const syncing = syncingDraftIds.includes(draftId);
+            return (
+                <NanaApprovalCard
+                    key={`draft-card-${draftId}`}
+                    variant="done"
+                    title={options?.fallbackLabel || "审核草稿"}
+                    tag={options?.targetLabel}
+                    badge={syncing ? "加载中" : "已归档"}
+                    description={syncing ? "正在同步最新生成的草稿详情…" : "该草稿已应用或已丢弃，未留在待审核队列。"}
+                />
+            );
+        }
+
+        const title = draftTitle(draft, project.episodes, translate);
+        const targetTag = options?.targetLabel || SECTION_LABELS[draft.targetType] || undefined;
+        const summary = formatScriptDraftSummary(draft);
+        if (draft.status === "applied") {
+            return (
+                <NanaApprovalCard
+                    key={`draft-card-${draft.id}`}
+                    variant="done"
+                    title={title}
+                    tag={targetTag}
+                    badge="已应用"
+                    description={[summary, "已确认并写入正式剧本（已自动保存上一版本快照）。"].filter(Boolean).join("\n")}
+                />
+            );
+        }
+        if (draft.status === "discarded") {
+            return (
+                <NanaApprovalCard
+                    key={`draft-card-${draft.id}`}
+                    variant="done"
+                    title={title}
+                    tag={targetTag}
+                    badge="已丢弃"
+                    description="该审核草稿已丢弃，未改动正式剧本。"
+                />
+            );
+        }
+
+        const stale = isScriptAiDraftStale(draft, project.revision);
+        const unsaved = !["saved", "idle"].includes(saveStatus);
+        const isDirectionPicker = draft.actionType === "storyDirections";
+        const busyOnOther = Boolean(applyingDraftId) && applyingDraftId !== draft.id;
+        return (
+            <NanaApprovalCard
+                key={`draft-card-${draft.id}`}
+                variant="pending"
+                title={title}
+                tag={targetTag}
+                badge={stale ? translate("script.outdated") : "待审核"}
+                description={[
+                    summary,
+                    "点击「确认应用」即可写入正式剧本（会自动保存上一版本快照，可随时回滚）。",
+                ].filter(Boolean).join("\n")}
+                warning={
+                    stale
+                        ? translate("script.thisDraftIsBasedOnAnOlderRevisionAndCannot")
+                        : unsaved
+                            ? translate("script.saveScriptChangesBeforeApplyingAnAiDraft")
+                            : undefined
+                }
+                actions={
+                    <>
+                        <Button
+                            size="small"
+                            danger
+                            icon={<Trash2 className="size-3.5" />}
+                            loading={discardingId === draft.id}
+                            disabled={Boolean(applyingDraftId) || (Boolean(discardingId) && discardingId !== draft.id)}
+                            onClick={() => void discard(draft)}
+                        >
+                            {translate("script.discard")}
+                        </Button>
+                        <Button
+                            size="small"
+                            disabled={Boolean(applyingDraftId) || Boolean(discardingId)}
+                            onClick={() => setPreview(draft)}
+                        >
+                            {translate("script.previewChanges")}
+                        </Button>
+                        <Button
+                            size="small"
+                            type="primary"
+                            icon={<Check className="size-3.5" />}
+                            loading={applyingDraftId === draft.id}
+                            disabled={stale || unsaved || busyOnOther || Boolean(discardingId)}
+                            onClick={() => {
+                                if (isDirectionPicker) {
+                                    setPreview(draft);
+                                    return;
+                                }
+                                void applyDraftPayload(draft, draft.draftData);
+                            }}
+                        >
+                            {isDirectionPicker ? "选择方向并应用" : "确认应用"}
+                        </Button>
+                    </>
+                }
+            />
+        );
+    };
+
+    // 收集已被对话消息绑定的草稿 ID，未绑定的存量/跨面板待审草稿同样按时间顺序内联渲染在对话流中。
+    const linkedDraftIdSet = new Set<string>();
+    for (const msg of messages) {
+        for (const id of extractMessageDraftIds(parseMessageMeta(msg.meta))) {
+            linkedDraftIdSet.add(id);
+        }
+    }
+    const unlinkedDraftEntries = drafts
+        .filter((draft) => !linkedDraftIdSet.has(draft.id))
+        .filter((draft) => !cardTarget || (draft.targetType === cardTarget.targetType && draft.targetId === cardTarget.targetId))
+        .filter((draft) => draft.status === "pending" || resolvedUnlinkedDraftIds.includes(draft.id))
+        .slice()
+        .sort((a, b) => (parseStoryBibleTimestampMs(a.createdAt) ?? 0) - (parseStoryBibleTimestampMs(b.createdAt) ?? 0))
+        .map((draft) => ({
+            id: draft.id,
+            insertIndex: findPendingDraftInsertIndex(messages, draft),
+            node: renderDraftReviewCard(draft.id),
+        }));
+    const trailingUnlinkedDraftNodes = unlinkedDraftEntries
+        .filter((entry) => messages.length === 0 || entry.insertIndex >= messages.length)
+        .map((entry) => entry.node);
+
     return (
         <aside className={`${cardTarget ? "h-[70vh]" : "h-full"} flex min-h-0 flex-col overflow-hidden bg-[var(--studio-panel-solid)]`}>
             {/* 顶部标题栏（与画布 Nana助手标题栏样式对齐） */}
@@ -1950,7 +2208,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                         <div className="flex items-center justify-center py-12">
                             <Spin size="small" />
                         </div>
-                    ) : messages.length === 0 && !isBusy && !pendingConfirmation && !pendingQuestion && !pendingNovelAction ? (
+                    ) : messages.length === 0 && !isBusy && !pendingConfirmation && !pendingQuestion && !pendingNovelAction && unlinkedDraftEntries.length === 0 && novelJobEntries.length === 0 ? (
                         <div className="space-y-4 py-6">
                             <div className="text-center">
                                 <div className="text-sm font-medium text-[var(--studio-ink)]">{assistantName}已就绪</div>
@@ -1974,9 +2232,10 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                         </div>
                     ) : (
                         messages.map((item, index) => {
-                            const insertedCards = novelJobEntries
-                                .filter((entry) => entry.insertIndex === index)
-                                .map((entry) => entry.node);
+                            const insertedCards = [
+                                ...novelJobEntries.filter((entry) => entry.insertIndex === index).map((entry) => entry.node),
+                                ...unlinkedDraftEntries.filter((entry) => entry.insertIndex === index).map((entry) => entry.node),
+                            ];
                             if (item.role === "user") {
                                 return (
                                     <Fragment key={item.id}>
@@ -1991,8 +2250,11 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                             const recommendations = (meta.recommendations || []).filter(
                                 (rec) => !proposedSections.has(recommendationSection(rec.actionType)),
                             );
+                            const messageDraftIds = extractMessageDraftIds(meta);
                             const linkedDraft = meta.draftId ? drafts.find((d) => d.id === meta.draftId && d.status === "pending") : undefined;
-                            const draftStale = linkedDraft ? isScriptAiDraftStale(linkedDraft, project.revision) : false;
+                            const firstDraftUsage = messageDraftIds
+                                .map((id) => drafts.find((d) => d.id === id)?.tokenUsage)
+                                .find(Boolean);
                             const roundTimeline = meta.timeline || historyTimelineGroups.byMessageId.get(item.id) || [];
 
                             return (
@@ -2030,8 +2292,8 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                     />
                                     )}
 
-                                    {meta.tokenUsage || linkedDraft?.tokenUsage ? (
-                                        <TokenUsageBadge usage={meta.tokenUsage ?? linkedDraft?.tokenUsage} />
+                                    {meta.tokenUsage || firstDraftUsage ? (
+                                        <TokenUsageBadge usage={meta.tokenUsage ?? firstDraftUsage} />
                                     ) : null}
 
                                     {/* 待用户确认的结构化写入卡片（已有内容时提示确认覆盖；已写入内容刷新后保持已写入态） */}
@@ -2148,39 +2410,13 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                                         );
                                     })}
 
-                                    {/* 对话流内联的已生成草稿任务时间线卡片 */}
-                                    {meta.draftId ? (
-                                        <NanaTaskTimeline
-                                            title={linkedDraft ? draftTitle(linkedDraft, project.episodes, translate) : `${meta.actionLabel || "审核草稿"} · 已处理`}
-                                            status={linkedDraft ? (draftStale ? "warning" : "done") : "done"}
-                                            summary={linkedDraft ? (draftStale ? translate("script.outdated") : translate("script.pendingApproval")) : "已归档"}
-                                            defaultExpanded={Boolean(linkedDraft)}
-                                            items={[{
-                                                id: meta.draftId,
-                                                name: meta.targetLabel || contextLabel,
-                                                meta: linkedDraft ? "等待预览确认后写入正式剧本" : "该草稿已应用或已丢弃",
-                                                status: linkedDraft ? (draftStale ? "warning" : "done") : "done",
-                                                statusText: linkedDraft ? (draftStale ? "已过期" : "待确认") : "已完成",
-                                            }]}
-                                            footer={linkedDraft ? (
-                                                <>
-                                                    <Button
-                                                        size="small"
-                                                        danger
-                                                        icon={<Trash2 className="size-3.5" />}
-                                                        loading={discardingId === linkedDraft.id}
-                                                        disabled={Boolean(discardingId) && discardingId !== linkedDraft.id}
-                                                        onClick={() => void discard(linkedDraft)}
-                                                    >
-                                                        {translate("script.discard")}
-                                                    </Button>
-                                                    <Button size="small" type="primary" onClick={() => setPreview(linkedDraft)}>
-                                                        {translate("script.previewChanges")}
-                                                    </Button>
-                                                </>
-                                            ) : undefined}
-                                        />
-                                    ) : null}
+                                    {/* 对话流内联的已生成审核草稿确认卡片（支持直接预览或一键确认应用） */}
+                                    {messageDraftIds.map((draftId) =>
+                                        renderDraftReviewCard(draftId, {
+                                            fallbackLabel: meta.actionLabel ? `${meta.actionLabel} · 审核草稿` : undefined,
+                                            targetLabel: meta.targetLabel,
+                                        }),
+                                    )}
                                 </div>
                                 </Fragment>
                             );
@@ -2192,6 +2428,8 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     ) : null}
 
                     {trailingNovelJobNodes}
+
+                    {trailingUnlinkedDraftNodes}
 
                     {liveTimeline.length > 0 ? <StudioAgentTimeline items={liveTimeline} active={streamingRunning} /> : null}
 

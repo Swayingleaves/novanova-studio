@@ -1,5 +1,6 @@
 import { modelOptionName, type AiConfig, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
 import { DEFAULT_IMAGE_LAST_USED_SETTINGS, DEFAULT_VIDEO_LAST_USED_SETTINGS } from "./last-used-generation-settings";
+import { resolveSupportedImageResolution } from "./image-billing";
 import { reconcileVideoSettingsForModel } from "./video-billing";
 
 const VALID_VIDEO_MODES = new Set<VideoGenerationMode>([
@@ -7,6 +8,8 @@ const VALID_VIDEO_MODES = new Set<VideoGenerationMode>([
     "image-to-video",
     "reference-to-video",
     "first-last-frame-to-video",
+    "video-upscale",
+    "deep-motion-capture",
 ]);
 
 /** 图片会话恢复/重置后的完整参数快照。 */
@@ -58,6 +61,7 @@ type VideoHistoryRound = {
         videoSeconds?: string | number;
         seconds?: string | number;
         videoWatermark?: boolean | string;
+        watermark?: boolean | string;
         videoAudio?: boolean | string;
         generateAudio?: boolean | string;
     };
@@ -84,10 +88,15 @@ function resolveDefaultVideoModel(config: AiConfig): string {
 
 /** 返回新建图片对话时应恢复的系统默认配置。 */
 export function resolveDefaultImageConversationSettings(config: AiConfig): RestoredImageConversationSettings {
+    const imageModel = resolveDefaultImageModel(config);
     return {
-        imageModel: resolveDefaultImageModel(config),
+        imageModel,
         quality: DEFAULT_IMAGE_LAST_USED_SETTINGS.quality,
-        imageResolution: DEFAULT_IMAGE_LAST_USED_SETTINGS.imageResolution,
+        imageResolution: resolveSupportedImageResolution(
+            config.modelCosts,
+            imageModel,
+            DEFAULT_IMAGE_LAST_USED_SETTINGS.imageResolution,
+        ),
         size: DEFAULT_IMAGE_LAST_USED_SETTINGS.size,
         count: DEFAULT_IMAGE_LAST_USED_SETTINGS.count,
     };
@@ -102,16 +111,21 @@ export function resolveImageConversationSettings(
     if (!rounds?.length) return defaults;
 
     const targetRound =
-        [...rounds].reverse().find((round) => Boolean(round.results?.length) && Boolean(round.config))
+        [...rounds].reverse().find((round) => Boolean(round.results?.length) && hasAnyImageConfig(round.config))
         || [...rounds].reverse().find((round) => hasAnyImageConfig(round.config));
     const roundConfig = targetRound?.config;
     if (!roundConfig) return defaults;
 
     const restoredModel = matchAvailableModel(roundConfig.imageModel || roundConfig.model, config.imageModels);
+    const imageModel = restoredModel || defaults.imageModel;
     return {
-        imageModel: restoredModel || defaults.imageModel,
+        imageModel,
         quality: roundConfig.quality?.trim() || defaults.quality,
-        imageResolution: (roundConfig.imageResolution || roundConfig.resolution || "").trim() || defaults.imageResolution,
+        imageResolution: resolveSupportedImageResolution(
+            config.modelCosts,
+            imageModel,
+            (roundConfig.imageResolution || roundConfig.resolution || "").trim() || defaults.imageResolution,
+        ),
         size: roundConfig.size?.trim() || defaults.size,
         count: roundConfig.count !== undefined && String(roundConfig.count).trim() ? String(roundConfig.count).trim() : defaults.count,
     };
@@ -141,7 +155,7 @@ export function resolveVideoConversationSettings(
     if (!rounds?.length) return defaults;
 
     const targetRound =
-        [...rounds].reverse().find((round) => isVideoGenerationRound(round) && Boolean(round.config))
+        [...rounds].reverse().find((round) => isVideoGenerationRound(round) && hasAnyVideoConfig(round.config))
         || [...rounds].reverse().find((round) => hasAnyVideoConfig(round.config));
     const roundConfig = targetRound?.config;
     if (!roundConfig) return defaults;
@@ -157,17 +171,15 @@ export function resolveVideoConversationSettings(
                 : DEFAULT_VIDEO_LAST_USED_SETTINGS.videoGenerationMode;
 
     const rawSeconds = roundConfig.videoSeconds ?? roundConfig.seconds;
+    const rawWatermark = roundConfig.videoWatermark ?? roundConfig.watermark;
     const rawAudio = roundConfig.videoAudio ?? roundConfig.generateAudio;
     const base: RestoredVideoConversationSettings = {
         videoModel: restoredModel || defaults.videoModel,
         videoGenerationMode: inferredMode,
-        vquality: (roundConfig.vquality || roundConfig.resolution || "").trim() || DEFAULT_VIDEO_LAST_USED_SETTINGS.vquality,
+        vquality: (roundConfig.vquality || roundConfig.resolution || "").trim().toLowerCase() || DEFAULT_VIDEO_LAST_USED_SETTINGS.vquality,
         size: roundConfig.size?.trim() || DEFAULT_VIDEO_LAST_USED_SETTINGS.size,
         videoSeconds: rawSeconds !== undefined && String(rawSeconds).trim() ? String(rawSeconds).trim() : DEFAULT_VIDEO_LAST_USED_SETTINGS.videoSeconds,
-        videoWatermark:
-            roundConfig.videoWatermark !== undefined && String(roundConfig.videoWatermark).trim()
-                ? String(roundConfig.videoWatermark).trim()
-                : DEFAULT_VIDEO_LAST_USED_SETTINGS.videoWatermark,
+        videoWatermark: normalizeBooleanText(rawWatermark, DEFAULT_VIDEO_LAST_USED_SETTINGS.videoWatermark),
         videoAudio: normalizeBooleanText(rawAudio, DEFAULT_VIDEO_LAST_USED_SETTINGS.videoAudio),
     };
     return reconcileRestoredVideoSettings(config, base);

@@ -19,6 +19,7 @@ import { useCreationMode } from "@/features/generation/hooks/use-creation-mode";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { useRecentReferenceAssets } from "@/features/generation/hooks/use-recent-reference-assets";
 import { formatImageGenerationSettingsSummary, formatVideoGenerationSettingsSummary } from "@/features/generation/lib/generation-settings-summary";
+import { reconcileImageResolutionForModel, resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { imageReferenceLabel } from "@/features/generation/lib/image-reference-prompt";
 import { reconcileImageMentions, type PromptImageReference } from "@/features/generation/lib/image-reference-mentions";
 import { loadImageLastUsedSettings, loadVideoLastUsedSettings, saveImageLastUsedSettings, saveVideoLastUsedSettings, type ImageLastUsedSettings, type VideoLastUsedSettings } from "@/features/generation/lib/last-used-generation-settings";
@@ -156,7 +157,10 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
             ? loadImageLastUsedSettings().then((settings) => {
                 if (cancelled) return;
                 updateConfig("quality", settings.quality);
-                updateConfig("imageResolution", settings.imageResolution);
+                updateConfig(
+                    "imageResolution",
+                    resolveSupportedImageResolution(effectiveConfig.modelCosts, imageModel, settings.imageResolution),
+                );
                 updateConfig("size", settings.size);
                 updateConfig("count", settings.count);
             })
@@ -173,6 +177,14 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
             cancelled = true;
         };
     }, [target, updateConfig]);
+
+    useEffect(() => {
+        if (!configHydrated || target !== "image" || !imageModel) return;
+        const nextResolution = reconcileImageResolutionForModel(effectiveConfig, imageModel, config.imageResolution);
+        if (nextResolution) {
+            updateConfig("imageResolution", nextResolution);
+        }
+    }, [configHydrated, target, imageModel, config.imageResolution, effectiveConfig.modelCosts, updateConfig]);
 
     const imageReferences = useMemo<PromptImageReference[]>(() => images.map((reference, index) => ({
         id: reference.id,
@@ -460,6 +472,10 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
                         if (target === "image") {
                             if (value !== imageModel) setImageSettingsModified(true);
                             updateConfig("imageModel", value);
+                            const nextResolution = reconcileImageResolutionForModel(effectiveConfig, value, config.imageResolution);
+                            if (nextResolution) {
+                                updateImageSetting("imageResolution", nextResolution);
+                            }
                         } else {
                             if (value !== videoModel) setVideoSettingsModified(true);
                             updateConfig("videoModel", value);
@@ -570,7 +586,7 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
             />
             <CreationSettingsModal open={settingsOpen} title={translate(target === "image" ? "image.imageSettings" : "video.videoSettings")} onClose={() => setSettingsOpen(false)}>
                 <div className="space-y-4">
-                    {target === "image" ? <ImageSettingsPanel config={config} onConfigChange={updateImageSetting} theme={theme} showTitle={false} showCount={false} className="space-y-4 px-0 py-0" /> : <VideoSettingsPanel config={config} onConfigChange={updateVideoSetting} theme={theme} showTitle={false} className="space-y-4 px-0 py-0" />}
+                    {target === "image" ? <ImageSettingsPanel config={effectiveConfig} model={imageModel} onConfigChange={updateImageSetting} theme={theme} showTitle={false} showCount={false} className="space-y-4 px-0 py-0" /> : <VideoSettingsPanel config={config} onConfigChange={updateVideoSetting} theme={theme} showTitle={false} className="space-y-4 px-0 py-0" />}
                 </div>
             </CreationSettingsModal>
             <PromptSelectDialog open={promptDialogOpen} onOpenChange={setPromptDialogOpen} onSelect={onPromptChange} />

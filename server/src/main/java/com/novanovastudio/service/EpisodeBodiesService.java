@@ -303,12 +303,15 @@ public class EpisodeBodiesService {
                 + "不得把推测当作原文事实；正文块origin填original表示来自原著事实，填adapted表示AI新增的情节或对白；"
                 + "正文内容里只写剧本本身，不要写【改编创作】之类的标记。";
         List<JSONObject> facts = factModels(factIndex, factIds);
+        String referenceText = episodeReferenceText(target.episode(), facts);
         Map<String, Object> context = new LinkedHashMap<>();
         context.put("overview", snapshot.project().overview());
         context.put("outline", snapshot.project().outlineSections());
         context.put("targetEpisode", target);
-        context.put("characters", episodeCharacters(target, factParticipants(facts), snapshot.project().characters()));
-        context.put("locations", episodeLocations(target, factLocations(facts), snapshot.project().locations()));
+        context.put("characters", episodeCharacters(target, factParticipants(facts), referenceText,
+                snapshot.project().characters()));
+        context.put("locations", episodeLocations(target, factLocations(facts), referenceText,
+                snapshot.project().locations()));
         context.put("confirmedFacts", facts);
         context.put("adaptationSettings", settings);
         Map<String, Object> input = new LinkedHashMap<>();
@@ -333,9 +336,10 @@ public class EpisodeBodiesService {
      * @return List&lt;JSONObject&gt; 人物引用视图
      */
     private List<JSONObject> episodeCharacters(ScriptDtos.EpisodeDetail target, Set<String> participants,
-                                               List<ScriptDtos.Character> all) {
+                                               String referenceText, List<ScriptDtos.Character> all) {
         List<ScriptDtos.Character> kept = all.stream()
                 .filter(character -> referencesName(participants, character.name())
+                        || mentionedInText(referenceText, character.name())
                         || target.scenes().stream()
                                 .anyMatch(scene -> scene.characterIds().contains(character.id())))
                 .toList();
@@ -343,20 +347,70 @@ public class EpisodeBodiesService {
     }
 
     /**
-     * 本集需要的地点引用：本集事实提到的地点，加上本集已有场次引用过的地点，收敛规则与人物一致。
+     * 本集需要的地点引用：本集事实、分集规划及摘要提到的地点，加上本集已有场次引用过的地点，收敛规则与人物一致。
      *
      * @param target EpisodeDetail 目标分集
      * @param locations Set&lt;String&gt; 本集事实自带的地点名
+     * @param referenceText String 分集规划与事实摘要拼接文本
      * @param all List&lt;Location&gt; 正式剧本全量地点
      * @return List&lt;JSONObject&gt; 地点引用视图
      */
     private List<JSONObject> episodeLocations(ScriptDtos.EpisodeDetail target, Set<String> locations,
-                                              List<ScriptDtos.Location> all) {
+                                              String referenceText, List<ScriptDtos.Location> all) {
         List<ScriptDtos.Location> kept = all.stream()
                 .filter(location -> referencesName(locations, location.name())
+                        || mentionedInText(referenceText, location.name())
                         || target.scenes().stream().anyMatch(scene -> location.id().equals(scene.locationId())))
                 .toList();
         return locationModels(kept.isEmpty() ? all : kept);
+    }
+
+    /**
+     * 拼接目标分集规划与本集事实的名称摘要文本，用于补全未落在结构化属性里的正式实体引用。
+     *
+     * @param episode EpisodeSummary 目标分集规划摘要
+     * @param facts List&lt;JSONObject&gt; 本集已确认事实模型列表
+     * @return String 拼接后的检索文本
+     */
+    private String episodeReferenceText(ScriptDtos.EpisodeSummary episode, List<JSONObject> facts) {
+        StringBuilder builder = new StringBuilder();
+        if (episode != null) {
+            appendText(builder, episode.title());
+            appendText(builder, episode.summary());
+            appendText(builder, episode.keyEvents());
+            appendText(builder, episode.mainConflict());
+            appendText(builder, episode.climax());
+            appendText(builder, episode.endingHook());
+        }
+        for (JSONObject fact : facts) {
+            appendText(builder, fact.getString("name"));
+            appendText(builder, fact.getString("summary"));
+        }
+        return builder.toString();
+    }
+
+    /**
+     * 追加非空文本并以换行分隔，避免首尾拼接形成误匹配。
+     *
+     * @param builder StringBuilder 目标缓冲
+     * @param value String 待追加文本
+     */
+    private void appendText(StringBuilder builder, String value) {
+        if (StringUtils.hasText(value)) {
+            builder.append(value).append('\n');
+        }
+    }
+
+    /**
+     * 判断正式名称（至少两字）是否在分集规划或事实摘要文本中被明确提及。
+     *
+     * @param text String 分集规划与事实摘要拼接文本
+     * @param actual String 正式实体名称
+     * @return boolean 命中时返回 true
+     */
+    private boolean mentionedInText(String text, String actual) {
+        return StringUtils.hasText(text) && StringUtils.hasText(actual)
+                && actual.length() >= 2 && text.contains(actual);
     }
 
     /**
@@ -449,13 +503,29 @@ public class EpisodeBodiesService {
                 delta -> jobRepository.addCredits(job.id(), delta)
                         .subscribe(null, error -> log.error("累计分集正文批量任务积分失败: jobId={}", job.id(), error)),
                 billingReference);
+        Map<String, Object> modelInput = new LinkedHashMap<>(input);
+        Object rawContext = modelInput.get("context");
+        ScriptDraftReferences references = rawContext == null ? null : new ScriptDraftReferences(rawContext);
+        if (references != null) {
+            modelInput.put("context", references.context());
+            modelInput.put("referenceRules", ScriptDraftReferences.REFERENCE_RULES);
+        }
         return scriptAgentService.callWholeBookUnit(job.userId(), "episode-body:" + job.id() + ":" + episodeId,
-                        job.modelValue(), input, ScriptDtos.GeneratedEpisodeDetailDraft.class, billingContext)
+                        job.modelValue(), modelInput, ScriptDtos.GeneratedEpisodeDetailDraft.class, billingContext)
                 .flatMap(generated -> {
                     JSONObject data = JSON.parseObject(JSON.toJSONString(generated.draftData()));
                     if (data == null || data.getJSONArray("scenes") == null || data.getJSONArray("scenes").isEmpty()) {
                         return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID,
                                 "模型没有返回任何场次，请重试或更换模型"));
+                    }
+                    if (references != null) {
+                        try {
+                            references.restore(new ScriptDtos.GeneratedDraft(data));
+                        } catch (BusinessException exception) {
+                            log.warn("分集正文引用还原失败: jobId={}, episodeId={}, reason={}",
+                                    job.id(), episodeId, exception.getMessage());
+                            return Mono.error(exception);
+                        }
                     }
                     return Mono.just(data);
                 });

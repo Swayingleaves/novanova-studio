@@ -8,6 +8,7 @@ import { TemplateGallery, WorkPanels, WorkView } from "./work-panels";
 import { WorkList } from "./product-history";
 import { EcommerceImageSettings } from "./image-settings";
 import { ModelPicker } from "@/features/settings/components/model-picker";
+import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { modelOptionLabel, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { teamStorageKey } from "@/features/team/stores/use-team-store";
 import { uploadImage } from "@/features/storage/services/image-storage";
@@ -17,6 +18,7 @@ import { createImageSet, generateProductImage, getProductImageTool, listImageSet
 import { waitAiTask } from "@/services/api/server";
 import { ProductAssetPicker, ProductLibrary, productsKey, restorePhoto } from "./product-library";
 import { field } from "./creation-options";
+import { PromptExpandButton } from "@/features/generation/components/prompt-expand-button";
 import { ImageSetResults, submitPositions } from "./image-set-results";
 
 const control = "min-w-0 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2 py-2";
@@ -65,6 +67,13 @@ export function ImageSetTool() {
         const timer = setTimeout(() => setStable(key), 350);
         return () => clearTimeout(timer);
     }, [key]);
+    useEffect(() => {
+        if (!generated || !model) return;
+        const nextResolution = resolveSupportedImageResolution(config.modelCosts, model, options.resolution);
+        if (nextResolution !== options.resolution) {
+            setOptions(previous => ({ ...previous, resolution: nextResolution }));
+        }
+    }, [generated, model, options.resolution, config.modelCosts]);
     const ready = !!settings?.enabled && !!photos.length && main >= 0 && (!generated || models.includes(model)) && stable === key && !busy && !setId;
     const quote = useQuery({ queryKey: [...historyKey, "quote", key], queryFn: () => quoteImageSet(plan), enabled: ready, retry: false, staleTime: 30000 });
     const prices = ready && !quote.error && !quote.isFetching && quote.data?.length === items.length ? quote.data : undefined;
@@ -241,12 +250,33 @@ export function ImageSetTool() {
                     <div className="flex flex-wrap items-center gap-1.5">
                         {generated && <ModelPicker config={config} capability="image" modelOptions={models} showChannel={false}
                             value={models.includes(model) ? model : ""} placeholder={models.length ? "请选择模型" : "暂无可用的图生图模型"}
-                            onChange={model => setOptions({ ...options, model })}
+                            onChange={nextModel => setOptions({
+                                ...options,
+                                model: nextModel,
+                                resolution: resolveSupportedImageResolution(config.modelCosts, nextModel, options.resolution),
+                            })}
                             className="creation-composer-model-picker min-w-0 max-w-52" />}
-                        <EcommerceImageSettings title="套图设置" value={{ quality: generated ? options.quality : undefined, resolution: options.resolution }}
+                        <EcommerceImageSettings title="套图设置" model={generated ? model : undefined} value={{ quality: generated ? options.quality : undefined, resolution: options.resolution }}
                             onChange={patch => setOptions(previous => ({ ...previous, ...patch }))} />
                     </div>
-                    {generated && <label className="block">补充要求<textarea rows={2} maxLength={1000} className={field} value={options.notes} placeholder="如浅色台面、柔和自然光" onChange={event => setOptions({ ...options, notes: event.target.value })} /></label>}
+                    {generated && (
+                        <div>
+                            <div className="flex items-center justify-between gap-2">
+                                <label htmlFor="ecommerce-image-set-notes" className="block">补充要求</label>
+                                <span className="inline-flex items-center gap-1.5 text-xs text-[var(--studio-muted)]">
+                                    <span>共 {options.notes.length} 字</span>
+                                    <PromptExpandButton
+                                        title="补充要求"
+                                        value={options.notes}
+                                        maxLength={1000}
+                                        placeholder="如浅色台面、柔和自然光"
+                                        onChange={next => setOptions({ ...options, notes: next })}
+                                    />
+                                </span>
+                            </div>
+                            <textarea id="ecommerce-image-set-notes" rows={2} maxLength={1000} className={field} value={options.notes} placeholder="如浅色台面、柔和自然光" onChange={event => setOptions({ ...options, notes: event.target.value })} />
+                        </div>
+                    )}
                     <div className="flex items-center gap-2">
                         <ModelPicker config={config} capability="text" modelOptions={config.textModels} showChannel={false}
                             value={config.textModels.includes(textModel) ? textModel : ""} onChange={setPlanner}

@@ -154,8 +154,10 @@ public class ScriptChatAgentService {
                                 Map<String, Object> suspendedQuestion = sessionOpt
                                         .map(s -> AgenticLoopRunner.parseSuspendedQuestion(s.suspendedState()))
                                         .orElse(null);
+                                ScriptDtos.ActiveAgentTurn activeTurn = agenticRunner == null
+                                        ? null : agenticRunner.getActiveTurn(userId, sessionId);
                                 return new ScriptDtos.AgentHistoryResponse(
-                                        sessionId, tuple.getT1(), tuple.getT2(), timeline, suspendedQuestion);
+                                        sessionId, tuple.getT1(), tuple.getT2(), timeline, suspendedQuestion, activeTurn);
                             })
                             .onErrorResume(error -> Mono.just(new ScriptDtos.AgentHistoryResponse("", List.of(), List.of())));
                 })

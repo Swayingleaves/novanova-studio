@@ -17,8 +17,9 @@ import { nanoid } from "nanoid";
 import { AssetCover } from "@/features/assets/components/asset-cover";
 import { useAssetStore, type ImageAsset } from "@/features/assets/stores/use-asset-store";
 import { ImageSettingsPanel } from "@/features/generation/components/image-settings-panel";
+import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { ModelPicker } from "@/features/settings/components/model-picker";
-import { useConfigStore, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { useConfigStore, useEffectiveConfig, type AiConfig } from "@/features/settings/stores/use-config-store";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { uploadImage } from "@/features/storage/services/image-storage";
 import { useCanvasTheme } from "./canvas-theme-provider";
@@ -646,7 +647,17 @@ export function StoryboardWorkspace({ open, node, composing, composingShotId, on
                                 value={assetImageSettings.model}
                                 capability="image"
                                 fullWidth
-                                onChange={(value) => setAssetImageSettings((current) => ({ ...current, model: value }))}
+                                onChange={(value) =>
+                                    setAssetImageSettings((current) => ({
+                                        ...current,
+                                        model: value,
+                                        imageResolution: resolveSupportedImageResolution(
+                                            effectiveConfig.modelCosts,
+                                            value,
+                                            current.imageResolution,
+                                        ),
+                                    }))
+                                }
                                 onMissingConfig={onMissingImageModelConfig}
                             />
                         </div>
@@ -1025,11 +1036,19 @@ function readImageAssetSource(asset: ImageAsset): string {
     return asset.data.dataUrl || asset.coverUrl;
 }
 
-function createDefaultAssetImageSettings(config: { imageModel: string; model: string; quality: string; imageResolution: string; size: string }): CanvasStoryboardAssetGenerationSettings {
+function createDefaultAssetImageSettings(config: {
+    imageModel: string;
+    model: string;
+    quality: string;
+    imageResolution: string;
+    size: string;
+    modelCosts?: AiConfig["modelCosts"];
+}): CanvasStoryboardAssetGenerationSettings {
+    const model = config.imageModel || config.model;
     return {
-        model: config.imageModel || config.model,
+        model,
         quality: config.quality || "medium",
-        imageResolution: config.imageResolution || "2K",
+        imageResolution: resolveSupportedImageResolution(config.modelCosts, model, config.imageResolution || "2K"),
         size: config.size || "1:1",
     };
 }

@@ -22,6 +22,8 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Assertions;
@@ -197,6 +199,74 @@ class ComicDramaAgenticRunnerTest {
                         && "5".equals(String.valueOf(e.resultData().get("chargedCredits")))));
     }
 
+    @Test
+    void shouldExposeActiveTurnSnapshotWhileRunningAndClearAfterCompletion() throws Exception {
+        CountDownLatch toolEntered = new CountDownLatch(1);
+        CountDownLatch releaseTool = new CountDownLatch(1);
+        AtomicInteger turn = new AtomicInteger(0);
+        Model fakeModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                int step = turn.incrementAndGet();
+                if (step == 1) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("cd-act-1")
+                            .content(List.of(toolUse("call-cd-shot", "comic_update_shot", Map.of(
+                                    "edits", List.of(Map.of(
+                                            "shotRef", "s1",
+                                            "visualDescription", "暴雨中孤身立于城楼"))))))
+                            .build());
+                }
+                return Flux.just(ChatResponse.builder()
+                        .id("cd-act-2")
+                        .content(List.of(TextBlock.builder().text("已更新镜头 s1 画面描述。").build()))
+                        .build());
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-cd-active-model";
+            }
+        };
+
+        Harness h = newHarness(fakeModel);
+        AgentSession session = defaultSession("sess-cd-active");
+        Mockito.when(h.sessionService.findSession(1L, "sess-cd-active")).thenReturn(Mono.just(session));
+        Mockito.when(h.comicDramaService.getWorkspace("proj-1")).thenReturn(Mono.just(sampleWorkspace(true)));
+        Mockito.when(h.comicDramaService.saveShot(Mockito.any()))
+                .thenReturn(Mono.defer(() -> {
+                    toolEntered.countDown();
+                    try {
+                        Assertions.assertTrue(releaseTool.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return Mono.just(sampleWorkspace(true).shots().getFirst());
+                }).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic()));
+
+        ComicDramaDtos.AgentChatRequest req = new ComicDramaDtos.AgentChatRequest(
+                "proj-1", "ep1", "shot1", List.of(),
+                "把镜头 s1 的画面描述改成暴雨中孤身立于城楼", "ch-1::deepseek");
+
+        ComicDramaDtos.AgentStreamStartResponse started = h.runner.startTurn(1L, "sess-cd-active", req).block();
+        Assertions.assertNotNull(started);
+        Assertions.assertTrue(toolEntered.await(5, TimeUnit.SECONDS));
+
+        ComicDramaDtos.ActiveAgentTurn activeTurn = h.runner.getActiveTurn(1L, "sess-cd-active");
+        Assertions.assertNotNull(activeTurn);
+        Assertions.assertEquals(started.requestId(), activeTurn.requestId());
+        Assertions.assertEquals("running", activeTurn.status());
+        Assertions.assertFalse(activeTurn.liveTimeline().isEmpty());
+        Assertions.assertNull(h.runner.getActiveTurn(2L, "sess-cd-active"));
+
+        releaseTool.countDown();
+        long deadline = System.currentTimeMillis() + 5000;
+        while (h.runner.getActiveTurn(1L, "sess-cd-active") != null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        Assertions.assertNull(h.runner.getActiveTurn(1L, "sess-cd-active"));
+    }
+
     private Harness newHarness(Model fakeModel) {
         AgentScopeModelFactory modelFactory = Mockito.mock(AgentScopeModelFactory.class);
         SkillPromptAssembler skillAssembler = Mockito.mock(SkillPromptAssembler.class);
@@ -251,7 +321,7 @@ class ComicDramaAgenticRunnerTest {
         ComicDramaAgenticRunner runner = new ComicDramaAgenticRunner(
                 modelFactory, skillAssembler, sessionService, eventEmitter, execRegistry,
                 loopRunner, repo, cdService);
-        return new Harness(runner, cdService, events, suspendedRef, timelineRef);
+        return new Harness(runner, sessionService, cdService, events, suspendedRef, timelineRef);
     }
 
     private ComicDramaDtos.Workspace sampleWorkspace(boolean readyAsset) {
@@ -292,6 +362,7 @@ class ComicDramaAgenticRunnerTest {
 
     private record Harness(
             ComicDramaAgenticRunner runner,
+            AgentSessionService sessionService,
             ComicDramaService comicDramaService,
             List<AgentEvent> events,
             AtomicReference<String> suspendedRef,

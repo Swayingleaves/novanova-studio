@@ -7,17 +7,30 @@ import { translateMessage } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useMemo, useState } from "react";
-import { App, Button, Card, Checkbox, Drawer, Empty, Form, Image, Input, Modal, Radio, Select, Skeleton, Space, Tabs, Tag } from "antd";
-import { Bot, Check, Copy, ExternalLink, ImagePlus, Layers, Plus, RefreshCw, Sparkles, Trash2, User, Video, X } from "lucide-react";
+import { App, Button, Card, Checkbox, Drawer, Empty, Form, Image, Input, Modal, Radio, Select, Skeleton, Space, Tabs, Tag, Tooltip } from "antd";
+import { Bot, Check, Copy, Download, ExternalLink, ImagePlus, Layers, Loader2, Plus, RefreshCw, Sparkles, Trash2, User, Video, X } from "lucide-react";
+import { saveAs } from "file-saver";
 
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
-import { estimateComicDramaGeneration, listComicDramaAssetVersions, readComicDramaMediaUrl } from "@/services/api/comic-drama";
-import { IMAGE_RESOLUTIONS } from "@/features/generation/lib/image-size-mappings";
+import { estimateComicDramaGeneration, listComicDramaAssetVersions } from "@/services/api/comic-drama";
+import { availableImageResolutions, resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
+import { downloadMedia, resolveMediaBlob } from "@/features/storage/services/media-download";
+import { applyAiWatermark } from "@/features/watermark/lib/apply-watermark";
+import { useWatermarkStore } from "@/features/watermark/stores/use-watermark-store";
+import { createZip } from "@/shared/lib/zip";
 import { AssetFormDrawer } from "./asset-form-drawer";
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
 import { assetImageShapeHint, defaultAssetGenSize, getAssetGenSizeOptions } from "../lib/asset-image-options";
-import { readAssetVersionReferenceImageUrl } from "../lib/shot-reference-images";
+import {
+    buildAssetImageFileName,
+    collectDownloadableAssetImages,
+    dedupeZipEntryName,
+    resolveAssetPrimaryImage,
+    resolveAssetVersionImageSource,
+    sanitizeFileNameSegment,
+    type DownloadableAssetImage,
+} from "../lib/asset-image-download";
 import {
     loadAssetImageLastUsedSettings,
     readAssetImageLastUsedSettingsCache,
@@ -68,10 +81,7 @@ function ThumbSkeleton() {
 
 /** 读取某个资产版本已生成图片或手动上传参考图的预览地址。 */
 function resolveVersionImageUrl(version: ComicDramaAssetVersion, media: ComicDramaMediaResult[]): string {
-    const matched = media.find((item) => item.targetType === "assetVersion" && item.targetId === version.id
-        && (item.status === "completed" || item.status === "needsUpdate"));
-    const generatedUrl = matched ? readComicDramaMediaUrl(matched.resultData) : "";
-    return generatedUrl || readAssetVersionReferenceImageUrl(version);
+    return resolveAssetVersionImageSource(version, media)?.url || "";
 }
 
 /** 读取某个资产名下最新一张已完成生成或上传的图片地址。 */
@@ -183,6 +193,9 @@ export function StageAssets() {
     const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
     const [batchModalOpen, setBatchModalOpen] = useState(false);
     const [quickBatchType, setQuickBatchType] = useState<ComicDramaAssetType | null>(null);
+    // 资产图下载状态（放在所有早期 return 之前，保证 Hook 顺序稳定）
+    const [downloadingVersionIds, setDownloadingVersionIds] = useState<string[]>([]);
+    const [batchDownloading, setBatchDownloading] = useState(false);
     const assets = useMemo(() => workspace?.assets || [], [workspace]);
     const mediaList = useMemo(() => workspace?.media || [], [workspace]);
     const shots = workspace?.shots;
@@ -357,11 +370,18 @@ export function StageAssets() {
             return;
         }
         const lastUsed = readAssetImageLastUsedSettingsCache();
+        const nextModel = lastUsed.model && config.imageModels.includes(lastUsed.model) ? lastUsed.model : config.imageModel || "";
         setTargetAsset(asset);
         setTargetVersion(version);
-        setGenModel(lastUsed.model && config.imageModels.includes(lastUsed.model) ? lastUsed.model : config.imageModel || "");
+        setGenModel(nextModel);
         setGenQuality(lastUsed.quality || config.quality || "medium");
-        setGenResolution(lastUsed.resolution || config.imageResolution || "2K");
+        setGenResolution(
+            resolveSupportedImageResolution(
+                config.modelCosts,
+                nextModel,
+                lastUsed.resolution || config.imageResolution || "2K",
+            ),
+        );
         setGenSize(lastUsed.sizeByCategory?.[asset.assetType] || defaultAssetGenSize([asset.assetType], workspace.settings.aspectRatio));
         setEstimatedCredits(null);
         setUseReferenceAssets(false);
@@ -441,6 +461,100 @@ export function StageAssets() {
     };
 
     const selectedAssets = assets.filter((asset) => selectedAssetIds.includes(asset.id));
+    const selectedDownloadableImages = collectDownloadableAssetImages(selectedAssets, versionsByAsset, mediaList);
+    const filteredDownloadableImages = collectDownloadableAssetImages(filteredAssets, versionsByAsset, mediaList);
+    const batchDownloadTargets = selectedAssetIds.length > 0 ? selectedDownloadableImages : filteredDownloadableImages;
+
+    /** 下载单个资产版本的图片（优先使用存储键走后端代理并遵循全局水印设置）。 */
+    const handleDownloadAssetImage = async (entry: DownloadableAssetImage) => {
+        if (downloadingVersionIds.includes(entry.version.id)) return;
+        setDownloadingVersionIds((current) => [...current, entry.version.id]);
+        try {
+            const fileName = buildAssetImageFileName(
+                entry.asset.name,
+                entry.version.versionName,
+                entry.source.mimeType,
+                entry.source.url,
+            );
+            await downloadMedia(
+                {
+                    storageKey: entry.source.storageKey,
+                    dataUrl: entry.source.url.startsWith("data:") ? entry.source.url : undefined,
+                    url: entry.source.url,
+                },
+                fileName,
+            );
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "资产图片下载失败");
+        } finally {
+            setDownloadingVersionIds((current) => current.filter((id) => id !== entry.version.id));
+        }
+    };
+
+    /** 批量下载已选或当前筛选下已生成的资产图，多于 1 张时打包为 ZIP。 */
+    const handleBatchDownloadAssets = async () => {
+        if (batchDownloading) return;
+        if (batchDownloadTargets.length === 0) {
+            message.info("当前没有可下载的已生成资产图");
+            return;
+        }
+        if (batchDownloadTargets.length === 1) {
+            await handleDownloadAssetImage(batchDownloadTargets[0]);
+            return;
+        }
+        setBatchDownloading(true);
+        try {
+            const watermarkSettings = await useWatermarkStore.getState().requestChoice();
+            const typeConfig = getAssetTypeConfig(translate);
+            const usedNames = new Set<string>();
+            const files: Array<{ name: string; data: Blob }> = [];
+            let failedCount = 0;
+
+            for (const entry of batchDownloadTargets) {
+                try {
+                    const blob = await resolveMediaBlob({
+                        storageKey: entry.source.storageKey,
+                        dataUrl: entry.source.url.startsWith("data:") ? entry.source.url : undefined,
+                        url: entry.source.url,
+                    });
+                    const data = watermarkSettings.removeWatermark ? blob : await applyAiWatermark(blob);
+                    const typeLabel = sanitizeFileNameSegment(
+                        typeConfig[entry.asset.assetType]?.label || entry.asset.assetType,
+                        entry.asset.assetType,
+                    );
+                    const fileName = buildAssetImageFileName(
+                        entry.asset.name,
+                        entry.version.versionName,
+                        data.type || entry.source.mimeType,
+                        entry.source.url,
+                    );
+                    files.push({
+                        name: dedupeZipEntryName(`${typeLabel}/${fileName}`, usedNames),
+                        data,
+                    });
+                } catch {
+                    failedCount += 1;
+                }
+            }
+
+            if (files.length === 0) {
+                message.error("资产图片下载失败");
+                return;
+            }
+            const archive = await createZip(files);
+            const projectPrefix = sanitizeFileNameSegment(workspace.scriptProject.overview.title || "漫剧", "漫剧");
+            saveAs(archive, `${projectPrefix}-视觉资产.zip`);
+            if (failedCount > 0) {
+                message.warning(`已打包下载 ${files.length} 张资产图，${failedCount} 张下载失败`);
+            } else {
+                message.success(`已打包下载 ${files.length} 张资产图`);
+            }
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "批量下载资产图失败");
+        } finally {
+            setBatchDownloading(false);
+        }
+    };
     // 批量生成统一以各资产的最新版本为目标；没有版本的资产会被跳过
     const latestVersions = selectedAssets
         .map((asset) => versionsByAsset[asset.id]?.[0])
@@ -575,6 +689,16 @@ export function StageAssets() {
                     <span className="text-xs text-[var(--studio-muted)]">{translate("comicDrama.countItemsSelected_380fef", { value0: selectedAssetIds.length })}</span>
                     <div className="ml-auto flex flex-wrap items-center gap-2">
                         <Button
+                            icon={<Download className="size-3.5" />}
+                            loading={batchDownloading}
+                            disabled={batchDownloadTargets.length === 0}
+                            onClick={() => void handleBatchDownloadAssets()}
+                        >
+                            {selectedAssetIds.length > 0
+                                ? `批量下载 (${selectedDownloadableImages.length})`
+                                : `全部下载 (${filteredDownloadableImages.length})`}
+                        </Button>
+                        <Button
                             icon={<Sparkles className="size-3.5" />}
                             disabled={!assets.some((a) => a.assetType === "character")}
                             onClick={() => openCategoryBatchGen("character")}
@@ -610,7 +734,9 @@ export function StageAssets() {
                     {filteredAssets.map((asset) => {
                         const typeInfo = getAssetTypeConfig(translate)[asset.assetType] || getAssetTypeConfig(translate).character;
                         const versions = versionsByAsset[asset.id] || [];
-                        const assetImageUrl = resolveAssetImageUrl(versions, mediaList);
+                        const primaryImage = resolveAssetPrimaryImage(asset, versions, mediaList);
+                        const assetImageUrl = primaryImage?.source.url || "";
+                        const cardDownloading = primaryImage ? downloadingVersionIds.includes(primaryImage.version.id) : false;
                         // 该资产任一版本正在生成时按钮保持 loading，任务结束后才能再次发起
                         const imageGenerating = assetHasRunningImage(versions, mediaList);
                         const shotCount = shotReferenceCounts.get(asset.id) ?? 0;
@@ -622,17 +748,39 @@ export function StageAssets() {
                                 className={`flex flex-col justify-between rounded-xl border bg-[var(--studio-panel-solid)] p-4 shadow-sm transition-all hover:border-[var(--studio-line-strong)] ${highlightAssetId === asset.id ? "border-[var(--studio-action)] ring-2 ring-[var(--studio-action)]" : "border-[var(--studio-line)]"}`}
                             >
                                 <div className="flex flex-col gap-3">
-                                    <div className="aspect-[4/3] w-full overflow-hidden rounded-lg">
+                                    <div className="relative aspect-[4/3] w-full overflow-hidden rounded-lg">
                                         {!versionsLoaded ? (
                                             <ThumbSkeleton />
                                         ) : assetImageUrl ? (
-                                            <Image
-                                                src={assetImageUrl}
-                                                alt={asset.name}
-                                                className="size-full object-cover"
-                                                classNames={{ root: "size-full" }}
-                                                placeholder={<ThumbSkeleton />}
-                                            />
+                                            <>
+                                                <Image
+                                                    src={assetImageUrl}
+                                                    alt={asset.name}
+                                                    className="size-full object-cover"
+                                                    classNames={{ root: "size-full" }}
+                                                    placeholder={<ThumbSkeleton />}
+                                                />
+                                                {primaryImage ? (
+                                                    <Tooltip title="下载资产图">
+                                                        <button
+                                                            type="button"
+                                                            aria-label={`下载 ${asset.name} 资产图`}
+                                                            disabled={cardDownloading}
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                void handleDownloadAssetImage(primaryImage);
+                                                            }}
+                                                            className="absolute right-2 top-2 z-10 flex size-7 cursor-pointer items-center justify-center rounded-md bg-black/60 text-white! backdrop-blur-xs transition-colors hover:bg-black/80 disabled:cursor-wait disabled:opacity-70"
+                                                        >
+                                                            {cardDownloading ? (
+                                                                <Loader2 className="size-3.5 animate-spin" />
+                                                            ) : (
+                                                                <Download className="size-3.5" />
+                                                            )}
+                                                        </button>
+                                                    </Tooltip>
+                                                ) : null}
+                                            </>
                                         ) : (
                                             <div className="flex size-full items-center justify-center rounded-lg border border-dashed border-[var(--studio-line)] text-[var(--studio-faint)]">
                                                 <ImagePlus className="size-6" />
@@ -750,8 +898,10 @@ export function StageAssets() {
                                 />
                             ) : (
                                 activeVersions.map((version) => {
-                                    const versionImageUrl = resolveVersionImageUrl(version, mediaList);
+                                    const versionImageSource = resolveAssetVersionImageSource(version, mediaList);
+                                    const versionImageUrl = versionImageSource?.url || "";
                                     const versionGenerating = versionHasRunningImage(version.id, mediaList);
+                                    const versionDownloading = downloadingVersionIds.includes(version.id);
 
                                     return (
                                         <div
@@ -786,14 +936,30 @@ export function StageAssets() {
                                                     </p>
                                                 </div>
                                             </div>
-                                            <Button
-                                                size="small"
-                                                type="primary"
-                                                icon={<Sparkles className="size-3.5" />}
-                                                loading={versionGenerating}
-                                                onClick={() => openAssetImageGen(activeAssetForVersions, version)}
-                                            >
-                                                {translate("comicDrama.generateAssetImageWithAi")}</Button>
+                                            <div className="flex shrink-0 items-center gap-2">
+                                                {versionImageSource ? (
+                                                    <Button
+                                                        size="small"
+                                                        icon={<Download className="size-3.5" />}
+                                                        loading={versionDownloading}
+                                                        onClick={() => void handleDownloadAssetImage({
+                                                            asset: activeAssetForVersions,
+                                                            version,
+                                                            source: versionImageSource,
+                                                        })}
+                                                    >
+                                                        下载
+                                                    </Button>
+                                                ) : null}
+                                                <Button
+                                                    size="small"
+                                                    type="primary"
+                                                    icon={<Sparkles className="size-3.5" />}
+                                                    loading={versionGenerating}
+                                                    onClick={() => openAssetImageGen(activeAssetForVersions, version)}
+                                                >
+                                                    {translate("comicDrama.generateAssetImageWithAi")}</Button>
+                                            </div>
                                         </div>
                                     );
                                 })
@@ -829,7 +995,13 @@ export function StageAssets() {
                                     value={genModel}
                                     onChange={(val) => {
                                         setGenModel(val);
-                                        rememberSingleAssetSettings({ model: val });
+                                        const nextResolution = resolveSupportedImageResolution(config.modelCosts, val, genResolution);
+                                        if (nextResolution !== genResolution) {
+                                            setGenResolution(nextResolution);
+                                            rememberSingleAssetSettings({ model: val, resolution: nextResolution });
+                                        } else {
+                                            rememberSingleAssetSettings({ model: val });
+                                        }
                                     }}
                                     fullWidth
                                 />
@@ -862,7 +1034,7 @@ export function StageAssets() {
                                         setGenResolution(val);
                                         rememberSingleAssetSettings({ resolution: val });
                                     }}
-                                    options={IMAGE_RESOLUTIONS.map((value) => ({ value, label: value }))}
+                                    options={availableImageResolutions(config.modelCosts, genModel).map((value) => ({ value, label: value }))}
                                 />
                             </div>
                             <div>

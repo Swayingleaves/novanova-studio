@@ -13,10 +13,11 @@ import type { ProductImageInput } from "@/services/api/ecommerce";
 type Settings = Partial<Pick<ProductImageInput, "size" | "quality" | "resolution" | "count">>;
 
 /** 套图每张独立设置比例，整套共用画质和分辨率。仅展示当前可编辑的参数。 */
-export function EcommerceImageSettings({ value, onChange, title = "图片设置" }: {
+export function EcommerceImageSettings({ value, onChange, title = "图片设置", model }: {
     value: Settings;
     onChange: (patch: Settings) => void;
     title?: string;
+    model?: string;
 }) {
     const [open, setOpen] = useState(false);
     const theme = useThemeStore(state => canvasThemes[state.resolvedTheme]);
@@ -32,6 +33,7 @@ export function EcommerceImageSettings({ value, onChange, title = "图片设置"
         </Tooltip>
         {open && <CreationSettingsModal open title={title} onClose={() => setOpen(false)}>
             <ImageSettingsPanel theme={theme} showTitle={false} className="space-y-4"
+                model={model}
                 config={{ size, quality, imageResolution: resolution, count: count?.toString() }}
                 showQuality={!!quality} showResolution={!!resolution} showRatio={!!size} showCount={!!count}
                 countPresets={[1, 2, 3, 4]}

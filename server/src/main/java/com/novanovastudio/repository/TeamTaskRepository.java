@@ -18,7 +18,8 @@ import reactor.core.publisher.Mono;
 public class TeamTaskRepository {
     /** 已实现异步执行的业务表。 */
     private static final Set<String> TABLES = Set.of("ai_generation_tasks", "story_bible_analysis_jobs",
-            "novel_adaptation_jobs", "script_source_import_tasks", "video_composition_tasks", "agent_session", "creation_agent_request");
+            "novel_adaptation_jobs", "script_source_import_tasks", "video_composition_tasks", "agent_session",
+            "creation_agent_request", "viral_clone_jobs");
     /** 统一结果映射。 */
     private final TeamRepository repository;
 
@@ -42,7 +43,7 @@ public class TeamTaskRepository {
         if (!TABLES.contains(table)) return Mono.error(new IllegalArgumentException("不支持的团队任务类型"));
         String selection = "script_source_import_tasks".equals(table)
                 ? "SELECT tasks.team_id, documents.user_id FROM script_source_import_tasks tasks JOIN script_source_documents documents ON documents.id = tasks.document_id WHERE tasks.id = :id"
-                : "SELECT team_id, user_id" + (Set.of("ai_generation_tasks", "video_composition_tasks", "creation_agent_request").contains(table) ? ", storage_id_snapshot" : "") + " FROM " + table + " WHERE id = :id";
+                : "SELECT team_id, user_id" + (Set.of("ai_generation_tasks", "video_composition_tasks", "creation_agent_request", "viral_clone_jobs").contains(table) ? ", storage_id_snapshot" : "") + " FROM " + table + " WHERE id = :id";
         return repository.query(selection, Map.of("id", taskId)).singleOrEmpty();
     }
 }

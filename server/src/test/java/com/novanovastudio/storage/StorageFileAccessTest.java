@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.Map;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.http.ContentDisposition;
 import org.springframework.web.util.UriComponentsBuilder;
 
 /**
@@ -43,14 +44,22 @@ class StorageFileAccessTest {
             assertEquals(Long.toString(expiry.getEpochSecond()), parameters.getFirst("e"));
             assertTrue(parameters.containsKey("token"));
             assertEquals("中文 图片.png", URLDecoder.decode(parameters.getFirst("attname"), StandardCharsets.UTF_8));
-        } else {
-            assertTrue(URLDecoder.decode(parameters.getFirst("response-content-disposition"), StandardCharsets.UTF_8).startsWith("attachment;"));
+            return;
+        }
+        var disposition = ContentDisposition.parse(URLDecoder.decode(parameters.getFirst("response-content-disposition"), StandardCharsets.UTF_8));
+        assertEquals("attachment", disposition.getType());
+        assertEquals("中文 图片.png", disposition.getFilename());
+        if (provider.equals("tencentCos")) {
             assertEquals("image/png", URLDecoder.decode(parameters.getFirst("response-content-type"), StandardCharsets.UTF_8));
-            var signature = provider.equals("tencentCos") && parameters.containsKey("sign")
+            var signature = parameters.containsKey("sign")
                     ? UriComponentsBuilder.fromUriString("https://example.com/?" + URLDecoder.decode(parameters.getFirst("sign"), StandardCharsets.UTF_8)).build().getQueryParams() : parameters;
-            assertTrue(provider.equals("tencentCos") ? signature.containsKey("q-signature") : parameters.containsKey("x-oss-signature"), parameters.toString());
-            if (provider.equals("tencentCos")) assertTrue(URLDecoder.decode(signature.getFirst("q-sign-time"), StandardCharsets.UTF_8).endsWith(";" + expiry.getEpochSecond()));
-            else assertTrue(Long.parseLong(parameters.getFirst("x-oss-expires")) >= 295 && Long.parseLong(parameters.getFirst("x-oss-expires")) <= 300);
+            assertTrue(signature.containsKey("q-signature"));
+            assertTrue(URLDecoder.decode(signature.getFirst("q-sign-time"), StandardCharsets.UTF_8).endsWith(";" + expiry.getEpochSecond()));
+        } else {
+            assertFalse(parameters.containsKey("response-content-type"));
+            assertTrue(parameters.containsKey("x-oss-signature"));
+            long expires = Long.parseLong(parameters.getFirst("x-oss-expires"));
+            assertTrue(expires >= 295 && expires <= 300);
         }
     }
 }

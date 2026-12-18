@@ -164,3 +164,138 @@ test("历史任务所用模型已下线时回退系统默认模型，新建视�
         videoAudio: "true",
     });
 });
+
+test("图片模型仅配置部分清晰度价格时，新建与恢复会话自动校准为支持的清晰度", () => {
+    const config: AiConfig = {
+        ...createTestConfig(),
+        modelCosts: [
+            {
+                model: "1::img-default",
+                taskType: "image",
+                credits: "1",
+                unit: "generation",
+                resolutionPrices: { "1K": "1", "4K": "3" },
+            },
+        ],
+    };
+
+    assert.equal(resolveDefaultImageConversationSettings(config).imageResolution, "1K");
+
+    const restored = resolveImageConversationSettings(
+        [
+            {
+                results: [{ id: "r1" }],
+                config: { imageModel: "1::img-default", quality: "medium", imageResolution: "2K", size: "1:1", count: "1" },
+            },
+        ],
+        config,
+    );
+    assert.equal(restored.imageResolution, "1K");
+});
+
+test("末尾存在空配置澄清轮次时跳过空对象并恢复上一个有效生成轮次参数", () => {
+    const config = createTestConfig();
+    const restoredImage = resolveImageConversationSettings(
+        [
+            {
+                results: [{ id: "r1" }],
+                config: { imageModel: "2::img-pro", quality: "high", imageResolution: "4K", size: "3:4", count: "1" },
+            },
+            {
+                results: [{ id: "r-empty" }],
+                config: {},
+            },
+            {
+                results: [],
+                config: {},
+            },
+        ],
+        config,
+    );
+    assert.deepEqual(restoredImage, {
+        imageModel: "2::img-pro",
+        quality: "high",
+        imageResolution: "4K",
+        size: "3:4",
+        count: "1",
+    });
+
+    const restoredVideo = resolveVideoConversationSettings(
+        [
+            {
+                result: { id: "v1" },
+                config: {
+                    videoModel: "2::vid-pro",
+                    videoGenerationMode: "reference-to-video",
+                    vquality: "1080p",
+                    size: "9:16",
+                    videoSeconds: "8",
+                },
+            },
+            {
+                result: { id: "v-empty" },
+                config: {},
+            },
+            {
+                config: {},
+            },
+        ],
+        config,
+    );
+    assert.deepEqual(restoredVideo, {
+        videoModel: "2::vid-pro",
+        videoGenerationMode: "reference-to-video",
+        vquality: "1080p",
+        size: "9:16",
+        videoSeconds: "8",
+        videoWatermark: "false",
+        videoAudio: "true",
+    });
+});
+
+test("视频恢复支持 video-upscale 模式、后端 watermark 字段与大写分辨率归一化", () => {
+    const base = createTestConfig();
+    const config: AiConfig = {
+        ...base,
+        videoModelBillingConfigurations: [
+            base.videoModelBillingConfigurations[0],
+            {
+                ...base.videoModelBillingConfigurations[1],
+                capabilities: ["text-to-video", "image-to-video", "reference-to-video", "video-upscale"],
+                videoBillingConfiguration: {
+                    ...base.videoModelBillingConfigurations[1].videoBillingConfiguration!,
+                    modePrices: {
+                        ...base.videoModelBillingConfigurations[1].videoBillingConfiguration!.modePrices,
+                        "video-upscale": { "1080p": 12 },
+                    },
+                },
+            },
+        ],
+    };
+    const restored = resolveVideoConversationSettings(
+        [
+            {
+                result: { id: "v1" },
+                config: {
+                    model: "2::vid-pro",
+                    videoGenerationMode: "video-upscale",
+                    resolution: "1080P",
+                    size: "9:16",
+                    seconds: "6",
+                    watermark: true,
+                },
+            },
+        ],
+        config,
+    );
+
+    assert.deepEqual(restored, {
+        videoModel: "2::vid-pro",
+        videoGenerationMode: "video-upscale",
+        vquality: "1080p",
+        size: "9:16",
+        videoSeconds: "6",
+        videoWatermark: "true",
+        videoAudio: "true",
+    });
+});

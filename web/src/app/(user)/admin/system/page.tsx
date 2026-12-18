@@ -15,9 +15,9 @@ import { type Key, type ReactNode, useCallback, useEffect, useMemo, useRef, useS
 import dynamic from "next/dynamic";
 import dayjs, { type Dayjs } from "dayjs";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, App, Button, Checkbox, DatePicker, Drawer, Empty, Form, Image as AntdImage, Input, InputNumber, Modal, Pagination, Segmented, Select, Skeleton, Space, Table, Tabs, Tag, Tooltip } from "antd";
+import { Alert, App, Button, Checkbox, DatePicker, Drawer, Dropdown, Empty, Form, Grid, Image as AntdImage, Input, InputNumber, Modal, Pagination, Segmented, Select, Skeleton, Space, Table, Tabs, Tag, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { Activity, Bell, BookText, Check, ChevronDown, ClipboardCheck, Coins, Edit, HardDrive, Image as ImageIcon, LayoutTemplate, Mail, Menu as MenuIcon, Palette, PanelLeft, Plus, Power, Search, Send, Settings2, ShieldCheck, Sparkles, Tags, Ticket, Trash2, Upload, UserRound, UsersRound, Video, Wallet, X } from "lucide-react";
+import { Activity, Bell, BookText, Check, ChevronDown, ClipboardCheck, Coins, Edit, Flame, HardDrive, Image as ImageIcon, LayoutTemplate, Mail, Menu as MenuIcon, Palette, PanelLeft, Plus, Power, Search, Send, Settings2, ShieldCheck, Sparkles, Tags, Ticket, Trash2, Upload, UserRound, UsersRound, Video, Wallet, X } from "lucide-react";
 
 import {
     adjustServerUserCredits,
@@ -88,6 +88,7 @@ import { ModelPicker } from "@/features/settings/components/model-picker";
 import { modelOptionLabel, selectableModelsByCapability, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { adminCreditFilterKey, adminCreditUserLabel } from "./admin-credit-utils";
 import { AdminUserLabel } from "./components/admin-user-label";
+import { UserDetailModal } from "./components/user-detail-modal";
 import { TeamContentScope } from "./components/team-content-scope";
 import { TeamManagement, CurrentTeamManagement } from "./components/team-management";
 import { ModelConfigTextArea } from "./components/model-config-textarea";
@@ -97,6 +98,7 @@ import type { SkillMode, SkillType } from "@/services/api/server";
 import { SKILL_PROMPT_ACTIONS } from "@/features/skill-market/lib/skill-prompt-actions";
 import { SystemConfiguration, type ConfigurationTabKey, type SystemConfigurationHandle } from "./components/system-configuration";
 import { EcommerceManagement } from "./components/ecommerce-management";
+import { ViralCloneManagement } from "./components/viral-clone-management";
 import { NavigationMenuManagement } from "./components/navigation-menu-management";
 import { OAuthClientManagement } from "./components/oauth-client-management";
 import { OAuthIntegrationManagement } from "./components/oauth-integration-management";
@@ -195,6 +197,7 @@ export default function AdminSystemPage() {
             ],
         },
         ...(!team ? [{ key: "ecommerce", label: translate("common.ecommerce"), icon: <PanelLeft className="size-4" />, tab: "ecommerce" }] : []),
+        ...(!team ? [{ key: "viralClone", label: translate("common.viralClone"), icon: <Flame className="size-4" />, tab: "viralClone" }] : []),
         ...(!team ? [{ key: "navigationMenus", label: translate("administration.menuManagement"), icon: <PanelLeft className="size-4" />, tab: "navigationMenus" }] : []),
         ...(!team ? [{ key: "identityAuth", label: translate("administration.identityAuthentication"), icon: <ShieldCheck className="size-4" />, leaves: [
             { key: "identityAuth:oauth", label: translate("administration.oauthIntegration"), tab: "identityAuth", sub: "oauth" },
@@ -221,6 +224,7 @@ export default function AdminSystemPage() {
     const tabItems = [
         { key: "configuration", label: translate("appShell.configurationPreferences"), children: <SystemConfiguration ref={systemConfigRef} activeTab={configurationTabKey} onTabChange={setConfigurationTabKey} /> },
         ...(!team ? [{ key: "ecommerce", label: translate("common.ecommerce"), children: <EcommerceManagement /> }] : []),
+        ...(!team ? [{ key: "viralClone", label: translate("common.viralClone"), children: <ViralCloneManagement /> }] : []),
         ...(!team ? [{ key: "navigationMenus", label: translate("administration.menuManagement"), children: <NavigationMenuManagement /> }] : []),
         ...(!team ? [{ key: "identityAuth", label: translate("administration.identityAuthentication"), children: <Tabs
             activeKey={identityAuthTabKey}
@@ -818,11 +822,13 @@ function AdminChartPanel({ title, loading, empty, emptyText, extra, className, c
 }
 
 function UserManagement() {
+    const screens = Grid.useBreakpoint();
     const [filterTeamId, setFilterTeamId] = useState<number | undefined>();
     const teamsQuery = useQuery({ queryKey: ["adminTeams"], queryFn: listTeams });
     const translate = useTranslation();
     const { message, modal } = App.useApp();
     const [users, setUsers] = useState<ServerUserProfile[]>([]);
+    const [detailUserId, setDetailUserId] = useState<number | null>(null);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
     const [loading, setLoading] = useState(false);
@@ -1075,19 +1081,27 @@ function UserManagement() {
         },
         {
             title: translate("administration.actions"),
-            width: 370,
+            width: 316,
+            fixed: screens.md ? "end" : false,
+            onCell: () => ({ style: { backgroundColor: "var(--studio-surface)" } }),
             render: (_, user) => (
                 <Space size="small">
-                    <Button onClick={() => openRemarkEditor(user)}>{translate("administration.userRemark")}</Button>
+                    <Button onClick={() => setDetailUserId(user.id)}>{translate("administration.details")}</Button>
                     <Button onClick={() => openCreditAdjustment(user)}>{translate("administration.adjustCredits")}</Button>
-                    {user.canResetPassword ? <Button onClick={() => setPasswordTarget(user)}>{translate("administration.resetPassword")}</Button> : null}
-                    {user.passwordLockedUntil && new Date(user.passwordLockedUntil).getTime() > Date.now() ? <Button onClick={() => unlockPassword(user)}>{translate("administration.unlock")}</Button> : null}
-                    {user.status === 1 ? (
-                        <Button danger onClick={() => void updateStatus(user, 0)}>
-                            {translate("administration.disable")}</Button>
-                    ) : (
-                        <Button onClick={() => void updateStatus(user, 1)}>{translate("administration.enable")}</Button>
-                    )}
+                    <Dropdown
+                        trigger={["click"]}
+                        menu={{ items: [
+                            { key: "remark", label: translate("administration.userRemark"), onClick: () => openRemarkEditor(user) },
+                            user.canResetPassword ? { key: "resetPassword", label: translate("administration.resetPassword"), onClick: () => setPasswordTarget(user) } : null,
+                            user.passwordLockedUntil && new Date(user.passwordLockedUntil).getTime() > Date.now()
+                                ? { key: "unlock", label: translate("administration.unlock"), onClick: () => unlockPassword(user) } : null,
+                            { type: "divider" },
+                            { key: "status", danger: user.status === 1, label: user.status === 1 ? translate("administration.disable") : translate("administration.enable"),
+                                onClick: () => void updateStatus(user, user.status === 1 ? 0 : 1) },
+                        ] }}
+                    >
+                        <Button>{translate("administration.moreActions")}<ChevronDown className="size-3.5" /></Button>
+                    </Dropdown>
                 </Space>
             ),
         },
@@ -1142,8 +1156,8 @@ function UserManagement() {
             >
                 <UserTrendChart points={trendQuery.data?.points || []} ariaLabel={translate("administration.userTrendChart")} />
             </AdminChartPanel>
-            <div className="mb-4 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
+            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-auto flex-wrap items-center gap-3 sm:flex-1">
                     <Select className="w-48" allowClear placeholder="全部团队用户" value={filterTeamId} options={(teamsQuery.data || []).map((team) => ({ value: team.id, label: team.name }))} onChange={(value) => { setFilterTeamId(value); setPage(1); }} />
                     <Input.Search
                         placeholder={translate("administration.searchDisplayNameUsernameOrEmail")}
@@ -1159,7 +1173,7 @@ function UserManagement() {
                         value={userIdKeyword}
                         onChange={(e) => setUserIdKeyword(e.target.value)}
                         onSearch={handleSearch}
-                        className="w-32"
+                        className="w-40!"
                         inputMode="numeric"
                         prefix={<Search className="size-3.5 text-[var(--studio-faint)]" />}
                         allowClear
@@ -1218,11 +1232,12 @@ function UserManagement() {
                 <Button type="primary" icon={<Plus className="size-4" />} onClick={() => setCreateUserOpen(true)}>
                     {translate("administration.addUser")}</Button>
             </div>
-            <Table rowKey="id" columns={columns} dataSource={users} loading={loading} pagination={false} />
+            <Table rowKey="id" columns={columns} dataSource={users} loading={loading} pagination={false} scroll={{ x: 1_420 }} />
             <div className="mt-4 flex justify-end">
                 <Pagination current={page} pageSize={PAGE_SIZE} total={total} showSizeChanger={false} onChange={setPage} />
             </div>
 
+            {detailUserId !== null && <UserDetailModal userId={detailUserId} onClose={() => setDetailUserId(null)} />}
             <ResetAccountPasswordModal target={passwordTarget ? { userId: passwordTarget.id, username: passwordTarget.username } : null} onClose={() => setPasswordTarget(null)} onReset={() => loadUsers(page)} />
             <Modal title={translate("administration.addUser")} open={createUserOpen} onOk={handleCreateUser} onCancel={() => setCreateUserOpen(false)} okText={translate("administration.create")} cancelText={translate("administration.cancel")}>
                 <div className="flex flex-col gap-4">

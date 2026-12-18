@@ -3,10 +3,12 @@ package com.novanovastudio.repository;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.common.SystemMessage;
+import com.novanovastudio.dto.UserDtos;
 import org.springframework.dao.DuplicateKeyException;
 import com.novanovastudio.entity.EmailVerificationCode;
 import com.novanovastudio.entity.PasswordResetToken;
 import com.novanovastudio.entity.User;
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -56,6 +58,43 @@ public class UserRepository {
         return databaseClient.sql(USER_BALANCE_QUERY + " WHERE users.id = :id")
                 .bind("id", id)
                 .map((row, metadata) -> RowMappers.user(row))
+                .one();
+    }
+
+    /**
+     * 按指定用户汇总个人钱包、邀请注册和各空间成功生成的任务。
+     *
+     * @param userId 用户标识
+     * @return 用户累计统计，无记录的项目为零
+     */
+    public Mono<UserDtos.UserDetailStatistics> getUserDetailStatistics(Long userId) {
+        // 各表独立聚合成一行，避免多笔订单和多条任务关联后重复计费或计数。
+        return databaseClient.sql("""
+                SELECT payments.*, tasks.*,
+                       (SELECT COALESCE(-SUM(change_amount), 0) FROM user_credit_transactions
+                        WHERE user_id = :userId AND wallet_team_id = 0
+                          AND transaction_type IN (%s)) AS consumed_credits,
+                       (SELECT COUNT(*) FROM users WHERE invited_by_user_id = :userId) AS invited_user_count
+                FROM (
+                    SELECT COALESCE(SUM(price_amount) FILTER (WHERE product_type = 'credit'), 0) AS recharge_amount,
+                           COALESCE(SUM(price_amount) FILTER (WHERE product_type = 'image_pass'), 0) AS image_pass_amount,
+                           COALESCE(SUM(price_amount), 0) AS total_paid_amount
+                    FROM credit_purchase_orders
+                    WHERE user_id = :userId AND wallet_team_id = 0 AND status = 'paid'
+                ) payments
+                CROSS JOIN (
+                    SELECT COUNT(*) FILTER (WHERE task_type = 'image') AS image_task_count,
+                           COUNT(*) FILTER (WHERE task_type = 'video') AS video_task_count
+                    FROM ai_generation_tasks
+                    WHERE user_id = :userId AND status = 'success' AND NOT data_purged
+                ) tasks
+                """.formatted(CreditRepository.CONSUMPTION_TYPES))
+                .bind("userId", userId)
+                .map((row, metadata) -> new UserDtos.UserDetailStatistics(
+                        row.get("recharge_amount", BigDecimal.class), row.get("image_pass_amount", BigDecimal.class),
+                        row.get("total_paid_amount", BigDecimal.class), row.get("consumed_credits", BigDecimal.class),
+                        row.get("image_task_count", Long.class), row.get("video_task_count", Long.class),
+                        row.get("invited_user_count", Long.class)))
                 .one();
     }
 

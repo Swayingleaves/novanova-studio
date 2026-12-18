@@ -113,7 +113,11 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
                     applyThinkingConfiguration(payload, context);
                     return aiHttpClient.sendJsonRequest(context.channel(), "POST", "/chat/completions", AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
                             .map(AiJsonUtils::responsePayload)
-                            .map(response -> AiJsonUtils.jsonObject(Map.of("content", requireChatCompletionsText(response))));
+                            .map(response -> {
+                                JSONObject result = AiJsonUtils.jsonObject(Map.of("content", requireChatCompletionsText(response)));
+                                TextTaskUsageSupport.attachUsage(result, response);
+                                return result;
+                            });
                 });
     }
 

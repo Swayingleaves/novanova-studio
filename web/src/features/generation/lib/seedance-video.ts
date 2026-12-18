@@ -81,9 +81,9 @@ export function isSeedanceVideoConfig(config: AiConfig | Pick<AiConfig, "model" 
         || isArkPlanBaseUrl(requestConfig.baseUrl);
 }
 
-/** 官转首帧随图适配，方舟直连仅 2.5 系列限制画幅。普通参考素材不锁定比例。 */
+/** 官转首尾帧随图适配，方舟直连仅 2.5 系列首尾帧限制画幅；图生视频、普通参考和自定义模型可自由选择比例。 */
 export function requiresSeedanceFrameRatio(config: AiConfig, model = config.videoModel || config.model, mode: VideoGenerationMode = config.videoGenerationMode) {
-    if (mode !== "image-to-video" && mode !== "first-last-frame-to-video") return false;
+    if (mode !== "first-last-frame-to-video") return false;
     const configuration = readVideoModelConfiguration(config, model);
     if (configuration?.isCustomModel) return false;
     const resolved = resolveModelRequestConfig(config, model);

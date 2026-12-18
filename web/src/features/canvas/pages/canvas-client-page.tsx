@@ -2,6 +2,7 @@
 import { saveCanvasForShare } from "../stores/use-canvas-store";
 import { useSharedWorkStore } from "@/features/shared-work/stores/use-shared-work-store";
 import { isInsufficientCreditsError, showInsufficientCredits } from "@/features/credits/insufficient-credits";
+import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { modelCreditBalance } from "@/features/team/credit-balance";
 import { getWalletBalances } from "@/services/api/team";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
@@ -30,6 +31,7 @@ import { cancelAiTask, clipAudioMedia, clipVideoMedia, createAiTask, getAiTaskIn
 import { cancelCompositionTask, composeVideo, waitVideoCompositionTask, type VideoCompositionTask } from "@/services/api/video-composition";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
+import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
 import { normalizeVideoGenerationCount } from "@/features/generation/components/video-settings-panel";
 import { availableVideoModelsForMode, availableVideoResolutions, readVideoModelBillingConfiguration, quoteVideoGeneration, reconcileVideoSettingsForModel, resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
@@ -3902,6 +3904,7 @@ function CanvasWorkspacePage() {
                     const completed = await waitAiTask(task.id, { signal: controller.signal });
                     const content = ((completed.resultData as { content?: string } | null)?.content || streamed).trim();
                     setNodes((prev) => prev.map((item) => (item.id === childId ? replaceCanvasNodeWithText(item, content, item.title, "succeeded") : item)));
+                    void refreshCreditWallets({ force: true }).catch(() => undefined);
                 } finally {
                     unsubscribe();
                 }
@@ -4144,7 +4147,7 @@ function CanvasWorkspacePage() {
         [updateAssistantSession],
     );
 
-    const { appendTextDelta, completeTextMessage, resetTextStream } = useAssistantMessageStream({
+    const { appendTextDelta, completeTextMessage, hydrateTextMessage, resetTextStream } = useAssistantMessageStream({
         onMessageDrain: upsertAssistantMessage,
         onDisplayText: upsertAssistantMessage,
         onTaskDisplayComplete: () => {
@@ -4731,16 +4734,43 @@ function CanvasWorkspacePage() {
             setAssistantMounted(true);
             setAgentQueued(active.status === "queued");
             setAgentRunning(active.status === "running");
-            const replayed = await agentReplayPendingTools({
-                sessionId: active.sessionId,
-                requestId: active.requestId,
-                activeToolCallIds: readActiveToolCallIds(),
-            }).catch(() => 0);
+            const [replayed, state] = await Promise.all([
+                agentReplayPendingTools({
+                    sessionId: active.sessionId,
+                    requestId: active.requestId,
+                    activeToolCallIds: readActiveToolCallIds(),
+                }).catch(() => 0),
+                getCanvasAgentState(active.sessionId).catch(() => null),
+            ]);
+            if (state) {
+                const docMap: Record<string, AgentWorkspaceDoc> = {};
+                (state.workspaceDocs || []).forEach((doc) => {
+                    docMap[doc.docKey] = doc;
+                });
+                setWorkspaceDocsByKey(docMap);
+                const activeTurn = state.activeTurn;
+                if (activeTurn && (!activeTurn.requestId || activeTurn.requestId === active.requestId)) {
+                    for (const item of activeTurn.liveTimeline || []) {
+                        if (!item?.id || item.kind === "text") continue;
+                        upsertLiveTimelineItem(item.id, (existing) => {
+                            if (!existing) return item;
+                            const prevLen = existing.text?.length ?? 0;
+                            const nextLen = item.text?.length ?? 0;
+                            return item.status === "done" || nextLen >= prevLen ? item : existing;
+                        });
+                    }
+                    if (activeTurn.streamingText) {
+                        const streamMsgId = activeTurn.assistantMessageId || activeAgentAssistantMessageIdRef.current || nanoid();
+                        activeAgentAssistantMessageIdRef.current = streamMsgId;
+                        hydrateTextMessage(active.sessionId, streamMsgId, activeTurn.streamingText);
+                    }
+                }
+            }
             if (notify || replayed > 0) {
                 message.info(replayed > 0 ? translate("canvas.resumedThePreviousCanvasTask") : translate("canvas.reconnectedToThePreviousCanvasTask"));
             }
         },
-        [attachAgentRequest, detachAgentRequest, message, projectId, readActiveToolCallIds, readAttachedRequestId],
+        [attachAgentRequest, detachAgentRequest, hydrateTextMessage, message, projectId, readActiveToolCallIds, readAttachedRequestId, upsertLiveTimelineItem],
     );
     // 定时器只依赖同步函数的最新实现，避免画布高频重渲染把对账间隔无限顺延。
     const syncActiveAgentRequestRef = useRef(syncActiveAgentRequest);
@@ -5151,7 +5181,11 @@ function CanvasWorkspacePage() {
                         watermark: String(config.videoWatermark).toLowerCase() === "true",
                         videoGenerationMode: effectiveVideoMode,
                         imageModel: resolvedCanvasImageModel || undefined,
-                        imageResolution: config.imageResolution || "2K",
+                        imageResolution: resolveSupportedImageResolution(
+                            canvasEffectiveConfig.modelCosts,
+                            resolvedCanvasImageModel,
+                            config.imageResolution || "2K",
+                        ),
                         imageQuality: config.quality || "medium",
                         videoModel: resolvedCanvasVideoModel || undefined,
                         textModel: canvasEffectiveConfig.agentModel || resolvedCanvasTextModel || undefined,
@@ -5226,7 +5260,11 @@ function CanvasWorkspacePage() {
                         watermark: String(config.videoWatermark).toLowerCase() === "true",
                         videoGenerationMode: reconciledVideo.videoGenerationMode || config.videoGenerationMode,
                         imageModel: resolvedCanvasImageModel || undefined,
-                        imageResolution: config.imageResolution || "2K",
+                        imageResolution: resolveSupportedImageResolution(
+                            canvasEffectiveConfig.modelCosts,
+                            resolvedCanvasImageModel,
+                            config.imageResolution || "2K",
+                        ),
                         imageQuality: config.quality || "medium",
                         videoModel: resolvedCanvasVideoModel || undefined,
                         textModel: canvasEffectiveConfig.agentModel || resolvedCanvasTextModel || undefined,
@@ -5877,9 +5915,10 @@ function CanvasWorkspacePage() {
                 const childIds = editingTextNode ? Array.from({ length: 1 }, () => nanoid()) : [];
                 pendingChildIds = childIds;
                 if (editingTextNode) {
+                    const sourceTextModel = sourceNode && isTextNode(sourceNode) ? sourceNode.content.model : undefined;
                     const childNodes: CanvasDomainNode[] = childIds.map((id, index) =>
                         updateCanvasNodeFrame(
-                            { ...createCanvasNode("text", { x: 0, y: 0 }, { content: "", status: NODE_STATUS_LOADING, fontSize: 20 }), id, title: effectivePrompt.slice(0, 32) || translate("canvas.generateText") },
+                            { ...createCanvasNode("text", { x: 0, y: 0 }, { content: "", status: NODE_STATUS_LOADING, fontSize: 20, ...(sourceTextModel ? { model: sourceTextModel } : {}) }), id, title: effectivePrompt.slice(0, 32) || translate("canvas.generateText") },
                             {
                                 position: findNonOverlappingCanvasNodePosition(
                                     nodesRef.current,
@@ -5914,7 +5953,7 @@ function CanvasWorkspacePage() {
                             return Promise.reject(new DOMException("Aborted", "AbortError"));
                         }
                         // 后端任务体系下，每个目标节点创建一个文本任务，订阅text-delta增量回写节点内容。
-                        return createAiTask({ taskType: "text", prompt: effectivePrompt, model: textModel, references: textReferences })
+                        return createAiTask({ taskType: "text", prompt: effectivePrompt, model: textModel, references: textReferences, generationSource: "canvas" })
                             .then((task) => {
                                 // 任务号写回节点，刷新后可以按任务号续订进度。
                                 setNodes((prev) => prev.map((node) => (node.id === targetNodeId ? updateCanvasNodeExecution(node, { taskId: task.id }) : node)));
@@ -5951,6 +5990,7 @@ function CanvasWorkspacePage() {
                               : node,
                     ),
                 );
+                void refreshCreditWallets({ force: true }).catch(() => undefined);
                 return canvasGenerationResult(textTargetIds, [], actualToolArguments);
             } catch (error) {
                 if (isGenerationCanceled(error)) {
@@ -8257,16 +8297,24 @@ function createRightToLeftConnection(sourceNodeId: string, targetNodeId: string)
 function buildGenerationConfig(config: AiConfig, node: CanvasDomainNode | undefined, mode: CanvasNodeGenerationMode): AiConfig {
     const defaultModel = mode === "image" ? config.imageModel : mode === "video" ? config.videoModel : mode === "audio" ? config.audioModel : config.textModel;
     const generation = node && (isImageNode(node) || isVideoNode(node)) ? node.generation : null;
-    const savedAudioModel = node && isAudioNode(node) ? node.content.model : "";
-    const model = normalizeModelOptionValue(generation?.model || savedAudioModel || defaultModel || config.model || defaultConfig.model, config.channels);
+    const savedNodeModel = node && (isAudioNode(node) || isTextNode(node)) ? node.content.model : "";
+    const model = normalizeModelOptionValue(generation?.model || savedNodeModel || defaultModel || config.model || defaultConfig.model, config.channels);
     const rawImageResolution = node && isImageNode(node) ? (node.generation.resolution || "").trim().toUpperCase() : "";
     const validNodeImageResolution = IMAGE_RESOLUTIONS.includes(rawImageResolution as ImageResolution) ? rawImageResolution : "";
     return {
         ...config,
         model,
+        imageModel: mode === "image" ? model : config.imageModel,
         videoModel: mode === "video" ? model : config.videoModel,
         quality: node && isImageNode(node) ? node.generation.quality || config.quality || defaultConfig.quality : config.quality || defaultConfig.quality,
-        imageResolution: validNodeImageResolution || config.imageResolution || defaultConfig.imageResolution,
+        imageResolution:
+            mode === "image"
+                ? resolveSupportedImageResolution(
+                      config.modelCosts,
+                      model,
+                      validNodeImageResolution || config.imageResolution || defaultConfig.imageResolution,
+                  )
+                : validNodeImageResolution || config.imageResolution || defaultConfig.imageResolution,
         size: generation?.size || config.size || defaultConfig.size,
         videoSeconds: node && isVideoNode(node) ? node.generation.seconds || config.videoSeconds || defaultConfig.videoSeconds : config.videoSeconds || defaultConfig.videoSeconds,
         vquality: node && isVideoNode(node) ? node.generation.quality || config.vquality || defaultConfig.vquality : config.vquality || defaultConfig.vquality,

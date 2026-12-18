@@ -13,6 +13,9 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.ai.AudioInputSupport;
 import com.novanovastudio.agent.AgentTaskOrchestrator;
+import com.novanovastudio.agent.TokenBillingContext;
+import com.novanovastudio.agent.TokenEstimator;
+import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.ai.AiProviderAdapter;
 import com.novanovastudio.ai.AiProviderAdapterRegistry;
 import com.novanovastudio.ai.AiErrorDetails;
@@ -25,6 +28,7 @@ import com.novanovastudio.ai.AiTaskSources;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.ai.MediaTokenBillingSupport;
 import com.novanovastudio.ai.SeedanceFrameSupport;
+import com.novanovastudio.ai.TextTaskUsageSupport;
 import com.novanovastudio.ai.ThinkingEffortSupport;
 import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
@@ -40,6 +44,7 @@ import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.GenerationStyleDtos;
 import com.novanovastudio.dto.ImageBillingConfiguration;
 import com.novanovastudio.dto.PersistenceDtos;
+import com.novanovastudio.dto.TextBillingConfiguration;
 import com.novanovastudio.dto.VideoBillingConfiguration;
 import com.novanovastudio.entity.AiGenerationTask;
 import com.novanovastudio.logging.MappedDiagnosticContext;
@@ -197,6 +202,15 @@ public class AiTaskService {
     /** 生图畅享卡服务（可选注入，兼容既有单元测试）。 */
     @Autowired(required = false)
     private ImagePassService imagePassService;
+
+    /** 文本模型按 Token 实时计费服务（可选注入，兼容既有单元测试）。 */
+    @Autowired(required = false)
+    private TextTokenBillingService textTokenBillingService;
+
+    /** 仅用于单元测试注入文本模型按 Token 计费服务。 */
+    void setTextTokenBillingService(TextTokenBillingService textTokenBillingService) {
+        this.textTokenBillingService = textTokenBillingService;
+    }
 
     /** 模型调用成功率统计服务。 */
     @Autowired(required = false)
@@ -538,6 +552,44 @@ public class AiTaskService {
     }
 
     /**
+     * 爆款复刻视频模型轨道能力画像。
+     *
+     * @param model String 规范化模型标识
+     * @param supportsReferenceToVideo boolean 是否可用全能参考视频轨
+     * @param supportsImageToVideo boolean 是否可用图生视频轨
+     * @param referenceMinSeconds int 全能参考最短秒数
+     * @param referenceMaxSeconds int 全能参考最长秒数
+     * @param referenceMaxImages int 全能参考最多图片数
+     * @param referenceAudioOutput String 全能参考声音输出能力
+     * @param referenceAspectRatios List<String> 全能参考支持的比例（自定义模型非空）
+     * @param imageMinSeconds int 图生视频最短秒数
+     * @param imageMaxSeconds int 图生视频最长秒数
+     * @param imageAudioOutput String 图生视频声音输出能力
+     * @param imageAspectRatios List<String> 图生视频支持的比例（自定义模型非空）
+     * @param resolvedResolution String 实际可用分辨率标识
+     */
+    public record VideoCloneModelProfile(
+            String model,
+            boolean supportsReferenceToVideo,
+            boolean supportsImageToVideo,
+            int referenceMinSeconds,
+            int referenceMaxSeconds,
+            int referenceMaxImages,
+            String referenceAudioOutput,
+            List<String> referenceAspectRatios,
+            int imageMinSeconds,
+            int imageMaxSeconds,
+            String imageAudioOutput,
+            List<String> imageAspectRatios,
+            String resolvedResolution
+    ) {
+        /** 选择优先执行轨：能全能参考时优先全能参考，否则走图生视频。 */
+        public String preferredMode() {
+            return supportsReferenceToVideo ? VideoGenerationMode.REFERENCE_TO_VIDEO : VideoGenerationMode.IMAGE_TO_VIDEO;
+        }
+    }
+
+    /**
      * 确认图片模型已启用图生图。自定义模型还必须有对应的调用配置。
      *
      * @param model 渠道与模型编码
@@ -553,6 +605,130 @@ public class AiTaskService {
             }
             return Mono.empty();
         });
+    }
+
+    /**
+     * 确认爆款复刻所选视频模型已启用图生视频或全能参考能力。
+     *
+     * @param model 渠道与模型编码（为空时检查默认视频模型）
+     * @return 校验通过信号
+     */
+    public Mono<Void> requireVideoCloneModel(String model) {
+        return resolveVideoCloneModelProfile(model, "720P").then();
+    }
+
+    /**
+     * 确认文本分析模型在系统内可用。
+     *
+     * @param model 渠道与模型编码（为空时检查默认文本模型）
+     * @return 校验通过信号
+     */
+    public Mono<Void> requireTextModel(String model) {
+        return resolveModel(TYPE_TEXT, model == null ? "" : model.trim()).then();
+    }
+
+    /**
+     * 解析爆款复刻所需的视频模型能力画像与可用分辨率，供智能双轨编排与报价复用。
+     *
+     * @param model String 视频模型标识（为空时回退平台默认视频模型）
+     * @param desiredResolution String 期望分辨率（如 720P、1080P）
+     * @return Mono<VideoCloneModelProfile> 视频模型能力画像
+     */
+    public Mono<VideoCloneModelProfile> resolveVideoCloneModelProfile(String model, String desiredResolution) {
+        return resolveModel(TYPE_VIDEO, model == null ? "" : model.trim()).map(resolved -> {
+            List<String> capabilities = resolved.capabilities() == null ? List.of() : resolved.capabilities();
+            VideoBillingConfiguration billing = resolved.videoBillingConfiguration();
+            String channelFormat = resolved.channel() == null ? null : resolved.channel().apiFormat();
+            String normalizedModel = resolved.channel().id() + CHANNEL_MODEL_SEPARATOR + resolved.model();
+            String resolution = StringUtils.hasText(desiredResolution)
+                    ? desiredResolution.trim().toLowerCase(Locale.ROOT)
+                    : VideoResolution.RESOLUTION_720P;
+            if (!VideoResolution.isSupported(resolution)) {
+                resolution = VideoResolution.RESOLUTION_720P;
+            }
+
+            boolean refCap = capabilities.contains(VideoGenerationMode.REFERENCE_TO_VIDEO);
+            boolean imgCap = capabilities.contains(VideoGenerationMode.IMAGE_TO_VIDEO);
+
+            int refMin = 4;
+            int refMax = 15;
+            int refMaxImg = VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_IMAGE_COUNT;
+            int imgMin = 4;
+            int imgMax = 15;
+            List<String> refRatios = List.of();
+            List<String> imgRatios = List.of();
+
+            if (resolved.isCustomModel()) {
+                var refGroup = resolved.customModelConfig() == null ? null : resolved.customModelConfig().get(VideoGenerationMode.REFERENCE_TO_VIDEO);
+                var imgGroup = resolved.customModelConfig() == null ? null : resolved.customModelConfig().get(VideoGenerationMode.IMAGE_TO_VIDEO);
+                var refConstraints = refGroup == null ? null : refGroup.videoGenerationConstraints();
+                var imgConstraints = imgGroup == null ? null : imgGroup.videoGenerationConstraints();
+                refCap = refCap && refConstraints != null
+                        && refConstraints.maximumVideoCount() != null && refConstraints.maximumVideoCount() >= 1
+                        && refConstraints.maximumImageCount() != null && refConstraints.maximumImageCount() >= 1;
+                imgCap = imgCap && imgConstraints != null
+                        && imgConstraints.maximumImageCount() != null && imgConstraints.maximumImageCount() >= 1;
+                if (refConstraints != null && refConstraints.minimumDurationSeconds() != null && refConstraints.maximumDurationSeconds() != null) {
+                    refMin = refConstraints.minimumDurationSeconds();
+                    refMax = refConstraints.maximumDurationSeconds();
+                }
+                if (refConstraints != null && refConstraints.maximumImageCount() != null) {
+                    refMaxImg = refConstraints.maximumImageCount();
+                }
+                if (refConstraints != null && refConstraints.supportedAspectRatios() != null) {
+                    refRatios = List.copyOf(refConstraints.supportedAspectRatios());
+                }
+                if (imgConstraints != null && imgConstraints.minimumDurationSeconds() != null && imgConstraints.maximumDurationSeconds() != null) {
+                    imgMin = imgConstraints.minimumDurationSeconds();
+                    imgMax = imgConstraints.maximumDurationSeconds();
+                }
+                if (imgConstraints != null && imgConstraints.supportedAspectRatios() != null) {
+                    imgRatios = List.copyOf(imgConstraints.supportedAspectRatios());
+                }
+            } else if (billing != null) {
+                int minD = billing.minimumDurationSeconds() == null ? 1 : Math.max(1, billing.minimumDurationSeconds());
+                Integer maxOpt = billing.effectiveMaximumDurationSeconds();
+                int maxD = maxOpt == null ? 15 : Math.max(minD, maxOpt);
+                refMin = minD;
+                refMax = maxD;
+                refMaxImg = Math.max(1, billing.effectiveMaximumReferenceImageCount());
+                imgMin = minD;
+                imgMax = maxD;
+            }
+
+            // 校验所选分辨率在目标模式下的定价可用性，不可用时在常见档位中回退。
+            String resolvedResolution = resolveUsableVideoResolution(billing, resolved.isCustomModel(),
+                    refCap ? VideoGenerationMode.REFERENCE_TO_VIDEO : VideoGenerationMode.IMAGE_TO_VIDEO, resolution, refCap);
+            if (!resolved.isCustomModel() && billing != null) {
+                refCap = refCap && billing.hasPrice(VideoGenerationMode.REFERENCE_TO_VIDEO, resolvedResolution, true);
+                imgCap = imgCap && billing.hasPrice(VideoGenerationMode.IMAGE_TO_VIDEO, resolvedResolution, false);
+            }
+            if (!refCap && !imgCap) {
+                throw new BusinessException(ErrorCode.BUSINESS_ERROR, "所选视频模型未启用图生视频或全能参考能力");
+            }
+            String refAudio = VideoAudioSupport.output(channelFormat, resolved.model(), resolved.isCustomModel(),
+                    resolved.customModelConfig(), VideoGenerationMode.REFERENCE_TO_VIDEO);
+            String imgAudio = VideoAudioSupport.output(channelFormat, resolved.model(), resolved.isCustomModel(),
+                    resolved.customModelConfig(), VideoGenerationMode.IMAGE_TO_VIDEO);
+            return new VideoCloneModelProfile(normalizedModel, refCap, imgCap, refMin, refMax, refMaxImg,
+                    refAudio, refRatios, imgMin, imgMax, imgAudio, imgRatios, resolvedResolution);
+        });
+    }
+
+    private String resolveUsableVideoResolution(VideoBillingConfiguration billing, boolean customModel, String mode,
+            String desired, boolean hasVideoRef) {
+        if (customModel || billing == null) {
+            return desired;
+        }
+        if (billing.hasPrice(mode, desired, hasVideoRef)) {
+            return desired;
+        }
+        for (String candidate : List.of("720p", "1080p", "480p", "auto")) {
+            if (billing.hasPrice(mode, candidate, hasVideoRef)) {
+                return candidate;
+            }
+        }
+        return desired;
     }
 
     /**
@@ -608,7 +784,8 @@ public class AiTaskService {
         return (TYPE_TEXT.equals(normalizedRequest.taskType()) ? Mono.<Void>empty() : persistenceService.requireStorageWritable(userId)).then(videoPreflight).then(Mono.defer(() -> prepareStyledRequest(userId, normalizedRequest))).flatMap(preparedRequest -> Mono.deferContextual(context -> {
             validateTaskType(preparedRequest.taskType());
             validateGenerationSource(preparedRequest.taskType(), preparedRequest.generationSource());
-            return resolveModel(preparedRequest.taskType(), preparedRequest.model()).flatMap(resolvedModel -> {
+            return resolveModel(preparedRequest.taskType(), preparedRequest.model()).flatMap(resolvedModel ->
+                    requireTextTaskPositiveBalance(userId, preparedRequest, resolvedModel).then(Mono.defer(() -> {
                 String taskId = UUID.randomUUID().toString();
                 VideoBillingQuote videoBillingQuote = TYPE_VIDEO.equals(preparedRequest.taskType())
                         ? validateVideoTask(preparedRequest, resolvedModel) : null;
@@ -659,7 +836,7 @@ public class AiTaskService {
                                                         : Mono.empty())
                                                 .then(Mono.error(exception)))))
                                 .thenReturn(response));
-            });
+            })));
         }));
     }
 
@@ -1081,7 +1258,9 @@ public class AiTaskService {
                                                         Mono<Void> executionPreflight = TYPE_VIDEO.equals(task.getTaskType()) && !resumingProviderTask
                                                                 ? Mono.fromRunnable(() -> validateVideoTask(request, resolvedModel))
                                                                         .then(validateVideoReferences(task.getUserId(), request, resolvedModel))
-                                                                : Mono.empty();
+                                                                : TYPE_TEXT.equals(task.getTaskType())
+                                                                        ? requireTextTaskPositiveBalance(task.getUserId(), request, resolvedModel)
+                                                                        : Mono.empty();
                                                         return (TYPE_TEXT.equals(task.getTaskType()) ? Mono.<Void>empty() : persistenceService.requireStorageWritable(task.getUserId())).then(executionPreflight).then(Mono.defer(() -> {
                                                         // 自定义模型任务直接使用自定义适配器，不经过适配器注册表。
                                                         AiProviderAdapter adapter = resolvedModel.isCustomModel()
@@ -1109,6 +1288,7 @@ public class AiTaskService {
                                                         );
                                                         return teamTaskScopeService.requireActive(task.getUserId()).then(Mono.defer(() -> adapter.execute(context))
                                                                 .flatMap(result -> settleMediaTokenBillingIfNeeded(task, request, resolvedModel, result))
+                                                                .flatMap(result -> settleTextTokenBillingIfNeeded(task, request, resolvedModel, result))
                                                                 .contextWrite(teamContext -> {
                                                                     reactor.util.context.Context contextWithTeam = teamContext.put(com.novanovastudio.security.TeamScope.IN_FLIGHT_KEY, true);
                                                                     if (!isImageOrVideo(task.getTaskType())) {
@@ -1324,8 +1504,9 @@ public class AiTaskService {
      */
     private Mono<AiTaskDtos.AiGenerationTaskResponse> taskResponse(AiGenerationTask task) {
         JSONObject requestData = parseJson(task.getRequestData());
-        // 任务详情、列表和实时事件共用此响应，电商模板指令仅供内部执行。
-        if (AiTaskSources.ECOMMERCE.equals(requestData.getString("generationSource"))) {
+        // 任务详情、列表和实时事件共用此响应，电商模板及爆款复刻内部模板指令仅供内部执行。
+        if (AiTaskSources.ECOMMERCE.equals(requestData.getString("generationSource"))
+                || AiTaskSources.VIRAL_CLONE.equals(requestData.getString("generationSource"))) {
             requestData.remove("prompt");
         }
         JSONObject resultData = parseJson(task.getResultData());
@@ -1414,7 +1595,7 @@ public class AiTaskService {
                             reasoningEffort(selectedConfig.reasoningEffort()), selectedConfig.customBodyParameters(),
                             Boolean.TRUE.equals(selectedConfig.isCustomModel()), selectedConfig.customModelConfig(),
                             TYPE_IMAGE.equals(capability) && Boolean.TRUE.equals(selectedConfig.convertImageSizeToPixels()), selectedConfig.imageSizeMappings(),
-                            selectedConfig.imageBillingConfiguration());
+                            selectedConfig.imageBillingConfiguration(), selectedConfig.textBillingConfiguration());
                 });
     }
 
@@ -1453,7 +1634,7 @@ public class AiTaskService {
                             thinkingEnabled(modelConfig.thinkingEnabled()), reasoningEffort(modelConfig.reasoningEffort()), modelConfig.customBodyParameters(),
                             Boolean.TRUE.equals(modelConfig.isCustomModel()), modelConfig.customModelConfig(),
                             TYPE_IMAGE.equals(task.getTaskType()) && Boolean.TRUE.equals(modelConfig.convertImageSizeToPixels()), modelConfig.imageSizeMappings(),
-                            modelConfig.imageBillingConfiguration());
+                            modelConfig.imageBillingConfiguration(), modelConfig.textBillingConfiguration());
                 });
     }
 
@@ -1515,7 +1696,7 @@ public class AiTaskService {
         validateChannelSupport(channel, capability);
         validateUserChannelAccess(channel);
         return new ResolvedModel(channel, model, "", BigDecimal.ZERO, CREDIT_UNIT_GENERATION, List.of(), null, true, "high", new JSONObject(),
-                false, null, false, null, null);
+                false, null, false, null, null, null);
     }
 
 
@@ -1878,6 +2059,111 @@ public class AiTaskService {
         } catch (ArithmeticException exception) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.generationCreditCalculationExceedsRange"));
         }
+    }
+
+    /**
+     * 对启用按 Token 计费的文本任务执行余额前置校验，避免账户余额不足时创建或执行任务。
+     *
+     * @param userId        Long 当前用户 ID
+     * @param request       CreateAiTaskRequest 任务请求
+     * @param resolvedModel ResolvedModel 已解析模型配置
+     * @return Mono&lt;Void&gt; 校验完成信号
+     */
+    private Mono<Void> requireTextTaskPositiveBalance(Long userId, AiTaskDtos.CreateAiTaskRequest request, ResolvedModel resolvedModel) {
+        if (request == null || !TYPE_TEXT.equals(request.taskType()) || textTokenBillingService == null || resolvedModel == null) {
+            return Mono.empty();
+        }
+        return textTokenBillingService.requirePositiveBalance(
+                userId,
+                resolvedModel.modelConfigId(),
+                resolvedModel.textBillingConfiguration(),
+                textTaskOperationName(request));
+    }
+
+    private static String textTaskOperationName(AiTaskDtos.CreateAiTaskRequest request) {
+        return request != null && AiTaskSources.CANVAS.equals(request.generationSource()) ? "画布文本生成" : "文本生成";
+    }
+
+    /**
+     * 对文本任务执行完成后按 Token 实时结算，并在结果中写入 {@code tokenUsage} 明细。
+     *
+     * @param task          AiGenerationTask 当前任务
+     * @param request       CreateAiTaskRequest 任务请求快照
+     * @param resolvedModel ResolvedModel 已解析模型配置
+     * @param result        JSONObject 任务结果
+     * @return Mono&lt;JSONObject&gt; 写入 tokenUsage 后的结果对象
+     */
+    private Mono<JSONObject> settleTextTokenBillingIfNeeded(AiGenerationTask task,
+                                                            AiTaskDtos.CreateAiTaskRequest request,
+                                                            ResolvedModel resolvedModel,
+                                                            JSONObject result) {
+        if (task == null || result == null || !TYPE_TEXT.equals(task.getTaskType())
+                || textTokenBillingService == null || resolvedModel == null) {
+            return Mono.just(result);
+        }
+        TextTaskUsageSupport.TextTaskUsage usage = TextTaskUsageSupport.readAttachedUsage(result);
+        boolean estimated = !usage.hasUsage();
+        long inputTokens;
+        long outputTokens;
+        long cachedTokens;
+        long cacheWriteTokens;
+        if (estimated) {
+            String systemPrompt = AiTaskParameterReader.stringParameter(request == null ? null : request.parameters(), "systemPrompt", "");
+            long promptTokens = TokenEstimator.estimateTextTokens(request == null ? "" : request.prompt());
+            long systemTokens = TokenEstimator.estimateTextTokens(systemPrompt);
+            long refImageTokens = (request == null || request.references() == null) ? 0L : request.references().size() * 1000L;
+            inputTokens = systemTokens + promptTokens + refImageTokens;
+            outputTokens = TokenEstimator.estimateTextTokens(result.getString("content"));
+            if (inputTokens <= 0 && outputTokens <= 0) {
+                return Mono.just(result);
+            }
+            cachedTokens = 0L;
+            cacheWriteTokens = 0L;
+        } else {
+            inputTokens = usage.inputTokens();
+            outputTokens = usage.outputTokens();
+            cachedTokens = usage.cachedTokens();
+            cacheWriteTokens = usage.cacheWriteTokens();
+        }
+        TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+        String source = request != null && StringUtils.hasText(request.generationSource())
+                ? request.generationSource().trim()
+                : AiTaskSources.CANVAS;
+        TokenBillingContext billingContext = new TokenBillingContext(
+                task.getUserId(),
+                source,
+                textTaskOperationName(request),
+                task.getId(),
+                accumulator,
+                null,
+                "task:" + task.getId());
+        return textTokenBillingService.settleCall(
+                        billingContext,
+                        resolvedModel.modelConfigId(),
+                        resolvedModel.model(),
+                        resolvedModel.textBillingConfiguration(),
+                        inputTokens,
+                        outputTokens,
+                        cachedTokens,
+                        cacheWriteTokens,
+                        estimated)
+                .map(settledCredits -> {
+                    BigDecimal safeCredits = settledCredits == null ? BigDecimal.ZERO : CreditAmounts.of(settledCredits);
+                    long totalTokens = usage.hasUsage() && usage.totalTokens() > 0
+                            ? usage.totalTokens()
+                            : (inputTokens + outputTokens);
+                    Map<String, Object> tokenUsage = new LinkedHashMap<>();
+                    tokenUsage.put("inputTokens", inputTokens);
+                    tokenUsage.put("outputTokens", outputTokens);
+                    tokenUsage.put("cachedTokens", cachedTokens);
+                    tokenUsage.put("cacheWriteTokens", cacheWriteTokens);
+                    tokenUsage.put("totalTokens", totalTokens);
+                    tokenUsage.put("callCount", 1);
+                    tokenUsage.put("estimated", estimated);
+                    tokenUsage.put("consumedCredits", CreditAmounts.text(safeCredits));
+                    result.put("tokenUsage", tokenUsage);
+                    return result;
+                });
     }
 
     /**
@@ -2365,7 +2651,19 @@ public class AiTaskService {
                                  boolean thinkingEnabled, String reasoningEffort, JSONObject customBodyParameters,
                                  boolean isCustomModel, Map<String, PersistenceDtos.CustomModelGroupConfig> customModelConfig,
                                  boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
-                                 ImageBillingConfiguration imageBillingConfiguration) {
+                                 ImageBillingConfiguration imageBillingConfiguration,
+                                 TextBillingConfiguration textBillingConfiguration) {
+        /** 兼容既有多参数反射调用（未携带文本按 Token 计费配置）。 */
+        ResolvedModel(AiTaskDtos.AiChannelConfig channel, String model, String modelConfigId, BigDecimal creditCost,
+                      String creditUnit, List<String> capabilities, VideoBillingConfiguration videoBillingConfiguration,
+                      boolean thinkingEnabled, String reasoningEffort, JSONObject customBodyParameters,
+                      boolean isCustomModel, Map<String, PersistenceDtos.CustomModelGroupConfig> customModelConfig,
+                      boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                      ImageBillingConfiguration imageBillingConfiguration) {
+            this(channel, model, modelConfigId, creditCost, creditUnit, capabilities, videoBillingConfiguration,
+                    thinkingEnabled, reasoningEffort, customBodyParameters, isCustomModel, customModelConfig,
+                    convertImageSizeToPixels, imageSizeMappings, imageBillingConfiguration, null);
+        }
     }
 
     /**

@@ -513,6 +513,15 @@ export type ScriptAgentChatResponse = {
     tokenUsage?: TokenUsageSummary;
 };
 
+/** 剧本对话式编剧助手运行中的回合实时快照。 */
+export type ScriptAgentActiveTurn = {
+    requestId: string;
+    status: string;
+    liveTimeline: AgentTimelineItem[];
+    streamingText: string;
+    draftIds: string[];
+};
+
 /** 剧本对话式编剧助手会话历史响应。 */
 export type ScriptAgentHistoryResponse = {
     sessionId: string;
@@ -520,4 +529,5 @@ export type ScriptAgentHistoryResponse = {
     skillIds?: number[];
     timeline?: AgentTimelineItem[];
     suspendedQuestion?: SuspendedQuestionPayload | null;
+    activeTurn?: ScriptAgentActiveTurn | null;
 };

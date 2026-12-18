@@ -10,7 +10,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { estimateComicDramaGeneration } from "@/services/api/comic-drama";
-import { IMAGE_RESOLUTIONS } from "@/features/generation/lib/image-size-mappings";
+import { availableImageResolutions, resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { assetImageShapeHint, defaultAssetGenSize, getAssetGenSizeOptions } from "../lib/asset-image-options";
 import {
@@ -65,9 +65,16 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
         const apply = (lastUsed: ReturnType<typeof readAssetImageLastUsedSettingsCache>) => {
             const types = typesKey ? (typesKey.split(",") as ComicDramaAssetType[]) : [];
             const bucket = resolveAssetSizeBucket(types);
-            setModel(lastUsed.model && config.imageModels.includes(lastUsed.model) ? lastUsed.model : config.imageModel || "");
+            const nextModel = lastUsed.model && config.imageModels.includes(lastUsed.model) ? lastUsed.model : config.imageModel || "";
+            setModel(nextModel);
             setQuality(lastUsed.quality || config.quality || "medium");
-            setResolution(lastUsed.resolution || config.imageResolution || "2K");
+            setResolution(
+                resolveSupportedImageResolution(
+                    config.modelCosts,
+                    nextModel,
+                    lastUsed.resolution || config.imageResolution || "2K",
+                ),
+            );
             setSize(lastUsed.sizeByCategory?.[bucket] || defaultAssetGenSize(types, aspectRatio));
         };
         const cached = readAssetImageLastUsedSettingsCache();
@@ -147,6 +154,8 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
                 ? "批量生成道具资产图"
                 : translate("comicDrama.generateAssetImagesInBatch");
 
+    const resolutionOptions = availableImageResolutions(config.modelCosts, model);
+
     return (
         <Modal title={modalTitle} open={open} onCancel={onClose} footer={null} width={600}>
             <div className="flex flex-col gap-4 py-2">
@@ -163,7 +172,13 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
                             value={model}
                             onChange={(val) => {
                                 setModel(val);
-                                rememberAssetSettings({ model: val });
+                                const nextResolution = resolveSupportedImageResolution(config.modelCosts, val, resolution);
+                                if (nextResolution !== resolution) {
+                                    setResolution(nextResolution);
+                                    rememberAssetSettings({ model: val, resolution: nextResolution });
+                                } else {
+                                    rememberAssetSettings({ model: val });
+                                }
                             }}
                             fullWidth
                         />
@@ -195,7 +210,7 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
                                 setResolution(val);
                                 rememberAssetSettings({ resolution: val });
                             }}
-                            options={IMAGE_RESOLUTIONS.map((value) => ({ value, label: value }))}
+                            options={resolutionOptions.map((value) => ({ value, label: value }))}
                         />
                     </div>
                     <div>

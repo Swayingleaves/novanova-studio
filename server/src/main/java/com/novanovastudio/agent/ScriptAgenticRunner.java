@@ -80,7 +80,7 @@ public class ScriptAgenticRunner {
             4. 小说板块优先上下文原则：当 currentSection 为 source / storyBible / adaptation 且 novelContext.hasSource 为 true 时，本项目属于「导入小说改编工作台」而非空白原创项目！问候与引导必须聚焦创作者当前所在的小说板块（例如 source：核对章节结构/AI识别章节；storyBible：报价并启动知识库分析或审阅待审条目；adaptation：查看已确认事实并规划全书拆解与集数），严禁把已导入小说当成空白项目让用户从零编故事创意或建议修改原著书名。
             5. 小说异步任务提交即返回：提交知识库分析、全书拆解或逐集正文批量生成后，立即向用户汇报任务已进入后台、当前进度/预计调用次数及费率，提示用户可在中间面板实时查看进度条，无需空等或循环查询。
             6. 尚未导入原文的友好引导：若 novelContext.hasSource 为 false 且创作者处于小说板块，友好说明当前项目尚未导入小说或剧本原文，可先继续探讨故事与改编构思，或前往剧本库通过「上传小说/剧本」导入原文。
-            7. 严格遵守正式 AI 动作前置条件：仅当 availableActions 中包含对应动作时，才能调用 script_generate_draft。
+            7. 严格遵守正式 AI 动作前置条件：仅当 availableActions 中包含对应动作时，才能调用 script_generate_draft。生成审核草稿后，系统会在你的回复下方自动展示内联草稿确认卡片，请引导用户直接在下方卡片中预览变更或点击「确认应用」，不要引导用户去右上角或草稿面板查找。
             """;
 
     private final AgentScopeModelFactory modelFactory;
@@ -107,6 +107,7 @@ public class ScriptAgenticRunner {
             String sessionId,
             ScriptDtos.AgentChatRequest request) {
         String requestId = UUID.randomUUID().toString();
+        AgenticLoopRunner.ActiveRun activeRun = loopRunner.registerActiveRun(userId, sessionId, requestId);
         executionRegistry.open(userId, sessionId);
         eventEmitter.bindRequest(sessionId, requestId);
         return Mono.deferContextual(ctx -> {
@@ -116,6 +117,7 @@ public class ScriptAgenticRunner {
                     .contextWrite(ctx)
                     .onErrorResume(error -> emitFailure(userId, sessionId, requestId, error))
                     .doFinally(signal -> {
+                        loopRunner.clearActiveRun(sessionId, activeRun);
                         executionRegistry.complete(sessionId);
                         eventEmitter.unbindRequest(sessionId, requestId);
                     })
@@ -133,6 +135,7 @@ public class ScriptAgenticRunner {
             ScriptDtos.SubmitQuestionAnswersRequest request) {
         String sessionId = request.sessionId();
         String requestId = UUID.randomUUID().toString();
+        AgenticLoopRunner.ActiveRun activeRun = loopRunner.registerActiveRun(userId, sessionId, requestId);
         executionRegistry.open(userId, sessionId);
         eventEmitter.bindRequest(sessionId, requestId);
         return Mono.deferContextual(ctx -> {
@@ -142,6 +145,7 @@ public class ScriptAgenticRunner {
                     .contextWrite(ctx)
                     .onErrorResume(error -> emitFailure(userId, sessionId, requestId, error))
                     .doFinally(signal -> {
+                        loopRunner.clearActiveRun(sessionId, activeRun);
                         executionRegistry.complete(sessionId);
                         eventEmitter.unbindRequest(sessionId, requestId);
                     })
@@ -149,6 +153,23 @@ public class ScriptAgenticRunner {
             executionRegistry.attachSubscription(sessionId, subscription);
             return Mono.just(new ScriptDtos.AgentStreamStartResponse(sessionId, requestId, "running"));
         });
+    }
+
+    /**
+     * 读取指定用户会话当前仍在运行中的回合实时快照（未在运行或已完成落库时返回 null）。
+     *
+     * @param userId Long 当前用户 ID
+     * @param sessionId String 会话 ID
+     * @return ScriptDtos.ActiveAgentTurn 运行中的回合快照或 null
+     */
+    public ScriptDtos.ActiveAgentTurn getActiveTurn(Long userId, String sessionId) {
+        AgenticLoopRunner.ActiveTurnSnapshot snapshot = loopRunner.getActiveTurn(userId, sessionId);
+        if (snapshot == null) {
+            return null;
+        }
+        return new ScriptDtos.ActiveAgentTurn(
+                snapshot.requestId(), snapshot.status(), snapshot.liveTimeline(),
+                snapshot.streamingText(), snapshot.draftIds());
     }
 
     /** 请求停止当前正在执行的剧本流式回合。 */
@@ -314,7 +335,7 @@ public class ScriptAgenticRunner {
                 session.timeline() == null ? List.of() : session.timeline(), requestId);
         Toolkit toolkit = buildToolkit(
                 userId, session.id(), projectId, defaultEpisodeId, defaultTargetType,
-                defaultTargetId, defaultTargetLabel, textModel, novelRefMap);
+                defaultTargetId, defaultTargetLabel, textModel, novelRefMap, recorder);
         String sysPrompt = StringUtils.hasText(extraSkillPrompt)
                 ? SYSTEM_PROMPT + "\n\n【当前加载技能规范与流程指南】\n" + extraSkillPrompt
                 : SYSTEM_PROMPT;
@@ -363,7 +384,8 @@ public class ScriptAgenticRunner {
             String defaultTargetId,
             String defaultTargetLabel,
             String textModel,
-            Map<String, String> novelRefMap) {
+            Map<String, String> novelRefMap,
+            AgenticLoopRunner.TimelineRecorder recorder) {
         Toolkit toolkit = new Toolkit(ToolkitConfig.builder().parallel(true).build());
         AgenticLoopRunner.registerAskUserQuestionsSchema(toolkit);
 
@@ -480,10 +502,10 @@ public class ScriptAgenticRunner {
                 "episodeDurationSeconds", Map.of("type", "integer", "description", "单集目标时长秒数（仅 episodePlan/episodeDraft 适用，30~600）")),
                 List.of("actionType"));
         toolkit.registerAgentTool(agentTool("script_generate_draft",
-                "调用正式剧本 AI 草稿流水线生成待审核草稿（按文本模型实时计费），返回 draftId 与实际消耗积分。",
+                "调用正式剧本 AI 草稿流水线生成待审核草稿（按文本模型实时计费），返回 draftId 与实际消耗积分。生成后前端会在对话回复下方直接展示草稿确认卡片。",
                 draftParams, (callId, args) -> executeGenerateDraft(
                         userId, sessionId, callId, projectId, defaultEpisodeId, defaultTargetType,
-                        defaultTargetId, defaultTargetLabel, textModel, args)
+                        defaultTargetId, defaultTargetLabel, textModel, args, recorder)
                         .onErrorResume(err -> Mono.just(errResult(callId, "script_generate_draft", err.getMessage())))));
 
         if (novelAgentTools != null) {
@@ -757,7 +779,8 @@ public class ScriptAgenticRunner {
             String defaultTargetId,
             String defaultTargetLabel,
             String textModel,
-            Map<String, Object> args) {
+            Map<String, Object> args,
+            AgenticLoopRunner.TimelineRecorder recorder) {
         String actionType = str(args.get("actionType"));
         if (!ScriptAiActions.ALL_SET.contains(actionType)) {
             return Mono.just(errResult(callId, "script_generate_draft", "不支持的剧本 AI 动作：" + actionType));
@@ -784,6 +807,9 @@ public class ScriptAgenticRunner {
                     projectId, project.revision(), actionType, target.targetType(),
                     emptyToNull(target.targetId()), instruction, textModel, durationSeconds);
             return scriptAgentService.generateDraft(draftReq).map(draft -> {
+                if (recorder != null) {
+                    recorder.appendMessageMeta("draftIds", draft.id());
+                }
                 String charged = CreditAmounts.text(draft.chargedCredits() == null ? BigDecimal.ZERO : draft.chargedCredits());
                 Map<String, Object> out = new LinkedHashMap<>();
                 out.put("ok", true);

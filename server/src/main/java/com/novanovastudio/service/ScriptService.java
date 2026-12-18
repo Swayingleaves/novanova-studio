@@ -861,12 +861,6 @@ public class ScriptService {
                 JSONArray base = coversAll(selected, "episode", source) ? new JSONArray() : source.getJSONArray("scenes");
                 JSONArray scenes = mergeArray(base, data.getJSONArray("scenes"), selected,
                         "sortOrder", changed, false, true);
-                for (int i = 0; i < scenes.size(); i++) {
-                    JSONObject scene = scenes.getJSONObject(i);
-                    scene.put("sceneNumber", i + 1);
-                    JSONArray blocks = scene.getJSONArray("blocks");
-                    if (blocks != null) for (int j = 0; j < blocks.size(); j++) blocks.getJSONObject(j).put("sortOrder", j);
-                }
                 merged.put("scenes", scenes);
             }
             default -> throw invalid("小说改编草稿目标类型不受支持");
@@ -1077,11 +1071,32 @@ public class ScriptService {
         }
         for (int i = 0; i < result.size(); i++) {
             JSONObject value = result.getJSONObject(i);
+            if (scenes) {
+                renumberScene(value, i);
+                continue;
+            }
             value.put(orderField, i);
             if (episodeNumbers) value.put("episodeNumber", i + 1);
-            if (scenes) value.put("sceneNumber", i + 1);
         }
         return result;
+    }
+
+    /**
+     * 为生成或合并后的场次写入连续场号和场内正文顺序，保留原有标识及正文。
+     *
+     * @param scene JSONObject 待编号的场次
+     * @param index int 场次在当前整集中的位置，从零开始
+     */
+    static void renumberScene(JSONObject scene, int index) {
+        scene.put("sceneNumber", index + 1);
+        scene.put("sortOrder", index);
+        if (scene.get("blocks") instanceof List<?> blocks) {
+            for (int blockIndex = 0; blockIndex < blocks.size(); blockIndex++) {
+                if (blocks.get(blockIndex) instanceof JSONObject block) {
+                    block.put("sortOrder", blockIndex);
+                }
+            }
+        }
     }
 
     /** 收集结构条目中的稳定标识。 */

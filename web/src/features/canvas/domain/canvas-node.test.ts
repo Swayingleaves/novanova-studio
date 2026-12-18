@@ -139,3 +139,15 @@ test("节点成功完成时清理运行任务和错误信息", () => {
 
     assert.deepEqual(completed.execution, { phase: "succeeded" });
 });
+
+test("文本节点保存自定义模型且后续内容更新不会覆盖模型", () => {
+    const node = createTextNode({ id: "text-1", position: { x: 0, y: 0 } });
+
+    const withModel = applyCanvasNodeAttributes(node, { model: "ch-2::claude-sonnet" });
+    assert.equal(isTextNode(withModel) ? withModel.content.model : undefined, "ch-2::claude-sonnet");
+
+    const withContent = applyCanvasNodeAttributes(withModel, { content: "生成内容", fontSize: 22, status: "success" });
+    assert.equal(isTextNode(withContent) ? withContent.content.model : undefined, "ch-2::claude-sonnet");
+    assert.equal(isTextNode(withContent) ? withContent.content.text : "", "生成内容");
+    assert.equal(isTextNode(withContent) ? withContent.content.fontSize : 0, 22);
+});

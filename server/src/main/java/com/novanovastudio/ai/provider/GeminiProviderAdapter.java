@@ -86,8 +86,11 @@ public class GeminiProviderAdapter implements AiProviderAdapter {
         }
         payload.putAll(textPayload(context.request().prompt()));
         return aiHttpClient.sendGeminiJsonRequest(context.channel(), generateContentPath(context.model()), AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
-                .map(this::parseGeminiText)
-                .map(content -> AiJsonUtils.jsonObject(Map.of("content", content)));
+                .map(response -> {
+                    JSONObject result = AiJsonUtils.jsonObject(Map.of("content", parseGeminiText(response)));
+                    TextTaskUsageSupport.attachUsage(result, response);
+                    return result;
+                });
     }
 
     /**

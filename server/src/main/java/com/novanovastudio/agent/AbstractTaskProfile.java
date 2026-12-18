@@ -223,8 +223,9 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
                                         return Mono.defer(() -> {
                                             executionRegistry.beginTaskCreation(sessionId);
                                             return aiTaskService.createTaskForUser(userId, taskRequest, response -> {
+                                                    String persistedModel = StringUtils.hasText(model) ? model : (response.model() == null ? "" : response.model());
                                                     JSONObject canceledRound = buildGenerationRound(callId, response.id(), originalPrompt,
-                                                            generationPrompt, model, params, effectiveReferences,
+                                                            generationPrompt, persistedModel, params, effectiveReferences,
                                                             effectiveVideoReferences, effectiveAudioReferences, 100, createdAt, "canceled");
                                                     String title = originalPrompt.length() > 30
                                                             ? originalPrompt.substring(0, 30) : originalPrompt;
@@ -234,20 +235,23 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
                                                                 if (cancellationRequested || executionRegistry.isCancelRequested(sessionId)) {
                                                                     return aiTaskService.cancelTaskForUser(userId, response.id())
                                                                             .then(saveCanceledRound(userId, sessionId, callId, response.id(),
-                                                                                    originalPrompt, generationPrompt, model, params,
+                                                                                    originalPrompt, generationPrompt, persistedModel, params,
                                                                                     effectiveReferences, effectiveVideoReferences, effectiveAudioReferences, createdAt));
                                                                 }
                                                                 return savePendingRound(userId, sessionId, callId, response.id(),
-                                                                        originalPrompt, generationPrompt, model, params,
+                                                                        originalPrompt, generationPrompt, persistedModel, params,
                                                                         effectiveReferences, effectiveVideoReferences, effectiveAudioReferences,
                                                                         response.progress() != null ? response.progress() : 0, createdAt);
                                                             });
                                                 })
                                                 .doFinally(signal -> executionRegistry.completeTaskCreation(sessionId))
-                                                .flatMap(response -> pollUntilComplete(userId, response, emitter, sessionId, callId,
-                                                        originalPrompt, generationPrompt, model, params,
-                                                        effectiveReferences, effectiveVideoReferences, effectiveAudioReferences, createdAt)
-                                                        .doFinally(signal -> executionRegistry.removeTask(sessionId, response.id())));
+                                                .flatMap(response -> {
+                                                    String persistedModel = StringUtils.hasText(model) ? model : (response.model() == null ? "" : response.model());
+                                                    return pollUntilComplete(userId, response, emitter, sessionId, callId,
+                                                            originalPrompt, generationPrompt, persistedModel, params,
+                                                            effectiveReferences, effectiveVideoReferences, effectiveAudioReferences, createdAt)
+                                                            .doFinally(signal -> executionRegistry.removeTask(sessionId, response.id()));
+                                                });
                                         });
                                     }));
                                 }))

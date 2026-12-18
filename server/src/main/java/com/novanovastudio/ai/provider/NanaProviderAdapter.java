@@ -19,6 +19,7 @@ import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.ai.MediaTokenBillingSupport;
 import com.novanovastudio.ai.SeedanceFrameSupport;
+import com.novanovastudio.ai.TextTaskUsageSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -62,9 +63,9 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     /** Seedance 官转视频任务路径。 */
     private static final String SEEDANCE_TASK_PATH = "/api/v3/contents/generations/tasks";
     /** Wan 视频创建任务路径。 */
-    private static final String WAN_CREATE_PATH = "/bailian-aitoken/api/v1/services/aigc/video-generation/video-synthesis";
+    private static final String WAN_CREATE_PATH = "/api/v1/services/aigc/video-generation/video-synthesis";
     /** Wan 视频查询任务路径前缀。 */
-    private static final String WAN_QUERY_PATH = "/bailian-aitoken/api/v1/tasks/";
+    private static final String WAN_QUERY_PATH = "/api/v1/tasks/";
     /** 图片任务最大生成张数。 */
     private static final int MAXIMUM_IMAGE_COUNT = 10;
     /** 任务完成状态。 */
@@ -143,7 +144,11 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         return aiHttpClient.sendJsonRequest(openAiChannel(context), "POST", CHAT_COMPLETIONS_PATH,
                         AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
                 .map(AiJsonUtils::responsePayload)
-                .map(response -> AiJsonUtils.jsonObject(Map.of("content", requireChatCompletionsText(response))));
+                .map(response -> {
+                    JSONObject result = AiJsonUtils.jsonObject(Map.of("content", requireChatCompletionsText(response)));
+                    TextTaskUsageSupport.attachUsage(result, response);
+                    return result;
+                });
     }
 
     /**
@@ -793,7 +798,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         OPENAI,
         /** Seedance v3 通道（/api/v3/contents/generations/tasks）。 */
         SEEDANCE,
-        /** 阿里 DashScope 通道（/bailian-aitoken/...）。 */
+        /** 阿里 DashScope 通道（/api/v1/services/aigc/video-generation/video-synthesis）。 */
         DASHSCOPE
     }
 

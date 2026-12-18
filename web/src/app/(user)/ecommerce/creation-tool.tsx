@@ -7,6 +7,7 @@ import { TemplateGallery, WorkPanels } from "./work-panels";
 import { uploadImage } from "@/features/storage/services/image-storage";
 import { EcommerceImageSettings } from "./image-settings";
 import { ModelPicker } from "@/features/settings/components/model-picker";
+import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { generateProductImage, getProductImageTool, quoteProductImage, listProductImages, listProducts, type Product, type PosterDraft, type Photo, type ProductImageInput } from "@/services/api/ecommerce";
 import { waitAiTask, type ServerAiTask } from "@/services/api/server";
@@ -17,6 +18,7 @@ import { ColorOptions, DesignOptions, StudioOptions } from "./creation-options";
 import { ProductAssetPicker, ProductLibrary, productsKey, restorePhoto } from "./product-library";
 import { PosterCopy, PosterEditor } from "./poster-editor";
 import { applyLayout, posterOptions, pricePattern, updateCopy } from "@/features/ecommerce/poster";
+import { PromptExpandButton } from "@/features/generation/components/prompt-expand-button";
 import { LocalEditor } from "./local-editor";
 
 export function CreationTool({ toolKey }: { toolKey: CreationKey }) {
@@ -66,6 +68,13 @@ export function CreationTool({ toolKey }: { toolKey: CreationKey }) {
         const timer = setTimeout(() => setStable(key), 400);
         return () => clearTimeout(timer);
     }, [key]);
+    useEffect(() => {
+        if (!model) return;
+        const nextResolution = resolveSupportedImageResolution(config.modelCosts, model, options.resolution);
+        if (nextResolution !== options.resolution) {
+            setOptions(previous => ({ ...previous, resolution: nextResolution }));
+        }
+    }, [model, options.resolution, config.modelCosts]);
     const quote = useQuery({
         queryKey: [...historyKey(), "quote", key], queryFn: () => Promise.all(requests.map(quoteProductImage)),
         enabled: ready && !busy && stable === key, retry: false, staleTime: 30000,
@@ -264,16 +273,36 @@ export function CreationTool({ toolKey }: { toolKey: CreationKey }) {
                         }} onSelect={selectProduct} input={input} onBusy={setBusy} />}
                     {local && <p className="text-xs">本机处理 · 不消耗积分</p>}
                     {!editing && !local && <>
-                        {selected && <button aria-label="取消选择模板" className="flex items-center gap-2 rounded-full bg-[var(--studio-primary-soft)] px-3 py-1 text-xs! text-[var(--studio-action)]!"
-                            onClick={() => setOptions({ ...options, templateKey: "" })}>模板 · {selected.name}<X size={12} /></button>}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            {selected ? (
+                                <button type="button" aria-label="取消选择模板" className="flex items-center gap-2 rounded-full bg-[var(--studio-primary-soft)] px-3 py-1 text-xs! text-[var(--studio-action)]!"
+                                    onClick={() => setOptions({ ...options, templateKey: "" })}>模板 · {selected.name}<X size={12} /></button>
+                            ) : (
+                                <span className="text-xs text-[var(--studio-muted)]">补充要求</span>
+                            )}
+                            <span className="inline-flex items-center gap-1.5 text-xs text-[var(--studio-muted)]">
+                                <span>共 {options.notes.length} 字</span>
+                                <PromptExpandButton
+                                    title="补充要求"
+                                    value={options.notes}
+                                    maxLength={1000}
+                                    placeholder={recolor ? "描述想调整的部位，例如仅修改手柄颜色" : "描述想要的画面、构图或商品卖点…"}
+                                    onChange={next => setOptions({ ...options, notes: next })}
+                                />
+                            </span>
+                        </div>
                         <textarea aria-label="补充要求" className="block w-full resize-none bg-transparent py-1 text-sm!" rows={2} maxLength={1000}
                             placeholder={recolor ? "描述想调整的部位，例如仅修改手柄颜色" : "描述想要的画面、构图或商品卖点…"} value={options.notes} onChange={event => setOptions({ ...options, notes: event.target.value })} />
                         <div className="flex flex-wrap items-center gap-1.5">
                             <ModelPicker config={config} capability="image" modelOptions={models} showChannel={false}
                                 value={models.includes(model) ? model : ""} placeholder="请选择可用模型"
-                                onChange={model => setOptions({ ...options, model })}
+                                onChange={nextModel => setOptions({
+                                    ...options,
+                                    model: nextModel,
+                                    resolution: resolveSupportedImageResolution(config.modelCosts, nextModel, options.resolution),
+                                })}
                                 className="creation-composer-model-picker min-w-0 max-w-52" />
-                            <EcommerceImageSettings value={{ ...options, count: recolor ? undefined : options.count }}
+                            <EcommerceImageSettings model={model} value={{ ...options, count: recolor ? undefined : options.count }}
                                 onChange={patch => setOptions(previous => ({ ...previous, ...patch }))} />
                         </div>
                         {!models.length && <p>当前空间没有可用的图生图模型，请联系管理员配置。</p>}

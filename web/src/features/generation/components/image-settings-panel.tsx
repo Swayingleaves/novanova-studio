@@ -3,20 +3,23 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { type MouseEvent, type ReactNode, useMemo } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useMemo } from "react";
 import { ConfigProvider } from "antd";
+import { availableImageResolutions } from "@/features/generation/lib/image-billing";
 import { IMAGE_ASPECT_RATIOS, IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
 
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
-import type { AiConfig } from "@/features/settings/stores/use-config-store";
+import { useConfigStore, type AiConfig } from "@/features/settings/stores/use-config-store";
 
 /** 图片设置面板支持的配置键。 */
 type ImageConfigKey = "quality" | "imageResolution" | "size" | "count";
 
 type ImageSettingsPanelProps = {
-    config: Partial<Pick<AiConfig, ImageConfigKey>>;
+    config: Partial<Pick<AiConfig, ImageConfigKey | "imageModel" | "model" | "modelCosts">>;
     onConfigChange: (key: ImageConfigKey, value: string) => void;
     theme: CanvasTheme;
+    model?: string;
+    resolutionOptions?: readonly ImageResolution[];
     showTitle?: boolean;
     className?: string;
     showCount?: boolean;
@@ -54,6 +57,8 @@ export function ImageSettingsPanel({
     config,
     onConfigChange,
     theme,
+    model,
+    resolutionOptions,
     showTitle = true,
     className = "w-[320px] space-y-3.5 px-1 py-0.5",
     showCount = true,
@@ -63,11 +68,31 @@ export function ImageSettingsPanel({
     countPresets = IMAGE_COUNT_PRESETS,
 }: ImageSettingsPanelProps) {
     const translate = useTranslation();
+    const storeModelCosts = useConfigStore((state) => state.config.modelCosts);
+    const modelCosts = config.modelCosts ?? storeModelCosts;
+    const activeModel = (model || config.imageModel || config.model || "").trim();
+    const supportedResolutions = useMemo(
+        () => (resolutionOptions?.length ? [...resolutionOptions] : availableImageResolutions(modelCosts, activeModel)),
+        [resolutionOptions, modelCosts, activeModel],
+    );
     const sizeRaw = config.size || "1:1";
     const matched = useMemo(() => matchRatio(sizeRaw), [sizeRaw, translate.locale]);
     const count = countPresets.includes(Number(config.count)) ? Number(config.count) : countPresets[0];
     const quality = config.quality || "medium";
-    const imageResolution = normalizeImageResolution(config.imageResolution || "2K");
+    const rawResolution = (config.imageResolution || "").trim().toUpperCase();
+    const imageResolution: ImageResolution = supportedResolutions.includes(rawResolution as ImageResolution)
+        ? (rawResolution as ImageResolution)
+        : !rawResolution && supportedResolutions.includes("2K")
+          ? "2K"
+          : (supportedResolutions[0] ?? "2K");
+
+    // 切换模型或打开包含已下线清晰度的设置面板时，自动校准为当前模型支持的清晰度。
+    useEffect(() => {
+        if (!showResolution || !supportedResolutions.length || !rawResolution) return;
+        if (!supportedResolutions.includes(rawResolution as ImageResolution)) {
+            onConfigChange("imageResolution", imageResolution);
+        }
+    }, [showResolution, supportedResolutions, rawResolution, imageResolution, onConfigChange]);
 
     return (
         <ImageSettingsTheme theme={theme}>
@@ -85,8 +110,8 @@ export function ImageSettingsPanel({
                 </Field>}
 
                 {showResolution && <Field label={translate("generation.resolution")} theme={theme}>
-                    <ChipRow columns={IMAGE_RESOLUTIONS.length} theme={theme}>
-                        {IMAGE_RESOLUTIONS.map((resolution) => (
+                    <ChipRow columns={Math.max(1, supportedResolutions.length)} theme={theme}>
+                        {supportedResolutions.map((resolution) => (
                             <Chip key={resolution} active={imageResolution === resolution} theme={theme} onMouseDown={stopDown} onClick={() => onConfigChange("imageResolution", resolution)}>
                                 {resolution}
                             </Chip>

@@ -1,4 +1,4 @@
-import { BookOpenText, Clapperboard, FileText, Frame, ImageIcon, Images, Plug, ShoppingBag, SendToBack, Store, Users } from "lucide-react";
+import { BookOpenText, Clapperboard, FileText, Flame, Frame, ImageIcon, Images, Plug, ShoppingBag, SendToBack, Store, Users } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 export type NavigationTool = {
@@ -18,6 +18,7 @@ export const navigationTools = [
     { slug: "script",  labelKey: "common.scriptCreation",   icon: BookOpenText,  group: "create",    adminOnly: undefined, isNew: true },
     { slug: "comic-drama", labelKey: "common.comicDramaCreation", icon: Frame,       group: "create",    adminOnly: undefined, isNew: true },
     { slug: "ecommerce", labelKey: "common.ecommerce", icon: ShoppingBag, group: "create", adminOnly: undefined, isNew: true },
+    { slug: "viral-clone", labelKey: "common.viralClone", icon: Flame, group: "create", adminOnly: undefined, isNew: true },
     { slug: "assets",  labelKey: "common.assetLibrary",   icon: Images,       group: "resources", adminOnly: undefined, isNew: undefined },
     { slug: "prompts", labelKey: "common.promptLibrary",   icon: FileText,     group: "resources", adminOnly: undefined, isNew: undefined },
     { slug: "skill-market", labelKey: "common.skillMarket", icon: Store,      group: "resources", adminOnly: undefined, isNew: undefined },

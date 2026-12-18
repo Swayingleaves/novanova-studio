@@ -18,6 +18,7 @@ import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.ai.MediaTokenBillingSupport;
 import com.novanovastudio.ai.AudioMediaProbe;
 import com.novanovastudio.ai.GeneratedBinary;
+import com.novanovastudio.ai.TextTaskUsageSupport;
 import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
@@ -157,7 +158,9 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
                                 if (!StringUtils.hasText(content)) {
                                     throw AiErrorSupport.malformedResponse("execution");
                                 }
-                                return AiJsonUtils.jsonObject(Map.of("content", content));
+                                JSONObject result = AiJsonUtils.jsonObject(Map.of("content", content));
+                                TextTaskUsageSupport.attachUsage(result, response);
+                                return result;
                             });
                 });
     }

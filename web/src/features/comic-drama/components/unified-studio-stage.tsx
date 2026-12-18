@@ -41,6 +41,7 @@ import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import { formatTextBillingRate, formatTokenCount, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { sizeFromAspectRatio } from "@/features/generation/components/video-settings-panel";
+import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { readVideoGenerationConstraintIssue } from "@/features/generation/lib/video-generation-constraints";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { useMediaAutoRefresh } from "../hooks/use-media-auto-refresh";
@@ -890,7 +891,11 @@ export function UnifiedStudioStage({
                     return false;
                 }
                 const quality = lastUsed.quality || config.quality || "medium";
-                const resolution = lastUsed.resolution || config.imageResolution || "2K";
+                const resolution = resolveSupportedImageResolution(
+                    config.modelCosts,
+                    model,
+                    lastUsed.resolution || config.imageResolution || "2K",
+                );
                 const bucket = resolveAssetSizeBucket(resolved.types);
                 const size = lastUsed.sizeByCategory?.[bucket] || defaultAssetGenSize(resolved.types, workspace.settings.aspectRatio || "");
                 const eventId = pushAgentEvent({

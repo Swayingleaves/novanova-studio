@@ -8,20 +8,35 @@ import { Check, Play } from "lucide-react";
 type RecentReferenceAssetPickerProps = {
     assets: RecentReferenceAsset[];
     selectedUrls: string[];
+    selectedStorageKeys?: string[];
     disabled?: boolean;
     onSelect: (asset: RecentReferenceAsset) => void;
 };
 
-export function RecentReferenceAssetPicker({ assets, selectedUrls, disabled = false, onSelect }: RecentReferenceAssetPickerProps) {
+export function RecentReferenceAssetPicker({
+    assets,
+    selectedUrls,
+    selectedStorageKeys = [],
+    disabled = false,
+    onSelect,
+}: RecentReferenceAssetPickerProps) {
     const translate = useTranslation();
     const selectedUrlSet = new Set(selectedUrls);
+    const selectedStorageKeySet = new Set(selectedStorageKeys.filter(Boolean));
     return (
         <div className="w-[300px] p-2">
             <div className="mb-2 px-1 text-xs font-medium text-[var(--studio-muted)]">{translate("generation.recentUploads")}</div>
             {assets.length ? (
                 <div className="grid grid-cols-5 gap-2">
                     {assets.map((asset) => (
-                        <RecentReferenceAssetButton key={asset.storageKey || asset.url} asset={asset} selectedUrlSet={selectedUrlSet} disabled={disabled} onSelect={onSelect} />
+                        <RecentReferenceAssetButton
+                            key={asset.storageKey || asset.url}
+                            asset={asset}
+                            selectedUrlSet={selectedUrlSet}
+                            selectedStorageKeySet={selectedStorageKeySet}
+                            disabled={disabled}
+                            onSelect={onSelect}
+                        />
                     ))}
                 </div>
             ) : (
@@ -32,10 +47,25 @@ export function RecentReferenceAssetPicker({ assets, selectedUrls, disabled = fa
 }
 
 /** 单个「最近上传」：有存储标识时先换取当前临时地址，避免直接渲染已过期的签名地址。 */
-function RecentReferenceAssetButton({ asset, selectedUrlSet, disabled, onSelect }: { asset: RecentReferenceAsset; selectedUrlSet: Set<string>; disabled: boolean; onSelect: (asset: RecentReferenceAsset) => void }) {
+function RecentReferenceAssetButton({
+    asset,
+    selectedUrlSet,
+    selectedStorageKeySet,
+    disabled,
+    onSelect,
+}: {
+    asset: RecentReferenceAsset;
+    selectedUrlSet: Set<string>;
+    selectedStorageKeySet: Set<string>;
+    disabled: boolean;
+    onSelect: (asset: RecentReferenceAsset) => void;
+}) {
     const translate = useTranslation();
     const { url, onError } = useMediaUrl({ storageKey: asset.storageKey, url: asset.url, kind: asset.kind === "image" ? "image" : "media" });
-    const selected = selectedUrlSet.has(url) || selectedUrlSet.has(asset.url);
+    const selected =
+        selectedUrlSet.has(url) ||
+        selectedUrlSet.has(asset.url) ||
+        Boolean(asset.storageKey && selectedStorageKeySet.has(asset.storageKey));
     const isVideo = asset.kind === "video";
     const actionLabel = selected ? translate(isVideo ? "generation.addedAsReferenceVideo" : "generation.addedAsReference") : translate(isVideo ? "generation.addReferenceVideo" : "generation.addReferenceImage");
     return (

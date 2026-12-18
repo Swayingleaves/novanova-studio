@@ -1,5 +1,7 @@
 package com.novanovastudio.repository;
 
+import static com.novanovastudio.repository.CreditRepository.CONSUMPTION_TYPES;
+
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.dto.TeamDtos;
 import io.r2dbc.spi.Row;
@@ -23,10 +25,6 @@ import reactor.core.publisher.Mono;
 public class TeamRepository {
     /** 数据库访问入口。 */
     private final DatabaseClient databaseClient;
-    /** 按钱包流水净额统计，扣费、重查补扣和按量差额都与对应退款相抵。 */
-    private static final String CONSUMPTION_TYPES =
-            "'task_charge', 'task_refund', 'task_requery_charge', 'task_token_charge', 'task_token_refund', "
-                    + "'token_charge', 'storage_charge', 'storage_purchase'";
     /** 团队管理列表不暴露密码与全局余额。 */
     private static final String TEAM_SELECT = """
             SELECT teams.*, users.email administrator_email, users.username administrator_username,

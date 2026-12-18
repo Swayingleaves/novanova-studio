@@ -90,9 +90,10 @@ import type { CreationMode } from "@/features/generation/lib/creation-mode-prefe
 import { useRecentReferenceAssets } from "@/features/generation/hooks/use-recent-reference-assets";
 import type { RecentReferenceAsset } from "@/features/generation/lib/recent-reference-assets";
 import { reconcileImageMentions, type PromptImageReference } from "@/features/generation/lib/image-reference-mentions";
-import { loadVideoLastUsedSettings, saveVideoLastUsedSettings, type VideoLastUsedSettings } from "@/features/generation/lib/last-used-generation-settings";
+import { saveVideoLastUsedSettings, type VideoLastUsedSettings } from "@/features/generation/lib/last-used-generation-settings";
 import { resolveDefaultVideoConversationSettings, resolveVideoConversationSettings, type RestoredVideoConversationSettings } from "@/features/generation/lib/conversation-settings-restore";
 import { formatGenerationStyleMessage } from "@/features/generation/lib/style-command";
+import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { availableVideoModelsForMode, quoteVideoGeneration, readVideoModelBillingConfiguration, reconcileVideoSettingsForModel, resolveBuiltinVideoReferenceLimits, resolveVideoModeForInput, videoGenerationReferenceIssue } from "@/features/generation/lib/video-billing";
 import { requestCreditCost } from "@/features/generation/constants/credits";
 import { cancelAiTasksWithRefundPolicy, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
@@ -345,7 +346,8 @@ export default function VideoPage() {
     const [modelConfigContinueReady, setModelConfigContinueReady] = useState(false);
     const [modelConfigRoundId, setModelConfigRoundId] = useState("");
     const modelConfigPendingRef = useRef(false);
-    const [videoDraftSettingsModified, setVideoDraftSettingsModified] = useState(false);
+    const initialDefaultsAppliedRef = useRef(false);
+    const restoredConversationIdRef = useRef<string | null>(null);
     const [promptDialogOpen, setPromptDialogOpen] = useState(false);
     const [promptEditDialogOpen, setPromptEditDialogOpen] = useState(false);
     const [promptEditValue, setPromptEditValue] = useState({ firstFrame: "", lastFrame: "", video: "" });
@@ -420,6 +422,8 @@ export default function VideoPage() {
         skillHandoffAppliedRef.current = true;
         // 技能市场的「去创作」每次都新开对话，不接着上次的技能会话。
         clearResumedSkillConversation("video");
+        restoredConversationIdRef.current = null;
+        initialDefaultsAppliedRef.current = false;
         activeIdRef.current = null;
         setActiveId(null);
         setChatMessages([]);
@@ -513,26 +517,15 @@ export default function VideoPage() {
     const prevReferenceTotalRef = useRef(0);
     const inputSnapshotRef = useRef({ imageCount: 0, videoCount: 0, audioCount: 0, hasText: false, hasInheritedReferences: false });
 
-    useEffect(() => {
-        if (!configHydrated || peekHomepageCreationHandoff("video")) return;
-        const fromSkillMarket = skillMarketEntryRef.current;
-        void loadVideoLastUsedSettings()
-            .then((settings) => {
-                const resolvedMode = fromSkillMarket
-                    ? "text-to-video"
-                    : resolveVideoModeForInput({
-                          currentMode: settings.videoGenerationMode,
-                          ...inputSnapshotRef.current,
-                      });
-                updateConfig("vquality", settings.vquality);
-                updateConfig("videoGenerationMode", resolvedMode);
-                updateConfig("size", settings.size);
-                updateConfig("videoSeconds", settings.videoSeconds);
-                updateConfig("videoWatermark", settings.videoWatermark);
-                updateConfig("videoAudio", settings.videoAudio);
-            })
-            .catch((error) => console.error("读取上次视频生成设置失败", error));
-    }, [configHydrated, updateConfig]);
+    const applyVideoConversationSettings = useCallback((settings: RestoredVideoConversationSettings) => {
+        updateConfig("videoModel", settings.videoModel);
+        updateConfig("videoGenerationMode", settings.videoGenerationMode);
+        updateConfig("vquality", settings.vquality);
+        updateConfig("size", settings.size);
+        updateConfig("videoSeconds", settings.videoSeconds);
+        updateConfig("videoWatermark", settings.videoWatermark);
+        updateConfig("videoAudio", settings.videoAudio);
+    }, [updateConfig]);
 
     const updateVideoSettings = useCallback((key: keyof VideoLastUsedSettings, value: string) => {
         updateConfig(key, value);
@@ -540,11 +533,8 @@ export default function VideoPage() {
     }, [updateConfig]);
 
     const handleVideoSettingsChange = (key: keyof VideoLastUsedSettings, value: string) => {
-        if (String(config[key]) !== value) {
-            setVideoDraftSettingsModified(true);
-            if (key === "videoGenerationMode") {
-                manualModeLockedRef.current = true;
-            }
+        if (String(config[key]) !== value && key === "videoGenerationMode") {
+            manualModeLockedRef.current = true;
         }
         updateVideoSettings(key, value);
     };
@@ -578,6 +568,20 @@ export default function VideoPage() {
     const [pendingQuestion, setPendingQuestion] = useState<SuspendedQuestionPayload | null>(null);
     const [submittingQuestion, setSubmittingQuestion] = useState(false);
     const activeConversation = conversations.find((item) => item.id === activeId) || null;
+    useEffect(() => {
+        if (!configHydrated) return;
+        if (!activeId) {
+            if (!initialDefaultsAppliedRef.current && !homepageDraft && !homepageStartedRef.current && !peekHomepageCreationHandoff("video")) {
+                initialDefaultsAppliedRef.current = true;
+                applyVideoConversationSettings(resolveDefaultVideoConversationSettings(effectiveConfig));
+            }
+            return;
+        }
+        if (activeConversation && restoredConversationIdRef.current !== activeConversation.id) {
+            restoredConversationIdRef.current = activeConversation.id;
+            applyVideoConversationSettings(resolveVideoConversationSettings(activeConversation.rounds, effectiveConfig));
+        }
+    }, [configHydrated, activeId, activeConversation, effectiveConfig, homepageDraft, applyVideoConversationSettings]);
     const currentTaskUsesSkill = skillMarketTaskActive || chatMessages.some((message) => Boolean(message.skill)) || Boolean(activeConversation?.rounds.some((round) => round.skill));
     skillTaskLockedRef.current = currentTaskUsesSkill;
     useEffect(() => {
@@ -625,7 +629,11 @@ export default function VideoPage() {
     // 仅当模型也没有默认配置（effectiveConfig.imageModel 为空）时，才需要用户显式选择模型。
     const workflowImageModel = activeWorkflowImageSelection?.imageModel || effectiveConfig.imageModel || "";
     const workflowImageSize = activeWorkflowImageSelection?.size || effectiveConfig.size || "1:1";
-    const workflowImageResolution = activeWorkflowImageSelection?.imageResolution || effectiveConfig.imageResolution || "2K";
+    const workflowImageResolution = resolveSupportedImageResolution(
+        effectiveConfig.modelCosts,
+        workflowImageModel,
+        activeWorkflowImageSelection?.imageResolution || effectiveConfig.imageResolution || "2K",
+    );
     const workflowImageQuality = activeWorkflowImageSelection?.quality || effectiveConfig.quality || "medium";
     const workflowImageSelectionComplete = Boolean(workflowImageModel && workflowImageSize && workflowImageResolution && workflowImageQuality);
     const updateWorkflowImageSelection = (patch: Partial<Omit<WorkflowImageSelection, "roundId">>) => {
@@ -993,7 +1001,6 @@ export default function VideoPage() {
     const applyModeForReferences = useCallback((mode: VideoGenerationMode) => {
         if (mode === config.videoGenerationMode) return;
         manualModeLockedRef.current = false;
-        setVideoDraftSettingsModified(true);
         updateVideoSettings("videoGenerationMode", mode);
         const supportedModels = availableVideoModelsForMode(effectiveConfig, mode);
         const targetModel = supportedModels.includes(model) ? model : supportedModels[0] || model;
@@ -1091,10 +1098,8 @@ export default function VideoPage() {
         : { requiredCredits: creditCost, availableCredits: creditBalance };
     const balanceInsufficient = useInsufficientCreditsPrompt({ requiredCredits: creditRequirement.requiredCredits, availableCredits: creditRequirement.availableCredits });
     const workflowBalanceInsufficient = Boolean(selectedSkill?.workflowType) && balanceInsufficient;
-    // 新对话没有可回显的历史轮次时，直接展示进入页面后已载入的默认配置，样式与改过「更多设置」后一致。
-    const pageSettingsSummary = buildVideoSettingsSummary({ ...config, size: videoSize }, effectiveConfig, model);
-    const historySettingsSummary = !videoDraftSettingsModified && activeId && latestRound?.config ? buildVideoSettingsSummary({ ...latestRound.config, videoGenerationMode: latestRound.config.videoGenerationMode || config.videoGenerationMode }, effectiveConfig, latestRound.config.videoModel || latestRound.config.model || "") : "";
-    const settingsSummary = historySettingsSummary || pageSettingsSummary;
+    // 统一从已同步的页面 config（历史对话为还原后的轮次配置，新对话为系统默认配置）生成摘要，避免末尾空 config 的对话轮次覆盖显示。
+    const settingsSummary = buildVideoSettingsSummary({ ...config, size: videoSize }, effectiveConfig, model);
     const activeConversationPending = activeConversation ? hasPendingVideoConversation(activeConversation) : false;
     // 声明视频工作流的技能，其首轮及后续引导消息属于免费对话，不应被视频报价阻断；
     // 工作流进入确认生成阶段后，activeQuote 与积分余额仍会继续控制提交状态。
@@ -1139,6 +1144,7 @@ export default function VideoPage() {
 
     useEffect(() => {
         if (!sessionId || sessionId === activeIdRef.current) return;
+        restoredConversationIdRef.current = sessionId;
         activeIdRef.current = sessionId;
         setActiveId(sessionId);
     }, [sessionId]);
@@ -1336,7 +1342,6 @@ export default function VideoPage() {
             const nextSize = sizeFromAspectRatio(config, ratio);
             if (nextSize !== config.size) {
                 updateVideoSettings("size", nextSize);
-                setVideoDraftSettingsModified(true);
             }
         }
         modelConfigPendingRef.current = true;
@@ -1353,7 +1358,6 @@ export default function VideoPage() {
         if (!range) return;
         const next = range.unlimited ? Math.max(range.min, parsed) : range.max >= range.min && range.max >= 1 ? Math.min(range.max, Math.max(range.min, parsed)) : parsed;
         updateVideoSettings("videoSeconds", String(next));
-        setVideoDraftSettingsModified(true);
         const promptText = promptOverride?.trim() || [...chatMessagesRef.current].reverse().find((item) => item.role === "user" && item.text.trim())?.text || "";
         setDurationContinuePrompt(promptText);
         setDurationContinueReady(false);
@@ -1877,21 +1881,12 @@ export default function VideoPage() {
         await refreshConversations();
     };
 
-    const applyVideoConversationSettings = (settings: RestoredVideoConversationSettings) => {
-        updateConfig("videoModel", settings.videoModel);
-        updateConfig("videoGenerationMode", settings.videoGenerationMode);
-        updateConfig("vquality", settings.vquality);
-        updateConfig("size", settings.size);
-        updateConfig("videoSeconds", settings.videoSeconds);
-        updateConfig("videoWatermark", settings.videoWatermark);
-        updateConfig("videoAudio", settings.videoAudio);
-    };
-
     const newConversation = () => {
         manualModeLockedRef.current = false;
+        restoredConversationIdRef.current = null;
+        initialDefaultsAppliedRef.current = true;
         setActiveId(null);
         activeIdRef.current = null;
-        setVideoDraftSettingsModified(false);
         const savedDraft = peekNewConversationDraft("video", userId);
         prevReferenceTotalRef.current = (savedDraft?.references?.length || 0) + (savedDraft?.videoReferences?.length || 0) + (savedDraft?.audioReferences?.length || 0);
         applyVideoConversationSettings(resolveDefaultVideoConversationSettings(effectiveConfig));
@@ -1930,8 +1925,12 @@ export default function VideoPage() {
         prevReferenceTotalRef.current = 0;
         setActiveId(conversation.id);
         activeIdRef.current = conversation.id;
-        setVideoDraftSettingsModified(false);
-        applyVideoConversationSettings(resolveVideoConversationSettings(conversation.rounds, effectiveConfig));
+        if (configHydrated) {
+            restoredConversationIdRef.current = conversation.id;
+            applyVideoConversationSettings(resolveVideoConversationSettings(conversation.rounds, effectiveConfig));
+        } else {
+            restoredConversationIdRef.current = null;
+        }
         clearDurationContinue();
         clearModelConfigContinue();
         setChatMessages([]);
@@ -1985,9 +1984,10 @@ export default function VideoPage() {
         if (activeId && selectedIds.includes(activeId)) {
             manualModeLockedRef.current = false;
             prevReferenceTotalRef.current = 0;
+            restoredConversationIdRef.current = null;
+            initialDefaultsAppliedRef.current = true;
             setActiveId(null);
             activeIdRef.current = null;
-            setVideoDraftSettingsModified(false);
             applyVideoConversationSettings(resolveDefaultVideoConversationSettings(effectiveConfig));
             setPrompt("");
             setLastConversationAttachments([]);
@@ -2283,9 +2283,6 @@ export default function VideoPage() {
                     config={effectiveConfig}
                     value={model}
                     onChange={(value) => {
-                        if (value !== model) {
-                            setVideoDraftSettingsModified(true);
-                        }
                         updateConfig("videoModel", value);
                         const reconciled = reconcileVideoSettingsForModel(effectiveConfig, value);
                         const nextMode = reconciled.videoGenerationMode || config.videoGenerationMode;
@@ -2316,7 +2313,7 @@ export default function VideoPage() {
             <div className="text-sm font-semibold text-[var(--studio-ink)]">{translate("video.imageGenerationSettings")}</div>
             <p className="text-xs leading-relaxed text-[var(--studio-muted)]">{translate("video.selectQualityResolutionAspectRatioAndModelBeforeConfirming")}</p>
             <ImageSettingsPanel
-                config={{ ...effectiveConfig, size: workflowImageSize, quality: workflowImageQuality, imageResolution: workflowImageResolution }}
+                config={{ ...effectiveConfig, imageModel: workflowImageModel, size: workflowImageSize, quality: workflowImageQuality, imageResolution: workflowImageResolution }}
                 onConfigChange={handleWorkflowImageSettingChange}
                 theme={theme}
                 showTitle={false}
@@ -2328,7 +2325,12 @@ export default function VideoPage() {
                 <ModelPicker
                     config={effectiveConfig}
                     value={workflowImageModel}
-                    onChange={(value) => updateWorkflowImageSelection({ imageModel: value })}
+                    onChange={(value) =>
+                        updateWorkflowImageSelection({
+                            imageModel: value,
+                            imageResolution: resolveSupportedImageResolution(effectiveConfig.modelCosts, value, workflowImageResolution),
+                        })
+                    }
                     capability="image"
                     fullWidth
                 />

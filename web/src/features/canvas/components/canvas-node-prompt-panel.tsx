@@ -5,7 +5,8 @@ import { invalidateMyImagePass, useMyImagePass } from "@/features/credits/use-my
 import { useSpaceBrand } from "@/features/team/use-space-brand";
 import { useQueryClient } from "@tanstack/react-query";
 import { currentLanguageTag } from "@/features/locale/translate";
-import { creditText } from "@/shared/lib/credit-amounts";
+import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
+import { formatTextBillingRate, hasPositiveTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 
 import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
@@ -20,6 +21,7 @@ import { ModelPicker } from "@/features/settings/components/model-picker";
 import { listSkills, type SkillOption } from "@/services/api/server";
 import { defaultConfig, normalizeModelOptionValue, useEffectiveConfig, type AiConfig } from "@/features/settings/stores/use-config-store";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
+import { reconcileImageResolutionForModel, resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
 import { normalizeVideoGenerationCount } from "@/features/generation/components/video-settings-panel";
 import { modelCreditBalance } from "@/features/team/credit-balance";
@@ -256,13 +258,19 @@ export function CanvasNodePromptPanel({
             isTeam: spaceBrand.isTeam,
         });
     const creditCost = imagePassCovered ? "0" : rawCreditCost;
+    const textBilling = mode === "text" ? resolveModelTextBillingConfiguration(config.modelCosts, config.model) : null;
+    const textBillingPaid = mode === "text" && hasPositiveTextBillingRate(textBilling);
+    const textBillingTooltip =
+        mode === "text" && textBillingPaid
+            ? `${formatTextBillingRate(textBilling)}（按实际消耗实时结算）`
+            : undefined;
     const imagePassTooltip =
         imagePassCovered && myPass
             ? `${myPass.productName}生效中 · 今日剩余 ${myPass.remainingToday} / ${myPass.dailyLimit} 张`
             : undefined;
 
     const balanceCheckEnabled =
-        !isRunning && !imagePassCovered && config.modelCosts.some((item) => item.model === config.model && item.taskType === mode);
+        !isRunning && mode !== "text" && !imagePassCovered && config.modelCosts.some((item) => item.model === config.model && item.taskType === mode);
 
     useEffect(() => {
         setSelectedStyles((persistedSnapshots || []).map((style) => ({ id: style.id, name: style.name, generationType: style.generationType, coverUrl: "", category: "" })));
@@ -392,6 +400,10 @@ export function CanvasNodePromptPanel({
             return;
         }
         const availableCredits = modelCreditBalance(config.model);
+        if (!isRunning && textBillingPaid && availableCredits !== null && availableCredits !== undefined && creditAmount(availableCredits).lte(0)) {
+            showInsufficientCredits("积分不足，无法执行文本生成");
+            return;
+        }
         if (balanceCheckEnabled && hasInsufficientCredits(creditCost, availableCredits) === true) {
             showInsufficientCredits(
                 creditCost != null && availableCredits != null
@@ -759,7 +771,21 @@ export function CanvasNodePromptPanel({
                     ) : null}
                     {mode === "image" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" showChannel={false} className="!h-10 !min-w-0 !max-w-[180px] flex-1" onMissingConfig={() => onMissingConfig("image")} />
+                            <ModelPicker
+                                config={config}
+                                value={config.model}
+                                onChange={(model) => {
+                                    const nextResolution = reconcileImageResolutionForModel(config, model, config.imageResolution);
+                                    onConfigChange(node.id, {
+                                        model,
+                                        ...(nextResolution ? { imageResolution: nextResolution } : {}),
+                                    });
+                                }}
+                                capability="image"
+                                showChannel={false}
+                                className="!h-10 !min-w-0 !max-w-[180px] flex-1"
+                                onMissingConfig={() => onMissingConfig("image")}
+                            />
                             <CanvasImageSettingsPopover
                                 config={config}
                                 placement="topLeft"
@@ -857,15 +883,15 @@ export function CanvasNodePromptPanel({
                             />
                         </Tooltip>
                     ) : null}
-                    <Tooltip title={!isRunning && creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : !isRunning ? imagePassTooltip : undefined}>
+                    <Tooltip title={!isRunning && mode === "text" ? textBillingTooltip : !isRunning && creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : !isRunning ? imagePassTooltip : undefined}>
                         <span className="inline-flex shrink-0">
                             <Button
                                 type="primary"
-                                className="!h-10 !min-w-[88px] shrink-0 !justify-center !rounded-full !px-3"
+                                className={mode === "text" && !isRunning ? "!size-10 !min-w-0 shrink-0 !justify-center !rounded-full !p-0" : "!h-10 !min-w-[88px] shrink-0 !justify-center !rounded-full !px-3"}
                                 danger={isRunning}
                                 disabled={isPromptGenerating || uploadingReference || (!isRunning && (!canSubmit || (mode === "video" && !videoQuote?.available)))}
                                 onClick={() => (isRunning ? onStop(node.id) : submit())}
-                                aria-label={isRunning ? translate("canvas.stopGeneration") : imagePassCovered ? "畅享免积分" : creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : translate("canvas.generateCostsCredits", { value0: creditCost.toLocaleString(currentLanguageTag()) })}
+                                aria-label={isRunning ? translate("canvas.stopGeneration") : mode === "text" ? translate("canvas.generateText") : imagePassCovered ? "畅享免积分" : creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : translate("canvas.generateCostsCredits", { value0: creditCost.toLocaleString(currentLanguageTag()) })}
                             >
                                 <span className="flex items-center gap-1.5">
                                     {isRunning ? (
@@ -874,6 +900,8 @@ export function CanvasNodePromptPanel({
                                             <Square className="size-3.5 fill-current" />
                                             <span className="text-xs font-medium">{translate("canvas.stop")}</span>
                                         </>
+                                    ) : mode === "text" ? (
+                                        <ArrowUp className="size-4" />
                                     ) : (
                                         <>
                                             {imagePassCovered ? (
@@ -992,16 +1020,24 @@ function defaultMode(type: CanvasNodeKind): CanvasNodeGenerationMode {
 function buildNodeConfig(globalConfig: AiConfig, node: CanvasNode, mode: CanvasNodeGenerationMode): AiConfig {
     const defaultModel = mode === "image" ? globalConfig.imageModel : mode === "video" ? globalConfig.videoModel : mode === "audio" ? globalConfig.audioModel : globalConfig.textModel;
     const generation = isImageNode(node) || isVideoNode(node) ? node.generation : null;
-    const savedAudioModel = isAudioNode(node) ? node.content.model : "";
-    const model = normalizeModelOptionValue(generation?.model || savedAudioModel || defaultModel || globalConfig.model || defaultConfig.model, globalConfig.channels);
+    const savedNodeModel = isAudioNode(node) || isTextNode(node) ? node.content.model : "";
+    const model = normalizeModelOptionValue(generation?.model || savedNodeModel || defaultModel || globalConfig.model || defaultConfig.model, globalConfig.channels);
     const rawImageResolution = isImageNode(node) ? (node.generation.resolution || "").trim().toUpperCase() : "";
     const validImageResolution = IMAGE_RESOLUTIONS.includes(rawImageResolution as ImageResolution) ? rawImageResolution : "";
     return {
         ...globalConfig,
         model,
+        imageModel: mode === "image" ? model : globalConfig.imageModel,
         videoModel: mode === "video" ? model : globalConfig.videoModel,
         quality: isImageNode(node) ? node.generation.quality || globalConfig.quality || defaultConfig.quality : globalConfig.quality || defaultConfig.quality,
-        imageResolution: validImageResolution || globalConfig.imageResolution || defaultConfig.imageResolution,
+        imageResolution:
+            mode === "image"
+                ? resolveSupportedImageResolution(
+                      globalConfig.modelCosts,
+                      model,
+                      validImageResolution || globalConfig.imageResolution || defaultConfig.imageResolution,
+                  )
+                : validImageResolution || globalConfig.imageResolution || defaultConfig.imageResolution,
         size: generation?.size || globalConfig.size || defaultConfig.size,
         videoSeconds: isVideoNode(node) ? node.generation.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds : globalConfig.videoSeconds || defaultConfig.videoSeconds,
         vquality: isVideoNode(node) ? node.generation.quality || globalConfig.vquality || defaultConfig.vquality : globalConfig.vquality || defaultConfig.vquality,

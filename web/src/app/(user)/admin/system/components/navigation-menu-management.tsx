@@ -358,7 +358,7 @@ export function NavigationMenuManagement() {
                                 <div className="truncate text-xs text-[var(--studio-faint)]">/admin/system</div>
                             </div>
                         </div>
-                        <span className="text-xs text-[var(--studio-muted)]">{translate("administration.menuAdminFixedHint")}</span>
+                        <span className="text-xs text-[var(--studio-muted)]">{translate("administration.menuSystemLockedHint")}</span>
                     </section>
                 </div>
             )}

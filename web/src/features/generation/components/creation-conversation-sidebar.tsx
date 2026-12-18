@@ -141,7 +141,7 @@ export function CreationConversationSidebar({
                     </div>
                 ) : null}
 
-                <div ref={scrollContainerRef} className="thin-scrollbar min-h-0 flex-1 overflow-y-auto" role="region" aria-label={translate("generation.conversationList")} tabIndex={0} aria-busy={loading}>
+                <div ref={scrollContainerRef} className="hover-scrollbar min-h-0 flex-1 overflow-y-auto" role="region" aria-label={translate("generation.conversationList")} tabIndex={0} aria-busy={loading}>
                     {items.length ? (
                         <div className="space-y-1.5">
                             {items.map((item) => (

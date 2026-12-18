@@ -31,6 +31,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Assertions;
@@ -241,6 +243,150 @@ class CanvasAgenticRunnerTest {
         Assertions.assertTrue(resumeOutcome.message().contains("Wan 3.0"));
         Assertions.assertEquals(1, assistantReplies.size());
         Assertions.assertTrue(emittedEvents.stream().anyMatch(e -> "task-complete".equals(e.type())));
+    }
+
+    @Test
+    void shouldExposeActiveTurnSnapshotThroughSharedLoopRunner() throws Exception {
+        CountDownLatch toolEntered = new CountDownLatch(1);
+        CountDownLatch releaseTool = new CountDownLatch(1);
+        AtomicInteger modelTurn = new AtomicInteger(0);
+        Model fakeModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                int turn = modelTurn.incrementAndGet();
+                if (turn == 1) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("canvas-act-1")
+                            .content(List.of(
+                                    ThinkingBlock.builder().thinking("先读取画布节点确认上下文。").build(),
+                                    toolUse("call-write-live", "doc_write", Map.of(
+                                            "doc_key", "checklist",
+                                            "title", "实时检查表",
+                                            "doc_type", "checklist",
+                                            "mode", "overwrite",
+                                            "content", "第一场待核对"))))
+                            .build());
+                }
+                return Flux.just(ChatResponse.builder()
+                        .id("canvas-act-2")
+                        .content(List.of(TextBlock.builder().text("画布节点读取完成。").build()))
+                        .build());
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-canvas-active-model";
+            }
+        };
+
+        AgentScopeModelFactory modelFactory = Mockito.mock(AgentScopeModelFactory.class);
+        Mockito.when(modelFactory.resolveBillableTextModel(Mockito.any(), Mockito.any()))
+                .thenReturn(Mono.just(new AgentScopeModelFactory.TextModelSelection(
+                        fakeModel, "model-config", "fake-canvas-active-model", "模型", "openai",
+                        BigDecimal.ZERO, 0L)));
+
+        SystemPromptTemplateService promptService = Mockito.mock(SystemPromptTemplateService.class);
+        Mockito.when(promptService.get(PromptTemplateType.AGENT_CANVAS)).thenReturn("你是画布助手");
+        Mockito.when(promptService.get(PromptTemplateType.AGENT_USER_ACTIONS)).thenReturn("");
+
+        SkillPromptAssembler skillAssembler = Mockito.mock(SkillPromptAssembler.class);
+        Mockito.when(skillAssembler.parseRequestedSkillIds(Mockito.any(), Mockito.any())).thenReturn(List.of());
+        Mockito.when(skillAssembler.resolveEffectiveSkillIds(Mockito.any(), Mockito.any())).thenReturn(List.of());
+
+        AgentSessionService sessionService = Mockito.mock(AgentSessionService.class);
+        Mockito.when(sessionService.updateSessionTimeline(Mockito.anyLong(), Mockito.anyString(), Mockito.anyList()))
+                .thenReturn(Mono.empty());
+        Mockito.when(sessionService.appendAssistantMessage(Mockito.anyString(), Mockito.anyString(), Mockito.anyString()))
+                .thenReturn(Mono.empty());
+        Mockito.when(sessionService.appendAssistantMessage(Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.any()))
+                .thenReturn(Mono.empty());
+
+        AgentWorkspaceDocRepository docRepo = Mockito.mock(AgentWorkspaceDocRepository.class);
+        Mockito.when(docRepo.findBySessionId(Mockito.anyLong(), Mockito.anyString())).thenReturn(Flux.empty());
+        Mockito.when(docRepo.findBySessionAndKey(Mockito.anyLong(), Mockito.anyString(), Mockito.anyString()))
+                .thenReturn(Mono.empty());
+        Mockito.when(docRepo.updateCanvasNodeId(Mockito.anyLong(), Mockito.anyString(), Mockito.anyString(),
+                        Mockito.anyString()))
+                .thenReturn(Mono.empty());
+        Mockito.when(docRepo.upsertDoc(Mockito.anyLong(), Mockito.anyString(), Mockito.anyString(),
+                        Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.anyInt(),
+                        Mockito.anyInt()))
+                .thenAnswer(inv -> Mono.defer(() -> {
+                    toolEntered.countDown();
+                    try {
+                        Assertions.assertTrue(releaseTool.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return Mono.just(new com.novanovastudio.agent.dto.AgentWorkspaceDoc(
+                            1L,
+                            inv.getArgument(1),
+                            inv.getArgument(0),
+                            inv.getArgument(2),
+                            inv.getArgument(3),
+                            inv.getArgument(4),
+                            inv.getArgument(5),
+                            "node-doc-1",
+                            inv.getArgument(6),
+                            inv.getArgument(7),
+                            1,
+                            OffsetDateTime.now(),
+                            OffsetDateTime.now()));
+                }).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic()));
+
+        AgentEventEmitter emitter = new AgentEventEmitter(null) {
+            @Override
+            public void emit(Long userId, AgentEvent event) {
+            }
+        };
+        AgentTaskOrchestrator bridge = Mockito.mock(AgentTaskOrchestrator.class);
+
+        @SuppressWarnings("unchecked")
+        ObjectProvider<AgentTaskOrchestrator> bridgeProvider = Mockito.mock(ObjectProvider.class);
+        Mockito.when(bridgeProvider.getIfAvailable()).thenReturn(bridge);
+
+        AgentWorkspaceDocService docService = new AgentWorkspaceDocService(docRepo, emitter, bridgeProvider);
+        AgentToolRegistry toolRegistry = new AgentToolRegistry();
+        AgentPlanRepository planRepo = Mockito.mock(AgentPlanRepository.class);
+        CreationPlanExecutor planExecutor = Mockito.mock(CreationPlanExecutor.class);
+        AgentExecutionRegistry execRegistry = new AgentExecutionRegistry();
+        execRegistry.open(1L, "canvas-sess-live");
+        CanvasSnapshotCompactor compactor = new CanvasSnapshotCompactor();
+        CanvasAgenticTools agenticTools = new CanvasAgenticTools(
+                docService, toolRegistry, bridgeProvider, planRepo, planExecutor, emitter, execRegistry, compactor);
+        AgenticLoopRunner sharedLoopRunner = new AgenticLoopRunner(sessionService, emitter, execRegistry);
+        CanvasAgenticRunner runner = new CanvasAgenticRunner(
+                modelFactory, promptService, skillAssembler, sessionService, docService, agenticTools, compactor, sharedLoopRunner);
+
+        AgentSession session = new AgentSession(
+                "canvas-sess-live", 1L, "画布实时快照测试", CreationEntrySource.CANVAS, List.of(), List.of(),
+                OffsetDateTime.now(), OffsetDateTime.now());
+        AgentChatRequest request = new AgentChatRequest(
+                "canvas-sess-live", CreationEntrySource.CANVAS, "读取节点", defaultSnapshot(),
+                List.of(), List.of(), List.of(), null, null);
+
+        AtomicReference<CanvasAgenticRunner.TurnOutcome> outcomeRef = new AtomicReference<>();
+        runner.runTurn(1L, session, request, "req-canvas-live", null)
+                .doOnSuccess(outcomeRef::set)
+                .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic())
+                .subscribe();
+
+        Assertions.assertTrue(toolEntered.await(5, TimeUnit.SECONDS));
+        AgenticLoopRunner.ActiveTurnSnapshot snapshot = sharedLoopRunner.getActiveTurn(1L, "canvas-sess-live");
+        Assertions.assertNotNull(snapshot);
+        Assertions.assertEquals("req-canvas-live", snapshot.requestId());
+        Assertions.assertNotNull(snapshot.assistantMessageId());
+        Assertions.assertFalse(snapshot.liveTimeline().isEmpty());
+        Assertions.assertNull(sharedLoopRunner.getActiveTurn(2L, "canvas-sess-live"));
+
+        releaseTool.countDown();
+        long deadline = System.currentTimeMillis() + 5000;
+        while ((outcomeRef.get() == null || sharedLoopRunner.getActiveTurn(1L, "canvas-sess-live") != null)
+                && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        Assertions.assertNotNull(outcomeRef.get());
+        Assertions.assertNull(sharedLoopRunner.getActiveTurn(1L, "canvas-sess-live"));
     }
 
     @Test

@@ -87,7 +87,7 @@ public record VideoBillingConfiguration(
     public static final String VIDEO_PROTOCOL_OPENAI = "openai";
     /** NANA-API Seedance v3 视频协议（/api/v3/contents/generations/tasks）。 */
     public static final String VIDEO_PROTOCOL_SEEDANCE = "seedance";
-    /** NANA-API 阿里 DashScope 视频协议（/bailian-aitoken/...）。 */
+    /** NANA-API 阿里 DashScope 视频协议（/api/v1/services/aigc/video-generation/video-synthesis）。 */
     public static final String VIDEO_PROTOCOL_DASHSCOPE = "dashscope";
     /** 支持的 NANA-API 视频请求协议集合。 */
     public static final Set<String> SUPPORTED_VIDEO_PROTOCOLS = Set.of(

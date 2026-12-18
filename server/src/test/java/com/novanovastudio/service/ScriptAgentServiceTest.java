@@ -306,6 +306,64 @@ class ScriptAgentServiceTest {
         assertTrue(exception.getMessage().contains("invented-location"));
     }
 
+    /** 验证模型漏填首场编号、错填后续编号时，草稿按叙事顺序保存，每场的正文块独立排序。 */
+    @Test
+    void shouldNumberGeneratedScenesAndBlocksBeforeValidation() {
+        ScriptDtos.ProjectSnapshot snapshot = adaptationSnapshot();
+        ScriptDtos.EpisodeSummary episode = snapshot.episodeDetails().getFirst().episode();
+        JSONObject draft = JSON.parseObject("""
+                {"scenes":[
+                  {"id":"opening","interiorExterior":"interior","characterIds":[],"blocks":[
+                    {"id":"arrival","blockType":"action","content":"她推开门。"},
+                    {"id":"reply","blockType":"dialogue","characterId":"character-1","content":"你回来了。"}]},
+                  {"id":"ending","sceneNumber":9,"sortOrder":-1,"interiorExterior":"exterior","characterIds":[],
+                   "blocks":[{"id":"cut","blockType":"transition","sortOrder":5,"content":"切至街口。"}]}
+                ]}
+                """);
+        draft.put("episode", JSON.parseObject(JSON.toJSONString(episode)));
+
+        JSONObject validated = service.validateWholeBookDraft(draft, "episode", episode.id(), snapshot).block();
+        List<ScriptDtos.Scene> scenes = ScriptStructuredDraftParser.parseEpisodeDetail(validated).scenes();
+
+        assertEquals(List.of("opening", "ending"), scenes.stream().map(ScriptDtos.Scene::id).toList());
+        assertEquals(List.of(1, 2), scenes.stream().map(ScriptDtos.Scene::sceneNumber).toList());
+        assertEquals(List.of(0, 1), scenes.stream().map(ScriptDtos.Scene::sortOrder).toList());
+        assertEquals(List.of(0, 1, 0), scenes.stream().flatMap(scene -> scene.blocks().stream())
+                .map(ScriptDtos.ScriptBlock::sortOrder).toList());
+        assertEquals(List.of("character-1"), scenes.getFirst().characterIds());
+        assertEquals("你回来了。", scenes.getFirst().blocks().getLast().content());
+    }
+
+    /**
+     * 验证批量正文沿用正式分集的固定字段，仅在模型漏填状态时补齐。
+     *
+     * @param status 模型返回的完成状态
+     * @param expectedStatus 草稿应保留的完成状态
+     */
+    @ParameterizedTest
+    @CsvSource({",planning", "complete,complete"})
+    void shouldRestoreBatchEpisodeFieldsFromTarget(String status, String expectedStatus) {
+        ScriptDtos.ProjectSnapshot snapshot = adaptationSnapshot();
+        ScriptDtos.EpisodeSummary target = snapshot.episodeDetails().getFirst().episode();
+        JSONObject draft = JSON.parseObject("""
+                {"episode":{"id":"wrong","episodeNumber":9,"sortOrder":8,"targetDurationSeconds":420,"title":"新标题"},
+                 "scenes":[{"id":"opening","sceneNumber":1,"interiorExterior":"interior","characterIds":[],"blocks":[]}]}
+                """);
+        if (status != null) {
+            draft.getJSONObject("episode").put("completionStatus", status);
+        }
+
+        JSONObject validated = service.validateWholeBookDraft(draft, "episode", target.id(), snapshot).block();
+        ScriptDtos.EpisodeSummary result = ScriptStructuredDraftParser.parseEpisodeDetail(validated).episode();
+
+        assertEquals(target.id(), result.id());
+        assertEquals(target.episodeNumber(), result.episodeNumber());
+        assertEquals(target.sortOrder(), result.sortOrder());
+        assertEquals(target.targetDurationSeconds(), result.targetDurationSeconds());
+        assertEquals(expectedStatus, result.completionStatus());
+        assertEquals("新标题", result.title());
+    }
+
     /**
      * 验证对白引用了正式人物但未列在场次 characterIds 时（如电话/画外音），自动补齐并放行；非法人物标识仍拒绝。
      */
@@ -332,6 +390,50 @@ class ScriptAgentServiceTest {
         BusinessException error = assertThrows(BusinessException.class,
                 () -> service.validateWholeBookDraft(invalidDraft, "episode", episode.id(), snapshot).block());
         assertTrue(error.getMessage().contains("无效的正文人物引用"));
+        assertTrue(error.getMessage().contains("block-2"));
+        assertTrue(error.getMessage().contains("dialogue"));
+        assertTrue(error.getMessage().contains("invented-character"));
+    }
+
+    /**
+     * 验证非对白块误填 characterId 时在分集正文及单块草稿校验前自动清空，对白块缺失 characterId 时报错并携带定位信息。
+     */
+    @Test
+    void shouldClearNonDialogueCharacterIdAndReportBlockDetailsOnInvalidDialogue() {
+        ScriptDtos.ProjectSnapshot snapshot = adaptationSnapshot();
+        ScriptDtos.EpisodeSummary episode = snapshot.project().episodes().getFirst();
+        JSONObject draft = JSON.parseObject("""
+                {"scenes":[{"id":"scene-a","locationId":"location-0","sceneNumber":1,"title":"开场",
+                  "interiorExterior":"interior","timeDescription":"夜","sceneGoal":"","actionSummary":"",
+                  "transitionDescription":"","previousRelation":"","nextRelation":"","sortOrder":0,
+                  "characterIds":["character-0"],
+                  "blocks":[
+                    {"id":"block-action","blockType":"action","characterId":"character-0","content":"他推开门。","origin":"original","sortOrder":0},
+                    {"id":"block-narration","blockType":"narration","characterId":"invented-id","content":"风声呼啸。","origin":"original","sortOrder":1},
+                    {"id":"block-dialogue","blockType":"dialogue","characterId":"character-0","content":"出发。","origin":"original","sortOrder":2}]}]}
+                """);
+        draft.put("episode", JSON.parseObject(JSON.toJSONString(episode)));
+
+        JSONObject validated = service.validateWholeBookDraft(draft, "episode", episode.id(), snapshot).block();
+        var blocks = validated.getJSONArray("scenes").getJSONObject(0).getJSONArray("blocks");
+        assertEquals("", blocks.getJSONObject(0).getString("characterId"));
+        assertEquals("", blocks.getJSONObject(1).getString("characterId"));
+        assertEquals("character-0", blocks.getJSONObject(2).getString("characterId"));
+
+        JSONObject missingSpeakerDraft = JSON.parseObject("""
+                {"scenes":[{"id":"scene-b","locationId":"location-0","sceneNumber":1,"title":"缺少说话人",
+                  "interiorExterior":"interior","timeDescription":"夜","sceneGoal":"","actionSummary":"",
+                  "transitionDescription":"","previousRelation":"","nextRelation":"","sortOrder":0,
+                  "characterIds":["character-0"],
+                  "blocks":[{"id":"block-empty-speaker","blockType":"dialogue","characterId":"","content":"无主台词","origin":"adapted","sortOrder":0}]}]}
+                """);
+        missingSpeakerDraft.put("episode", JSON.parseObject(JSON.toJSONString(episode)));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.validateWholeBookDraft(missingSpeakerDraft, "episode", episode.id(), snapshot).block());
+        assertTrue(error.getMessage().contains("无效的正文人物引用"));
+        assertTrue(error.getMessage().contains("block-empty-speaker"));
+        assertTrue(error.getMessage().contains("dialogue"));
     }
 
     /** 模型只输出正文时，提示重新生成并保留失败状态。 */
