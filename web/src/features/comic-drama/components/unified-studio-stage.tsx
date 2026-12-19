@@ -72,6 +72,7 @@ import {
     type ShotGenerationLastUsedSettings,
 } from "../lib/shot-generation-last-used-settings";
 import { countShotReferenceImages, readAssetVersionReferenceImageUrl } from "../lib/shot-reference-images";
+import { readPromptBody } from "../lib/prompt-references";
 import { AssetFormDrawer } from "./asset-form-drawer";
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
 import { ComicDramaAgentPanel } from "./comic-drama-agent-panel";
@@ -141,7 +142,6 @@ export function UnifiedStudioStage({
     const saveShot = useComicDramaStore((state) => state.saveShot);
     const reorderShots = useComicDramaStore((state) => state.reorderShots);
     const generateShotDraft = useComicDramaStore((state) => state.generateShotDraft);
-    const generateFinalVideoPrompt = useComicDramaStore((state) => state.generateFinalVideoPrompt);
     const composePromptsBatch = useComicDramaStore((state) => state.composePromptsBatch);
     const createGenerationTask = useComicDramaStore((state) => state.createGenerationTask);
     const focusAssetVersion = useComicDramaStore((state) => state.focusAssetVersion);
@@ -636,19 +636,74 @@ export function UnifiedStudioStage({
             message.warning("请先在模型设置中选择默认文本模型");
             return;
         }
-        modal.confirm({
-            title: `生成镜头 #${shot.shotNumber} 最终提示词`,
-            content: `使用文本模型「${modelOptionName(promptModel)}」（${promptBillingRate}），按实际消耗 Token 实时结算。是否继续？`,
-            okText: "确认生成",
-            cancelText: "取消",
-            onOk: async () => {
+        const hasExistingPrompt = adoptedPrompts.has(shot.id);
+        const actionVerb = hasExistingPrompt ? "重写" : "生成";
+        const modelDisplay = modelOptionName(promptModel);
+        setSelectedShotId(shot.id);
+        setMentionedShotIds((prev) => (prev.includes(shot.id) ? prev : [...prev, shot.id]));
+        const eventId = pushAgentEvent({
+            dedupeKey: `composePrompt:${shot.id}`,
+            kind: "approval",
+            status: "pending",
+            title: `待确认 · AI ${actionVerb}镜头 #${shot.shotNumber} 最终提示词`,
+            tag: modelDisplay,
+            description: `使用文本模型「${modelDisplay}」（${promptBillingRate}），按实际消耗 Token 实时结算。确认后将按导演脚本流生成并自动采用；也可直接在下方输入修改要求交由${assistantName}处理。`,
+            confirmLabel: hasExistingPrompt ? "确认重写" : "确认生成",
+            cancelLabel: "取消",
+            onConfirm: async () => {
+                const latestWorkspace = useComicDramaStore.getState().workspace;
+                if (!latestWorkspace?.settings.visualStyle?.trim()) {
+                    removeAgentEvent(eventId);
+                    handleGenerationError("视觉风格不能为空");
+                    return;
+                }
                 setComposingShotId(shot.id);
+                updateAgentEvent(eventId, {
+                    status: "running",
+                    title: `正在${actionVerb}镜头 #${shot.shotNumber} 最终提示词`,
+                    description: `正在使用模型「${modelDisplay}」按导演脚本流生成并自动采用，请稍候…`,
+                });
                 try {
-                    const result = await generateFinalVideoPrompt(workspace.projectId, shot.id, promptModel);
-                    message.success(`镜头 #${shot.shotNumber} 最终提示词已生成并采用 (v${result.versionNumber})`);
+                    const res = await composePromptsBatch(latestWorkspace.projectId, [shot.id], promptModel);
+                    if (res.succeededShotIds.length === 0) {
+                        removeAgentEvent(eventId);
+                        handleGenerationError(res.failureMessage || "生成最终提示词失败", {
+                            fallbackMessage: "生成最终提示词失败",
+                            shotId: shot.id,
+                        });
+                        return;
+                    }
+                    const latestAdopted = (useComicDramaStore.getState().workspace?.promptVersions || [])
+                        .filter((item) => item.shotId === shot.id && item.status === "adopted")
+                        .sort((a, b) => b.versionNumber - a.versionNumber)[0];
+                    const previewLines = readPromptBody(latestAdopted)
+                        .split(/\r?\n/)
+                        .map((line) => line.trim())
+                        .filter(Boolean)
+                        .slice(0, 3)
+                        .map((line) => (line.length > 72 ? `${line.slice(0, 72)}…` : line));
+                    const charged = creditAmount(res.tokenUsage?.consumedCredits ?? res.chargedCredits ?? 0);
+                    const totalTokens = res.tokenUsage?.totalTokens || 0;
+                    const costTag = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分` : "免费";
+                    const tokenSuffix = totalTokens > 0 ? `（${formatTokenCount(totalTokens)} tokens）` : "";
+                    const costDesc = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分${tokenSuffix}` : `免费${tokenSuffix}`;
+                    const versionSuffix = latestAdopted ? ` (v${latestAdopted.versionNumber})` : "";
+                    setMentionedShotIds((prev) => (prev.includes(shot.id) ? prev : [...prev, shot.id]));
+                    updateAgentEvent(eventId, {
+                        kind: "info",
+                        status: "done",
+                        tag: costTag,
+                        title: `已完成镜头 #${shot.shotNumber} 最终提示词${actionVerb}${versionSuffix}`,
+                        description: `已自动采用为最新版本，文本模型「${modelDisplay}」本次${costDesc}。已关联 @#${shot.shotNumber}，可直接继续对话微调或点击查看全文。`,
+                        details: previewLines.length > 0 ? previewLines : undefined,
+                        confirmLabel: "查看完整提示词",
+                        cancelLabel: undefined,
+                        onConfirm: () => setPreviewPromptShotId(shot.id),
+                    });
+                    message.success(`镜头 #${shot.shotNumber} 最终提示词已${actionVerb}并采用${versionSuffix}`);
                 } catch (error) {
+                    removeAgentEvent(eventId);
                     handleGenerationError(error, { fallbackMessage: "生成最终提示词失败", shotId: shot.id });
-                    throw error;
                 } finally {
                     setComposingShotId(null);
                 }
@@ -658,17 +713,26 @@ export function UnifiedStudioStage({
 
     const executeBatchComposePrompts = async (
         targets: string[],
-        options?: { showAgentCard?: boolean; rethrowOnError?: boolean },
+        options?: { showAgentCard?: boolean; rethrowOnError?: boolean; existingEventId?: string },
     ): Promise<boolean> => {
-        const showAgentCard = Boolean(options?.showAgentCard);
-        const eventId = showAgentCard
-            ? pushAgentEvent({
-                kind: "info",
-                status: "running",
-                title: `正在合成 ${targets.length} 个镜头的最终提示词`,
-                description: `使用模型「${modelOptionName(promptModel)}」，按实际消耗 Token 实时结算…`,
-            })
-            : "";
+        const showAgentCard = Boolean(options?.showAgentCard || options?.existingEventId);
+        const eventId = options?.existingEventId
+            ? (() => {
+                updateAgentEvent(options.existingEventId, {
+                    status: "running",
+                    title: `正在合成 ${targets.length} 个镜头的最终提示词`,
+                    description: `使用模型「${modelOptionName(promptModel)}」，按实际消耗 Token 实时结算…`,
+                });
+                return options.existingEventId;
+            })()
+            : showAgentCard
+                ? pushAgentEvent({
+                    kind: "info",
+                    status: "running",
+                    title: `正在合成 ${targets.length} 个镜头的最终提示词`,
+                    description: `使用模型「${modelOptionName(promptModel)}」，按实际消耗 Token 实时结算…`,
+                })
+                : "";
         setBatchComposing(true);
         let handledError = false;
         try {
@@ -687,10 +751,14 @@ export function UnifiedStudioStage({
                 const tokenSuffix = totalTokens > 0 ? `（${formatTokenCount(totalTokens)} tokens）` : "";
                 const costDesc = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分${tokenSuffix}` : `免费${tokenSuffix}`;
                 updateAgentEvent(eventId, {
+                    kind: "info",
                     status: "done",
                     tag: costTag,
                     title: `已完成 ${res.succeededShotIds.length} 个镜头提示词合成`,
                     description: `已采用最新版本提示词，文本模型「${modelOptionName(promptModel)}」本次${costDesc}。`,
+                    confirmLabel: undefined,
+                    cancelLabel: undefined,
+                    onConfirm: undefined,
                 });
             }
             message.success(`已为 ${res.succeededShotIds.length} 个镜头合成并采用最终提示词`);
@@ -723,13 +791,18 @@ export function UnifiedStudioStage({
             message.warning("请先在模型设置中选择默认文本模型");
             return;
         }
-        modal.confirm({
-            title: `批量合成 ${targets.length} 个镜头提示词`,
-            content: `使用文本模型「${modelOptionName(promptModel)}」（${promptBillingRate}），按实际消耗 Token 实时结算。是否继续？`,
-            okText: "确认生成",
-            cancelText: "取消",
-            onOk: async () => {
-                await executeBatchComposePrompts(targets, { rethrowOnError: true });
+        const modelDisplay = modelOptionName(promptModel);
+        const eventId = pushAgentEvent({
+            dedupeKey: `composePromptsBatch:${episodeId}`,
+            kind: "approval",
+            status: "pending",
+            title: `待确认 · 批量合成 ${targets.length} 个镜头提示词`,
+            tag: modelDisplay,
+            description: `使用文本模型「${modelDisplay}」（${promptBillingRate}），按实际消耗 Token 实时结算。确认后将并行生成并采用最新版本；也可直接向${assistantName}说明特定镜头要求。`,
+            confirmLabel: "确认生成",
+            cancelLabel: "取消",
+            onConfirm: async () => {
+                await executeBatchComposePrompts(targets, { showAgentCard: true, existingEventId: eventId });
             },
         });
     };
