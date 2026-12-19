@@ -102,6 +102,7 @@
     "alipay": "Alipay",
     "wechat": "WeChat Pay",
     "wechatScanPay": "Pay with WeChat",
+    "paymentMethodDisabled": "Unavailable",
     "scanWithWechat": "Scan with WeChat on another device. Long press and photo recognition are not supported.",
     "comingSoon": "Coming soon",
     "selectedProductSummary": "Selected {value0} credits{value1}; {value2} credits credited; payable ¥{value3}",

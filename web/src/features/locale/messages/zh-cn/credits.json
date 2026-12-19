@@ -102,6 +102,7 @@
     "alipay": "支付宝",
     "wechat": "微信支付",
     "wechatScanPay": "微信扫码支付",
+    "paymentMethodDisabled": "暂未开启",
     "scanWithWechat": "请使用另一台设备的微信扫一扫，不支持长按或相册识别",
     "comingSoon": "即将支持",
     "selectedProductSummary": "已选 {value0}积分{value1}，到账 {value2}积分，应付 ¥{value3}",

@@ -133,13 +133,15 @@ public class CreditPurchaseService {
     }
 
     /**
-     * 查询当前启用的积分商品。
+     * 查询当前启用的积分商品及可用支付方式。
      *
-     * @return Mono<CreditProductListResponse> 商品列表
+     * @return Mono<CreditProductListResponse> 商品列表与可用支付方式
      */
     public Mono<PaymentDtos.CreditProductListResponse> listProducts() {
         return requirePlatform().then(Mono.defer(() -> purchaseRepository.listEnabledProducts().map(products ->
-                new PaymentDtos.CreditProductListResponse(products.stream().map(this::productResponse).toList()))));
+                new PaymentDtos.CreditProductListResponse(
+                        products.stream().map(this::productResponse).toList(),
+                        providerRegistry.availableMethods()))));
     }
 
     /**

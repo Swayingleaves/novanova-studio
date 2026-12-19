@@ -613,6 +613,7 @@ export type ServerCreditProduct = {
 
 export type ServerCreditProductList = {
     products: ServerCreditProduct[];
+    availablePaymentMethods?: string[];
 };
 
 export type ServerCreateCreditOrderResponse = {

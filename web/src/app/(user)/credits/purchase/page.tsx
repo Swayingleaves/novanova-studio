@@ -76,7 +76,7 @@ export default function CreditPurchasePage() {
     };
     const [selectedChoice, setSelectedChoice] = useState<{ kind: "credit" | "image_pass"; id: number } | null>(null);
     const [ruleModalDetail, setRuleModalDetail] = useState<ImagePassRuleDetail | null>(null);
-    const [paymentMethod, setPaymentMethod] = useState<"alipay" | "wechat">("alipay");
+    const [preferredPaymentMethod, setPreferredPaymentMethod] = useState<"alipay" | "wechat">("alipay");
     const [orderPaymentMethod, setOrderPaymentMethod] = useState("alipay");
     const submittingRef = useRef(false);
     const [submitting, setSubmitting] = useState(false);
@@ -116,6 +116,20 @@ export default function CreditPurchasePage() {
     const myPass = myImagePassQuery.data;
 
     const products = productsQuery.data?.products || [];
+    const paymentMethodsLoaded = productsQuery.isSuccess;
+    const availablePaymentMethods = productsQuery.data?.availablePaymentMethods ?? [];
+    const alipayAvailable = availablePaymentMethods.includes("alipay");
+    const wechatAvailable = availablePaymentMethods.includes("wechat");
+    const activePaymentMethod: "alipay" | "wechat" | null =
+        preferredPaymentMethod === "alipay" && alipayAvailable
+            ? "alipay"
+            : preferredPaymentMethod === "wechat" && wechatAvailable
+              ? "wechat"
+              : alipayAvailable
+                ? "alipay"
+                : wechatAvailable
+                  ? "wechat"
+                  : null;
     const imagePassProducts = imagePassProductsQuery.data?.products || [];
     const selectedProduct = useMemo(
         () => (selectedChoice?.kind === "credit" ? products.find((product) => product.id === selectedChoice.id) || null : null),
@@ -231,12 +245,13 @@ export default function CreditPurchasePage() {
         if (submittingRef.current) return;
         if (!selectedProduct && !selectedImagePassProduct) return;
         if (selectedImagePassProduct && isImagePassUnavailable(selectedImagePassProduct)) return;
+        if (!activePaymentMethod) return;
         submittingRef.current = true;
         setSubmitting(true);
         try {
             const response = selectedImagePassProduct
-                ? await createImagePassOrder({ productId: selectedImagePassProduct.id, paymentMethod })
-                : await createCreditPurchaseOrder({ productId: selectedProduct!.id, paymentMethod });
+                ? await createImagePassOrder({ productId: selectedImagePassProduct.id, paymentMethod: activePaymentMethod })
+                : await createCreditPurchaseOrder({ productId: selectedProduct!.id, paymentMethod: activePaymentMethod });
             setOrderNo(response.orderNo);
             applyPayment(response, selectedImagePassProduct?.priceAmount || selectedProduct?.priceAmount || "");
         } catch (error) {
@@ -617,29 +632,47 @@ export default function CreditPurchasePage() {
                     <div className="grid gap-3 sm:grid-cols-2">
                         <button
                             type="button"
-                            aria-pressed={paymentMethod === "alipay"}
-                            onClick={() => setPaymentMethod("alipay")}
+                            disabled={!alipayAvailable}
+                            aria-pressed={activePaymentMethod === "alipay"}
+                            onClick={() => setPreferredPaymentMethod("alipay")}
                             className={cn(
                                 "flex min-h-16 items-center gap-3 rounded-lg border px-4 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--studio-action)]",
-                                paymentMethod === "alipay" ? "border-[var(--studio-action)] bg-[var(--studio-surface-soft)]" : "border-[var(--studio-line)] bg-[var(--studio-surface)] hover:border-[var(--studio-action)]",
+                                !alipayAvailable
+                                    ? "cursor-not-allowed border-[var(--studio-line)] bg-[var(--studio-surface)] opacity-50"
+                                    : activePaymentMethod === "alipay"
+                                      ? "cursor-pointer border-[var(--studio-action)] bg-[var(--studio-surface-soft)]"
+                                      : "cursor-pointer border-[var(--studio-line)] bg-[var(--studio-surface)] hover:border-[var(--studio-action)]",
                             )}
                         >
-                            <img src="/payment/alipay.png" alt="支付宝" className="size-9 rounded-md object-contain" />
-                            <span className="min-w-0 flex-1 font-medium text-[var(--studio-ink)]">{translate("credits.alipay")}</span>
-                            {paymentMethod === "alipay" ? <CheckCircle2 className="size-5 text-[var(--studio-action)]" /> : null}
+                            <img src="/payment/alipay.png" alt="支付宝" className={cn("size-9 rounded-md object-contain", !alipayAvailable && "grayscale")} />
+                            <span className={cn("min-w-0 flex-1 font-medium", alipayAvailable ? "text-[var(--studio-ink)]" : "text-[var(--studio-muted)]")}>{translate("credits.alipay")}</span>
+                            {!alipayAvailable && paymentMethodsLoaded ? (
+                                <span className="text-xs text-[var(--studio-muted)]">{translate("credits.paymentMethodDisabled")}</span>
+                            ) : activePaymentMethod === "alipay" ? (
+                                <CheckCircle2 className="size-5 text-[var(--studio-action)]" />
+                            ) : null}
                         </button>
                         <button
                             type="button"
-                            aria-pressed={paymentMethod === "wechat"}
-                            onClick={() => setPaymentMethod("wechat")}
+                            disabled={!wechatAvailable}
+                            aria-pressed={activePaymentMethod === "wechat"}
+                            onClick={() => setPreferredPaymentMethod("wechat")}
                             className={cn(
                                 "flex min-h-16 items-center gap-3 rounded-lg border px-4 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--studio-action)]",
-                                paymentMethod === "wechat" ? "border-[var(--studio-action)] bg-[var(--studio-surface-soft)]" : "border-[var(--studio-line)] bg-[var(--studio-surface)] hover:border-[var(--studio-action)]",
+                                !wechatAvailable
+                                    ? "cursor-not-allowed border-[var(--studio-line)] bg-[var(--studio-surface)] opacity-50"
+                                    : activePaymentMethod === "wechat"
+                                      ? "cursor-pointer border-[var(--studio-action)] bg-[var(--studio-surface-soft)]"
+                                      : "cursor-pointer border-[var(--studio-line)] bg-[var(--studio-surface)] hover:border-[var(--studio-action)]",
                             )}
                         >
-                            <WechatPaymentIcon className="size-9 shrink-0" />
-                            <span className="min-w-0 flex-1 font-medium text-[var(--studio-ink)]">{translate("credits.wechat")}</span>
-                            {paymentMethod === "wechat" ? <CheckCircle2 className="size-5 text-[var(--studio-action)]" /> : null}
+                            <WechatPaymentIcon className={cn("size-9 shrink-0", !wechatAvailable && "grayscale")} />
+                            <span className={cn("min-w-0 flex-1 font-medium", wechatAvailable ? "text-[var(--studio-ink)]" : "text-[var(--studio-muted)]")}>{translate("credits.wechat")}</span>
+                            {!wechatAvailable && paymentMethodsLoaded ? (
+                                <span className="text-xs text-[var(--studio-muted)]">{translate("credits.paymentMethodDisabled")}</span>
+                            ) : activePaymentMethod === "wechat" ? (
+                                <CheckCircle2 className="size-5 text-[var(--studio-action)]" />
+                            ) : null}
                         </button>
                     </div>
                     <div className="mt-5 flex flex-col gap-3 border-t border-[var(--studio-line)] pt-5 sm:flex-row sm:items-center sm:justify-between">
@@ -658,7 +691,7 @@ export default function CreditPurchasePage() {
                         <Button
                             type="primary"
                             size="large"
-                            disabled={(!selectedProduct && !selectedImagePassProduct) || Boolean(selectedImagePassProduct && isImagePassUnavailable(selectedImagePassProduct)) || submitting}
+                            disabled={(!selectedProduct && !selectedImagePassProduct) || Boolean(selectedImagePassProduct && isImagePassUnavailable(selectedImagePassProduct)) || !activePaymentMethod || submitting}
                             loading={submitting}
                             icon={submitting ? <LoaderCircle className="size-4" /> : <ShoppingCart className="size-4" />}
                             onClick={() => void submitOrder()}

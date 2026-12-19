@@ -182,6 +182,21 @@ class CreditPurchaseServiceTest {
         verify(purchaseRepository, never()).listEnabledProducts();
     }
 
+    /** 商品列表响应应包含当前可用的支付方式。 */
+    @Test
+    void shouldReturnAvailablePaymentMethodsWithProducts() {
+        CreditPurchaseRepository.Product product = product(7L, "20", "5", "2.00", true);
+        when(purchaseRepository.listEnabledProducts()).thenReturn(Mono.just(List.of(product)));
+        when(providerRegistry.availableMethods()).thenReturn(List.of("alipay"));
+
+        StepVerifier.create(purchaseService.listProducts())
+                .assertNext(response -> {
+                    assertEquals(1, response.products().size());
+                    assertEquals(List.of("alipay"), response.availablePaymentMethods());
+                })
+                .verifyComplete();
+    }
+
     /** 支付宝两种成功交易状态都应完成入账。 */
     @Test
     void shouldSettleSuccessAndFinishedNotifications() {

@@ -47,8 +47,10 @@ public final class PaymentDtos {
      * 积分商品列表响应。
      *
      * @param products List<CreditProductResponse> 商品列表
+     * @param availablePaymentMethods List<String> 当前已启用且配置完整的支付方式标识列表
      */
-    public record CreditProductListResponse(List<CreditProductResponse> products) {
+    public record CreditProductListResponse(List<CreditProductResponse> products,
+                                            List<String> availablePaymentMethods) {
     }
 
     /**
