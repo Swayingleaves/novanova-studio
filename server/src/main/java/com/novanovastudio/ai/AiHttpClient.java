@@ -1145,7 +1145,7 @@ public class AiHttpClient {
             throw new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.aPIFormatIsRequired"));
         }
         String normalizedFormat = apiFormat.trim().toLowerCase(Locale.ROOT);
-        Set<String> supportedFormats = Set.of("openai", "openrouter", "nana", "newapi", "evolink", "gemini", "anthropic", "agnes", "seedance", "minimax", "dashscope", "custom");
+        Set<String> supportedFormats = Set.of("openai", "pixelrouter", "openrouter", "nana", "newapi", "evolink", "gemini", "anthropic", "agnes", "seedance", "minimax", "dashscope", "custom");
         if (!supportedFormats.contains(normalizedFormat)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.unsupportedAPIFormat", normalizedFormat));
         }
