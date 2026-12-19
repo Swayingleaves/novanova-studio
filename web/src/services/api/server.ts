@@ -77,7 +77,7 @@ export type ServerAiTaskType = "image" | "video" | "text";
 /** 任务响应和创建请求使用的类型。音频不进入积分筛选里的图片/视频类型。 */
 export type ServerGenerationTaskType = ServerAiTaskType | "audio";
 export type ServerAiTaskStatus = "pending" | "running" | "success" | "failed" | "canceled";
-export type ServerGenerationSource = "ecommerce" | "viralClone" | "imagePage" | "videoPage" | "canvas" | "storyboard" | "script" | "comicDrama" | "drama";
+export type ServerGenerationSource = "ecommerce" | "viralClone" | "imagePage" | "videoPage" | "canvas" | "storyboard" | "script" | "comicDrama" | "drama" | "mcpPlugin";
 
 export type ServerRuntimeConfig = {
     aiTaskPollingIntervalSeconds: number;
@@ -772,6 +772,7 @@ export type ServerAdminTaskRecord = ServerTaskRecord & {
     referenceImageUrls?: string[];
     referenceVideoUrls?: string[];
     referenceAudioUrls?: string[];
+    generationSource?: ServerGenerationSource | null;
 };
 
 export type ServerAdminTaskRecordList = {

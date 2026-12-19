@@ -177,6 +177,7 @@
     "taskId": "任务ID",
     "query": "查询",
     "taskType": "任务类型",
+    "triggerSource": "触发来源",
     "consumedCredits": "消耗积分",
     "taskStatus": "任务状态",
     "elapsed": "耗时",

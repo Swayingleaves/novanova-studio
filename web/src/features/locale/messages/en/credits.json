@@ -177,6 +177,7 @@
     "taskId": "Task ID",
     "query": "Query",
     "taskType": "Task type",
+    "triggerSource": "Trigger source",
     "consumedCredits": "Credits used",
     "taskStatus": "Status",
     "elapsed": "Elapsed",

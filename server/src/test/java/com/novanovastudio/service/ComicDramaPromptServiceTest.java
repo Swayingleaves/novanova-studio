@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.ai.AiTaskSources;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
@@ -189,6 +190,7 @@ class ComicDramaPromptServiceTest {
         assertTrue(staleTask.prompt().contains("@图片1"));
         assertTrue(staleTask.prompt().contains("@图片2"));
         assertEquals(List.of(frame.reference(), actor.reference()), staleTask.references());
+        assertEquals(AiTaskSources.COMIC_DRAMA, staleTask.generationSource());
     }
 
     /** 手动编辑提示词并显式同步参考图时，应按当前最新参考图刷新快照并消除过期状态。 */
@@ -231,6 +233,7 @@ class ComicDramaPromptServiceTest {
         verify(aiTaskService, times(2)).createTask(tasks.capture(), any());
         AiTaskDtos.CreateAiTaskRequest imageTask = tasks.getAllValues().getFirst();
         assertEquals(List.of(actor.reference()), imageTask.references());
+        assertEquals(AiTaskSources.COMIC_DRAMA, imageTask.generationSource());
         assertTrue(imageTask.prompt().contains("@图片1"));
         assertTrue(imageTask.prompt().contains("@图片1（actor）"));
         assertFalse(imageTask.prompt().contains("@图片2"));
@@ -243,6 +246,7 @@ class ComicDramaPromptServiceTest {
         AiTaskDtos.CreateAiTaskRequest videoTask = tasks.getAllValues().getLast();
         assertEquals(version.prompt(), videoTask.prompt());
         assertEquals(List.of(frame.reference(), actor.reference()), videoTask.references());
+        assertEquals(AiTaskSources.COMIC_DRAMA, videoTask.generationSource());
         ArgumentCaptor<AiTaskDtos.CreateAiTaskRequest> quoted = ArgumentCaptor.forClass(AiTaskDtos.CreateAiTaskRequest.class);
         verify(aiTaskService, times(2)).quoteTaskCredits(quoted.capture());
         assertEquals(quoted.getAllValues(), tasks.getAllValues());

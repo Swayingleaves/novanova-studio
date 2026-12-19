@@ -374,6 +374,19 @@ class AiTaskServiceTest {
     }
 
     /**
+     * 漫剧创作来源应允许创建视频任务。
+     */
+    @Test
+    void shouldAllowComicDramaSourceForVideoTask() {
+        AiTaskDtos.CreateAiTaskRequest request = new AiTaskDtos.CreateAiTaskRequest(
+                AiTaskTypes.VIDEO, "生成漫剧视频", "channel-1::model-1", java.util.Map.of("seconds", 5, "resolution", "720p"), List.of(), List.of(), AiTaskSources.COMIC_DRAMA);
+
+        AiTaskDtos.AiGenerationTaskResponse response = service.createTask(request).block();
+
+        Assertions.assertNotNull(response);
+    }
+
+    /**
      * 非图片媒体不能通过图片参考列表进入视频任务，失败时不得创建任务或扣积分。
      */
     @Test

@@ -255,6 +255,23 @@ public class StoryboardAgentService {
             StoryboardDtos.CreateAssetImageTaskRequest request,
             List<AiTaskDtos.AiTaskMediaReference> references,
             Function<AiTaskDtos.AiGenerationTaskResponse, Mono<Void>> beforeEnqueue) {
+        return createAssetImageTask(request, references, AiTaskSources.STORYBOARD, beforeEnqueue);
+    }
+
+    /**
+     * 为分镜或漫剧资产创建图片任务，支持显式指定任务触发来源。
+     *
+     * @param request CreateAssetImageTaskRequest 资产图片任务请求
+     * @param references List<AiTaskDtos.AiTaskMediaReference> 参考图片，空列表表示文生图
+     * @param generationSource String 任务触发来源，为空时默认使用分镜来源
+     * @param beforeEnqueue Function<AiTaskDtos.AiGenerationTaskResponse, Mono<Void>> 入队前持久化回调
+     * @return Mono<AiTaskDtos.AiGenerationTaskResponse> 已入队的AI任务
+     */
+    public Mono<AiTaskDtos.AiGenerationTaskResponse> createAssetImageTask(
+            StoryboardDtos.CreateAssetImageTaskRequest request,
+            List<AiTaskDtos.AiTaskMediaReference> references,
+            String generationSource,
+            Function<AiTaskDtos.AiGenerationTaskResponse, Mono<Void>> beforeEnqueue) {
         validateAssetImageRequest(request);
         List<AiTaskDtos.AiTaskMediaReference> imageReferences = references == null || references.isEmpty() ? List.of() : List.copyOf(references);
         Map<String, Object> parameters = new LinkedHashMap<>();
@@ -264,9 +281,10 @@ public class StoryboardAgentService {
         parameters.put("size", request.settings().size());
         parameters.put("storyboardNodeId", request.nodeId().trim());
         parameters.put("storyboardAssetId", request.asset().id().trim());
+        String effectiveSource = StringUtils.hasText(generationSource) ? generationSource.trim() : AiTaskSources.STORYBOARD;
         AiTaskDtos.CreateAiTaskRequest taskRequest = new AiTaskDtos.CreateAiTaskRequest(
                 AiTaskTypes.IMAGE, renderAssetImagePrompt(request), request.model().trim(), parameters,
-                imageReferences.isEmpty() ? null : imageReferences, null, AiTaskSources.STORYBOARD);
+                imageReferences.isEmpty() ? null : imageReferences, null, effectiveSource);
         Mono<Void> supported = imageReferences.isEmpty() ? Mono.empty() : aiTaskService.requireImageToImage(request.model());
         return supported.then(aiTaskService.createTask(taskRequest, beforeEnqueue));
     }

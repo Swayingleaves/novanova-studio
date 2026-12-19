@@ -1436,7 +1436,8 @@ public class CreditRepository {
                        channels.name AS channel_name,
                        COALESCE(jsonb_path_query_array(tasks.request_data, '$.references[*].url'), '[]'::jsonb)::text AS reference_image_urls,
                        COALESCE(jsonb_path_query_array(tasks.request_data, '$.videoReferences[*].url'), '[]'::jsonb)::text AS reference_video_urls,
-                       COALESCE(jsonb_path_query_array(tasks.request_data, '$.audioReferences[*].url'), '[]'::jsonb)::text AS reference_audio_urls
+                       COALESCE(jsonb_path_query_array(tasks.request_data, '$.audioReferences[*].url'), '[]'::jsonb)::text AS reference_audio_urls,
+                       NULLIF(BTRIM(tasks.request_data ->> 'generationSource'), '') AS generation_source
                 """ + adminTaskRecordQuery(query) + """
                 ORDER BY tasks.created_at DESC, tasks.id DESC
                 LIMIT :limit OFFSET :offset
@@ -1474,7 +1475,8 @@ public class CreditRepository {
                             row.get("channel_name", String.class),
                             parseStringArray(RowMappers.jsonText(row, "reference_image_urls")),
                             parseStringArray(RowMappers.jsonText(row, "reference_video_urls")),
-                            parseStringArray(RowMappers.jsonText(row, "reference_audio_urls")));
+                            parseStringArray(RowMappers.jsonText(row, "reference_audio_urls")),
+                            row.get("generation_source", String.class));
                 })
                 .all();
     }

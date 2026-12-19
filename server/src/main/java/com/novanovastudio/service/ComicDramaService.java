@@ -1479,7 +1479,7 @@ public class ComicDramaService {
             parameters.put("videoGenerationMode", videoMode);
         }
         return new AiTaskDtos.CreateAiTaskRequest(mediaType, plan.prompt(), request.model(), parameters,
-                plan.references(), null, AiTaskSources.STORYBOARD, videoMode);
+                plan.references(), null, AiTaskSources.COMIC_DRAMA, videoMode);
     }
 
     /**
@@ -1520,7 +1520,7 @@ public class ComicDramaService {
                                             ? request.settings().getString("visualStyle") : tuple.getT2().visualStyle(),
                                     request.model(), new StoryboardDtos.AssetImageSettings(
                                     request.settings().getString("quality"), request.settings().getString("resolution"),
-                                    request.settings().getString("size"), request.settings().getString("sceneViewMode"))), references, attachTask)));
+                                    request.settings().getString("size"), request.settings().getString("sceneViewMode"))), references, AiTaskSources.COMIC_DRAMA, attachTask)));
         } else {
             task = aiTaskService.createTask(generationTaskRequest(request, plan, mediaType), attachTask);
         }
