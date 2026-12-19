@@ -25,8 +25,8 @@ test("历史流水缺少来源时明确显示未记录", () => {
     assert.equal(generationSourceLabel("canvas"), "无限画布");
 });
 
-test("分镜任务来源显示为分镜脚本", () => {
-    assert.equal(generationSourceLabel("storyboard"), "分镜脚本");
+test("分镜任务来源显示为无限画布 · 分镜脚本", () => {
+    assert.equal(generationSourceLabel("storyboard"), "无限画布 · 分镜脚本");
 });
 
 test("全部触发来源文案映射正确", () => {

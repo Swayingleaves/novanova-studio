@@ -1437,7 +1437,10 @@ public class CreditRepository {
                        COALESCE(jsonb_path_query_array(tasks.request_data, '$.references[*].url'), '[]'::jsonb)::text AS reference_image_urls,
                        COALESCE(jsonb_path_query_array(tasks.request_data, '$.videoReferences[*].url'), '[]'::jsonb)::text AS reference_video_urls,
                        COALESCE(jsonb_path_query_array(tasks.request_data, '$.audioReferences[*].url'), '[]'::jsonb)::text AS reference_audio_urls,
-                       NULLIF(BTRIM(tasks.request_data ->> 'generationSource'), '') AS generation_source
+                       CASE WHEN NULLIF(BTRIM(tasks.request_data ->> 'generationSource'), '') = 'storyboard'
+                                 AND EXISTS (SELECT 1 FROM comic_drama_media_results comic_media WHERE comic_media.task_id = tasks.id)
+                            THEN 'comicDrama'
+                            ELSE NULLIF(BTRIM(tasks.request_data ->> 'generationSource'), '') END AS generation_source
                 """ + adminTaskRecordQuery(query) + """
                 ORDER BY tasks.created_at DESC, tasks.id DESC
                 LIMIT :limit OFFSET :offset
