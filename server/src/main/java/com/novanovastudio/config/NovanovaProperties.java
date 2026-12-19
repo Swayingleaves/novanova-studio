@@ -1225,10 +1225,10 @@ public class NovanovaProperties {
             private int pollingIntervalSeconds = 3;
 
             /** 任务锁TTL秒数 */
-            private int lockTtlSeconds = 300;
+            private int lockTtlSeconds = 60;
 
             /** 锁续期间隔秒数 */
-            private int lockRenewSeconds = 60;
+            private int lockRenewSeconds = 15;
 
             /** 未确认消息重新认领空闲秒数 */
             private int pendingClaimIdleSeconds = 300;
