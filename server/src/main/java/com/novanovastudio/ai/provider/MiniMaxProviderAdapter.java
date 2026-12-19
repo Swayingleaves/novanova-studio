@@ -379,15 +379,16 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
         if (!VideoGenerationMode.isSupported(mode)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.unsupportedVideoGenerationMode"));
         }
-        boolean imageToVideo = VideoGenerationMode.IMAGE_TO_VIDEO.equals(mode);
-        String ratio = imageToVideo ? "adaptive"
+        boolean frameMode = VideoGenerationMode.IMAGE_TO_VIDEO.equals(mode)
+                || VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO.equals(mode);
+        String ratio = frameMode ? "adaptive"
                 : normalizeRatio(AiTaskParameterReader.parameterText(parameters, "size", "16:9"));
         if (imageUrls.isEmpty() && videoUrls.isEmpty() && "adaptive".equals(ratio)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.miniMaxH3TextToVideoRequiresAFixedAspectRatio"));
         }
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", MINIMAX_H3_MODEL);
-        payload.put("content", buildContent(prompt, imageUrls, videoUrls, imageToVideo, List.of()));
+        payload.put("content", buildContent(prompt, imageUrls, videoUrls, mode, List.of()));
         payload.put("resolution", normalizeResolution(
                 AiTaskParameterReader.parameterText(parameters, "resolution", "768p")));
         payload.put("duration", parseDuration(AiTaskParameterReader.parameterText(parameters, "seconds", "5")));
@@ -420,12 +421,13 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
         validatePrompt(prompt);
         String mode = VideoGenerationMode.defaultIfBlank(videoGenerationMode);
         if (!VideoGenerationMode.isSupported(mode)) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.unsupportedVideoGenerationMode"));
-        boolean imageToVideo = VideoGenerationMode.IMAGE_TO_VIDEO.equals(mode);
-        String ratio = imageToVideo ? "adaptive" : normalizeRatio(AiTaskParameterReader.parameterText(parameters, "size", "16:9"));
+        boolean frameMode = VideoGenerationMode.IMAGE_TO_VIDEO.equals(mode)
+                || VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO.equals(mode);
+        String ratio = frameMode ? "adaptive" : normalizeRatio(AiTaskParameterReader.parameterText(parameters, "size", "16:9"));
         if (imageUrls.isEmpty() && videoUrls.isEmpty() && audioUrls.isEmpty() && "adaptive".equals(ratio)) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.miniMaxH3TextToVideoRequiresAFixedAspectRatio"));
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", MINIMAX_H3_MODEL);
-        List<Map<String, Object>> content = buildContent(prompt, imageUrls, videoUrls, imageToVideo, imageRoles);
+        List<Map<String, Object>> content = buildContent(prompt, imageUrls, videoUrls, mode, imageRoles);
         for (String url : audioUrls) content.add(Map.of("type", "audio_url", "audio_url", Map.of("url", url), "role", "reference_audio"));
         payload.put("content", content);
         payload.put("resolution", normalizeResolution(AiTaskParameterReader.parameterText(parameters, "resolution", "768p")));
@@ -453,21 +455,17 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
     }
 
     /**
-     * 构建 MiniMax H3 多模态内容列表。
+     * 构建保留工作流媒体角色的 MiniMax H3 多模态内容列表。
      *
      * @param prompt String 视频提示词
      * @param imageUrls List<String> 参考图片 URL 列表
      * @param videoUrls List<String> 参考视频 URL 列表
+     * @param videoGenerationMode String 视频生成模式
+     * @param imageRoles List<String> 显式图片角色列表
      * @return List<Map<String, Object>> MiniMax 内容列表
      */
     private static List<Map<String, Object>> buildContent(
-            String prompt, List<String> imageUrls, List<String> videoUrls, boolean imageToVideo) {
-        return buildContent(prompt, imageUrls, videoUrls, imageToVideo, List.of());
-    }
-
-    /** 构建保留工作流媒体角色的MiniMax多模态内容列表。 */
-    private static List<Map<String, Object>> buildContent(
-            String prompt, List<String> imageUrls, List<String> videoUrls, boolean imageToVideo,
+            String prompt, List<String> imageUrls, List<String> videoUrls, String videoGenerationMode,
             List<String> imageRoles) {
         List<Map<String, Object>> content = new ArrayList<>();
         content.add(Map.of("type", "text", "text", prompt));
@@ -476,8 +474,7 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
             content.add(Map.of(
                     "type", "image_url",
                     "image_url", Map.of("url", imageUrl),
-                    "role", index < imageRoles.size() && StringUtils.hasText(imageRoles.get(index))
-                            ? imageRoles.get(index) : imageToVideo ? "first_frame" : "reference_image"
+                    "role", VideoGenerationMode.imageRole(imageRoles, index, videoGenerationMode)
             ));
         }
         for (String videoUrl : videoUrls) {

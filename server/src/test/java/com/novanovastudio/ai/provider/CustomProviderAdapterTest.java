@@ -1056,4 +1056,43 @@ class CustomProviderAdapterTest {
         Assertions.assertTrue(error.getMessage().contains("内容违规"));
         verify(aiHttpClient, never()).downloadRemoteMediaToFileWithBearer(anyString(), anyString(), any(), anyLong(), anyString());
     }
+
+    /** 首尾帧模板使用 firstFrameUrl 与 lastFrameUrl 占位符时应正确替换为对应图片地址。 */
+    @Test
+    void shouldReplaceFirstAndLastFrameUrlPlaceholdersInCustomVideoTemplate() {
+        String firstUrl = "https://storage.example/first.png";
+        String lastUrl = "https://storage.example/last.png";
+        AiTaskDtos.AiTaskMediaReference first = new AiTaskDtos.AiTaskMediaReference(
+                "i1", "first.png", "image/png", null, firstUrl, "first_frame");
+        AiTaskDtos.AiTaskMediaReference last = new AiTaskDtos.AiTaskMediaReference(
+                "i2", "last.png", "image/png", null, lastUrl, "last_frame");
+        when(aiHttpClient.sendBearerJsonUrlRequest(any(), eq("POST"), eq("https://provider.example/v1/videos"), any()))
+                .thenAnswer(invocation -> {
+                    JSONObject body = invocation.getArgument(3);
+                    Assertions.assertEquals(firstUrl, body.getString("first_frame_url"));
+                    Assertions.assertEquals(lastUrl, body.getString("last_frame_url"));
+                    return Mono.error(new IllegalStateException("测试已捕获请求"));
+                });
+
+        AiGenerationTask task = new AiGenerationTask();
+        task.setId("custom-flf-task");
+        task.setUserId(1L);
+        task.setTaskType(AiTaskTypes.VIDEO);
+        var group = new PersistenceDtos.CustomModelGroupConfig(
+                "https://provider.example/v1/videos", "POST", "my-flf-model",
+                "{\"model\":\"{{model}}\",\"prompt\":\"{{prompt}}\",\"first_frame_url\":\"{{firstFrameUrl}}\",\"last_frame_url\":\"{{lastFrameUrl}}\"}",
+                null, null, null, null, null,
+                null, null, null, "url", null, Boolean.FALSE, null, null, null);
+        var context = new AiTaskExecutionContext(task,
+                new AiTaskDtos.AiChannelConfig("custom-channel", "自定义渠道", "https://provider.example/v1", "secret-key", "custom", List.of()),
+                "my-flf-model", false, "", new JSONObject(),
+                new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.VIDEO, "首尾帧转场", "my-flf-model",
+                        Map.of("seconds", "5", "resolution", "720p"),
+                        List.of(first, last), List.of(), "videoPage", null, null, "first-last-frame-to-video"),
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty(), true,
+                Map.of("first-last-frame-to-video", group), false, null);
+
+        IllegalStateException caught = Assertions.assertThrows(IllegalStateException.class, () -> adapter.execute(context).block());
+        Assertions.assertEquals("测试已捕获请求", caught.getMessage());
+    }
 }

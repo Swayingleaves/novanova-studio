@@ -26,6 +26,7 @@ import { modelCreditRequirement, useModelCreditBalance } from "@/features/team/c
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import type { AgentAttachment } from "@/features/canvas/api/agent";
 import { CreationWorkspace } from "@/features/generation/components/creation-workspace";
+import { FirstLastFrameUploader } from "@/features/generation/components/first-last-frame-uploader";
 import { RecentReferenceAssetPicker } from "@/features/generation/components/recent-reference-asset-picker";
 import { ImageSettingsPanel } from "@/features/generation/components/image-settings-panel";
 import { MEDIA_FALLBACK_IMAGE, MediaPreview, useMediaFallback } from "@/features/generation/components/media-fallback";
@@ -38,6 +39,13 @@ import { readVideoGenerationConstraintIssue, readVideoModelConfiguration } from 
 import { probeVideoDurationSeconds, readVideoDurationRange } from "@/features/generation/lib/video-duration";
 import { formatBytes, formatDuration } from "@/features/generation/lib/image-utils";
 import { formatVideoGenerationSettingsSummary } from "@/features/generation/lib/generation-settings-summary";
+import {
+    findEmptyFirstLastFrameSlots,
+    normalizeReferencesForFirstLastFrame,
+    readFirstLastFrameSlots,
+    setFirstLastFrameSlot,
+    type FirstLastFrameSlotKey,
+} from "@/features/generation/lib/first-last-frame-slots";
 import type { ReferenceImage } from "@/features/generation/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/features/generation/types/media";
 import { PromptSelectDialog } from "@/features/prompts/components/prompt-select-dialog";
@@ -290,6 +298,80 @@ export default function VideoPage() {
     const [audioReferences, setAudioReferences] = useState<ReferenceAudio[]>([]);
     const [uploadingReferenceIds, setUploadingReferenceIds] = useState<string[]>([]);
     const [upscaleDetectedSeconds, setUpscaleDetectedSeconds] = useState<number | null>(null);
+    const isFirstLastFrameMode = config.videoGenerationMode === "first-last-frame-to-video" && !selectedSkill?.workflowType;
+    const firstLastFrameSlots = useMemo(() => readFirstLastFrameSlots(references), [references]);
+    const recentImageAssets = useMemo(() => recentReferenceAssets.filter((asset) => asset.kind === "image"), [recentReferenceAssets]);
+    useEffect(() => {
+        if (!isFirstLastFrameMode) return;
+        if (videoReferences.length) setVideoReferences([]);
+        if (audioReferences.length) setAudioReferences([]);
+        setReferences((current) => {
+            const normalized = normalizeReferencesForFirstLastFrame(current);
+            const changed =
+                normalized.length !== current.length ||
+                normalized.some((item, index) => item.id !== current[index]?.id || item.frameRole !== current[index]?.frameRole);
+            return changed ? normalized : current;
+        });
+    }, [isFirstLastFrameMode, videoReferences.length, audioReferences.length]);
+    const uploadFirstLastFrameFile = async (slot: FirstLastFrameSlotKey, file: File): Promise<ReferenceImage | null> => {
+        if (!file.type.startsWith("image/")) {
+            message.warning(translate("video.firstLastFrameImagesOnly"));
+            return null;
+        }
+        if (file.size > SEEDANCE_REFERENCE_LIMITS.imageMaxBytes) {
+            message.warning(translate("video.referenceImagesOver30MBIgnored"));
+            return null;
+        }
+        const placeholder: ReferenceImage = {
+            id: nanoid(),
+            name: file.name,
+            type: file.type,
+            dataUrl: URL.createObjectURL(file),
+            frameRole: slot,
+        };
+        setReferences((current) => setFirstLastFrameSlot(current, slot, placeholder));
+        setUploadingReferenceIds((current) => [...current, placeholder.id]);
+        try {
+            const image = await uploadImage(file);
+            recordRecentReferenceAsset({ kind: "image", url: image.objectStorage?.url || image.url, storageKey: image.storageKey, name: file.name });
+            const uploadedReference: ReferenceImage = {
+                ...placeholder,
+                type: image.mimeType,
+                dataUrl: image.url,
+                storageKey: image.storageKey,
+                objectStorage: image.objectStorage,
+                frameRole: slot,
+            };
+            setReferences((current) => current.map((reference) => (reference.id === placeholder.id ? uploadedReference : reference)));
+            return uploadedReference;
+        } catch (error) {
+            setReferences((current) => current.filter((reference) => reference.id !== placeholder.id));
+            message.error(error instanceof Error ? error.message : translate("video.failedToUploadReference", { value0: placeholder.name }));
+            return null;
+        } finally {
+            URL.revokeObjectURL(placeholder.dataUrl);
+            setUploadingReferenceIds((current) => current.filter((id) => id !== placeholder.id));
+        }
+    };
+    const selectRecentFirstLastFrame = (slot: FirstLastFrameSlotKey, asset: RecentReferenceAsset) => {
+        if (asset.kind !== "image") {
+            message.warning(translate("video.firstLastFrameImagesOnly"));
+            return;
+        }
+        setReferences((current) =>
+            setFirstLastFrameSlot(current, slot, {
+                id: nanoid(),
+                name: asset.name || translate("video.recentReferenceImages"),
+                type: "image/*",
+                dataUrl: asset.url,
+                storageKey: asset.storageKey,
+                frameRole: slot,
+            }),
+        );
+    };
+    const removeFirstLastFrame = (slot: FirstLastFrameSlotKey) => {
+        setReferences((current) => setFirstLastFrameSlot(current, slot, null));
+    };
     const newDraftHydratedRef = useRef(false);
     const { mode: creationMode, changeMode: changeCreationMode } = useCreationMode("video");
     const [skillMarketTaskActive, setSkillMarketTaskActive] = useState(false);
@@ -1185,6 +1267,31 @@ export default function VideoPage() {
 
     const addReferences = async (files?: FileList | File[] | null): Promise<{ images: ReferenceImage[]; videos: ReferenceVideo[]; audios: ReferenceAudio[]; mode: VideoGenerationMode }> => {
         let mode: VideoGenerationMode = config.videoGenerationMode;
+        if (isFirstLastFrameMode) {
+            const selectedFiles = Array.from(files || []);
+            if (selectedFiles.some((file) => !file.type.startsWith("image/"))) {
+                message.warning(translate("video.firstLastFrameImagesOnly"));
+            }
+            const imageFiles = selectedFiles.filter((file) => file.type.startsWith("image/"));
+            if (!imageFiles.length) return { images: [], videos: [], audios: [], mode };
+            const emptySlots = findEmptyFirstLastFrameSlots(references);
+            if (!emptySlots.length) {
+                message.warning(translate("video.firstLastFrameOnlyTwoImages"));
+                return { images: [], videos: [], audios: [], mode };
+            }
+            if (imageFiles.length > emptySlots.length) {
+                message.warning(translate("video.firstLastFrameOnlyTwoImages"));
+            }
+            const results = await Promise.all(
+                imageFiles.slice(0, emptySlots.length).map((file, index) => uploadFirstLastFrameFile(emptySlots[index], file)),
+            );
+            return {
+                images: results.filter((item): item is ReferenceImage => item !== null),
+                videos: [],
+                audios: [],
+                mode,
+            };
+        }
         try {
             const selectedFiles = Array.from(files || []);
             const unsupportedFiles = selectedFiles.filter((file) => !file.type.startsWith("image/") && !file.type.startsWith("video/") && !isAudioFile(file));
@@ -2075,6 +2182,40 @@ export default function VideoPage() {
     };
 
     const insertPickedAsset = (payload: InsertAssetPayload) => {
+        if (isFirstLastFrameMode) {
+            if (payload.kind === "text") {
+                setPrompt(payload.content);
+                setAssetPickerOpen(false);
+                return;
+            }
+            if (payload.kind !== "image") {
+                message.warning(translate("video.firstLastFrameImagesOnly"));
+                return;
+            }
+            if (!payload.storageKey) {
+                message.error(translate("video.imageAssetHasNoMediaStorageKeyUploadIt"));
+                return;
+            }
+            const emptySlots = findEmptyFirstLastFrameSlots(references);
+            if (!emptySlots.length) {
+                message.warning(translate("video.firstLastFrameOnlyTwoImages"));
+                return;
+            }
+            const targetSlot = emptySlots[0];
+            setReferences((current) =>
+                setFirstLastFrameSlot(current, targetSlot, {
+                    id: nanoid(),
+                    name: payload.title,
+                    type: payload.mimeType,
+                    dataUrl: payload.dataUrl,
+                    storageKey: payload.storageKey,
+                    objectStorage: payload.objectStorage,
+                    frameRole: targetSlot,
+                }),
+            );
+            setAssetPickerOpen(false);
+            return;
+        }
         // 文生视频下插入素材同样先切模式，再按目标模式校验上限，否则会被"文生视频不能携带素材"挡掉。
         const mode = resolveModeForReferences(payload.kind === "image" ? 1 : 0, payload.kind === "video" ? 1 : 0);
         if (payload.kind === "image" && !canAddReferences(1, 0, mode) || payload.kind === "video" && !canAddReferences(0, 1, mode)) return;
@@ -2237,19 +2378,23 @@ export default function VideoPage() {
         applyModeForReferences(mode);
     };
     const composerActions: CreationComposerAction[] = [
-        {
-            key: "upload",
-            label: translate("video.assets"),
-            icon: <Upload className="size-3.5" />,
-            popoverContent: (
-                <RecentReferenceAssetPicker
-                    assets={recentReferenceAssets}
-                    selectedUrls={[...references.map((reference) => reference.dataUrl), ...videoReferences.map((reference) => reference.url)]}
-                    onSelect={addRecentReference}
-                />
-            ),
-            onClick: () => fileInputRef.current?.click(),
-        },
+        ...(isFirstLastFrameMode
+            ? []
+            : [
+                  {
+                      key: "upload",
+                      label: translate("video.assets"),
+                      icon: <Upload className="size-3.5" />,
+                      popoverContent: (
+                          <RecentReferenceAssetPicker
+                              assets={recentReferenceAssets}
+                              selectedUrls={[...references.map((reference) => reference.dataUrl), ...videoReferences.map((reference) => reference.url)]}
+                              onSelect={addRecentReference}
+                          />
+                      ),
+                      onClick: () => fileInputRef.current?.click(),
+                  },
+              ]),
         {
             key: "prompt-library",
             label: translate("video.promptLibrary"),
@@ -2675,7 +2820,19 @@ export default function VideoPage() {
                     agentLabel: "Video Agent",
                     value: prompt,
                     placeholder: translate("video.describeCameraMotionSubjectActionAtmosphereAndVisualStyle"),
-                    references: referenceChips,
+                    references: isFirstLastFrameMode ? [] : referenceChips,
+                    referencesSlot: isFirstLastFrameMode ? (
+                        <FirstLastFrameUploader
+                            firstFrame={firstLastFrameSlots.first}
+                            lastFrame={firstLastFrameSlots.last}
+                            uploadingIds={uploadingReferenceIds}
+                            recentImages={recentImageAssets}
+                            disabled={isStreaming || isQueued || activeConversationPending}
+                            onUploadFile={(slot, file) => void uploadFirstLastFrameFile(slot, file)}
+                            onSelectRecent={selectRecentFirstLastFrame}
+                            onRemove={removeFirstLastFrame}
+                        />
+                    ) : undefined,
                     imageReferences: promptReferences,
                     styleOptions,
                     selectedStyles,
