@@ -61,7 +61,7 @@ public class PixelRouterProviderAdapter implements AiProviderAdapter {
                 String id = validId(receipt.getString("id"));
                 return context.recordProviderTaskId(id).then(Mono.defer(() -> handle(context, id, receipt)));
             });
-        }).timeout(Duration.ofMinutes(30));
+        }).timeout(Duration.ofMinutes(AiTaskTypes.VIDEO.equals(context.task().getTaskType()) ? 92 : 30));
     }
 
     private static double limit(String type) {
