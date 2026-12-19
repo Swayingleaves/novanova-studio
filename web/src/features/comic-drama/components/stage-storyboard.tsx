@@ -67,6 +67,7 @@ import "./storyboard-fonts.css";
 import { availableTextTrackPlacement, buildShotIntervals, clampPreviewPosition, clampTimelineStart, reorderTimelineTexts, timelineTextOverlaps, visibleTimelineTexts, voiceTrackEndMs, voiceTrackSourceTimeMs } from "./storyboard-timeline";
 
 const getShotSizes = (translate = translateMessage) => ([
+    { value: "多景别", label: "多景别" },
     { value: "远景", label: translate("comicDrama.extremeLongShot") },
     { value: "全景", label: translate("comicDrama.longShot") },
     { value: "中景", label: translate("comicDrama.mediumShot_ff6483") },

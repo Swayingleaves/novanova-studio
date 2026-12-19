@@ -109,8 +109,12 @@ public final class StoryboardDtos {
      * @param quality String 图片质量
      * @param resolution String 图片分辨率
      * @param size String 图片尺寸
+     * @param sceneViewMode String 场景视图类型（quadView / panoramic / isometric，空值默认 quadView）
      */
-    public record AssetImageSettings(String quality, String resolution, String size) {
+    public record AssetImageSettings(String quality, String resolution, String size, String sceneViewMode) {
+        public AssetImageSettings(String quality, String resolution, String size) {
+            this(quality, resolution, size, null);
+        }
     }
 
     /**
@@ -182,11 +186,11 @@ public final class StoryboardDtos {
             @ToolParam(name = "shotNumber", required = true, description = "从1递增的连续镜号正整数") Integer shotNumber,
             @ToolParam(name = "durationSeconds", required = true, description = "单镜头秒数正整数") Integer durationSeconds,
             @ToolParam(name = "visualDescription", required = true, description = "具体可拍的中文画面描述") String visualDescription,
-            @ToolParam(name = "shotSize", required = true, description = "标准景别：大特写、特写、近景、头肩景、中景、中远景、全景、远景、大远景、大全景") String shotSize,
+            @ToolParam(name = "shotSize", required = true, description = "标准景别：大特写、特写、近景、头肩景、中景、中远景、全景、远景、大远景、大全景、多景别（单镜≥10秒多切镜片段优先使用多景别）") String shotSize,
             @ToolParam(name = "lightingAtmosphere", required = false, description = "光影氛围") String lightingAtmosphere,
             @ToolParam(name = "dialogueVoiceover", required = false, description = "对白或旁白") String dialogueVoiceover,
             @ToolParam(name = "soundEffect", required = false, description = "环境声或动作音效") String soundEffect,
-            @ToolParam(name = "cameraMovement", required = false, description = "运镜方式") String cameraMovement,
+            @ToolParam(name = "cameraMovement", required = false, description = "运镜方式；单镜≥10秒的长片段直接填写多段调度走向（如：全景缓推至中景 → 硬切手背特写 → 切回中近景）") String cameraMovement,
             @ToolParam(name = "assetReferenceKeys", required = true, description = "当前镜头出现的资产referenceKey数组，无关联资产时传空数组[]") List<String> assetReferenceKeys) {
     }
 

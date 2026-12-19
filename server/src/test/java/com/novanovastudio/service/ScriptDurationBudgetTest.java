@@ -54,6 +54,18 @@ class ScriptDurationBudgetTest {
     }
 
     /**
+     * 验证显式指定目标集数时，分集规划预算说明明确要求输出对应集数并忽略现有分集数量限制。
+     */
+    @Test
+    void shouldIncludeTargetEpisodeCountInEpisodePlanInstruction() {
+        String instruction = ScriptDurationBudget.episodePlanInstruction(90, 20);
+        assertTrue(instruction.contains("20 集"));
+        assertTrue(instruction.contains("episodeNumber 从 1 到 20"));
+        assertTrue(instruction.contains("sortOrder 从 0 到 19"));
+        assertTrue(instruction.contains("不得受上下文中原有分集数量限制"));
+    }
+
+    /**
      * 验证单集目标时长可正确写回分集规划草稿与单集正文草稿。
      */
     @Test

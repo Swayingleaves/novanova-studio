@@ -424,6 +424,86 @@ class ScriptServiceTest {
         verify(repository, never()).advanceRevision(anyLong(), anyString(), anyLong());
     }
 
+    /** 验证普通分集规划草稿保留已有分集标识，并为其他项目占用的新增分集短标识分配新 UUID。 */
+    @Test
+    void shouldAssignNewUuidForAddedEpisodesAndPreserveExistingEpisodeIds() {
+        ScriptDtos.EpisodeSummary existingEp = new ScriptDtos.EpisodeSummary(
+                "ep-existing", 1, "睁眼", "开场", "", "", "", "", 90, "draft", 0);
+        JSONObject data = JSONObject.parseObject("""
+                {"episodes":[
+                  {"id":"ep-existing","episodeNumber":1,"title":"睁眼","summary":"改写后开场","keyEvents":"","mainConflict":"","climax":"","endingHook":"","targetDurationSeconds":90,"completionStatus":"draft","sortOrder":0},
+                  {"id":"ep-3","episodeNumber":2,"title":"征召","summary":"新增第二集","keyEvents":"","mainConflict":"","climax":"","endingHook":"","targetDurationSeconds":90,"completionStatus":"planning","sortOrder":1}
+                ]}
+                """);
+        ScriptDtos.ProjectOverview overview = new ScriptDtos.ProjectOverview("剧本", "comicDrama", "", "", "",
+                0, 2, "", "", "", "", "");
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(8L));
+        when(repository.getProject(8L, "project-a")).thenReturn(Mono.just(new ScriptRepository.ProjectRecord(
+                "project-a", 8L, overview, "idea", 0, 4L, null, OffsetDateTime.now(), OffsetDateTime.now(), "")));
+        stubEmptyProjectReads();
+        when(repository.listEpisodes("project-a")).thenReturn(Flux.just(existingEp));
+        when(repository.getEpisode("project-a", "ep-existing")).thenReturn(Mono.just(existingEp));
+        when(repository.listScenes("ep-existing")).thenReturn(Flux.empty());
+        JSONObject source = JSON.parseObject(JSON.toJSONString(new ScriptDtos.EpisodePlanDraft(List.of(existingEp))));
+        when(repository.getPendingAiDraft("project-a", "draft-ep")).thenReturn(Mono.just(new ScriptDtos.AiDraft(
+                "draft-ep", "project-a", "episodePlan", "episodes", null, 4L, "", source,
+                JSON.parseObject(data.toJSONString()), "text-model", java.math.BigDecimal.valueOf(1), "pending", OffsetDateTime.now())));
+        when(transactionalOperator.transactional(org.mockito.ArgumentMatchers.<Mono<ScriptDtos.MutationResult>>any()))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        when(repository.createVersion(anyString(), eq("project-a"), eq(8L), anyString(), anyString(), anyString(), anyLong(), any()))
+                .thenReturn(Mono.empty());
+        when(novelAdaptationRepository.requireTargetSelectionForDraft("draft-ep", "project-a", "episodes", null, List.of()))
+                .thenReturn(Mono.empty());
+        when(repository.countIdsOwnedByAnotherProject(eq("project-a"), eq("episode"), anyList()))
+                .thenAnswer(invocation -> Mono.just(invocation.<List<String>>getArgument(2).stream()
+                        .filter("ep-3"::equals).count()));
+        when(repository.advanceRevision(8L, "project-a", 4L)).thenReturn(Mono.just(1L));
+        when(repository.replaceEpisodePlan(eq("project-a"), anyList())).thenReturn(Mono.empty());
+        when(novelAdaptationRepository.recordApplied(eq("draft-ep"), eq("project-a"), eq("episodes"), any(), any(), anyList()))
+                .thenReturn(Mono.empty());
+        when(repository.updateAiDraftStatus(eq("project-a"), eq("draft-ep"), eq("applied"), any())).thenReturn(Mono.just(1L));
+        when(repository.updateProgress(eq("project-a"), anyString(), anyInt())).thenReturn(Mono.empty());
+
+        service.applyAiDraft(new ScriptDtos.ApplyAiDraftRequest("project-a", 4L, "draft-ep", data)).block();
+
+        ArgumentCaptor<List<ScriptDtos.EpisodeSummary>> captor = ArgumentCaptor.forClass(List.class);
+        verify(repository).replaceEpisodePlan(eq("project-a"), captor.capture());
+        List<ScriptDtos.EpisodeSummary> applied = captor.getValue();
+        assertEquals(2, applied.size());
+        assertEquals("ep-existing", applied.get(0).id());
+        assertNotEquals("ep-3", applied.get(1).id());
+        assertEquals(applied.get(1).id(), UUID.fromString(applied.get(1).id()).toString());
+    }
+
+    /** 验证普通分集规划草稿存在重复分集标识时，在分配新标识前直接拒绝。 */
+    @Test
+    void shouldRejectDuplicateEpisodeIdsBeforeAssigningIds() {
+        JSONObject data = JSONObject.parseObject("""
+                {"episodes":[
+                  {"id":"ep-dup","episodeNumber":1,"title":"第一集","summary":"","keyEvents":"","mainConflict":"","climax":"","endingHook":"","targetDurationSeconds":90,"completionStatus":"planning","sortOrder":0},
+                  {"id":"ep-dup","episodeNumber":2,"title":"第二集","summary":"","keyEvents":"","mainConflict":"","climax":"","endingHook":"","targetDurationSeconds":90,"completionStatus":"planning","sortOrder":1}
+                ]}
+                """);
+        ScriptDtos.ProjectOverview overview = new ScriptDtos.ProjectOverview("剧本", "comicDrama", "", "", "",
+                0, 2, "", "", "", "", "");
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(8L));
+        when(repository.getProject(8L, "project-a")).thenReturn(Mono.just(new ScriptRepository.ProjectRecord(
+                "project-a", 8L, overview, "idea", 0, 4L, null, OffsetDateTime.now(), OffsetDateTime.now(), "")));
+        stubEmptyProjectReads();
+        JSONObject source = JSON.parseObject(JSON.toJSONString(new ScriptDtos.EpisodePlanDraft(List.of())));
+        when(repository.getPendingAiDraft("project-a", "draft-ep-dup")).thenReturn(Mono.just(new ScriptDtos.AiDraft(
+                "draft-ep-dup", "project-a", "episodePlan", "episodes", null, 4L, "", source,
+                JSON.parseObject(data.toJSONString()), "text-model", java.math.BigDecimal.valueOf(1), "pending", OffsetDateTime.now())));
+        when(transactionalOperator.transactional(org.mockito.ArgumentMatchers.<Mono<ScriptDtos.MutationResult>>any()))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        BusinessException exception = assertThrows(BusinessException.class, () -> service.applyAiDraft(
+                new ScriptDtos.ApplyAiDraftRequest("project-a", 4L, "draft-ep-dup", data)).block());
+
+        assertTrue(exception.getMessage().contains("分集"));
+        verify(repository, never()).advanceRevision(anyLong(), anyString(), anyLong());
+    }
+
     /**
      * 创建最小合法大纲草稿，模拟模型重复使用的通用标识。
      *

@@ -630,9 +630,10 @@ public class ComicDramaService {
             return Mono.zip(repository.listShotStoryboardAssets(projectId, shot.id()).collectList(),
                     repository.listShotReferencesForVideo(projectId, shot.id())).flatMap(inputs -> {
                 List<StoryboardDtos.StoryboardAsset> assets = inputs.getT1();
+                String defaultShotSize = shot.durationSeconds().intValue() >= 10 ? "多景别" : "中景";
                 StoryboardDtos.StoryboardShot agentShot = new StoryboardDtos.StoryboardShot(shot.id(), shot.shotNumber(),
                         Math.max(1, shot.durationSeconds().intValue()), shot.visualDescription(),
-                        StringUtils.hasText(shot.shotSize()) ? shot.shotSize() : "中景", shot.lightingAtmosphere(),
+                        StringUtils.hasText(shot.shotSize()) ? shot.shotSize() : defaultShotSize, shot.lightingAtmosphere(),
                         shot.dialogueVoiceover(), shot.soundDescription(), shot.cameraMovement(), "",
                         assets.stream().map(StoryboardDtos.StoryboardAsset::id).toList());
                 StoryboardDtos.ComposePromptsRequest agentRequest = new StoryboardDtos.ComposePromptsRequest(
@@ -1465,6 +1466,7 @@ public class ComicDramaService {
             GenerationPlan plan, String mediaType) {
         Map<String, Object> parameters = new LinkedHashMap<>(request.settings());
         parameters.remove("usePlannedShotDuration");
+        parameters.remove("sceneViewMode");
         if (plan.videoSeconds() != null) {
             parameters.put("seconds", plan.videoSeconds());
         }
@@ -1518,7 +1520,7 @@ public class ComicDramaService {
                                             ? request.settings().getString("visualStyle") : tuple.getT2().visualStyle(),
                                     request.model(), new StoryboardDtos.AssetImageSettings(
                                     request.settings().getString("quality"), request.settings().getString("resolution"),
-                                    request.settings().getString("size"))), references, attachTask)));
+                                    request.settings().getString("size"), request.settings().getString("sceneViewMode"))), references, attachTask)));
         } else {
             task = aiTaskService.createTask(generationTaskRequest(request, plan, mediaType), attachTask);
         }
@@ -1813,8 +1815,8 @@ public class ComicDramaService {
         return switch (shotDuration) {
             case "short" -> "每个镜头时长控制在 5 秒左右，只使用 4、5 或 6 秒，并以 5 秒为主";
             case "medium" -> "每个镜头时长控制在 5 到 8 秒";
-            case "long" -> "每个镜头时长控制在 10 到 15 秒，不要短于 10 秒，也不要超过 15 秒";
-            case "extraLong" -> "每个镜头时长固定为 30 秒，所有镜头的 durationSeconds 统一填写 30";
+            case "long" -> "每个镜头时长控制在 10 到 15 秒，不要短于 10 秒，也不要超过 15 秒；此类长片段应包含 2 到 4 个切镜或运镜节拍，shotSize 优先填写「多景别」，cameraMovement 填写多段调度走向（如：全景缓推至中景 → 硬切特写 → 切回近景）";
+            case "extraLong" -> "每个镜头时长固定为 30 秒，所有镜头的 durationSeconds 统一填写 30；此类超长片段应包含 4 到 7 个连续切镜节拍，shotSize 优先填写「多景别」，cameraMovement 填写整段多镜头调度走向";
             default -> throw new BusinessException(ErrorCode.PARAM_INVALID, "分镜头时长档位无效");
         };
     }

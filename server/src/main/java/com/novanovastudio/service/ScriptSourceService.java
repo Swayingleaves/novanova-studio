@@ -73,7 +73,10 @@ public class ScriptSourceService {
     private static final long MAX_FILE_BYTES = 50L * 1024 * 1024;
 
     /** 支持导入的文件扩展名。 */
-    private static final Set<String> SUPPORTED_EXTENSIONS = Set.of("txt", "docx", "doc");
+    private static final Set<String> SUPPORTED_EXTENSIONS = Set.of("txt", "md", "docx", "doc");
+
+    /** 需要明确字符编码的纯文本文件扩展名。 */
+    private static final Set<String> TEXT_EXTENSIONS = Set.of("txt", "md");
 
     /** 文本文件支持的明确编码。 */
     private static final Set<String> SUPPORTED_ENCODINGS = Set.of("UTF-8", "GB18030");
@@ -157,7 +160,7 @@ public class ScriptSourceService {
             }
             String extension = extensionOf(fileName);
             if (!SUPPORTED_EXTENSIONS.contains(extension)) {
-                return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "仅支持TXT、DOCX和DOC文件"));
+                return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "仅支持TXT、MD、DOCX和DOC文件"));
             }
             String normalizedType = normalizeSourceType(sourceType);
             String normalizedEncoding = normalizeEncoding(extension, encoding);
@@ -591,6 +594,7 @@ public class ScriptSourceService {
     private Mono<Prepared> storeOriginal(long userId, String documentId, String fileName, String extension, Path staged, long bytes) {
         String mimeType = switch (extension) {
             case "txt" -> "text/plain";
+            case "md" -> "text/markdown";
             case "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
             case "pdf" -> "application/pdf";
             default -> "application/octet-stream";
@@ -988,12 +992,12 @@ public class ScriptSourceService {
      * @return String 规范化编码
      */
     private String normalizeEncoding(String extension, String encoding) {
-        if (!"txt".equals(extension)) {
+        if (!TEXT_EXTENSIONS.contains(extension)) {
             return null;
         }
         String value = trimToNull(encoding) == null ? "UTF-8" : trimToNull(encoding).toUpperCase(Locale.ROOT);
         if (!SUPPORTED_ENCODINGS.contains(value)) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, "TXT编码只支持UTF-8或GB18030");
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "文本编码只支持UTF-8或GB18030");
         }
         return value;
     }

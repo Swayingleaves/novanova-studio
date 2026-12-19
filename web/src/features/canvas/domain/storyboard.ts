@@ -30,6 +30,7 @@ export const createStoryboardShotSizes = (translator: typeof translate = transla
     { value: "远景", get label() { return translator("canvas.longShot"); }, englishPrompt: "Long Shot (LS) / Wide Shot (WS)", get frameRange() { return translator("canvas.smallCharacterEnvironmentDominates"); }, promptExample: "wide shot of a person in a forest", get usage() { return translator("canvas.environment"); } },
     { value: "大远景", get label() { return translator("canvas.extremeLongShot"); }, englishPrompt: "Extreme Long Shot (ELS)", get frameRange() { return translator("canvas.smallCharacterEmphasizeEnvironment"); }, promptExample: "extreme wide shot of mountains and tiny figure", get usage() { return translator("canvas.epicOpening"); } },
     { value: "大全景", get label() { return translator("canvas.extremeWideShot"); }, englishPrompt: "Extreme Wide Shot", get frameRange() { return translator("canvas.maximumSpace"); }, promptExample: "cinematic extreme wide landscape shot", get usage() { return translator("canvas.worldBuilding"); } },
+    { value: "多景别", label: "多景别", englishPrompt: "Multi-Shot / Dynamic Framing", frameRange: "多景别切镜组合", promptExample: "multi-shot sequence from wide shot to close-up", usage: "10~30秒长片段多节拍调度" },
 ]);
 
 export const STORYBOARD_SHOT_SIZES = createStoryboardShotSizes();

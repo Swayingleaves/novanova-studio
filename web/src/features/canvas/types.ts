@@ -361,7 +361,7 @@ export type CanvasTextNode = CanvasNodeBase<"text"> & {
     };
 }
 
-export type CanvasStoryboardShotSize = "大特写" | "特写" | "近景" | "头肩景" | "中景" | "中远景" | "全景" | "远景" | "大远景" | "大全景";
+export type CanvasStoryboardShotSize = "大特写" | "特写" | "近景" | "头肩景" | "中景" | "中远景" | "全景" | "远景" | "大远景" | "大全景" | "多景别";
 
 export type CanvasStoryboardAssetKind = "character" | "scene" | "prop";
 

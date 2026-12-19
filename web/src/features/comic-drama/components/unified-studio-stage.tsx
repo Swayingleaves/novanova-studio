@@ -63,7 +63,7 @@ import type {
     ComicDramaPromptVersion,
     ComicDramaShot,
 } from "../types";
-import { defaultAssetGenSize } from "../lib/asset-image-options";
+import { normalizeAssetGenSizeOption, parseAssetGenSizeOption } from "../lib/asset-image-options";
 import {
     loadAssetImageLastUsedSettings,
     loadShotGenerationLastUsedSettings,
@@ -970,7 +970,9 @@ export function UnifiedStudioStage({
                     lastUsed.resolution || config.imageResolution || "2K",
                 );
                 const bucket = resolveAssetSizeBucket(resolved.types);
-                const size = lastUsed.sizeByCategory?.[bucket] || defaultAssetGenSize(resolved.types, workspace.settings.aspectRatio || "");
+                const parsedSize = parseAssetGenSizeOption(
+                    normalizeAssetGenSizeOption(lastUsed.sizeByCategory?.[bucket], resolved.types, workspace.settings.aspectRatio || ""),
+                );
                 const eventId = pushAgentEvent({
                     kind: "info",
                     status: "running",
@@ -982,7 +984,13 @@ export function UnifiedStudioStage({
                         targetType: "assetVersion",
                         targetIds: resolved.versionIds,
                         model,
-                        settings: { mediaType: "image", quality, resolution, size },
+                        settings: {
+                            mediaType: "image",
+                            quality,
+                            resolution,
+                            size: parsedSize.size,
+                            ...(parsedSize.sceneViewMode ? { sceneViewMode: parsedSize.sceneViewMode } : {}),
+                        },
                     });
                     const charged = creditAmount(result.chargedCredits ?? 0);
                     const costTag = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分` : "免费";
@@ -1537,7 +1545,7 @@ export function UnifiedStudioStage({
                                             {activeShot ? (
                                                 <div className="absolute left-3 top-3 flex items-center gap-1.5">
                                                     <span className="rounded bg-black/75 px-2 py-0.5 font-mono text-xs font-semibold text-white">
-                                                        #{String(activeShot.shotNumber).padStart(2, "0")} · {activeShot.shotSize || "中景"}
+                                                        #{String(activeShot.shotNumber).padStart(2, "0")} · {activeShot.shotSize || (Number(activeShot.durationSeconds || 0) >= 10 ? "多景别" : "中景")}
                                                     </span>
                                                     <span className="rounded bg-black/65 px-2 py-0.5 text-xs text-white/90">
                                                         {activeShot.cameraMovement || "固定镜头"}
@@ -1615,7 +1623,7 @@ export function UnifiedStudioStage({
                                                         <div className="space-y-1.5">
                                                             <div className="flex items-center justify-between gap-1.5">
                                                                 <div className="flex min-w-0 items-center gap-1.5">
-                                                                    <Tag className="!m-0 shrink-0 text-[11px]">{shot.shotSize || "中景"}</Tag>
+                                                                    <Tag className="!m-0 shrink-0 text-[11px]">{shot.shotSize || (Number(shot.durationSeconds || 0) >= 10 ? "多景别" : "中景")}</Tag>
                                                                     <span className="truncate text-xs text-[var(--studio-muted)]" title={shot.cameraMovement || "固定镜头"}>
                                                                         {shot.cameraMovement || "固定镜头"}
                                                                     </span>
@@ -1688,7 +1696,7 @@ export function UnifiedStudioStage({
                                                             <span className="font-mono text-xs font-semibold text-[var(--studio-ink)] tabular-nums">
                                                                 #{String(shot.shotNumber).padStart(2, "0")}
                                                             </span>
-                                                            <Tag className="!m-0 text-[11px]">{shot.shotSize || "中景"}</Tag>
+                                                            <Tag className="!m-0 text-[11px]">{shot.shotSize || (Number(shot.durationSeconds || 0) >= 10 ? "多景别" : "中景")}</Tag>
                                                             <span className="font-mono text-xs text-[var(--studio-muted)] tabular-nums">
                                                                 {Number(shot.durationSeconds || 0).toFixed(1)}s
                                                             </span>

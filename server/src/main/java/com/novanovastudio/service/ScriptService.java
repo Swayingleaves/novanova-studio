@@ -752,6 +752,10 @@ public class ScriptService {
                                                                   boolean perDraftVersion) {
         // 在合并和来源追溯前分配正式标识，待确认的大纲草稿也沿用同一套映射规则。
         if ("outline".equals(draft.targetType())) assignOutlineIds(request.draftData(), snapshot);
+        // 普通分集规划草稿中模型新造的短标识可能与其他项目主键冲突；全书改编分集标识由服务端预分配，不能在此改写。
+        if ("episodes".equals(draft.targetType()) && !draft.actionType().startsWith("novelAdaptation")) {
+            assignEpisodePlanIds(request.draftData(), snapshot);
+        }
         MergedAdaptationDraft merged = mergeAdaptationDraft(draft, request.draftData(), snapshot,
                 request.selectedTargetIds() == null ? List.of() : request.selectedTargetIds());
         Mono<Void> operation = (perDraftVersion
@@ -1487,6 +1491,35 @@ public class ScriptService {
                 StringUtils.hasText(event.outlineSectionId()) ? sectionIds.get(event.outlineSectionId()) : event.outlineSectionId(),
                 event.episodeId(), event.sceneId(), event.eventType(), event.title(), event.description(), event.sortOrder())).toList();
         draftData.putAll(JSON.parseObject(JSON.toJSONString(new ScriptDtos.OutlineDraft(sections, events))));
+    }
+
+    /**
+     * 保留当前项目已有分集标识，为普通分集规划草稿中的新增分集分配全局唯一标识。
+     *
+     * @param draftData JSONObject 用户确认的分集规划草稿，就地更新正式标识
+     * @param snapshot ProjectSnapshot 当前项目完整快照
+     * @return void 无返回值
+     * @throws BusinessException 草稿结构非法、字段非法或标识重复时抛出
+     */
+    private void assignEpisodePlanIds(JSONObject draftData, ScriptDtos.ProjectSnapshot snapshot) {
+        ScriptDtos.EpisodePlanDraft draft;
+        try {
+            draft = ScriptStructuredDraftParser.parseEpisodePlanDraft(draftData);
+        } catch (ScriptStructuredDraftParser.DraftStructureException exception) {
+            throw invalid("AI草稿结构不合法：" + exception.getMessage());
+        }
+        // 先校验字段和草稿内标识唯一性，禁止通过换新标识掩盖重复分集。
+        draft.episodes().forEach(this::validated);
+        ids(draft.episodes().stream().map(ScriptDtos.EpisodeSummary::id).toList(), "分集");
+        Set<String> existingEpisodeIds = snapshot.project().episodes().stream()
+                .map(ScriptDtos.EpisodeSummary::id).collect(java.util.stream.Collectors.toSet());
+        List<ScriptDtos.EpisodeSummary> episodes = draft.episodes().stream().map(episode -> {
+            String id = existingEpisodeIds.contains(episode.id()) ? episode.id() : UUID.randomUUID().toString();
+            return new ScriptDtos.EpisodeSummary(id, episode.episodeNumber(), episode.title(), episode.summary(),
+                    episode.keyEvents(), episode.mainConflict(), episode.climax(), episode.endingHook(),
+                    episode.targetDurationSeconds(), episode.completionStatus(), episode.sortOrder());
+        }).toList();
+        draftData.putAll(JSON.parseObject(JSON.toJSONString(new ScriptDtos.EpisodePlanDraft(episodes))));
     }
 
     /**

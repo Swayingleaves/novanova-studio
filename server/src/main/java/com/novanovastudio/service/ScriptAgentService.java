@@ -378,7 +378,8 @@ public class ScriptAgentService {
                                         }
                                     })
                                     .flatMap(generated -> validateGeneratedDraft(generated, request.actionType(),
-                                            request.targetType(), request.targetId(), snapshot))
+                                            request.targetType(), request.targetId(), snapshot,
+                                            request.targetEpisodeCount()))
                                     .flatMap(draftData -> scriptService.saveAiDraft(userId, request.projectId(),
                                             request.expectedRevision(), request.actionType(), request.targetType(), request.targetId(),
                                             effectiveRequest.instruction(), model.modelValue(), accumulator.totalConsumedCredits(), sourceData, draftData)
@@ -396,7 +397,7 @@ public class ScriptAgentService {
     private ScriptDtos.GenerateDraftRequest withDurationBudgetInstruction(
             ScriptDtos.GenerateDraftRequest request, int episodeSeconds) {
         String budget = switch (request.actionType()) {
-            case "episodePlan" -> ScriptDurationBudget.episodePlanInstruction(episodeSeconds);
+            case "episodePlan" -> ScriptDurationBudget.episodePlanInstruction(episodeSeconds, request.targetEpisodeCount());
             case "episodeDraft" -> ScriptDurationBudget.episodeBodyInstruction(episodeSeconds);
             default -> "";
         };
@@ -406,7 +407,8 @@ public class ScriptAgentService {
         String userInstruction = request.instruction() == null ? "" : request.instruction().trim();
         String merged = userInstruction.isEmpty() ? budget : budget + "\n用户补充要求：" + userInstruction;
         return new ScriptDtos.GenerateDraftRequest(request.projectId(), request.expectedRevision(),
-                request.actionType(), request.targetType(), request.targetId(), merged, request.model(), episodeSeconds);
+                request.actionType(), request.targetType(), request.targetId(), merged, request.model(),
+                episodeSeconds, request.targetEpisodeCount());
     }
 
     /**
@@ -440,6 +442,9 @@ public class ScriptAgentService {
         input.put("targetType", request.targetType());
         input.put("targetId", request.targetId());
         input.put("instruction", request.instruction());
+        if (request.targetEpisodeCount() != null && request.targetEpisodeCount() > 0) {
+            input.put("targetEpisodeCount", request.targetEpisodeCount());
+        }
         input.put("context", references == null ? context : references.context());
         if (references != null) {
             input.put("referenceRules", ScriptDraftReferences.REFERENCE_RULES);
@@ -646,6 +651,24 @@ public class ScriptAgentService {
     private Mono<JSONObject> validateGeneratedDraft(ScriptDtos.GeneratedDraft generated, String actionType,
                                                       String targetType, String targetId,
                                                       ScriptDtos.ProjectSnapshot snapshot) {
+        return validateGeneratedDraft(generated, actionType, targetType, targetId, snapshot, null);
+    }
+
+    /**
+     * 校验Agent生成的结构化草稿，分集规划支持按期望集数强校验。
+     *
+     * @param generated Agent返回的原始草稿
+     * @param actionType 动作类型
+     * @param targetType 目标类型
+     * @param targetId 目标标识
+     * @param snapshot 当前项目快照
+     * @param expectedEpisodeCount 期望分集数，可为空
+     * @return 校验通过的草稿JSON
+     */
+    private Mono<JSONObject> validateGeneratedDraft(ScriptDtos.GeneratedDraft generated, String actionType,
+                                                      String targetType, String targetId,
+                                                      ScriptDtos.ProjectSnapshot snapshot,
+                                                      Integer expectedEpisodeCount) {
         if (generated == null || generated.draftData() == null || generated.draftData().isEmpty()) {
             return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, "剧本Agent未生成有效草稿"));
         }
@@ -656,7 +679,11 @@ public class ScriptAgentService {
                 case "outline" -> validateOutlineDraft(ScriptStructuredDraftParser.parseOutlineDraft(draft), snapshot);
                 case "characters" -> validateCharacterDraft(ScriptStructuredDraftParser.parseCharacterDraft(draft));
                 case "world" -> validateWorldDraft(ScriptStructuredDraftParser.parseWorldDraft(draft));
-                case "episodes" -> validateEpisodePlanDraft(ScriptStructuredDraftParser.parseEpisodePlanDraft(draft));
+                case "episodes" -> {
+                    prepareEpisodePlanDraft(draft);
+                    validateEpisodePlanDraft(ScriptStructuredDraftParser.parseEpisodePlanDraft(draft),
+                            expectedEpisodeCount);
+                }
                 case "episode" -> {
                     prepareEpisodeScenes(draft, snapshot);
                     validateEpisodeDetail(ScriptStructuredDraftParser.parseEpisodeDetail(draft), targetId, snapshot);
@@ -782,14 +809,38 @@ public class ScriptAgentService {
     }
 
     /**
+     * 补齐分集规划草稿中缺失的完成状态默认值，保留模型已填写的合法状态。
+     *
+     * @param planDraft JSONObject 分集规划草稿
+     */
+    private void prepareEpisodePlanDraft(JSONObject planDraft) {
+        JSONArray episodes = planDraft.getJSONArray("episodes");
+        if (episodes == null) {
+            return;
+        }
+        for (int index = 0; index < episodes.size(); index++) {
+            JSONObject episode = episodes.getJSONObject(index);
+            if (episode != null && !StringUtils.hasText(episode.getString("completionStatus"))) {
+                episode.put("completionStatus", "planning");
+            }
+        }
+    }
+
+    /**
      * 校验分集规划草稿数量、排序和集号。
      *
      * @param draft 分集规划草稿
+     * @param expectedEpisodeCount 期望分集数，可为空
      * @return void 无返回值
      */
-    private void validateEpisodePlanDraft(ScriptDtos.EpisodePlanDraft draft) {
+    private void validateEpisodePlanDraft(ScriptDtos.EpisodePlanDraft draft, Integer expectedEpisodeCount) {
         requireAgentResult(draft != null && draft.episodes() != null && !draft.episodes().isEmpty()
                 && draft.episodes().size() <= 1000, "剧本Agent返回的分集规划数量不合法");
+        if (expectedEpisodeCount != null && expectedEpisodeCount > 0) {
+            requireAgentResult(draft.episodes().size() == expectedEpisodeCount,
+                    "剧本Agent返回的分集数量与要求不符（期望 " + expectedEpisodeCount + " 集，实际 "
+                            + draft.episodes().size() + " 集）");
+        }
         draft.episodes().forEach(this::validateBean);
         validateContinuousOrder(draft.episodes().stream().map(ScriptDtos.EpisodeSummary::sortOrder).toList(), "分集");
         Set<String> ids = Set.copyOf(draft.episodes().stream().map(ScriptDtos.EpisodeSummary::id).toList());

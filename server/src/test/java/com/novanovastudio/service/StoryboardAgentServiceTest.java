@@ -40,6 +40,9 @@ class StoryboardAgentServiceTest {
     /** 积分服务。 */
     private CreditService creditService;
 
+    /** 系统提示词模板服务。 */
+    private SystemPromptTemplateService promptTemplateService;
+
     /** 待测试分镜服务。 */
     private StoryboardAgentService storyboardAgentService;
 
@@ -49,9 +52,10 @@ class StoryboardAgentServiceTest {
     @BeforeEach
     void setUp() {
         creditService = mock(CreditService.class);
+        promptTemplateService = mock(SystemPromptTemplateService.class);
         storyboardAgentService = new StoryboardAgentService(
                 mock(CurrentUserProvider.class), mock(AgentScopeModelFactory.class), mock(AgentScopeAgentFactory.class),
-                new NovanovaProperties(), creditService, mock(SystemPromptTemplateService.class), mock(AiTaskService.class));
+                new NovanovaProperties(), creditService, promptTemplateService, mock(AiTaskService.class));
     }
 
     /**
@@ -288,14 +292,21 @@ class StoryboardAgentServiceTest {
     }
 
     /**
-     * 合成Agent只应接收当前镜头关联的资产、声线描述与有序参考图片映射。
+     * 合成Agent只应接收当前镜头关联的资产、声线描述与有序参考图片映射；
+     * ≥10 秒长镜头自动规整为「多景别」并剥离笼统单一运镜词，同时保留多段调度走向。
      */
     @Test
     void shouldPassOnlyAssociatedAssetsToComposeAgent() {
-        StoryboardDtos.StoryboardShot shot = new StoryboardDtos.StoryboardShot(
+        StoryboardDtos.StoryboardShot shortShot = new StoryboardDtos.StoryboardShot(
                 "shot-1", 1, 5, "雨夜街道中的角色", "远景", "霓虹反光", "", "雨声", "推进", "", List.of("asset-1"));
+        StoryboardDtos.StoryboardShot longShotGeneric = new StoryboardDtos.StoryboardShot(
+                "shot-2", 2, 13, "修复舱苏醒过程", "中景", "冷青体积光", "……第几次了。", "嗡鸣", "固定镜头", "", List.of("asset-1"));
+        StoryboardDtos.StoryboardShot longShotDetailed = new StoryboardDtos.StoryboardShot(
+                "shot-3", 3, 15, "舱内苏醒与检查手背", "中景", "冷青体积光", "", "嗡鸣",
+                "全景缓推至中景 → 硬切手背特写", "", List.of("asset-1"));
         StoryboardDtos.ComposePromptsRequest request = new StoryboardDtos.ComposePromptsRequest(
-                "剧本文本", "生成追逐片段", VISUAL_STYLE, "channel::story-model", List.of(shot), List.of(
+                "剧本文本", "生成追逐片段", VISUAL_STYLE, "channel::story-model",
+                List.of(shortShot, longShotGeneric, longShotDetailed), List.of(
                 new StoryboardDtos.StoryboardAsset("asset-1", "character", "主角", "年轻侦探", "年轻男性，低沉克制"),
                 new StoryboardDtos.StoryboardAsset("asset-2", "prop", "手电筒", "金属手电筒")),
                 List.of(new StoryboardDtos.PromptReferenceImage("@图片1", "character", "主角", "外观与服装参考")));
@@ -307,6 +318,24 @@ class StoryboardAgentServiceTest {
         Assertions.assertEquals("asset-1", associatedAssets.getJSONObject(0).getString("id"));
         Assertions.assertEquals("年轻男性，低沉克制", associatedAssets.getJSONObject(0).getString("voiceProfile"));
         Assertions.assertEquals("@图片1", request.referenceImages().getFirst().tag());
+
+        // 短镜头保留原景别与运镜
+        Assertions.assertEquals("远景", shots.getJSONObject(0).getString("shotSize"));
+        Assertions.assertEquals("推进", shots.getJSONObject(0).getString("cameraMovement"));
+        // 长镜头规整为多景别并剥离笼统“固定镜头”
+        Assertions.assertEquals("多景别", shots.getJSONObject(1).getString("shotSize"));
+        Assertions.assertEquals("", shots.getJSONObject(1).getString("cameraMovement"));
+        // 长镜头已有多段调度描述时原样保留
+        Assertions.assertEquals("多景别", shots.getJSONObject(2).getString("shotSize"));
+        Assertions.assertEquals("全景缓推至中景 → 硬切手背特写", shots.getJSONObject(2).getString("cameraMovement"));
+
+        // 首次拆镜允许返回「多景别」
+        StoryboardDtos.GeneratedStoryboardResult multiShotResult = new StoryboardDtos.GeneratedStoryboardResult(
+                List.of(new StoryboardDtos.GeneratedStoryboardShot(
+                        1, 13, "修复舱苏醒长片段", "多景别", "冷青体积光", "", "嗡鸣",
+                        "全景缓推至中景 → 硬切手背特写", List.of())),
+                List.of());
+        Assertions.assertDoesNotThrow(() -> invokeGeneratedStoryboardValidation(multiShotResult));
     }
 
     /**
@@ -607,5 +636,74 @@ class StoryboardAgentServiceTest {
         } catch (ReflectiveOperationException exception) {
             throw new AssertionError("读取分镜服务私有方法失败", exception);
         }
+    }
+
+    /**
+     * 验证场景资产图提示词按 sceneViewMode 路由至四宫格、单幅空景与 45° 轴测剖面模板，并在自定义旧模板缺少子段落时安全回落默认段落。
+     */
+    @Test
+    void shouldRouteSceneAssetImagePromptByViewModeAndFallbackWhenMissing() {
+        String template = """
+                # scene
+                场景：{{name}}
+                版式：2×2 四宫格多视角
+
+                # scene:panoramic
+                场景：{{name}}
+                构图：单幅电影空景设定图
+
+                # scene:isometric
+                场景：{{name}}
+                版式：45° 等轴测立体剖面空间设定图
+                """;
+        when(promptTemplateService.get(PromptTemplateType.IMAGE_STORYBOARD_ASSET)).thenReturn(template);
+
+        StoryboardDtos.StoryboardAsset sceneAsset = new StoryboardDtos.StoryboardAsset(
+                "asset-1", "scene", "实验室", "未来科研空间");
+
+        StoryboardDtos.CreateAssetImageTaskRequest defaultReq = new StoryboardDtos.CreateAssetImageTaskRequest(
+                "node-1", sceneAsset, "国漫写实 3D", "img-model",
+                new StoryboardDtos.AssetImageSettings("medium", "2K", "16:9"));
+        StoryboardDtos.CreateAssetImageTaskRequest quadReq = new StoryboardDtos.CreateAssetImageTaskRequest(
+                "node-1", sceneAsset, "国漫写实 3D", "img-model",
+                new StoryboardDtos.AssetImageSettings("medium", "2K", "16:9", "quadView"));
+        StoryboardDtos.CreateAssetImageTaskRequest panoramicReq = new StoryboardDtos.CreateAssetImageTaskRequest(
+                "node-1", sceneAsset, "国漫写实 3D", "img-model",
+                new StoryboardDtos.AssetImageSettings("medium", "2K", "16:9", "panoramic"));
+        StoryboardDtos.CreateAssetImageTaskRequest isoReq = new StoryboardDtos.CreateAssetImageTaskRequest(
+                "node-1", sceneAsset, "国漫写实 3D", "img-model",
+                new StoryboardDtos.AssetImageSettings("medium", "2K", "16:9", "isometric"));
+
+        String defaultPrompt = (String) invoke("renderAssetImagePrompt",
+                new Class<?>[]{StoryboardDtos.CreateAssetImageTaskRequest.class}, defaultReq);
+        String quadPrompt = (String) invoke("renderAssetImagePrompt",
+                new Class<?>[]{StoryboardDtos.CreateAssetImageTaskRequest.class}, quadReq);
+        String panoramicPrompt = (String) invoke("renderAssetImagePrompt",
+                new Class<?>[]{StoryboardDtos.CreateAssetImageTaskRequest.class}, panoramicReq);
+        String isoPrompt = (String) invoke("renderAssetImagePrompt",
+                new Class<?>[]{StoryboardDtos.CreateAssetImageTaskRequest.class}, isoReq);
+
+        Assertions.assertTrue(defaultPrompt.contains("2×2 四宫格多视角"));
+        Assertions.assertTrue(quadPrompt.contains("2×2 四宫格多视角"));
+        Assertions.assertTrue(panoramicPrompt.contains("单幅电影空景设定图"));
+        Assertions.assertTrue(isoPrompt.contains("45° 等轴测立体剖面空间设定图"));
+
+        // 历史自定义模板没有 # scene:isometric 时应安全回落到 # scene
+        when(promptTemplateService.get(PromptTemplateType.IMAGE_STORYBOARD_ASSET)).thenReturn("""
+                # scene
+                场景：{{name}}
+                版式：回落默认场景模板
+                """);
+        String fallbackPrompt = (String) invoke("renderAssetImagePrompt",
+                new Class<?>[]{StoryboardDtos.CreateAssetImageTaskRequest.class}, isoReq);
+        Assertions.assertTrue(fallbackPrompt.contains("回落默认场景模板"));
+
+        // 非法 sceneViewMode 必须在校验阶段拒绝
+        StoryboardDtos.CreateAssetImageTaskRequest invalidReq = new StoryboardDtos.CreateAssetImageTaskRequest(
+                "node-1", sceneAsset, "国漫写实 3D", "img-model",
+                new StoryboardDtos.AssetImageSettings("medium", "2K", "16:9", "unknownMode"));
+        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> invoke("validateAssetImageRequest",
+                new Class<?>[]{StoryboardDtos.CreateAssetImageTaskRequest.class}, invalidReq));
+        Assertions.assertTrue(exception.getMessage().contains("场景视图类型不受支持"));
     }
 }

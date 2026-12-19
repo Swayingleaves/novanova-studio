@@ -402,7 +402,7 @@ public class ComicDramaAgenticRunner {
         Map<String, Object> updateParams = schema(Map.of(
                 "edits", arrayProp("待修订的镜头列表，未修改字段不要填写", schema(Map.of(
                         "shotRef", prop("string", "镜头短序号（如 s1）"),
-                        "shotSize", prop("string", "景别（如 远景/全景/中景/近景/特写）"),
+                        "shotSize", prop("string", "景别（如 远景/全景/中景/近景/特写/多景别）"),
                         "cameraMovement", prop("string", "运镜方式"),
                         "durationSeconds", Map.of("type", "number", "description", "时长秒数（0.5~120）"),
                         "visualDescription", prop("string", "画面构图与视觉描述"),

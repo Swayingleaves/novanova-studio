@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -56,12 +57,20 @@ import reactor.util.retry.Retry;
 @RequiredArgsConstructor
 public class StoryboardAgentService {
 
-    /** 标准景别集合。 */
+    /** 标准景别集合（含长片段专用的“多景别”）。 */
     private static final Set<String> SHOT_SIZES = Set.of(
-            "大特写", "特写", "近景", "头肩景", "中景", "中远景", "全景", "远景", "大远景", "大全景");
+            "大特写", "特写", "近景", "头肩景", "中景", "中远景", "全景", "远景", "大远景", "大全景", "多景别");
+
+    /** 笼统的单一运镜词集合：在 ≥10 秒长片段中剥离，避免锚定限制时间轴多段运镜编排。 */
+    private static final Set<String> GENERIC_SINGLE_CAMERA_MOVEMENTS = Set.of(
+            "固定", "固定镜头", "推进", "缓慢推进", "推近", "拉远", "缓慢拉远",
+            "横移", "横向摇摄", "摇镜头", "移镜头", "环绕", "环绕旋转", "跟随", "跟随移动");
 
     /** 标准资产类别集合。 */
     private static final Set<String> ASSET_KINDS = Set.of("character", "scene", "prop");
+
+    /** 支持的场景资产图视图类型：四宫格多视角（默认）、单幅空景全景、45° 等轴测立体剖面。 */
+    private static final Set<String> SCENE_VIEW_MODES = Set.of("quadView", "panoramic", "isometric");
 
     /** 方案A声音设计段落标题分隔符。 */
     private static final Pattern SOUND_SECTION_HEADER_PATTERN = Pattern.compile("\\n[ \\t]*\\n【声音设计】\\n");
@@ -321,16 +330,22 @@ public class StoryboardAgentService {
             assetsById.put(asset.id(), asset);
         }
         return request.shots().stream().map(shot -> {
+            boolean isMultiShotSegment = "多景别".equals(shot.shotSize())
+                    || (shot.durationSeconds() != null && shot.durationSeconds() >= 10);
+            String effectiveShotSize = isMultiShotSegment ? "多景别" : shot.shotSize();
+            String rawCameraMovement = shot.cameraMovement() == null ? "" : shot.cameraMovement().trim();
+            String effectiveCameraMovement = isMultiShotSegment && GENERIC_SINGLE_CAMERA_MOVEMENTS.contains(rawCameraMovement)
+                    ? "" : shot.cameraMovement();
             Map<String, Object> input = new LinkedHashMap<>();
             input.put("id", shot.id());
             input.put("shotNumber", shot.shotNumber());
             input.put("durationSeconds", shot.durationSeconds());
             input.put("visualDescription", shot.visualDescription());
-            input.put("shotSize", shot.shotSize());
+            input.put("shotSize", effectiveShotSize);
             input.put("lightingAtmosphere", shot.lightingAtmosphere());
             input.put("dialogueVoiceover", shot.dialogueVoiceover());
             input.put("soundEffect", shot.soundEffect());
-            input.put("cameraMovement", shot.cameraMovement());
+            input.put("cameraMovement", effectiveCameraMovement);
             input.put("associatedAssets", shot.assetIds().stream().map(assetsById::get).toList());
             return input;
         }).toList();
@@ -889,6 +904,10 @@ public class StoryboardAgentService {
         if (!ASSET_KINDS.contains(normalizeRequiredText(request.asset().kind(), "资产类别"))) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.assetCategoryMustBeCharacterSceneOrProp"));
         }
+        String sceneViewMode = request.settings().sceneViewMode();
+        if (StringUtils.hasText(sceneViewMode) && !SCENE_VIEW_MODES.contains(sceneViewMode.trim())) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "场景视图类型不受支持");
+        }
         normalizeRequiredText(request.asset().id(), "资产标识");
         normalizeRequiredText(request.asset().name(), "资产名称");
     }
@@ -907,7 +926,7 @@ public class StoryboardAgentService {
                 "description", asset.description() == null ? "" : asset.description().trim(),
                 "visualStyle", request.visualStyle().trim());
         List<String> rendered = new ArrayList<>();
-        for (String line : readAssetImagePromptSection(asset.kind().trim()).split("\n", -1)) {
+        for (String line : readAssetImagePromptSection(asset.kind().trim(), request.settings().sceneViewMode()).split("\n", -1)) {
             Matcher matcher = ASSET_PROMPT_PLACEHOLDER.matcher(line);
             StringBuilder text = new StringBuilder();
             boolean hasPlaceholder = false;
@@ -936,32 +955,55 @@ public class StoryboardAgentService {
     }
 
     /**
-     * 从模板中截取指定资产类别的提示词段落。
+     * 从模板中截取指定资产类别（及场景视图类型）的提示词段落。
+     * <p>场景默认或 quadView 读取 {@code # scene}；panoramic/isometric 优先读取 {@code # scene:<mode>}，
+     * 模板缺少子段落时回落 {@code # scene}，兼容历史自定义模板。</p>
      *
      * @param kind String 资产类别
+     * @param sceneViewMode String 场景视图类型，可为空
      * @return String 该类别对应的提示词段落
      */
-    private String readAssetImagePromptSection(String kind) {
-        String currentKind = "";
+    private String readAssetImagePromptSection(String kind, String sceneViewMode) {
+        if ("scene".equals(kind) && StringUtils.hasText(sceneViewMode)) {
+            String mode = sceneViewMode.trim();
+            if (!"quadView".equals(mode)) {
+                Optional<String> modeSection = findAssetImagePromptSection("scene:" + mode);
+                if (modeSection.isPresent()) {
+                    return modeSection.get();
+                }
+            }
+        }
+        return findAssetImagePromptSection(kind).orElseThrow(() -> new BusinessException(
+                ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.storyboardImagePromptHasNoCategorySection", kind)));
+    }
+
+    /**
+     * 按段落标记查找资产图片提示词模板内容。
+     *
+     * @param sectionKey String 段落标题标识（如 scene、scene:isometric）
+     * @return Optional&lt;String&gt; 命中的段落正文，未找到时返回空
+     */
+    private Optional<String> findAssetImagePromptSection(String sectionKey) {
+        String currentKey = "";
         List<String> lines = new ArrayList<>();
         for (String line : promptTemplateService.get(PromptTemplateType.IMAGE_STORYBOARD_ASSET).split("\n", -1)) {
             Matcher matcher = ASSET_PROMPT_SECTION.matcher(line);
             if (matcher.matches()) {
-                if (kind.equals(currentKind)) {
-                    return String.join("\n", lines).trim();
+                if (sectionKey.equals(currentKey)) {
+                    return Optional.of(String.join("\n", lines).trim());
                 }
-                currentKind = matcher.group(1);
+                currentKey = matcher.group(1);
                 lines.clear();
                 continue;
             }
-            if (!currentKind.isEmpty()) {
+            if (!currentKey.isEmpty()) {
                 lines.add(line);
             }
         }
-        if (kind.equals(currentKind)) {
-            return String.join("\n", lines).trim();
+        if (sectionKey.equals(currentKey)) {
+            return Optional.of(String.join("\n", lines).trim());
         }
-        throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.storyboardImagePromptHasNoCategorySection", kind));
+        return Optional.empty();
     }
 
     /**

@@ -530,6 +530,47 @@ class ScriptAgentServiceTest {
     }
 
     /**
+     * 验证分集规划指定目标集数时拒绝数量不符的结果，并在模型省略 completionStatus 时自动补齐默认值。
+     */
+    @Test
+    void shouldValidateExpectedEpisodeCountAndDefaultCompletionStatus() {
+        ScriptDtos.ProjectSnapshot snapshot = adaptationSnapshot();
+        JSONObject tooFew = JSONObject.parseObject("""
+                {"episodes":[
+                  {"id":"ep-1","episodeNumber":1,"title":"睁眼","summary":"","keyEvents":"","mainConflict":"","climax":"","endingHook":"","targetDurationSeconds":90,"completionStatus":"planning","sortOrder":0},
+                  {"id":"ep-2","episodeNumber":2,"title":"征召","summary":"","keyEvents":"","mainConflict":"","climax":"","endingHook":"","targetDurationSeconds":90,"completionStatus":"planning","sortOrder":1}
+                ]}
+                """);
+        Mono<JSONObject> invalidMono = ReflectionTestUtils.invokeMethod(service, "validateGeneratedDraft",
+                new ScriptDtos.GeneratedDraft(tooFew), "episodePlan", "episodes", null, snapshot, 20);
+        BusinessException exception = assertThrows(BusinessException.class, invalidMono::block);
+        assertTrue(exception.getMessage().contains("期望 20 集"));
+        assertTrue(exception.getMessage().contains("实际 2 集"));
+
+        com.alibaba.fastjson2.JSONArray twenty = new com.alibaba.fastjson2.JSONArray();
+        for (int i = 0; i < 20; i++) {
+            twenty.add(JSONObject.of(
+                    "id", "ep-" + (i + 1),
+                    "episodeNumber", i + 1,
+                    "title", "第" + (i + 1) + "集",
+                    "summary", "剧情",
+                    "keyEvents", "",
+                    "mainConflict", "",
+                    "climax", "",
+                    "endingHook", "",
+                    "targetDurationSeconds", 90,
+                    "sortOrder", i));
+        }
+        JSONObject matched = JSONObject.of("episodes", twenty);
+        Mono<JSONObject> validMono = ReflectionTestUtils.invokeMethod(service, "validateGeneratedDraft",
+                new ScriptDtos.GeneratedDraft(matched), "episodePlan", "episodes", null, snapshot, 20);
+        JSONObject result = assertDoesNotThrow(() -> validMono.block());
+        assertEquals(20, result.getJSONArray("episodes").size());
+        assertEquals("planning", result.getJSONArray("episodes").getJSONObject(0).getString("completionStatus"));
+        assertEquals("planning", result.getJSONArray("episodes").getJSONObject(19).getString("completionStatus"));
+    }
+
+    /**
      * 创建包含大量冗长设定的正式项目，模拟长篇小说改编的上下文容量压力。
      * @return ProjectSnapshot 包含正式人物、地点和目标集的项目快照
      */
