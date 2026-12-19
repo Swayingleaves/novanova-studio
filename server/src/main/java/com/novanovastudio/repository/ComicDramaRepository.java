@@ -287,13 +287,14 @@ public class ComicDramaRepository {
 
     /** 将镜头草稿返回的新资产严格插入当前项目，不覆盖已有稳定标识。 */
     public Mono<Long> createShotDraftAsset(String projectId, ComicDramaDtos.Asset asset) {
-        return databaseClient.sql("""
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                 INSERT INTO comic_drama_assets(id,script_project_id,asset_type,source_entity_id,name,description,
                     voice_preference,usage_status)
-                VALUES (:id,:projectId,:assetType,NULL,:name,:description,CAST(:voicePreference AS jsonb),'active')
+                VALUES (:id,:projectId,:assetType,:sourceEntityId,:name,:description,CAST(:voicePreference AS jsonb),'active')
                 ON CONFLICT (id) DO NOTHING
-                """).bind("id", asset.id()).bind("projectId", projectId).bind("assetType", asset.assetType())
-                .bind("name", asset.name()).bind("description", text(asset.description()))
+                """).bind("id", asset.id()).bind("projectId", projectId).bind("assetType", asset.assetType());
+        spec = bindNullable(spec, "sourceEntityId", asset.sourceEntityId(), String.class);
+        return spec.bind("name", asset.name()).bind("description", text(asset.description()))
                 .bind("voicePreference", json(asset.voicePreference())).fetch().rowsUpdated();
     }
 
@@ -315,6 +316,55 @@ public class ComicDramaRepository {
                 SELECT v.* FROM comic_drama_asset_versions v JOIN comic_drama_assets a ON a.id=v.asset_id
                 WHERE a.script_project_id=:projectId AND v.id IN (:versionIds) ORDER BY v.id
                 """).bind("projectId", projectId).bind("versionIds", versionIds)
+                .map((row, metadata) -> mapAssetVersion(row)).all();
+    }
+
+    /**
+     * 批量查询指定资产各自最适合复用的非归档版本。
+     * <p>
+     * 优先选择已有可用图片（已完成/待更新的生成图或手动上传参考图）的版本，其次选择正在排队或生成中的版本，
+     * 再优先默认变体并按创建时间倒序取最新记录，确保后续分集拆镜头可直接沿用已有资产图。
+     *
+     * @param projectId 所属共享剧本项目ID
+     * @param assetIds 待查询的资产ID列表
+     * @return 每个资产对应的首选可复用版本流
+     */
+    public Flux<ComicDramaDtos.AssetVersion> listPreferredReusableAssetVersions(String projectId, List<String> assetIds) {
+        if (assetIds == null || assetIds.isEmpty()) {
+            return Flux.empty();
+        }
+        return databaseClient.sql("""
+                SELECT DISTINCT ON (v.asset_id) v.*
+                FROM comic_drama_asset_versions v
+                JOIN comic_drama_assets a ON a.id = v.asset_id
+                WHERE a.script_project_id = :projectId
+                  AND v.asset_id IN (:assetIds)
+                  AND v.status <> 'archived'
+                ORDER BY v.asset_id,
+                         (EXISTS (
+                             SELECT 1 FROM comic_drama_media_results mr
+                             WHERE mr.script_project_id = :projectId
+                               AND mr.target_type = 'assetVersion'
+                               AND mr.target_id = v.id
+                               AND mr.media_type = 'image'
+                               AND mr.status IN ('completed', 'needsUpdate')
+                         ) OR EXISTS (
+                             SELECT 1 FROM jsonb_array_elements(v.reference_media) AS rm
+                             WHERE jsonb_typeof(rm) = 'object'
+                               AND COALESCE(NULLIF(BTRIM(rm->>'storageKey'), ''), NULLIF(BTRIM(rm->>'url'), '')) IS NOT NULL
+                         )) DESC,
+                         EXISTS (
+                             SELECT 1 FROM comic_drama_media_results mr
+                             WHERE mr.script_project_id = :projectId
+                               AND mr.target_type = 'assetVersion'
+                               AND mr.target_id = v.id
+                               AND mr.media_type = 'image'
+                               AND mr.status IN ('queued', 'processing')
+                         ) DESC,
+                         (v.variant_type = 'default') DESC,
+                         v.created_at DESC,
+                         v.id
+                """).bind("projectId", projectId).bind("assetIds", assetIds)
                 .map((row, metadata) -> mapAssetVersion(row)).all();
     }
 

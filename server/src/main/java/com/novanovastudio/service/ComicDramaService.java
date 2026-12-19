@@ -1552,17 +1552,24 @@ public class ComicDramaService {
     }
 
     /**
-     * 校验镜头草稿的资产引用，并构建项目资产与初始版本。
+     * 校验镜头草稿的资产引用，并构建项目资产与版本计划。
      * <p>
      * 资产必须先按剧本实体对齐再复用：分镜 Agent 每次拆分都会自己编一套资产标识，直接按该标识插入的话，
-     * 同一个「姜浩」会被拆出多条资产。这里先按名称匹配剧本人物 / 地点写入 {@code sourceEntityId}，
-     * 再优先按「类型 + 实体标识」、其次按「类型 + 名称」复用项目已有资产，只为其追加一个新版本。
+     * 同一个角色会被拆出多条资产。这里先按名称匹配剧本人物 / 地点写入 {@code sourceEntityId}，
+     * 再优先按「类型 + 实体标识」、其次按「类型 + 名称」复用项目已有资产，并优先复用其已有非归档版本
+     * （优先带图或生图中的版本），避免后续分集绑到新的空「初始版本」导致已有资产图丢失。
+     *
+     * @param projectId 所属共享剧本项目ID
+     * @param draftId 镜头草稿ID
+     * @param scriptProject 共享剧本详情
+     * @param response 镜头草稿内容
+     * @return 草稿资产标识到资产及版本落库计划的映射
      */
     private Mono<Map<String, DraftAssetPlan>> buildDraftAssetPlans(String projectId, String draftId,
                                                                    ScriptDtos.ProjectDetail scriptProject,
                                                                    StoryboardDtos.GenerateStoryboardResponse response) {
         Map<String, StoryboardDtos.StoryboardAsset> sources = validateDraftAssetReferences(response);
-        return repository.listAssets(projectId, null).collectList().map(existing -> {
+        return repository.listAssets(projectId, null).collectList().flatMap(existing -> {
             Map<String, String> characterIds = new LinkedHashMap<>();
             scriptProject.characters().forEach(character -> characterIds.putIfAbsent(character.name().trim(), character.id()));
             Map<String, String> locationIds = new LinkedHashMap<>();
@@ -1575,7 +1582,9 @@ public class ComicDramaService {
                 }
                 byName.putIfAbsent(asset.assetType() + "\u0000" + asset.name().trim(), asset);
             }
-            Map<String, DraftAssetPlan> plans = new LinkedHashMap<>();
+            Map<String, String> resolvedEntityIds = new LinkedHashMap<>();
+            Map<String, ComicDramaDtos.Asset> reusedBySourceId = new LinkedHashMap<>();
+            Set<String> reusedAssetIds = new LinkedHashSet<>();
             for (StoryboardDtos.StoryboardAsset source : sources.values()) {
                 String name = source.name().trim();
                 // 道具在剧本里没有对应实体，只能靠名称复用。
@@ -1584,25 +1593,60 @@ public class ComicDramaService {
                     case "scene" -> locationIds.get(name);
                     default -> null;
                 };
+                if (sourceEntityId != null) {
+                    resolvedEntityIds.put(source.id(), sourceEntityId);
+                }
                 ComicDramaDtos.Asset reused = sourceEntityId == null ? null
                         : byEntity.get(source.kind() + "\u0000" + sourceEntityId);
                 if (reused == null) {
                     reused = byName.get(source.kind() + "\u0000" + name);
                 }
-                String assetId = reused == null ? source.id() : reused.id();
-                // 复用已有资产时沿用用户当前看到的外观描述，分镜 Agent 的新文案只记录在草稿里，不再覆盖版本描述。
-                String description = text(reused == null ? source.description() : reused.description());
-                JSONObject attributes = new JSONObject();
-                attributes.put("source", "shotDraft");
-                attributes.put("draftId", draftId);
-                ComicDramaDtos.Asset asset = new ComicDramaDtos.Asset(assetId, source.kind(), sourceEntityId, name,
-                        description, new JSONObject(), "active",
-                        reused == null ? 0 : reused.revision(), null, null);
-                ComicDramaDtos.AssetVersion version = new ComicDramaDtos.AssetVersion(id(), assetId, "初始版本",
-                        "default", description, List.of(), attributes, "active", 0, null, null);
-                plans.put(source.id(), new DraftAssetPlan(asset, version, reused != null));
+                if (reused != null) {
+                    reusedBySourceId.put(source.id(), reused);
+                    reusedAssetIds.add(reused.id());
+                }
             }
-            return plans;
+            Mono<Map<String, ComicDramaDtos.AssetVersion>> reusableVersionsMono = reusedAssetIds.isEmpty()
+                    ? Mono.just(Map.of())
+                    : repository.listPreferredReusableAssetVersions(projectId, new ArrayList<>(reusedAssetIds))
+                            .collectList()
+                            .map(versions -> {
+                                Map<String, ComicDramaDtos.AssetVersion> byAssetId = new LinkedHashMap<>();
+                                versions.forEach(version -> byAssetId.putIfAbsent(version.assetId(), version));
+                                return byAssetId;
+                            });
+            return reusableVersionsMono.map(reusableVersions -> {
+                Map<String, ComicDramaDtos.AssetVersion> plannedVersionByAssetId = new LinkedHashMap<>(reusableVersions);
+                Map<String, DraftAssetPlan> plans = new LinkedHashMap<>();
+                for (StoryboardDtos.StoryboardAsset source : sources.values()) {
+                    String name = source.name().trim();
+                    String sourceEntityId = resolvedEntityIds.get(source.id());
+                    ComicDramaDtos.Asset reused = reusedBySourceId.get(source.id());
+                    String assetId = reused == null ? source.id() : reused.id();
+                    // 复用已有资产时沿用用户当前看到的外观描述，分镜 Agent 的新文案只记录在草稿里，不再覆盖版本描述。
+                    String description = text(reused == null ? source.description() : reused.description());
+                    ComicDramaDtos.Asset asset = new ComicDramaDtos.Asset(assetId, source.kind(), sourceEntityId, name,
+                            description, new JSONObject(), "active",
+                            reused == null ? 0 : reused.revision(), null, null);
+                    ComicDramaDtos.AssetVersion existingVersion = plannedVersionByAssetId.get(assetId);
+                    ComicDramaDtos.AssetVersion version;
+                    boolean versionReused;
+                    if (existingVersion != null) {
+                        version = existingVersion;
+                        versionReused = true;
+                    } else {
+                        JSONObject attributes = new JSONObject();
+                        attributes.put("source", "shotDraft");
+                        attributes.put("draftId", draftId);
+                        version = new ComicDramaDtos.AssetVersion(id(), assetId, "初始版本",
+                                "default", description, List.of(), attributes, "active", 0, null, null);
+                        plannedVersionByAssetId.put(assetId, version);
+                        versionReused = false;
+                    }
+                    plans.put(source.id(), new DraftAssetPlan(asset, version, reused != null, versionReused));
+                }
+                return plans;
+            });
         });
     }
 
@@ -1637,22 +1681,31 @@ public class ComicDramaService {
         return sources;
     }
 
-    /** 在镜头确认事务内持久化草稿资产及其初始版本。 */
+    /**
+     * 在镜头确认事务内持久化新增草稿资产及尚未存在的初始版本。
+     *
+     * @param projectId 所属共享剧本项目ID
+     * @param plans 草稿资产及版本落库计划集合
+     * @return 完成信号
+     */
     private Mono<Void> persistDraftAssets(String projectId, java.util.Collection<DraftAssetPlan> plans) {
         return Flux.fromIterable(plans).concatMap(plan -> {
-            // 复用已有资产时只追加新版本，不再插入资产行，否则同一个实体每次拆分都会多出一个资产。
-            Mono<Void> assetStep = plan.reused() ? Mono.empty()
+            // 复用已有资产时不重复插入资产行；复用已有版本时不重复插入版本行。
+            Mono<Void> assetStep = plan.assetReused() ? Mono.empty()
                     : repository.createShotDraftAsset(projectId, plan.asset())
                             .flatMap(inserted -> inserted == 1 ? Mono.<Void>empty()
                                     : Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
                                             "镜头草稿资产标识已存在，请重新生成草稿")));
-            return assetStep.then(repository.createShotDraftAssetVersion(plan.version()))
-                    .flatMap(inserted -> inserted == 1 ? Mono.<Void>empty() : conflict());
+            Mono<Void> versionStep = plan.versionReused() ? Mono.empty()
+                    : repository.createShotDraftAssetVersion(plan.version())
+                            .flatMap(inserted -> inserted == 1 ? Mono.<Void>empty() : conflict());
+            return assetStep.then(versionStep);
         }).then();
     }
 
-    /** 镜头草稿资产与其项目初始版本；复用已有资产时 reused 为真，只需追加版本。 */
-    private record DraftAssetPlan(ComicDramaDtos.Asset asset, ComicDramaDtos.AssetVersion version, boolean reused) {
+    /** 镜头草稿资产与其项目版本计划；复用已有资产或已有版本时跳过对应插入。 */
+    private record DraftAssetPlan(ComicDramaDtos.Asset asset, ComicDramaDtos.AssetVersion version,
+                                  boolean assetReused, boolean versionReused) {
     }
 
     /** 执行带项目乐观锁的通用写操作。 */
