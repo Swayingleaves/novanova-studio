@@ -30,7 +30,7 @@ import reactor.core.publisher.Mono;
  * @param convertImageSizeToPixels boolean 是否将图片size比例转换为像素尺寸
  * @param imageSizeMappings Map<String, Map<String, String>> 模型独立的图片尺寸映射，null使用系统默认表
  * @param providerTaskIdRecorder Function<String, Mono<Void>> 供应商异步任务ID记录器，用于服务重启后恢复轮询
- * @param videoProtocol String NANA-API 视频请求协议（openai / seedance / dashscope），为空时按模型默认路由
+ * @param videoProtocol String NANA-API 视频请求协议（openai / seedance / dashscope / kling），为空时按模型默认路由
  */
 public record AiTaskExecutionContext(AiGenerationTask task,
                                      AiTaskDtos.AiChannelConfig channel,

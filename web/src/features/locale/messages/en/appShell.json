@@ -215,6 +215,7 @@
     "nanaVideoProtocolOpenai": "OpenAI Video (Default)",
     "nanaVideoProtocolSeedance": "Seedance v3",
     "nanaVideoProtocolDashscope": "Alibaba DashScope",
+    "nanaVideoProtocolKling": "Kling v2",
     "nanaVideoProtocolHelper": "Selects which endpoint protocol this NANA-API model uses when submitting video generation tasks.",
     "unlimited": "Unlimited",
     "s": "s",

@@ -25,6 +25,8 @@ import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -43,7 +45,7 @@ import reactor.core.publisher.Mono;
 /**
  * NANA-API 官方中转站适配器。
  * <p>
- * 文本与图片走 OpenAI 兼容协议；视频按模型配置的协议分别走 OpenAI、Seedance v3 与阿里 DashScope，
+ * 文本与图片走 OpenAI 兼容协议；视频按模型配置的协议分别走 OpenAI、Seedance v3、阿里 DashScope 与可灵 Kling v2，
  * 用户只需配置渠道地址与密钥，并在“我的模型”中启用模型即可使用。
  *
  * @author   zhenglin.cn.cq@gmail.com
@@ -66,6 +68,12 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     private static final String WAN_CREATE_PATH = "/api/v1/services/aigc/video-generation/video-synthesis";
     /** Wan 视频查询任务路径前缀。 */
     private static final String WAN_QUERY_PATH = "/api/v1/tasks/";
+    /** 可灵 Kling v2 视频创建路径前缀。 */
+    private static final String KLING_PATH_PREFIX = "/v2/kling/";
+    /** 可灵 Kling v2 视频查询路径前缀。 */
+    private static final String KLING_QUERY_PATH = "/v2/kling/tasks?task_ids=";
+    /** 可灵 Kling v2 文生视频支持的宽高比。 */
+    private static final List<String> KLING_TEXT_ASPECT_RATIOS = List.of("21:9", "16:9", "9:16", "1:1");
     /** 图片任务最大生成张数。 */
     private static final int MAXIMUM_IMAGE_COUNT = 10;
     /** 任务完成状态。 */
@@ -211,6 +219,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         return switch (protocol) {
             case SEEDANCE -> executeSeedanceVideoTask(context);
             case DASHSCOPE -> executeWanVideoTask(context);
+            case KLING -> executeKlingVideoTask(context);
             case OPENAI -> executeOpenAiFallbackVideoTask(context);
         };
     }
@@ -218,13 +227,14 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     /**
      * 根据后台配置的协议标识解析 NANA-API 视频请求协议。
      *
-     * @param configuredProtocol String 配置的视频协议标识（openai / seedance / dashscope）
+     * @param configuredProtocol String 配置的视频协议标识（openai / seedance / dashscope / kling）
      * @return VideoProtocol 解析后的视频协议，未配置或未知时默认 OPENAI
      */
     static VideoProtocol resolveVideoProtocol(String configuredProtocol) {
         return switch (normalizeText(configuredProtocol)) {
             case "seedance" -> VideoProtocol.SEEDANCE;
             case "dashscope" -> VideoProtocol.DASHSCOPE;
+            case "kling" -> VideoProtocol.KLING;
             default -> VideoProtocol.OPENAI;
         };
     }
@@ -331,6 +341,59 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     }
 
     /**
+     * 执行可灵 Kling v2 视频任务。
+     *
+     * @param context AiTaskExecutionContext 当前任务上下文
+     * @return Mono<JSONObject> 视频结果
+     */
+    private Mono<JSONObject> executeKlingVideoTask(AiTaskExecutionContext context) {
+        List<AiTaskDtos.AiTaskMediaReference> imageReferences = AiTaskParameterReader.safeReferences(context.request().references());
+        List<AiTaskDtos.AiTaskMediaReference> videoReferences = AiTaskParameterReader.safeReferences(context.request().videoReferences());
+        AiTaskDtos.AiChannelConfig channel = originChannel(context);
+        String existingProviderTaskId = context.existingProviderTaskId();
+        if (StringUtils.hasText(existingProviderTaskId)) {
+            log.info("NANA-API Kling视频任务恢复轮询: taskId={}, providerTaskId={}", context.task().getId(), existingProviderTaskId);
+            return pollVideoTask(context, channel, klingQueryPath(existingProviderTaskId),
+                    NanaProviderAdapter::readKlingState, "NANA-API Kling视频生成超时，请稍后重试", false)
+                    .flatMap(finished -> storeVideoResult(context, existingProviderTaskId, finished));
+        }
+        return Mono.zip(resolveReferenceUrls(context, imageReferences), resolveReferenceUrls(context, videoReferences))
+                .flatMap(urls -> {
+                    List<String> imageRoles = imageReferences.stream().map(AiTaskDtos.AiTaskMediaReference::role).toList();
+                    KlingVideoRequest klingRequest = buildKlingPayload(context.model(), context.request().prompt(),
+                            context.request().parameters(), urls.getT1(), urls.getT2(),
+                            context.request().videoGenerationMode(), imageRoles);
+                    String createPath = klingCreatePath(klingRequest.endpoint(), context.model());
+                    log.info("创建NANA-API Kling视频任务: taskId={}, model={}, endpoint={}, imageCount={}, videoCount={}",
+                            context.task().getId(), context.model(), klingRequest.endpoint(), urls.getT1().size(), urls.getT2().size());
+                    return aiHttpClient.sendJsonRequest(channel, "POST", createPath,
+                                    AiRequestBodySupport.mergeCustomBodyParameters(klingRequest.payload(), context.customBodyParameters()))
+                            .map(response -> response == null ? new JSONObject() : response)
+                            .flatMap(created -> {
+                                Integer code = created.getInteger("code");
+                                if (code != null && code != 0) {
+                                    return Mono.error(AiErrorSupport.providerTaskFailure(created,
+                                            AiTaskParameterReader.firstNonEmpty(created.getString("message"), "NANA-API Kling 视频生成失败")));
+                                }
+                                JSONObject data = created.getJSONObject("data");
+                                String providerTaskId = AiTaskParameterReader.firstNonEmpty(
+                                        data == null ? null : data.getString("id"),
+                                        data == null ? null : data.getString("task_id"),
+                                        created.getString("id"),
+                                        created.getString("task_id"));
+                                if (!StringUtils.hasText(providerTaskId)) {
+                                    return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.nanaVideoRequestReturnedNoTaskID")));
+                                }
+                                return context.recordProviderTaskId(providerTaskId)
+                                        .then(context.updateRunningProgress(10))
+                                        .then(pollVideoTask(context, channel, klingQueryPath(providerTaskId),
+                                                NanaProviderAdapter::readKlingState, "NANA-API Kling视频生成超时，请稍后重试", false))
+                                        .flatMap(finished -> storeVideoResult(context, providerTaskId, finished));
+                            });
+                });
+    }
+
+    /**
      * 轮询视频任务直到完成。
      *
      * @param context AiTaskExecutionContext 当前任务上下文
@@ -342,6 +405,23 @@ public class NanaProviderAdapter implements AiProviderAdapter {
      */
     private Mono<JSONObject> pollVideoTask(AiTaskExecutionContext context, AiTaskDtos.AiChannelConfig channel, String path,
                                            Function<JSONObject, VideoTaskState> reader, String timeoutMessage) {
+        return pollVideoTask(context, channel, path, reader, timeoutMessage, true);
+    }
+
+    /**
+     * 轮询视频任务直到完成。
+     *
+     * @param context AiTaskExecutionContext 当前任务上下文
+     * @param channel AiTaskDtos.AiChannelConfig 查询请求使用的渠道
+     * @param path String 任务查询路径
+     * @param reader Function<JSONObject, VideoTaskState> 响应状态读取器
+     * @param timeoutMessage String 轮询超时提示
+     * @param unwrapResponse boolean 是否通过 responsePayload 解包 {code, data}
+     * @return Mono<JSONObject> 完成状态响应
+     */
+    private Mono<JSONObject> pollVideoTask(AiTaskExecutionContext context, AiTaskDtos.AiChannelConfig channel, String path,
+                                           Function<JSONObject, VideoTaskState> reader, String timeoutMessage,
+                                           boolean unwrapResponse) {
         Duration pollingInterval = AiTaskPollingSupport.pollingInterval(properties);
         int maxAttempts = AiTaskPollingSupport.maxPollingAttempts(properties, AiTaskTypes.VIDEO);
         return Flux.range(0, maxAttempts)
@@ -352,7 +432,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
                                 return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.taskCanceled")));
                             }
                             return aiHttpClient.sendJsonRequest(channel, "GET", path, null)
-                                    .map(AiJsonUtils::responsePayload)
+                                    .map(response -> unwrapResponse ? AiJsonUtils.responsePayload(response) : (response == null ? new JSONObject() : response))
                                     .flatMap(response -> processVideoTaskResponse(context, response, reader.apply(response), attempt));
                         }))
                 .next()
@@ -404,7 +484,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     }
 
     /**
-     * 按响应结构读取视频任务状态，兼容 Seedance v3 与阿里 DashScope 协议。
+     * 按响应结构读取视频任务状态，兼容 Seedance v3、阿里 DashScope 与可灵 Kling v2 协议。
      *
      * @param response JSONObject 完成状态响应
      * @return VideoTaskState 视频任务状态
@@ -412,7 +492,9 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     private static VideoTaskState resolveVideoState(JSONObject response) {
         VideoTaskState seedance = readSeedanceState(response);
         if (StringUtils.hasText(seedance.videoUrl())) return seedance;
-        return readWanState(response);
+        VideoTaskState wan = readWanState(response);
+        if (StringUtils.hasText(wan.videoUrl())) return wan;
+        return readKlingState(response);
     }
 
     /**
@@ -449,6 +531,54 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         }
         return new VideoTaskState(normalizeText(output.getString("task_status")), readProgress(response, 0), videoUrl,
                 AiTaskParameterReader.firstNonEmpty(output.getString("message")), null);
+    }
+
+    /**
+     * 读取可灵 Kling v2 任务状态。
+     *
+     * @param response JSONObject Kling v2 查询响应
+     * @return VideoTaskState 任务状态
+     */
+    static VideoTaskState readKlingState(JSONObject response) {
+        if (response == null) return new VideoTaskState("", 0, "", "", null);
+        Integer code = response.getInteger("code");
+        if (code != null && code != 0) {
+            return new VideoTaskState("failed", 0, "",
+                    AiTaskParameterReader.firstNonEmpty(response.getString("message"), "NANA-API Kling 视频生成失败"), null);
+        }
+        JSONObject entry = null;
+        Object data = response.get("data");
+        if (data instanceof JSONArray array) {
+            entry = array.isEmpty() ? null : array.getJSONObject(0);
+        } else if (data instanceof JSONObject object) {
+            entry = object;
+        }
+        if (entry == null) return new VideoTaskState("submitted", readProgress(response, 0), "", "", null);
+        String videoUrl = "";
+        String outputDuration = null;
+        JSONArray outputs = entry.getJSONArray("outputs");
+        if (outputs != null) {
+            JSONObject fallback = null;
+            for (int index = 0; index < outputs.size(); index++) {
+                JSONObject item = outputs.getJSONObject(index);
+                if (item == null || !StringUtils.hasText(item.getString("url"))) continue;
+                if ("video".equalsIgnoreCase(item.getString("type"))) {
+                    videoUrl = item.getString("url").trim();
+                    outputDuration = item.getString("duration");
+                    break;
+                }
+                if (fallback == null) fallback = item;
+            }
+            if (!StringUtils.hasText(videoUrl) && fallback != null) {
+                videoUrl = fallback.getString("url").trim();
+                outputDuration = fallback.getString("duration");
+            }
+        }
+        JSONObject usage = entry.getJSONObject("usage");
+        String durationText = usage == null ? outputDuration : AiTaskParameterReader.firstNonEmpty(usage.getString("output_duration"), outputDuration);
+        String failureMessage = AiTaskParameterReader.firstNonEmpty(entry.getString("message"), response.getString("message"));
+        return new VideoTaskState(normalizeText(entry.getString("status")),
+                readProgress(entry, readProgress(response, 0)), videoUrl, failureMessage, parseRoundedSeconds(durationText));
     }
 
     /**
@@ -534,6 +664,98 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         payload.put("input", input);
         payload.put("parameters", videoParameters);
         return payload;
+    }
+
+    /**
+     * 构建可灵 Kling v2 创建路径。
+     *
+     * @param endpoint String 端点类型（text-to-video / image-to-video / omni-video）
+     * @param model String 模型名称
+     * @return String 请求路径
+     */
+    static String klingCreatePath(String endpoint, String model) {
+        String encodedModel = URLEncoder.encode(model == null ? "" : model.trim(), StandardCharsets.UTF_8).replace("+", "%20");
+        return KLING_PATH_PREFIX + endpoint + "/" + encodedModel;
+    }
+
+    /**
+     * 构建可灵 Kling v2 查询路径。
+     *
+     * @param providerTaskId String 渠道任务 ID
+     * @return String 查询路径
+     */
+    static String klingQueryPath(String providerTaskId) {
+        return KLING_QUERY_PATH + URLEncoder.encode(providerTaskId, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * 构建可灵 Kling v2 视频请求端点与请求体。
+     *
+     * @param model String 模型名称
+     * @param prompt String 视频提示词
+     * @param parameters Map<String, Object> 页面视频参数
+     * @param imageUrls List<String> 参考图片地址
+     * @param videoUrls List<String> 参考视频地址
+     * @param videoGenerationMode String 视频生成模式
+     * @param imageRoles List<String> 图片角色
+     * @return KlingVideoRequest 目标端点与请求体
+     */
+    static KlingVideoRequest buildKlingPayload(String model, String prompt, Map<String, Object> parameters,
+                                               List<String> imageUrls, List<String> videoUrls,
+                                               String videoGenerationMode, List<String> imageRoles) {
+        boolean isFlash = normalizeText(model).contains("flash");
+        String mode = VideoGenerationMode.defaultIfBlank(videoGenerationMode);
+        String endpoint;
+        if (imageUrls.isEmpty() && videoUrls.isEmpty()) {
+            endpoint = "text-to-video";
+        } else if (videoUrls.isEmpty()
+                && ((VideoGenerationMode.IMAGE_TO_VIDEO.equals(mode) && imageUrls.size() == 1)
+                || (VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO.equals(mode) && !isFlash && imageUrls.size() <= 2))) {
+            endpoint = "image-to-video";
+        } else {
+            endpoint = "omni-video";
+        }
+
+        Map<String, Object> settings = new LinkedHashMap<>();
+        settings.put("resolution", normalizeKlingResolution(AiTaskParameterReader.parameterText(parameters, "resolution", "720p"), isFlash));
+        settings.put("duration", normalizeDuration(parameters, 3, isFlash ? 20 : 30, 5));
+        if ("text-to-video".equals(endpoint)) {
+            settings.put("aspect_ratio", normalizeKlingAspectRatio(AiTaskParameterReader.parameterText(parameters, "size", "16:9"), false));
+        } else if ("omni-video".equals(endpoint)) {
+            settings.put("aspect_ratio", normalizeKlingAspectRatio(AiTaskParameterReader.parameterText(parameters, "size", "adaptive"), true));
+        }
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        if ("text-to-video".equals(endpoint)) {
+            payload.put("prompt", referenceAwarePrompt(prompt, 0, 0, 0));
+        } else {
+            List<Map<String, Object>> contents = new ArrayList<>();
+            String promptText = referenceAwarePrompt(prompt, imageUrls.size(), videoUrls.size(), 0);
+            if (StringUtils.hasText(promptText)) {
+                contents.add(Map.of("type", "prompt", "text", promptText));
+            }
+            int referIndex = 0;
+            for (int index = 0; index < imageUrls.size(); index++) {
+                String role = VideoGenerationMode.imageRole(imageRoles, index, mode);
+                if ("first_frame".equals(role)) {
+                    contents.add(Map.of("type", "first_frame", "url", imageUrls.get(index)));
+                } else if ("last_frame".equals(role)) {
+                    contents.add(Map.of("type", "last_frame", "url", imageUrls.get(index)));
+                } else {
+                    contents.add(Map.of("type", "refer_image", "id", "image_" + (++referIndex), "url", imageUrls.get(index)));
+                }
+            }
+            for (int index = 0; index < videoUrls.size(); index++) {
+                contents.add(Map.of("type", "feature_video", "id", "video_" + (index + 1), "url", videoUrls.get(index)));
+            }
+            payload.put("contents", contents);
+        }
+        payload.put("settings", settings);
+        Boolean watermark = booleanParameter(parameters, "watermark");
+        if (watermark != null) {
+            payload.put("options", Map.of("watermark_info", Map.of("enabled", watermark)));
+        }
+        return new KlingVideoRequest(endpoint, payload);
     }
 
     /**
@@ -699,6 +921,54 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     }
 
     /**
+     * 规范化可灵 Kling v2 分辨率，Flash 仅支持 720p。
+     *
+     * @param value String 页面清晰度
+     * @param isFlash boolean 是否为 Flash 模型
+     * @return String Kling 分辨率
+     */
+    static String normalizeKlingResolution(String value, boolean isFlash) {
+        if (isFlash) return "720p";
+        return switch (normalizeText(value)) {
+            case "1080p", "1088p", "1440p", "2k", "4k" -> "1080p";
+            default -> "720p";
+        };
+    }
+
+    /**
+     * 规范化可灵 Kling v2 宽高比，不支持的 4:3 / 3:4 映射到接近的 16:9 / 9:16。
+     *
+     * @param value String 页面尺寸或比例
+     * @param allowAdaptive boolean 是否允许 adaptive（仅 omni-video 支持）
+     * @return String Kling 宽高比
+     */
+    static String normalizeKlingAspectRatio(String value, boolean allowAdaptive) {
+        String normalized = normalizeAspectRatio(value);
+        return switch (normalized) {
+            case "adaptive" -> allowAdaptive ? "adaptive" : "16:9";
+            case "4:3" -> "16:9";
+            case "3:4" -> "9:16";
+            default -> KLING_TEXT_ASPECT_RATIOS.contains(normalized) ? normalized : allowAdaptive ? "adaptive" : "16:9";
+        };
+    }
+
+    /**
+     * 将小数或整数秒数字符串解析为四舍五入的整数秒。
+     *
+     * @param value String 时长字符串
+     * @return Integer 正整数秒数，无效或非正数时返回 null
+     */
+    private static Integer parseRoundedSeconds(String value) {
+        if (!StringUtils.hasText(value)) return null;
+        try {
+            double seconds = Double.parseDouble(value.trim());
+            return seconds > 0 ? (int) Math.round(seconds) : null;
+        } catch (NumberFormatException exception) {
+            return null;
+        }
+    }
+
+    /**
      * 读取视频时长并限制在协议范围内。
      *
      * @param parameters Map<String, Object> 页面参数
@@ -799,7 +1069,18 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         /** Seedance v3 通道（/api/v3/contents/generations/tasks）。 */
         SEEDANCE,
         /** 阿里 DashScope 通道（/api/v1/services/aigc/video-generation/video-synthesis）。 */
-        DASHSCOPE
+        DASHSCOPE,
+        /** 可灵 Kling v2 通道（/v2/kling/...）。 */
+        KLING
+    }
+
+    /**
+     * 可灵 Kling v2 视频创建请求。
+     *
+     * @param endpoint String 目标端点（text-to-video / image-to-video / omni-video）
+     * @param payload Map<String, Object> 请求体
+     */
+    record KlingVideoRequest(String endpoint, Map<String, Object> payload) {
     }
 
     /**

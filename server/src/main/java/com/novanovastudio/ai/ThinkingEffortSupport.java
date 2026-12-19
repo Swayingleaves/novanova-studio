@@ -94,6 +94,22 @@ public final class ThinkingEffortSupport {
     }
 
     /**
+     * 解析 OpenAI Responses API 应下发的 {@code reasoning.effort}。
+     * {@code default} 时返回空；{@code max} 映射为标准枚举 {@code high}。
+     *
+     * @param effort String 通用思考强度
+     * @return Optional&lt;String&gt; 需下发的 reasoning.effort 值
+     */
+    public static Optional<String> openAiResponsesReasoningEffort(String effort) {
+        String normalized = normalizeOrDefault(effort);
+        return switch (normalized) {
+            case LOW, MEDIUM, HIGH -> Optional.of(normalized);
+            case MAX -> Optional.of(HIGH);
+            default -> Optional.empty();
+        };
+    }
+
+    /**
      * 解析 OpenRouter {@code reasoning} 请求体对象。
      * {@code default} 时仅开启 {@code enabled=true}，其余档位传递具体 {@code effort}。
      *

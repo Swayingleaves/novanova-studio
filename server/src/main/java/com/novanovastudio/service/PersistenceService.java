@@ -875,6 +875,7 @@ public class PersistenceService {
                 configuration.inputLengthTiers(),
                 maxContextWindowTokens,
                 offPeakPricing != null && offPeakPricing.isEnabled());
+        String textProtocol = normalizeTextProtocol(configuration.textProtocol());
         return new TextBillingConfiguration(
                 inputRate,
                 outputRate,
@@ -883,7 +884,23 @@ public class PersistenceService {
                 capacity,
                 offPeakPricing,
                 maxContextWindowTokens,
-                inputLengthTiers);
+                inputLengthTiers,
+                textProtocol);
+    }
+
+    /** 校验并规范化文本请求协议，为空时返回 null（运行时默认 chatCompletions）。 */
+    private String normalizeTextProtocol(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (TextBillingConfiguration.TEXT_PROTOCOL_CHAT_COMPLETIONS.equalsIgnoreCase(trimmed)) {
+            return TextBillingConfiguration.TEXT_PROTOCOL_CHAT_COMPLETIONS;
+        }
+        if (TextBillingConfiguration.TEXT_PROTOCOL_RESPONSES.equalsIgnoreCase(trimmed)) {
+            return TextBillingConfiguration.TEXT_PROTOCOL_RESPONSES;
+        }
+        throw new BusinessException(ErrorCode.PARAM_INVALID, "文本请求协议只支持 chatCompletions 或 responses");
     }
 
     /** 校验文本模型最大上下文窗口 Token 数：可空，非空时必须在 [1_000, 100_000_000] 区间。 */

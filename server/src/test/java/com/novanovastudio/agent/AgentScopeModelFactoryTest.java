@@ -238,4 +238,27 @@ class AgentScopeModelFactoryTest {
         return new AiTaskDtos.AiChannelConfig("channel", "测试渠道", "https://example.com", "test-key",
                 apiFormat, List.of(modelName));
     }
+
+    /**
+     * OpenAI 与 NANA-API 渠道指定 textProtocol=responses 时必须创建 OpenAIResponsesChatModel，默认仍走 OpenAIChatModel。
+     */
+    @Test
+    void shouldRouteOpenAiAndNanaToResponsesModelWhenConfigured() throws Exception {
+        AiProviderAdapterRegistry adapterRegistry = mock(AiProviderAdapterRegistry.class);
+        when(adapterRegistry.normalizeApiFormat("openai")).thenReturn("openai");
+        when(adapterRegistry.normalizeApiFormat("nana")).thenReturn("nana");
+        AgentScopeModelFactory factory = new AgentScopeModelFactory(null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
+
+        Model openAiDefault = factory.createModel(channel("openai", "gpt-5"), true, "high", null, "chatCompletions");
+        Model openAiResponses = factory.createModel(channel("openai", "gpt-5"), true, "high", null, "responses");
+        Model nanaResponses = factory.createModel(channel("nana", "gpt-5"), true, "high", null, "responses");
+
+        Field delegateField = openAiDefault.getClass().getDeclaredField("delegate");
+        delegateField.setAccessible(true);
+        Assertions.assertInstanceOf(OpenAIChatModel.class, delegateField.get(openAiDefault));
+        Assertions.assertInstanceOf(OpenAIResponsesChatModel.class, delegateField.get(openAiResponses));
+        Assertions.assertInstanceOf(OpenAIResponsesChatModel.class, delegateField.get(nanaResponses));
+        Assertions.assertFalse(openAiResponses.supportsNativeStructuredOutput());
+        Assertions.assertEquals("gpt-5", openAiResponses.getModelName());
+    }
 }
