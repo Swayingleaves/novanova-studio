@@ -68,7 +68,7 @@ class AiMediaSupportTest {
     void shouldStoreLinkedImageAndKeepSourceUrl() {
         String sourceUrl = "https://provider.example/generated.png";
         byte[] data = new byte[] {1, 2, 3};
-        when(aiHttpClient.downloadRemoteBinary(sourceUrl, "image/png"))
+        when(aiHttpClient.downloadRemoteBinary(eq(sourceUrl), eq("image/png"), any(java.time.Duration.class)))
                 .thenReturn(Mono.just(new GeneratedBinary(data, "image/png")));
         when(persistenceService.storeGeneratedMediaForUser(eq(1L), eq(AiTaskTypes.IMAGE), eq("generated.png"), eq("image/png"),
                 eq(data), isNull(), isNull(), eq(0), eq(sourceUrl)))
@@ -90,7 +90,7 @@ class AiMediaSupportTest {
     @Test
     void shouldFallbackToSourceUrlWhenImageTransferFails() {
         String sourceUrl = "https://provider.example/generated.png";
-        when(aiHttpClient.downloadRemoteBinary(sourceUrl, "image/png"))
+        when(aiHttpClient.downloadRemoteBinary(eq(sourceUrl), eq("image/png"), any(java.time.Duration.class)))
                 .thenReturn(Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, "下载图片失败")));
         when(aiHttpClient.readRemoteMediaHeaders(sourceUrl))
                 .thenReturn(Mono.just(new AiHttpClient.RemoteMediaHeaders(12L, "image/png")));
@@ -133,6 +133,7 @@ class AiMediaSupportTest {
         Assertions.assertEquals(sourceUrl, response.sourceUrl());
         Assertions.assertFalse(Files.exists(temporaryFile.get()));
         verify(aiHttpClient, never()).downloadRemoteBinary(anyString(), anyString());
+        verify(aiHttpClient, never()).downloadRemoteBinary(anyString(), anyString(), any(java.time.Duration.class));
         verify(persistenceService, never()).registerRemoteMediaForUser(any(), any(PersistenceDtos.RegisterRemoteMediaRequest.class));
     }
 
@@ -184,6 +185,7 @@ class AiMediaSupportTest {
         Assertions.assertEquals("https://cos.example/generated.png", response.url());
         Assertions.assertNull(response.sourceUrl());
         verify(aiHttpClient, never()).downloadRemoteBinary(anyString(), anyString());
+        verify(aiHttpClient, never()).downloadRemoteBinary(anyString(), anyString(), any(java.time.Duration.class));
         verify(persistenceService, never()).registerRemoteMediaForUser(any(), any(PersistenceDtos.RegisterRemoteMediaRequest.class));
     }
 
@@ -206,6 +208,7 @@ class AiMediaSupportTest {
         Assertions.assertEquals("https://cos.example/generated.png", response.url());
         Assertions.assertNull(response.sourceUrl());
         verify(aiHttpClient, never()).downloadRemoteBinary(anyString(), anyString());
+        verify(aiHttpClient, never()).downloadRemoteBinary(anyString(), anyString(), any(java.time.Duration.class));
         verify(persistenceService, never()).registerRemoteMediaForUser(any(), any(PersistenceDtos.RegisterRemoteMediaRequest.class));
     }
 
