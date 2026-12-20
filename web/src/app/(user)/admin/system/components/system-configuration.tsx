@@ -271,6 +271,7 @@ const createApiFormatOptions = (translator: typeof translate = translate): Array
     },
     { label: "New API", value: "newapi" },
     { label: "Evolink", value: "evolink" },
+    { label: "ImagineArt", value: "imagineart" },
     { label: "Gemini", value: "gemini" },
     { label: "Agnes", value: "agnes" },
     { label: "Anthropic", value: "anthropic" },
@@ -5194,6 +5195,7 @@ function apiFormatLabel(apiFormat: ApiCallFormat) {
     if (apiFormat === "nana") return "NANA-API";
     if (apiFormat === "newapi") return "New API";
     if (apiFormat === "evolink") return "Evolink";
+    if (apiFormat === "imagineart") return "ImagineArt";
     if (apiFormat === "agnes") return "Agnes";
     if (apiFormat === "gemini") return "Gemini";
     if (apiFormat === "anthropic") return "Anthropic";

@@ -58,6 +58,11 @@ class ImagineArtProviderAdapterTest {
 
         Assertions.assertThrows(BusinessException.class, () -> ImagineArtProviderAdapter.buildImagePayload(
                 "imagineart-2.0", "多张", Map.of("count", 3), List.of()));
+
+        // imagineart-2.0 does not declare an adaptive aspect ratio; omit it.
+        JSONObject adaptive = toJsonObject(ImagineArtProviderAdapter.buildImagePayload(
+                "imagineart-2.0", "自适应", Map.of("size", "adaptive"), List.of()));
+        Assertions.assertFalse(adaptive.getJSONObject("input").containsKey("aspect_ratio"));
     }
 
     /**
@@ -100,7 +105,9 @@ class ImagineArtProviderAdapterTest {
         Assertions.assertEquals("seedance-2.0-references", referencePayload.getString("model"));
         Assertions.assertEquals(List.of("https://example.com/ref.png"),
                 referencePayload.getJSONObject("input").getJSONArray("reference_image_urls").toJavaList(String.class));
+        Assertions.assertTrue(referencePayload.getJSONObject("input").containsKey("generate_audio"));
         Assertions.assertFalse(referencePayload.getJSONObject("input").getBooleanValue("generate_audio"));
+        Assertions.assertFalse(framePayload.getJSONObject("input").containsKey("generate_audio"));
         // Video references are not declared on seedance-2.0-references.
         Assertions.assertThrows(BusinessException.class, () -> ImagineArtProviderAdapter.buildVideoPayload(
                 "seedance-2.0", "参考动作", Map.of(), "reference-to-video",
@@ -112,6 +119,13 @@ class ImagineArtProviderAdapterTest {
                 List.of(new AiTaskDtos.AiTaskMediaReference("1", "首帧", "image/png", "k1", "https://example.com/first.png")),
                 List.of("https://example.com/first.png"), List.of()));
         Assertions.assertEquals("kling-2.6-pro", explicit.getString("model"));
+
+        // Seedance duration clamping / resolution casing must not leak to other models.
+        JSONObject kling = toJsonObject(ImagineArtProviderAdapter.buildVideoPayload(
+                "kling-2.6-pro", "长镜头", Map.of("seconds", 30, "resolution", "1080p"), "text-to-video",
+                List.of(), List.of(), List.of()));
+        Assertions.assertEquals(30, kling.getJSONObject("input").getIntValue("duration"));
+        Assertions.assertEquals("1080p", kling.getJSONObject("input").getString("resolution"));
     }
 
     /**
@@ -174,7 +188,8 @@ class ImagineArtProviderAdapterTest {
         NovanovaProperties properties = new NovanovaProperties();
         properties.replaceTimeoutSettings(properties.timeoutSettings().withAiTaskPollingIntervalSeconds(1));
         AiTaskExecutionContext context = new AiTaskExecutionContext(task, channel, request.model(), false, "high",
-                request, () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty());
+                new JSONObject(), request, () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty(),
+                false, null, false, null, id -> Mono.empty());
 
         StepVerifier.create(new ImagineArtProviderAdapter(client, media, properties).execute(context))
                 .assertNext(result -> {

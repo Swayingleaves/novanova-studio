@@ -228,8 +228,6 @@ const LEGACY_SERVER_CHANNEL_ID = "server";
 
 export const AGNES_IMAGE_MODEL = "agnes-image-2.1-flash";
 export const AGNES_VIDEO_MODEL = "agnes-video-v2.0";
-export const IMAGINEART_IMAGE_MODEL = "imagineart-2.0";
-export const IMAGINEART_VIDEO_MODEL = "seedance-2.0";
 
 const defaultChannels: ModelChannel[] = [];
 
