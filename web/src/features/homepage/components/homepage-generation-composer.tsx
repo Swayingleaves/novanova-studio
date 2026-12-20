@@ -10,6 +10,7 @@ import { useInsufficientCreditsPrompt } from "@/features/credits/use-insufficien
 import { AssetPickerModal, type InsertAssetPayload } from "@/features/assets/components/asset-picker-modal";
 import { CreationComposer } from "@/features/generation/components/creation-composer";
 import { CreationSettingsModal } from "@/features/generation/components/creation-settings-modal";
+import { FirstLastFrameUploader } from "@/features/generation/components/first-last-frame-uploader";
 import { ImageSettingsPanel, imageQualityLabel, imageResolutionLabel, imageSizeLabel } from "@/features/generation/components/image-settings-panel";
 import { RecentReferenceAssetPicker } from "@/features/generation/components/recent-reference-asset-picker";
 import { VideoSettingsPanel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@/features/generation/components/video-settings-panel";
@@ -19,6 +20,13 @@ import { useCreationMode } from "@/features/generation/hooks/use-creation-mode";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { useRecentReferenceAssets } from "@/features/generation/hooks/use-recent-reference-assets";
 import { formatImageGenerationSettingsSummary, formatVideoGenerationSettingsSummary } from "@/features/generation/lib/generation-settings-summary";
+import {
+    findEmptyFirstLastFrameSlots,
+    normalizeReferencesForFirstLastFrame,
+    readFirstLastFrameSlots,
+    setFirstLastFrameSlot,
+    type FirstLastFrameSlotKey,
+} from "@/features/generation/lib/first-last-frame-slots";
 import { reconcileImageResolutionForModel, resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { imageReferenceLabel } from "@/features/generation/lib/image-reference-prompt";
 import { reconcileImageMentions, type PromptImageReference } from "@/features/generation/lib/image-reference-mentions";
@@ -104,6 +112,21 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
     const imageModel = effectiveConfig.imageModel || effectiveConfig.model;
     const videoModel = effectiveConfig.videoModel || effectiveConfig.model;
     const workflowSkill = Boolean(selectedSkill?.workflowType);
+    const isFirstLastFrameMode = target === "video" && config.videoGenerationMode === "first-last-frame-to-video";
+    const firstLastFrameSlots = useMemo(() => readFirstLastFrameSlots(images), [images]);
+    const recentImageAssets = useMemo(() => recentReferenceAssets.filter((asset) => asset.kind === "image"), [recentReferenceAssets]);
+
+    useEffect(() => {
+        if (!isFirstLastFrameMode) return;
+        if (videos.length) setVideos([]);
+        setImages((current) => {
+            const normalized = normalizeReferencesForFirstLastFrame(current);
+            const changed =
+                normalized.length !== current.length ||
+                normalized.some((item, index) => item.id !== current[index]?.id || item.frameRole !== current[index]?.frameRole);
+            return changed ? normalized : current;
+        });
+    }, [isFirstLastFrameMode, videos.length]);
 
     useEffect(() => {
         if (showAuthModal) {
@@ -264,8 +287,81 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
         }));
     };
 
+    const uploadFirstLastFrameFile = async (slot: FirstLastFrameSlotKey, file: File) => {
+        if (!file.type.startsWith("image/")) {
+            message.warning(translate("video.firstLastFrameImagesOnly"));
+            return;
+        }
+        if (file.size > SEEDANCE_REFERENCE_LIMITS.imageMaxBytes) {
+            message.warning(translate("video.referenceImagesOver30MBIgnored"));
+            return;
+        }
+        const placeholder: ReferenceImage = {
+            id: nanoid(),
+            name: file.name,
+            type: file.type,
+            dataUrl: URL.createObjectURL(file),
+            frameRole: slot,
+        };
+        setImages((current) => setFirstLastFrameSlot(current, slot, placeholder));
+        setUploadingReferenceIds((current) => [...current, placeholder.id]);
+        try {
+            const image = await uploadImage(file);
+            recordRecentReferenceAsset({ kind: "image", url: image.objectStorage?.url || image.url, storageKey: image.storageKey, name: file.name });
+            setImages((current) =>
+                current.map((item) =>
+                    item.id === placeholder.id
+                        ? { ...placeholder, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey, objectStorage: image.objectStorage, frameRole: slot }
+                        : item,
+                ),
+            );
+        } catch (error) {
+            setImages((current) => current.filter((item) => item.id !== placeholder.id));
+            message.error(error instanceof Error ? error.message : translate("video.failedToUploadReference", { value0: placeholder.name }));
+        } finally {
+            URL.revokeObjectURL(placeholder.dataUrl);
+            setUploadingReferenceIds((current) => current.filter((id) => id !== placeholder.id));
+        }
+    };
+    const selectRecentFirstLastFrame = (slot: FirstLastFrameSlotKey, asset: RecentReferenceAsset) => {
+        if (asset.kind !== "image") {
+            message.warning(translate("video.firstLastFrameImagesOnly"));
+            return;
+        }
+        setImages((current) =>
+            setFirstLastFrameSlot(current, slot, {
+                id: nanoid(),
+                name: asset.name || translate("video.recentReferenceImages"),
+                type: "image/*",
+                dataUrl: asset.url,
+                storageKey: asset.storageKey,
+                frameRole: slot,
+            }),
+        );
+    };
+    const removeFirstLastFrame = (slot: FirstLastFrameSlotKey) => {
+        setImages((current) => setFirstLastFrameSlot(current, slot, null));
+    };
+
     const addVideoFiles = async (files?: FileList | File[] | null) => {
         const selectedFiles = Array.from(files || []);
+        if (isFirstLastFrameMode) {
+            if (selectedFiles.some((file) => !file.type.startsWith("image/"))) {
+                message.warning(translate("video.firstLastFrameImagesOnly"));
+            }
+            const imageFiles = selectedFiles.filter((file) => file.type.startsWith("image/"));
+            if (!imageFiles.length) return;
+            const emptySlots = findEmptyFirstLastFrameSlots(images);
+            if (!emptySlots.length) {
+                message.warning(translate("video.firstLastFrameOnlyTwoImages"));
+                return;
+            }
+            if (imageFiles.length > emptySlots.length) {
+                message.warning(translate("video.firstLastFrameOnlyTwoImages"));
+            }
+            await Promise.all(imageFiles.slice(0, emptySlots.length).map((file, index) => uploadFirstLastFrameFile(emptySlots[index], file)));
+            return;
+        }
         if (selectedFiles.some((file) => !file.type.startsWith("image/") && !file.type.startsWith("video/"))) message.warning(translate("video.unsupportedReferencesIgnored"));
         const imageFiles = selectedFiles.filter((file) => file.type.startsWith("image/") && file.size <= SEEDANCE_REFERENCE_LIMITS.imageMaxBytes);
         const videoFiles = selectedFiles.filter((file) => file.type.startsWith("video/") && file.size <= SEEDANCE_REFERENCE_LIMITS.videoMaxBytes);
@@ -333,6 +429,40 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
         if (mode !== config.videoGenerationMode) updateVideoSetting("videoGenerationMode", mode);
     };
     const insertPickedAsset = (payload: InsertAssetPayload) => {
+        if (isFirstLastFrameMode) {
+            if (payload.kind === "text") {
+                onPromptChange(payload.content);
+                setAssetPickerOpen(false);
+                return;
+            }
+            if (payload.kind !== "image") {
+                message.warning(translate("video.firstLastFrameImagesOnly"));
+                return;
+            }
+            if (!payload.storageKey) {
+                message.error(translate("video.imageAssetHasNoMediaStorageKeyUploadIt"));
+                return;
+            }
+            const emptySlots = findEmptyFirstLastFrameSlots(images);
+            if (!emptySlots.length) {
+                message.warning(translate("video.firstLastFrameOnlyTwoImages"));
+                return;
+            }
+            const targetSlot = emptySlots[0];
+            setImages((current) =>
+                setFirstLastFrameSlot(current, targetSlot, {
+                    id: nanoid(),
+                    name: payload.title,
+                    type: payload.mimeType,
+                    dataUrl: payload.dataUrl,
+                    storageKey: payload.storageKey,
+                    objectStorage: payload.objectStorage,
+                    frameRole: targetSlot,
+                }),
+            );
+            setAssetPickerOpen(false);
+            return;
+        }
         if (payload.kind === "text") onPromptChange(payload.content);
         else if (payload.kind === "image") {
             if (!payload.storageKey) message.error(translate(target === "image" ? "image.imageAssetHasNoMediaStorageKeyUploadIt" : "video.imageAssetHasNoMediaStorageKeyUploadIt"));
@@ -428,19 +558,23 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
         }) : []),
     ];
     const composerActions: CreationComposerAction[] = [
-        {
-            key: "upload",
-            label: translate(target === "image" ? "image.referenceImage" : "video.assets"),
-            icon: <Upload className="size-3.5" />,
-            popoverContent: (
-                <RecentReferenceAssetPicker
-                    assets={recentReferenceAssets.filter((asset) => target === "video" || asset.kind === "image")}
-                    selectedUrls={[...images.map((reference) => reference.dataUrl), ...videos.map((reference) => reference.url)]}
-                    onSelect={addRecentReference}
-                />
-            ),
-            onClick: () => fileInputRef.current?.click(),
-        },
+        ...(isFirstLastFrameMode
+            ? []
+            : [
+                  {
+                      key: "upload",
+                      label: translate(target === "image" ? "image.referenceImage" : "video.assets"),
+                      icon: <Upload className="size-3.5" />,
+                      popoverContent: (
+                          <RecentReferenceAssetPicker
+                              assets={recentReferenceAssets.filter((asset) => target === "video" || asset.kind === "image")}
+                              selectedUrls={[...images.map((reference) => reference.dataUrl), ...videos.map((reference) => reference.url)]}
+                              onSelect={addRecentReference}
+                          />
+                      ),
+                      onClick: () => fileInputRef.current?.click(),
+                  },
+              ]),
         { key: "prompt-library", label: translate(target === "image" ? "image.promptLibrary" : "video.promptLibrary"), icon: <BookOpen className="size-3.5" />, onClick: () => setPromptDialogOpen(true) },
         {
             key: "optimize-prompt",
@@ -545,7 +679,21 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
                 agentLabel={target === "image" ? "Image Agent" : "Video Agent"}
                 value={prompt}
                 placeholder={translate(target === "image" ? "image.describeSubjectStyleCompositionLightingAndPurpose" : "video.describeCameraMotionSubjectActionAtmosphereAndVisualStyle")}
-                references={referenceChips}
+                references={isFirstLastFrameMode ? [] : referenceChips}
+                referencesSlot={
+                    isFirstLastFrameMode ? (
+                        <FirstLastFrameUploader
+                            firstFrame={firstLastFrameSlots.first}
+                            lastFrame={firstLastFrameSlots.last}
+                            uploadingIds={uploadingReferenceIds}
+                            recentImages={recentImageAssets}
+                            disabled={submitting}
+                            onUploadFile={(slot, file) => void uploadFirstLastFrameFile(slot, file)}
+                            onSelectRecent={selectRecentFirstLastFrame}
+                            onRemove={removeFirstLastFrame}
+                        />
+                    ) : undefined
+                }
                 imageReferences={promptReferences}
                 styleOptions={styleOptions}
                 selectedStyles={selectedStyles}

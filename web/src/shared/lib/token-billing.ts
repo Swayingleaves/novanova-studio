@@ -53,6 +53,9 @@ export type ResolvedTextBillingRate = {
     matchedMinInputTokens?: number | null;
 };
 
+/** 文本模型请求协议类型。 */
+export type TextModelProtocol = "chatCompletions" | "responses";
+
 /** 文本模型按 Token 实时计费配置（单位：积分 / 100 万 Token）。 */
 export type TextBillingConfiguration = {
     inputCreditsPerMillion: CreditAmount;
@@ -63,6 +66,7 @@ export type TextBillingConfiguration = {
     offPeakPricing?: OffPeakPricingConfiguration | null;
     maxContextWindowTokens?: number | null;
     inputLengthTiers?: InputLengthPricingTier[] | null;
+    textProtocol?: TextModelProtocol | null;
 };
 
 /** 单次对话、草稿或任务返回的 Token 与积分消耗汇总。 */
@@ -115,6 +119,7 @@ export function createTextBillingConfiguration(): TextBillingConfiguration {
         offPeakPricing: null,
         maxContextWindowTokens: null,
         inputLengthTiers: null,
+        textProtocol: null,
     };
 }
 
@@ -318,6 +323,10 @@ export function normalizeTextBillingConfiguration(
         configuration.maxContextWindowTokens != null && Number(configuration.maxContextWindowTokens) > 0
             ? Math.floor(Number(configuration.maxContextWindowTokens))
             : null;
+    const normalizedProtocol =
+        configuration.textProtocol === "responses" || configuration.textProtocol === "chatCompletions"
+            ? configuration.textProtocol
+            : null;
     return {
         inputCreditsPerMillion: creditText(configuration.inputCreditsPerMillion ?? 0),
         outputCreditsPerMillion: creditText(configuration.outputCreditsPerMillion ?? 0),
@@ -327,6 +336,7 @@ export function normalizeTextBillingConfiguration(
         offPeakPricing,
         maxContextWindowTokens,
         inputLengthTiers: normalizeInputLengthTiers(configuration.inputLengthTiers, Boolean(offPeakPricing?.enabled)),
+        textProtocol: normalizedProtocol,
     };
 }
 

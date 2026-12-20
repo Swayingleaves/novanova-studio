@@ -116,12 +116,29 @@ final class ScriptDurationBudget {
      * @return 追加到生成指令中的时长预算要求
      */
     static String episodePlanInstruction(int episodeSeconds) {
+        return episodePlanInstruction(episodeSeconds, null);
+    }
+
+    /**
+     * 构建分集规划动作的单集时长与目标集数预算说明。
+     *
+     * @param episodeSeconds 单集目标秒数
+     * @param targetEpisodeCount 目标总集数，可为空
+     * @return 追加到生成指令中的时长与集数要求
+     */
+    static String episodePlanInstruction(int episodeSeconds, Integer targetEpisodeCount) {
         int minimumSceneCount = minimumScenes(episodeSeconds);
         int maximumSceneCount = maximumScenes(episodeSeconds);
-        return "单集目标时长为 " + episodeSeconds + " 秒（约 " + formatMinutes(episodeSeconds)
+        String base = "单集目标时长为 " + episodeSeconds + " 秒（约 " + formatMinutes(episodeSeconds)
                 + "），每集的 targetDurationSeconds 统一填写 " + episodeSeconds
                 + "；每集事件容量按 " + minimumSceneCount + "-" + maximumSceneCount
                 + " 个场次的叙事体量规划，聚焦核心冲突与结尾钩子，不要把超出单集时长的过多支线塞进同一集。";
+        if (targetEpisodeCount != null && targetEpisodeCount > 0) {
+            return base + "本次分集规划必须严格输出 " + targetEpisodeCount + " 集（episodeNumber 从 1 到 "
+                    + targetEpisodeCount + "，sortOrder 从 0 到 " + (targetEpisodeCount - 1)
+                    + "），不得受上下文中原有分集数量限制，可根据要求新增、扩写或重写分集；复用的已有分集保留原 id，新增分集生成唯一 id。";
+        }
+        return base + "若用户补充要求中指定了目标集数，必须严格按要求输出对应集数，不得受上下文中原有分集数量限制。";
     }
 
     /**

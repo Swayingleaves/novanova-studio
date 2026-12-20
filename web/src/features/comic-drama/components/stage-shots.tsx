@@ -62,6 +62,7 @@ import { readPromptBody } from "../lib/prompt-references";
 import { PromptReferenceInstructions } from "./prompt-reference-instructions";
 
 const getShotSizes = (translate = translateMessage) => ([
+    { value: "多景别", label: "多景别（长片段多切镜）" },
     { value: "远景", label: translate("comicDrama.extremeLongShotOverallEnvironment") },
     { value: "全景", label: translate("comicDrama.longShotFullBodyAndSurroundings") },
     { value: "中景", label: translate("comicDrama.mediumShotWaistUp") },

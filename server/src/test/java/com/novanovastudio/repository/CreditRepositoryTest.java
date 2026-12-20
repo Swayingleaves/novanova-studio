@@ -98,6 +98,9 @@ class CreditRepositoryTest {
         String adminSql = CreditRepository.adminTaskRecordQuery(query);
 
         Assertions.assertTrue(adminSql.contains("LEFT JOIN users users ON users.id = tasks.user_id"));
+        Assertions.assertTrue(adminSql.contains("NULLIF(BTRIM(model_configs.channel_id), '')"));
+        Assertions.assertTrue(adminSql.contains("NULLIF(BTRIM(split_part(tasks.request_data ->> 'model', '::', 1)), '')"));
+        Assertions.assertTrue(adminSql.contains("NULLIF(BTRIM(split_part(tasks.model, '::', 1)), '')"));
         Assertions.assertFalse(sql.contains("LEFT JOIN users"));
         Assertions.assertTrue(sql.contains("tasks.task_type IN ('image', 'video')"));
         Assertions.assertTrue(sql.contains("tasks.data_purged = FALSE"));
@@ -105,6 +108,11 @@ class CreditRepositoryTest {
         Assertions.assertTrue(sql.contains("tasks.id ILIKE :keyword"));
         Assertions.assertTrue(sql.contains("tasks.model ILIKE :keyword"));
         Assertions.assertFalse(sql.contains("tasks.user_id = :userId"));
+
+        String listSql = CreditRepository.adminTaskRecordListSql(query);
+        Assertions.assertTrue(listSql.contains("NULLIF(BTRIM(channels.name), '')"));
+        Assertions.assertTrue(listSql.contains("NULLIF(BTRIM(tasks.provider), '')"));
+        Assertions.assertTrue(listSql.contains("HAVING COUNT(DISTINCT fallback_channels.channel_id) = 1"));
     }
 
     /**

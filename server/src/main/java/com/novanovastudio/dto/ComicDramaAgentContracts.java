@@ -33,7 +33,7 @@ public final class ComicDramaAgentContracts {
      * 单个镜头的直接修改项；未修改的属性置空，服务端仅覆写非空字段。
      *
      * @param shotRef 批内短序号（如 s1、s2），必须来自输入清单
-     * @param shotSize 景别（如 远景/全景/中景/近景/特写/大特写）
+     * @param shotSize 景别（如 远景/全景/中景/近景/特写/大特写/多景别）
      * @param cameraMovement 运镜方式
      * @param durationSeconds 预估时长（秒）
      * @param visualDescription 画面构图与视觉描述

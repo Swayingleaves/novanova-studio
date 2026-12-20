@@ -278,7 +278,7 @@ export function creditTransactionDetail(
  * @param generationSource 生成来源，可为空
  * @return 中文生成来源文案
  */
-export function generationSourceLabel(generationSource: ServerGenerationSource | null) {
+export function generationSourceLabel(generationSource: ServerGenerationSource | null | undefined) {
     if (generationSource === "ecommerce") return translate("common.ecommerce");
     if (generationSource === "viralClone") return translate("common.viralClone");
     if (generationSource === "imagePage") return translate("credits.imageCreation");
@@ -286,7 +286,8 @@ export function generationSourceLabel(generationSource: ServerGenerationSource |
     if (generationSource === "canvas") return translate("credits.infiniteCanvas");
     if (generationSource === "storyboard") return translate("credits.storyboardScript");
     if (generationSource === "script") return translate("credits.scriptCreation");
-    if (generationSource === "comicDrama") return translate("credits.comicDramaCreation");
+    if (generationSource === "comicDrama" || generationSource === "drama") return translate("credits.comicDramaCreation");
+    if (generationSource === "mcpPlugin") return translate("common.agentPlugin");
     return translate("credits.notRecorded");
 }
 

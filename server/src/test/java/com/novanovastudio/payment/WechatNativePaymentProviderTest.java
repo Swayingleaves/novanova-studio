@@ -1,6 +1,7 @@
 package com.novanovastudio.payment;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -347,5 +348,13 @@ class WechatNativePaymentProviderTest {
         return "-----BEGIN " + type + "-----\n"
                 + Base64.getMimeEncoder(64, new byte[]{'\n'}).encodeToString(encoded)
                 + "\n-----END " + type + "-----\n";
+    }
+
+    /** 微信支付启用且配置完整时应判定为可用，关闭时应判定为不可用。 */
+    @Test
+    void shouldReportAvailabilityBasedOnEnabledState() {
+        assertTrue(provider.isAvailable());
+        properties.getWechat().setEnabled(false);
+        assertFalse(provider.isAvailable());
     }
 }

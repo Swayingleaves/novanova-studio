@@ -34,7 +34,7 @@ const getEncodings = (translate = translateMessage): Array<{ value: ScriptSource
 /** 沿用服务端单文件上传上限。 */
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 
-const SUPPORTED_EXTENSIONS = ["txt", "docx", "doc"];
+const SUPPORTED_EXTENSIONS = ["txt", "md", "docx", "doc"];
 
 /** 上传剧本或小说原文弹窗，创建剧本项目并异步解析原文结构。 */
 export function ScriptSourceUploadModal({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -52,7 +52,7 @@ export function ScriptSourceUploadModal({ open, onClose }: { open: boolean; onCl
     const [uploading, setUploading] = useState(false);
 
     const extension = file?.name.split(".").pop()?.toLowerCase() || "";
-    const isTextFile = extension === "txt";
+    const isTextFile = extension === "txt" || extension === "md";
 
     const reset = () => {
         requestIdRef.current = nanoid();
@@ -126,7 +126,7 @@ export function ScriptSourceUploadModal({ open, onClose }: { open: boolean; onCl
                         <Button icon={<Upload className="size-4" />} onClick={() => fileInputRef.current?.click()}>{translate("script.chooseFile")}</Button>
                         <span className="min-w-0 flex-1 truncate text-xs text-[var(--studio-muted)]">{file ? file.name : translate("script.txtDocxOrDocUpTo50MbPerFile")}</span>
                     </span>
-                    <input ref={fileInputRef} type="file" accept=".txt,.docx,.doc" className="hidden" onChange={(event) => selectFile(event.target.files?.[0])} />
+                    <input ref={fileInputRef} type="file" accept=".txt,.md,.docx,.doc" className="hidden" onChange={(event) => selectFile(event.target.files?.[0])} />
                 </label>
                 {isTextFile ? <label className="flex flex-col gap-2 text-sm text-[var(--studio-text)]">{translate("script.textEncoding")}<Select value={encoding} options={getEncodings(translate)} onChange={setEncoding} />
                 </label> : null}

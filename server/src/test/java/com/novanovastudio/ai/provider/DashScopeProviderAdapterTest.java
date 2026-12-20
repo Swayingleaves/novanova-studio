@@ -132,7 +132,7 @@ class DashScopeProviderAdapterTest {
                 new AiTaskDtos.AiTaskMediaReference("i1", "first.png", "image/png", null, "https://storage.example/first.png"),
                 new AiTaskDtos.AiTaskMediaReference("i2", "last.png", "image/png", null, "https://storage.example/last.png"));
         AiTaskExecutionContext context = context(AiTaskTypes.VIDEO, "wan2.2-kf2v-flash", "平滑过渡",
-                Map.of("seconds", "5", "resolution", "720p", "generateAudio", false),
+                Map.of("seconds", "5", "size", "16:9", "resolution", "720p", "generateAudio", false),
                 refs, List.of(), List.of(), "first-last-frame-to-video", null);
 
         JSONObject result = adapter.execute(context).block();
@@ -147,6 +147,8 @@ class DashScopeProviderAdapterTest {
         JSONObject sent = JSON.parseObject(JSON.toJSONString(bodyCaptor.getValue()));
         Assertions.assertEquals("https://storage.example/first.png", sent.getJSONObject("input").getString("first_frame_url"));
         Assertions.assertEquals("https://storage.example/last.png", sent.getJSONObject("input").getString("last_frame_url"));
+        Assertions.assertEquals("720P", sent.getJSONObject("parameters").getString("resolution"));
+        Assertions.assertFalse(sent.getJSONObject("parameters").containsKey("size"));
         Assertions.assertEquals(false, sent.getJSONObject("parameters").getBoolean("audio"));
     }
 

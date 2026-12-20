@@ -272,6 +272,7 @@ const createApiFormatOptions = (translator: typeof translate = translate): Array
     },
     { label: "New API", value: "newapi" },
     { label: "Evolink", value: "evolink" },
+    { label: "ImagineArt", value: "imagineart" },
     { label: "Gemini", value: "gemini" },
     { label: "Pixel Router", value: "pixelrouter" },
     { label: "Agnes", value: "agnes" },
@@ -3044,6 +3045,10 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                     const isImage = editingModelConfig.modelType === "image";
                     const isAudio = editingModelConfig.modelType === "audio";
                     const isText = editingModelConfig.modelType === "text";
+                    const supportsTextProtocol =
+                        isText &&
+                        !editingModelConfig.isCustomModel &&
+                        (editingModelChannel?.apiFormat === "openai" || editingModelChannel?.apiFormat === "nana");
                     const videoModes = createVideoGenerationCapabilityOptions(translate);
                     const selectedVideoMode = videoModes.find((item) => item.value === activeEditingVideoMode) || videoModes[0];
                     const imageModes = createModelCapabilityOptions(translate).image;
@@ -3271,6 +3276,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                 { value: "openai", label: translate("appShell.nanaVideoProtocolOpenai") },
                                                 { value: "seedance", label: translate("appShell.nanaVideoProtocolSeedance") },
                                                 { value: "dashscope", label: translate("appShell.nanaVideoProtocolDashscope") },
+                                                { value: "kling", label: translate("appShell.nanaVideoProtocolKling") },
                                             ]}
                                         />
                                         <p className="text-xs text-[var(--studio-muted)]">{translate("appShell.nanaVideoProtocolHelper")}</p>
@@ -3278,6 +3284,31 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                 ) : null}
                                 </>
                             ) : isText ? (
+                                <>
+                                {supportsTextProtocol ? (
+                                    <section className="space-y-2 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                        <div className="text-sm font-semibold">文本请求协议</div>
+                                        <Radio.Group
+                                            value={editingModelConfig.textBillingConfiguration?.textProtocol || "chatCompletions"}
+                                            onChange={(event) => {
+                                                const current = editingModelConfig.textBillingConfiguration || createTextBillingConfiguration();
+                                                updateEditingModelConfig({
+                                                    textBillingConfiguration: {
+                                                        ...current,
+                                                        textProtocol: event.target.value,
+                                                    },
+                                                });
+                                            }}
+                                            options={[
+                                                { value: "chatCompletions", label: "Chat Completions (/chat/completions)" },
+                                                { value: "responses", label: "OpenAI Responses (/responses)" },
+                                            ]}
+                                        />
+                                        <p className="text-xs text-[var(--studio-muted)]">
+                                            GPT-5、o3、o4-mini 等支持 OpenAI Responses API 的推理模型选择 OpenAI Responses 并开启思考后可实时返回思考过程摘要；DeepSeek 等通用兼容模型保持默认 Chat Completions。
+                                        </p>
+                                    </section>
+                                ) : null}
                                 <section className="space-y-4 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
                                     <div>
                                         <div className="text-sm font-semibold">按 Token 实时计费</div>
@@ -3614,6 +3645,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                         ]}
                                     />
                                 </section>
+                                </>
                             ) : (
                                 <section className="space-y-4 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
                                     <div className="grid gap-4 md:grid-cols-2">
@@ -5200,6 +5232,7 @@ function apiFormatLabel(apiFormat: ApiCallFormat) {
     if (apiFormat === "newapi") return "New API";
     if (apiFormat === "evolink") return "Evolink";
     if (apiFormat === "pixelrouter") return "Pixel Router";
+    if (apiFormat === "imagineart") return "ImagineArt";
     if (apiFormat === "agnes") return "Agnes";
     if (apiFormat === "gemini") return "Gemini";
     if (apiFormat === "anthropic") return "Anthropic";

@@ -20,7 +20,7 @@ import java.util.Set;
  * @param maximumReferenceImageCount Integer 非自定义模型最多参考图片数量，为空时沿用默认值
  * @param maximumReferenceVideoCount Integer 非自定义模型最多参考视频数量，为空时沿用默认值
  * @param maximumReferenceAudioCount Integer 非自定义模型最多参考音频数量，为空时沿用默认值
- * @param videoProtocol String NANA-API 视频请求协议（openai / seedance / dashscope），为空时默认 openai
+ * @param videoProtocol String NANA-API 视频请求协议（openai / seedance / dashscope / kling），为空时默认 openai
  * @param motionCaptureBillingUnit String 深度动作捕捉计费方式，按次或按输入秒数
  * @param minimumPreChargeCredits BigDecimal 按 Token 计费时的可选最低预扣积分
  * @author zhenglin.cn.cq@gmail.com
@@ -89,11 +89,14 @@ public record VideoBillingConfiguration(
     public static final String VIDEO_PROTOCOL_SEEDANCE = "seedance";
     /** NANA-API 阿里 DashScope 视频协议（/api/v1/services/aigc/video-generation/video-synthesis）。 */
     public static final String VIDEO_PROTOCOL_DASHSCOPE = "dashscope";
+    /** NANA-API 可灵 Kling v2 视频协议（/v2/kling/...）。 */
+    public static final String VIDEO_PROTOCOL_KLING = "kling";
     /** 支持的 NANA-API 视频请求协议集合。 */
     public static final Set<String> SUPPORTED_VIDEO_PROTOCOLS = Set.of(
             VIDEO_PROTOCOL_OPENAI,
             VIDEO_PROTOCOL_SEEDANCE,
-            VIDEO_PROTOCOL_DASHSCOPE
+            VIDEO_PROTOCOL_DASHSCOPE,
+            VIDEO_PROTOCOL_KLING
     );
 
     /**

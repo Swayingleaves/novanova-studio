@@ -21,7 +21,12 @@ import { useWatermarkStore } from "@/features/watermark/stores/use-watermark-sto
 import { createZip } from "@/shared/lib/zip";
 import { AssetFormDrawer } from "./asset-form-drawer";
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
-import { assetImageShapeHint, defaultAssetGenSize, getAssetGenSizeOptions } from "../lib/asset-image-options";
+import {
+    assetImageShapeHint,
+    getAssetGenSizeOptions,
+    normalizeAssetGenSizeOption,
+    parseAssetGenSizeOption,
+} from "../lib/asset-image-options";
 import {
     buildAssetImageFileName,
     collectDownloadableAssetImages,
@@ -278,11 +283,13 @@ export function StageAssets() {
     const selectedReferenceVersionIds = useReferenceAssets
         ? referenceVersionIds.filter((versionId) => referenceAssetImages.some((image) => image.versionId === versionId))
         : [];
+    const parsedGenSize = parseAssetGenSizeOption(genSize);
     const assetImageSettings = {
         mediaType: "image",
         quality: genQuality,
         resolution: genResolution,
-        size: genSize,
+        size: parsedGenSize.size,
+        ...(parsedGenSize.sceneViewMode ? { sceneViewMode: parsedGenSize.sceneViewMode } : {}),
         ...(selectedReferenceVersionIds.length > 0 ? { referenceAssetVersionIds: selectedReferenceVersionIds } : {}),
     };
 
@@ -382,7 +389,7 @@ export function StageAssets() {
                 lastUsed.resolution || config.imageResolution || "2K",
             ),
         );
-        setGenSize(lastUsed.sizeByCategory?.[asset.assetType] || defaultAssetGenSize([asset.assetType], workspace.settings.aspectRatio));
+        setGenSize(normalizeAssetGenSizeOption(lastUsed.sizeByCategory?.[asset.assetType], [asset.assetType], workspace.settings.aspectRatio));
         setEstimatedCredits(null);
         setUseReferenceAssets(false);
         setReferenceVersionIds([]);
@@ -1010,7 +1017,7 @@ export function StageAssets() {
 
                         <div className="grid grid-cols-3 gap-3">
                             <div>
-                                <label className="text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.imageQuality")}</label>
+                                <label className="block text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.imageQuality")}</label>
                                 <Select
                                     className="mt-1 w-full"
                                     value={genQuality}
@@ -1026,7 +1033,7 @@ export function StageAssets() {
                                 />
                             </div>
                             <div>
-                                <label className="text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.resolution")}</label>
+                                <label className="block text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.resolution")}</label>
                                 <Select
                                     className="mt-1 w-full"
                                     value={genResolution}
@@ -1038,7 +1045,7 @@ export function StageAssets() {
                                 />
                             </div>
                             <div>
-                                <label className="text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.aspectRatio")}</label>
+                                <label className="block text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.aspectRatio")}</label>
                                 <Select
                                     className="mt-1 w-full"
                                     value={genSize}
@@ -1046,7 +1053,8 @@ export function StageAssets() {
                                         setGenSize(val);
                                         rememberSingleAssetSettings({ size: val });
                                     }}
-                                    options={getAssetGenSizeOptions(translate)}
+                                    options={getAssetGenSizeOptions(translate, targetAsset ? [targetAsset.assetType] : undefined)}
+                                    popupMatchSelectWidth={false}
                                 />
                             </div>
                         </div>
@@ -1105,7 +1113,7 @@ export function StageAssets() {
                             ) : null}
                         </div>
 
-                        <div className="rounded-lg bg-[var(--studio-panel-solid)] p-3 text-xs leading-5 text-[var(--studio-muted)]">{translate("comicDrama.theServerBuildsPromptsFromAssetAndVersionNames_bcf6cd", { value0: workspace.settings.visualStyle || translate("comicDrama.notSet_55a04b"), value1: assetImageShapeHint([targetAsset.assetType], translate) })}</div>
+                        <div className="rounded-lg bg-[var(--studio-panel-solid)] p-3 text-xs leading-5 text-[var(--studio-muted)]">{translate("comicDrama.theServerBuildsPromptsFromAssetAndVersionNames_bcf6cd", { value0: workspace.settings.visualStyle || translate("comicDrama.notSet_55a04b"), value1: assetImageShapeHint([targetAsset.assetType], translate, parsedGenSize.sceneViewMode) })}</div>
 
                         <div className="mt-2 flex items-center justify-between border-t border-[var(--studio-line)] pt-3">
                             <div className="text-xs text-[var(--studio-muted)]">

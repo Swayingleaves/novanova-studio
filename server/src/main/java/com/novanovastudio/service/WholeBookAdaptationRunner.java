@@ -677,6 +677,7 @@ public class WholeBookAdaptationRunner {
     /** 草稿请求的统一输入结构，与剧本Agent的草稿约定一致。 */
     private Map<String, Object> draftInput(String actionType, String targetType, String instruction, Object context) {
         Map<String, Object> input = new LinkedHashMap<>();
+        input.put("workflowMode", "wholeBookAdaptation");
         input.put("requestType", "draft");
         input.put("actionType", actionType);
         input.put("targetType", targetType);

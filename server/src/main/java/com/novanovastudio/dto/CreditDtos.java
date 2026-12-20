@@ -350,6 +350,7 @@ public final class CreditDtos {
      * @param referenceImageUrls List<String> 引用的图片素材地址
      * @param referenceVideoUrls List<String> 引用的视频素材地址
      * @param referenceAudioUrls List<String> 引用的音频素材地址
+     * @param generationSource String 任务触发来源，未记录时为 null
      */
     public record AdminTaskRecordItem(String taskId,
                                       String taskType,
@@ -373,8 +374,9 @@ public final class CreditDtos {
                                       String channelName,
                                       List<String> referenceImageUrls,
                                       List<String> referenceVideoUrls,
-                                      List<String> referenceAudioUrls) {
-        /** 保持旧调用方不传渠道名称与引用素材。 */
+                                      List<String> referenceAudioUrls,
+                                      String generationSource) {
+        /** 保持旧调用方不传渠道名称、引用素材与触发来源。 */
         public AdminTaskRecordItem(String taskId, String taskType, String model, String status, String prompt,
                                    String resolution, String size, String seconds, BigDecimal consumedCredits,
                                    List<String> resultUrls, List<String> storageKeys, List<String> thumbnailUrls,
@@ -382,7 +384,7 @@ public final class CreditDtos {
                                    Long userId, String username, String nickname, String email) {
             this(taskId, taskType, model, status, prompt, resolution, size, seconds, consumedCredits,
                     resultUrls, storageKeys, thumbnailUrls, errorMessage, createdAt, completedAt,
-                    userId, username, nickname, email, null, List.of(), List.of(), List.of());
+                    userId, username, nickname, email, null, List.of(), List.of(), List.of(), null);
         }
     }
 

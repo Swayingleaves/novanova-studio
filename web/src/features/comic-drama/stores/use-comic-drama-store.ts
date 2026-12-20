@@ -92,6 +92,8 @@ export type ComicDramaAgentEvent = {
     onConfirm?: (payload?: ComicDramaSplitDraftPayload) => void | Promise<void>;
     onCancel?: () => void;
     createdAt: number;
+    /** 同类待确认卡片的去重标识（重复点击同一镜头重写时替换旧 pending 卡片并重新聚焦 Nana助手）。 */
+    dedupeKey?: string;
     /** 该事件卡片挂载在哪条对话消息之后（null 表示插在对话顶部，undefined 表示尚未锚定）。 */
     afterMessageId?: string | null;
 };
@@ -325,10 +327,15 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
     clearFieldHighlight: () => set({ fieldHighlight: null }),
     pushAgentEvent: (event) => {
         const id = `agent_evt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        set((state) => ({
-            agentEvents: [...state.agentEvents.slice(-19), { ...event, id, createdAt: Date.now() }],
-            agentFocusNonce: state.agentFocusNonce + 1,
-        }));
+        set((state) => {
+            const baseEvents = event.dedupeKey
+                ? state.agentEvents.filter((item) => !(item.status === "pending" && item.dedupeKey === event.dedupeKey))
+                : state.agentEvents;
+            return {
+                agentEvents: [...baseEvents.slice(-19), { ...event, id, createdAt: Date.now() }],
+                agentFocusNonce: state.agentFocusNonce + 1,
+            };
+        });
         return id;
     },
     updateAgentEvent: (id, patch) => set((state) => ({

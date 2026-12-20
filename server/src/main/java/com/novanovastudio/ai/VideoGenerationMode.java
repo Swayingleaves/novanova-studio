@@ -1,6 +1,9 @@
 package com.novanovastudio.ai;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import org.springframework.util.StringUtils;
 
@@ -49,6 +52,13 @@ public final class VideoGenerationMode {
             VIDEO_UPSCALE, DEEP_MOTION_CAPTURE
     );
 
+    /** 上游视频协议接受的图片角色白名单。 */
+    private static final Set<String> PROTOCOL_IMAGE_ROLES = Set.of(
+            "first_frame",
+            "last_frame",
+            "reference_image"
+    );
+
     /**
      * 禁止实例化。
      */
@@ -85,7 +95,8 @@ public final class VideoGenerationMode {
     }
 
     /**
-     * 保留工作流指定的图片角色，缺失时按模式和图片位置确定。
+     * 保留上游协议支持的显式图片角色，将业务语义角色（如 subject）归一为 reference_image，
+     * 缺失时按模式和图片位置确定。
      *
      * @param roles 显式图片角色列表
      * @param index 从零开始的图片位置
@@ -93,10 +104,43 @@ public final class VideoGenerationMode {
      * @return 发送给上游的图片角色
      */
     public static String imageRole(List<String> roles, int index, String mode) {
-        if (roles != null && index < roles.size() && StringUtils.hasText(roles.get(index))) return roles.get(index);
+        if (roles != null && index < roles.size() && StringUtils.hasText(roles.get(index))) {
+            String normalized = roles.get(index).trim().toLowerCase(Locale.ROOT);
+            return PROTOCOL_IMAGE_ROLES.contains(normalized) ? normalized : "reference_image";
+        }
         if (FIRST_LAST_FRAME_TO_VIDEO.equals(mode) && index == 1) return "last_frame";
         if (index == 0 && (IMAGE_TO_VIDEO.equals(mode)
                 || FIRST_LAST_FRAME_TO_VIDEO.equals(mode))) return "first_frame";
         return "reference_image";
+    }
+
+    /**
+     * 解析不允许混用首尾帧与参考素材的上游协议图片角色；
+     * 若同时存在首尾帧角色与参考图/参考视频/参考音频，则全部降级为 reference_image。
+     *
+     * @param roles 显式图片角色列表
+     * @param imageCount 图片数量
+     * @param mode 视频生成模式
+     * @param hasOtherReferenceMedia 是否同时包含参考视频或参考音频
+     * @return 长度等于 imageCount 的上游图片角色列表
+     */
+    public static List<String> resolveNonMixedImageRoles(List<String> roles, int imageCount, String mode,
+                                                         boolean hasOtherReferenceMedia) {
+        List<String> resolved = new ArrayList<>(Math.max(0, imageCount));
+        boolean hasFrameRole = false;
+        boolean hasReferenceRole = hasOtherReferenceMedia;
+        for (int index = 0; index < imageCount; index++) {
+            String role = imageRole(roles, index, mode);
+            resolved.add(role);
+            if ("first_frame".equals(role) || "last_frame".equals(role)) {
+                hasFrameRole = true;
+            } else {
+                hasReferenceRole = true;
+            }
+        }
+        if (hasFrameRole && hasReferenceRole) {
+            return Collections.nCopies(imageCount, "reference_image");
+        }
+        return resolved;
     }
 }

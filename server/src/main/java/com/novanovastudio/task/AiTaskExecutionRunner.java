@@ -48,7 +48,7 @@ public class AiTaskExecutionRunner {
 
     /**
      * 在 Spring 关闭 Redis 连接之前，先停止所有续期并同步释放本实例持有的任务锁，
-     * 确保服务重启后能立刻恢复轮询而无需等待锁 TTL（默认 300s）过期。
+     * 确保服务重启后能立刻恢复轮询而无需等待锁 TTL（默认 60s）过期。
      */
     @EventListener(ContextClosedEvent.class)
     public void releaseActiveLocksOnShutdown() {

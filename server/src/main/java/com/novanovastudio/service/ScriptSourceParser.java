@@ -53,6 +53,19 @@ public class ScriptSourceParser {
     private static final Pattern SCRIPT_SCENE = Pattern.compile(
             "(?m)^" + INDENT + "(?:第[0-9一二三四五六七八九十百千万零〇两]+场|场次[：:]?[ \\t]*[0-9]+|(?:INT|EXT)\\.[^\\n]{1,100})[^\\n]{0,100}$",
             Pattern.CASE_INSENSITIVE);
+    /** 允许带 Markdown 井号前缀的章节标题格式。 */
+    private static final Pattern MD_CHAPTER = Pattern.compile(
+            "(?m)^" + INDENT + "(?:#{1,6}[ \\t]+)?(?:第[0-9一二三四五六七八九十百千万零〇两]+[章节卷回]|Chapter[ \\t]+[0-9]+)[^\\n]{0,100}$",
+            Pattern.CASE_INSENSITIVE);
+    /** 允许带 Markdown 井号前缀的剧本场次标题格式。 */
+    private static final Pattern MD_SCRIPT_SCENE = Pattern.compile(
+            "(?m)^" + INDENT + "(?:#{1,6}[ \\t]+)?(?:第[0-9一二三四五六七八九十百千万零〇两]+场|场次[：:]?[ \\t]*[0-9]+|(?:INT|EXT)\\.[^\\n]{1,100})[^\\n]{0,100}$",
+            Pattern.CASE_INSENSITIVE);
+    /** Markdown ATX 标题格式（1~6 级）。 */
+    private static final Pattern MD_ATX_HEADING = Pattern.compile("^ {0,3}(#{1,6})[ \\t]+(.+?)[ \\t]*$");
+    /** Markdown 井号首尾清理正则。 */
+    private static final Pattern MD_HEADING_PREFIX = Pattern.compile("^#{1,6}[ \\t]+");
+    private static final Pattern MD_HEADING_SUFFIX = Pattern.compile("[ \\t]+#+$");
     /** 纯装饰分隔线，不作为AI章节候选行。 */
     private static final Pattern PURE_DIVIDER = Pattern.compile("^[\\-*—–=_~·•\\s]+$");
 
@@ -82,7 +95,7 @@ public class ScriptSourceParser {
         try {
             String extracted;
             switch (extension) {
-                case "txt" -> extracted = decodeText(file, encoding);
+                case "txt", "md" -> extracted = decodeText(file, encoding);
                 case "docx" -> {
                     try (XWPFDocument document = new XWPFDocument(Files.newInputStream(file));
                          XWPFWordExtractor extractor = new XWPFWordExtractor(document)) {
@@ -95,18 +108,21 @@ public class ScriptSourceParser {
                         extracted = extractor.getText();
                     }
                 }
-                default -> throw new BusinessException(ErrorCode.PARAM_INVALID, "仅支持TXT、DOCX和DOC文件");
+                default -> throw new BusinessException(ErrorCode.PARAM_INVALID, "仅支持TXT、MD、DOCX和DOC文件");
             }
             // 原文只规范换行，不改变其余字符，保证偏移与用户看到的正文一致。
             // PostgreSQL TEXT不能保存NUL字符，文档抽取偶尔带出的NUL直接去除。
             String normalized = extracted.replace("\r\n", "\n").replace('\r', '\n').replace("\u0000", "");
+            if (normalized.startsWith("\uFEFF")) {
+                normalized = normalized.substring(1);
+            }
             if (normalized.isBlank()) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, "文件中没有可导入的文字");
             }
             if (normalized.length() > MAX_TEXT_LENGTH) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, "提取后的正文超过1200万字符上限");
             }
-            return split(normalized, sourceType);
+            return split(normalized, sourceType, "md".equals(extension));
         } catch (BusinessException exception) {
             throw exception;
         } catch (IOException | RuntimeException exception) {
@@ -171,23 +187,30 @@ public class ScriptSourceParser {
                     .newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
                     .decode(ByteBuffer.wrap(Files.readAllBytes(file))).toString();
         } catch (CharacterCodingException exception) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, "TXT编码不匹配，请选择正确编码后重新导入");
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "文本编码不匹配，请选择正确编码后重新导入");
         }
     }
 
     /**
-     * 按明确标题切分章节或场次。
+     * 按明确标题切分章节或场次，Markdown 文件额外支持井号标题前缀与 ATX 层级切分。
      *
      * @param text String 规范化正文
      * @param sourceType String 原文类型
+     * @param markdown boolean 是否为 Markdown 文件
      * @return ParsedSource 结构化结果
      */
-    private ParsedSource split(String text, String sourceType) {
+    private ParsedSource split(String text, String sourceType, boolean markdown) {
         boolean novel = "novel".equals(sourceType);
         String sectionType = novel ? "chapter" : "scene";
         List<Integer> starts = new ArrayList<>();
         List<String> titles = new ArrayList<>();
-        collectMatches(novel ? CHAPTER : SCRIPT_SCENE, text, starts, titles);
+        Pattern explicitPattern = markdown
+                ? (novel ? MD_CHAPTER : MD_SCRIPT_SCENE)
+                : (novel ? CHAPTER : SCRIPT_SCENE);
+        collectMatches(explicitPattern, text, starts, titles, markdown);
+        if (markdown && starts.isEmpty()) {
+            collectMarkdownHeadings(text, starts, titles);
+        }
         if (novel && starts.isEmpty()) {
             // 未命中“第X章/Chapter”时，再按纯数字独立行识别常见无前缀章节（至少2章，避免正文孤立数字误切）。
             collectBareNumeralChapters(BARE_CHINESE_CHAPTER, text, starts, titles);
@@ -320,11 +343,77 @@ public class ScriptSourceParser {
      * @param titles List&lt;String&gt; 输出的标题文本列表
      */
     private void collectMatches(Pattern pattern, String text, List<Integer> starts, List<String> titles) {
+        collectMatches(pattern, text, starts, titles, false);
+    }
+
+    private void collectMatches(Pattern pattern, String text, List<Integer> starts, List<String> titles, boolean stripMarkdownHeading) {
         Matcher matcher = pattern.matcher(text);
         while (matcher.find()) {
             starts.add(matcher.start());
-            titles.add(matcher.group().trim());
+            String title = matcher.group().trim();
+            titles.add(stripMarkdownHeading ? cleanMarkdownHeadingTitle(title) : title);
         }
+    }
+
+    /**
+     * 从 Markdown ATX 标题中挑选最合适的切分层级（忽略围栏代码块内部行）。
+     * <p>优先采用至少出现 2 次的 `##` 标题，使顶部单个 `# 书名/剧名` 自然并入首段前言；
+     * 否则优先 `#`，再在 1~3 级中取首个命中数 ≥ 2 的最浅层级。</p>
+     *
+     * @param text String 规范化正文
+     * @param starts List&lt;Integer&gt; 输出的起始偏移列表
+     * @param titles List&lt;String&gt; 输出的标题文本列表
+     */
+    private void collectMarkdownHeadings(String text, List<Integer> starts, List<String> titles) {
+        List<Integer>[] levelStarts = new ArrayList[4];
+        List<String>[] levelTitles = new ArrayList[4];
+        for (int level = 1; level <= 3; level++) {
+            levelStarts[level] = new ArrayList<>();
+            levelTitles[level] = new ArrayList<>();
+        }
+        int offset = 0;
+        int length = text.length();
+        boolean inFence = false;
+        while (offset < length) {
+            int newline = text.indexOf('\n', offset);
+            int end = newline < 0 ? length : newline;
+            String line = text.substring(offset, end);
+            String trimmed = line.trim();
+            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+                inFence = !inFence;
+            } else if (!inFence) {
+                Matcher matcher = MD_ATX_HEADING.matcher(line);
+                if (matcher.matches()) {
+                    int level = matcher.group(1).length();
+                    if (level >= 1 && level <= 3) {
+                        String title = cleanMarkdownHeadingTitle(matcher.group(2));
+                        if (!title.isEmpty()) {
+                            levelStarts[level].add(offset);
+                            levelTitles[level].add(title);
+                        }
+                    }
+                }
+            }
+            offset = newline < 0 ? length : newline + 1;
+        }
+        int chosen = 0;
+        if (levelStarts[2].size() >= 2) {
+            chosen = 2;
+        } else if (levelStarts[1].size() >= 2) {
+            chosen = 1;
+        } else if (levelStarts[3].size() >= 2) {
+            chosen = 3;
+        }
+        if (chosen > 0) {
+            starts.addAll(levelStarts[chosen]);
+            titles.addAll(levelTitles[chosen]);
+        }
+    }
+
+    /** 去除 Markdown 标题首尾的井号标记，仅用于目录标题展示，不改动原文正文。 */
+    private String cleanMarkdownHeadingTitle(String raw) {
+        String stripped = MD_HEADING_PREFIX.matcher(raw.trim()).replaceFirst("");
+        return MD_HEADING_SUFFIX.matcher(stripped).replaceFirst("").trim();
     }
 
     /**

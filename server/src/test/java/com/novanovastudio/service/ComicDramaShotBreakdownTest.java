@@ -7,9 +7,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
 
 import com.novanovastudio.MediaAccessTestSupport;
 import com.novanovastudio.config.NovanovaProperties;
@@ -178,6 +182,172 @@ class ComicDramaShotBreakdownTest {
         assertEquals("keep-ep2-1", reorderCaptor.getValue().get(2));
     }
 
+    /**
+     * 验证后续分集确认镜头草稿时，已有资产会直接复用已有带图版本而不新建空版本，
+     * 且全新资产在落库时会带上匹配到的剧本实体标识 sourceEntityId。
+     */
+    @Test
+    void shouldReuseExistingAssetVersionsAndPersistSourceEntityIdForNewAssetsOnConfirm() {
+        CurrentUserProvider currentUserProvider = mock(CurrentUserProvider.class);
+        ComicDramaRepository repository = mock(ComicDramaRepository.class);
+        ScriptService scriptService = mock(ScriptService.class);
+        TransactionalOperator transaction = mock(TransactionalOperator.class);
+        PersistenceService persistenceService = mock(PersistenceService.class);
+        when(transaction.transactional(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(1L));
+        when(persistenceService.deleteMediaForUser(any(), any())).thenReturn(Mono.empty());
+        when(repository.getProject(1L, "proj-1")).thenReturn(Mono.just(new ComicDramaRepository.ProjectRecord(
+                "proj-1", 1L, "漫剧项目", "draft", 2L, 1, OffsetDateTime.now(), OffsetDateTime.now())));
+        when(repository.validateShotSourceReferences(eq("proj-1"), any(), any())).thenReturn(Mono.just(true));
+        when(repository.listShots("proj-1", null, null)).thenReturn(Flux.empty());
+        when(repository.listMediaPayloads(eq("proj-1"), any())).thenReturn(Flux.empty());
+        when(repository.deleteShotsForReplacement(eq("proj-1"), any())).thenReturn(Mono.empty());
+        when(repository.saveShot(eq("proj-1"), any())).thenReturn(Mono.just(1L));
+        when(repository.replaceShotAssetVersions(eq("proj-1"), anyString(), any())).thenAnswer(invocation -> {
+            List<?> ids = invocation.getArgument(2);
+            return Mono.just((long) ids.size());
+        });
+        when(repository.createShotDraftAsset(eq("proj-1"), any())).thenReturn(Mono.just(1L));
+        when(repository.createShotDraftAssetVersion(any())).thenReturn(Mono.just(1L));
+        when(repository.confirmShotDraft("proj-1", "draft-ep3")).thenReturn(Mono.just(1L));
+        when(repository.advanceRevision(1L, "proj-1", 2L)).thenReturn(Mono.just(3L));
+        when(repository.refreshProjectProductionStatus("proj-1")).thenReturn(Mono.empty());
+
+        ScriptDtos.Character luyouChar = new ScriptDtos.Character(
+                "char-luyou", "鹿呦", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", 0);
+        ScriptDtos.Location marketLoc = new ScriptDtos.Location(
+                "loc-market", "大型综合批发市场", "", "", "", "", "", "", "", 0);
+        when(scriptService.getProject("proj-1")).thenReturn(Mono.just(
+                scriptProject(List.of(luyouChar), List.of(marketLoc))));
+
+        ComicDramaDtos.Asset existingLuyou = new ComicDramaDtos.Asset(
+                "asset-existing-luyou", "character", "char-luyou", "鹿呦", "已有外观描述",
+                new JSONObject(), "active", 1L, null, null);
+        ComicDramaDtos.Asset existingSystem = new ComicDramaDtos.Asset(
+                "asset-existing-system", "character", null, "系统", "系统光幕",
+                new JSONObject(), "active", 1L, null, null);
+        when(repository.listAssets("proj-1", null)).thenReturn(Flux.just(existingLuyou, existingSystem));
+
+        ComicDramaDtos.AssetVersion luyouVersionWithImage = new ComicDramaDtos.AssetVersion(
+                "ver-luyou-with-img", "asset-existing-luyou", "初始版本", "default", "已有外观描述",
+                List.of(), new JSONObject(), "active", 1L, null, null);
+        ComicDramaDtos.AssetVersion systemVersionWithImage = new ComicDramaDtos.AssetVersion(
+                "ver-system-with-img", "asset-existing-system", "初始版本", "default", "系统光幕",
+                List.of(), new JSONObject(), "active", 1L, null, null);
+        when(repository.listPreferredReusableAssetVersions(eq("proj-1"), any()))
+                .thenReturn(Flux.just(luyouVersionWithImage, systemVersionWithImage));
+
+        StoryboardDtos.GenerateStoryboardResponse response = new StoryboardDtos.GenerateStoryboardResponse(
+                List.of(new StoryboardDtos.StoryboardShot("shot-ep3-1", 1, 5, "鹿呦进入批发市场", "全景",
+                        "冷色暴雨", "", "", "跟拍", "",
+                        List.of("tmp-luyou", "tmp-system", "tmp-market", "tmp-flashlight"))),
+                List.of(
+                        new StoryboardDtos.StoryboardAsset("tmp-luyou", "character", "鹿呦", "新描述不应覆盖"),
+                        new StoryboardDtos.StoryboardAsset("tmp-system", "character", "系统", "新描述"),
+                        new StoryboardDtos.StoryboardAsset("tmp-market", "scene", "大型综合批发市场", "空旷货架"),
+                        new StoryboardDtos.StoryboardAsset("tmp-flashlight", "prop", "手电", "黑色强光手电")),
+                BigDecimal.ZERO);
+        JSONObject draftData = (JSONObject) JSON.toJSON(response);
+        draftData.put("sourceEpisodeId", "ep-3");
+        ComicDramaDtos.ShotDraft draft = new ComicDramaDtos.ShotDraft(
+                "draft-ep3", "proj-1", "episode", "ep-3", 2L, 5L, "", "channel::gpt",
+                draftData, BigDecimal.ZERO, "pending", OffsetDateTime.now(), null);
+        when(repository.getPendingShotDraft(1L, "proj-1", "draft-ep3")).thenReturn(Mono.just(draft));
+
+        ComicDramaService service = new ComicDramaService(currentUserProvider, repository, scriptService,
+                mock(StoryboardAgentService.class), mock(AiTaskService.class),
+                persistenceService, transaction, new NovanovaProperties(), MediaAccessTestSupport.echo());
+
+        service.confirmShotDraft(new ComicDramaDtos.ConfirmShotDraftRequest("proj-1", 2L, "draft-ep3")).block();
+
+        ArgumentCaptor<ComicDramaDtos.Asset> createdAssets = ArgumentCaptor.forClass(ComicDramaDtos.Asset.class);
+        verify(repository, times(2)).createShotDraftAsset(eq("proj-1"), createdAssets.capture());
+        assertEquals(List.of("tmp-market", "tmp-flashlight"),
+                createdAssets.getAllValues().stream().map(ComicDramaDtos.Asset::id).toList());
+        assertEquals("loc-market", createdAssets.getAllValues().get(0).sourceEntityId());
+        assertEquals(null, createdAssets.getAllValues().get(1).sourceEntityId());
+
+        ArgumentCaptor<ComicDramaDtos.AssetVersion> createdVersions = ArgumentCaptor.forClass(ComicDramaDtos.AssetVersion.class);
+        verify(repository, times(2)).createShotDraftAssetVersion(createdVersions.capture());
+        assertEquals(List.of("tmp-market", "tmp-flashlight"),
+                createdVersions.getAllValues().stream().map(ComicDramaDtos.AssetVersion::assetId).toList());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> boundVersionIds = ArgumentCaptor.forClass(List.class);
+        verify(repository).replaceShotAssetVersions(eq("proj-1"), anyString(), boundVersionIds.capture());
+        assertEquals("ver-luyou-with-img", boundVersionIds.getValue().get(0));
+        assertEquals("ver-system-with-img", boundVersionIds.getValue().get(1));
+        assertEquals(createdVersions.getAllValues().get(0).id(), boundVersionIds.getValue().get(2));
+        assertEquals(createdVersions.getAllValues().get(1).id(), boundVersionIds.getValue().get(3));
+    }
+
+    /**
+     * 验证当已有资产没有任何非归档版本时，确认镜头草稿只跳过资产插入，并为其创建一个初始版本供镜头绑定。
+     */
+    @Test
+    void shouldCreateInitialVersionWhenReusedAssetHasNoNonArchivedVersion() {
+        CurrentUserProvider currentUserProvider = mock(CurrentUserProvider.class);
+        ComicDramaRepository repository = mock(ComicDramaRepository.class);
+        ScriptService scriptService = mock(ScriptService.class);
+        TransactionalOperator transaction = mock(TransactionalOperator.class);
+        PersistenceService persistenceService = mock(PersistenceService.class);
+        when(transaction.transactional(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(1L));
+        when(persistenceService.deleteMediaForUser(any(), any())).thenReturn(Mono.empty());
+        when(repository.getProject(1L, "proj-1")).thenReturn(Mono.just(new ComicDramaRepository.ProjectRecord(
+                "proj-1", 1L, "漫剧项目", "draft", 2L, 1, OffsetDateTime.now(), OffsetDateTime.now())));
+        when(repository.validateShotSourceReferences(eq("proj-1"), any(), any())).thenReturn(Mono.just(true));
+        when(repository.listShots("proj-1", null, null)).thenReturn(Flux.empty());
+        when(repository.listMediaPayloads(eq("proj-1"), any())).thenReturn(Flux.empty());
+        when(repository.deleteShotsForReplacement(eq("proj-1"), any())).thenReturn(Mono.empty());
+        when(repository.saveShot(eq("proj-1"), any())).thenReturn(Mono.just(1L));
+        when(repository.replaceShotAssetVersions(eq("proj-1"), anyString(), any())).thenAnswer(invocation -> {
+            List<?> ids = invocation.getArgument(2);
+            return Mono.just((long) ids.size());
+        });
+        when(repository.createShotDraftAssetVersion(any())).thenReturn(Mono.just(1L));
+        when(repository.confirmShotDraft("proj-1", "draft-ep3")).thenReturn(Mono.just(1L));
+        when(repository.advanceRevision(1L, "proj-1", 2L)).thenReturn(Mono.just(3L));
+        when(repository.refreshProjectProductionStatus("proj-1")).thenReturn(Mono.empty());
+
+        when(scriptService.getProject("proj-1")).thenReturn(Mono.just(scriptProject()));
+        ComicDramaDtos.Asset existingProp = new ComicDramaDtos.Asset(
+                "asset-existing-prop", "prop", null, "玉镯", "羊脂玉镯",
+                new JSONObject(), "active", 1L, null, null);
+        when(repository.listAssets("proj-1", null)).thenReturn(Flux.just(existingProp));
+        when(repository.listPreferredReusableAssetVersions(eq("proj-1"), eq(List.of("asset-existing-prop"))))
+                .thenReturn(Flux.empty());
+
+        StoryboardDtos.GenerateStoryboardResponse response = new StoryboardDtos.GenerateStoryboardResponse(
+                List.of(new StoryboardDtos.StoryboardShot("shot-ep3-1", 1, 5, "玉镯特写", "特写",
+                        "冷光", "", "", "固定", "", List.of("tmp-jade"))),
+                List.of(new StoryboardDtos.StoryboardAsset("tmp-jade", "prop", "玉镯", "新描述")),
+                BigDecimal.ZERO);
+        JSONObject draftData = (JSONObject) JSON.toJSON(response);
+        draftData.put("sourceEpisodeId", "ep-3");
+        ComicDramaDtos.ShotDraft draft = new ComicDramaDtos.ShotDraft(
+                "draft-ep3", "proj-1", "episode", "ep-3", 2L, 5L, "", "channel::gpt",
+                draftData, BigDecimal.ZERO, "pending", OffsetDateTime.now(), null);
+        when(repository.getPendingShotDraft(1L, "proj-1", "draft-ep3")).thenReturn(Mono.just(draft));
+
+        ComicDramaService service = new ComicDramaService(currentUserProvider, repository, scriptService,
+                mock(StoryboardAgentService.class), mock(AiTaskService.class),
+                persistenceService, transaction, new NovanovaProperties(), MediaAccessTestSupport.echo());
+
+        service.confirmShotDraft(new ComicDramaDtos.ConfirmShotDraftRequest("proj-1", 2L, "draft-ep3")).block();
+
+        verify(repository, never()).createShotDraftAsset(eq("proj-1"), any());
+        ArgumentCaptor<ComicDramaDtos.AssetVersion> createdVersions = ArgumentCaptor.forClass(ComicDramaDtos.AssetVersion.class);
+        verify(repository, times(1)).createShotDraftAssetVersion(createdVersions.capture());
+        assertEquals("asset-existing-prop", createdVersions.getValue().assetId());
+        assertEquals("初始版本", createdVersions.getValue().versionName());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> boundVersionIds = ArgumentCaptor.forClass(List.class);
+        verify(repository).replaceShotAssetVersions(eq("proj-1"), anyString(), boundVersionIds.capture());
+        assertEquals(List.of(createdVersions.getValue().id()), boundVersionIds.getValue());
+    }
+
     /** 构造已有正式镜头。 */
     private static ComicDramaDtos.Shot existingShot(String id, String episodeId, String sceneId,
                                                     int shotNumber, int sortOrder) {
@@ -198,10 +368,16 @@ class ComicDramaShotBreakdownTest {
 
     /** 构造最小共享剧本详情。 */
     private static ScriptDtos.ProjectDetail scriptProject() {
+        return scriptProject(List.of(), List.of());
+    }
+
+    /** 构造带人物与地点设定的共享剧本详情。 */
+    private static ScriptDtos.ProjectDetail scriptProject(List<ScriptDtos.Character> characters,
+                                                          List<ScriptDtos.Location> locations) {
         ScriptDtos.ProjectOverview overview = new ScriptDtos.ProjectOverview(
                 "剧本", "comicDrama", "", "", "", 120, 1, "", "", "", "", "");
         return new ScriptDtos.ProjectDetail("proj-1", "", overview, List.of(), List.of(),
-                List.of(), List.of(), new ScriptDtos.WorldSetting("", "", "", ""),
-                List.of(), List.of(), List.of(), "writing", 50, true, 5L, null, null, "");
+                characters, List.of(), new ScriptDtos.WorldSetting("", "", "", ""),
+                List.of(), locations, List.of(), "writing", 50, true, 5L, null, null, "");
     }
 }

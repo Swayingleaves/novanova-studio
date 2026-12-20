@@ -14,6 +14,8 @@ type ReferenceImageLocation = {
     url?: string;
     storageKey?: string;
     objectStorage?: ObjectStorageFile;
+    /** 首尾帧模式下标记该参考图所属槽位（first=首帧，last=尾帧）。 */
+    frameRole?: "first" | "last";
 };
 
 export type ReferenceImage = ReferenceMediaIdentity & ReferenceImageContent & ReferenceImageLocation;

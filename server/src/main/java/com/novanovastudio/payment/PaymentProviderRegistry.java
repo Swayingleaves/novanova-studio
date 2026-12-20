@@ -40,4 +40,17 @@ public class PaymentProviderRegistry {
         if (provider == null) throw new BusinessException(ErrorCode.PARAM_INVALID, "暂不支持该支付方式");
         return provider;
     }
+
+    /**
+     * 查询当前已启用且配置完整的支付方式标识列表。
+     *
+     * @return List<String> 可用支付方式列表
+     */
+    public List<String> availableMethods() {
+        return providers.values().stream()
+                .filter(PaymentProvider::isAvailable)
+                .map(PaymentProvider::method)
+                .sorted()
+                .toList();
+    }
 }

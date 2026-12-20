@@ -85,6 +85,8 @@
     "referenceImage": "Reference image {value0}",
     "firstFrame": "First frame",
     "lastFrame": "Last frame",
+    "firstLastFrameOnlyTwoImages": "First & last frame mode only supports uploading 2 images (first frame and last frame)",
+    "firstLastFrameImagesOnly": "First & last frame mode only supports uploading images",
     "workflowImages": "Workflow images",
     "viewFullSize": "View full size",
     "rounds": "{value0} · {value1} rounds",

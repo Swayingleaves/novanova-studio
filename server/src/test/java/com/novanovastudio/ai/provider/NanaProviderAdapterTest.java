@@ -153,6 +153,54 @@ class NanaProviderAdapterTest {
     }
 
     /**
+     * 漫剧业务角色 subject 应归一为 reference_image，且 Seedance 首帧与参考素材混用时统一降级为 reference_image。
+     */
+    @Test
+    void shouldNormalizeSubjectAndAvoidMixingFrameWithReferenceRolesForSeedance() {
+        Map<String, Object> settings = Map.of("size", "9:16", "resolution", "480p", "seconds", "7");
+        String model = "doubao-seedance-2-5";
+
+        JSONObject fiveSubjects = toJsonObject(NanaProviderAdapter.buildSeedancePayload(
+                model, "漫剧镜头", settings,
+                List.of("1.png", "2.png", "3.png", "4.png", "5.png"), List.of(), List.of(),
+                "image-to-video", List.of("subject", "subject", "subject", "subject", "subject"), null));
+        for (int index = 1; index <= 5; index++) {
+            Assertions.assertEquals("reference_image", fiveSubjects.getJSONArray("content").getJSONObject(index).getString("role"));
+        }
+
+        JSONObject mixedStoryboardAndAssets = toJsonObject(NanaProviderAdapter.buildSeedancePayload(
+                model, "分镜加资产", settings,
+                List.of("storyboard.png", "char.png", "scene.png"), List.of(), List.of(),
+                "image-to-video", List.of("first_frame", "subject", "subject"), null));
+        for (int index = 1; index <= 3; index++) {
+            Assertions.assertEquals("reference_image", mixedStoryboardAndAssets.getJSONArray("content").getJSONObject(index).getString("role"));
+        }
+
+        JSONObject multiImageEmptyRoles = toJsonObject(NanaProviderAdapter.buildSeedancePayload(
+                model, "多图无角色", settings,
+                List.of("a.png", "b.png"), List.of(), List.of(),
+                "image-to-video", List.of(), null));
+        for (int index = 1; index <= 2; index++) {
+            Assertions.assertEquals("reference_image", multiImageEmptyRoles.getJSONArray("content").getJSONObject(index).getString("role"));
+        }
+
+        JSONObject frameWithVideo = toJsonObject(NanaProviderAdapter.buildSeedancePayload(
+                model, "首帧加视频", settings,
+                List.of("first.png"), List.of("ref.mp4"), List.of(),
+                "reference-to-video", List.of("first_frame"), null));
+        Assertions.assertEquals("reference_image", frameWithVideo.getJSONArray("content").getJSONObject(1).getString("role"));
+        Assertions.assertEquals("reference_video", frameWithVideo.getJSONArray("content").getJSONObject(2).getString("role"));
+
+        JSONObject wanSubjects = toJsonObject(NanaProviderAdapter.buildWanPayload(
+                "wan3.0-video", "漫剧参考", settings,
+                List.of("a.png", "b.png"), List.of(), List.of(),
+                "image-to-video", List.of("subject", "subject")));
+        JSONArray wanMedia = wanSubjects.getJSONObject("input").getJSONArray("media");
+        Assertions.assertEquals("reference_image", wanMedia.getJSONObject(0).getString("type"));
+        Assertions.assertEquals("reference_image", wanMedia.getJSONObject(1).getString("type"));
+    }
+
+    /**
      * Seedance 完成响应应从 content.video_url 读取视频地址。
      *
      * @return void 无返回值
@@ -219,6 +267,10 @@ class NanaProviderAdapterTest {
                 NanaProviderAdapter.resolveVideoProtocol(" SEEDANCE "));
         Assertions.assertEquals(NanaProviderAdapter.VideoProtocol.DASHSCOPE,
                 NanaProviderAdapter.resolveVideoProtocol("dashscope"));
+        Assertions.assertEquals(NanaProviderAdapter.VideoProtocol.KLING,
+                NanaProviderAdapter.resolveVideoProtocol("kling"));
+        Assertions.assertEquals(NanaProviderAdapter.VideoProtocol.KLING,
+                NanaProviderAdapter.resolveVideoProtocol(" KLING "));
         Assertions.assertEquals(NanaProviderAdapter.VideoProtocol.OPENAI,
                 NanaProviderAdapter.resolveVideoProtocol("unknown"));
     }
@@ -279,6 +331,170 @@ class NanaProviderAdapterTest {
         ArgumentCaptor<AiTaskDtos.AiChannelConfig> queryChannelCaptor = ArgumentCaptor.forClass(AiTaskDtos.AiChannelConfig.class);
         verify(aiHttpClient).sendJsonRequest(queryChannelCaptor.capture(), eq("GET"),
                 eq("/api/v1/tasks/wan-task-1"), isNull());
+        Assertions.assertEquals("https://api.novanovastudio.cn", queryChannelCaptor.getValue().baseUrl());
+    }
+
+    /**
+     * 可灵 Kling v2 请求应按模式路由到 text-to-video / image-to-video / omni-video，并正确处理比例、时长与水印。
+     *
+     * @return void 无返回值
+     */
+    @Test
+    void shouldBuildKlingPayloadsForTextImageFirstLastAndOmniModes() {
+        var t2v = NanaProviderAdapter.buildKlingPayload(
+                "kling-4.0", "海边日落",
+                Map.of("size", "1:1", "resolution", "1080p", "seconds", "8", "watermark", false),
+                List.of(), List.of(), "text-to-video", List.of());
+        Assertions.assertEquals("text-to-video", t2v.endpoint());
+        JSONObject t2vJson = toJsonObject(t2v.payload());
+        Assertions.assertEquals("海边日落", t2vJson.getString("prompt"));
+        Assertions.assertEquals("1:1", t2vJson.getJSONObject("settings").getString("aspect_ratio"));
+        Assertions.assertEquals("1080p", t2vJson.getJSONObject("settings").getString("resolution"));
+        Assertions.assertEquals(8, t2vJson.getJSONObject("settings").getIntValue("duration"));
+        Assertions.assertFalse(t2vJson.getJSONObject("options").getJSONObject("watermark_info").getBooleanValue("enabled"));
+
+        Assertions.assertEquals("21:9", toJsonObject(NanaProviderAdapter.buildKlingPayload(
+                "kling-4.0", "宽屏", Map.of("size", "21:9"), List.of(), List.of(), "text-to-video", List.of()).payload())
+                .getJSONObject("settings").getString("aspect_ratio"));
+        Assertions.assertEquals("16:9", toJsonObject(NanaProviderAdapter.buildKlingPayload(
+                "kling-4.0", "自动", Map.of("size", "auto"), List.of(), List.of(), "text-to-video", List.of()).payload())
+                .getJSONObject("settings").getString("aspect_ratio"));
+        Assertions.assertEquals("16:9", toJsonObject(NanaProviderAdapter.buildKlingPayload(
+                "kling-4.0", "4比3", Map.of("size", "4:3"), List.of(), List.of(), "text-to-video", List.of()).payload())
+                .getJSONObject("settings").getString("aspect_ratio"));
+        Assertions.assertEquals("9:16", toJsonObject(NanaProviderAdapter.buildKlingPayload(
+                "kling-4.0", "3比4", Map.of("size", "3:4"), List.of(), List.of(), "text-to-video", List.of()).payload())
+                .getJSONObject("settings").getString("aspect_ratio"));
+
+        var i2v = NanaProviderAdapter.buildKlingPayload(
+                "kling-4.0", "镜头推进",
+                Map.of("size", "16:9", "resolution", "1080p", "seconds", "5"),
+                List.of("https://example.com/first.png"), List.of(), "image-to-video", List.of());
+        Assertions.assertEquals("image-to-video", i2v.endpoint());
+        JSONObject i2vJson = toJsonObject(i2v.payload());
+        Assertions.assertFalse(i2vJson.getJSONObject("settings").containsKey("aspect_ratio"));
+        Assertions.assertEquals("first_frame", i2vJson.getJSONArray("contents").getJSONObject(1).getString("type"));
+
+        var firstLast = NanaProviderAdapter.buildKlingPayload(
+                "kling-4.0", "首尾帧转场",
+                Map.of("size", "16:9", "resolution", "720p", "seconds", "6"),
+                List.of("https://example.com/first.png", "https://example.com/last.png"), List.of(),
+                "first-last-frame-to-video", List.of());
+        Assertions.assertEquals("image-to-video", firstLast.endpoint());
+        JSONObject firstLastJson = toJsonObject(firstLast.payload());
+        Assertions.assertFalse(firstLastJson.getJSONObject("settings").containsKey("aspect_ratio"));
+        Assertions.assertEquals("first_frame", firstLastJson.getJSONArray("contents").getJSONObject(1).getString("type"));
+        Assertions.assertEquals("last_frame", firstLastJson.getJSONArray("contents").getJSONObject(2).getString("type"));
+
+        var omni = NanaProviderAdapter.buildKlingPayload(
+                "kling-4.0", "参考人物与动作",
+                Map.of("size", "auto", "resolution", "1080p", "seconds", "7"),
+                List.of("https://example.com/ref.png"), List.of("https://example.com/motion.mp4"),
+                "reference-to-video", List.of());
+        Assertions.assertEquals("omni-video", omni.endpoint());
+        JSONObject omniJson = toJsonObject(omni.payload());
+        Assertions.assertEquals("adaptive", omniJson.getJSONObject("settings").getString("aspect_ratio"));
+        Assertions.assertEquals("refer_image", omniJson.getJSONArray("contents").getJSONObject(1).getString("type"));
+        Assertions.assertEquals("image_1", omniJson.getJSONArray("contents").getJSONObject(1).getString("id"));
+        Assertions.assertEquals("feature_video", omniJson.getJSONArray("contents").getJSONObject(2).getString("type"));
+        Assertions.assertEquals("video_1", omniJson.getJSONArray("contents").getJSONObject(2).getString("id"));
+
+        var flash = NanaProviderAdapter.buildKlingPayload(
+                "kling-4.0-flash", "快速生成",
+                Map.of("resolution", "1080p", "seconds", "30"),
+                List.of(), List.of(), "text-to-video", List.of());
+        Assertions.assertEquals("text-to-video", flash.endpoint());
+        JSONObject flashJson = toJsonObject(flash.payload());
+        Assertions.assertEquals("720p", flashJson.getJSONObject("settings").getString("resolution"));
+        Assertions.assertEquals(20, flashJson.getJSONObject("settings").getIntValue("duration"));
+    }
+
+    /**
+     * 可灵 Kling v2 状态解析应支持成功、失败与非零业务码。
+     *
+     * @return void 无返回值
+     */
+    @Test
+    void shouldReadKlingCompletedAndFailedStates() {
+        JSONObject succeeded = JSON.parseObject("""
+                {"code":0,"message":"SUCCEED","data":[{"id":"kz-cgt-1","status":"succeeded","outputs":[{"type":"video","url":"https://example.com/kling.mp4","duration":"5.0"}],"usage":{"output_duration":"5.0"}}]}
+                """);
+        NanaProviderAdapter.VideoTaskState successState = NanaProviderAdapter.readKlingState(succeeded);
+        Assertions.assertEquals("succeeded", successState.status());
+        Assertions.assertEquals("https://example.com/kling.mp4", successState.videoUrl());
+        Assertions.assertEquals(5, successState.durationSeconds().intValue());
+
+        JSONObject failed = JSON.parseObject("""
+                {"code":0,"message":"SUCCEED","data":[{"id":"kz-cgt-2","status":"failed","message":"内容审核未通过"}]}
+                """);
+        NanaProviderAdapter.VideoTaskState failedState = NanaProviderAdapter.readKlingState(failed);
+        Assertions.assertEquals("failed", failedState.status());
+        Assertions.assertEquals("内容审核未通过", failedState.failureMessage());
+
+        JSONObject errorCode = JSON.parseObject("""
+                {"code":1201,"message":"invalid parameter"}
+                """);
+        NanaProviderAdapter.VideoTaskState errorState = NanaProviderAdapter.readKlingState(errorCode);
+        Assertions.assertEquals("failed", errorState.status());
+        Assertions.assertEquals("invalid parameter", errorState.failureMessage());
+    }
+
+    /**
+     * NANA-API 的可灵 Kling v2 视频协议应使用原生 /v2/kling 创建与查询路径。
+     *
+     * @return void 无返回值
+     */
+    @Test
+    void shouldExecuteKlingVideoTaskWithNativeV2KlingPaths() {
+        AiHttpClient aiHttpClient = mock(AiHttpClient.class);
+        AiMediaSupport mediaSupport = mock(AiMediaSupport.class);
+        NovanovaProperties properties = new NovanovaProperties();
+        properties.replaceTimeoutSettings(properties.timeoutSettings().withAiTaskPollingIntervalSeconds(1));
+        NanaProviderAdapter adapter = new NanaProviderAdapter(aiHttpClient, mediaSupport, properties, null);
+
+        String videoUrl = "https://example.com/nana-kling.mp4";
+        when(aiHttpClient.sendJsonRequest(any(), eq("POST"),
+                eq("/v2/kling/text-to-video/kling-4.0"), any()))
+                .thenReturn(Mono.just(JSON.parseObject("{\"code\":0,\"message\":\"SUCCEED\",\"data\":{\"id\":\"kling-task-1\",\"status\":\"submitted\"}}")));
+        when(aiHttpClient.sendJsonRequest(any(), eq("GET"),
+                eq("/v2/kling/tasks?task_ids=kling-task-1"), isNull()))
+                .thenReturn(Mono.just(JSON.parseObject(
+                        "{\"code\":0,\"message\":\"SUCCEED\",\"data\":[{\"id\":\"kling-task-1\",\"status\":\"succeeded\",\"outputs\":[{\"type\":\"video\",\"url\":\"" + videoUrl + "\",\"duration\":\"5.0\"}],\"usage\":{\"output_duration\":\"5.0\"}}]}")));
+        when(mediaSupport.isHttpUrl(videoUrl)).thenReturn(true);
+        when(mediaSupport.storeGeneratedMediaUrl(eq(1L), eq(AiTaskTypes.VIDEO), eq(videoUrl),
+                eq("video/mp4"), isNull(), isNull(), eq(5000)))
+                .thenReturn(Mono.just(new PersistenceDtos.UploadedMediaResponse(
+                        "media:kling", videoUrl, 12L, "video/mp4", null, null, null, null, videoUrl)));
+
+        AiGenerationTask task = new AiGenerationTask();
+        task.setId("nana-kling-1");
+        task.setUserId(1L);
+        task.setTaskType(AiTaskTypes.VIDEO);
+        AiTaskDtos.AiChannelConfig channel = new AiTaskDtos.AiChannelConfig(
+                "nana-channel", "NANA官方", "https://api.novanovastudio.cn/v1", "sk-nana-test", "nana", List.of("kling-4.0"));
+        AiTaskDtos.CreateAiTaskRequest request = new AiTaskDtos.CreateAiTaskRequest(
+                AiTaskTypes.VIDEO, "海边日落", "kling-4.0",
+                Map.of("size", "16:9", "resolution", "720p", "seconds", "5"),
+                List.of(), List.of(), "videoPage", null, null, "text-to-video");
+        AiTaskExecutionContext context = new AiTaskExecutionContext(
+                task, channel, "kling-4.0", false, null, new JSONObject(), request,
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty(),
+                false, Map.of(), false, null, providerTaskId -> Mono.empty(), "kling");
+
+        JSONObject result = adapter.execute(context).block();
+
+        Assertions.assertNotNull(result);
+        Assertions.assertEquals("kling-task-1", result.getString("providerTaskId"));
+        Assertions.assertEquals(videoUrl, result.getJSONObject("item").getString("url"));
+
+        ArgumentCaptor<AiTaskDtos.AiChannelConfig> createChannelCaptor = ArgumentCaptor.forClass(AiTaskDtos.AiChannelConfig.class);
+        verify(aiHttpClient).sendJsonRequest(createChannelCaptor.capture(), eq("POST"),
+                eq("/v2/kling/text-to-video/kling-4.0"), any());
+        Assertions.assertEquals("https://api.novanovastudio.cn", createChannelCaptor.getValue().baseUrl());
+
+        ArgumentCaptor<AiTaskDtos.AiChannelConfig> queryChannelCaptor = ArgumentCaptor.forClass(AiTaskDtos.AiChannelConfig.class);
+        verify(aiHttpClient).sendJsonRequest(queryChannelCaptor.capture(), eq("GET"),
+                eq("/v2/kling/tasks?task_ids=kling-task-1"), isNull());
         Assertions.assertEquals("https://api.novanovastudio.cn", queryChannelCaptor.getValue().baseUrl());
     }
 

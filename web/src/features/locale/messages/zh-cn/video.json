@@ -85,6 +85,8 @@
     "referenceImage": "引用图片 {value0}",
     "firstFrame": "首帧",
     "lastFrame": "尾帧",
+    "firstLastFrameOnlyTwoImages": "首尾帧模式仅支持上传首帧和尾帧 2 张图片",
+    "firstLastFrameImagesOnly": "首尾帧模式仅支持上传图片",
     "workflowImages": "工作流图片结果",
     "viewFullSize": "查看大图",
     "rounds": "{value0} · {value1} 轮",

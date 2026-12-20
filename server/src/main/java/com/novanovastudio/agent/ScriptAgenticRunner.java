@@ -80,7 +80,7 @@ public class ScriptAgenticRunner {
             4. 小说板块优先上下文原则：当 currentSection 为 source / storyBible / adaptation 且 novelContext.hasSource 为 true 时，本项目属于「导入小说改编工作台」而非空白原创项目！问候与引导必须聚焦创作者当前所在的小说板块（例如 source：核对章节结构/AI识别章节；storyBible：报价并启动知识库分析或审阅待审条目；adaptation：查看已确认事实并规划全书拆解与集数），严禁把已导入小说当成空白项目让用户从零编故事创意或建议修改原著书名。
             5. 小说异步任务提交即返回：提交知识库分析、全书拆解或逐集正文批量生成后，立即向用户汇报任务已进入后台、当前进度/预计调用次数及费率，提示用户可在中间面板实时查看进度条，无需空等或循环查询。
             6. 尚未导入原文的友好引导：若 novelContext.hasSource 为 false 且创作者处于小说板块，友好说明当前项目尚未导入小说或剧本原文，可先继续探讨故事与改编构思，或前往剧本库通过「上传小说/剧本」导入原文。
-            7. 严格遵守正式 AI 动作前置条件：仅当 availableActions 中包含对应动作时，才能调用 script_generate_draft。生成审核草稿后，系统会在你的回复下方自动展示内联草稿确认卡片，请引导用户直接在下方卡片中预览变更或点击「确认应用」，不要引导用户去右上角或草稿面板查找。
+            7. 严格遵守正式 AI 动作前置条件：仅当 availableActions 中包含对应动作时，才能调用 script_generate_draft。调用 script_generate_draft 执行 episodePlan 且用户指定了目标集数时，必须填写 targetEpisodeCount。生成审核草稿后，系统会在你的回复下方自动展示内联草稿确认卡片，请引导用户直接在下方卡片中预览变更或点击「确认应用」，不要引导用户去右上角或草稿面板查找；汇报草稿结果时必须严格以工具返回的 draftSummary 为准，严禁编造草稿中不存在的分集、集数或剧情内容；若草稿实际集数或内容与用户要求不符，应如实说明而非虚构。
             """;
 
     private final AgentScopeModelFactory modelFactory;
@@ -499,7 +499,8 @@ public class ScriptAgenticRunner {
                 "actionType", prop("string", "正式 AI 动作编码，必须来自 availableActions（如 outline / characters / world / episodePlan / episodeDraft / polish 等）"),
                 "targetRef", prop("string", "目标短序号（ep1 或 sc1；整块动作可留空）"),
                 "instruction", prop("string", "给草稿生成模型的新增创作要求"),
-                "episodeDurationSeconds", Map.of("type", "integer", "description", "单集目标时长秒数（仅 episodePlan/episodeDraft 适用，30~600）")),
+                "episodeDurationSeconds", Map.of("type", "integer", "description", "单集目标时长秒数（仅 episodePlan/episodeDraft 适用，30~600）"),
+                "targetEpisodeCount", Map.of("type", "integer", "description", "目标总集数（仅 episodePlan 适用，1~1000；用户要求写/重写为指定集数时必须填写）")),
                 List.of("actionType"));
         toolkit.registerAgentTool(agentTool("script_generate_draft",
                 "调用正式剧本 AI 草稿流水线生成待审核草稿（按文本模型实时计费），返回 draftId 与实际消耗积分。生成后前端会在对话回复下方直接展示草稿确认卡片。",
@@ -790,6 +791,8 @@ public class ScriptAgenticRunner {
         }
         Integer durationSeconds = args.get("episodeDurationSeconds") instanceof Number n
                 ? Math.min(600, Math.max(30, n.intValue())) : null;
+        Integer targetEpisodeCount = args.get("targetEpisodeCount") instanceof Number n && n.intValue() >= 1
+                ? Math.min(1000, n.intValue()) : null;
         String instruction = str(args.get("instruction"));
         String targetRef = str(args.get("targetRef"));
 
@@ -805,7 +808,7 @@ public class ScriptAgenticRunner {
                     defaultTargetType, defaultTargetId, defaultTargetLabel);
             ScriptDtos.GenerateDraftRequest draftReq = new ScriptDtos.GenerateDraftRequest(
                     projectId, project.revision(), actionType, target.targetType(),
-                    emptyToNull(target.targetId()), instruction, textModel, durationSeconds);
+                    emptyToNull(target.targetId()), instruction, textModel, durationSeconds, targetEpisodeCount);
             return scriptAgentService.generateDraft(draftReq).map(draft -> {
                 if (recorder != null) {
                     recorder.appendMessageMeta("draftIds", draft.id());
@@ -820,11 +823,119 @@ public class ScriptAgenticRunner {
                 out.put("targetType", draft.targetType());
                 out.put("targetLabel", target.targetLabel());
                 out.put("chargedCredits", charged);
+                out.put("draftSummary", summarizeDraftData(draft.actionType(), draft.targetType(), draft.draftData()));
                 eventEmitter.emit(userId, AgentEvent.toolResult(
                         sessionId, callId, true, "已生成「" + target.targetLabel() + "」审核草稿", out));
                 return okResult(callId, "script_generate_draft", out);
             });
         });
+    }
+
+    /**
+     * 提取已持久化草稿的真实紧凑摘要，避免外层对话模型在盲盒状态下编造草稿内容。
+     *
+     * @param actionType 动作类型
+     * @param targetType 目标类型
+     * @param draftData 草稿JSON
+     * @return 紧凑摘要对象
+     */
+    private JSONObject summarizeDraftData(String actionType, String targetType, JSONObject draftData) {
+        JSONObject summary = new JSONObject();
+        if (draftData == null || draftData.isEmpty()) {
+            return summary;
+        }
+        switch (targetType == null ? "" : targetType) {
+            case "episodes" -> {
+                JSONArray episodes = draftData.getJSONArray("episodes");
+                int total = episodes == null ? 0 : episodes.size();
+                summary.put("episodeCount", total);
+                if (episodes != null && !episodes.isEmpty()) {
+                    JSONObject first = episodes.getJSONObject(0);
+                    if (first != null && first.getIntValue("targetDurationSeconds") > 0) {
+                        summary.put("episodeDurationSeconds", first.getIntValue("targetDurationSeconds"));
+                    }
+                    int limit = Math.min(total, 50);
+                    JSONArray items = new JSONArray();
+                    for (int i = 0; i < limit; i++) {
+                        JSONObject ep = episodes.getJSONObject(i);
+                        if (ep == null) {
+                            continue;
+                        }
+                        JSONObject item = new JSONObject();
+                        item.put("episodeNumber", ep.getIntValue("episodeNumber"));
+                        item.put("title", safe(ep.getString("title")));
+                        item.put("summary", clip(ep.getString("summary"), 80));
+                        items.add(item);
+                    }
+                    summary.put("episodes", items);
+                    if (total > limit) {
+                        summary.put("truncated", true);
+                    }
+                }
+            }
+            case "outline" -> {
+                JSONArray sections = draftData.getJSONArray("sections");
+                JSONArray events = draftData.getJSONArray("events");
+                summary.put("sectionCount", sections == null ? 0 : sections.size());
+                summary.put("eventCount", events == null ? 0 : events.size());
+                summary.put("sectionTitles", collectTitles(sections, "title", 20));
+            }
+            case "characters" -> {
+                JSONArray characters = draftData.getJSONArray("characters");
+                JSONArray relations = draftData.getJSONArray("relations");
+                summary.put("characterCount", characters == null ? 0 : characters.size());
+                summary.put("relationCount", relations == null ? 0 : relations.size());
+                summary.put("characterNames", collectTitles(characters, "name", 30));
+            }
+            case "world" -> {
+                JSONArray items = draftData.getJSONArray("worldItems");
+                JSONArray locations = draftData.getJSONArray("locations");
+                summary.put("worldItemCount", items == null ? 0 : items.size());
+                summary.put("locationCount", locations == null ? 0 : locations.size());
+                summary.put("locationNames", collectTitles(locations, "name", 30));
+            }
+            case "episode" -> {
+                JSONObject episode = draftData.getJSONObject("episode");
+                JSONArray scenes = draftData.getJSONArray("scenes");
+                if (episode != null) {
+                    summary.put("episodeNumber", episode.getIntValue("episodeNumber"));
+                    summary.put("title", safe(episode.getString("title")));
+                }
+                summary.put("sceneCount", scenes == null ? 0 : scenes.size());
+                summary.put("sceneHeadings", collectTitles(scenes, "title", 30));
+            }
+            case "overview" -> {
+                if ("storyDirections".equals(actionType)) {
+                    JSONArray candidates = draftData.getJSONArray("candidates");
+                    summary.put("candidateCount", candidates == null ? 0 : candidates.size());
+                    summary.put("candidateNames", collectTitles(candidates, "name", 10));
+                } else {
+                    summary.put("title", safe(draftData.getString("title")));
+                    summary.put("targetEpisodeCount", draftData.getIntValue("targetEpisodeCount"));
+                    summary.put("targetDurationSeconds", draftData.getIntValue("targetDurationSeconds"));
+                }
+            }
+            default -> { }
+        }
+        return summary;
+    }
+
+    private JSONArray collectTitles(JSONArray array, String field, int limit) {
+        JSONArray result = new JSONArray();
+        if (array == null) {
+            return result;
+        }
+        int count = Math.min(array.size(), limit);
+        for (int i = 0; i < count; i++) {
+            JSONObject obj = array.getJSONObject(i);
+            if (obj != null) {
+                String value = safe(obj.getString(field));
+                if (!value.isEmpty()) {
+                    result.add(value);
+                }
+            }
+        }
+        return result;
     }
 
     // ===== 上下文与映射辅助方法 =====

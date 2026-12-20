@@ -75,7 +75,7 @@
 
 ## 逐集规划
 
-`requestType` 为 `draft` 且 `actionType` 为 `episodePlan` 时，按输入的 `episodes` 逐集填写：
+仅当 `workflowMode` 为 `wholeBookAdaptation` 且 `requestType` 为 `draft`、`actionType` 为 `episodePlan` 时，按输入的 `episodes` 逐集填写：
 
 - 输入的 `episodes[].id` 是批内序号标识（形如 `ep1`、`ep2`）；返回的 `id` 必须**逐字复制**对应输入的 `id`，不得增删分集或打乱顺序。
 - `episodeNumber`、`sortOrder`、`targetDurationSeconds` 由服务端按固定分集写入，填任意值都会被覆盖，无需关心。
@@ -90,7 +90,7 @@
 - `outline`：`OutlineDraft`，包含 `sections` 和 `events`。
 - `characters`：`CharacterDraft`，包含 `characters` 和 `relations`。
 - `world`：`WorldDraft`，包含 `worldSetting`、`worldItems` 和 `locations`。
-- `episodes`：`EpisodePlanDraft`，包含 `episodes`。按指令给出的单集目标时长规划每集事件容量，并将该秒数填入 `targetDurationSeconds`，避免单集塞入超出时长的支线情节。
+- `episodes`：`EpisodePlanDraft`，包含 `episodes`。未传 `workflowMode: wholeBookAdaptation` 时为普通分集规划草稿，必须按 `targetEpisodeCount` 或 `instruction` 要求的目标集数输出完整分集列表，允许相对 `context` 中现有分集新增、扩写、删减或重写；被沿用的已有分集保留原 `id`，新增分集使用不超过 64 字符的唯一标识，`episodeNumber` 从 1 连续递增、`sortOrder` 从 0 连续递增；`completionStatus` 默认填 `planning`（已有且未重置的分集可保留原状态）。按指令给出的单集目标时长规划每集事件容量，并将该秒数填入 `targetDurationSeconds`，避免单集塞入超出时长的支线情节。
 - `episode`：完整 `EpisodeDetail`，包含 `episode` 和 `scenes`。场次数量与全集总字数必须严格服从指令给出的单场秒数区间与篇幅上限：每场都要有明确的场景目标与至少一次情节推进，只写可直接拍成画面的动作与精炼台词，不要为了凑数量稀释内容，也不要堆砌冗长文学描写导致实际表演时长超标。
 - `scene`：完整 `Scene`。
 - `block`：完整 `ScriptBlock`。

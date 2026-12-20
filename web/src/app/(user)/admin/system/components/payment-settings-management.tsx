@@ -33,6 +33,7 @@ function AlipaySettingsForm({ alipay }: { alipay: AlipaySettings }) {
             form.setFieldValue("publicKey", "");
             message.success("支付宝配置已保存");
             queryClient.setQueryData(["payment-settings"], settings);
+            void queryClient.invalidateQueries({ queryKey: ["credit-products"] });
         },
         onError: (error: Error) => message.error(error.message || "保存支付宝配置失败"),
     });
@@ -86,6 +87,7 @@ function WechatSettingsForm({ wechat }: { wechat: WechatSettings }) {
             form.setFieldValue("publicKey", "");
             message.success("微信支付配置已保存");
             queryClient.setQueryData(["payment-settings"], settings);
+            void queryClient.invalidateQueries({ queryKey: ["credit-products"] });
         },
         onError: (error: Error) => message.error(error.message || "保存微信支付配置失败"),
     });

@@ -92,7 +92,7 @@ class CreditServiceTest {
         CreditDtos.AdminTaskRecordItem firstTask = new CreditDtos.AdminTaskRecordItem(
                 "task-1", "image", "model-id", "success", "提示词", null, null, null,
                 java.math.BigDecimal.TEN, List.of(), List.of(), List.of(), null, "2026-07-02T12:00:00+08:00", null,
-                8L, "creator", "创作者", "creator@example.com");
+                8L, "creator", "创作者", "creator@example.com", "渠道A", List.of(), List.of(), List.of(), "comicDrama");
         CreditDtos.AdminTaskRecordItem secondTask = new CreditDtos.AdminTaskRecordItem(
                 "task-2", "image", "model-id", "success", "提示词", null, null, null,
                 java.math.BigDecimal.ONE, List.of(), List.of(), List.of(), null, "2026-07-03T12:00:00+08:00", null,
@@ -119,8 +119,14 @@ class CreditServiceTest {
                         && response.records().size() == 2
                         && response.records().getFirst().userId() == 8L
                         && response.records().getFirst().nickname().equals("创作者")
+                        && "渠道A".equals(response.records().getFirst().channelName())
+                        && "渠道A".equals(com.alibaba.fastjson2.JSON.parseObject(
+                                com.alibaba.fastjson2.JSON.toJSONString(response.records().getFirst())).getString("channelName"))
+                        && "comicDrama".equals(response.records().getFirst().generationSource())
                         && response.records().get(1).userId() == 9L
-                        && response.records().get(1).email().equals("another@example.com"))
+                        && response.records().get(1).email().equals("another@example.com")
+                        && response.records().get(1).channelName() == null
+                        && response.records().get(1).generationSource() == null)
                 .verifyComplete();
     }
 

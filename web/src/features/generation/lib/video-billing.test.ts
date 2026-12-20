@@ -42,6 +42,8 @@ test("首尾帧按实际渠道协议校准，图生视频、普通参考、直�
     assert.equal(size("reference-to-video"), undefined);
     entry.videoBillingConfiguration!.videoProtocol = "dashscope";
     assert.equal(size("first-last-frame-to-video"), undefined);
+    entry.videoBillingConfiguration!.videoProtocol = "kling";
+    assert.equal(size("first-last-frame-to-video"), undefined);
     config.apiFormat = "seedance";
     entry.model = "doubao-seedance-2-0-fast";
     assert.equal(size("first-last-frame-to-video"), undefined);
@@ -231,7 +233,7 @@ test("全能参考按是否有视频输入自动选择对应分辨率价格，�
 });
 
 test("根据输入内容自动切换视频生成模式", () => {
-    // 1. 只有文字且无参考素材：无论之前停留在全能参考/图生视频/首尾帧，均自动回落到文生视频
+    // 1. 只有文字且无参考素材：全能参考/图生视频自动回落到文生视频；首尾帧为显式模式保持不变
     assert.equal(
         resolveVideoModeForInput({ currentMode: "reference-to-video", imageCount: 0, videoCount: 0, audioCount: 0, hasText: true }),
         "text-to-video",
@@ -242,7 +244,7 @@ test("根据输入内容自动切换视频生成模式", () => {
     );
     assert.equal(
         resolveVideoModeForInput({ currentMode: "first-last-frame-to-video", imageCount: 0, videoCount: 0, audioCount: 0, hasText: true }),
-        "text-to-video",
+        "first-last-frame-to-video",
     );
 
     // 2. 仅有图片：文生视频或非手动锁定的全能参考切换到图生视频；首尾帧或手动锁定全能参考保持不变
@@ -278,7 +280,7 @@ test("根据输入内容自动切换视频生成模式", () => {
     );
     assert.equal(
         resolveVideoModeForInput({ currentMode: "first-last-frame-to-video", imageCount: 2, videoCount: 1, audioCount: 0, hasText: true, manualModeLocked: true }),
-        "reference-to-video",
+        "first-last-frame-to-video",
     );
 
     // 4. 会话有可复用的历史参考素材时保留原模式；无历史素材时即便曾手动选过全能参考/图生视频，只输入文字也会自动切回文生视频

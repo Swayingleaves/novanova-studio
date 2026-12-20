@@ -10,6 +10,10 @@ type ReferenceMedia = {
     url?: string;
     storageKey?: string;
     objectStorage?: { url?: string } | null;
+    /** 首尾帧槽位角色（first=首帧，last=尾帧）。 */
+    frameRole?: "first" | "last";
+    /** 显式媒体角色（如 first_frame / last_frame）。 */
+    role?: string;
 };
 
 export function referenceMediaUrl(reference: ReferenceMedia): string {
@@ -38,10 +42,13 @@ function toAgentAttachment(reference: ReferenceMedia, fallbackType: string, fall
     const url = referenceMediaUrl(reference);
     const storageKey = reference.storageKey?.trim() || "";
     if (!url && !storageKey) return [];
+    const role = reference.role?.trim()
+        || (reference.frameRole === "first" ? "first_frame" : reference.frameRole === "last" ? "last_frame" : "");
     return [{
         url,
         type: referenceMediaType(reference, fallbackType),
         name: reference.name?.trim() || fallbackName,
         ...(storageKey ? { storageKey } : {}),
+        ...(role ? { role } : {}),
     }];
 }

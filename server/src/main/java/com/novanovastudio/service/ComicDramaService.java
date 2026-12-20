@@ -630,13 +630,15 @@ public class ComicDramaService {
             return Mono.zip(repository.listShotStoryboardAssets(projectId, shot.id()).collectList(),
                     repository.listShotReferencesForVideo(projectId, shot.id())).flatMap(inputs -> {
                 List<StoryboardDtos.StoryboardAsset> assets = inputs.getT1();
+                String defaultShotSize = shot.durationSeconds().intValue() >= 10 ? "多景别" : "中景";
                 StoryboardDtos.StoryboardShot agentShot = new StoryboardDtos.StoryboardShot(shot.id(), shot.shotNumber(),
                         Math.max(1, shot.durationSeconds().intValue()), shot.visualDescription(),
-                        StringUtils.hasText(shot.shotSize()) ? shot.shotSize() : "中景", shot.lightingAtmosphere(),
+                        StringUtils.hasText(shot.shotSize()) ? shot.shotSize() : defaultShotSize, shot.lightingAtmosphere(),
                         shot.dialogueVoiceover(), shot.soundDescription(), shot.cameraMovement(), "",
                         assets.stream().map(StoryboardDtos.StoryboardAsset::id).toList());
                 StoryboardDtos.ComposePromptsRequest agentRequest = new StoryboardDtos.ComposePromptsRequest(
-                        script, buildComposeInstruction(shot), settings.visualStyle(), modelValue, List.of(agentShot), assets);
+                        script, buildComposeInstruction(shot), settings.visualStyle(), modelValue,
+                        List.of(agentShot), assets, ComicDramaPromptReferences.agentReferenceImages(inputs.getT2()));
                 String operationId = id();
                 return storyboardAgentService.composePrompts(agentRequest, operationId)
                         .flatMap(response -> Mono.fromCallable(() -> {
@@ -1346,9 +1348,16 @@ public class ComicDramaService {
                         List<ComicDramaRepository.ShotReferenceImage> images = tuple.getT2();
                         boolean referenceImagesChanged = "video".equals(mediaType)
                                 && ComicDramaPromptReferences.hasReferenceChanges(version, images);
-                        // 图片任务只使用资产图片，重新编号；视频若参考图已变化则不再阻断，按当前参考图同步说明以便用户可选择直接生成。
+                        // 图片任务只使用资产图片，重新编号；视频若参考图已变化则不再阻断，按当前参考图同步说明并重映射行内 @图片N 引用。
+                        String body = ComicDramaPromptReferences.body(version);
+                        if (!"video".equals(mediaType) || referenceImagesChanged) {
+                            JSONArray savedRefs = version.sourceSnapshot() == null
+                                    ? null : version.sourceSnapshot().getJSONArray("referenceImages");
+                            body = ComicDramaPromptReferences.remapInlineImageRefs(
+                                    body, savedRefs, ComicDramaPromptReferences.mapping(images));
+                        }
                         JSONObject promptSnapshot = ComicDramaPromptReferences.snapshot(
-                                ComicDramaPromptReferences.body(version), images, new JSONObject());
+                                body, images, new JSONObject());
                         promptSnapshot.put("promptVersionId", version.id());
                         String prompt = "video".equals(mediaType) && !referenceImagesChanged
                                 ? version.prompt()
@@ -1457,6 +1466,7 @@ public class ComicDramaService {
             GenerationPlan plan, String mediaType) {
         Map<String, Object> parameters = new LinkedHashMap<>(request.settings());
         parameters.remove("usePlannedShotDuration");
+        parameters.remove("sceneViewMode");
         if (plan.videoSeconds() != null) {
             parameters.put("seconds", plan.videoSeconds());
         }
@@ -1469,7 +1479,7 @@ public class ComicDramaService {
             parameters.put("videoGenerationMode", videoMode);
         }
         return new AiTaskDtos.CreateAiTaskRequest(mediaType, plan.prompt(), request.model(), parameters,
-                plan.references(), null, AiTaskSources.STORYBOARD, videoMode);
+                plan.references(), null, AiTaskSources.COMIC_DRAMA, videoMode);
     }
 
     /**
@@ -1510,7 +1520,7 @@ public class ComicDramaService {
                                             ? request.settings().getString("visualStyle") : tuple.getT2().visualStyle(),
                                     request.model(), new StoryboardDtos.AssetImageSettings(
                                     request.settings().getString("quality"), request.settings().getString("resolution"),
-                                    request.settings().getString("size"))), references, attachTask)));
+                                    request.settings().getString("size"), request.settings().getString("sceneViewMode"))), references, AiTaskSources.COMIC_DRAMA, attachTask)));
         } else {
             task = aiTaskService.createTask(generationTaskRequest(request, plan, mediaType), attachTask);
         }
@@ -1542,17 +1552,24 @@ public class ComicDramaService {
     }
 
     /**
-     * 校验镜头草稿的资产引用，并构建项目资产与初始版本。
+     * 校验镜头草稿的资产引用，并构建项目资产与版本计划。
      * <p>
      * 资产必须先按剧本实体对齐再复用：分镜 Agent 每次拆分都会自己编一套资产标识，直接按该标识插入的话，
-     * 同一个「姜浩」会被拆出多条资产。这里先按名称匹配剧本人物 / 地点写入 {@code sourceEntityId}，
-     * 再优先按「类型 + 实体标识」、其次按「类型 + 名称」复用项目已有资产，只为其追加一个新版本。
+     * 同一个角色会被拆出多条资产。这里先按名称匹配剧本人物 / 地点写入 {@code sourceEntityId}，
+     * 再优先按「类型 + 实体标识」、其次按「类型 + 名称」复用项目已有资产，并优先复用其已有非归档版本
+     * （优先带图或生图中的版本），避免后续分集绑到新的空「初始版本」导致已有资产图丢失。
+     *
+     * @param projectId 所属共享剧本项目ID
+     * @param draftId 镜头草稿ID
+     * @param scriptProject 共享剧本详情
+     * @param response 镜头草稿内容
+     * @return 草稿资产标识到资产及版本落库计划的映射
      */
     private Mono<Map<String, DraftAssetPlan>> buildDraftAssetPlans(String projectId, String draftId,
                                                                    ScriptDtos.ProjectDetail scriptProject,
                                                                    StoryboardDtos.GenerateStoryboardResponse response) {
         Map<String, StoryboardDtos.StoryboardAsset> sources = validateDraftAssetReferences(response);
-        return repository.listAssets(projectId, null).collectList().map(existing -> {
+        return repository.listAssets(projectId, null).collectList().flatMap(existing -> {
             Map<String, String> characterIds = new LinkedHashMap<>();
             scriptProject.characters().forEach(character -> characterIds.putIfAbsent(character.name().trim(), character.id()));
             Map<String, String> locationIds = new LinkedHashMap<>();
@@ -1565,7 +1582,9 @@ public class ComicDramaService {
                 }
                 byName.putIfAbsent(asset.assetType() + "\u0000" + asset.name().trim(), asset);
             }
-            Map<String, DraftAssetPlan> plans = new LinkedHashMap<>();
+            Map<String, String> resolvedEntityIds = new LinkedHashMap<>();
+            Map<String, ComicDramaDtos.Asset> reusedBySourceId = new LinkedHashMap<>();
+            Set<String> reusedAssetIds = new LinkedHashSet<>();
             for (StoryboardDtos.StoryboardAsset source : sources.values()) {
                 String name = source.name().trim();
                 // 道具在剧本里没有对应实体，只能靠名称复用。
@@ -1574,25 +1593,60 @@ public class ComicDramaService {
                     case "scene" -> locationIds.get(name);
                     default -> null;
                 };
+                if (sourceEntityId != null) {
+                    resolvedEntityIds.put(source.id(), sourceEntityId);
+                }
                 ComicDramaDtos.Asset reused = sourceEntityId == null ? null
                         : byEntity.get(source.kind() + "\u0000" + sourceEntityId);
                 if (reused == null) {
                     reused = byName.get(source.kind() + "\u0000" + name);
                 }
-                String assetId = reused == null ? source.id() : reused.id();
-                // 复用已有资产时沿用用户当前看到的外观描述，分镜 Agent 的新文案只记录在草稿里，不再覆盖版本描述。
-                String description = text(reused == null ? source.description() : reused.description());
-                JSONObject attributes = new JSONObject();
-                attributes.put("source", "shotDraft");
-                attributes.put("draftId", draftId);
-                ComicDramaDtos.Asset asset = new ComicDramaDtos.Asset(assetId, source.kind(), sourceEntityId, name,
-                        description, new JSONObject(), "active",
-                        reused == null ? 0 : reused.revision(), null, null);
-                ComicDramaDtos.AssetVersion version = new ComicDramaDtos.AssetVersion(id(), assetId, "初始版本",
-                        "default", description, List.of(), attributes, "active", 0, null, null);
-                plans.put(source.id(), new DraftAssetPlan(asset, version, reused != null));
+                if (reused != null) {
+                    reusedBySourceId.put(source.id(), reused);
+                    reusedAssetIds.add(reused.id());
+                }
             }
-            return plans;
+            Mono<Map<String, ComicDramaDtos.AssetVersion>> reusableVersionsMono = reusedAssetIds.isEmpty()
+                    ? Mono.just(Map.of())
+                    : repository.listPreferredReusableAssetVersions(projectId, new ArrayList<>(reusedAssetIds))
+                            .collectList()
+                            .map(versions -> {
+                                Map<String, ComicDramaDtos.AssetVersion> byAssetId = new LinkedHashMap<>();
+                                versions.forEach(version -> byAssetId.putIfAbsent(version.assetId(), version));
+                                return byAssetId;
+                            });
+            return reusableVersionsMono.map(reusableVersions -> {
+                Map<String, ComicDramaDtos.AssetVersion> plannedVersionByAssetId = new LinkedHashMap<>(reusableVersions);
+                Map<String, DraftAssetPlan> plans = new LinkedHashMap<>();
+                for (StoryboardDtos.StoryboardAsset source : sources.values()) {
+                    String name = source.name().trim();
+                    String sourceEntityId = resolvedEntityIds.get(source.id());
+                    ComicDramaDtos.Asset reused = reusedBySourceId.get(source.id());
+                    String assetId = reused == null ? source.id() : reused.id();
+                    // 复用已有资产时沿用用户当前看到的外观描述，分镜 Agent 的新文案只记录在草稿里，不再覆盖版本描述。
+                    String description = text(reused == null ? source.description() : reused.description());
+                    ComicDramaDtos.Asset asset = new ComicDramaDtos.Asset(assetId, source.kind(), sourceEntityId, name,
+                            description, new JSONObject(), "active",
+                            reused == null ? 0 : reused.revision(), null, null);
+                    ComicDramaDtos.AssetVersion existingVersion = plannedVersionByAssetId.get(assetId);
+                    ComicDramaDtos.AssetVersion version;
+                    boolean versionReused;
+                    if (existingVersion != null) {
+                        version = existingVersion;
+                        versionReused = true;
+                    } else {
+                        JSONObject attributes = new JSONObject();
+                        attributes.put("source", "shotDraft");
+                        attributes.put("draftId", draftId);
+                        version = new ComicDramaDtos.AssetVersion(id(), assetId, "初始版本",
+                                "default", description, List.of(), attributes, "active", 0, null, null);
+                        plannedVersionByAssetId.put(assetId, version);
+                        versionReused = false;
+                    }
+                    plans.put(source.id(), new DraftAssetPlan(asset, version, reused != null, versionReused));
+                }
+                return plans;
+            });
         });
     }
 
@@ -1627,22 +1681,31 @@ public class ComicDramaService {
         return sources;
     }
 
-    /** 在镜头确认事务内持久化草稿资产及其初始版本。 */
+    /**
+     * 在镜头确认事务内持久化新增草稿资产及尚未存在的初始版本。
+     *
+     * @param projectId 所属共享剧本项目ID
+     * @param plans 草稿资产及版本落库计划集合
+     * @return 完成信号
+     */
     private Mono<Void> persistDraftAssets(String projectId, java.util.Collection<DraftAssetPlan> plans) {
         return Flux.fromIterable(plans).concatMap(plan -> {
-            // 复用已有资产时只追加新版本，不再插入资产行，否则同一个实体每次拆分都会多出一个资产。
-            Mono<Void> assetStep = plan.reused() ? Mono.empty()
+            // 复用已有资产时不重复插入资产行；复用已有版本时不重复插入版本行。
+            Mono<Void> assetStep = plan.assetReused() ? Mono.empty()
                     : repository.createShotDraftAsset(projectId, plan.asset())
                             .flatMap(inserted -> inserted == 1 ? Mono.<Void>empty()
                                     : Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
                                             "镜头草稿资产标识已存在，请重新生成草稿")));
-            return assetStep.then(repository.createShotDraftAssetVersion(plan.version()))
-                    .flatMap(inserted -> inserted == 1 ? Mono.<Void>empty() : conflict());
+            Mono<Void> versionStep = plan.versionReused() ? Mono.empty()
+                    : repository.createShotDraftAssetVersion(plan.version())
+                            .flatMap(inserted -> inserted == 1 ? Mono.<Void>empty() : conflict());
+            return assetStep.then(versionStep);
         }).then();
     }
 
-    /** 镜头草稿资产与其项目初始版本；复用已有资产时 reused 为真，只需追加版本。 */
-    private record DraftAssetPlan(ComicDramaDtos.Asset asset, ComicDramaDtos.AssetVersion version, boolean reused) {
+    /** 镜头草稿资产与其项目版本计划；复用已有资产或已有版本时跳过对应插入。 */
+    private record DraftAssetPlan(ComicDramaDtos.Asset asset, ComicDramaDtos.AssetVersion version,
+                                  boolean assetReused, boolean versionReused) {
     }
 
     /** 执行带项目乐观锁的通用写操作。 */
@@ -1805,8 +1868,8 @@ public class ComicDramaService {
         return switch (shotDuration) {
             case "short" -> "每个镜头时长控制在 5 秒左右，只使用 4、5 或 6 秒，并以 5 秒为主";
             case "medium" -> "每个镜头时长控制在 5 到 8 秒";
-            case "long" -> "每个镜头时长控制在 10 到 15 秒，不要短于 10 秒，也不要超过 15 秒";
-            case "extraLong" -> "每个镜头时长固定为 30 秒，所有镜头的 durationSeconds 统一填写 30";
+            case "long" -> "每个镜头时长控制在 10 到 15 秒，不要短于 10 秒，也不要超过 15 秒；此类长片段应包含 2 到 4 个切镜或运镜节拍，shotSize 优先填写「多景别」，cameraMovement 填写多段调度走向（如：全景缓推至中景 → 硬切特写 → 切回近景）";
+            case "extraLong" -> "每个镜头时长固定为 30 秒，所有镜头的 durationSeconds 统一填写 30；此类超长片段应包含 4 到 7 个连续切镜节拍，shotSize 优先填写「多景别」，cameraMovement 填写整段多镜头调度走向";
             default -> throw new BusinessException(ErrorCode.PARAM_INVALID, "分镜头时长档位无效");
         };
     }
@@ -1855,21 +1918,37 @@ public class ComicDramaService {
      */
     static String buildComposeInstruction(ComicDramaDtos.Shot shot) {
         String base = shot.visualDescription() == null ? "" : shot.visualDescription().trim();
+        String subtitleRule;
         if (!shot.includeSubtitles()) {
-            return base;
+            subtitleRule = "本镜头不生成画面字幕：请在「【视觉风格与约束】」中明确写入「画面纯净无字幕、无文字、无水印」，「【分镜时间轴】」中不要出现任何字幕显示描述。";
+            return base.isEmpty() ? subtitleRule : base + "\n" + subtitleRule;
         }
         List<DialogueLine> lines = parseDialogueLines(shot.dialogueVoiceover());
-        String subtitleRule;
         if (!lines.isEmpty()) {
             String texts = lines.stream().map(line -> "「" + line.text() + "」").collect(java.util.stream.Collectors.joining("、"));
-            subtitleRule = "本镜头需要生成画面字幕：请在「画面内容」分段描述中，将字幕精确绑定到对应台词发生的时间段内（例如“2~4.5 秒：……，该时段画面底部居中同步显示清晰简洁的中文字幕”），字幕文字严格显示"
+            subtitleRule = "本镜头需要生成画面字幕：请勿在「【视觉风格与约束】」写“无字幕/无文字”（仅写“画面无水印”），"
+                    + "并在「【分镜时间轴】」对应台词发生的时间段内明确写明该时段画面底部居中同步显示清晰简洁的中文字幕"
                     + texts
                     + "（不带说话人名前缀），字体干净易读且不遮挡人物面部，并明确说明仅在对应台词时段出现、其余无台词时段画面保持干净无字幕。";
         } else {
-            subtitleRule = "本镜头需要生成画面字幕：请在「画面内容」对应的时间段内明确描述画面底部居中同步呈现简洁清晰的中文字幕，标注具体出现和消失的秒数区间，不遮挡画面主体。";
+            subtitleRule = "本镜头需要生成画面字幕：请勿在「【视觉风格与约束】」写“无字幕/无文字”（仅写“画面无水印”），"
+                    + "并在「【分镜时间轴】」对应时间段内明确描述画面底部居中同步呈现简洁清晰的中文字幕，标注具体出现和消失的秒数区间，不遮挡画面主体。";
         }
         return base.isEmpty() ? subtitleRule : base + "\n" + subtitleRule;
     }
+
+    /** 未开启字幕时的标准负向约束。 */
+    private static final String NO_SUBTITLE_CONSTRAINT = "画面纯净无字幕、无文字、无水印";
+
+    /** 开启字幕时保留的水印约束。 */
+    private static final String WATERMARK_ONLY_CONSTRAINT = "画面无水印";
+
+    /** 匹配完整的“画面纯净无字幕、无文字、无水印”短语，开启字幕时精确降级为“画面无水印”。 */
+    private static final Pattern NO_SUBTITLE_CONSTRAINT_PATTERN = Pattern.compile(
+            "画面纯净无字幕(?:[、，,]?无文字)?(?:[、，,]?无水印)?");
+
+    /** 匹配“画面无水印”，关闭字幕时升级为完整无字幕约束。 */
+    private static final Pattern WATERMARK_ONLY_PATTERN = Pattern.compile("画面无水印");
 
     /** 自动补齐或同步的字幕段落正则（兼容单句时间段、多句时间段及旧格式）。 */
     private static final Pattern AUTO_SUBTITLE_SEGMENT_PATTERN = Pattern.compile(
@@ -1879,15 +1958,21 @@ public class ComicDramaService {
 
     /** 提示词中表示禁止或关闭字幕的否定短语正则。 */
     private static final Pattern NEGATIVE_SUBTITLE_PHRASE_PATTERN = Pattern.compile(
-            "(?:画面)?(?:无|不要|不显示|不出现|不含|禁止出现|禁止)(?:任何)?(?:文字[与和、]?|中文)?字幕[，、。]?");
+            "(?:画面纯净)?(?:画面)?(?:无|不要|不显示|不出现|不含|禁止出现|禁止)(?:任何)?(?:文字[与和、]?|中文)?字幕(?:[、，,]?无文字)?[，、。]?");
 
     /** AI 生成的正向画面字幕描述句正则，用于在关闭字幕开关时清理。 */
     private static final Pattern AI_SUBTITLE_SENTENCE_PATTERN = Pattern.compile(
             "(?:\\r?\\n)?[^。！？\\r\\n]*(?:显示|呈现|叠加|配有)[^。！？\\r\\n]*字幕[^。！？\\r\\n]*[。！？]?");
 
-    /** 画面内容分段时间戳正则，例如 2~4.5 秒：... */
+    /** 画面内容分段时间戳正则，兼容方案 A 括号景别（如 9-13秒（硬切回中近景）：...）与旧格式（2~4.5 秒：...）。 */
     private static final Pattern TIME_SLICE_PATTERN = Pattern.compile(
-            "(\\d+(?:\\.\\d+)?)\\s*[~～\\-—至到]\\s*(\\d+(?:\\.\\d+)?)\\s*秒\\s*[：:]([^；;\\r\\n]+)");
+            "(\\d+(?:\\.\\d+)?)\\s*([~～\\-—至到])\\s*(\\d+(?:\\.\\d+)?)\\s*秒(?:\\s*[（(][^）)\\r\\n]*[）)])?\\s*[：:]([^；;\\r\\n]+)");
+
+    /** 方案 A 声音设计段标题匹配，用于把自动补齐的字幕说明放在时间轴末尾而非声音段后面。 */
+    private static final Pattern SOUND_SECTION_INSERT_PATTERN = Pattern.compile("\\n[ \\t]*\\n【声音设计】");
+
+    /** 方案 A 分镜时间轴段标题匹配，用于定位风格约束段结束位置。 */
+    private static final Pattern TIMELINE_SECTION_BOUNDARY_PATTERN = Pattern.compile("\\n[ \\t]*\\n【分镜时间轴");
 
     /** 对白行中的说话人前缀正则，例如 林承岳：名字想要，自己挣回来。 */
     private static final Pattern SPEAKER_PREFIX_PATTERN = Pattern.compile(
@@ -1947,7 +2032,10 @@ public class ComicDramaService {
         List<TimeSlice> slices = new ArrayList<>();
         Matcher matcher = TIME_SLICE_PATTERN.matcher(promptText);
         while (matcher.find()) {
-            slices.add(new TimeSlice(matcher.group(1) + "~" + matcher.group(2) + " 秒", matcher.group(3)));
+            String rangeLabel = "-".equals(matcher.group(2))
+                    ? matcher.group(1) + "-" + matcher.group(3) + "秒"
+                    : matcher.group(1) + "~" + matcher.group(3) + " 秒";
+            slices.add(new TimeSlice(rangeLabel, matcher.group(4)));
         }
         return slices;
     }
@@ -2020,7 +2108,8 @@ public class ComicDramaService {
 
     /**
      * 按镜头当前「生成字幕」状态与对白内容同步最终提示词正文：
-     * 开启字幕时移除否定字幕词并补充/更新绑定时间段的字幕说明；关闭字幕时移除字幕显示说明。
+     * 开启字幕时将无字幕约束降级为“画面无水印”并补充/更新绑定时间段的字幕说明；
+     * 关闭字幕时移除字幕显示说明并在方案 A 风格约束段兜底写入“画面纯净无字幕、无文字、无水印”。
      *
      * @param finalPrompt 当前最终提示词正文
      * @param shot 最新镜头信息
@@ -2033,29 +2122,59 @@ public class ComicDramaService {
         String cleaned = AUTO_SUBTITLE_SEGMENT_PATTERN.matcher(finalPrompt).replaceAll("").trim();
         if (!shot.includeSubtitles()) {
             cleaned = AI_SUBTITLE_SENTENCE_PATTERN.matcher(cleaned).replaceAll("").trim();
-            return cleaned.replaceAll("\\n{3,}", "\n\n").trim();
+            cleaned = cleaned.replaceAll("\\n{3,}", "\n\n").trim();
+            return ensureNoSubtitleInStyleSection(cleaned);
         }
+        cleaned = NO_SUBTITLE_CONSTRAINT_PATTERN.matcher(cleaned).replaceAll(WATERMARK_ONLY_CONSTRAINT);
         cleaned = NEGATIVE_SUBTITLE_PHRASE_PATTERN.matcher(cleaned).replaceAll("").trim();
         if (cleaned.contains("字幕")) {
             return cleaned.replaceAll("\\n{3,}", "\n\n").trim();
         }
         String clause = buildSubtitleClause(cleaned, shot);
+        Matcher soundHeader = SOUND_SECTION_INSERT_PATTERN.matcher(cleaned);
+        if (soundHeader.find()) {
+            return cleaned.substring(0, soundHeader.start()) + "\n" + clause + cleaned.substring(soundHeader.start());
+        }
         int sceneSectionIndex = cleaned.indexOf("\n场景：");
         if (sceneSectionIndex > 0) {
             return cleaned.substring(0, sceneSectionIndex) + "\n" + clause + cleaned.substring(sceneSectionIndex);
         }
+        if (cleaned.contains("【分镜时间轴")) {
+            return cleaned + "\n" + clause;
+        }
         return cleaned.isEmpty() ? "【字幕】" + clause : cleaned + "\n【字幕】" + clause;
     }
 
+    /** 在方案 A【视觉风格与约束】段落中兜底确保包含无字幕约束。 */
+    private static String ensureNoSubtitleInStyleSection(String prompt) {
+        int styleIdx = prompt.indexOf("【视觉风格与约束】");
+        if (styleIdx < 0 || prompt.contains("无字幕")) {
+            return prompt;
+        }
+        Matcher boundary = TIMELINE_SECTION_BOUNDARY_PATTERN.matcher(prompt);
+        boundary.region(styleIdx, prompt.length());
+        int sectionEnd = boundary.find() ? boundary.start() : prompt.length();
+        String styleSection = prompt.substring(styleIdx, sectionEnd);
+        String updatedStyle;
+        if (WATERMARK_ONLY_PATTERN.matcher(styleSection).find()) {
+            updatedStyle = WATERMARK_ONLY_PATTERN.matcher(styleSection).replaceFirst(NO_SUBTITLE_CONSTRAINT);
+        } else {
+            String trimmedStyle = styleSection.stripTrailing();
+            String prefix = trimmedStyle.endsWith("。") || trimmedStyle.endsWith("；") ? "" : "；";
+            updatedStyle = trimmedStyle + prefix + NO_SUBTITLE_CONSTRAINT + "。";
+        }
+        return prompt.substring(0, styleIdx) + updatedStyle + prompt.substring(sectionEnd);
+    }
+
     /**
-     * 兜底保障勾选生成字幕的镜头在最终视频提示词中包含画面字幕显示描述，并保持八段固定结构不变。
+     * 兜底保障最终视频提示词与镜头字幕开关一致（开启时补齐画面字幕描述，关闭时清理正向字幕并补全无字幕约束）。
      *
      * @param finalPrompt 模型生成的最终提示词正文
      * @param shot 当前镜头
-     * @return 补齐字幕显示描述后的提示词
+     * @return 同步字幕约束与描述后的提示词
      */
     static String ensureSubtitleInFinalPrompt(String finalPrompt, ComicDramaDtos.Shot shot) {
-        if (!shot.includeSubtitles() || !StringUtils.hasText(finalPrompt)) {
+        if (!StringUtils.hasText(finalPrompt)) {
             return finalPrompt;
         }
         return syncSubtitleInFinalPrompt(finalPrompt, shot);

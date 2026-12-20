@@ -200,7 +200,7 @@ public class AgentScopeModelFactory {
         String normalizedValue = modelConfig.channelId() + "::" + modelConfig.modelName();
         return teamRepository.findResource("model", modelConfig.id()).map(resource -> new TextModelSelection(
                 guardModel(createModel(channel, thinkingEnabled(modelConfig.thinkingEnabled()), reasoningEffort(modelConfig.reasoningEffort()),
-                        modelConfig.customBodyParameters()), modelConfig.id(), modelContext),
+                        modelConfig.customBodyParameters(), billingConfig.effectiveTextProtocol()), modelConfig.id(), modelContext),
                 modelConfig.id(),
                 normalizedValue,
                 modelConfig.modelName(),
@@ -467,21 +467,50 @@ public class AgentScopeModelFactory {
      * @return Model AgentScope模型
      */
     Model createModel(AiTaskDtos.AiChannelConfig channel, boolean thinkingEnabled, String reasoningEffort, JSONObject customBodyParameters) {
+        return createModel(channel, thinkingEnabled, reasoningEffort, customBodyParameters,
+                TextBillingConfiguration.TEXT_PROTOCOL_CHAT_COMPLETIONS);
+    }
+
+    /**
+     * 按渠道、思考配置、自定义请求体参数和文本请求协议创建AgentScope模型。
+     *
+     * @param channel AiChannelConfig 文本模型渠道
+     * @param thinkingEnabled boolean 是否开启思考模式
+     * @param reasoningEffort String 思考强度
+     * @param customBodyParameters JSONObject 自定义JSON请求体参数
+     * @param textProtocol String 文本请求协议（chatCompletions / responses）
+     * @return Model AgentScope模型
+     */
+    Model createModel(AiTaskDtos.AiChannelConfig channel, boolean thinkingEnabled, String reasoningEffort,
+                      JSONObject customBodyParameters, String textProtocol) {
         String modelName = channel.models().getFirst();
+        boolean useResponses = TextBillingConfiguration.TEXT_PROTOCOL_RESPONSES.equalsIgnoreCase(textProtocol);
         return switch (adapterRegistry.normalizeApiFormat(channel.apiFormat())) {
-            case "openai" -> new StructuredOutputFallbackModel(OpenAIChatModel.builder()
-                    .apiKey(channel.apiKey()).baseUrl(channel.baseUrl()).endpointPath("/chat/completions")
-                    .httpTransport(CacheWriteUsageSupport.wrapHttpTransport(HttpTransportFactory.getDefault()))
-                    .modelName(modelName).stream(true).generateOptions(openAiGenerateOptions(thinkingEnabled, reasoningEffort, customBodyParameters)).build());
+            case "openai" -> useResponses
+                    ? new StructuredOutputFallbackModel(OpenAIResponsesChatModel.builder()
+                            .apiKey(channel.apiKey()).baseUrl(channel.baseUrl())
+                            .httpTransport(CacheWriteUsageSupport.wrapHttpTransport(HttpTransportFactory.getDefault()))
+                            .modelName(modelName).thinkingEnabled(thinkingEnabled).reasoningEffort(reasoningEffort)
+                            .customBodyParameters(customBodyParameters).build())
+                    : new StructuredOutputFallbackModel(OpenAIChatModel.builder()
+                            .apiKey(channel.apiKey()).baseUrl(channel.baseUrl()).endpointPath("/chat/completions")
+                            .httpTransport(CacheWriteUsageSupport.wrapHttpTransport(HttpTransportFactory.getDefault()))
+                            .modelName(modelName).stream(true).generateOptions(openAiGenerateOptions(thinkingEnabled, reasoningEffort, customBodyParameters)).build());
             case "openrouter" -> new StructuredOutputFallbackModel(OpenAIChatModel.builder()
                     .apiKey(channel.apiKey()).baseUrl(channel.baseUrl()).endpointPath("/chat/completions")
                     .httpTransport(CacheWriteUsageSupport.wrapHttpTransport(HttpTransportFactory.getDefault()))
                     .modelName(modelName).stream(true).generateOptions(openRouterGenerateOptions(thinkingEnabled, reasoningEffort, customBodyParameters)).build());
-            case "nana" -> new StructuredOutputFallbackModel(OpenAIChatModel.builder()
-                    .apiKey(channel.apiKey()).baseUrl(AiHttpClient.buildNanaBaseUrl(channel.baseUrl())).endpointPath("/chat/completions")
-                    .httpTransport(CacheWriteUsageSupport.wrapHttpTransport(HttpTransportFactory.getDefault()))
-                    .modelName(modelName).stream(true)
-                    .generateOptions(openAiGenerateOptions(thinkingEnabled, reasoningEffort, customBodyParameters)).build());
+            case "nana" -> useResponses
+                    ? new StructuredOutputFallbackModel(OpenAIResponsesChatModel.builder()
+                            .apiKey(channel.apiKey()).baseUrl(AiHttpClient.buildNanaBaseUrl(channel.baseUrl()))
+                            .httpTransport(CacheWriteUsageSupport.wrapHttpTransport(HttpTransportFactory.getDefault()))
+                            .modelName(modelName).thinkingEnabled(thinkingEnabled).reasoningEffort(reasoningEffort)
+                            .customBodyParameters(customBodyParameters).build())
+                    : new StructuredOutputFallbackModel(OpenAIChatModel.builder()
+                            .apiKey(channel.apiKey()).baseUrl(AiHttpClient.buildNanaBaseUrl(channel.baseUrl())).endpointPath("/chat/completions")
+                            .httpTransport(CacheWriteUsageSupport.wrapHttpTransport(HttpTransportFactory.getDefault()))
+                            .modelName(modelName).stream(true)
+                            .generateOptions(openAiGenerateOptions(thinkingEnabled, reasoningEffort, customBodyParameters)).build());
             case "gemini" -> GeminiChatModel.builder()
                     .apiKey(channel.apiKey()).baseUrl(channel.baseUrl()).modelName(modelName).streamEnabled(true)
                     .defaultOptions(geminiGenerateOptions(thinkingEnabled, reasoningEffort, customBodyParameters)).build();

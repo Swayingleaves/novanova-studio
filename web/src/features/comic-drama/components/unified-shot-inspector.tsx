@@ -24,6 +24,7 @@ const ASSET_GROUP_ORDER: Array<{ type: ComicDramaAssetType; label: string; batch
 ];
 
 const SHOT_SIZE_OPTIONS = [
+    { value: "多景别", label: "多景别（长镜复合）" },
     { value: "远景", label: "远景" },
     { value: "全景", label: "全景" },
     { value: "中景", label: "中景" },

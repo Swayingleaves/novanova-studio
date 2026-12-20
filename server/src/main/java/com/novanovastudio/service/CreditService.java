@@ -738,7 +738,8 @@ public class CreditService {
                                             item.channelName(),
                                             signedResultUrls(item.referenceImageUrls(), signed.getT1()),
                                             signedResultUrls(item.referenceVideoUrls(), signed.getT1()),
-                                            signedResultUrls(item.referenceAudioUrls(), signed.getT1())));
+                                            signedResultUrls(item.referenceAudioUrls(), signed.getT1()),
+                                            item.generationSource()));
                                 }
                                 return new CreditDtos.AdminTaskRecordListResponse(items, result.getT3());
                             }));

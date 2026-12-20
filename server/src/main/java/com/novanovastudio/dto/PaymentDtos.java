@@ -24,6 +24,26 @@ public final class PaymentDtos {
     }
 
     /**
+     * 积分商品附赠的生图畅享卡摘要信息。
+     *
+     * @param id Long 生图畅享卡商品标识
+     * @param name String 生图畅享卡名称
+     * @param description String 商品简介与卖点说明
+     * @param durationDays int 有效天数
+     * @param dailyLimit int 每日生图张数上限
+     * @param allowedModels List<String> 适用的图片模型标识列表，空数组表示全部
+     * @param maxResolution String 最高适用分辨率，为空表示不限
+     */
+    public record GiftImagePassSummary(Long id,
+                                       String name,
+                                       String description,
+                                       int durationDays,
+                                       int dailyLimit,
+                                       List<String> allowedModels,
+                                       String maxResolution) {
+    }
+
+    /**
      * 用户可购买的积分商品。
      *
      * @param id Long 商品标识
@@ -33,6 +53,8 @@ public final class PaymentDtos {
      * @param priceAmount String 人民币金额文本
      * @param sortOrder int 展示排序
      * @param enabled boolean 是否启用
+     * @param giftImagePassProductId Long 附赠的生图畅享卡商品标识，为空表示不赠送
+     * @param giftImagePass GiftImagePassSummary 附赠的生图畅享卡摘要信息，为空表示不赠送
      */
     public record CreditProductResponse(Long id,
                                         @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal credits,
@@ -40,15 +62,19 @@ public final class PaymentDtos {
                                         @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal totalCredits,
                                         String priceAmount,
                                         int sortOrder,
-                                        boolean enabled) {
+                                        boolean enabled,
+                                        Long giftImagePassProductId,
+                                        GiftImagePassSummary giftImagePass) {
     }
 
     /**
      * 积分商品列表响应。
      *
      * @param products List<CreditProductResponse> 商品列表
+     * @param availablePaymentMethods List<String> 当前已启用且配置完整的支付方式标识列表
      */
-    public record CreditProductListResponse(List<CreditProductResponse> products) {
+    public record CreditProductListResponse(List<CreditProductResponse> products,
+                                            List<String> availablePaymentMethods) {
     }
 
     /**
@@ -59,6 +85,7 @@ public final class PaymentDtos {
      * @param priceAmount BigDecimal 人民币金额
      * @param sortOrder int 展示排序
      * @param enabled boolean 是否启用
+     * @param giftImagePassProductId Long 附赠的生图畅享卡商品标识，为空表示不赠送
      */
     public record CreateCreditProductRequest(
             @NotNull(message = "积分数量不能为空")
@@ -74,7 +101,13 @@ public final class PaymentDtos {
             @Digits(integer = 10, fraction = 2, message = "商品金额最多保留两位小数")
             BigDecimal priceAmount,
             @Min(value = 0, message = "排序不能小于零") int sortOrder,
-            @NotNull(message = "商品启用状态不能为空") Boolean enabled) {
+            @NotNull(message = "商品启用状态不能为空") Boolean enabled,
+            Long giftImagePassProductId) {
+        /** 兼容不包含附赠畅享卡字段的五参数构造器。 */
+        public CreateCreditProductRequest(BigDecimal credits, BigDecimal bonusCredits, BigDecimal priceAmount,
+                                          int sortOrder, Boolean enabled) {
+            this(credits, bonusCredits, priceAmount, sortOrder, enabled, null);
+        }
     }
 
     /**
@@ -86,6 +119,7 @@ public final class PaymentDtos {
      * @param priceAmount BigDecimal 人民币金额
      * @param sortOrder int 展示排序
      * @param enabled boolean 是否启用
+     * @param giftImagePassProductId Long 附赠的生图畅享卡商品标识，为空表示不赠送
      */
     public record UpdateCreditProductRequest(
             @NotNull(message = "商品标识不能为空") Long id,
@@ -102,7 +136,13 @@ public final class PaymentDtos {
             @Digits(integer = 10, fraction = 2, message = "商品金额最多保留两位小数")
             BigDecimal priceAmount,
             @Min(value = 0, message = "排序不能小于零") int sortOrder,
-            @NotNull(message = "商品启用状态不能为空") Boolean enabled) {
+            @NotNull(message = "商品启用状态不能为空") Boolean enabled,
+            Long giftImagePassProductId) {
+        /** 兼容不包含附赠畅享卡字段的六参数构造器。 */
+        public UpdateCreditProductRequest(Long id, BigDecimal credits, BigDecimal bonusCredits, BigDecimal priceAmount,
+                                          int sortOrder, Boolean enabled) {
+            this(id, credits, bonusCredits, priceAmount, sortOrder, enabled, null);
+        }
     }
 
     /**

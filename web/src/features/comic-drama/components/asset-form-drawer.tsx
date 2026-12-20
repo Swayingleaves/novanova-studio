@@ -16,6 +16,10 @@ import type {
     ComicDramaShot,
 } from "../types";
 
+type AssetFormValues = ComicDramaAssetInput & {
+    voiceDescription?: string;
+};
+
 type UploadedAssetImage = {
     id: string;
     storageKey: string;
@@ -79,7 +83,8 @@ export function AssetFormDrawer({
     const saveAssetVersion = useComicDramaStore((state) => state.saveAssetVersion);
     const saveShot = useComicDramaStore((state) => state.saveShot);
 
-    const [form] = Form.useForm<ComicDramaAssetInput>();
+    const [form] = Form.useForm<AssetFormValues>();
+    const assetType = Form.useWatch("assetType", form);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [uploadedImage, setUploadedImage] = useState<UploadedAssetImage | null>(null);
     const [initialVersion, setInitialVersion] = useState<ComicDramaAssetVersion | null>(null);
@@ -93,12 +98,16 @@ export function AssetFormDrawer({
         setUploadedImage(null);
         setInitialVersion(null);
         if (editingAsset) {
+            const voiceDesc = typeof editingAsset.voicePreference?.voiceDescription === "string"
+                ? editingAsset.voicePreference.voiceDescription
+                : "";
             form.setFieldsValue({
                 id: editingAsset.id,
                 assetType: editingAsset.assetType,
                 sourceEntityId: editingAsset.sourceEntityId,
                 name: editingAsset.name,
                 description: editingAsset.description,
+                voiceDescription: voiceDesc,
                 usageStatus: editingAsset.usageStatus,
                 voicePreference: editingAsset.voicePreference,
                 revision: editingAsset.revision,
@@ -122,6 +131,7 @@ export function AssetFormDrawer({
                 assetType: defaultAssetType,
                 name: "",
                 description: "",
+                voiceDescription: "",
                 usageStatus: "active",
                 voicePreference: {},
                 revision: 0,
@@ -174,11 +184,18 @@ export function AssetFormDrawer({
         }
         setSaving(true);
         try {
-            const values = await form.validateFields();
+            const { voiceDescription, ...values } = await form.validateFields();
+            const nextVoicePreference: Record<string, unknown> = { ...(editingAsset?.voicePreference ?? {}) };
+            const trimmedVoice = typeof voiceDescription === "string" ? voiceDescription.trim() : "";
+            if (values.assetType === "character" && trimmedVoice) {
+                nextVoicePreference.voiceDescription = trimmedVoice;
+            } else {
+                delete nextVoicePreference.voiceDescription;
+            }
             const savedAsset = await saveAsset({
                 ...values,
                 sourceEntityId: editingAsset?.sourceEntityId ?? null,
-                voicePreference: editingAsset?.voicePreference ?? {},
+                voicePreference: nextVoicePreference,
             });
 
             const nextReferenceMedia = uploadedImage
@@ -408,6 +425,20 @@ export function AssetFormDrawer({
                 >
                     <Input.TextArea rows={4} placeholder={translate("comicDrama.describeTheAssetSVisualBaseline")} />
                 </Form.Item>
+
+                {assetType === "character" ? (
+                    <Form.Item
+                        name="voiceDescription"
+                        label="角色声线 / 音色描述（用于视频对白一致）"
+                        tooltip="填写年龄段、性别音色、语气语速等特征，合成视频提示词时会自动注入对白与声音设计中"
+                    >
+                        <Input.TextArea
+                            rows={2}
+                            maxLength={500}
+                            placeholder="如：年轻男性，低沉略带沙哑，语速偏慢克制；或：清冷御姐音，吐字干脆"
+                        />
+                    </Form.Item>
+                ) : null}
 
                 <Form.Item name="usageStatus" label={translate("comicDrama.usageStatus")}>
                     <Select

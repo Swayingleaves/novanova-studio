@@ -293,12 +293,13 @@ export type VideoModeAutoSwitchInput = {
 
 /**
  * 根据当前输入内容自动推导视频生成模式：
- * 1. 含视频或音频（含图文音混合）：自动切换到「全能参考」；
- * 2. 仅有图片：未显式锁定首尾帧/全能参考时自动切换到「图生视频」；
- * 3. 仅有文字且无会话历史参考素材：自动回落到「文生视频」。
+ * 1. 首尾帧/超分/动捕属于用户显式选择的专用模式，不参与自动切换；
+ * 2. 含视频或音频（含图文音混合）：自动切换到「全能参考」；
+ * 3. 仅有图片：未显式锁定全能参考时自动切换到「图生视频」；
+ * 4. 仅有文字且无会话历史参考素材：自动回落到「文生视频」。
  */
 export function resolveVideoModeForInput(input: VideoModeAutoSwitchInput): VideoGenerationMode {
-    if (input.currentMode === "video-upscale" || input.currentMode === "deep-motion-capture") {
+    if (input.currentMode === "first-last-frame-to-video" || input.currentMode === "video-upscale" || input.currentMode === "deep-motion-capture") {
         return input.currentMode;
     }
     const imageCount = Math.max(0, input.imageCount);
@@ -309,7 +310,6 @@ export function resolveVideoModeForInput(input: VideoModeAutoSwitchInput): Video
         return "reference-to-video";
     }
     if (imageCount > 0) {
-        if (input.currentMode === "first-last-frame-to-video") return input.currentMode;
         if (input.manualModeLocked && input.currentMode === "reference-to-video") return input.currentMode;
         return "image-to-video";
     }

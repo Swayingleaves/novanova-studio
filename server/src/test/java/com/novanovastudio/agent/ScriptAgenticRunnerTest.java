@@ -264,6 +264,72 @@ class ScriptAgenticRunnerTest {
         Assertions.assertTrue(h.assistantMetaRef.get() != null && h.assistantMetaRef.get().contains("draft-live-1"));
     }
 
+    @Test
+    void shouldForwardTargetEpisodeCountAndReturnRealEpisodeSummary() {
+        AtomicInteger turn = new AtomicInteger(0);
+        Model fakeModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                if (turn.incrementAndGet() == 1) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("sc-ep-1")
+                            .content(List.of(toolUse("call-ep-plan", "script_generate_draft", Map.of(
+                                    "actionType", "episodePlan",
+                                    "targetEpisodeCount", 20,
+                                    "episodeDurationSeconds", 90,
+                                    "instruction", "重写分集，先规划20集"))))
+                            .build());
+                }
+                return Flux.just(ChatResponse.builder()
+                        .id("sc-ep-2")
+                        .content(List.of(TextBlock.builder().text("已生成分集草稿。").build()))
+                        .build());
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-script-episode-model";
+            }
+        };
+
+        Harness h = newHarness(fakeModel);
+        AgentSession session = defaultSession("sess-sc-ep");
+        Mockito.when(h.scriptService.getProject("sc-proj-1")).thenReturn(Mono.just(sampleProject()));
+        org.mockito.ArgumentCaptor<ScriptDtos.GenerateDraftRequest> reqCaptor =
+                org.mockito.ArgumentCaptor.forClass(ScriptDtos.GenerateDraftRequest.class);
+        JSONObject draftData = JSONObject.parseObject("""
+                {"episodes":[
+                  {"id":"ep-1","episodeNumber":1,"title":"睁眼","summary":"主角醒来发现异样","keyEvents":"","mainConflict":"","climax":"","endingHook":"","targetDurationSeconds":90,"completionStatus":"planning","sortOrder":0},
+                  {"id":"ep-2","episodeNumber":2,"title":"征召","summary":"净化署下达征召令","keyEvents":"","mainConflict":"","climax":"","endingHook":"","targetDurationSeconds":90,"completionStatus":"planning","sortOrder":1}
+                ]}
+                """);
+        Mockito.when(h.scriptAgentService.generateDraft(reqCaptor.capture()))
+                .thenReturn(Mono.just(new ScriptDtos.AiDraft(
+                        "draft-ep-1", "sc-proj-1", "episodePlan", "episodes", "", 1L,
+                        "重写分集，先规划20集", new JSONObject(), draftData,
+                        "ch-1::deepseek", BigDecimal.valueOf(0.18), "pending", OffsetDateTime.now())));
+
+        ScriptDtos.AgentChatRequest req = new ScriptDtos.AgentChatRequest(
+                "sc-proj-1", "episodes", null, null, null, null,
+                "重写分集，先写个20集吧", "ch-1::deepseek");
+        AgenticLoopRunner.TurnOutcome outcome = h.runner
+                .executeTurn(1L, session, req, "req-sc-ep")
+                .block();
+
+        Assertions.assertNotNull(outcome);
+        Assertions.assertEquals("success", outcome.status());
+        Assertions.assertEquals(20, reqCaptor.getValue().targetEpisodeCount());
+        Assertions.assertEquals(90, reqCaptor.getValue().episodeDurationSeconds());
+        AgentEvent toolEvent = h.events.stream()
+                .filter(e -> "tool-result".equals(e.type()) && "call-ep-plan".equals(e.callId()))
+                .findFirst().orElseThrow();
+        JSONObject summary = JSON.parseObject(JSON.toJSONString(toolEvent.resultData().get("draftSummary")));
+        Assertions.assertEquals(2, summary.getIntValue("episodeCount"));
+        Assertions.assertEquals(90, summary.getIntValue("episodeDurationSeconds"));
+        Assertions.assertEquals("睁眼", summary.getJSONArray("episodes").getJSONObject(0).getString("title"));
+        Assertions.assertEquals("征召", summary.getJSONArray("episodes").getJSONObject(1).getString("title"));
+    }
+
     private Harness newHarness(Model fakeModel) {
         AgentScopeModelFactory modelFactory = Mockito.mock(AgentScopeModelFactory.class);
         SkillPromptAssembler skillAssembler = Mockito.mock(SkillPromptAssembler.class);

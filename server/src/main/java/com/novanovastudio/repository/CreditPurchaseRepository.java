@@ -1,5 +1,6 @@
 package com.novanovastudio.repository;
 
+import com.alibaba.fastjson2.JSON;
 import com.novanovastudio.dto.CreditDtos;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -38,13 +39,17 @@ public class CreditPurchaseRepository {
      */
     public Mono<List<Product>> listEnabledProducts() {
         return databaseClient.sql("""
-                SELECT id, credits, bonus_credits, price_amount, sort_order, enabled
-                FROM credit_products
-                WHERE enabled = TRUE
-                ORDER BY sort_order ASC, id ASC
+                SELECT cp.id, cp.credits, cp.bonus_credits, cp.price_amount, cp.sort_order, cp.enabled,
+                       cp.gift_image_pass_product_id,
+                       ip.id AS gift_pass_id, ip.name AS gift_pass_name, ip.description AS gift_pass_description,
+                       ip.duration_days AS gift_pass_duration_days, ip.daily_limit AS gift_pass_daily_limit,
+                       ip.allowed_models AS gift_pass_allowed_models, ip.max_resolution AS gift_pass_max_resolution
+                FROM credit_products cp
+                LEFT JOIN image_pass_products ip ON ip.id = cp.gift_image_pass_product_id
+                WHERE cp.enabled = TRUE
+                ORDER BY cp.sort_order ASC, cp.id ASC
                 """)
-                .map((row, metadata) -> product(row.get("id", Long.class), row.get("credits", BigDecimal.class), row.get("bonus_credits", BigDecimal.class),
-                        row.get("price_amount", BigDecimal.class), row.get("sort_order", Integer.class), row.get("enabled", Boolean.class)))
+                .map((row, metadata) -> mapProduct(row))
                 .all().collectList();
     }
 
@@ -55,12 +60,16 @@ public class CreditPurchaseRepository {
      */
     public Mono<List<Product>> listAllProducts() {
         return databaseClient.sql("""
-                SELECT id, credits, bonus_credits, price_amount, sort_order, enabled
-                FROM credit_products
-                ORDER BY sort_order ASC, id ASC
+                SELECT cp.id, cp.credits, cp.bonus_credits, cp.price_amount, cp.sort_order, cp.enabled,
+                       cp.gift_image_pass_product_id,
+                       ip.id AS gift_pass_id, ip.name AS gift_pass_name, ip.description AS gift_pass_description,
+                       ip.duration_days AS gift_pass_duration_days, ip.daily_limit AS gift_pass_daily_limit,
+                       ip.allowed_models AS gift_pass_allowed_models, ip.max_resolution AS gift_pass_max_resolution
+                FROM credit_products cp
+                LEFT JOIN image_pass_products ip ON ip.id = cp.gift_image_pass_product_id
+                ORDER BY cp.sort_order ASC, cp.id ASC
                 """)
-                .map((row, metadata) -> product(row.get("id", Long.class), row.get("credits", BigDecimal.class), row.get("bonus_credits", BigDecimal.class),
-                        row.get("price_amount", BigDecimal.class), row.get("sort_order", Integer.class), row.get("enabled", Boolean.class)))
+                .map((row, metadata) -> mapProduct(row))
                 .all().collectList();
     }
 
@@ -72,14 +81,32 @@ public class CreditPurchaseRepository {
      */
     public Mono<Product> findProduct(Long productId) {
         return databaseClient.sql("""
-                SELECT id, credits, bonus_credits, price_amount, sort_order, enabled
-                FROM credit_products
-                WHERE id = :productId
+                SELECT cp.id, cp.credits, cp.bonus_credits, cp.price_amount, cp.sort_order, cp.enabled,
+                       cp.gift_image_pass_product_id,
+                       ip.id AS gift_pass_id, ip.name AS gift_pass_name, ip.description AS gift_pass_description,
+                       ip.duration_days AS gift_pass_duration_days, ip.daily_limit AS gift_pass_daily_limit,
+                       ip.allowed_models AS gift_pass_allowed_models, ip.max_resolution AS gift_pass_max_resolution
+                FROM credit_products cp
+                LEFT JOIN image_pass_products ip ON ip.id = cp.gift_image_pass_product_id
+                WHERE cp.id = :productId
                 """)
                 .bind("productId", productId)
-                .map((row, metadata) -> product(row.get("id", Long.class), row.get("credits", BigDecimal.class), row.get("bonus_credits", BigDecimal.class),
-                        row.get("price_amount", BigDecimal.class), row.get("sort_order", Integer.class), row.get("enabled", Boolean.class)))
+                .map((row, metadata) -> mapProduct(row))
                 .one();
+    }
+
+    /**
+     * 创建积分商品（不附赠生图畅享卡）。
+     *
+     * @param credits BigDecimal 积分数量
+     * @param bonusCredits BigDecimal 赠送积分数量
+     * @param priceAmount BigDecimal 商品金额
+     * @param sortOrder int 展示排序
+     * @param enabled boolean 是否启用
+     * @return Mono<Product> 创建后的商品
+     */
+    public Mono<Product> createProduct(BigDecimal credits, BigDecimal bonusCredits, BigDecimal priceAmount, int sortOrder, boolean enabled) {
+        return createProduct(credits, bonusCredits, priceAmount, sortOrder, enabled, null);
     }
 
     /**
@@ -90,18 +117,49 @@ public class CreditPurchaseRepository {
      * @param priceAmount BigDecimal 商品金额
      * @param sortOrder int 展示排序
      * @param enabled boolean 是否启用
+     * @param giftImagePassProductId Long 附赠的生图畅享卡商品标识，为空表示不赠送
      * @return Mono<Product> 创建后的商品
      */
-    public Mono<Product> createProduct(BigDecimal credits, BigDecimal bonusCredits, BigDecimal priceAmount, int sortOrder, boolean enabled) {
-        return databaseClient.sql("""
-                INSERT INTO credit_products(credits, bonus_credits, price_amount, sort_order, enabled)
-                VALUES (:credits, :bonusCredits, :priceAmount, :sortOrder, :enabled)
-                RETURNING id, credits, bonus_credits, price_amount, sort_order, enabled
+    public Mono<Product> createProduct(BigDecimal credits, BigDecimal bonusCredits, BigDecimal priceAmount,
+                                         int sortOrder, boolean enabled, Long giftImagePassProductId) {
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                WITH saved AS (
+                    INSERT INTO credit_products(credits, bonus_credits, price_amount, sort_order, enabled, gift_image_pass_product_id)
+                    VALUES (:credits, :bonusCredits, :priceAmount, :sortOrder, :enabled, :giftImagePassProductId)
+                    RETURNING id, credits, bonus_credits, price_amount, sort_order, enabled, gift_image_pass_product_id
+                )
+                SELECT saved.id, saved.credits, saved.bonus_credits, saved.price_amount, saved.sort_order, saved.enabled,
+                       saved.gift_image_pass_product_id,
+                       ip.id AS gift_pass_id, ip.name AS gift_pass_name, ip.description AS gift_pass_description,
+                       ip.duration_days AS gift_pass_duration_days, ip.daily_limit AS gift_pass_daily_limit,
+                       ip.allowed_models AS gift_pass_allowed_models, ip.max_resolution AS gift_pass_max_resolution
+                FROM saved
+                LEFT JOIN image_pass_products ip ON ip.id = saved.gift_image_pass_product_id
                 """)
-                .bind("credits", credits).bind("bonusCredits", bonusCredits).bind("priceAmount", priceAmount).bind("sortOrder", sortOrder).bind("enabled", enabled)
-                .map((row, metadata) -> product(row.get("id", Long.class), row.get("credits", BigDecimal.class), row.get("bonus_credits", BigDecimal.class),
-                        row.get("price_amount", BigDecimal.class), row.get("sort_order", Integer.class), row.get("enabled", Boolean.class)))
-                .one();
+                .bind("credits", credits)
+                .bind("bonusCredits", bonusCredits)
+                .bind("priceAmount", priceAmount)
+                .bind("sortOrder", sortOrder)
+                .bind("enabled", enabled);
+        spec = giftImagePassProductId == null
+                ? spec.bindNull("giftImagePassProductId", Long.class)
+                : spec.bind("giftImagePassProductId", giftImagePassProductId);
+        return spec.map((row, metadata) -> mapProduct(row)).one();
+    }
+
+    /**
+     * 修改积分商品（不修改附赠畅享卡时请使用七参数重载）。
+     *
+     * @param id Long 商品标识
+     * @param credits BigDecimal 积分数量
+     * @param bonusCredits BigDecimal 赠送积分数量
+     * @param priceAmount BigDecimal 商品金额
+     * @param sortOrder int 展示排序
+     * @param enabled boolean 是否启用
+     * @return Mono<Product> 修改后的商品
+     */
+    public Mono<Product> updateProduct(Long id, BigDecimal credits, BigDecimal bonusCredits, BigDecimal priceAmount, int sortOrder, boolean enabled) {
+        return updateProduct(id, credits, bonusCredits, priceAmount, sortOrder, enabled, null);
     }
 
     /**
@@ -113,20 +171,37 @@ public class CreditPurchaseRepository {
      * @param priceAmount BigDecimal 商品金额
      * @param sortOrder int 展示排序
      * @param enabled boolean 是否启用
+     * @param giftImagePassProductId Long 附赠的生图畅享卡商品标识，为空表示不赠送
      * @return Mono<Product> 修改后的商品
      */
-    public Mono<Product> updateProduct(Long id, BigDecimal credits, BigDecimal bonusCredits, BigDecimal priceAmount, int sortOrder, boolean enabled) {
-        return databaseClient.sql("""
-                UPDATE credit_products
-                SET credits = :credits, bonus_credits = :bonusCredits, price_amount = :priceAmount, sort_order = :sortOrder,
-                    enabled = :enabled, updated_at = CURRENT_TIMESTAMP
-                WHERE id = :id
-                RETURNING id, credits, bonus_credits, price_amount, sort_order, enabled
+    public Mono<Product> updateProduct(Long id, BigDecimal credits, BigDecimal bonusCredits, BigDecimal priceAmount,
+                                         int sortOrder, boolean enabled, Long giftImagePassProductId) {
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                WITH saved AS (
+                    UPDATE credit_products
+                    SET credits = :credits, bonus_credits = :bonusCredits, price_amount = :priceAmount, sort_order = :sortOrder,
+                        enabled = :enabled, gift_image_pass_product_id = :giftImagePassProductId, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = :id
+                    RETURNING id, credits, bonus_credits, price_amount, sort_order, enabled, gift_image_pass_product_id
+                )
+                SELECT saved.id, saved.credits, saved.bonus_credits, saved.price_amount, saved.sort_order, saved.enabled,
+                       saved.gift_image_pass_product_id,
+                       ip.id AS gift_pass_id, ip.name AS gift_pass_name, ip.description AS gift_pass_description,
+                       ip.duration_days AS gift_pass_duration_days, ip.daily_limit AS gift_pass_daily_limit,
+                       ip.allowed_models AS gift_pass_allowed_models, ip.max_resolution AS gift_pass_max_resolution
+                FROM saved
+                LEFT JOIN image_pass_products ip ON ip.id = saved.gift_image_pass_product_id
                 """)
-                .bind("id", id).bind("credits", credits).bind("bonusCredits", bonusCredits).bind("priceAmount", priceAmount).bind("sortOrder", sortOrder).bind("enabled", enabled)
-                .map((row, metadata) -> product(row.get("id", Long.class), row.get("credits", BigDecimal.class), row.get("bonus_credits", BigDecimal.class),
-                        row.get("price_amount", BigDecimal.class), row.get("sort_order", Integer.class), row.get("enabled", Boolean.class)))
-                .one();
+                .bind("id", id)
+                .bind("credits", credits)
+                .bind("bonusCredits", bonusCredits)
+                .bind("priceAmount", priceAmount)
+                .bind("sortOrder", sortOrder)
+                .bind("enabled", enabled);
+        spec = giftImagePassProductId == null
+                ? spec.bindNull("giftImagePassProductId", Long.class)
+                : spec.bind("giftImagePassProductId", giftImagePassProductId);
+        return spec.map((row, metadata) -> mapProduct(row)).one();
     }
 
     /**
@@ -138,19 +213,27 @@ public class CreditPurchaseRepository {
      */
     public Mono<Product> updateProductStatus(Long id, boolean enabled) {
         return databaseClient.sql("""
-                UPDATE credit_products
-                SET enabled = :enabled, updated_at = CURRENT_TIMESTAMP
-                WHERE id = :id
-                RETURNING id, credits, bonus_credits, price_amount, sort_order, enabled
+                WITH saved AS (
+                    UPDATE credit_products
+                    SET enabled = :enabled, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = :id
+                    RETURNING id, credits, bonus_credits, price_amount, sort_order, enabled, gift_image_pass_product_id
+                )
+                SELECT saved.id, saved.credits, saved.bonus_credits, saved.price_amount, saved.sort_order, saved.enabled,
+                       saved.gift_image_pass_product_id,
+                       ip.id AS gift_pass_id, ip.name AS gift_pass_name, ip.description AS gift_pass_description,
+                       ip.duration_days AS gift_pass_duration_days, ip.daily_limit AS gift_pass_daily_limit,
+                       ip.allowed_models AS gift_pass_allowed_models, ip.max_resolution AS gift_pass_max_resolution
+                FROM saved
+                LEFT JOIN image_pass_products ip ON ip.id = saved.gift_image_pass_product_id
                 """)
                 .bind("id", id).bind("enabled", enabled)
-                .map((row, metadata) -> product(row.get("id", Long.class), row.get("credits", BigDecimal.class), row.get("bonus_credits", BigDecimal.class),
-                        row.get("price_amount", BigDecimal.class), row.get("sort_order", Integer.class), row.get("enabled", Boolean.class)))
+                .map((row, metadata) -> mapProduct(row))
                 .one();
     }
 
     /**
-     * 创建待支付订单。
+     * 创建待支付订单（不附赠生图畅享卡）。
      *
      * @param orderNo String 平台订单号
      * @param userId Long 用户标识
@@ -164,17 +247,55 @@ public class CreditPurchaseRepository {
      */
     public Mono<Order> createOrder(String orderNo, Long userId, Long productId, BigDecimal baseCredits, BigDecimal credits,
                                    BigDecimal priceAmount, String paymentMethod, OffsetDateTime expiresAt) {
-        return databaseClient.sql("""
-                INSERT INTO credit_purchase_orders(order_no, user_id, product_id, base_credits, credits, price_amount,
-                    wallet_team_id, payment_method, status, expires_at, product_type)
-                VALUES (:orderNo, :userId, :productId, :baseCredits, :credits, :priceAmount, 0, :paymentMethod, 'pending', :expiresAt, 'credit')
+        return createOrder(orderNo, userId, productId, baseCredits, credits, priceAmount, paymentMethod, expiresAt, null);
+    }
+
+    /**
+     * 创建待支付订单，支持同时写入随单附赠的生图畅享卡快照。
+     *
+     * @param orderNo String 平台订单号
+     * @param userId Long 用户标识
+     * @param productId Long 商品标识
+     * @param baseCredits BigDecimal 商品基础积分快照
+     * @param credits BigDecimal 积分数量快照
+     * @param priceAmount BigDecimal 金额快照
+     * @param paymentMethod String 支付方式
+     * @param expiresAt OffsetDateTime 过期时间
+     * @param giftImagePass Product 下单时刻附赠的生图畅享卡完整配置，为空表示不附赠
+     * @return Mono<Order> 创建后的订单
+     */
+    public Mono<Order> createOrder(String orderNo, Long userId, Long productId, BigDecimal baseCredits, BigDecimal credits,
+                                   BigDecimal priceAmount, String paymentMethod, OffsetDateTime expiresAt,
+                                   ImagePassRepository.Product giftImagePass) {
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                INSERT INTO credit_purchase_orders(
+                    order_no, user_id, product_id, image_pass_product_id, product_name, image_pass_snapshot,
+                    base_credits, credits, price_amount, wallet_team_id, payment_method, status, expires_at, product_type)
+                VALUES (
+                    :orderNo, :userId, :productId, :imagePassProductId, :productName, CAST(:snapshot AS JSONB),
+                    :baseCredits, :credits, :priceAmount, 0, :paymentMethod, 'pending', :expiresAt, 'credit')
                 RETURNING id, order_no, user_id, product_id, credits, price_amount, wallet_team_id, payment_method, status,
                     provider_trade_no, expires_at, paid_at, created_at, first_purchase_bonus_credits, base_credits,
                     product_type, image_pass_product_id, product_name
                 """)
-                .bind("orderNo", orderNo).bind("userId", userId).bind("productId", productId).bind("baseCredits", baseCredits)
-                .bind("credits", credits).bind("priceAmount", priceAmount).bind("paymentMethod", paymentMethod).bind("expiresAt", expiresAt)
-                .map((row, metadata) -> order(row)).one();
+                .bind("orderNo", orderNo)
+                .bind("userId", userId)
+                .bind("productId", productId)
+                .bind("baseCredits", baseCredits)
+                .bind("credits", credits)
+                .bind("priceAmount", priceAmount)
+                .bind("paymentMethod", paymentMethod)
+                .bind("expiresAt", expiresAt);
+        if (giftImagePass == null) {
+            spec = spec.bindNull("imagePassProductId", Long.class)
+                    .bindNull("productName", String.class)
+                    .bindNull("snapshot", String.class);
+        } else {
+            spec = spec.bind("imagePassProductId", giftImagePass.id())
+                    .bind("productName", giftImagePass.name())
+                    .bind("snapshot", JSON.toJSONString(giftImagePass));
+        }
+        return spec.map((row, metadata) -> order(row)).one();
     }
 
     /**
@@ -651,18 +772,54 @@ public class CreditPurchaseRepository {
     }
 
     /**
-     * 将数据库行映射为商品。
+     * 将数据库行映射为商品（含可选的附赠生图畅享卡信息）。
      *
-     * @param id Long 商品标识
-     * @param credits BigDecimal 积分数量
-     * @param bonusCredits BigDecimal 赠送积分数量
-     * @param priceAmount BigDecimal 商品金额
-     * @param sortOrder Integer 展示排序
-     * @param enabled Boolean 是否启用
+     * @param row Row 数据库行
      * @return Product 商品
      */
-    private Product product(Long id, BigDecimal credits, BigDecimal bonusCredits, BigDecimal priceAmount, Integer sortOrder, Boolean enabled) {
-        return new Product(id, credits, bonusCredits == null ? BigDecimal.ZERO : bonusCredits, priceAmount, sortOrder == null ? 0 : sortOrder, Boolean.TRUE.equals(enabled));
+    private Product mapProduct(io.r2dbc.spi.Row row) {
+        BigDecimal bonusCredits = row.get("bonus_credits", BigDecimal.class);
+        Integer sortOrder = row.get("sort_order", Integer.class);
+        Long giftPassId = row.get("gift_pass_id", Long.class);
+        GiftImagePass giftImagePass = null;
+        if (giftPassId != null) {
+            Integer durationDays = row.get("gift_pass_duration_days", Integer.class);
+            Integer dailyLimit = row.get("gift_pass_daily_limit", Integer.class);
+            giftImagePass = new GiftImagePass(
+                    giftPassId,
+                    row.get("gift_pass_name", String.class),
+                    row.get("gift_pass_description", String.class),
+                    durationDays == null ? 0 : durationDays,
+                    dailyLimit == null ? 0 : dailyLimit,
+                    parseAllowedModels(row.get("gift_pass_allowed_models", String.class)),
+                    row.get("gift_pass_max_resolution", String.class));
+        }
+        return new Product(
+                row.get("id", Long.class),
+                row.get("credits", BigDecimal.class),
+                bonusCredits == null ? BigDecimal.ZERO : bonusCredits,
+                row.get("price_amount", BigDecimal.class),
+                sortOrder == null ? 0 : sortOrder,
+                Boolean.TRUE.equals(row.get("enabled", Boolean.class)),
+                row.get("gift_image_pass_product_id", Long.class),
+                giftImagePass);
+    }
+
+    /**
+     * 解析畅享卡适用图片模型 JSON 数组。
+     *
+     * @param raw String JSON 数组文本
+     * @return List<String> 去重后的模型标识列表
+     */
+    private static List<String> parseAllowedModels(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        List<String> parsed = JSON.parseArray(raw, String.class);
+        if (parsed == null || parsed.isEmpty()) {
+            return List.of();
+        }
+        return parsed.stream().filter(item -> item != null && !item.isBlank()).map(String::trim).distinct().toList();
     }
 
     /**
@@ -683,8 +840,20 @@ public class CreditPurchaseRepository {
                 row.get("product_name", String.class));
     }
 
+    /** 随积分商品附赠的生图畅享卡信息。 */
+    public record GiftImagePass(Long id, String name, String description, int durationDays, int dailyLimit,
+                                List<String> allowedModels, String maxResolution) {
+    }
+
     /** 积分商品。 */
-    public record Product(Long id, BigDecimal credits, BigDecimal bonusCredits, BigDecimal priceAmount, int sortOrder, boolean enabled) {
+    public record Product(Long id, BigDecimal credits, BigDecimal bonusCredits, BigDecimal priceAmount, int sortOrder,
+                          boolean enabled, Long giftImagePassProductId, GiftImagePass giftImagePass) {
+        /** 兼容不包含附赠畅享卡字段的六参数构造器。 */
+        public Product(Long id, BigDecimal credits, BigDecimal bonusCredits, BigDecimal priceAmount, int sortOrder,
+                       boolean enabled) {
+            this(id, credits, bonusCredits, priceAmount, sortOrder, enabled, null, null);
+        }
+
         /**
          * 计算商品实际到账积分。
          *
@@ -708,9 +877,14 @@ public class CreditPurchaseRepository {
                     expiresAt, paidAt, createdAt, firstPurchaseBonusCredits, baseCredits, "credit", null, null);
         }
 
-        /** 是否为生图畅享卡订单。 */
+        /** 是否为生图畅享卡直购订单。 */
         public boolean isImagePassOrder() {
             return "image_pass".equals(productType);
+        }
+
+        /** 是否为携带附赠生图畅享卡的积分订单。 */
+        public boolean hasGiftImagePass() {
+            return !isImagePassOrder() && imagePassProductId != null;
         }
     }
 }

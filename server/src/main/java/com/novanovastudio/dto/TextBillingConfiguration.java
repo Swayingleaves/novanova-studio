@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 文本模型按 Token 计费及故事知识库切批容量可选配置。
@@ -20,6 +21,7 @@ import java.util.List;
  * @param offPeakPricing               可选的高级分时段计费配置（默认关闭；开启后命中高峰星期与时段按基准单价，其余按空闲单价）
  * @param maxContextWindowTokens       可选的文本模型最大上下文窗口 Token 数（1K = 1,000）
  * @param inputLengthTiers             可选的按完整输入长度阶梯定价配置（按 minInputTokens 升序，inputTokens > minInputTokens 时全量命中）
+ * @param textProtocol                 可选的文本模型请求协议（chatCompletions / responses，为空时默认 chatCompletions）
  * @author   zhenglin.cn.cq@gmail.com
  * @date     2026-12-07 09:50
  */
@@ -35,8 +37,48 @@ public record TextBillingConfiguration(
         StoryBibleDtos.QuickConfiguration storyBibleCapacity,
         OffPeakPricing offPeakPricing,
         Integer maxContextWindowTokens,
-        List<InputLengthTier> inputLengthTiers
+        List<InputLengthTier> inputLengthTiers,
+        String textProtocol
 ) {
+
+    /** 文本请求协议：OpenAI Chat Completions（/chat/completions）。 */
+    public static final String TEXT_PROTOCOL_CHAT_COMPLETIONS = "chatCompletions";
+
+    /** 文本请求协议：OpenAI Responses API（/responses）。 */
+    public static final String TEXT_PROTOCOL_RESPONSES = "responses";
+
+    /** 受支持的文本请求协议集合。 */
+    public static final Set<String> SUPPORTED_TEXT_PROTOCOLS = Set.of(
+            TEXT_PROTOCOL_CHAT_COMPLETIONS,
+            TEXT_PROTOCOL_RESPONSES);
+
+    /**
+     * 兼容不包含文本请求协议的八参数构造器。
+     */
+    public TextBillingConfiguration(
+            BigDecimal inputCreditsPerMillion,
+            BigDecimal outputCreditsPerMillion,
+            BigDecimal cachedInputCreditsPerMillion,
+            BigDecimal cacheWriteCreditsPerMillion,
+            StoryBibleDtos.QuickConfiguration storyBibleCapacity,
+            OffPeakPricing offPeakPricing,
+            Integer maxContextWindowTokens,
+            List<InputLengthTier> inputLengthTiers
+    ) {
+        this(inputCreditsPerMillion, outputCreditsPerMillion, cachedInputCreditsPerMillion, cacheWriteCreditsPerMillion,
+                storyBibleCapacity, offPeakPricing, maxContextWindowTokens, inputLengthTiers, null);
+    }
+
+    /**
+     * 返回生效的文本请求协议；未配置或非 responses 时默认返回 {@code chatCompletions}。
+     *
+     * @return String 生效协议（chatCompletions / responses）
+     */
+    public String effectiveTextProtocol() {
+        return TEXT_PROTOCOL_RESPONSES.equalsIgnoreCase(textProtocol == null ? null : textProtocol.trim())
+                ? TEXT_PROTOCOL_RESPONSES
+                : TEXT_PROTOCOL_CHAT_COMPLETIONS;
+    }
 
     /**
      * 兼容不包含缓存写入、分时段、最大上下文与阶梯定价的四参数构造器。
@@ -482,7 +524,7 @@ public record TextBillingConfiguration(
      * @return TextBillingConfiguration 免费配置
      */
     public static TextBillingConfiguration zero() {
-        return new TextBillingConfiguration(BigDecimal.ZERO, BigDecimal.ZERO, null, null, null, null, null, null);
+        return new TextBillingConfiguration(BigDecimal.ZERO, BigDecimal.ZERO, null, null, null, null, null, null, null);
     }
 
     /**
