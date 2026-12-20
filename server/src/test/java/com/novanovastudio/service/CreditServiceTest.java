@@ -119,9 +119,13 @@ class CreditServiceTest {
                         && response.records().size() == 2
                         && response.records().getFirst().userId() == 8L
                         && response.records().getFirst().nickname().equals("创作者")
+                        && "渠道A".equals(response.records().getFirst().channelName())
+                        && "渠道A".equals(com.alibaba.fastjson2.JSON.parseObject(
+                                com.alibaba.fastjson2.JSON.toJSONString(response.records().getFirst())).getString("channelName"))
                         && "comicDrama".equals(response.records().getFirst().generationSource())
                         && response.records().get(1).userId() == 9L
                         && response.records().get(1).email().equals("another@example.com")
+                        && response.records().get(1).channelName() == null
                         && response.records().get(1).generationSource() == null)
                 .verifyComplete();
     }
