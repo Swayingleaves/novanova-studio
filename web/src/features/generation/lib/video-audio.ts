@@ -29,6 +29,10 @@ export function videoAudioOutput(apiFormat: string, model: string): VideoAudioOu
         case "evolink":
         case "newapi":
             return name.includes("seedance") ? seedanceAudioOutput(name) : alwaysAudible(name) ? "always" : "unknown";
+        case "imagineart":
+            // Only seedance-2.0-references declares generate_audio in the
+            // ImagineArt catalog; no switch is offered, model default applies.
+            return "unknown";
         case "openai":
             return alwaysAudible(name) ? "always" : "unknown";
         default:

@@ -93,6 +93,9 @@ public final class VideoAudioSupport {
             case "seedance" -> seedanceOutput(name);
             case "dashscope" -> dashScopeOutput(name);
             case "evolink", "newapi" -> name.contains("seedance") ? seedanceOutput(name) : alwaysAudible(name) ? ALWAYS : UNKNOWN;
+            // ImagineArt目录里只有seedance-2.0-references声明generate_audio，
+            // 基础与首尾帧变体没有这个字段，界面上不提供开关，按模型默认。
+            case "imagineart" -> UNKNOWN;
             case "openai" -> alwaysAudible(name) ? ALWAYS : UNKNOWN;
             default -> UNKNOWN;
         };
