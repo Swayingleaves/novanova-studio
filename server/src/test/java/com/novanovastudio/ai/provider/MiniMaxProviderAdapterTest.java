@@ -204,6 +204,28 @@ class MiniMaxProviderAdapterTest {
     }
 
     /**
+     * 业务角色 subject 应归一为 reference_image，且首帧与参考图混用时统一降级为 reference_image。
+     */
+    @Test
+    void shouldNormalizeSubjectAndAvoidMixingFrameWithReferenceRoles() {
+        Map<String, Object> settings = Map.of("size", "9:16", "resolution", "768p", "seconds", "5");
+
+        JSONObject subjects = toJsonObject(MiniMaxProviderAdapter.buildRequestPayload(
+                "MiniMax-H3", "漫剧", settings,
+                List.of("a.png", "b.png"), List.of(),
+                "image-to-video", List.of("subject", "subject"), List.of()));
+        Assertions.assertEquals("reference_image", subjects.getJSONArray("content").getJSONObject(1).getString("role"));
+        Assertions.assertEquals("reference_image", subjects.getJSONArray("content").getJSONObject(2).getString("role"));
+
+        JSONObject mixed = toJsonObject(MiniMaxProviderAdapter.buildRequestPayload(
+                "MiniMax-H3", "分镜加资产", settings,
+                List.of("first.png", "asset.png"), List.of(),
+                "image-to-video", List.of("first_frame", "subject"), List.of()));
+        Assertions.assertEquals("reference_image", mixed.getJSONArray("content").getJSONObject(1).getString("role"));
+        Assertions.assertEquals("reference_image", mixed.getJSONArray("content").getJSONObject(2).getString("role"));
+    }
+
+    /**
      * 非法模型、比例、分辨率、时长或纯文生自适应比例必须明确失败。
      *
      * @return void 无返回值

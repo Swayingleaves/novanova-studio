@@ -143,6 +143,28 @@ class SeedanceProviderAdapterTest {
     }
 
     /**
+     * 业务角色 subject 应归一为 reference_image，且首帧与参考图混用时统一降级为 reference_image。
+     */
+    @Test
+    void shouldNormalizeSubjectAndAvoidMixingFrameWithReferenceRoles() {
+        Map<String, Object> settings = Map.of("size", "9:16", "resolution", "720p", "seconds", "5");
+
+        JSONObject subjects = toJsonObject(SeedanceProviderAdapter.buildRequestPayload(
+                "doubao-seedance-2-5-260628", "漫剧", settings,
+                List.of("a.png", "b.png"), List.of(), List.of(),
+                "image-to-video", List.of("subject", "subject"), null));
+        Assertions.assertEquals("reference_image", subjects.getJSONArray("content").getJSONObject(1).getString("role"));
+        Assertions.assertEquals("reference_image", subjects.getJSONArray("content").getJSONObject(2).getString("role"));
+
+        JSONObject mixed = toJsonObject(SeedanceProviderAdapter.buildRequestPayload(
+                "doubao-seedance-2-5-260628", "分镜加资产", settings,
+                List.of("first.png", "asset.png"), List.of(), List.of(),
+                "image-to-video", List.of("first_frame", "subject"), null));
+        Assertions.assertEquals("reference_image", mixed.getJSONArray("content").getJSONObject(1).getString("role"));
+        Assertions.assertEquals("reference_image", mixed.getJSONArray("content").getJSONObject(2).getString("role"));
+    }
+
+    /**
      * 将请求映射转换为便于断言的Fastjson2对象。
      *
      * @param value Map<String, Object> 请求映射

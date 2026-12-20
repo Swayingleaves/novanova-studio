@@ -153,6 +153,54 @@ class NanaProviderAdapterTest {
     }
 
     /**
+     * 漫剧业务角色 subject 应归一为 reference_image，且 Seedance 首帧与参考素材混用时统一降级为 reference_image。
+     */
+    @Test
+    void shouldNormalizeSubjectAndAvoidMixingFrameWithReferenceRolesForSeedance() {
+        Map<String, Object> settings = Map.of("size", "9:16", "resolution", "480p", "seconds", "7");
+        String model = "doubao-seedance-2-5";
+
+        JSONObject fiveSubjects = toJsonObject(NanaProviderAdapter.buildSeedancePayload(
+                model, "漫剧镜头", settings,
+                List.of("1.png", "2.png", "3.png", "4.png", "5.png"), List.of(), List.of(),
+                "image-to-video", List.of("subject", "subject", "subject", "subject", "subject"), null));
+        for (int index = 1; index <= 5; index++) {
+            Assertions.assertEquals("reference_image", fiveSubjects.getJSONArray("content").getJSONObject(index).getString("role"));
+        }
+
+        JSONObject mixedStoryboardAndAssets = toJsonObject(NanaProviderAdapter.buildSeedancePayload(
+                model, "分镜加资产", settings,
+                List.of("storyboard.png", "char.png", "scene.png"), List.of(), List.of(),
+                "image-to-video", List.of("first_frame", "subject", "subject"), null));
+        for (int index = 1; index <= 3; index++) {
+            Assertions.assertEquals("reference_image", mixedStoryboardAndAssets.getJSONArray("content").getJSONObject(index).getString("role"));
+        }
+
+        JSONObject multiImageEmptyRoles = toJsonObject(NanaProviderAdapter.buildSeedancePayload(
+                model, "多图无角色", settings,
+                List.of("a.png", "b.png"), List.of(), List.of(),
+                "image-to-video", List.of(), null));
+        for (int index = 1; index <= 2; index++) {
+            Assertions.assertEquals("reference_image", multiImageEmptyRoles.getJSONArray("content").getJSONObject(index).getString("role"));
+        }
+
+        JSONObject frameWithVideo = toJsonObject(NanaProviderAdapter.buildSeedancePayload(
+                model, "首帧加视频", settings,
+                List.of("first.png"), List.of("ref.mp4"), List.of(),
+                "reference-to-video", List.of("first_frame"), null));
+        Assertions.assertEquals("reference_image", frameWithVideo.getJSONArray("content").getJSONObject(1).getString("role"));
+        Assertions.assertEquals("reference_video", frameWithVideo.getJSONArray("content").getJSONObject(2).getString("role"));
+
+        JSONObject wanSubjects = toJsonObject(NanaProviderAdapter.buildWanPayload(
+                "wan3.0-video", "漫剧参考", settings,
+                List.of("a.png", "b.png"), List.of(), List.of(),
+                "image-to-video", List.of("subject", "subject")));
+        JSONArray wanMedia = wanSubjects.getJSONObject("input").getJSONArray("media");
+        Assertions.assertEquals("reference_image", wanMedia.getJSONObject(0).getString("type"));
+        Assertions.assertEquals("reference_image", wanMedia.getJSONObject(1).getString("type"));
+    }
+
+    /**
      * Seedance 完成响应应从 content.video_url 读取视频地址。
      *
      * @return void 无返回值

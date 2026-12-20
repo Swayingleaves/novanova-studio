@@ -602,9 +602,11 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         String mode = VideoGenerationMode.defaultIfBlank(videoGenerationMode);
         List<Map<String, Object>> content = new ArrayList<>();
         content.add(Map.of("type", "text", "text", referenceAwarePrompt(prompt, imageUrls.size(), videoUrls.size(), audioUrls.size())));
+        List<String> resolvedImageRoles = VideoGenerationMode.resolveNonMixedImageRoles(
+                imageRoles, imageUrls.size(), mode, !videoUrls.isEmpty() || !audioUrls.isEmpty());
         for (int index = 0; index < imageUrls.size(); index++) {
             content.add(Map.of("type", "image_url", "image_url", Map.of("url", imageUrls.get(index)),
-                    "role", VideoGenerationMode.imageRole(imageRoles, index, mode)));
+                    "role", resolvedImageRoles.get(index)));
         }
         for (String videoUrl : videoUrls) {
             content.add(Map.of("type", "video_url", "video_url", Map.of("url", videoUrl), "role", "reference_video"));
@@ -615,7 +617,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", model);
         payload.put("content", content);
-        boolean adaptiveRequired = SeedanceFrameSupport.requiresAdaptiveRatio(model, true, mode, imageRoles);
+        boolean adaptiveRequired = SeedanceFrameSupport.requiresAdaptiveRatio(model, true, mode, resolvedImageRoles);
         if (!adaptiveRequired) payload.put("ratio", normalizeAspectRatio(AiTaskParameterReader.parameterText(parameters, "size", "adaptive")));
         payload.put("resolution", normalizeSeedanceResolution(AiTaskParameterReader.parameterText(parameters, "resolution", "720p")));
         payload.put("duration", normalizeDuration(parameters, 1, 15, 5));
