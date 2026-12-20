@@ -385,6 +385,18 @@ export type ServerChannel = {
     apiFormat: ApiCallFormat;
     models: string[];
     modelGroups?: Record<string, string[]>;
+    creditsPerYuan?: number | string | null;
+    priceMultiplier?: number | string | null;
+    priceRoundingMode?: "ceil" | "round" | "none" | null;
+    priceRoundingScale?: number | null;
+    autoSyncEnabled?: boolean | null;
+    syncIntervalMinutes?: number | null;
+    catalogVersion?: string | null;
+    pendingCatalogVersion?: string | null;
+    catalogSnapshot?: string | null;
+    lastSyncedAt?: string | null;
+    lastSyncStatus?: "idle" | "success" | "failed" | null;
+    lastSyncError?: string | null;
 };
 
 /** 渠道列表响应 */
@@ -395,6 +407,26 @@ export type ServerChannelList = {
 export type ServerChannelModelList = {
     models: string[];
     modelGroups?: Record<string, string[]>;
+    catalogVersion?: string | null;
+    catalogSnapshot?: string | null;
+};
+
+export type SyncOfficialChannelResponse = {
+    channelId: string;
+    catalogVersion: string | null;
+    pendingCatalogVersion: string | null;
+    updated: boolean;
+    modelCount: number;
+    updatedModels: number;
+    disabledModels: number;
+    alertModels: number;
+    status: "success" | "failed" | string;
+    error: string | null;
+};
+
+export type EnableOfficialFollowResponse = {
+    updatedCount: number;
+    modelConfigs: ServerModelConfig[];
 };
 
 /** 平台 OAuth 渠道配置，配置由管理后台维护，替代 .env 中的固定配置。 */
@@ -541,6 +573,9 @@ export type ServerModelConfig = {
     isCustomModel: boolean;
     customModelConfig: Record<string, CustomModelGroupConfig>;
     successRateStats?: ModelSuccessRateStats | null;
+    followOfficialSync?: boolean;
+    officialSyncStatus?: "synced" | "unavailable" | "removed" | "manual";
+    officialSyncedAt?: string | null;
 };
 
 export type CreditSettings = {
@@ -1978,6 +2013,21 @@ export function deleteChannel(channelId: string) {
     return serverPost("/config/channel/deleteChannel", { channelId });
 }
 
+export function syncOfficialChannelCatalog(channelId: string, applyUpdates = true) {
+    return serverPost<SyncOfficialChannelResponse>("/config/channel/syncOfficialCatalog", {
+        channelId,
+        applyUpdates,
+    });
+}
+
+export function enableOfficialModelFollow(params: {
+    modelConfigIds?: string[];
+    channelId?: string;
+    follow?: boolean;
+}) {
+    return serverPost<EnableOfficialFollowResponse>("/config/model/enableOfficialFollow", params);
+}
+
 export function listModelConfigs() {
     return serverGet<{ modelConfigs: ServerModelConfig[] }>("/config/model/listModelConfigs");
 }
@@ -2010,6 +2060,7 @@ export function updateModelConfig(
         | "description"
         | "isCustomModel"
         | "customModelConfig"
+        | "followOfficialSync"
     >,
 ) {
     return serverPost<ServerModelConfig>("/config/model/updateModelConfig", config);

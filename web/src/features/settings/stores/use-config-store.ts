@@ -142,6 +142,18 @@ export type ModelChannel = {
     apiFormat: ApiCallFormat;
     models: string[];
     modelGroups?: Record<string, string[]>;
+    creditsPerYuan?: number | string | null;
+    priceMultiplier?: number | string | null;
+    priceRoundingMode?: "ceil" | "round" | "none" | null;
+    priceRoundingScale?: number | null;
+    autoSyncEnabled?: boolean | null;
+    syncIntervalMinutes?: number | null;
+    catalogVersion?: string | null;
+    pendingCatalogVersion?: string | null;
+    catalogSnapshot?: string | null;
+    lastSyncedAt?: string | null;
+    lastSyncStatus?: "idle" | "success" | "failed" | null;
+    lastSyncError?: string | null;
 };
 
 export type AiConfig = {

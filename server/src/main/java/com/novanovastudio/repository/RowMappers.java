@@ -142,6 +142,18 @@ public final class RowMappers {
         record.setApiFormat(row.get("api_format", String.class));
         record.setModels(jsonText(row, "models"));
         record.setModelGroups(jsonText(row, "model_groups"));
+        record.setCreditsPerYuan(optionalColumn(row, "credits_per_yuan", BigDecimal.class));
+        record.setPriceMultiplier(optionalColumn(row, "price_multiplier", BigDecimal.class));
+        record.setPriceRoundingMode(optionalColumn(row, "price_rounding_mode", String.class));
+        record.setPriceRoundingScale(optionalColumn(row, "price_rounding_scale", Integer.class));
+        record.setAutoSyncEnabled(optionalColumn(row, "auto_sync_enabled", Boolean.class));
+        record.setSyncIntervalMinutes(optionalColumn(row, "sync_interval_minutes", Integer.class));
+        record.setCatalogVersion(optionalColumn(row, "catalog_version", String.class));
+        record.setPendingCatalogVersion(optionalColumn(row, "pending_catalog_version", String.class));
+        record.setCatalogSnapshot(optionalColumn(row, "catalog_snapshot", String.class));
+        record.setLastSyncedAt(optionalColumn(row, "last_synced_at", OffsetDateTime.class));
+        record.setLastSyncStatus(optionalColumn(row, "last_sync_status", String.class));
+        record.setLastSyncError(optionalColumn(row, "last_sync_error", String.class));
         record.setSortOrder(row.get("sort_order", Integer.class));
         record.setStatus(row.get("status", Integer.class));
         record.setCreatedAt(row.get("created_at", OffsetDateTime.class));
@@ -184,9 +196,20 @@ public final class RowMappers {
         record.setDescription(row.get("description", String.class));
         record.setIsCustomModel(row.get("is_custom_model", Boolean.class));
         record.setCustomModelConfig(row.get("custom_model_config", String.class));
+        record.setFollowOfficialSync(optionalColumn(row, "follow_official_sync", Boolean.class));
+        record.setOfficialSyncStatus(optionalColumn(row, "official_sync_status", String.class));
+        record.setOfficialSyncedAt(optionalColumn(row, "official_synced_at", OffsetDateTime.class));
         record.setCreatedAt(row.get("created_at", OffsetDateTime.class));
         record.setUpdatedAt(row.get("updated_at", OffsetDateTime.class));
         return record;
+    }
+
+    private static <T> T optionalColumn(Row row, String column, Class<T> type) {
+        try {
+            return row.get(column, type);
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
     }
 
     /**

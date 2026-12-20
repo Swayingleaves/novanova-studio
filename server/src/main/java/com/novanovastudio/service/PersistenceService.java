@@ -156,6 +156,10 @@ public class PersistenceService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ModelSuccessRateService modelSuccessRateService;
 
+    /** 官方中转站目录与价格同步服务。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private NanaCatalogSyncService nanaCatalogSyncService;
+
     /** 当前用户提供器 */
     private final CurrentUserProvider currentUserProvider;
 
@@ -190,7 +194,7 @@ public class PersistenceService {
     /** 创建全站渠道。 */
     public Mono<AiTaskDtos.AiChannelConfig> createChannel(PersistenceDtos.ChannelMutationRequest request) {
         return encryptSecret(request.apiKey()).flatMap(encrypted -> {
-            PersistenceRecords.UserAiChannelRecord record = channelRecord(firstNonEmpty(request.id(), UUID.randomUUID().toString()), request, encrypted);
+            PersistenceRecords.UserAiChannelRecord record = channelRecord(firstNonEmpty(request.id(), UUID.randomUUID().toString()), request, encrypted, null);
             return repository.createPlatformAiChannel(record).thenReturn(channelDto(record, request.apiKey()));
         });
     }
@@ -202,9 +206,64 @@ public class PersistenceService {
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.channelNotFound"))))
                 .flatMap(existing -> (StringUtils.hasText(request.apiKey()) ? encryptSecret(request.apiKey()) : Mono.just(existing.getApiKeyEncrypted()))
                         .flatMap(encrypted -> {
-                            PersistenceRecords.UserAiChannelRecord record = channelRecord(request.id(), request, encrypted);
-                            return repository.updatePlatformAiChannel(record).then(decryptSecret(encrypted)).map(apiKey -> channelDto(record, apiKey));
+                            PersistenceRecords.UserAiChannelRecord record = channelRecord(request.id(), request, encrypted, existing);
+                            boolean recalc = "nana".equalsIgnoreCase(record.getApiFormat())
+                                    && nanaCatalogSyncService != null
+                                    && NanaCatalogSyncService.pricingRuleChanged(existing, record);
+                            Mono<Void> recalcMono = recalc
+                                    ? nanaCatalogSyncService.recalculateChannelModelsFromSnapshot(record).then()
+                                    : Mono.empty();
+                            return repository.updatePlatformAiChannel(record)
+                                    .then(recalcMono)
+                                    .then(decryptSecret(encrypted))
+                                    .map(apiKey -> channelDto(record, apiKey));
                         }))));
+    }
+
+    /**
+     * 手动触发官方渠道目录同步（校验团队空间归属）。
+     *
+     * @param request SyncOfficialChannelRequest 同步请求
+     * @return Mono<SyncOfficialChannelResponse> 同步统计结果
+     */
+    public Mono<PersistenceDtos.SyncOfficialChannelResponse> syncOfficialChannel(
+            PersistenceDtos.SyncOfficialChannelRequest request) {
+        if (nanaCatalogSyncService == null) {
+            return Mono.error(new BusinessException(ErrorCode.SYSTEM_ERROR, "官方目录同步服务未就绪"));
+        }
+        return requireResourceOwner("channel", request.channelId())
+                .then(Mono.defer(() -> nanaCatalogSyncService.syncChannel(
+                        request.channelId(), !Boolean.FALSE.equals(request.applyUpdates()))));
+    }
+
+    /**
+     * 批量开启或关闭模型跟随官方更新（校验团队空间归属）。
+     *
+     * @param request EnableOfficialFollowRequest 请求参数
+     * @return Mono<EnableOfficialFollowResponse> 更新后的模型配置列表
+     */
+    public Mono<PersistenceDtos.EnableOfficialFollowResponse> enableOfficialFollow(
+            PersistenceDtos.EnableOfficialFollowRequest request) {
+        if (nanaCatalogSyncService == null) {
+            return Mono.error(new BusinessException(ErrorCode.SYSTEM_ERROR, "官方目录同步服务未就绪"));
+        }
+        boolean follow = !Boolean.FALSE.equals(request.follow());
+        Mono<Void> authCheck;
+        if (request.modelConfigIds() != null && !request.modelConfigIds().isEmpty()) {
+            authCheck = reactor.core.publisher.Flux.fromIterable(request.modelConfigIds())
+                    .filter(StringUtils::hasText)
+                    .concatMap(id -> requireResourceOwner("model", id.trim()))
+                    .then();
+        } else if (StringUtils.hasText(request.channelId())) {
+            authCheck = requireResourceOwner("channel", request.channelId().trim());
+        } else {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, "请指定模型或渠道"));
+        }
+        return authCheck
+                .then(Mono.defer(() -> nanaCatalogSyncService.setOfficialFollow(request.modelConfigIds(), request.channelId(), follow)))
+                .map(records -> new PersistenceDtos.EnableOfficialFollowResponse(
+                        records.size(),
+                        records.stream().map(this::modelConfigDto).toList()));
     }
 
     /**
@@ -339,6 +398,27 @@ public class PersistenceService {
                     record.setDisplayName(normalizeDisplayName(request.displayName(), request.modelName()));
                     record.setModelIcon(normalizeModelIcon(request.modelIcon()));
                     record.setDescription(normalizeModelDescription(request.description()));
+                    boolean isOfficialChannel = "nana".equalsIgnoreCase(channel.getApiFormat());
+                    boolean followOfficialSync = request.followOfficialSync() != null
+                            ? Boolean.TRUE.equals(request.followOfficialSync())
+                            : isOfficialChannel;
+                    record.setFollowOfficialSync(followOfficialSync);
+                    record.setOfficialSyncStatus(followOfficialSync ? "synced" : "manual");
+                    record.setOfficialSyncedAt(followOfficialSync ? java.time.OffsetDateTime.now() : null);
+                    // 官方渠道新增模型若前端未传分档计费且本地已有快照，兜底按快照补全完整参数与价格。
+                    if (isOfficialChannel && followOfficialSync
+                            && videoBillingConfiguration == null && imageBillingConfiguration == null
+                            && textBillingConfiguration == null
+                            && StringUtils.hasText(channel.getCatalogSnapshot())) {
+                        com.novanovastudio.dto.NanaCatalogDtos.CatalogResponse catalog = NanaCatalogSyncService.parseSnapshot(channel.getCatalogSnapshot());
+                        if (catalog != null && catalog.data() != null) {
+                            catalog.data().stream()
+                                    .filter(item -> item != null && request.modelName().equals(item.id()))
+                                    .findFirst()
+                                    .ifPresent(item -> NanaCatalogSyncService.applyCatalogItemToRecord(
+                                            record, item, NanaCatalogSyncService.pricingRuleOf(channel), true));
+                        }
+                    }
                     Mono<Void> release = capabilities.contains(VideoGenerationMode.DEEP_MOTION_CAPTURE)
                             ? repository.releasePreviousMotionCaptureModel(record.getModelConfigId()) : Mono.empty();
                     return release.then(repository.createPlatformAiModelConfig(record))
@@ -411,6 +491,14 @@ public class PersistenceService {
                     record.setDisplayName(normalizeDisplayName(request.displayName(), record.getModelName()));
                     record.setModelIcon(normalizeModelIcon(request.modelIcon()));
                     record.setDescription(normalizeModelDescription(request.description()));
+                    if (request.followOfficialSync() != null) {
+                        record.setFollowOfficialSync(request.followOfficialSync());
+                        if (!request.followOfficialSync()) {
+                            record.setOfficialSyncStatus("manual");
+                        } else if ("manual".equals(record.getOfficialSyncStatus())) {
+                            record.setOfficialSyncStatus("synced");
+                        }
+                    }
                     PersistenceDtos.ModelConfig modelConfig = modelConfigDto(record);
                     Mono<Void> release = capabilities.contains(VideoGenerationMode.DEEP_MOTION_CAPTURE)
                             ? repository.releasePreviousMotionCaptureModel(record.getModelConfigId()) : Mono.empty();
@@ -452,7 +540,11 @@ public class PersistenceService {
     }
 
     /** 构建渠道记录。 */
-    private PersistenceRecords.UserAiChannelRecord channelRecord(String channelId, PersistenceDtos.ChannelMutationRequest request, String encryptedApiKey) {
+    private PersistenceRecords.UserAiChannelRecord channelRecord(
+            String channelId,
+            PersistenceDtos.ChannelMutationRequest request,
+            String encryptedApiKey,
+            PersistenceRecords.UserAiChannelRecord existing) {
         PersistenceRecords.UserAiChannelRecord record = new PersistenceRecords.UserAiChannelRecord();
         record.setChannelId(channelId); record.setName(request.name().trim());
         record.setBaseUrl(firstNonEmpty(request.baseUrl())); record.setApiKeyEncrypted(encryptedApiKey);
@@ -460,13 +552,72 @@ public class PersistenceService {
         record.setModels(JSON.toJSONString(request.models() == null ? List.of() : request.models()));
         record.setModelGroups(JSON.toJSONString(normalizeModelGroups(request.modelGroups())));
         record.setSortOrder(request.sortOrder() == null ? 0 : request.sortOrder()); record.setStatus(1);
+        record.setCreditsPerYuan(request.creditsPerYuan() != null
+                ? request.creditsPerYuan()
+                : (existing != null && existing.getCreditsPerYuan() != null
+                        ? existing.getCreditsPerYuan() : NanaCatalogSyncService.DEFAULT_CREDITS_PER_YUAN));
+        record.setPriceMultiplier(request.priceMultiplier() != null
+                ? request.priceMultiplier()
+                : (existing != null && existing.getPriceMultiplier() != null
+                        ? existing.getPriceMultiplier() : NanaCatalogSyncService.DEFAULT_PRICE_MULTIPLIER));
+        String roundingMode = StringUtils.hasText(request.priceRoundingMode())
+                ? request.priceRoundingMode().trim().toLowerCase(java.util.Locale.ROOT)
+                : (existing != null && StringUtils.hasText(existing.getPriceRoundingMode())
+                        ? existing.getPriceRoundingMode() : NanaCatalogSyncService.DEFAULT_ROUNDING_MODE);
+        if (!java.util.Set.of("ceil", "round", "none").contains(roundingMode)) {
+            roundingMode = NanaCatalogSyncService.DEFAULT_ROUNDING_MODE;
+        }
+        record.setPriceRoundingMode(roundingMode);
+        int roundingScale = request.priceRoundingScale() != null
+                ? request.priceRoundingScale()
+                : (existing != null && existing.getPriceRoundingScale() != null
+                        ? existing.getPriceRoundingScale() : NanaCatalogSyncService.DEFAULT_ROUNDING_SCALE);
+        record.setPriceRoundingScale(Math.max(0, Math.min(6, roundingScale)));
+        record.setAutoSyncEnabled(request.autoSyncEnabled() != null
+                ? request.autoSyncEnabled()
+                : (existing == null || existing.getAutoSyncEnabled() == null || Boolean.TRUE.equals(existing.getAutoSyncEnabled())));
+        int syncInterval = request.syncIntervalMinutes() != null
+                ? request.syncIntervalMinutes()
+                : (existing != null && existing.getSyncIntervalMinutes() != null
+                        ? existing.getSyncIntervalMinutes() : NanaCatalogSyncService.DEFAULT_SYNC_INTERVAL_MINUTES);
+        record.setSyncIntervalMinutes(Math.max(1, syncInterval));
+        if (StringUtils.hasText(request.catalogSnapshot())) {
+            record.setCatalogSnapshot(request.catalogSnapshot());
+            record.setCatalogVersion(firstNonEmpty(request.catalogVersion(), existing == null ? null : existing.getCatalogVersion()));
+            record.setPendingCatalogVersion(null);
+            record.setLastSyncedAt(java.time.OffsetDateTime.now());
+            record.setLastSyncStatus("success");
+            record.setLastSyncError(null);
+        } else if (existing != null) {
+            record.setCatalogSnapshot(existing.getCatalogSnapshot());
+            record.setCatalogVersion(existing.getCatalogVersion());
+            record.setPendingCatalogVersion(existing.getPendingCatalogVersion());
+            record.setLastSyncedAt(existing.getLastSyncedAt());
+            record.setLastSyncStatus(existing.getLastSyncStatus() == null ? "idle" : existing.getLastSyncStatus());
+            record.setLastSyncError(existing.getLastSyncError());
+        } else {
+            record.setLastSyncStatus("idle");
+        }
         return record;
     }
 
     /** 构建渠道响应。 */
     private AiTaskDtos.AiChannelConfig channelDto(PersistenceRecords.UserAiChannelRecord record, String apiKey) {
-        return new AiTaskDtos.AiChannelConfig(record.getChannelId(), record.getName(), record.getBaseUrl(), apiKey,
-                record.getApiFormat(), parseStringList(record.getModels()), parseModelGroups(record.getModelGroups()));
+        return new AiTaskDtos.AiChannelConfig(
+                record.getChannelId(), record.getName(), record.getBaseUrl(), apiKey,
+                record.getApiFormat(), parseStringList(record.getModels()), parseModelGroups(record.getModelGroups()),
+                record.getCreditsPerYuan() == null ? NanaCatalogSyncService.DEFAULT_CREDITS_PER_YUAN : record.getCreditsPerYuan(),
+                record.getPriceMultiplier() == null ? NanaCatalogSyncService.DEFAULT_PRICE_MULTIPLIER : record.getPriceMultiplier(),
+                StringUtils.hasText(record.getPriceRoundingMode()) ? record.getPriceRoundingMode() : NanaCatalogSyncService.DEFAULT_ROUNDING_MODE,
+                record.getPriceRoundingScale() == null ? NanaCatalogSyncService.DEFAULT_ROUNDING_SCALE : record.getPriceRoundingScale(),
+                record.getAutoSyncEnabled() == null || Boolean.TRUE.equals(record.getAutoSyncEnabled()),
+                record.getSyncIntervalMinutes() == null ? NanaCatalogSyncService.DEFAULT_SYNC_INTERVAL_MINUTES : record.getSyncIntervalMinutes(),
+                record.getCatalogVersion(),
+                record.getPendingCatalogVersion(),
+                record.getCatalogSnapshot(),
+                record.getLastSyncedAt() == null ? null : record.getLastSyncedAt().toString(),
+                record.getLastSyncStatus() == null ? "idle" : record.getLastSyncStatus(),
+                record.getLastSyncError());
     }
 
     /**
@@ -573,7 +724,10 @@ public class PersistenceService {
                 record.getEnabled() == null || Boolean.TRUE.equals(record.getEnabled()),
                 record.getDescription(),
                 successRateStats,
-                "text".equals(record.getModelType()) ? parseTextBillingConfiguration(record.getTextBillingConfiguration()) : null);
+                "text".equals(record.getModelType()) ? parseTextBillingConfiguration(record.getTextBillingConfiguration()) : null,
+                Boolean.TRUE.equals(record.getFollowOfficialSync()),
+                StringUtils.hasText(record.getOfficialSyncStatus()) ? record.getOfficialSyncStatus() : "manual",
+                record.getOfficialSyncedAt() == null ? null : record.getOfficialSyncedAt().toString());
     }
 
     /**

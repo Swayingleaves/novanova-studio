@@ -1189,6 +1189,26 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 
 拉取渠道模型列表（`POST /api/v1/config/channel/refreshChannelModels`）时同步解析各模型的 `groups` 数组并随渠道保存。`nana` 官方中转站视频任务优先按模型所属 `groups` 路由协议：`doubao-gz` 走官转 Seedance 通道、`seedance-cheap` 走 `/v1/videos` JSON 通道；未命中专用协议时回退为 OpenAI 兼容视频协议兜底。
 
+## 官方渠道目录自动同步字段
+
+| 表 | 字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `platform_ai_channels` | `credits_per_yuan` | `NUMERIC(18, 6)` | 每 1 元人民币换算积分数量，默认 `100` |
+| `platform_ai_channels` | `price_multiplier` | `NUMERIC(18, 6)` | 加价倍率，默认 `1` |
+| `platform_ai_channels` | `price_rounding_mode` | `VARCHAR(16)` | 取整方式：`ceil` / `round` / `none`，默认 `round` |
+| `platform_ai_channels` | `price_rounding_scale` | `INTEGER` | 保留小数位数（`0..6`），默认 `2` |
+| `platform_ai_channels` | `auto_sync_enabled` | `BOOLEAN` | 是否开启自动远程同步，默认 `TRUE` |
+| `platform_ai_channels` | `sync_interval_minutes` | `INTEGER` | 自动同步探测间隔（分钟），默认 `5` |
+| `platform_ai_channels` | `catalog_version` | `VARCHAR(128)` | 已应用的远程目录 SHA-256 版本号 |
+| `platform_ai_channels` | `pending_catalog_version` | `VARCHAR(128)` | 检测到未应用的远程新目录版本号 |
+| `platform_ai_channels` | `catalog_snapshot` | `TEXT` | 最近一次成功拉取的官方目录 JSON 快照 |
+| `platform_ai_channels` | `last_synced_at` | `TIMESTAMPTZ` | 最近一次成功同步或探测时间 |
+| `platform_ai_channels` | `last_sync_status` | `VARCHAR(32)` | 最近一次同步状态：`idle` / `success` / `failed` |
+| `platform_ai_channels` | `last_sync_error` | `TEXT` | 最近一次同步失败错误信息 |
+| `platform_ai_model_configs` | `follow_official_sync` | `BOOLEAN` | 是否跟随官方远程更新，存量模型默认 `FALSE` |
+| `platform_ai_model_configs` | `official_sync_status` | `VARCHAR(32)` | 官方同步状态：`synced` / `unavailable` / `removed` / `manual` |
+| `platform_ai_model_configs` | `official_synced_at` | `TIMESTAMPTZ` | 最近一次跟随官方同步时间 |
+
 ## 平台模型调用成功率统计配置（V107 / 社区版 V108）
 
 | 表 | 关键字段及约束 |

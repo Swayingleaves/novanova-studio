@@ -448,7 +448,20 @@ public final class AiTaskDtos {
      * @param modelGroups Map<String, List<String>> 模型分组映射
      */
     public record AiChannelConfig(String id, String name, String baseUrl, String apiKey, String apiFormat,
-                                  List<String> models, Map<String, List<String>> modelGroups) {
+                                  List<String> models, Map<String, List<String>> modelGroups,
+                                  BigDecimal creditsPerYuan, BigDecimal priceMultiplier,
+                                  String priceRoundingMode, Integer priceRoundingScale,
+                                  Boolean autoSyncEnabled, Integer syncIntervalMinutes,
+                                  String catalogVersion, String pendingCatalogVersion,
+                                  String catalogSnapshot, String lastSyncedAt,
+                                  String lastSyncStatus, String lastSyncError) {
+
+        /** 保持旧调用方仅携带模型分组映射。 */
+        public AiChannelConfig(String id, String name, String baseUrl, String apiKey, String apiFormat,
+                               List<String> models, Map<String, List<String>> modelGroups) {
+            this(id, name, baseUrl, apiKey, apiFormat, models, modelGroups,
+                    null, null, null, null, null, null, null, null, null, null, null, null);
+        }
 
         /** 保持旧调用方使用空模型分组映射。 */
         public AiChannelConfig(String id, String name, String baseUrl, String apiKey, String apiFormat, List<String> models) {

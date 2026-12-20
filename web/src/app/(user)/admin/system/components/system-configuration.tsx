@@ -52,6 +52,7 @@ import {
     deleteChannel as deleteServerChannel,
     deleteModelConfig,
     deleteObjectStorage as deleteServerObjectStorage,
+    enableOfficialModelFollow,
     getCreditSettings,
     getCheckInRewardSettings,
     getFirstPurchaseBonusSettings,
@@ -59,6 +60,7 @@ import {
     getModelStatsSettings,
     getTimeoutSettings,
     saveModelStatsSettings,
+    syncOfficialChannelCatalog,
     updateTimeoutSettings,
     refreshChannelModels as refreshServerChannelModels,
     setDefaultModel,
@@ -75,6 +77,7 @@ import {
 } from "@/services/api/server";
 import type { ObjectStorageConfig, ObjectStorageProvider } from "@/shared/types/object-storage";
 import { blockingModelConfigDependencyIssues, createDraftModelConfigs, modelConfigDependencyIssues, reconcileModelConfigDraft, updateModelConfigSelection } from "./model-config-draft";
+import { applyNanaCatalogToDraftModelConfig, filterChannelModelsByType } from "./nana-catalog-mapper";
 import { useConfigurationLeaveGuard } from "../use-configuration-leave-guard";
 import { cloneImageSizeMappings, IMAGE_RESOLUTIONS, normalizeImageSizeMappings, type ImageResolution, type ImageSizeMappings } from "@/features/generation/lib/image-size-mappings";
 import { isValidImageResolutionPrice } from "@/features/generation/lib/image-billing";
@@ -460,6 +463,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
     const [loadAttempt, setLoadAttempt] = useState(0);
     const [savingTab, setSavingTab] = useState<ConfigurationTabKey | "">("");
     const [loadingChannelId, setLoadingChannelId] = useState("");
+    const [syncingChannelId, setSyncingChannelId] = useState("");
+    const [updatingFollowModelId, setUpdatingFollowModelId] = useState("");
+    const autoFetchedSignatureRef = useRef<Record<string, string>>({});
     const [modelListDiffs, setModelListDiffs] = useState<Record<string, { added: string[]; missing: string[] }>>({});
     const [refreshingObjectStorages, setRefreshingObjectStorages] = useState(false);
     const [testingObjectStorageId, setTestingObjectStorageId] = useState("");
@@ -668,7 +674,22 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
     const modelGroups = useMemo(() => createChannelModelGroups(draftConfig, uniqueModels([...draftConfig.models, ...draftModelConfigs.map(modelConfigValue)]), translate), [draftConfig, draftModelConfigs, translate.locale]);
     const capabilityModelGroups = useMemo(() => new Map(createModelGroups(translate).map((group) => [group.capability, createChannelModelGroups(draftConfig, draftConfig[group.modelsKey], translate)])), [draftConfig, translate.locale]);
     const modelPickerGroup = modelPicker ? createModelGroups(translate).find((group) => group.capability === modelPicker.capability) : undefined;
-    const modelPickerGroups: ChannelModelGroup[] = !modelPicker || !modelPickerGroup ? [] : modelPicker.mode === "options" ? modelGroups : capabilityModelGroups.get(modelPicker.capability) || [];
+    const modelPickerGroups: ChannelModelGroup[] = !modelPicker || !modelPickerGroup
+        ? []
+        : modelPicker.mode === "options"
+          ? modelGroups.map((group) => {
+                const channel = draftChannels.find((item) => item.id === group.channelId);
+                if (!channel || channel.apiFormat !== "nana") return group;
+                const allowed = new Set(filterChannelModelsByType(channel, modelPicker.capability));
+                return {
+                    ...group,
+                    models: group.models.filter((item) => {
+                        const rawName = item.value.includes("::") ? item.value.slice(item.value.indexOf("::") + 2) : item.value;
+                        return allowed.has(rawName);
+                    }),
+                };
+            })
+          : capabilityModelGroups.get(modelPicker.capability) || [];
     const modelPickerValues = !modelPicker || !modelPickerGroup ? [] : modelPicker.mode === "options" ? draftConfig[modelPickerGroup.modelsKey] : draftConfig[modelPickerGroup.modelKey] ? [draftConfig[modelPickerGroup.modelKey]] : [];
     const channelsDirty = !sameValue(draftChannels, channelBaseline);
     const modelConfigsDirty = !sameValue(draftModelConfigs, modelConfigBaseline);
@@ -709,7 +730,11 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
 
     const updateChannelApiFormat = (channel: ModelChannel, apiFormat: ApiCallFormat) => {
         const baseUrl = !channel.baseUrl.trim() || channel.baseUrl.trim() === defaultBaseUrlForApiFormat(channel.apiFormat) ? defaultBaseUrlForApiFormat(apiFormat) : channel.baseUrl;
+        const nextChannel: ModelChannel = { ...channel, apiFormat, baseUrl };
         updateDraftChannel(channel.id, { apiFormat, baseUrl });
+        if (apiFormat === "nana") {
+            maybeAutoFetchOfficialCatalog(nextChannel);
+        }
     };
 
     const addChannel = () => {
@@ -741,7 +766,13 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
         try {
             const result = await refreshServerChannelModels(channel);
             const diff = diffFetchedModels(channel.models, result.models);
-            updateDraftChannel(channel.id, { models: [...channel.models, ...diff.added], modelGroups: result.modelGroups || {} });
+            updateDraftChannel(channel.id, {
+                models: [...channel.models, ...diff.added],
+                modelGroups: result.modelGroups || {},
+                ...(result.catalogVersion !== undefined ? { catalogVersion: result.catalogVersion } : {}),
+                ...(result.catalogSnapshot !== undefined ? { catalogSnapshot: result.catalogSnapshot } : {}),
+            });
+            autoFetchedSignatureRef.current[channel.id] = `${channel.apiFormat}|${channel.baseUrl.trim()}|${channel.apiKey.trim()}`;
             setModelListDiffs((current) => ({ ...current, [channel.id]: channel.models.length ? diff : { added: [], missing: [] } }));
             const diffText = [diff.added.length ? translate("appShell.fetchedModelsAdded", { value0: diff.added.length }) : "", diff.missing.length ? translate("appShell.fetchedModelsMissing", { value0: diff.missing.length }) : ""].filter(Boolean).join("，");
             message.success(diffText ? `${channel.name}：${diffText}` : translate("appShell.modelsUpdatedSaveYourChanges", { value0: channel.name }));
@@ -749,6 +780,65 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             message.error(error instanceof Error ? error.message : translate("appShell.failedToLoadModels"));
         } finally {
             setLoadingChannelId("");
+        }
+    };
+
+    const maybeAutoFetchOfficialCatalog = (channel: ModelChannel) => {
+        if (channel.apiFormat !== "nana") return;
+        const baseUrl = channel.baseUrl.trim();
+        const apiKey = channel.apiKey.trim();
+        if (!baseUrl || !apiKey || loadingChannelId === channel.id) return;
+        const signature = `${channel.apiFormat}|${baseUrl}|${apiKey}`;
+        if (autoFetchedSignatureRef.current[channel.id] === signature) return;
+        autoFetchedSignatureRef.current[channel.id] = signature;
+        void refreshChannelModels(channel);
+    };
+
+    const handleSyncOfficialCatalog = async (channel: ModelChannel) => {
+        if (!channelBaseline.some((item) => item.id === channel.id)) {
+            message.info("请先保存该官方渠道后再执行远程同步");
+            return;
+        }
+        setSyncingChannelId(channel.id);
+        try {
+            const result = await syncOfficialChannelCatalog(channel.id, true);
+            await refreshModelConfiguration();
+            resetChannelDraft();
+            resetModelConfigDraft();
+            if (result.status === "failed") {
+                message.error(`同步失败：${result.error || "中转站暂不可用，已保留旧配置"}`);
+                return;
+            }
+            const details = [
+                `模型 ${result.modelCount} 个`,
+                result.updatedModels ? `更新 ${result.updatedModels} 个` : "",
+                result.disabledModels ? `停用下架 ${result.disabledModels} 个` : "",
+                result.alertModels ? `默认模型告警 ${result.alertModels} 个` : "",
+            ].filter(Boolean).join("，");
+            message.success(`官方目录同步完成：${details}`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "官方目录同步失败");
+        } finally {
+            setSyncingChannelId("");
+        }
+    };
+
+    const handleToggleModelOfficialFollow = async (params: { modelConfigIds?: string[]; channelId?: string; follow: boolean }) => {
+        const key = params.modelConfigIds?.[0] || params.channelId || "batch";
+        setUpdatingFollowModelId(key);
+        try {
+            const result = await enableOfficialModelFollow(params);
+            await refreshModelConfiguration();
+            resetModelConfigDraft();
+            message.success(
+                params.follow
+                    ? `已为 ${result.updatedCount} 个模型开启跟随官方更新并完成同步`
+                    : `已将 ${result.updatedCount} 个模型切换为手动锁定`,
+            );
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "操作失败");
+        } finally {
+            setUpdatingFollowModelId("");
         }
     };
 
@@ -807,8 +897,11 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             return false;
         }
         setDraftModelConfigs((configs) => updateModelConfigSelection(configs, modelConfigBaseline, group.capability, values,
-            (channelId, modelName, modelType) => createDraftModelConfig(channelId, modelName, modelType,
-                draftChannels.find((channel) => channel.id === channelId)?.apiFormat)));
+            (channelId, modelName, modelType) => {
+                const channel = draftChannels.find((item) => item.id === channelId);
+                const draft = createDraftModelConfig(channelId, modelName, modelType, channel?.apiFormat);
+                return channel?.apiFormat === "nana" ? applyNanaCatalogToDraftModelConfig(draft, channel) : draft;
+            }));
         return true;
     };
 
@@ -1043,6 +1136,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                         description: normalizedConfig.description ?? null,
                         isCustomModel: normalizedConfig.isCustomModel,
                         customModelConfig: normalizedConfig.customModelConfig,
+                        followOfficialSync: normalizedConfig.followOfficialSync,
                     });
                 },
                 (configurations, saved) => {
@@ -1078,6 +1172,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                         description: normalizedConfig.description ?? null,
                         isCustomModel: normalizedConfig.isCustomModel,
                         customModelConfig: normalizedConfig.customModelConfig,
+                        followOfficialSync: normalizedConfig.followOfficialSync,
                     });
                     baselineById.set(saved.id, saved);
                 }
@@ -1742,7 +1837,17 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                     <div className="text-xs text-[var(--studio-muted)]">
                                                                         {translate("appShell.configured")} {channel.models.length} {translate("appShell.models")}
                                                                     </div>
-                                                                    <ChannelModelDiffSummary channel={channel} diff={modelListDiffs[channel.id]} />
+                                                                                                    {channel.apiFormat === "nana" && channel.pendingCatalogVersion ? (
+                                                                                                        <span className="rounded bg-blue-500/10 px-1.5 py-0.5 text-[11px] text-blue-600 dark:text-blue-400">
+                                                                                                            有新版本待同步
+                                                                                                        </span>
+                                                                                                    ) : null}
+                                                                                                    {channel.apiFormat === "nana" && channel.lastSyncStatus === "failed" ? (
+                                                                                                        <span className="rounded bg-red-500/10 px-1.5 py-0.5 text-[11px] text-red-600 dark:text-red-400">
+                                                                                                            同步失败
+                                                                                                        </span>
+                                                                                                    ) : null}
+                                                                                                    <ChannelModelDiffSummary channel={channel} diff={modelListDiffs[channel.id]} />
                                                                 </div>
                                                             </div>
                                                             <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--studio-line)] pt-3">
@@ -1808,7 +1913,12 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                         </Form.Item>
                                                         <Form.Item label="Base URL" className="mb-0">
                                                             <Space.Compact className="w-full">
-                                                                <Input value={editingChannel.baseUrl} disabled={isSaving} onChange={(event) => updateDraftChannel(editingChannel.id, { baseUrl: event.target.value })} />
+                                                                <Input
+                                                                    value={editingChannel.baseUrl}
+                                                                    disabled={isSaving}
+                                                                    onChange={(event) => updateDraftChannel(editingChannel.id, { baseUrl: event.target.value })}
+                                                                    onBlur={() => maybeAutoFetchOfficialCatalog(editingChannel)}
+                                                                />
                                                                 <Button
                                                                     icon={<Copy className="size-3.5" />}
                                                                     disabled={!editingChannel.baseUrl.trim()}
@@ -1819,7 +1929,12 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                         </Form.Item>
                                                         <Form.Item label="API Key" className="mb-0">
                                                             <Space.Compact className="w-full">
-                                                                <Input.Password value={editingChannel.apiKey} disabled={isSaving} onChange={(event) => updateDraftChannel(editingChannel.id, { apiKey: event.target.value })} />
+                                                                <Input.Password
+                                                                    value={editingChannel.apiKey}
+                                                                    disabled={isSaving}
+                                                                    onChange={(event) => updateDraftChannel(editingChannel.id, { apiKey: event.target.value })}
+                                                                    onBlur={() => maybeAutoFetchOfficialCatalog(editingChannel)}
+                                                                />
                                                                 <Button
                                                                     icon={<Copy className="size-3.5" />}
                                                                     disabled={!editingChannel.apiKey.trim()}
@@ -1828,6 +1943,130 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                 />
                                                             </Space.Compact>
                                                         </Form.Item>
+                                                        {editingChannel.apiFormat === "nana" ? (
+                                                            <div className="md:col-span-2 space-y-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-3.5">
+                                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                                    <div>
+                                                                        <div className="text-sm font-semibold">官方目录同步与积分换算</div>
+                                                                        <div className="text-xs text-[var(--studio-muted)]">
+                                                                            修改换算比例、倍率或取整方式并保存后，将自动重算所有开启跟随的模型价格。
+                                                                        </div>
+                                                                    </div>
+                                                                    <Button
+                                                                        size="small"
+                                                                        icon={<RefreshCw className="size-3.5" />}
+                                                                        loading={syncingChannelId === editingChannel.id}
+                                                                        disabled={isSaving}
+                                                                        onClick={() => void handleSyncOfficialCatalog(editingChannel)}
+                                                                    >
+                                                                        立即同步
+                                                                    </Button>
+                                                                </div>
+                                                                {editingChannel.pendingCatalogVersion ? (
+                                                                    <Alert
+                                                                        type="info"
+                                                                        showIcon
+                                                                        title={`检测到远程目录新版本（${editingChannel.pendingCatalogVersion.slice(0, 8)}），点击「立即同步」更新`}
+                                                                    />
+                                                                ) : null}
+                                                                {editingChannel.lastSyncStatus === "failed" && editingChannel.lastSyncError ? (
+                                                                    <Alert
+                                                                        type="error"
+                                                                        showIcon
+                                                                        title={`上次同步失败（已保留旧快照）：${editingChannel.lastSyncError}`}
+                                                                    />
+                                                                ) : null}
+                                                                <div className="grid gap-3 sm:grid-cols-2">
+                                                                    <div>
+                                                                        <label className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">1 元人民币换算积分</label>
+                                                                        <InputNumber
+                                                                            className="w-full!"
+                                                                            min={0}
+                                                                            precision={6}
+                                                                            suffix="积分"
+                                                                            disabled={isSaving}
+                                                                            value={Number(editingChannel.creditsPerYuan ?? 100)}
+                                                                            onChange={(value) => updateDraftChannel(editingChannel.id, { creditsPerYuan: value ?? 100 })}
+                                                                        />
+                                                                    </div>
+                                                                    <div>
+                                                                        <label className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">加价倍率</label>
+                                                                        <InputNumber
+                                                                            className="w-full!"
+                                                                            min={0}
+                                                                            step={0.1}
+                                                                            precision={6}
+                                                                            suffix="倍"
+                                                                            disabled={isSaving}
+                                                                            value={Number(editingChannel.priceMultiplier ?? 1)}
+                                                                            onChange={(value) => updateDraftChannel(editingChannel.id, { priceMultiplier: value ?? 1 })}
+                                                                        />
+                                                                    </div>
+                                                                    <div>
+                                                                        <label className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">取整方式</label>
+                                                                        <Select
+                                                                            className="w-full!"
+                                                                            disabled={isSaving}
+                                                                            value={editingChannel.priceRoundingMode || "round"}
+                                                                            options={[
+                                                                                { value: "round", label: "四舍五入" },
+                                                                                { value: "ceil", label: "向上取整" },
+                                                                                { value: "none", label: "保留原精度（最多6位）" },
+                                                                            ]}
+                                                                            onChange={(value: "ceil" | "round" | "none") => updateDraftChannel(editingChannel.id, { priceRoundingMode: value })}
+                                                                        />
+                                                                    </div>
+                                                                    <div>
+                                                                        <label className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">保留小数位数</label>
+                                                                        <InputNumber
+                                                                            className="w-full!"
+                                                                            min={0}
+                                                                            max={6}
+                                                                            precision={0}
+                                                                            disabled={isSaving || editingChannel.priceRoundingMode === "none"}
+                                                                            value={editingChannel.priceRoundingScale ?? 2}
+                                                                            onChange={(value) => updateDraftChannel(editingChannel.id, { priceRoundingScale: value ?? 2 })}
+                                                                        />
+                                                                    </div>
+                                                                    <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--studio-line)] px-3 py-2">
+                                                                        <span className="text-xs font-medium">开启自动远程同步</span>
+                                                                        <Switch
+                                                                            size="small"
+                                                                            disabled={isSaving}
+                                                                            checked={editingChannel.autoSyncEnabled !== false}
+                                                                            onChange={(checked) => updateDraftChannel(editingChannel.id, { autoSyncEnabled: checked })}
+                                                                        />
+                                                                    </div>
+                                                                    <div>
+                                                                        <label className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">自动探测间隔</label>
+                                                                        <InputNumber
+                                                                            className="w-full!"
+                                                                            min={1}
+                                                                            precision={0}
+                                                                            suffix="分钟"
+                                                                            disabled={isSaving || editingChannel.autoSyncEnabled === false}
+                                                                            value={editingChannel.syncIntervalMinutes ?? 5}
+                                                                            onChange={(value) => updateDraftChannel(editingChannel.id, { syncIntervalMinutes: value ?? 5 })}
+                                                                        />
+                                                                    </div>
+                                                                </div>
+                                                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--studio-muted)]">
+                                                                    <span>
+                                                                        目录版本：{editingChannel.catalogVersion ? editingChannel.catalogVersion.slice(0, 12) : "未拉取"}
+                                                                        {editingChannel.lastSyncedAt ? ` · 上次同步：${formatTimestamp(editingChannel.lastSyncedAt)}` : ""}
+                                                                    </span>
+                                                                    <Button
+                                                                        size="small"
+                                                                        type="link"
+                                                                        loading={updatingFollowModelId === editingChannel.id}
+                                                                        disabled={isSaving || !channelBaseline.some((item) => item.id === editingChannel.id)}
+                                                                        onClick={() => void handleToggleModelOfficialFollow({ channelId: editingChannel.id, follow: true })}
+                                                                    >
+                                                                        全部存量模型开启跟随并同步
+                                                                    </Button>
+                                                                </div>
+                                                            </div>
+                                                        ) : null}
                                                         <Form.Item label={translate("appShell.models_ea4bf0")} className="mb-0 md:col-span-2">
                                                             <ChannelModelListEditor
                                                                 models={editingChannel.models}
@@ -2068,6 +2307,22 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                                                     {translate("appShell.customModel")}
                                                                                                 </span>
                                                                                             ) : null}
+                                                                                            {draftChannels.find((ch) => ch.id === modelConfig.channelId)?.apiFormat === "nana" ? (
+                                                                                                modelConfig.officialSyncStatus === "removed" || modelConfig.officialSyncStatus === "unavailable" ? (
+                                                                                                    <span className="rounded bg-red-500/10 px-1.5 py-0.5 text-xs font-medium text-red-600 dark:text-red-400">
+                                                                                                        {modelConfig.officialSyncStatus === "removed" ? "中转站已下架" : "中转站不可用"}
+                                                                                                        {modelConfig.defaultModel ? "（默认模型请切换）" : ""}
+                                                                                                    </span>
+                                                                                                ) : modelConfig.followOfficialSync ? (
+                                                                                                    <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-xs text-emerald-600 dark:text-emerald-400">
+                                                                                                        跟随官方
+                                                                                                    </span>
+                                                                                                ) : (
+                                                                                                    <span className="rounded border border-[var(--studio-line)] px-1.5 py-0.5 text-xs text-[var(--studio-muted)]">
+                                                                                                        手动锁定
+                                                                                                    </span>
+                                                                                                )
+                                                                                            ) : null}
                                                                                         </div>
                                                                                         {modelConfig.description ? (
                                                                                             <div className="mt-1 truncate text-xs text-[var(--studio-muted)]" title={modelConfig.description}>
@@ -2095,6 +2350,16 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                                             onChange={(checked) => setDraftModelEnabled(modelConfig.id, checked)}
                                                                                         />
                                                                                     </span>
+                                                                                    {draftChannels.find((ch) => ch.id === modelConfig.channelId)?.apiFormat === "nana" && !modelConfig.followOfficialSync && modelConfigBaseline.some((item) => item.id === modelConfig.id) ? (
+                                                                                        <Button
+                                                                                            size="small"
+                                                                                            loading={updatingFollowModelId === modelConfig.id}
+                                                                                            disabled={isSaving}
+                                                                                            onClick={() => void handleToggleModelOfficialFollow({ modelConfigIds: [modelConfig.id], follow: true })}
+                                                                                        >
+                                                                                            跟随并同步
+                                                                                        </Button>
+                                                                                    ) : null}
                                                                                     <Button size="small" icon={<Pencil className="size-3.5" />} disabled={isSaving} onClick={() => openModelConfigEditor(modelConfig)}>
                                                                                         {translate("appShell.edit")}
                                                                                     </Button>
@@ -3104,6 +3369,25 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                     />
                                     <p className="mt-1 text-xs text-[var(--studio-muted)]">{translate("appShell.modelDescriptionHelper")}</p>
                                 </div>
+                                {editingModelChannel?.apiFormat === "nana" ? (
+                                    <div className="flex items-center justify-between gap-3 rounded-md border border-[var(--studio-line)] px-3 py-2.5">
+                                        <div>
+                                            <div className="text-sm font-medium">跟随官方自动更新</div>
+                                            <div className="text-xs text-[var(--studio-muted)]">
+                                                开启后，中转站目录/价格变化或渠道换算规则修改时将自动更新此模型的计费与参数；关闭后可手动锁定不被覆盖。
+                                            </div>
+                                        </div>
+                                        <Switch
+                                            checked={Boolean(editingModelConfig.followOfficialSync)}
+                                            onChange={(checked) =>
+                                                updateEditingModelConfig({
+                                                    followOfficialSync: checked,
+                                                    officialSyncStatus: checked ? "synced" : "manual",
+                                                })
+                                            }
+                                        />
+                                    </div>
+                                ) : null}
                             </section>
 
                             {isVideo ? (
@@ -4604,7 +4888,8 @@ function sameModelConfigForUpdate(first: ServerModelConfig, second: ServerModelC
         sameValue(first.customModelConfig, second.customModelConfig) &&
         sameValue(first.videoBillingConfiguration, second.videoBillingConfiguration) &&
         sameValue(first.imageBillingConfiguration, second.imageBillingConfiguration) &&
-        sameValue(first.textBillingConfiguration || null, second.textBillingConfiguration || null)
+        sameValue(first.textBillingConfiguration || null, second.textBillingConfiguration || null) &&
+        Boolean(first.followOfficialSync) === Boolean(second.followOfficialSync)
     );
 }
 
