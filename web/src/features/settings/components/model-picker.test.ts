@@ -161,6 +161,31 @@ test("模型选择器正确解析视频模型的最大时长和图片/视频/音
                     modePrices: {},
                 },
             },
+            {
+                model: "ch-a::i2v-audio-custom",
+                capabilities: ["image-to-video", "audio-input"],
+                isCustomModel: true,
+                videoBillingConfiguration: {
+                    billingUnit: "second" as const,
+                    minimumDurationSeconds: 4,
+                    maximumDurationSeconds: 10,
+                    modePrices: {},
+                },
+                videoGenerationConstraints: {
+                    "image-to-video": { maximumDurationSeconds: 10, maximumImageCount: 1, maximumAudioCount: 2 },
+                },
+            },
+            {
+                model: "ch-a::i2v-audio-builtin",
+                capabilities: ["image-to-video", "audio-input"],
+                isCustomModel: false,
+                videoBillingConfiguration: {
+                    billingUnit: "second" as const,
+                    minimumDurationSeconds: 4,
+                    maximumDurationSeconds: 10,
+                    modePrices: {},
+                },
+            },
         ],
     };
 
@@ -181,6 +206,18 @@ test("模型选择器正确解析视频模型的最大时长和图片/视频/音
         maxImageCount: 1,
         maxVideoCount: 0,
         maxAudioCount: 0,
+    });
+    assert.deepEqual(resolveModelOptionSpecs(config, "ch-a::i2v-audio-custom", "video"), {
+        maxDurationLabel: "最长 10s",
+        maxImageCount: 1,
+        maxVideoCount: 0,
+        maxAudioCount: 2,
+    });
+    assert.deepEqual(resolveModelOptionSpecs(config, "ch-a::i2v-audio-builtin", "video"), {
+        maxDurationLabel: "最长 10s",
+        maxImageCount: 1,
+        maxVideoCount: 0,
+        maxAudioCount: 3,
     });
     assert.equal(resolveModelOptionSpecs(config, "ch-a::seedance-2.5", "image"), null);
 });

@@ -43,7 +43,7 @@ class VideoGenerationConstraintSupportTest {
                 new VideoGenerationConstraints(1, 10, 0, 2, List.of(), 2, 4),
                 new VideoGenerationConstraints(1, 10, 0, 2, List.of("2:1"), 2, 4),
                 new VideoGenerationConstraints(1, 10, 0, 2, RATIOS, null, 4),
-                new VideoGenerationConstraints(1, 10, 0, 2, RATIOS, 2, 0))) {
+                new VideoGenerationConstraints(1, 10, 0, 2, RATIOS, 2, -1))) {
             Assertions.assertThrows(BusinessException.class, () -> validate(invalid));
         }
     }
@@ -69,7 +69,8 @@ class VideoGenerationConstraintSupportTest {
         for (String mode : List.of("text-to-video", "first-last-frame-to-video")) {
             Assertions.assertThrows(BusinessException.class, () -> VideoGenerationConstraintSupport.validateConfiguration(mode, constraints(1, 2), List.of(mode)));
             int images = mode.equals("text-to-video") ? 0 : 2;
-            Assertions.assertDoesNotThrow(() -> VideoGenerationConstraintSupport.validateConfiguration(mode, constraints(images, images), List.of(mode)));
+            var withoutAudio = new VideoGenerationConstraints(2, 30, images, images, RATIOS, null, 0);
+            Assertions.assertDoesNotThrow(() -> VideoGenerationConstraintSupport.validateConfiguration(mode, withoutAudio, List.of(mode)));
         }
         Assertions.assertThrows(BusinessException.class, () -> VideoGenerationConstraintSupport.validateConfiguration("image-to-video", constraints(0, 2), List.of("image-to-video")));
         Assertions.assertThrows(BusinessException.class, () -> VideoGenerationConstraintSupport.validateConfiguration("reference-to-video", constraints(0, 2), List.of("reference-to-video")));
@@ -77,6 +78,25 @@ class VideoGenerationConstraintSupportTest {
         Assertions.assertDoesNotThrow(() -> VideoGenerationConstraintSupport.validateConfiguration("reference-to-video", disabledAudio, List.of("reference-to-video")));
         var noMaterials = new VideoGenerationConstraints(1, 10, 0, 0, RATIOS, 0, 0);
         Assertions.assertThrows(BusinessException.class, () -> VideoGenerationConstraintSupport.validateConfiguration("reference-to-video", noMaterials, List.of("reference-to-video")));
+        // 音频开关关闭时，任意标准模式都不允许配置正数 maximumAudioCount
+        Assertions.assertThrows(BusinessException.class, () -> VideoGenerationConstraintSupport.validateConfiguration("image-to-video",
+                new VideoGenerationConstraints(2, 10, 1, 2, RATIOS, null, 1), List.of("image-to-video")));
+        // 仅开启图生视频 + 音频输入（无全能参考）时允许配置并按上限校验
+        var i2vAudioGroup = group(new VideoGenerationConstraints(2, 10, 1, 2, RATIOS, null, 1));
+        var i2vAudioCapabilities = List.of("image-to-video", "audio-input");
+        Assertions.assertDoesNotThrow(() -> VideoGenerationConstraintSupport.validateInput("image-to-video", i2vAudioGroup, i2vAudioCapabilities, "16:9", 5, 1, 0, 1));
+        Assertions.assertThrows(BusinessException.class, () -> VideoGenerationConstraintSupport.validateInput("image-to-video", i2vAudioGroup, i2vAudioCapabilities, "16:9", 5, 1, 0, 2));
+        // 开启音频输入时，单模式可填 0，但模型级至少需要一个标准模式允许 >= 1
+        Assertions.assertDoesNotThrow(() -> VideoGenerationConstraintSupport.validateConfiguration("reference-to-video",
+                new VideoGenerationConstraints(2, 10, 0, 2, RATIOS, 1, 0), List.of("image-to-video", "reference-to-video", "audio-input")));
+        Assertions.assertThrows(BusinessException.class, () -> VideoGenerationConstraintSupport.validateModelAudioConstraints(
+                List.of("image-to-video", "reference-to-video", "audio-input"),
+                java.util.Map.of("image-to-video", group(new VideoGenerationConstraints(2, 10, 1, 2, RATIOS, null, 0)),
+                        "reference-to-video", group(new VideoGenerationConstraints(2, 10, 0, 2, RATIOS, 1, 0)))));
+        Assertions.assertDoesNotThrow(() -> VideoGenerationConstraintSupport.validateModelAudioConstraints(
+                List.of("image-to-video", "reference-to-video", "audio-input"),
+                java.util.Map.of("image-to-video", i2vAudioGroup,
+                        "reference-to-video", group(new VideoGenerationConstraints(2, 10, 0, 2, RATIOS, 1, 0)))));
     }
 
     /** @param minimum 最少图片数 @param maximum 最多图片数 @return 完整全能参考限制 */

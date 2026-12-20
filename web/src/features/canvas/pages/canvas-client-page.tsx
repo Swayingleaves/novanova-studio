@@ -1327,7 +1327,7 @@ function CanvasWorkspacePage() {
             const defaultAudioVideoModel = hasAudioSource && !defaultVideoModelSupportsAudio
                 ? effectiveConfig.videoModels.find((candidate) => {
                       const capabilities = effectiveConfig.modelCapabilities.find((item) => item.model === candidate)?.capabilities || [];
-                      return capabilities.includes("audio-input") && capabilities.includes("reference-to-video");
+                      return capabilities.includes("audio-input") && capabilities.some((cap) => cap === "text-to-video" || cap === "image-to-video" || cap === "first-last-frame-to-video" || cap === "reference-to-video");
                   }) || ""
                 : "";
             const settingGraph = settingGraphSkill

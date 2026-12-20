@@ -363,7 +363,7 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
                         return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.thisModelLacksChooseAModelSupporting", videoModeLabel(mode), videoModeLabel(mode))));
                     }
                     if (!attachments.audioReferences().isEmpty()) {
-                        if (!VideoGenerationMode.REFERENCE_TO_VIDEO.equals(mode)
+                        if (!AudioInputSupport.supportsAudioInputMode(mode)
                                 || !capabilities.contains(AudioInputSupport.CAPABILITY)) {
                             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.enableAudioInputAndUniversalReferenceForThisModelOr")));
                         }

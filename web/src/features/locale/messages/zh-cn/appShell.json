@@ -225,7 +225,7 @@
     "creditsS": "积分/秒",
     "creditsRun": "积分/次",
     "audioInputSupported": "支持音频输入",
-    "allowAudioReferencesForThisVideoModelUniversalReference": "开启后允许该视频模型接收音频参考素材，需同时启用全能参考模式",
+    "allowAudioReferencesForThisVideoModelUniversalReference": "开启后允许该视频模型接收音频参考素材（不含超分、动捕等单视频模式）",
     "generateVideoFromText": "根据文本描述生成视频",
     "generateVideoFromImage": "根据图片生成视频",
     "generateVideoFromTextImagesAndMultimodalReferences": "支持文本、图片及多模态参考生成视频",

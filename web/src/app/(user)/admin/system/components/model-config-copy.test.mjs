@@ -161,6 +161,21 @@ test("来源未开启音频输入时不擅自开启目标开关", () => {
     assert.ok(!next.capabilities.includes("audio-input"));
 });
 
+test("复制带正数音频上限的图生视频时同步开启音频输入开关", () => {
+    const target = config({ capabilities: [] });
+    const source = config({
+        modelName: "model-c",
+        capabilities: ["image-to-video", "audio-input"],
+        customModelConfig: {
+            "image-to-video": group({ requestPath: "/i2v", videoGenerationConstraints: { maximumAudioCount: 2 } }),
+        },
+    });
+
+    const { config: next } = applyCustomConfigCopy(target, source, ["image-to-video"]);
+    assert.ok(next.capabilities.includes("image-to-video"));
+    assert.ok(next.capabilities.includes("audio-input"));
+});
+
 test("逐模式计划给出来源与目标的填写字段", () => {
     const target = config({ customModelConfig: { "text-to-video": group({ requestPath: "/old", requestTemplate: "{}" }) } });
     const source = config({ modelName: "model-b", customModelConfig: { "text-to-video": group({ requestPath: "/new" }) } });

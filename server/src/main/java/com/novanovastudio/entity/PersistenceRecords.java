@@ -170,6 +170,42 @@ public final class PersistenceRecords {
         /** 模型分组映射JSON */
         private String modelGroups;
 
+        /** 官方渠道每 1 元人民币换算积分数，默认 10 */
+        private BigDecimal creditsPerYuan;
+
+        /** 官方渠道价格加价倍率，默认 1.0 */
+        private BigDecimal priceMultiplier;
+
+        /** 官方渠道积分换算取整方式：ceil、round、none */
+        private String priceRoundingMode;
+
+        /** 官方渠道积分换算保留小数位数（0..6） */
+        private Integer priceRoundingScale;
+
+        /** 是否开启官方目录远程自动同步 */
+        private Boolean autoSyncEnabled;
+
+        /** 官方目录自动同步探测间隔（分钟） */
+        private Integer syncIntervalMinutes;
+
+        /** 已应用的官方目录版本号 */
+        private String catalogVersion;
+
+        /** 检测到但尚未应用的远程新目录版本号 */
+        private String pendingCatalogVersion;
+
+        /** 最近一次成功拉取的官方目录 JSON 快照 */
+        private String catalogSnapshot;
+
+        /** 最近一次成功同步或探测时间 */
+        private OffsetDateTime lastSyncedAt;
+
+        /** 最近一次同步状态：idle、success、failed */
+        private String lastSyncStatus;
+
+        /** 最近一次同步失败错误信息 */
+        private String lastSyncError;
+
         /** 排序值 */
         private Integer sortOrder;
 
@@ -270,6 +306,15 @@ public final class PersistenceRecords {
 
         /** 自定义模型配置JSON，按图片能力或视频模式分组的请求/响应模板集合 */
         private String customModelConfig;
+
+        /** 是否跟随官方中转站远程更新（存量模型默认关闭） */
+        private Boolean followOfficialSync;
+
+        /** 官方同步状态：synced、unavailable、removed、manual */
+        private String officialSyncStatus;
+
+        /** 最近一次跟随官方同步时间 */
+        private OffsetDateTime officialSyncedAt;
 
         /** 创建时间 */
         private OffsetDateTime createdAt;

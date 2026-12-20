@@ -35,7 +35,18 @@ public final class PersistenceDtos {
     public record ChannelMutationRequest(String id, @NotNull(message = "business.channelNameMustNotBeNull") String name,
                                          String baseUrl, String apiKey,
                                          @NotBlank(message = "business.aPIFormatIsRequired") String apiFormat,
-                                         List<String> models, Map<String, List<String>> modelGroups, Integer sortOrder) {
+                                         List<String> models, Map<String, List<String>> modelGroups, Integer sortOrder,
+                                         BigDecimal creditsPerYuan, BigDecimal priceMultiplier,
+                                         String priceRoundingMode, Integer priceRoundingScale,
+                                         Boolean autoSyncEnabled, Integer syncIntervalMinutes,
+                                         String catalogVersion, String catalogSnapshot) {
+
+        /** 保持旧调用方不传官方目录同步字段。 */
+        public ChannelMutationRequest(String id, String name, String baseUrl, String apiKey, String apiFormat,
+                                      List<String> models, Map<String, List<String>> modelGroups, Integer sortOrder) {
+            this(id, name, baseUrl, apiKey, apiFormat, models, modelGroups, sortOrder,
+                    null, null, null, null, null, null, null, null);
+        }
 
         /** 保持旧调用方不传模型分组映射。 */
         public ChannelMutationRequest(String id, String name, String baseUrl, String apiKey, String apiFormat,
@@ -51,12 +62,37 @@ public final class PersistenceDtos {
     }
 
     /** 渠道模型拉取响应。 */
-    public record ChannelModelRefreshResponse(List<String> models, Map<String, List<String>> modelGroups) {
+    public record ChannelModelRefreshResponse(List<String> models, Map<String, List<String>> modelGroups,
+                                              String catalogVersion, String catalogSnapshot) {
+
+        /** 保持旧调用方不传官方目录快照。 */
+        public ChannelModelRefreshResponse(List<String> models, Map<String, List<String>> modelGroups) {
+            this(models, modelGroups, null, null);
+        }
 
         /** 保持旧调用方使用空模型分组映射。 */
         public ChannelModelRefreshResponse(List<String> models) {
-            this(models, Map.of());
+            this(models, Map.of(), null, null);
         }
+    }
+
+    /** 手动同步官方渠道目录请求。 */
+    public record SyncOfficialChannelRequest(@NotBlank(message = "business.channelIDIsRequired") String channelId,
+                                             Boolean applyUpdates) {
+    }
+
+    /** 手动同步官方渠道目录响应。 */
+    public record SyncOfficialChannelResponse(String channelId, String catalogVersion, String pendingCatalogVersion,
+                                              boolean updated, int modelCount, int updatedModels,
+                                              int disabledModels, int alertModels, String status, String error) {
+    }
+
+    /** 一键开启/关闭模型跟随官方更新请求。 */
+    public record EnableOfficialFollowRequest(List<String> modelConfigIds, String channelId, Boolean follow) {
+    }
+
+    /** 一键开启/关闭模型跟随官方更新响应。 */
+    public record EnableOfficialFollowResponse(int updatedCount, List<ModelConfig> modelConfigs) {
     }
 
     /**
@@ -191,7 +227,24 @@ public final class PersistenceDtos {
                               Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
                               ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description,
                               ModelStatsDtos.ModelSuccessRateStats successRateStats,
-                              TextBillingConfiguration textBillingConfiguration) {
+                              TextBillingConfiguration textBillingConfiguration,
+                              Boolean followOfficialSync, String officialSyncStatus, String officialSyncedAt) {
+        /** 保持旧调用方不携带官方目录同步状态。 */
+        public ModelConfig(String id, String channelId, String modelName, String modelType,
+                           List<String> capabilities, Boolean defaultModel, Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost,
+                           Boolean thinkingEnabled, String reasoningEffort, String creditUnit, Integer requestConcurrency,
+                           JSONObject customBodyParameters, VideoBillingConfiguration videoBillingConfiguration, String displayName,
+                           String modelIcon, Boolean isCustomModel, Map<String, CustomModelGroupConfig> customModelConfig, Long ownerTeamId,
+                           Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                           ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description,
+                           ModelStatsDtos.ModelSuccessRateStats successRateStats,
+                           TextBillingConfiguration textBillingConfiguration) {
+            this(id, channelId, modelName, modelType, capabilities, defaultModel, sortOrder, creditCost, thinkingEnabled,
+                    reasoningEffort, creditUnit, requestConcurrency, customBodyParameters, videoBillingConfiguration, displayName,
+                    modelIcon, isCustomModel, customModelConfig, ownerTeamId, convertImageSizeToPixels, imageSizeMappings,
+                    imageBillingConfiguration, enabled, description, successRateStats, textBillingConfiguration,
+                    Boolean.FALSE, "manual", null);
+        }
         /** 保持旧调用方不携带文本按Token计费配置。 */
         public ModelConfig(String id, String channelId, String modelName, String modelType,
                            List<String> capabilities, Boolean defaultModel, Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost,
@@ -333,7 +386,22 @@ public final class PersistenceDtos {
                                            Map<String, CustomModelGroupConfig> customModelConfig,
                                            Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
                                            ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description,
-                                           TextBillingConfiguration textBillingConfiguration) {
+                                           TextBillingConfiguration textBillingConfiguration,
+                                           Boolean followOfficialSync) {
+        /** 保持旧调用方不显式传 followOfficialSync。 */
+        public CreateModelConfigRequest(String channelId, String modelName, String modelType, List<String> capabilities,
+                                        Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost, Boolean thinkingEnabled, String reasoningEffort,
+                                        String creditUnit, Integer requestConcurrency, JSONObject customBodyParameters,
+                                        VideoBillingConfiguration videoBillingConfiguration, String displayName, String modelIcon,
+                                        Boolean isCustomModel, Map<String, CustomModelGroupConfig> customModelConfig,
+                                        Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                                        ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description,
+                                        TextBillingConfiguration textBillingConfiguration) {
+            this(channelId, modelName, modelType, capabilities, sortOrder, creditCost, thinkingEnabled, reasoningEffort,
+                    creditUnit, requestConcurrency, customBodyParameters, videoBillingConfiguration, displayName, modelIcon,
+                    isCustomModel, customModelConfig, convertImageSizeToPixels, imageSizeMappings, imageBillingConfiguration,
+                    enabled, description, textBillingConfiguration, null);
+        }
         /** 保持旧调用方不配置文本按Token计费。 */
         public CreateModelConfigRequest(String channelId, String modelName, String modelType, List<String> capabilities,
                                         Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost, Boolean thinkingEnabled, String reasoningEffort,
@@ -424,7 +492,21 @@ public final class PersistenceDtos {
                                            Map<String, CustomModelGroupConfig> customModelConfig,
                                            Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
                                            ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description,
-                                           TextBillingConfiguration textBillingConfiguration) {
+                                           TextBillingConfiguration textBillingConfiguration,
+                                           Boolean followOfficialSync) {
+        /** 保持旧调用方不显式传 followOfficialSync。 */
+        public UpdateModelConfigRequest(String id, String modelType, List<String> capabilities, Integer sortOrder,
+                                        @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost, Boolean thinkingEnabled, String reasoningEffort, String creditUnit,
+                                        Integer requestConcurrency, JSONObject customBodyParameters, VideoBillingConfiguration videoBillingConfiguration,
+                                        String displayName, String modelIcon, Boolean isCustomModel, Map<String, CustomModelGroupConfig> customModelConfig,
+                                        Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                                        ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description,
+                                        TextBillingConfiguration textBillingConfiguration) {
+            this(id, modelType, capabilities, sortOrder, creditCost, thinkingEnabled, reasoningEffort, creditUnit,
+                    requestConcurrency, customBodyParameters, videoBillingConfiguration, displayName, modelIcon, isCustomModel,
+                    customModelConfig, convertImageSizeToPixels, imageSizeMappings, imageBillingConfiguration, enabled,
+                    description, textBillingConfiguration, null);
+        }
         /** 保持旧调用方不配置文本按Token计费。 */
         public UpdateModelConfigRequest(String id, String modelType, List<String> capabilities, Integer sortOrder,
                                         @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost, Boolean thinkingEnabled, String reasoningEffort, String creditUnit,

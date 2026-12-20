@@ -35,7 +35,7 @@ import { sizeFromAspectRatio, VideoSettingsPanel, videoResolutionLabel, videoSec
 import { videoAudioParameter } from "@/features/generation/lib/video-audio";
 import type { CreationComposerAction, CreationConversationItem, CreationReferenceChip, CreationStyleOption, CreationThreadRound, CreationThreadSection } from "@/features/generation/components/creation-workspace-types";
 import { requiresSeedanceFrameRatio, seedanceReferenceLabel, SEEDANCE_REFERENCE_LIMITS } from "@/features/generation/lib/seedance-video";
-import { readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
+import { audioSupportedModesForVideoModel, readVideoGenerationConstraintIssue, readVideoModelConfiguration, videoModelSupportsAudioInMode } from "@/features/generation/lib/video-generation-constraints";
 import { probeVideoDurationSeconds, readVideoDurationRange } from "@/features/generation/lib/video-duration";
 import { formatBytes, formatDuration } from "@/features/generation/lib/image-utils";
 import { formatVideoGenerationSettingsSummary } from "@/features/generation/lib/generation-settings-summary";
@@ -299,12 +299,13 @@ export default function VideoPage() {
     const [uploadingReferenceIds, setUploadingReferenceIds] = useState<string[]>([]);
     const [upscaleDetectedSeconds, setUpscaleDetectedSeconds] = useState<number | null>(null);
     const isFirstLastFrameMode = config.videoGenerationMode === "first-last-frame-to-video" && !selectedSkill?.workflowType;
+    const firstLastFrameSupportsAudio = isFirstLastFrameMode && videoModelSupportsAudioInMode(effectiveConfig, effectiveConfig.videoModel || effectiveConfig.model, "first-last-frame-to-video");
     const firstLastFrameSlots = useMemo(() => readFirstLastFrameSlots(references), [references]);
     const recentImageAssets = useMemo(() => recentReferenceAssets.filter((asset) => asset.kind === "image"), [recentReferenceAssets]);
     useEffect(() => {
         if (!isFirstLastFrameMode) return;
         if (videoReferences.length) setVideoReferences([]);
-        if (audioReferences.length) setAudioReferences([]);
+        if (audioReferences.length && !firstLastFrameSupportsAudio) setAudioReferences([]);
         setReferences((current) => {
             const normalized = normalizeReferencesForFirstLastFrame(current);
             const changed =
@@ -312,7 +313,7 @@ export default function VideoPage() {
                 normalized.some((item, index) => item.id !== current[index]?.id || item.frameRole !== current[index]?.frameRole);
             return changed ? normalized : current;
         });
-    }, [isFirstLastFrameMode, videoReferences.length, audioReferences.length]);
+    }, [isFirstLastFrameMode, firstLastFrameSupportsAudio, videoReferences.length, audioReferences.length]);
     const uploadFirstLastFrameFile = async (slot: FirstLastFrameSlotKey, file: File): Promise<ReferenceImage | null> => {
         if (!file.type.startsWith("image/")) {
             message.warning(translate("video.firstLastFrameImagesOnly"));
@@ -1066,7 +1067,11 @@ export default function VideoPage() {
         return [] as AgentAttachment[];
     })();
     const effectiveAttachments = selectVideoGenerationAttachments(config.videoGenerationMode, currentAttachments, previousConversationAttachments);
-    // 按当前输入内容推导视频生成模式：只有文字 → 文生视频；有图片 → 图生视频；含视频或音频 → 全能参考。
+    const audioSupportedModes = useMemo(
+        () => audioSupportedModesForVideoModel(effectiveConfig, model),
+        [effectiveConfig, model],
+    );
+    // 按当前输入内容推导视频生成模式：有视频 → 全能参考；有图（含图+音）→ 优先图生视频；仅音频 → 按模型支持模式选择。
     // 返回本次应使用的模式交给调用方继续做上限校验、报价和提交，避免沿用切换前的旧模式把刚选的素材判为"模式不对"。
     const resolveModeForReferences = (addedImages: number, addedVideos: number, addedAudios = 0): VideoGenerationMode =>
         resolveVideoModeForInput({
@@ -1077,6 +1082,7 @@ export default function VideoPage() {
             hasText: Boolean(prompt.trim()),
             hasInheritedReferences: previousConversationAttachments.length > 0,
             manualModeLocked: manualModeLockedRef.current,
+            audioSupportedModes,
         });
 
     /** 自动落地视频模式切换，同步更新模型（若当前模型不支持目标模式）、分辨率、比例、时长与上次使用设置。 */
@@ -1085,7 +1091,10 @@ export default function VideoPage() {
         manualModeLockedRef.current = false;
         updateVideoSettings("videoGenerationMode", mode);
         const supportedModels = availableVideoModelsForMode(effectiveConfig, mode);
-        const targetModel = supportedModels.includes(model) ? model : supportedModels[0] || model;
+        const preferredAudioModel = audioReferences.length > 0
+            ? supportedModels.find((candidate) => videoModelSupportsAudioInMode(effectiveConfig, candidate, mode))
+            : undefined;
+        const targetModel = supportedModels.includes(model) ? model : preferredAudioModel || supportedModels[0] || model;
         if (targetModel && targetModel !== model) {
             updateConfig("videoModel", targetModel);
         }
@@ -1093,7 +1102,7 @@ export default function VideoPage() {
         if (reconciled.vquality && reconciled.vquality !== config.vquality) updateVideoSettings("vquality", reconciled.vquality);
         if (mode !== "video-upscale" && reconciled.size && reconciled.size !== config.size) updateVideoSettings("size", reconciled.size);
         if (mode !== "video-upscale" && reconciled.videoSeconds && reconciled.videoSeconds !== config.videoSeconds) updateVideoSettings("videoSeconds", reconciled.videoSeconds);
-    }, [config.size, config.videoGenerationMode, config.videoSeconds, config.vquality, effectiveConfig, model, updateConfig, updateVideoSettings]);
+    }, [audioReferences.length, config.size, config.videoGenerationMode, config.videoSeconds, config.vquality, effectiveConfig, model, updateConfig, updateVideoSettings]);
 
     const videoGenerationModeRef = useRef<VideoGenerationMode>(config.videoGenerationMode);
     videoGenerationModeRef.current = config.videoGenerationMode;
@@ -1123,6 +1132,7 @@ export default function VideoPage() {
             hasText: Boolean(prompt.trim()) || referencesCleared,
             hasInheritedReferences: previousConversationAttachments.length > 0,
             manualModeLocked: manualModeLockedRef.current,
+            audioSupportedModes,
         });
         if (targetMode !== currentMode) {
             applyModeForReferencesRef.current(targetMode);
@@ -1135,6 +1145,7 @@ export default function VideoPage() {
         videoReferences.length,
         audioReferences.length,
         previousConversationAttachments.length,
+        audioSupportedModes,
     ]);
     const effectiveImageCount = effectiveAttachments.filter((reference) => reference.type.startsWith("image/")).length;
     const effectiveVideoCount = effectiveAttachments.filter((reference) => reference.type.startsWith("video/")).length;
@@ -1256,7 +1267,10 @@ export default function VideoPage() {
     const canAddReferences = (images: number, videos: number, mode: VideoGenerationMode = config.videoGenerationMode, audios = 0) => {
         const custom = readVideoModelConfiguration(effectiveConfig, model)?.isCustomModel;
         const limits = resolveBuiltinVideoReferenceLimits(readVideoModelBillingConfiguration(effectiveConfig, model)?.videoBillingConfiguration);
-        const issue = custom ? readVideoGenerationConstraintIssue({ config: effectiveConfig, model, mode,
+        const audioCapable = Boolean(effectiveConfig.modelCapabilities.find((item) => item.model === model)?.capabilities.includes("audio-input"));
+        const issue = audios > 0 && !audioCapable
+            ? translate("generation.audioInputIsDisabledForThisModel")
+            : custom ? readVideoGenerationConstraintIssue({ config: effectiveConfig, model, mode,
             imageCount: references.length + images, videoCount: videoReferences.length + videos, audioCount: audioReferences.length + audios, addingReferences: true })
             : references.length + images > limits.images ? translate("video.addUpToReferenceImages", { value0: limits.images })
             : videoReferences.length + videos > limits.videos ? translate("generation.atMostSeedanceReferenceVideos", { value0: limits.videos })
@@ -1269,28 +1283,61 @@ export default function VideoPage() {
         let mode: VideoGenerationMode = config.videoGenerationMode;
         if (isFirstLastFrameMode) {
             const selectedFiles = Array.from(files || []);
-            if (selectedFiles.some((file) => !file.type.startsWith("image/"))) {
+            const audioFiles = firstLastFrameSupportsAudio ? selectedFiles.filter((file) => isAudioFile(file) && file.size <= 15 * 1024 * 1024) : [];
+            if (selectedFiles.some((file) => !file.type.startsWith("image/") && !(firstLastFrameSupportsAudio && isAudioFile(file)))) {
                 message.warning(translate("video.firstLastFrameImagesOnly"));
             }
             const imageFiles = selectedFiles.filter((file) => file.type.startsWith("image/"));
-            if (!imageFiles.length) return { images: [], videos: [], audios: [], mode };
-            const emptySlots = findEmptyFirstLastFrameSlots(references);
-            if (!emptySlots.length) {
-                message.warning(translate("video.firstLastFrameOnlyTwoImages"));
-                return { images: [], videos: [], audios: [], mode };
+            const uploadedImages: ReferenceImage[] = [];
+            const uploadedAudios: ReferenceAudio[] = [];
+            if (imageFiles.length) {
+                const emptySlots = findEmptyFirstLastFrameSlots(references);
+                if (!emptySlots.length) {
+                    message.warning(translate("video.firstLastFrameOnlyTwoImages"));
+                } else {
+                    if (imageFiles.length > emptySlots.length) {
+                        message.warning(translate("video.firstLastFrameOnlyTwoImages"));
+                    }
+                    const results = await Promise.all(
+                        imageFiles.slice(0, emptySlots.length).map((file, index) => uploadFirstLastFrameFile(emptySlots[index], file)),
+                    );
+                    uploadedImages.push(...results.filter((item): item is ReferenceImage => item !== null));
+                }
             }
-            if (imageFiles.length > emptySlots.length) {
-                message.warning(translate("video.firstLastFrameOnlyTwoImages"));
+            if (audioFiles.length && canAddReferences(0, 0, mode, audioFiles.length)) {
+                const audioPlaceholders: ReferenceAudio[] = audioFiles.map((file) => ({
+                    id: nanoid(),
+                    name: file.name,
+                    type: /\.wav$/i.test(file.name) || file.type.includes("wav") ? "audio/wav" : "audio/mpeg",
+                    url: URL.createObjectURL(file),
+                }));
+                setAudioReferences((current) => [...current, ...audioPlaceholders]);
+                setUploadingReferenceIds((current) => [...current, ...audioPlaceholders.map((placeholder) => placeholder.id)]);
+                await Promise.all(audioPlaceholders.map(async (placeholder, index) => {
+                    const file = audioFiles[index];
+                    try {
+                        const audio = await uploadAudioFile(file);
+                        const uploadedReference: ReferenceAudio = {
+                            ...placeholder,
+                            type: audio.mimeType || placeholder.type,
+                            url: audio.url,
+                            storageKey: audio.storageKey,
+                            bytes: audio.bytes,
+                            durationMs: audio.durationMs,
+                            objectStorage: audio.objectStorage,
+                        };
+                        uploadedAudios.push(uploadedReference);
+                        setAudioReferences((current) => current.map((reference) => (reference.id === placeholder.id ? uploadedReference : reference)));
+                    } catch (error) {
+                        setAudioReferences((current) => current.filter((reference) => reference.id !== placeholder.id));
+                        message.error(error instanceof Error ? error.message : `参考音频 ${placeholder.name} 上传失败`);
+                    } finally {
+                        URL.revokeObjectURL(placeholder.url);
+                        setUploadingReferenceIds((current) => current.filter((id) => id !== placeholder.id));
+                    }
+                }));
             }
-            const results = await Promise.all(
-                imageFiles.slice(0, emptySlots.length).map((file, index) => uploadFirstLastFrameFile(emptySlots[index], file)),
-            );
-            return {
-                images: results.filter((item): item is ReferenceImage => item !== null),
-                videos: [],
-                audios: [],
-                mode,
-            };
+            return { images: uploadedImages, videos: [], audios: uploadedAudios, mode };
         }
         try {
             const selectedFiles = Array.from(files || []);

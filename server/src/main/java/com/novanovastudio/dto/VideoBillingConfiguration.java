@@ -73,6 +73,8 @@ public record VideoBillingConfiguration(
                 minimumPreChargeCredits, null);
     }
 
+    /** 未填写最短时间时的默认下限秒数。 */
+    public static final int DEFAULT_MINIMUM_DURATION_SECONDS = 3;
     /** 未填写最长时间时的默认上限秒数。 */
     public static final int DEFAULT_MAXIMUM_DURATION_SECONDS = 15;
     /** 最长时间为 -1 时表示不限制上限。 */

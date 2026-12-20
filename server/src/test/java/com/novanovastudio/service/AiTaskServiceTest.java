@@ -580,6 +580,47 @@ class AiTaskServiceTest {
         verify(repository, never()).createTask(any(AiGenerationTask.class));
     }
 
+    /** 仅开启图生视频和音频输入（未开启全能参考）的非自定义和自定义模型均允许图+音任务，超分模式仍拒绝音频。 */
+    @Test
+    void shouldAllowImageToVideoWithAudioWithoutUniversalReference() {
+        when(persistenceService.getPlatformAiChannels()).thenReturn(Mono.just(List.of(new AiTaskDtos.AiChannelConfig(
+                "channel-1", "音频测试渠道", "https://example.com", "key", "minimax", List.of("model-1")))));
+        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
+                "model-config-2", "channel-1", "model-1", AiTaskTypes.VIDEO, List.of("image-to-video", "video-upscale", "audio-input"),
+                true, 0, java.math.BigDecimal.ZERO, true, "high", "generation", 1, new JSONObject(),
+                new VideoBillingConfiguration("generation", 3, null, Map.of("image-to-video", Map.of("720p", java.math.BigDecimal.TEN), "video-upscale", Map.of("1080p", java.math.BigDecimal.TEN))),
+                null, null, false, null))));
+        when(persistenceService.getMediaInfoForUser(7L, "img:1")).thenReturn(Mono.just(
+                new PersistenceDtos.UploadedMediaResponse("img:1", "https://example.com/img.png", 100L, "image/png", 512, 512, null, null)));
+        when(persistenceService.getMediaInfoForUser(7L, "audio:reference")).thenReturn(Mono.just(
+                new PersistenceDtos.UploadedMediaResponse("audio:reference", "https://example.com/audio.mp3", 100L, "audio/mpeg", null, null, 5000, null)));
+        var i2vRequest = new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.VIDEO, "图生视频加音频", "channel-1::model-1",
+                Map.of("seconds", 5, "resolution", "720p"),
+                List.of(new AiTaskDtos.AiTaskMediaReference("img-1", "首图", "image/png", "img:1", "https://example.com/img.png")),
+                List.of(), AiTaskSources.VIDEO_PAGE, null, null, "image-to-video", audioRequest().audioReferences());
+        Assertions.assertDoesNotThrow(() -> service.createTask(i2vRequest).block());
+
+        var customConstraints = new VideoGenerationConstraints(2, 10, 1, 2, List.of("16:9"), null, 1);
+        var customGroup = new PersistenceDtos.CustomModelGroupConfig("/video", "POST", "video", "{}", null, null,
+                "url", null, null, null, null, null, null, customConstraints, null);
+        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
+                "model-config-2", "channel-1", "model-1", AiTaskTypes.VIDEO, List.of("image-to-video", "audio-input"),
+                true, 0, java.math.BigDecimal.ZERO, false, "high", "generation", 1, new JSONObject(),
+                new VideoBillingConfiguration("generation", 3, null, Map.of("image-to-video", Map.of("720p", java.math.BigDecimal.TEN))),
+                null, null, true, Map.of("image-to-video", customGroup)))));
+        var customRequest = new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.VIDEO, "自定义图生视频加音频", "channel-1::model-1",
+                Map.of("seconds", 5, "size", "16:9", "resolution", "720p"),
+                List.of(new AiTaskDtos.AiTaskMediaReference("img-1", "首图", "image/png", "img:1", "https://example.com/img.png")),
+                List.of(), AiTaskSources.VIDEO_PAGE, null, null, "image-to-video", audioRequest().audioReferences());
+        Assertions.assertEquals(10, service.quoteTaskCredits(customRequest).block().intValue());
+
+        var upscaleRequest = new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.VIDEO, "超分带音频", "channel-1::model-1",
+                Map.of("seconds", 5, "size", "16:9", "resolution", "1080p"),
+                List.of(), List.of(new AiTaskDtos.AiTaskMediaReference("vid-1", "视频", "video/mp4", "vid:1", "https://example.com/v.mp4")),
+                AiTaskSources.VIDEO_PAGE, null, null, "video-upscale", audioRequest().audioReferences());
+        Assertions.assertThrows(BusinessException.class, () -> service.createTask(upscaleRequest).block());
+    }
+
     /**
      * 为测试启用支持音频输入的全能参考模型。
      * @param format String 渠道格式

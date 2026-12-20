@@ -904,11 +904,13 @@ public class NovanovaProperties {
      * @param videoTaskWaitTimeoutSeconds 视频生成任务等待超时秒数
      * @param videoCompositionExecutionTimeoutSeconds 视频合成和音频裁剪执行超时秒数
      * @param tencentCosSocketTimeoutMilliseconds 腾讯云 COS 单次读取超时毫秒数
+     * @param aiTaskPollingIntervalSeconds 异步 AI 任务查询结果的轮询间隔秒数
+     * @param officialCatalogSyncIntervalMinutes 官方（nana）渠道远程目录与价格定时拉取间隔分钟数
      */
     public record RuntimeTimeouts(int aiRequestBodyTimeoutSeconds, int storyboardAgentTimeoutSeconds, int scriptAgentTimeoutSeconds,
                                   int storyBibleAgentTimeoutSeconds, int taskWaitTimeoutSeconds, int videoTaskWaitTimeoutSeconds,
                                   int videoCompositionExecutionTimeoutSeconds, int tencentCosSocketTimeoutMilliseconds,
-                                  int aiTaskPollingIntervalSeconds) {
+                                  int aiTaskPollingIntervalSeconds, int officialCatalogSyncIntervalMinutes) {
 
         /**
          * 与数据库迁移默认值一致的初始快照。
@@ -916,7 +918,7 @@ public class NovanovaProperties {
          * @return RuntimeTimeouts 默认超时与轮询配置
          */
         public static RuntimeTimeouts defaults() {
-            return new RuntimeTimeouts(60, 600, 600, 600, 300, 900, 1800, 120_000, 5);
+            return new RuntimeTimeouts(60, 600, 600, 600, 300, 900, 1800, 120_000, 5, 5);
         }
 
         /**
@@ -929,7 +931,20 @@ public class NovanovaProperties {
             return new RuntimeTimeouts(aiRequestBodyTimeoutSeconds, storyboardAgentTimeoutSeconds,
                     scriptAgentTimeoutSeconds, storyBibleAgentTimeoutSeconds, taskWaitTimeoutSeconds,
                     videoTaskWaitTimeoutSeconds, videoCompositionExecutionTimeoutSeconds,
-                    tencentCosSocketTimeoutMilliseconds, pollingIntervalSeconds);
+                    tencentCosSocketTimeoutMilliseconds, pollingIntervalSeconds, officialCatalogSyncIntervalMinutes);
+        }
+
+        /**
+         * 返回仅替换官方渠道目录同步轮询间隔的新快照。
+         *
+         * @param intervalMinutes int 新的同步轮询间隔分钟数
+         * @return RuntimeTimeouts 更新后的快照
+         */
+        public RuntimeTimeouts withOfficialCatalogSyncIntervalMinutes(int intervalMinutes) {
+            return new RuntimeTimeouts(aiRequestBodyTimeoutSeconds, storyboardAgentTimeoutSeconds,
+                    scriptAgentTimeoutSeconds, storyBibleAgentTimeoutSeconds, taskWaitTimeoutSeconds,
+                    videoTaskWaitTimeoutSeconds, videoCompositionExecutionTimeoutSeconds,
+                    tencentCosSocketTimeoutMilliseconds, aiTaskPollingIntervalSeconds, intervalMinutes);
         }
     }
 

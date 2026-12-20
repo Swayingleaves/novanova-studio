@@ -13,7 +13,7 @@ import java.util.List;
  * @param maximumImageCount Integer 最多输入图片数量
  * @param supportedAspectRatios List 支持的宽高比，auto 表示自动比例
  * @param maximumVideoCount Integer 全能参考最多输入视频数量
- * @param maximumAudioCount Integer 全能参考最多输入音频数量
+ * @param maximumAudioCount Integer 最多输入音频数量
  * @param audioOutput String 生成音频：switchable 可开关（模板要写 {{generateAudio}}）、always 固定有声、none 不能出声，不填按模型默认
  * @author zhenglin.cn.cq@gmail.com
  * @date 2026-10-22 00:00

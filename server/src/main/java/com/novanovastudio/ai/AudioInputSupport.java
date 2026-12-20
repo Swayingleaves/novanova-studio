@@ -24,14 +24,27 @@ public final class AudioInputSupport {
     private AudioInputSupport() { }
 
     /**
-     * 校验管理员配置的输入能力与模型类型、参考模式是否一致。
+     * 判断指定视频生成模式是否允许接收音频参考输入。
+     * <p>
+     * 单视频专用操作（如视频超分、深度动作捕捉）不接受参考音频，其余标准视频生成模式均可按模型配置启用音频输入。
+     *
+     * @param mode String 视频生成模式标识
+     * @return boolean 是否为可接收音频参考的视频生成模式
+     */
+    public static boolean supportsAudioInputMode(String mode) {
+        return VideoGenerationMode.isSupported(mode) && !VideoGenerationMode.isSingleVideoOperation(mode);
+    }
+
+    /**
+     * 校验管理员配置的输入能力与模型类型、视频生成模式是否一致。
+     *
      * @param modelType String 模型类型
-     * @param capabilities List 模型能力
-     * @throws BusinessException 配置不满足音频输入条件
+     * @param capabilities List<String> 模型能力列表
+     * @throws BusinessException 配置不满足音频输入条件时抛出
      */
     public static void validateCapability(String modelType, List<String> capabilities) {
         if (capabilities == null || !capabilities.contains(CAPABILITY)) return;
-        if (!"video".equals(modelType) || !capabilities.contains(VideoGenerationMode.REFERENCE_TO_VIDEO)) {
+        if (!"video".equals(modelType) || capabilities.stream().noneMatch(AudioInputSupport::supportsAudioInputMode)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioInputRequiresAVideoModelWithUniversalReference"));
         }
     }

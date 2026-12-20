@@ -454,7 +454,7 @@ class AbstractTaskProfileTest {
     void shouldKeepPendingRoundWhenWaitTimesOutWhileTaskStillRunning() {
         properties.replaceTimeoutSettings(properties.timeoutSettings().withAiTaskPollingIntervalSeconds(1));
         properties.replaceTimeoutSettings(new NovanovaProperties.RuntimeTimeouts(
-                60, 600, 600, 600, 1, 1, 1800, 120_000, 1));
+                60, 600, 600, 600, 1, 1, 1800, 120_000, 1, 5));
         when(persistenceService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
                 .thenAnswer(invocation -> Mono.defer(() -> {
                     JSONObject round = invocation.getArgument(4);

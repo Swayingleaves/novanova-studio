@@ -682,8 +682,132 @@ public class AiHttpClient {
      *
      * @param models List<String> 去重并排序后的模型名称列表
      * @param modelGroups Map<String, List<String>> 模型到分组标识列表的映射
+     * @param catalogVersion String 官方目录版本号（仅 nana 渠道支持新目录接口时返回）
+     * @param catalogSnapshot String 官方目录原始 JSON 快照（仅 nana 渠道支持新目录接口时返回）
      */
-    public record ChannelModelsResult(List<String> models, Map<String, List<String>> modelGroups) {
+    public record ChannelModelsResult(List<String> models, Map<String, List<String>> modelGroups,
+                                      String catalogVersion, String catalogSnapshot) {
+        /** 兼容不包含官方目录快照的旧构造方式。 */
+        public ChannelModelsResult(List<String> models, Map<String, List<String>> modelGroups) {
+            this(models, modelGroups, null, null);
+        }
+    }
+
+    /**
+     * 从 NANA 官方中转站拉取完整目录与人民币价目表（GET /v1/nana/catalog）。
+     *
+     * @param baseUrl String 渠道基础地址
+     * @param apiKey String 渠道 API Key
+     * @param knownVersion String 本地已应用的目录版本号，可为空
+     * @return Mono<com.novanovastudio.dto.NanaCatalogDtos.CatalogResponse> 官方目录响应
+     */
+    public Mono<com.novanovastudio.dto.NanaCatalogDtos.CatalogResponse> fetchNanaCatalog(
+            String baseUrl, String apiKey, String knownVersion) {
+        return Mono.defer(() -> {
+            if (!StringUtils.hasText(apiKey)) {
+                return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.aPIKeyIsRequired")));
+            }
+            return callBlocking(() -> doFetchNanaCatalog(baseUrl, apiKey, knownVersion));
+        });
+    }
+
+    /**
+     * 尝试通过 /v1/nana/catalog 拉取模型列表与快照；仅当老中转站返回 404 时返回 null 以回退 /v1/models。
+     */
+    private ChannelModelsResult tryFetchNanaCatalogAsModelsResult(String baseUrl, String apiKey) {
+        try {
+            com.novanovastudio.dto.NanaCatalogDtos.CatalogResponse catalog = doFetchNanaCatalog(baseUrl, apiKey, null);
+            if (catalog.data() == null || catalog.data().isEmpty()) {
+                return null;
+            }
+            TreeSet<String> models = new TreeSet<>();
+            Map<String, List<String>> modelGroups = new LinkedHashMap<>();
+            for (com.novanovastudio.dto.NanaCatalogDtos.CatalogModelItem item : catalog.data()) {
+                if (item == null || !StringUtils.hasText(item.id())) {
+                    continue;
+                }
+                String modelId = item.id().trim();
+                models.add(modelId);
+                if (item.groups() != null && !item.groups().isEmpty()) {
+                    modelGroups.put(modelId, item.groups().stream()
+                            .filter(StringUtils::hasText)
+                            .map(String::trim)
+                            .distinct()
+                            .toList());
+                }
+            }
+            if (models.isEmpty()) {
+                return null;
+            }
+            String snapshotJson = JSON.toJSONString(catalog);
+            return new ChannelModelsResult(new ArrayList<>(models), modelGroups, catalog.catalogVersion(), snapshotJson);
+        } catch (NanaCatalogNotFoundException notFound) {
+            log.info("中转站暂未支持 /v1/nana/catalog，回退使用 /v1/models: baseUrl={}", baseUrl);
+            return null;
+        }
+    }
+
+    private com.novanovastudio.dto.NanaCatalogDtos.CatalogResponse doFetchNanaCatalog(
+            String baseUrl, String apiKey, String knownVersion) {
+        String path = "/nana/catalog";
+        if (StringUtils.hasText(knownVersion)) {
+            path += "?version=" + java.net.URLEncoder.encode(knownVersion.trim(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        String url = buildAiUrl(buildNanaBaseUrl(baseUrl), path);
+        URI uri;
+        try {
+            uri = URI.create(url);
+            if ((!"http".equalsIgnoreCase(uri.getScheme()) && !"https".equalsIgnoreCase(uri.getScheme()))
+                    || !StringUtils.hasText(uri.getHost())) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.baseURLSupportsHTTPAndHTTPSOnly"));
+            }
+        } catch (BusinessException exception) {
+            throw exception;
+        } catch (IllegalArgumentException exception) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidBaseURL"));
+        }
+        HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
+                .timeout(Duration.ofSeconds(30))
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer " + apiKey.trim())
+                .GET();
+        if (StringUtils.hasText(knownVersion)) {
+            builder.header("If-None-Match", "\"" + knownVersion.trim() + "\"");
+        }
+        try {
+            log.info("官方目录拉取请求: url={}, headers=Accept=application/json, Authorization=Bearer ***", uri);
+            HttpResponse<String> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+            String responseBody = response.body() == null ? "" : response.body();
+            String safeBody = sanitizeModelResponse(responseBody, apiKey);
+            log.info("官方目录拉取响应: url={}, status={}, body={}", uri,
+                    response.statusCode(), abbreviateModelResponse(safeBody));
+            if (response.statusCode() == 404) {
+                throw new NanaCatalogNotFoundException("HTTP 404");
+            }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
+                        SystemMessage.of("business.failedToFetchModelsHTTP", response.statusCode(), readModelErrorMessage(safeBody)));
+            }
+            com.novanovastudio.dto.NanaCatalogDtos.CatalogResponse parsed = JSON.parseObject(
+                    responseBody, com.novanovastudio.dto.NanaCatalogDtos.CatalogResponse.class);
+            if (parsed == null || !Boolean.TRUE.equals(parsed.success())) {
+                throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
+                        SystemMessage.of("business.invalidChannelModelListFormat"));
+            }
+            return parsed;
+        } catch (NanaCatalogNotFoundException | BusinessException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            log.error("官方目录拉取失败: url={}", uri, exception);
+            throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
+                    SystemMessage.of("business.channelModelListIsNotValidJSON"));
+        }
+    }
+
+    private static final class NanaCatalogNotFoundException extends RuntimeException {
+        private NanaCatalogNotFoundException(String message) {
+            super(message);
+        }
     }
 
     /**
@@ -716,6 +840,12 @@ public class AiHttpClient {
                 URI uri = buildModelListUri(baseUrl, normalizedFormat);
                 if (!StringUtils.hasText(apiKey)) {
                     throw new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.aPIKeyIsRequired"));
+                }
+                if ("nana".equals(normalizedFormat)) {
+                    ChannelModelsResult catalogResult = tryFetchNanaCatalogAsModelsResult(baseUrl, apiKey);
+                    if (catalogResult != null) {
+                        return catalogResult;
+                    }
                 }
                 if ("dashscope".equals(normalizedFormat)) {
                     return fetchDashScopeChannelModels(uri, apiKey);

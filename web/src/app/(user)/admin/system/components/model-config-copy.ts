@@ -238,10 +238,15 @@ export function applyCustomConfigCopy(target: ServerModelConfig, source: ServerM
 
     if (!copiedModes.length) return { config: target, copiedModes, overwrittenModes };
 
-    // 音频开关与复制来的数量限制保持一致，避免开关和上限互相冲突。
-    if (copiedModes.includes("reference-to-video")) {
-        if (source.capabilities.includes("audio-input")) capabilitySet.add("audio-input");
-        else capabilitySet.delete("audio-input");
+    // 音频开关与复制来的模式音频配置保持一致：任一复制模式允许音频或复制全能参考时同步来源开关。
+    const copiedAllowsAudio = copiedModes.some((mode) => (customModelConfig[mode]?.videoGenerationConstraints?.maximumAudioCount ?? 0) > 0);
+    if (copiedAllowsAudio || (copiedModes.includes("reference-to-video") && source.capabilities.includes("audio-input"))) {
+        capabilitySet.add("audio-input");
+    } else if (copiedModes.includes("reference-to-video") && !source.capabilities.includes("audio-input")) {
+        const remainingAllowsAudio = Array.from(capabilitySet).some(
+            (mode) => mode !== "audio-input" && (customModelConfig[mode]?.videoGenerationConstraints?.maximumAudioCount ?? 0) > 0,
+        );
+        if (!remainingAllowsAudio) capabilitySet.delete("audio-input");
     }
 
     const orderedModes = copyableModes(target);

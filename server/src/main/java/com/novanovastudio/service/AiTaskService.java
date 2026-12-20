@@ -46,6 +46,7 @@ import com.novanovastudio.dto.ImageBillingConfiguration;
 import com.novanovastudio.dto.PersistenceDtos;
 import com.novanovastudio.dto.TextBillingConfiguration;
 import com.novanovastudio.dto.VideoBillingConfiguration;
+import com.novanovastudio.dto.VideoGenerationConstraints;
 import com.novanovastudio.entity.AiGenerationTask;
 import com.novanovastudio.logging.MappedDiagnosticContext;
 import com.novanovastudio.repository.AiTaskRepository;
@@ -849,6 +850,7 @@ public class AiTaskService {
      */
     private AiTaskDtos.CreateAiTaskRequest normalizeVideoGenerationMode(AiTaskDtos.CreateAiTaskRequest request) {
         if (!TYPE_VIDEO.equals(request.taskType())) return request;
+        boolean hasVideoReferences = request.videoReferences() != null && !request.videoReferences().isEmpty();
         boolean hasAudioReferences = request.audioReferences() != null && !request.audioReferences().isEmpty();
         boolean hasImageReferences = request.references() != null && !request.references().isEmpty();
         String mode = request.videoGenerationMode();
@@ -859,8 +861,11 @@ public class AiTaskService {
             }
         }
         if (mode == null || mode.isBlank()) {
-            mode = hasAudioReferences ? VideoGenerationMode.REFERENCE_TO_VIDEO
-                    : (hasImageReferences ? VideoGenerationMode.IMAGE_TO_VIDEO : VideoGenerationMode.TEXT_TO_VIDEO);
+            // 有视频参考进入全能参考；仅有图（含图+音）优先图生视频；仅音频进入全能参考。
+            mode = hasVideoReferences ? VideoGenerationMode.REFERENCE_TO_VIDEO
+                    : hasImageReferences ? VideoGenerationMode.IMAGE_TO_VIDEO
+                    : hasAudioReferences ? VideoGenerationMode.REFERENCE_TO_VIDEO
+                    : VideoGenerationMode.TEXT_TO_VIDEO;
         } else {
             mode = mode.trim();
         }
@@ -1965,19 +1970,19 @@ public class AiTaskService {
                 || videoReferences.size() != 1)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidMotionCapture"));
         }
+        if (!audioReferences.isEmpty()) {
+            if (resolvedModel.capabilities() == null || !resolvedModel.capabilities().contains(AudioInputSupport.CAPABILITY)) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioInputIsDisabledForThisModel"));
+            AudioInputSupport.validateCapability(TYPE_VIDEO, resolvedModel.capabilities());
+            if (!AudioInputSupport.supportsAudioInputMode(mode)) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioInputRequiresUniversalReferenceMode"));
+            if (audioReferences.stream().anyMatch(reference -> reference == null || !AudioInputSupport.isAudioMimeType(reference.mimeType()))) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioReferencesMustBeMP3OrWAV"));
+            if (!resolvedModel.isCustomModel() && "evolink".equals(resolvedModel.channel().apiFormat()) && imageReferences.isEmpty() && videoReferences.isEmpty()) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.evolinkAudioReferencesAlsoRequireAnImageOrVideo"));
+        }
         if (resolvedModel.isCustomModel()) {
             VideoGenerationConstraintSupport.validateInput(mode,
                     resolvedModel.customModelConfig() == null ? null : resolvedModel.customModelConfig().get(mode),
                     resolvedModel.capabilities(),
                     request.parameters() == null ? null : String.valueOf(request.parameters().getOrDefault("size", "")),
                     videoSeconds(request.parameters()), imageReferences.size(), videoReferences.size(), audioReferences.size());
-        }
-        if (!audioReferences.isEmpty()) {
-            if (resolvedModel.capabilities() == null || !resolvedModel.capabilities().contains(AudioInputSupport.CAPABILITY)) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioInputIsDisabledForThisModel"));
-            AudioInputSupport.validateCapability(TYPE_VIDEO, resolvedModel.capabilities());
-            if (!VideoGenerationMode.REFERENCE_TO_VIDEO.equals(mode)) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioInputRequiresUniversalReferenceMode"));
-            if (audioReferences.stream().anyMatch(reference -> reference == null || !AudioInputSupport.isAudioMimeType(reference.mimeType()))) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioReferencesMustBeMP3OrWAV"));
-            if (!resolvedModel.isCustomModel() && "evolink".equals(resolvedModel.channel().apiFormat()) && imageReferences.isEmpty() && videoReferences.isEmpty()) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.evolinkAudioReferencesAlsoRequireAnImageOrVideo"));
         }
         if (imageReferences.stream().anyMatch(reference -> reference == null || !isImageMimeType(reference.mimeType()))) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.imageReferencesMustContainImagesOnly"));
@@ -2280,8 +2285,10 @@ public class AiTaskService {
         int maximumAudioCount = resolvedModel.videoBillingConfiguration() == null
                 ? VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_AUDIO_COUNT
                 : resolvedModel.videoBillingConfiguration().effectiveMaximumReferenceAudioCount();
-        if (resolvedModel.isCustomModel() && VideoGenerationMode.REFERENCE_TO_VIDEO.equals(request.videoGenerationMode())) {
-            maximumAudioCount = resolvedModel.customModelConfig().get(request.videoGenerationMode()).videoGenerationConstraints().maximumAudioCount();
+        if (resolvedModel.isCustomModel() && resolvedModel.customModelConfig() != null) {
+            PersistenceDtos.CustomModelGroupConfig group = resolvedModel.customModelConfig().get(request.videoGenerationMode());
+            VideoGenerationConstraints constraints = group == null ? null : group.videoGenerationConstraints();
+            maximumAudioCount = constraints == null || constraints.maximumAudioCount() == null ? 0 : constraints.maximumAudioCount();
         }
         return Flux.concat(
                         validateVideoReferenceList(userId, request.references(), true),

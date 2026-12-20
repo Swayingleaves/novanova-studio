@@ -225,7 +225,7 @@
     "creditsS": "credits/s",
     "creditsRun": "credits/run",
     "audioInputSupported": "Audio input supported",
-    "allowAudioReferencesForThisVideoModelUniversalReference": "Allow audio references for this video model; universal reference must also be enabled",
+    "allowAudioReferencesForThisVideoModelUniversalReference": "Allow audio references for this video model (excludes single-video modes)",
     "generateVideoFromText": "Generate video from text",
     "generateVideoFromImage": "Generate video from image",
     "generateVideoFromTextImagesAndMultimodalReferences": "Generate video from text, images and multimodal references",

@@ -35,7 +35,7 @@ class AgenticLoopRunnerTimeoutTest {
                 Mockito.mock(AgentExecutionRegistry.class));
         NovanovaProperties properties = new NovanovaProperties();
         properties.replaceTimeoutSettings(new NovanovaProperties.RuntimeTimeouts(
-                60, 600, 600, 600, 300, 1200, 1800, 120_000, 20));
+                60, 600, 600, 600, 300, 1200, 1800, 120_000, 20, 5));
         runner.setProperties(properties);
 
         Duration toolTimeout = runner.resolveToolExecutionTimeout();

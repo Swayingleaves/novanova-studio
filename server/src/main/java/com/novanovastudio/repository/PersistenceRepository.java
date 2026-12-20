@@ -1,6 +1,7 @@
 package com.novanovastudio.repository;
 
 import com.novanovastudio.entity.PersistenceRecords;
+import java.math.BigDecimal;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
@@ -321,10 +322,33 @@ public class PersistenceRepository {
     public Flux<PersistenceRecords.UserAiChannelRecord> listPlatformAiChannels() {
         return databaseClient.sql("""
                 SELECT id, team_id, NULL::BIGINT AS user_id, channel_id, name, base_url, api_key_encrypted, api_format,
-                       models::text AS models, model_groups::text AS model_groups, sort_order, status, created_at, updated_at
+                       models::text AS models, model_groups::text AS model_groups,
+                       credits_per_yuan, price_multiplier, price_rounding_mode, price_rounding_scale,
+                       auto_sync_enabled, sync_interval_minutes, catalog_version, pending_catalog_version,
+                       catalog_snapshot, last_synced_at, last_sync_status, last_sync_error,
+                       sort_order, status, created_at, updated_at
                 FROM platform_ai_channels
                 WHERE status = 1
                 ORDER BY created_at DESC, id DESC
+                """).map((row, metadata) -> RowMappers.userAiChannel(row)).all();
+    }
+
+    /**
+     * 查询所有启用中的官方（nana）渠道，供定时同步任务使用。
+     *
+     * @return Flux<UserAiChannelRecord> 官方渠道记录流
+     */
+    public Flux<PersistenceRecords.UserAiChannelRecord> listEnabledOfficialChannels() {
+        return databaseClient.sql("""
+                SELECT id, team_id, NULL::BIGINT AS user_id, channel_id, name, base_url, api_key_encrypted, api_format,
+                       models::text AS models, model_groups::text AS model_groups,
+                       credits_per_yuan, price_multiplier, price_rounding_mode, price_rounding_scale,
+                       auto_sync_enabled, sync_interval_minutes, catalog_version, pending_catalog_version,
+                       catalog_snapshot, last_synced_at, last_sync_status, last_sync_error,
+                       sort_order, status, created_at, updated_at
+                FROM platform_ai_channels
+                WHERE status = 1 AND LOWER(api_format) = 'nana'
+                ORDER BY id ASC
                 """).map((row, metadata) -> RowMappers.userAiChannel(row)).all();
     }
 
@@ -337,7 +361,11 @@ public class PersistenceRepository {
     public Mono<PersistenceRecords.UserAiChannelRecord> getPlatformAiChannel(String channelId) {
         return databaseClient.sql("""
                 SELECT id, team_id, NULL::BIGINT AS user_id, channel_id, name, base_url, api_key_encrypted, api_format,
-                       models::text AS models, model_groups::text AS model_groups, sort_order, status, created_at, updated_at
+                       models::text AS models, model_groups::text AS model_groups,
+                       credits_per_yuan, price_multiplier, price_rounding_mode, price_rounding_scale,
+                       auto_sync_enabled, sync_interval_minutes, catalog_version, pending_catalog_version,
+                       catalog_snapshot, last_synced_at, last_sync_status, last_sync_error,
+                       sort_order, status, created_at, updated_at
                 FROM platform_ai_channels
                 WHERE channel_id = :channelId AND status = 1
                 """).bind("channelId", channelId).map((row, metadata) -> RowMappers.userAiChannel(row)).one();
@@ -350,14 +378,35 @@ public class PersistenceRepository {
      * @return Mono<Void> 创建结果
      */
     public Mono<Void> createPlatformAiChannel(PersistenceRecords.UserAiChannelRecord record) {
-        return databaseClient.sql("""
-                INSERT INTO platform_ai_channels(channel_id, name, base_url, api_key_encrypted, api_format, models, model_groups, sort_order, status)
-                VALUES (:channelId, :name, :baseUrl, :apiKeyEncrypted, :apiFormat, CAST(:models AS jsonb), CAST(:modelGroups AS jsonb), :sortOrder, 1)
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                INSERT INTO platform_ai_channels(channel_id, name, base_url, api_key_encrypted, api_format, models, model_groups,
+                                                 credits_per_yuan, price_multiplier, price_rounding_mode, price_rounding_scale,
+                                                 auto_sync_enabled, sync_interval_minutes, catalog_version, pending_catalog_version,
+                                                 catalog_snapshot, last_synced_at, last_sync_status, last_sync_error,
+                                                 sort_order, status)
+                VALUES (:channelId, :name, :baseUrl, :apiKeyEncrypted, :apiFormat, CAST(:models AS jsonb), CAST(:modelGroups AS jsonb),
+                        :creditsPerYuan, :priceMultiplier, :priceRoundingMode, :priceRoundingScale,
+                        :autoSyncEnabled, :syncIntervalMinutes, :catalogVersion, :pendingCatalogVersion,
+                        :catalogSnapshot, :lastSyncedAt, :lastSyncStatus, :lastSyncError,
+                        :sortOrder, 1)
                 """).bind("channelId", record.getChannelId()).bind("name", record.getName())
                 .bind("baseUrl", record.getBaseUrl()).bind("apiKeyEncrypted", record.getApiKeyEncrypted())
                 .bind("apiFormat", record.getApiFormat()).bind("models", record.getModels())
                 .bind("modelGroups", record.getModelGroups() == null || record.getModelGroups().isBlank() ? "{}" : record.getModelGroups())
-                .bind("sortOrder", record.getSortOrder()).fetch().rowsUpdated().then();
+                .bind("creditsPerYuan", record.getCreditsPerYuan() == null ? new BigDecimal("10") : record.getCreditsPerYuan())
+                .bind("priceMultiplier", record.getPriceMultiplier() == null ? BigDecimal.ONE : record.getPriceMultiplier())
+                .bind("priceRoundingMode", record.getPriceRoundingMode() == null ? "round" : record.getPriceRoundingMode())
+                .bind("priceRoundingScale", record.getPriceRoundingScale() == null ? 2 : record.getPriceRoundingScale())
+                .bind("autoSyncEnabled", record.getAutoSyncEnabled() == null || Boolean.TRUE.equals(record.getAutoSyncEnabled()))
+                .bind("syncIntervalMinutes", record.getSyncIntervalMinutes() == null ? 5 : record.getSyncIntervalMinutes())
+                .bind("lastSyncStatus", record.getLastSyncStatus() == null ? "idle" : record.getLastSyncStatus())
+                .bind("sortOrder", record.getSortOrder());
+        spec = R2dbcBindings.bindNullable(spec, "catalogVersion", record.getCatalogVersion(), String.class);
+        spec = R2dbcBindings.bindNullable(spec, "pendingCatalogVersion", record.getPendingCatalogVersion(), String.class);
+        spec = R2dbcBindings.bindNullable(spec, "catalogSnapshot", record.getCatalogSnapshot(), String.class);
+        spec = R2dbcBindings.bindNullable(spec, "lastSyncedAt", record.getLastSyncedAt(), java.time.OffsetDateTime.class);
+        spec = R2dbcBindings.bindNullable(spec, "lastSyncError", record.getLastSyncError(), String.class);
+        return spec.fetch().rowsUpdated().then();
     }
 
     /**
@@ -367,17 +416,64 @@ public class PersistenceRepository {
      * @return Mono<Long> 更新行数
      */
     public Mono<Long> updatePlatformAiChannel(PersistenceRecords.UserAiChannelRecord record) {
-        return databaseClient.sql("""
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                 UPDATE platform_ai_channels
                 SET name = :name, base_url = :baseUrl, api_key_encrypted = :apiKeyEncrypted, api_format = :apiFormat,
-                    models = CAST(:models AS jsonb), model_groups = CAST(:modelGroups AS jsonb), sort_order = :sortOrder, updated_at = CURRENT_TIMESTAMP
+                    models = CAST(:models AS jsonb), model_groups = CAST(:modelGroups AS jsonb),
+                    credits_per_yuan = :creditsPerYuan, price_multiplier = :priceMultiplier,
+                    price_rounding_mode = :priceRoundingMode, price_rounding_scale = :priceRoundingScale,
+                    auto_sync_enabled = :autoSyncEnabled, sync_interval_minutes = :syncIntervalMinutes,
+                    catalog_version = :catalogVersion, pending_catalog_version = :pendingCatalogVersion,
+                    catalog_snapshot = :catalogSnapshot, last_synced_at = :lastSyncedAt,
+                    last_sync_status = :lastSyncStatus, last_sync_error = :lastSyncError,
+                    sort_order = :sortOrder, updated_at = CURRENT_TIMESTAMP
                 WHERE channel_id = :channelId AND status = 1
                 """).bind("name", record.getName()).bind("baseUrl", record.getBaseUrl())
                 .bind("apiKeyEncrypted", record.getApiKeyEncrypted()).bind("apiFormat", record.getApiFormat())
                 .bind("models", record.getModels())
                 .bind("modelGroups", record.getModelGroups() == null || record.getModelGroups().isBlank() ? "{}" : record.getModelGroups())
+                .bind("creditsPerYuan", record.getCreditsPerYuan() == null ? new BigDecimal("10") : record.getCreditsPerYuan())
+                .bind("priceMultiplier", record.getPriceMultiplier() == null ? BigDecimal.ONE : record.getPriceMultiplier())
+                .bind("priceRoundingMode", record.getPriceRoundingMode() == null ? "round" : record.getPriceRoundingMode())
+                .bind("priceRoundingScale", record.getPriceRoundingScale() == null ? 2 : record.getPriceRoundingScale())
+                .bind("autoSyncEnabled", record.getAutoSyncEnabled() == null || Boolean.TRUE.equals(record.getAutoSyncEnabled()))
+                .bind("syncIntervalMinutes", record.getSyncIntervalMinutes() == null ? 5 : record.getSyncIntervalMinutes())
+                .bind("lastSyncStatus", record.getLastSyncStatus() == null ? "idle" : record.getLastSyncStatus())
                 .bind("sortOrder", record.getSortOrder())
-                .bind("channelId", record.getChannelId()).fetch().rowsUpdated();
+                .bind("channelId", record.getChannelId());
+        spec = R2dbcBindings.bindNullable(spec, "catalogVersion", record.getCatalogVersion(), String.class);
+        spec = R2dbcBindings.bindNullable(spec, "pendingCatalogVersion", record.getPendingCatalogVersion(), String.class);
+        spec = R2dbcBindings.bindNullable(spec, "catalogSnapshot", record.getCatalogSnapshot(), String.class);
+        spec = R2dbcBindings.bindNullable(spec, "lastSyncedAt", record.getLastSyncedAt(), java.time.OffsetDateTime.class);
+        spec = R2dbcBindings.bindNullable(spec, "lastSyncError", record.getLastSyncError(), String.class);
+        return spec.fetch().rowsUpdated();
+    }
+
+    /**
+     * 按主键更新官方渠道的目录同步状态与快照，不改动鉴权和换算参数。
+     *
+     * @param record UserAiChannelRecord 渠道记录
+     * @return Mono<Long> 更新行数
+     */
+    public Mono<Long> updateChannelSyncState(PersistenceRecords.UserAiChannelRecord record) {
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                UPDATE platform_ai_channels
+                SET models = CAST(:models AS jsonb), model_groups = CAST(:modelGroups AS jsonb),
+                    catalog_version = :catalogVersion, pending_catalog_version = :pendingCatalogVersion,
+                    catalog_snapshot = :catalogSnapshot, last_synced_at = :lastSyncedAt,
+                    last_sync_status = :lastSyncStatus, last_sync_error = :lastSyncError,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE channel_id = :channelId AND status = 1
+                """).bind("models", record.getModels() == null ? "[]" : record.getModels())
+                .bind("modelGroups", record.getModelGroups() == null || record.getModelGroups().isBlank() ? "{}" : record.getModelGroups())
+                .bind("lastSyncStatus", record.getLastSyncStatus() == null ? "idle" : record.getLastSyncStatus())
+                .bind("channelId", record.getChannelId());
+        spec = R2dbcBindings.bindNullable(spec, "catalogVersion", record.getCatalogVersion(), String.class);
+        spec = R2dbcBindings.bindNullable(spec, "pendingCatalogVersion", record.getPendingCatalogVersion(), String.class);
+        spec = R2dbcBindings.bindNullable(spec, "catalogSnapshot", record.getCatalogSnapshot(), String.class);
+        spec = R2dbcBindings.bindNullable(spec, "lastSyncedAt", record.getLastSyncedAt(), java.time.OffsetDateTime.class);
+        spec = R2dbcBindings.bindNullable(spec, "lastSyncError", record.getLastSyncError(), String.class);
+        return spec.fetch().rowsUpdated();
     }
 
     /**
@@ -414,10 +510,33 @@ public class PersistenceRepository {
                        capabilities::text AS capabilities, is_default, is_enabled, sort_order, credit_cost, credit_unit,
                        thinking_enabled, reasoning_effort, request_concurrency, convert_image_size_to_pixels, image_size_mappings::text AS image_size_mappings, custom_body_parameters::text AS custom_body_parameters,
                        video_billing_configuration::text AS video_billing_configuration, image_billing_configuration::text AS image_billing_configuration, text_billing_configuration::text AS text_billing_configuration, display_name, model_icon, description,
-                       is_custom_model, custom_model_config::text AS custom_model_config, created_at, updated_at
+                       is_custom_model, custom_model_config::text AS custom_model_config,
+                       follow_official_sync, official_sync_status, official_synced_at,
+                       created_at, updated_at
                 FROM platform_ai_model_configs
                 ORDER BY LOWER(COALESCE(NULLIF(BTRIM(display_name), ''), model_name)) ASC, LOWER(model_name) ASC, channel_id ASC, id ASC
                 """).map((row, metadata) -> RowMappers.userAiModelConfig(row)).all();
+    }
+
+    /**
+     * 按渠道ID查询关联的全站模型配置。
+     *
+     * @param channelId String 渠道业务ID
+     * @return Flux<UserAiModelConfigRecord> 关联模型配置流
+     */
+    public Flux<PersistenceRecords.UserAiModelConfigRecord> listPlatformAiModelConfigsByChannel(String channelId) {
+        return databaseClient.sql("""
+                SELECT id, team_id, NULL::BIGINT AS user_id, model_config_id, channel_id, model_name, model_type,
+                       capabilities::text AS capabilities, is_default, is_enabled, sort_order, credit_cost, credit_unit,
+                       thinking_enabled, reasoning_effort, request_concurrency, convert_image_size_to_pixels, image_size_mappings::text AS image_size_mappings, custom_body_parameters::text AS custom_body_parameters,
+                       video_billing_configuration::text AS video_billing_configuration, image_billing_configuration::text AS image_billing_configuration, text_billing_configuration::text AS text_billing_configuration, display_name, model_icon, description,
+                       is_custom_model, custom_model_config::text AS custom_model_config,
+                       follow_official_sync, official_sync_status, official_synced_at,
+                       created_at, updated_at
+                FROM platform_ai_model_configs
+                WHERE channel_id = :channelId
+                ORDER BY id ASC
+                """).bind("channelId", channelId).map((row, metadata) -> RowMappers.userAiModelConfig(row)).all();
     }
 
     /**
@@ -432,7 +551,9 @@ public class PersistenceRepository {
                        capabilities::text AS capabilities, is_default, is_enabled, sort_order, credit_cost, credit_unit,
                        thinking_enabled, reasoning_effort, request_concurrency, convert_image_size_to_pixels, image_size_mappings::text AS image_size_mappings, custom_body_parameters::text AS custom_body_parameters,
                        video_billing_configuration::text AS video_billing_configuration, image_billing_configuration::text AS image_billing_configuration, text_billing_configuration::text AS text_billing_configuration, display_name, model_icon, description,
-                       is_custom_model, custom_model_config::text AS custom_model_config, created_at, updated_at
+                       is_custom_model, custom_model_config::text AS custom_model_config,
+                       follow_official_sync, official_sync_status, official_synced_at,
+                       created_at, updated_at
                 FROM platform_ai_model_configs
                 WHERE model_config_id = :modelConfigId
                 """).bind("modelConfigId", modelConfigId).map((row, metadata) -> RowMappers.userAiModelConfig(row)).one();
@@ -480,10 +601,12 @@ public class PersistenceRepository {
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                 INSERT INTO platform_ai_model_configs(model_config_id, channel_id, model_name, model_type, capabilities, is_default, is_enabled, sort_order,
                                                       credit_cost, credit_unit, thinking_enabled, reasoning_effort, request_concurrency, custom_body_parameters,
-                                                      video_billing_configuration, image_billing_configuration, text_billing_configuration, display_name, model_icon, description, is_custom_model, custom_model_config, convert_image_size_to_pixels, image_size_mappings)
+                                                      video_billing_configuration, image_billing_configuration, text_billing_configuration, display_name, model_icon, description, is_custom_model, custom_model_config, convert_image_size_to_pixels, image_size_mappings,
+                                                      follow_official_sync, official_sync_status, official_synced_at)
                 VALUES (:modelConfigId, :channelId, :modelName, :modelType, CAST(:capabilities AS jsonb), :isDefault, :isEnabled, :sortOrder,
                         :creditCost, :creditUnit, :thinkingEnabled, :reasoningEffort, :requestConcurrency, CAST(:customBodyParameters AS jsonb),
-                        CAST(:videoBillingConfiguration AS jsonb), CAST(:imageBillingConfiguration AS jsonb), CAST(:textBillingConfiguration AS jsonb), :displayName, :modelIcon, :description, :isCustomModel, CAST(:customModelConfig AS jsonb), :convertImageSizeToPixels, CAST(:imageSizeMappings AS jsonb))
+                        CAST(:videoBillingConfiguration AS jsonb), CAST(:imageBillingConfiguration AS jsonb), CAST(:textBillingConfiguration AS jsonb), :displayName, :modelIcon, :description, :isCustomModel, CAST(:customModelConfig AS jsonb), :convertImageSizeToPixels, CAST(:imageSizeMappings AS jsonb),
+                        :followOfficialSync, :officialSyncStatus, :officialSyncedAt)
                 """).bind("modelConfigId", record.getModelConfigId()).bind("channelId", record.getChannelId())
                 .bind("modelName", record.getModelName()).bind("modelType", record.getModelType())
                 .bind("capabilities", record.getCapabilities()).bind("isDefault", Boolean.TRUE.equals(record.getDefaultModel()))
@@ -499,10 +622,13 @@ public class PersistenceRepository {
                 .bind("isCustomModel", Boolean.TRUE.equals(record.getIsCustomModel()))
                 .bind("convertImageSizeToPixels", Boolean.TRUE.equals(record.getConvertImageSizeToPixels()))
                 .bind("imageSizeMappings", record.getImageSizeMappings() == null ? "null" : record.getImageSizeMappings())
-                .bind("customModelConfig", record.getCustomModelConfig() == null ? "null" : record.getCustomModelConfig());
+                .bind("customModelConfig", record.getCustomModelConfig() == null ? "null" : record.getCustomModelConfig())
+                .bind("followOfficialSync", Boolean.TRUE.equals(record.getFollowOfficialSync()))
+                .bind("officialSyncStatus", record.getOfficialSyncStatus() == null ? "manual" : record.getOfficialSyncStatus());
         spec = R2dbcBindings.bindNullable(spec, "displayName", record.getDisplayName(), String.class);
         spec = R2dbcBindings.bindNullable(spec, "modelIcon", record.getModelIcon(), String.class);
         spec = R2dbcBindings.bindNullable(spec, "description", record.getDescription(), String.class);
+        spec = R2dbcBindings.bindNullable(spec, "officialSyncedAt", record.getOfficialSyncedAt(), java.time.OffsetDateTime.class);
         return spec.fetch()
                 .rowsUpdated()
                 .then();
@@ -523,6 +649,7 @@ public class PersistenceRepository {
                     thinking_enabled = :thinkingEnabled, reasoning_effort = :reasoningEffort,
                     is_custom_model = :isCustomModel, custom_model_config = CAST(:customModelConfig AS jsonb), convert_image_size_to_pixels = :convertImageSizeToPixels,
                     image_size_mappings = CAST(:imageSizeMappings AS jsonb),
+                    follow_official_sync = :followOfficialSync, official_sync_status = :officialSyncStatus, official_synced_at = :officialSyncedAt,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE model_config_id = :modelConfigId
                 """).bind("modelType", record.getModelType()).bind("capabilities", record.getCapabilities())
@@ -539,10 +666,13 @@ public class PersistenceRepository {
                 .bind("convertImageSizeToPixels", Boolean.TRUE.equals(record.getConvertImageSizeToPixels()))
                 .bind("imageSizeMappings", record.getImageSizeMappings() == null ? "null" : record.getImageSizeMappings())
                 .bind("customModelConfig", record.getCustomModelConfig() == null ? "null" : record.getCustomModelConfig())
+                .bind("followOfficialSync", Boolean.TRUE.equals(record.getFollowOfficialSync()))
+                .bind("officialSyncStatus", record.getOfficialSyncStatus() == null ? "manual" : record.getOfficialSyncStatus())
                 .bind("modelConfigId", record.getModelConfigId());
         spec = R2dbcBindings.bindNullable(spec, "displayName", record.getDisplayName(), String.class);
         spec = R2dbcBindings.bindNullable(spec, "modelIcon", record.getModelIcon(), String.class);
         spec = R2dbcBindings.bindNullable(spec, "description", record.getDescription(), String.class);
+        spec = R2dbcBindings.bindNullable(spec, "officialSyncedAt", record.getOfficialSyncedAt(), java.time.OffsetDateTime.class);
         return spec.fetch().rowsUpdated();
     }
 

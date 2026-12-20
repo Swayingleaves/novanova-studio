@@ -12,6 +12,7 @@ import java.time.OffsetDateTime;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -36,6 +37,17 @@ public class TimeoutSettingsService {
 
     /** 当前用户。 */
     private final CurrentUserProvider currentUserProvider;
+
+    /** 应用事件发布器，用于通知官方目录同步调度器刷新周期。 */
+    private final ApplicationEventPublisher eventPublisher;
+
+    /**
+     * 官方（nana）渠道远程目录同步间隔变更事件。
+     *
+     * @param intervalMinutes int 新的同步轮询间隔分钟数
+     */
+    public record OfficialCatalogSyncIntervalChangedEvent(int intervalMinutes) {
+    }
 
     /** 已应用到本进程的设置更新时间，避免较旧的刷新覆盖较新的保存。 */
     private OffsetDateTime appliedAt;
@@ -89,12 +101,12 @@ public class TimeoutSettingsService {
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.timeoutSettingsMissing"))))
                 .doOnNext(row -> {
                     apply(row.settings(), row.updatedAt());
-                    log.info("保存超时和轮询设置成功: aiRequestBody={}s, storyboard={}s, script={}s, storyBible={}s, taskWait={}s, videoWait={}s, composition={}s, cos={}ms, polling={}s",
+                    log.info("保存超时和轮询设置成功: aiRequestBody={}s, storyboard={}s, script={}s, storyBible={}s, taskWait={}s, videoWait={}s, composition={}s, cos={}ms, polling={}s, officialCatalogSync={}m",
                             row.settings().aiRequestBodyTimeoutSeconds(), row.settings().storyboardAgentTimeoutSeconds(),
                             row.settings().scriptAgentTimeoutSeconds(), row.settings().storyBibleAgentTimeoutSeconds(),
                             row.settings().taskWaitTimeoutSeconds(), row.settings().videoTaskWaitTimeoutSeconds(),
                             row.settings().videoCompositionExecutionTimeoutSeconds(), row.settings().tencentCosSocketTimeoutMilliseconds(),
-                            row.settings().aiTaskPollingIntervalSeconds());
+                            row.settings().aiTaskPollingIntervalSeconds(), row.settings().officialCatalogSyncIntervalMinutes());
                 })
                 .map(TimeoutSettingsRepository.TimeoutSettingsRow::settings);
     }
@@ -119,6 +131,7 @@ public class TimeoutSettingsService {
      * @param updatedAt OffsetDateTime 更新时间
      */
     private void apply(TimeoutDtos.TimeoutSettings settings, OffsetDateTime updatedAt) {
+        Integer changedSyncInterval = null;
         synchronized (this) {
             if (appliedAt != null && updatedAt != null && updatedAt.isBefore(appliedAt)) {
                 return;
@@ -128,19 +141,25 @@ public class TimeoutSettingsService {
                     settings.scriptAgentTimeoutSeconds(), settings.storyBibleAgentTimeoutSeconds(),
                     settings.taskWaitTimeoutSeconds(), settings.videoTaskWaitTimeoutSeconds(),
                     settings.videoCompositionExecutionTimeoutSeconds(), settings.tencentCosSocketTimeoutMilliseconds(),
-                    settings.aiTaskPollingIntervalSeconds());
+                    settings.aiTaskPollingIntervalSeconds(), settings.officialCatalogSyncIntervalMinutes());
             NovanovaProperties.RuntimeTimeouts previous = properties.timeoutSettings();
             properties.replaceTimeoutSettings(next);
             if (updatedAt != null) {
                 appliedAt = updatedAt;
             }
             if (!next.equals(previous)) {
-                log.info("已应用超时和轮询设置: aiRequestBody={}s, storyboard={}s, script={}s, storyBible={}s, taskWait={}s, videoWait={}s, composition={}s, cos={}ms, polling={}s",
+                log.info("已应用超时和轮询设置: aiRequestBody={}s, storyboard={}s, script={}s, storyBible={}s, taskWait={}s, videoWait={}s, composition={}s, cos={}ms, polling={}s, officialCatalogSync={}m",
                         next.aiRequestBodyTimeoutSeconds(), next.storyboardAgentTimeoutSeconds(), next.scriptAgentTimeoutSeconds(),
                         next.storyBibleAgentTimeoutSeconds(), next.taskWaitTimeoutSeconds(), next.videoTaskWaitTimeoutSeconds(),
                         next.videoCompositionExecutionTimeoutSeconds(), next.tencentCosSocketTimeoutMilliseconds(),
-                        next.aiTaskPollingIntervalSeconds());
+                        next.aiTaskPollingIntervalSeconds(), next.officialCatalogSyncIntervalMinutes());
             }
+            if (previous == null || next.officialCatalogSyncIntervalMinutes() != previous.officialCatalogSyncIntervalMinutes()) {
+                changedSyncInterval = next.officialCatalogSyncIntervalMinutes();
+            }
+        }
+        if (changedSyncInterval != null) {
+            eventPublisher.publishEvent(new OfficialCatalogSyncIntervalChangedEvent(changedSyncInterval));
         }
     }
 }

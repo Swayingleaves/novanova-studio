@@ -230,7 +230,32 @@ public class PersistenceController {
     public Mono<ApiResponse<PersistenceDtos.ChannelModelRefreshResponse>> refreshChannelModels(
             @Valid @RequestBody PersistenceDtos.ChannelModelRefreshRequest request) {
         return persistenceService.refreshChannelModels(request)
-                .map(result -> ApiResponse.ok(new PersistenceDtos.ChannelModelRefreshResponse(result.models(), result.modelGroups())));
+                .map(result -> ApiResponse.ok(new PersistenceDtos.ChannelModelRefreshResponse(
+                        result.models(), result.modelGroups(), result.catalogVersion(), result.catalogSnapshot())));
+    }
+
+    /**
+     * 手动触发官方渠道目录与价格远程同步。
+     *
+     * @param request SyncOfficialChannelRequest 同步请求
+     * @return Mono<ApiResponse<SyncOfficialChannelResponse>> 同步结果摘要
+     */
+    @PostMapping("/config/channel/syncOfficialCatalog") @RequireRole("admin")
+    public Mono<ApiResponse<PersistenceDtos.SyncOfficialChannelResponse>> syncOfficialCatalog(
+            @Valid @RequestBody PersistenceDtos.SyncOfficialChannelRequest request) {
+        return persistenceService.syncOfficialChannel(request).map(ApiResponse::ok);
+    }
+
+    /**
+     * 批量开启或关闭官方渠道模型的「跟随官方更新」开关。
+     *
+     * @param request EnableOfficialFollowRequest 请求参数
+     * @return Mono<ApiResponse<EnableOfficialFollowResponse>> 更新后的模型配置
+     */
+    @PostMapping("/config/model/enableOfficialFollow") @RequireRole("admin")
+    public Mono<ApiResponse<PersistenceDtos.EnableOfficialFollowResponse>> enableOfficialFollow(
+            @Valid @RequestBody PersistenceDtos.EnableOfficialFollowRequest request) {
+        return persistenceService.enableOfficialFollow(request).map(ApiResponse::ok);
     }
 
     /** 删除当前用户渠道。 */

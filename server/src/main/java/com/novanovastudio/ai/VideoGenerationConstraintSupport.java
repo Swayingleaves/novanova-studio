@@ -75,13 +75,46 @@ public final class VideoGenerationConstraintSupport {
                 || VideoGenerationMode.IMAGE_TO_VIDEO.equals(mode) && constraints.minimumImageCount() < 1) {
             throw invalid("business.videoConstraintsImageModeConflict", mode);
         }
+        int maxAudio = constraints.maximumAudioCount() == null ? 0 : constraints.maximumAudioCount();
+        if (maxAudio < 0) {
+            throw invalid("business.videoConstraintsInvalid", mode);
+        }
+        boolean audioEnabled = capabilities != null && capabilities.contains(AudioInputSupport.CAPABILITY);
+        if (!audioEnabled && maxAudio != 0) {
+            throw invalid("business.videoConstraintsReferenceConflict", mode);
+        }
         if (reference) {
-            boolean audioEnabled = capabilities != null && capabilities.contains(AudioInputSupport.CAPABILITY);
-            if (constraints.maximumVideoCount() < 0 || constraints.maximumAudioCount() < 0
-                    || audioEnabled && constraints.maximumAudioCount() < 1 || !audioEnabled && constraints.maximumAudioCount() != 0
-                    || (long) constraints.maximumImageCount() + constraints.maximumVideoCount() + constraints.maximumAudioCount() < 1) {
+            if (constraints.maximumVideoCount() < 0
+                    || (long) constraints.maximumImageCount() + constraints.maximumVideoCount() + maxAudio < 1) {
                 throw invalid("business.videoConstraintsReferenceConflict", mode);
             }
+        }
+    }
+
+    /**
+     * 校验模型级音频输入能力开关与已启用视频生成模式的音频上限是否自洽。
+     * <p>
+     * 当模型开启 {@code audio-input} 时，至少需要在一个标准视频生成模式中将 {@code maximumAudioCount} 设为大于 0，
+     * 避免出现总开关已开启但没有任何模式可接收音频的无效配置。
+     *
+     * @param capabilities List<String> 模型能力列表
+     * @param groups Map<String, PersistenceDtos.CustomModelGroupConfig> 按模式分组的自定义模型配置
+     * @throws BusinessException 开启音频输入但没有任何已启用标准模式允许音频输入时抛出
+     */
+    public static void validateModelAudioConstraints(List<String> capabilities,
+                                                     Map<String, PersistenceDtos.CustomModelGroupConfig> groups) {
+        if (capabilities == null || !capabilities.contains(AudioInputSupport.CAPABILITY)) {
+            return;
+        }
+        boolean anyModeAllowsAudio = capabilities.stream()
+                .filter(AudioInputSupport::supportsAudioInputMode)
+                .anyMatch(mode -> {
+                    PersistenceDtos.CustomModelGroupConfig group = groups == null ? null : groups.get(mode);
+                    VideoGenerationConstraints constraints = group == null ? null : group.videoGenerationConstraints();
+                    return constraints != null && constraints.maximumAudioCount() != null && constraints.maximumAudioCount() >= 1;
+                });
+        if (!anyModeAllowsAudio) {
+            throw invalid("business.videoConstraintAudioAtLeastOneMode");
         }
     }
 
@@ -118,13 +151,15 @@ public final class VideoGenerationConstraintSupport {
         if (images < constraints.minimumImageCount() || images > constraints.maximumImageCount()) {
             throw invalid("business.videoConstraintImageRange", constraints.minimumImageCount(), constraints.maximumImageCount(), images);
         }
+        int maxAudios = constraints.maximumAudioCount() == null ? 0 : constraints.maximumAudioCount();
+        if (audios > maxAudios) {
+            throw invalid("business.videoConstraintAudioMaximum", maxAudios, audios);
+        }
         if (VideoGenerationMode.REFERENCE_TO_VIDEO.equals(mode)) {
             if (videos > constraints.maximumVideoCount()) throw invalid("business.videoConstraintVideoMaximum", constraints.maximumVideoCount(), videos);
-            if (audios > constraints.maximumAudioCount()) throw invalid("business.videoConstraintAudioMaximum", constraints.maximumAudioCount(), audios);
             if (images + videos + audios == 0) throw invalid("business.universalReferenceNeedsAnImageVideoOrAudio");
         } else {
             if (videos > 0) throw invalid("business.imageToVideoCannotIncludeVideoReferences");
-            if (audios > 0) throw invalid("business.audioInputRequiresUniversalReferenceMode");
         }
     }
 
