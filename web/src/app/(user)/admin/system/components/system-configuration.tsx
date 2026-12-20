@@ -146,6 +146,7 @@ const defaultTimeoutSettings = (): TimeoutSettings => ({
     videoCompositionExecutionTimeoutSeconds: 1800,
     tencentCosSocketTimeoutMilliseconds: 120000,
     aiTaskPollingIntervalSeconds: 5,
+    officialCatalogSyncIntervalMinutes: 5,
 });
 
 const timeoutSettingsSignature = (settings: TimeoutSettings) =>
@@ -159,6 +160,7 @@ const timeoutSettingsSignature = (settings: TimeoutSettings) =>
         settings.videoCompositionExecutionTimeoutSeconds,
         settings.tencentCosSocketTimeoutMilliseconds,
         settings.aiTaskPollingIntervalSeconds,
+        settings.officialCatalogSyncIntervalMinutes,
     ].join(",");
 
 type ModelGroup = {
@@ -616,8 +618,9 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                 setDraftCheckInCredits(checkInSettings.checkInCredits);
                 setFirstPurchaseBonusBaseline(firstPurchaseBonusSettings.percent);
                 setDraftFirstPurchaseBonusPercent(firstPurchaseBonusSettings.percent);
-                setTimeoutBaseline(timeoutSettings);
-                setDraftTimeoutSettings(timeoutSettings);
+                const mergedTimeouts = { ...defaultTimeoutSettings(), ...timeoutSettings };
+                setTimeoutBaseline(mergedTimeouts);
+                setDraftTimeoutSettings(mergedTimeouts);
                 const normalizedVideoExport = normalizeVideoExportSettings(videoExportSettings);
                 setVideoExportBaseline(normalizedVideoExport);
                 setDraftVideoExportSettings(normalizedVideoExport);
@@ -1985,8 +1988,8 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                             precision={6}
                                                                             suffix="积分"
                                                                             disabled={isSaving}
-                                                                            value={Number(editingChannel.creditsPerYuan ?? 100)}
-                                                                            onChange={(value) => updateDraftChannel(editingChannel.id, { creditsPerYuan: value ?? 100 })}
+                                                                            value={Number(editingChannel.creditsPerYuan ?? 10)}
+                                                                            onChange={(value) => updateDraftChannel(editingChannel.id, { creditsPerYuan: value ?? 10 })}
                                                                         />
                                                                     </div>
                                                                     <div>
@@ -2038,16 +2041,10 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                         />
                                                                     </div>
                                                                     <div>
-                                                                        <label className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">自动探测间隔</label>
-                                                                        <InputNumber
-                                                                            className="w-full!"
-                                                                            min={1}
-                                                                            precision={0}
-                                                                            suffix="分钟"
-                                                                            disabled={isSaving || editingChannel.autoSyncEnabled === false}
-                                                                            value={editingChannel.syncIntervalMinutes ?? 5}
-                                                                            onChange={(value) => updateDraftChannel(editingChannel.id, { syncIntervalMinutes: value ?? 5 })}
-                                                                        />
+                                                                        <label className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">定时拉取周期</label>
+                                                                        <div className="rounded-md border border-[var(--studio-line)] px-3 py-2 text-xs text-[var(--studio-muted)]">
+                                                                            定时拉取间隔在「超时和轮询」中统一配置
+                                                                        </div>
                                                                     </div>
                                                                 </div>
                                                                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--studio-muted)]">
@@ -2650,6 +2647,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                         <div className="mt-5 grid gap-x-6 gap-y-4 md:grid-cols-2">
                                             {([
                                                 ["aiTaskPollingIntervalSeconds", "administration.pollingAiTaskInterval", "administration.pollingAiTaskIntervalHint", 300, "administration.timeoutSecondsUnit"],
+                                                ["officialCatalogSyncIntervalMinutes", "administration.pollingOfficialCatalogSyncInterval", "administration.pollingOfficialCatalogSyncIntervalHint", 1440, "administration.timeoutMinutesUnit"],
                                                 ["aiRequestBodyTimeoutSeconds", "administration.timeoutAiRequestBody", "administration.timeoutAiRequestBodyHint", 86400, "administration.timeoutSecondsUnit"],
                                                 ["storyboardAgentTimeoutSeconds", "administration.timeoutStoryboardAgent", "administration.timeoutStoryboardAgentHint", 86400, "administration.timeoutSecondsUnit"],
                                                 ["scriptAgentTimeoutSeconds", "administration.timeoutScriptAgent", "administration.timeoutScriptAgentHint", 86400, "administration.timeoutSecondsUnit"],

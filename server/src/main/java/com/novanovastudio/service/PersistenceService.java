@@ -405,10 +405,19 @@ public class PersistenceService {
                     record.setFollowOfficialSync(followOfficialSync);
                     record.setOfficialSyncStatus(followOfficialSync ? "synced" : "manual");
                     record.setOfficialSyncedAt(followOfficialSync ? java.time.OffsetDateTime.now() : null);
-                    // 官方渠道新增模型若前端未传分档计费且本地已有快照，兜底按快照补全完整参数与价格。
-                    if (isOfficialChannel && followOfficialSync
-                            && videoBillingConfiguration == null && imageBillingConfiguration == null
-                            && textBillingConfiguration == null
+                    // 官方渠道新增模型若前端未传有效价目（含空 modePrices / 空分辨率价 / 全零 Token 价）且本地已有快照，兜底按快照补全完整参数与价格。
+                    boolean missingPricing = switch (request.modelType()) {
+                        case "video" -> videoBillingConfiguration == null
+                                || videoBillingConfiguration.modePrices() == null
+                                || videoBillingConfiguration.modePrices().isEmpty();
+                        case "image" -> (record.getCreditCost() == null || record.getCreditCost().compareTo(BigDecimal.ZERO) <= 0)
+                                && (imageBillingConfiguration == null
+                                || ((imageBillingConfiguration.resolutionPrices() == null || imageBillingConfiguration.resolutionPrices().isEmpty())
+                                && !imageBillingConfiguration.isTokenBilling()));
+                        case "text" -> textBillingConfiguration == null || !textBillingConfiguration.hasPositiveRate();
+                        default -> false;
+                    };
+                    if (isOfficialChannel && followOfficialSync && missingPricing
                             && StringUtils.hasText(channel.getCatalogSnapshot())) {
                         com.novanovastudio.dto.NanaCatalogDtos.CatalogResponse catalog = NanaCatalogSyncService.parseSnapshot(channel.getCatalogSnapshot());
                         if (catalog != null && catalog.data() != null) {
@@ -593,8 +602,16 @@ public class PersistenceService {
             record.setCatalogVersion(existing.getCatalogVersion());
             record.setPendingCatalogVersion(existing.getPendingCatalogVersion());
             record.setLastSyncedAt(existing.getLastSyncedAt());
-            record.setLastSyncStatus(existing.getLastSyncStatus() == null ? "idle" : existing.getLastSyncStatus());
-            record.setLastSyncError(existing.getLastSyncError());
+            boolean connectionChanged = !java.util.Objects.equals(existing.getBaseUrl(), record.getBaseUrl())
+                    || !java.util.Objects.equals(existing.getApiKeyEncrypted(), record.getApiKeyEncrypted());
+            if (connectionChanged && "failed".equalsIgnoreCase(existing.getLastSyncStatus())) {
+                // 管理员更新连接地址或密钥后清除失败退避状态，让下一轮调度立即恢复同步。
+                record.setLastSyncStatus("idle");
+                record.setLastSyncError(null);
+            } else {
+                record.setLastSyncStatus(existing.getLastSyncStatus() == null ? "idle" : existing.getLastSyncStatus());
+                record.setLastSyncError(existing.getLastSyncError());
+            }
         } else {
             record.setLastSyncStatus("idle");
         }

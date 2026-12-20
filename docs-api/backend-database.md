@@ -1129,8 +1129,9 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | `video_composition_execution_timeout_seconds` | 1800 | 视频合成和音频裁剪进程 |
 | `tencent_cos_socket_timeout_milliseconds` | 120000 | 腾讯云 COS 单次读取 |
 | `ai_task_polling_interval_seconds` | 5 | 异步 AI 任务查询结果的轮询间隔秒数（供应商轮询、任务等待、视频合成恢复和前端状态查询共享，V121 / 社区版 V122 新增） |
+| `official_catalog_sync_interval_minutes` | 5 | 官方（nana）渠道远程目录与价格定时拉取间隔分钟数（V165 / 社区版 V166 新增） |
 
-以秒为单位的超时字段取值 `1`–`86400`，毫秒字段取值 `1`–`3600000`，轮询间隔字段取值 `1`–`300`。进行中的任务仍使用开始时读到的超时。
+以秒为单位的超时字段取值 `1`–`86400`，毫秒字段取值 `1`–`3600000`，异步任务轮询间隔字段取值 `1`–`300` 秒，官方渠道同步间隔字段取值 `1`–`1440` 分钟。进行中的任务仍使用开始时读到的超时。
 
 ## 邮件服务配置（企业版 V90、社区版 V91）
 
@@ -1193,7 +1194,7 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 
 | 表 | 字段 | 类型 | 说明 |
 | --- | --- | --- | --- |
-| `platform_ai_channels` | `credits_per_yuan` | `NUMERIC(18, 6)` | 每 1 元人民币换算积分数量，默认 `100` |
+| `platform_ai_channels` | `credits_per_yuan` | `NUMERIC(18, 6)` | 每 1 元人民币换算积分数量，默认 `10` |
 | `platform_ai_channels` | `price_multiplier` | `NUMERIC(18, 6)` | 加价倍率，默认 `1` |
 | `platform_ai_channels` | `price_rounding_mode` | `VARCHAR(16)` | 取整方式：`ceil` / `round` / `none`，默认 `round` |
 | `platform_ai_channels` | `price_rounding_scale` | `INTEGER` | 保留小数位数（`0..6`），默认 `2` |

@@ -99,7 +99,7 @@ export type NanaPricingRule = {
 };
 
 export const DEFAULT_NANA_PRICING_RULE: NanaPricingRule = {
-    creditsPerYuan: 100,
+    creditsPerYuan: 10,
     priceMultiplier: 1,
     roundingMode: "round",
     roundingScale: 2,
@@ -282,15 +282,33 @@ export function applyNanaCatalogToDraftModelConfig(
             item.video_protocol === "kling"
                 ? item.video_protocol
                 : "openai";
+        const rawMaxDuration =
+            item.video.max_duration_seconds === -1
+                ? -1
+                : typeof item.video.max_duration_seconds === "number" && item.video.max_duration_seconds >= 1
+                  ? item.video.max_duration_seconds
+                  : null;
+        const resolvedMinDuration =
+            typeof item.video.min_duration_seconds === "number" && item.video.min_duration_seconds >= 1
+                ? item.video.min_duration_seconds
+                : rawMaxDuration !== null && rawMaxDuration > 0
+                  ? Math.min(3, rawMaxDuration)
+                  : 3;
+        const resolvedMaxDuration =
+            rawMaxDuration === null
+                ? Math.max(15, resolvedMinDuration)
+                : rawMaxDuration === -1
+                  ? -1
+                  : Math.max(rawMaxDuration, resolvedMinDuration);
         const videoBilling: VideoBillingConfiguration = {
             billingUnit,
-            minimumDurationSeconds: item.video.min_duration_seconds ?? 1,
-            maximumDurationSeconds: item.video.max_duration_seconds ?? 15,
+            minimumDurationSeconds: resolvedMinDuration,
+            maximumDurationSeconds: resolvedMaxDuration,
             modePrices,
             referenceVideoInputPrices: Object.keys(refPrices).length ? refPrices : undefined,
-            maximumReferenceImageCount: item.video.max_reference_image_count ?? null,
-            maximumReferenceVideoCount: item.video.max_reference_video_count ?? null,
-            maximumReferenceAudioCount: item.video.max_reference_audio_count ?? null,
+            maximumReferenceImageCount: item.video.max_reference_image_count ?? 9,
+            maximumReferenceVideoCount: item.video.max_reference_video_count ?? 3,
+            maximumReferenceAudioCount: item.video.max_reference_audio_count ?? 3,
             videoProtocol: protocol,
             minimumPreChargeCredits: convertCnyToCreditsString(item.video.minimum_pre_charge_cny, rule),
             motionCaptureBillingUnit:

@@ -541,6 +541,18 @@ export function createModelChannel(input: Partial<ModelChannel> = {}): ModelChan
         apiFormat,
         models: uniqueText(input.models || []),
         modelGroups: normalizeModelGroups(input.modelGroups),
+        creditsPerYuan: input.creditsPerYuan,
+        priceMultiplier: input.priceMultiplier,
+        priceRoundingMode: input.priceRoundingMode,
+        priceRoundingScale: input.priceRoundingScale,
+        autoSyncEnabled: input.autoSyncEnabled,
+        syncIntervalMinutes: input.syncIntervalMinutes,
+        catalogVersion: input.catalogVersion,
+        pendingCatalogVersion: input.pendingCatalogVersion,
+        catalogSnapshot: input.catalogSnapshot,
+        lastSyncedAt: input.lastSyncedAt,
+        lastSyncStatus: input.lastSyncStatus,
+        lastSyncError: input.lastSyncError,
     };
 }
 

@@ -243,4 +243,108 @@ class NanaCatalogSyncServiceTest {
         assertFalse(normalModel.getEnabled());
         assertEquals("removed", normalModel.getOfficialSyncStatus());
     }
+
+    @Test
+    void videoReferenceMediaCountsDefaultToNineThreeThreeAndPreserveExplicitZero() {
+        NanaCatalogDtos.PricingRule rule = new NanaCatalogDtos.PricingRule(
+                new BigDecimal("10"), BigDecimal.ONE, "round", 2);
+
+        // 1. 未返回参考上限时回退默认 9 / 3 / 3
+        PersistenceRecords.UserAiModelConfigRecord defaultRecord = new PersistenceRecords.UserAiModelConfigRecord();
+        defaultRecord.setModelName("cc-sd2-fast-720");
+        defaultRecord.setModelType("video");
+        NanaCatalogDtos.CatalogModelItem defaultItem = new NanaCatalogDtos.CatalogModelItem(
+                "cc-sd2-fast-720", null, null, null, "video", "normal",
+                List.of("default"), "default", "1",
+                List.of("text-to-video"), "openai", null, false,
+                new NanaCatalogDtos.CatalogVideoPricing(
+                        "generation", 3, 15, null, null, null, null, null,
+                        Map.of("text-to-video", Map.of("720p", "1.9")), null),
+                null, null);
+        NanaCatalogSyncService.applyCatalogItemToRecord(defaultRecord, defaultItem, rule, true);
+        VideoBillingConfiguration defaultBilling = JSON.parseObject(
+                defaultRecord.getVideoBillingConfiguration(), VideoBillingConfiguration.class);
+        assertEquals(9, defaultBilling.maximumReferenceImageCount());
+        assertEquals(3, defaultBilling.maximumReferenceVideoCount());
+        assertEquals(3, defaultBilling.maximumReferenceAudioCount());
+
+        // 2. 显式返回 0 时严格保留 0
+        PersistenceRecords.UserAiModelConfigRecord zeroRecord = new PersistenceRecords.UserAiModelConfigRecord();
+        zeroRecord.setModelName("cc-sd2-no-ref-video");
+        zeroRecord.setModelType("video");
+        NanaCatalogDtos.CatalogModelItem zeroItem = new NanaCatalogDtos.CatalogModelItem(
+                "cc-sd2-no-ref-video", null, null, null, "video", "normal",
+                List.of("default"), "default", "1",
+                List.of("text-to-video"), "openai", null, false,
+                new NanaCatalogDtos.CatalogVideoPricing(
+                        "generation", 3, 15, 5, 0, 0, null, null,
+                        Map.of("text-to-video", Map.of("720p", "1.9")), null),
+                null, null);
+        NanaCatalogSyncService.applyCatalogItemToRecord(zeroRecord, zeroItem, rule, true);
+        VideoBillingConfiguration zeroBilling = JSON.parseObject(
+                zeroRecord.getVideoBillingConfiguration(), VideoBillingConfiguration.class);
+        assertEquals(5, zeroBilling.maximumReferenceImageCount());
+        assertEquals(0, zeroBilling.maximumReferenceVideoCount());
+        assertEquals(0, zeroBilling.maximumReferenceAudioCount());
+    }
+
+    @Test
+    void videoDurationBoundsDefaultToThreeFifteenAndPreserveUnlimited() {
+        NanaCatalogDtos.PricingRule rule = new NanaCatalogDtos.PricingRule(
+                new BigDecimal("10"), BigDecimal.ONE, "round", 2);
+
+        // 1. 未返回时长默认 3~15 秒
+        PersistenceRecords.UserAiModelConfigRecord defaultRecord = new PersistenceRecords.UserAiModelConfigRecord();
+        defaultRecord.setModelName("cc-sd2-default-dur");
+        defaultRecord.setModelType("video");
+        NanaCatalogDtos.CatalogModelItem defaultItem = new NanaCatalogDtos.CatalogModelItem(
+                "cc-sd2-default-dur", null, null, null, "video", "normal",
+                List.of("default"), "default", "1",
+                List.of("text-to-video"), "openai", null, false,
+                new NanaCatalogDtos.CatalogVideoPricing(
+                        "generation", null, null, null, null, null, null, null,
+                        Map.of("text-to-video", Map.of("720p", "1.9")), null),
+                null, null);
+        NanaCatalogSyncService.applyCatalogItemToRecord(defaultRecord, defaultItem, rule, true);
+        VideoBillingConfiguration defaultBilling = JSON.parseObject(
+                defaultRecord.getVideoBillingConfiguration(), VideoBillingConfiguration.class);
+        assertEquals(3, defaultBilling.minimumDurationSeconds());
+        assertEquals(15, defaultBilling.maximumDurationSeconds());
+
+        // 2. 显式 4~-1（不限）原样保留
+        PersistenceRecords.UserAiModelConfigRecord unlimitedRecord = new PersistenceRecords.UserAiModelConfigRecord();
+        unlimitedRecord.setModelName("cc-sd2-unlimited-dur");
+        unlimitedRecord.setModelType("video");
+        NanaCatalogDtos.CatalogModelItem unlimitedItem = new NanaCatalogDtos.CatalogModelItem(
+                "cc-sd2-unlimited-dur", null, null, null, "video", "normal",
+                List.of("default"), "default", "1",
+                List.of("text-to-video"), "openai", null, false,
+                new NanaCatalogDtos.CatalogVideoPricing(
+                        "second", 4, -1, 9, 3, 3, null, null,
+                        Map.of("text-to-video", Map.of("720p", "0.5")), null),
+                null, null);
+        NanaCatalogSyncService.applyCatalogItemToRecord(unlimitedRecord, unlimitedItem, rule, true);
+        VideoBillingConfiguration unlimitedBilling = JSON.parseObject(
+                unlimitedRecord.getVideoBillingConfiguration(), VideoBillingConfiguration.class);
+        assertEquals(4, unlimitedBilling.minimumDurationSeconds());
+        assertEquals(-1, unlimitedBilling.maximumDurationSeconds());
+
+        // 3. 显式 5~30 原样保留
+        PersistenceRecords.UserAiModelConfigRecord customRecord = new PersistenceRecords.UserAiModelConfigRecord();
+        customRecord.setModelName("cc-sd2-custom-dur");
+        customRecord.setModelType("video");
+        NanaCatalogDtos.CatalogModelItem customItem = new NanaCatalogDtos.CatalogModelItem(
+                "cc-sd2-custom-dur", null, null, null, "video", "normal",
+                List.of("default"), "default", "1",
+                List.of("text-to-video"), "openai", null, false,
+                new NanaCatalogDtos.CatalogVideoPricing(
+                        "second", 5, 30, 9, 3, 3, null, null,
+                        Map.of("text-to-video", Map.of("720p", "0.5")), null),
+                null, null);
+        NanaCatalogSyncService.applyCatalogItemToRecord(customRecord, customItem, rule, true);
+        VideoBillingConfiguration customBilling = JSON.parseObject(
+                customRecord.getVideoBillingConfiguration(), VideoBillingConfiguration.class);
+        assertEquals(5, customBilling.minimumDurationSeconds());
+        assertEquals(30, customBilling.maximumDurationSeconds());
+    }
 }

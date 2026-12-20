@@ -21,6 +21,9 @@ public final class TimeoutDtos {
     /** 异步任务轮询间隔上限，5 分钟。 */
     public static final int MAX_POLLING_INTERVAL_SECONDS = 300;
 
+    /** 官方渠道目录同步轮询间隔上限，24 小时（1440 分钟）。 */
+    public static final int MAX_OFFICIAL_CATALOG_SYNC_INTERVAL_MINUTES = 1_440;
+
     private TimeoutDtos() {
     }
 
@@ -36,6 +39,7 @@ public final class TimeoutDtos {
      * @param videoCompositionExecutionTimeoutSeconds 视频合成和音频裁剪执行超时秒数
      * @param tencentCosSocketTimeoutMilliseconds 腾讯云 COS 单次读取超时毫秒数
      * @param aiTaskPollingIntervalSeconds 异步 AI 任务查询结果的轮询间隔秒数
+     * @param officialCatalogSyncIntervalMinutes 官方（nana）渠道远程目录与价格定时拉取间隔分钟数
      */
     public record TimeoutSettings(
             @NotNull(message = "business.timeoutSecondsOutOfRange")
@@ -73,6 +77,10 @@ public final class TimeoutDtos {
             @NotNull(message = "business.pollingIntervalSecondsOutOfRange")
             @Min(value = 1, message = "business.pollingIntervalSecondsOutOfRange")
             @Max(value = MAX_POLLING_INTERVAL_SECONDS, message = "business.pollingIntervalSecondsOutOfRange")
-            Integer aiTaskPollingIntervalSeconds) {
+            Integer aiTaskPollingIntervalSeconds,
+            @NotNull(message = "business.officialCatalogSyncIntervalMinutesOutOfRange")
+            @Min(value = 1, message = "business.officialCatalogSyncIntervalMinutesOutOfRange")
+            @Max(value = MAX_OFFICIAL_CATALOG_SYNC_INTERVAL_MINUTES, message = "business.officialCatalogSyncIntervalMinutesOutOfRange")
+            Integer officialCatalogSyncIntervalMinutes) {
     }
 }

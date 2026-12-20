@@ -126,4 +126,174 @@ describe("nana-catalog-mapper", () => {
         assert.equal(filled.videoBillingConfiguration?.modePrices?.["text-to-video"]?.["720p"], "36");
         assert.equal(filled.videoBillingConfiguration?.referenceVideoInputPrices?.["720p"], "52");
     });
+
+    it("defaults video reference media counts to 9/3/3 and preserves explicit 0", () => {
+        const snapshot = JSON.stringify({
+            success: true,
+            catalog_version: "v2",
+            data: [
+                {
+                    id: "video-default-ref",
+                    model_type: "video",
+                    capabilities: ["text-to-video"],
+                    video: {
+                        billing_unit: "generation",
+                        mode_prices_cny: { "text-to-video": { "720p": "1.2" } },
+                    },
+                },
+                {
+                    id: "video-zero-ref",
+                    model_type: "video",
+                    capabilities: ["text-to-video"],
+                    video: {
+                        billing_unit: "generation",
+                        max_reference_image_count: 4,
+                        max_reference_video_count: 0,
+                        max_reference_audio_count: 0,
+                        mode_prices_cny: { "text-to-video": { "720p": "1.2" } },
+                    },
+                },
+            ],
+        });
+        const channel = {
+            id: "ch2",
+            name: "官方",
+            baseUrl: "https://relay.example.com/v1",
+            apiKey: "sk-test",
+            apiFormat: "nana" as const,
+            models: ["video-default-ref", "video-zero-ref"],
+            creditsPerYuan: 10,
+            priceMultiplier: 1,
+            priceRoundingMode: "round" as const,
+            priceRoundingScale: 2,
+            catalogSnapshot: snapshot,
+        };
+        const baseDraft = (modelName: string) => ({
+            id: modelName,
+            channelId: "ch2",
+            modelName,
+            modelType: "video" as const,
+            capabilities: [],
+            defaultModel: false,
+            enabled: true,
+            sortOrder: 0,
+            creditCost: 0,
+            creditUnit: "generation" as const,
+            thinkingEnabled: false,
+            reasoningEffort: "high" as const,
+            requestConcurrency: 1,
+            convertImageSizeToPixels: false,
+            imageSizeMappings: null,
+            customBodyParameters: {},
+            videoBillingConfiguration: null,
+            imageBillingConfiguration: null,
+            textBillingConfiguration: null,
+            displayName: null,
+            modelIcon: null,
+            description: null,
+            isCustomModel: false,
+            customModelConfig: {},
+        });
+
+        const defaultFilled = applyNanaCatalogToDraftModelConfig(baseDraft("video-default-ref"), channel);
+        assert.equal(defaultFilled.videoBillingConfiguration?.maximumReferenceImageCount, 9);
+        assert.equal(defaultFilled.videoBillingConfiguration?.maximumReferenceVideoCount, 3);
+        assert.equal(defaultFilled.videoBillingConfiguration?.maximumReferenceAudioCount, 3);
+
+        const zeroFilled = applyNanaCatalogToDraftModelConfig(baseDraft("video-zero-ref"), channel);
+        assert.equal(zeroFilled.videoBillingConfiguration?.maximumReferenceImageCount, 4);
+        assert.equal(zeroFilled.videoBillingConfiguration?.maximumReferenceVideoCount, 0);
+        assert.equal(zeroFilled.videoBillingConfiguration?.maximumReferenceAudioCount, 0);
+    });
+
+    it("defaults video duration bounds to 3..15 and preserves -1 or custom range", () => {
+        const snapshot = JSON.stringify({
+            success: true,
+            catalog_version: "v3",
+            data: [
+                {
+                    id: "video-default-dur",
+                    model_type: "video",
+                    capabilities: ["text-to-video"],
+                    video: {
+                        billing_unit: "generation",
+                        mode_prices_cny: { "text-to-video": { "720p": "1.2" } },
+                    },
+                },
+                {
+                    id: "video-unlimited-dur",
+                    model_type: "video",
+                    capabilities: ["text-to-video"],
+                    video: {
+                        billing_unit: "second",
+                        min_duration_seconds: 4,
+                        max_duration_seconds: -1,
+                        mode_prices_cny: { "text-to-video": { "720p": "0.5" } },
+                    },
+                },
+                {
+                    id: "video-custom-dur",
+                    model_type: "video",
+                    capabilities: ["text-to-video"],
+                    video: {
+                        billing_unit: "second",
+                        min_duration_seconds: 5,
+                        max_duration_seconds: 30,
+                        mode_prices_cny: { "text-to-video": { "720p": "0.5" } },
+                    },
+                },
+            ],
+        });
+        const channel = {
+            id: "ch3",
+            name: "官方",
+            baseUrl: "https://relay.example.com/v1",
+            apiKey: "sk-test",
+            apiFormat: "nana" as const,
+            models: ["video-default-dur", "video-unlimited-dur", "video-custom-dur"],
+            creditsPerYuan: 10,
+            priceMultiplier: 1,
+            priceRoundingMode: "round" as const,
+            priceRoundingScale: 2,
+            catalogSnapshot: snapshot,
+        };
+        const baseDraft = (modelName: string) => ({
+            id: modelName,
+            channelId: "ch3",
+            modelName,
+            modelType: "video" as const,
+            capabilities: [],
+            defaultModel: false,
+            enabled: true,
+            sortOrder: 0,
+            creditCost: 0,
+            creditUnit: "generation" as const,
+            thinkingEnabled: false,
+            reasoningEffort: "high" as const,
+            requestConcurrency: 1,
+            convertImageSizeToPixels: false,
+            imageSizeMappings: null,
+            customBodyParameters: {},
+            videoBillingConfiguration: null,
+            imageBillingConfiguration: null,
+            textBillingConfiguration: null,
+            displayName: null,
+            modelIcon: null,
+            description: null,
+            isCustomModel: false,
+            customModelConfig: {},
+        });
+
+        const defaultFilled = applyNanaCatalogToDraftModelConfig(baseDraft("video-default-dur"), channel);
+        assert.equal(defaultFilled.videoBillingConfiguration?.minimumDurationSeconds, 3);
+        assert.equal(defaultFilled.videoBillingConfiguration?.maximumDurationSeconds, 15);
+
+        const unlimitedFilled = applyNanaCatalogToDraftModelConfig(baseDraft("video-unlimited-dur"), channel);
+        assert.equal(unlimitedFilled.videoBillingConfiguration?.minimumDurationSeconds, 4);
+        assert.equal(unlimitedFilled.videoBillingConfiguration?.maximumDurationSeconds, -1);
+
+        const customFilled = applyNanaCatalogToDraftModelConfig(baseDraft("video-custom-dur"), channel);
+        assert.equal(customFilled.videoBillingConfiguration?.minimumDurationSeconds, 5);
+        assert.equal(customFilled.videoBillingConfiguration?.maximumDurationSeconds, 30);
+    });
 });

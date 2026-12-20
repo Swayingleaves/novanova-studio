@@ -20,7 +20,7 @@ public class TimeoutSettingsRepository {
             ai_request_body_timeout_seconds, storyboard_agent_timeout_seconds, script_agent_timeout_seconds,
             story_bible_agent_timeout_seconds, task_wait_timeout_seconds, video_task_wait_timeout_seconds,
             video_composition_execution_timeout_seconds, tencent_cos_socket_timeout_milliseconds,
-            ai_task_polling_interval_seconds, updated_at
+            ai_task_polling_interval_seconds, official_catalog_sync_interval_minutes, updated_at
             """;
 
     /** 数据库客户端。 */
@@ -64,6 +64,7 @@ public class TimeoutSettingsRepository {
                             video_composition_execution_timeout_seconds = :videoCompositionExecutionTimeoutSeconds,
                             tencent_cos_socket_timeout_milliseconds = :tencentCosSocketTimeoutMilliseconds,
                             ai_task_polling_interval_seconds = :aiTaskPollingIntervalSeconds,
+                            official_catalog_sync_interval_minutes = :officialCatalogSyncIntervalMinutes,
                             updated_at = CURRENT_TIMESTAMP
                         WHERE id = 1
                         RETURNING
@@ -77,6 +78,7 @@ public class TimeoutSettingsRepository {
                 .bind("videoCompositionExecutionTimeoutSeconds", settings.videoCompositionExecutionTimeoutSeconds())
                 .bind("tencentCosSocketTimeoutMilliseconds", settings.tencentCosSocketTimeoutMilliseconds())
                 .bind("aiTaskPollingIntervalSeconds", settings.aiTaskPollingIntervalSeconds())
+                .bind("officialCatalogSyncIntervalMinutes", settings.officialCatalogSyncIntervalMinutes())
                 .map((row, metadata) -> mapRow(row))
                 .one();
     }
@@ -88,6 +90,7 @@ public class TimeoutSettingsRepository {
      * @return TimeoutSettingsRow 设置和更新时间
      */
     private static TimeoutSettingsRow mapRow(io.r2dbc.spi.Row row) {
+        Integer syncIntervalMinutes = row.get("official_catalog_sync_interval_minutes", Integer.class);
         return new TimeoutSettingsRow(new TimeoutDtos.TimeoutSettings(
                 row.get("ai_request_body_timeout_seconds", Integer.class),
                 row.get("storyboard_agent_timeout_seconds", Integer.class),
@@ -97,7 +100,8 @@ public class TimeoutSettingsRepository {
                 row.get("video_task_wait_timeout_seconds", Integer.class),
                 row.get("video_composition_execution_timeout_seconds", Integer.class),
                 row.get("tencent_cos_socket_timeout_milliseconds", Integer.class),
-                row.get("ai_task_polling_interval_seconds", Integer.class)),
+                row.get("ai_task_polling_interval_seconds", Integer.class),
+                syncIntervalMinutes == null || syncIntervalMinutes < 1 ? 5 : syncIntervalMinutes),
                 row.get("updated_at", OffsetDateTime.class));
     }
 

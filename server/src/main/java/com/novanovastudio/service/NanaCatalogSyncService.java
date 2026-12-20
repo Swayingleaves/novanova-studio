@@ -47,7 +47,7 @@ import reactor.core.scheduler.Schedulers;
 public class NanaCatalogSyncService {
 
     /** 官方渠道默认每 1 元换算积分数。 */
-    public static final BigDecimal DEFAULT_CREDITS_PER_YUAN = new BigDecimal("100");
+    public static final BigDecimal DEFAULT_CREDITS_PER_YUAN = new BigDecimal("10");
     /** 官方渠道默认加价倍率。 */
     public static final BigDecimal DEFAULT_PRICE_MULTIPLIER = BigDecimal.ONE;
     /** 官方渠道默认取整方式。 */
@@ -262,12 +262,30 @@ public class NanaCatalogSyncService {
         }
         Integer minDur = video.minDurationSeconds();
         Integer maxDur = video.maxDurationSeconds();
-        if (minDur != null && minDur < 1) {
-            minDur = 1;
-        }
         if (maxDur != null && maxDur != VideoBillingConfiguration.UNLIMITED_MAXIMUM_DURATION_SECONDS && maxDur < 1) {
             maxDur = VideoBillingConfiguration.DEFAULT_MAXIMUM_DURATION_SECONDS;
         }
+        if (minDur == null) {
+            minDur = maxDur != null && maxDur > 0
+                    ? Math.min(VideoBillingConfiguration.DEFAULT_MINIMUM_DURATION_SECONDS, maxDur)
+                    : VideoBillingConfiguration.DEFAULT_MINIMUM_DURATION_SECONDS;
+        } else if (minDur < 1) {
+            minDur = 1;
+        }
+        if (maxDur == null) {
+            maxDur = Math.max(VideoBillingConfiguration.DEFAULT_MAXIMUM_DURATION_SECONDS, minDur);
+        } else if (maxDur > 0 && maxDur < minDur) {
+            maxDur = minDur;
+        }
+        Integer maxRefImages = video.maxReferenceImageCount() == null
+                ? VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_IMAGE_COUNT
+                : Math.max(0, video.maxReferenceImageCount());
+        Integer maxRefVideos = video.maxReferenceVideoCount() == null
+                ? VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_VIDEO_COUNT
+                : Math.max(0, video.maxReferenceVideoCount());
+        Integer maxRefAudios = video.maxReferenceAudioCount() == null
+                ? VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_AUDIO_COUNT
+                : Math.max(0, video.maxReferenceAudioCount());
         BigDecimal minPreCharge = convertCnyStringToCredits(video.minimumPreChargeCny(), rule);
         VideoBillingConfiguration config = new VideoBillingConfiguration(
                 billingUnit,
@@ -275,9 +293,9 @@ public class NanaCatalogSyncService {
                 maxDur,
                 modePrices,
                 refVideoPrices,
-                video.maxReferenceImageCount(),
-                video.maxReferenceVideoCount(),
-                video.maxReferenceAudioCount(),
+                maxRefImages,
+                maxRefVideos,
+                maxRefAudios,
                 videoProtocol,
                 minPreCharge,
                 StringUtils.hasText(video.motionCaptureBillingUnit()) ? video.motionCaptureBillingUnit().trim() : null
@@ -465,7 +483,11 @@ public class NanaCatalogSyncService {
                             .flatMap(catalog -> handleCatalogResponse(channel, catalog, manualTrigger))
                             .onErrorResume(error -> {
                                 String errorMsg = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
-                                log.error("同步官方渠道目录失败，保留本地旧快照: channelId={}, error={}", channelId, errorMsg, error);
+                                if (error instanceof BusinessException) {
+                                    log.warn("同步官方渠道目录失败，保留本地旧快照: channelId={}, error={}", channelId, errorMsg);
+                                } else {
+                                    log.error("同步官方渠道目录失败，保留本地旧快照: channelId={}, error={}", channelId, errorMsg, error);
+                                }
                                 channel.setLastSyncStatus("failed");
                                 channel.setLastSyncError(errorMsg);
                                 return repository.updateChannelSyncState(channel)

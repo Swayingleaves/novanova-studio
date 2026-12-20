@@ -592,6 +592,7 @@ export type TimeoutSettings = {
     videoCompositionExecutionTimeoutSeconds: number;
     tencentCosSocketTimeoutMilliseconds: number;
     aiTaskPollingIntervalSeconds: number;
+    officialCatalogSyncIntervalMinutes: number;
 };
 
 export type FirstPurchaseBonusSettings = {

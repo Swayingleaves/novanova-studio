@@ -69,7 +69,7 @@ class AiTaskPollingSupportTest {
     void shouldCalculateMaxPollingAttemptsFromTimeoutSettings() {
         NovanovaProperties properties = new NovanovaProperties();
         properties.replaceTimeoutSettings(new NovanovaProperties.RuntimeTimeouts(
-                60, 600, 600, 600, 305, 900, 1800, 120_000, 10));
+                60, 600, 600, 600, 305, 900, 1800, 120_000, 10, 5));
 
         Assertions.assertEquals(Duration.ofSeconds(900),
                 AiTaskPollingSupport.taskWaitTimeout(properties, AiTaskTypes.VIDEO));

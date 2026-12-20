@@ -170,7 +170,7 @@ public final class PersistenceRecords {
         /** 模型分组映射JSON */
         private String modelGroups;
 
-        /** 官方渠道每 1 元人民币换算积分数，默认 100 */
+        /** 官方渠道每 1 元人民币换算积分数，默认 10 */
         private BigDecimal creditsPerYuan;
 
         /** 官方渠道价格加价倍率，默认 1.0 */
