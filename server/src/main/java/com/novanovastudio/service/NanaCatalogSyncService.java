@@ -2,6 +2,8 @@ package com.novanovastudio.service;
 
 import com.alibaba.fastjson2.JSON;
 import com.novanovastudio.ai.AiHttpClient;
+import com.novanovastudio.ai.AudioInputSupport;
+import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.CreditAmounts;
 import com.novanovastudio.common.ErrorCode;
@@ -184,12 +186,48 @@ public class NanaCatalogSyncService {
             record.setModelType(modelType);
         }
         if (item.capabilities() != null && !item.capabilities().isEmpty()) {
-            List<String> caps = item.capabilities().stream()
+            List<String> caps = new ArrayList<>(item.capabilities().stream()
                     .filter(StringUtils::hasText)
                     .map(String::trim)
                     .distinct()
-                    .toList();
+                    .toList());
+            if ("video".equals(record.getModelType())) {
+                int effectiveRefVideos = resolveEffectiveMaxRefVideos(item.video());
+                int effectiveRefAudios = resolveEffectiveMaxRefAudios(item.video());
+                if (effectiveRefVideos > 0 && !caps.contains(VideoGenerationMode.REFERENCE_TO_VIDEO)) {
+                    caps.add(VideoGenerationMode.REFERENCE_TO_VIDEO);
+                }
+                if (effectiveRefAudios > 0 && !caps.contains(AudioInputSupport.CAPABILITY)) {
+                    caps.add(AudioInputSupport.CAPABILITY);
+                }
+            }
             record.setCapabilities(JSON.toJSONString(caps));
+        } else if ("video".equals(record.getModelType())) {
+            List<String> caps = new ArrayList<>();
+            if (StringUtils.hasText(record.getCapabilities())) {
+                try {
+                    List<String> existing = JSON.parseArray(record.getCapabilities(), String.class);
+                    if (existing != null) {
+                        for (String cap : existing) {
+                            if (StringUtils.hasText(cap) && !caps.contains(cap.trim())) {
+                                caps.add(cap.trim());
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            int effectiveRefVideos = resolveEffectiveMaxRefVideos(item.video());
+            int effectiveRefAudios = resolveEffectiveMaxRefAudios(item.video());
+            if (effectiveRefVideos > 0 && !caps.contains(VideoGenerationMode.REFERENCE_TO_VIDEO)) {
+                caps.add(VideoGenerationMode.REFERENCE_TO_VIDEO);
+            }
+            if (effectiveRefAudios > 0 && !caps.contains(AudioInputSupport.CAPABILITY)) {
+                caps.add(AudioInputSupport.CAPABILITY);
+            }
+            if (!caps.isEmpty()) {
+                record.setCapabilities(JSON.toJSONString(caps));
+            }
         }
 
         // 展示文案仅在新建或当前为空时补全，保留管理员手工文案。
@@ -226,7 +264,10 @@ public class NanaCatalogSyncService {
         Map<String, Map<String, BigDecimal>> modePrices = new LinkedHashMap<>();
         if (video.modePricesCny() != null) {
             for (Map.Entry<String, Map<String, String>> modeEntry : video.modePricesCny().entrySet()) {
-                if (!StringUtils.hasText(modeEntry.getKey()) || modeEntry.getValue() == null) {
+                String modeKey = modeEntry.getKey() == null ? "" : modeEntry.getKey().trim();
+                if (!StringUtils.hasText(modeKey)
+                        || AudioInputSupport.CAPABILITY.equalsIgnoreCase(modeKey)
+                        || modeEntry.getValue() == null) {
                     continue;
                 }
                 Map<String, BigDecimal> resMap = new LinkedHashMap<>();
@@ -237,7 +278,7 @@ public class NanaCatalogSyncService {
                     }
                 }
                 if (!resMap.isEmpty()) {
-                    modePrices.put(modeEntry.getKey().trim(), resMap);
+                    modePrices.put(modeKey, resMap);
                 }
             }
         }
@@ -280,12 +321,16 @@ public class NanaCatalogSyncService {
         Integer maxRefImages = video.maxReferenceImageCount() == null
                 ? VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_IMAGE_COUNT
                 : Math.max(0, video.maxReferenceImageCount());
-        Integer maxRefVideos = video.maxReferenceVideoCount() == null
-                ? VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_VIDEO_COUNT
-                : Math.max(0, video.maxReferenceVideoCount());
-        Integer maxRefAudios = video.maxReferenceAudioCount() == null
-                ? VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_AUDIO_COUNT
-                : Math.max(0, video.maxReferenceAudioCount());
+        Integer maxRefVideos = resolveEffectiveMaxRefVideos(video);
+        Integer maxRefAudios = resolveEffectiveMaxRefAudios(video);
+        if (maxRefVideos > 0 && !modePrices.containsKey(VideoGenerationMode.REFERENCE_TO_VIDEO)) {
+            Map<String, BigDecimal> fallback = modePrices.getOrDefault(
+                    VideoGenerationMode.IMAGE_TO_VIDEO,
+                    modePrices.get(VideoGenerationMode.TEXT_TO_VIDEO));
+            if (fallback != null && !fallback.isEmpty()) {
+                modePrices.put(VideoGenerationMode.REFERENCE_TO_VIDEO, new LinkedHashMap<>(fallback));
+            }
+        }
         BigDecimal minPreCharge = convertCnyStringToCredits(video.minimumPreChargeCny(), rule);
         VideoBillingConfiguration config = new VideoBillingConfiguration(
                 billingUnit,
@@ -451,6 +496,20 @@ public class NanaCatalogSyncService {
             case "token" -> "token";
             default -> "generation";
         };
+    }
+
+    private static int resolveEffectiveMaxRefVideos(NanaCatalogDtos.CatalogVideoPricing video) {
+        if (video == null || video.maxReferenceVideoCount() == null) {
+            return VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_VIDEO_COUNT;
+        }
+        return Math.max(0, video.maxReferenceVideoCount());
+    }
+
+    private static int resolveEffectiveMaxRefAudios(NanaCatalogDtos.CatalogVideoPricing video) {
+        if (video == null || video.maxReferenceAudioCount() == null) {
+            return VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_AUDIO_COUNT;
+        }
+        return Math.max(0, video.maxReferenceAudioCount());
     }
 
     private static BigDecimal nonNullZero(BigDecimal value) {

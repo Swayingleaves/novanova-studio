@@ -296,4 +296,112 @@ describe("nana-catalog-mapper", () => {
         assert.equal(customFilled.videoBillingConfiguration?.minimumDurationSeconds, 5);
         assert.equal(customFilled.videoBillingConfiguration?.maximumDurationSeconds, 30);
     });
+
+    it("auto-enables reference-to-video and audio-input based on reference counts", () => {
+        const snapshot = JSON.stringify({
+            success: true,
+            catalog_version: "v4",
+            data: [
+                {
+                    id: "auto-both",
+                    model_type: "video",
+                    capabilities: ["text-to-video"],
+                    video: {
+                        billing_unit: "generation",
+                        mode_prices_cny: { "text-to-video": { "720p": "1.2" }, "audio-input": { "720p": "9.9" } },
+                    },
+                },
+                {
+                    id: "auto-none",
+                    model_type: "video",
+                    capabilities: ["text-to-video"],
+                    video: {
+                        billing_unit: "generation",
+                        max_reference_video_count: 0,
+                        max_reference_audio_count: 0,
+                        mode_prices_cny: { "text-to-video": { "720p": "1.2" } },
+                    },
+                },
+                {
+                    id: "auto-vid-only",
+                    model_type: "video",
+                    capabilities: ["text-to-video"],
+                    video: {
+                        billing_unit: "generation",
+                        max_reference_video_count: 2,
+                        max_reference_audio_count: 0,
+                        mode_prices_cny: { "text-to-video": { "720p": "1.2" } },
+                    },
+                },
+                {
+                    id: "auto-aud-only",
+                    model_type: "video",
+                    capabilities: ["text-to-video"],
+                    video: {
+                        billing_unit: "generation",
+                        max_reference_video_count: 0,
+                        max_reference_audio_count: 1,
+                        mode_prices_cny: { "text-to-video": { "720p": "1.2" } },
+                    },
+                },
+            ],
+        });
+        const channel = {
+            id: "ch4",
+            name: "官方",
+            baseUrl: "https://relay.example.com/v1",
+            apiKey: "sk-test",
+            apiFormat: "nana" as const,
+            models: ["auto-both", "auto-none", "auto-vid-only", "auto-aud-only"],
+            creditsPerYuan: 10,
+            priceMultiplier: 1,
+            priceRoundingMode: "round" as const,
+            priceRoundingScale: 2,
+            catalogSnapshot: snapshot,
+        };
+        const baseDraft = (modelName: string) => ({
+            id: modelName,
+            channelId: "ch4",
+            modelName,
+            modelType: "video" as const,
+            capabilities: [],
+            defaultModel: false,
+            enabled: true,
+            sortOrder: 0,
+            creditCost: 0,
+            creditUnit: "generation" as const,
+            thinkingEnabled: false,
+            reasoningEffort: "high" as const,
+            requestConcurrency: 1,
+            convertImageSizeToPixels: false,
+            imageSizeMappings: null,
+            customBodyParameters: {},
+            videoBillingConfiguration: null,
+            imageBillingConfiguration: null,
+            textBillingConfiguration: null,
+            displayName: null,
+            modelIcon: null,
+            description: null,
+            isCustomModel: false,
+            customModelConfig: {},
+        });
+
+        const both = applyNanaCatalogToDraftModelConfig(baseDraft("auto-both"), channel);
+        assert.ok(both.capabilities.includes("reference-to-video"));
+        assert.ok(both.capabilities.includes("audio-input"));
+        assert.equal(both.videoBillingConfiguration?.modePrices?.["reference-to-video"]?.["720p"], "12");
+        assert.equal(both.videoBillingConfiguration?.modePrices?.["audio-input" as keyof typeof both.videoBillingConfiguration.modePrices], undefined);
+
+        const none = applyNanaCatalogToDraftModelConfig(baseDraft("auto-none"), channel);
+        assert.ok(!none.capabilities.includes("reference-to-video"));
+        assert.ok(!none.capabilities.includes("audio-input"));
+
+        const vidOnly = applyNanaCatalogToDraftModelConfig(baseDraft("auto-vid-only"), channel);
+        assert.ok(vidOnly.capabilities.includes("reference-to-video"));
+        assert.ok(!vidOnly.capabilities.includes("audio-input"));
+
+        const audOnly = applyNanaCatalogToDraftModelConfig(baseDraft("auto-aud-only"), channel);
+        assert.ok(!audOnly.capabilities.includes("reference-to-video"));
+        assert.ok(audOnly.capabilities.includes("audio-input"));
+    });
 });

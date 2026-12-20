@@ -256,17 +256,36 @@ export function applyNanaCatalogToDraftModelConfig(
             item.video.billing_unit === "second" || item.video.billing_unit === "token"
                 ? item.video.billing_unit
                 : "generation";
+        const maxRefImages = item.video.max_reference_image_count ?? 9;
+        const maxRefVideos = item.video.max_reference_video_count ?? 3;
+        const maxRefAudios = item.video.max_reference_audio_count ?? 3;
+        const nextCaps = [...next.capabilities];
+        if (maxRefVideos > 0 && !nextCaps.includes("reference-to-video")) {
+            nextCaps.push("reference-to-video");
+        }
+        if (maxRefAudios > 0 && !nextCaps.includes("audio-input")) {
+            nextCaps.push("audio-input");
+        }
+        next.capabilities = nextCaps;
         const modePrices: Partial<Record<VideoGenerationMode, Partial<Record<VideoResolution, string>>>> = {};
         if (item.video.mode_prices_cny) {
             for (const [mode, resMap] of Object.entries(item.video.mode_prices_cny)) {
+                const modeKey = mode.trim();
+                if (!modeKey || modeKey.toLowerCase() === "audio-input") continue;
                 const target: Partial<Record<VideoResolution, string>> = {};
                 for (const [res, price] of Object.entries(resMap || {})) {
                     const converted = convertCnyToCreditsString(price, rule);
                     if (converted !== null) target[res as VideoResolution] = converted;
                 }
                 if (Object.keys(target).length) {
-                    modePrices[mode as VideoGenerationMode] = target;
+                    modePrices[modeKey as VideoGenerationMode] = target;
                 }
+            }
+        }
+        if (maxRefVideos > 0 && !modePrices["reference-to-video"]) {
+            const fallback = modePrices["image-to-video"] ?? modePrices["text-to-video"];
+            if (fallback) {
+                modePrices["reference-to-video"] = { ...fallback };
             }
         }
         const refPrices: Partial<Record<VideoResolution, string>> = {};
@@ -306,9 +325,9 @@ export function applyNanaCatalogToDraftModelConfig(
             maximumDurationSeconds: resolvedMaxDuration,
             modePrices,
             referenceVideoInputPrices: Object.keys(refPrices).length ? refPrices : undefined,
-            maximumReferenceImageCount: item.video.max_reference_image_count ?? 9,
-            maximumReferenceVideoCount: item.video.max_reference_video_count ?? 3,
-            maximumReferenceAudioCount: item.video.max_reference_audio_count ?? 3,
+            maximumReferenceImageCount: maxRefImages,
+            maximumReferenceVideoCount: maxRefVideos,
+            maximumReferenceAudioCount: maxRefAudios,
             videoProtocol: protocol,
             minimumPreChargeCredits: convertCnyToCreditsString(item.video.minimum_pre_charge_cny, rule),
             motionCaptureBillingUnit:

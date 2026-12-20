@@ -347,4 +347,83 @@ class NanaCatalogSyncServiceTest {
         assertEquals(5, customBilling.minimumDurationSeconds());
         assertEquals(30, customBilling.maximumDurationSeconds());
     }
+
+    @Test
+    void autoEnablesReferenceToVideoAndAudioInputBasedOnReferenceCounts() {
+        NanaCatalogDtos.PricingRule rule = new NanaCatalogDtos.PricingRule(
+                new BigDecimal("10"), BigDecimal.ONE, "round", 2);
+
+        // 1. 默认 9/3/3 -> 自动开启 reference-to-video（补齐价格）和 audio-input（不进 modePrices）
+        PersistenceRecords.UserAiModelConfigRecord bothRecord = new PersistenceRecords.UserAiModelConfigRecord();
+        bothRecord.setModelName("auto-both");
+        bothRecord.setModelType("video");
+        NanaCatalogDtos.CatalogModelItem bothItem = new NanaCatalogDtos.CatalogModelItem(
+                "auto-both", null, null, null, "video", "normal",
+                List.of("default"), "default", "1",
+                List.of("text-to-video"), "openai", null, false,
+                new NanaCatalogDtos.CatalogVideoPricing(
+                        "generation", 3, 15, null, null, null, null, null,
+                        Map.of("text-to-video", Map.of("720p", "1.2"), "audio-input", Map.of("720p", "9.9")), null),
+                null, null);
+        NanaCatalogSyncService.applyCatalogItemToRecord(bothRecord, bothItem, rule, true);
+        List<String> bothCaps = JSON.parseArray(bothRecord.getCapabilities(), String.class);
+        assertTrue(bothCaps.contains("reference-to-video"));
+        assertTrue(bothCaps.contains("audio-input"));
+        VideoBillingConfiguration bothBilling = JSON.parseObject(
+                bothRecord.getVideoBillingConfiguration(), VideoBillingConfiguration.class);
+        assertNotNull(bothBilling.modePrices().get("reference-to-video"));
+        assertEquals(0, new BigDecimal("12").compareTo(bothBilling.resolveUnitPrice("reference-to-video", "720p", false)));
+        assertNull(bothBilling.modePrices().get("audio-input"));
+
+        // 2. video=0, audio=0 -> 不自动开启
+        PersistenceRecords.UserAiModelConfigRecord noneRecord = new PersistenceRecords.UserAiModelConfigRecord();
+        noneRecord.setModelName("auto-none");
+        noneRecord.setModelType("video");
+        NanaCatalogDtos.CatalogModelItem noneItem = new NanaCatalogDtos.CatalogModelItem(
+                "auto-none", null, null, null, "video", "normal",
+                List.of("default"), "default", "1",
+                List.of("text-to-video"), "openai", null, false,
+                new NanaCatalogDtos.CatalogVideoPricing(
+                        "generation", 3, 15, 9, 0, 0, null, null,
+                        Map.of("text-to-video", Map.of("720p", "1.2")), null),
+                null, null);
+        NanaCatalogSyncService.applyCatalogItemToRecord(noneRecord, noneItem, rule, true);
+        List<String> noneCaps = JSON.parseArray(noneRecord.getCapabilities(), String.class);
+        assertFalse(noneCaps.contains("reference-to-video"));
+        assertFalse(noneCaps.contains("audio-input"));
+
+        // 3. 仅 video>0 -> 仅开启 reference-to-video
+        PersistenceRecords.UserAiModelConfigRecord vidOnlyRecord = new PersistenceRecords.UserAiModelConfigRecord();
+        vidOnlyRecord.setModelName("auto-vid-only");
+        vidOnlyRecord.setModelType("video");
+        NanaCatalogDtos.CatalogModelItem vidOnlyItem = new NanaCatalogDtos.CatalogModelItem(
+                "auto-vid-only", null, null, null, "video", "normal",
+                List.of("default"), "default", "1",
+                List.of("text-to-video"), "openai", null, false,
+                new NanaCatalogDtos.CatalogVideoPricing(
+                        "generation", 3, 15, 9, 2, 0, null, null,
+                        Map.of("text-to-video", Map.of("720p", "1.2")), null),
+                null, null);
+        NanaCatalogSyncService.applyCatalogItemToRecord(vidOnlyRecord, vidOnlyItem, rule, true);
+        List<String> vidOnlyCaps = JSON.parseArray(vidOnlyRecord.getCapabilities(), String.class);
+        assertTrue(vidOnlyCaps.contains("reference-to-video"));
+        assertFalse(vidOnlyCaps.contains("audio-input"));
+
+        // 4. 仅 audio>0 -> 仅开启 audio-input
+        PersistenceRecords.UserAiModelConfigRecord audOnlyRecord = new PersistenceRecords.UserAiModelConfigRecord();
+        audOnlyRecord.setModelName("auto-aud-only");
+        audOnlyRecord.setModelType("video");
+        NanaCatalogDtos.CatalogModelItem audOnlyItem = new NanaCatalogDtos.CatalogModelItem(
+                "auto-aud-only", null, null, null, "video", "normal",
+                List.of("default"), "default", "1",
+                List.of("text-to-video"), "openai", null, false,
+                new NanaCatalogDtos.CatalogVideoPricing(
+                        "generation", 3, 15, 9, 0, 1, null, null,
+                        Map.of("text-to-video", Map.of("720p", "1.2")), null),
+                null, null);
+        NanaCatalogSyncService.applyCatalogItemToRecord(audOnlyRecord, audOnlyItem, rule, true);
+        List<String> audOnlyCaps = JSON.parseArray(audOnlyRecord.getCapabilities(), String.class);
+        assertFalse(audOnlyCaps.contains("reference-to-video"));
+        assertTrue(audOnlyCaps.contains("audio-input"));
+    }
 }
