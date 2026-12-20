@@ -40,3 +40,15 @@ test("历史字段可恢复为前端参考图字段", () => {
     assert.equal(referenceMediaType(reference, "image/*"), "image/webp");
     assert.equal(referenceMediaUrl(reference), "https://storage.example.com/reference.webp");
 });
+
+test("首尾帧参考图转换附件时透传 first_frame 和 last_frame 角色", () => {
+    const references = imageReferenceAttachments([
+        { name: "first.png", type: "image/png", dataUrl: "https://storage.example.com/first.png", frameRole: "first" },
+        { name: "last.png", type: "image/png", dataUrl: "https://storage.example.com/last.png", frameRole: "last" },
+    ]);
+
+    assert.deepEqual(references, [
+        { name: "first.png", type: "image/png", url: "https://storage.example.com/first.png", role: "first_frame" },
+        { name: "last.png", type: "image/png", url: "https://storage.example.com/last.png", role: "last_frame" },
+    ]);
+});

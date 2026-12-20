@@ -487,7 +487,12 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
         parameters.put("watermark", false);
         String size = AiTaskParameterReader.parameterText(context.request().parameters(), "size", "");
         String resolution = AiTaskParameterReader.stringParameter(context.request().parameters(), "resolution", "");
-        if (StringUtils.hasText(size) && !"auto".equalsIgnoreCase(size)) {
+        if (VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO.equals(mode)) {
+            // 阿里云百炼首尾帧接口画幅跟随首帧，仅接受 parameters.resolution，不传 parameters.size。
+            if (StringUtils.hasText(resolution) && !"auto".equalsIgnoreCase(resolution)) {
+                parameters.put("resolution", resolution.toUpperCase(Locale.ROOT));
+            }
+        } else if (StringUtils.hasText(size) && !"auto".equalsIgnoreCase(size)) {
             if (size.matches("^\\d+[xX*]\\d+$")) {
                 parameters.put("size", size.replace('x', '*').replace('X', '*'));
             } else {

@@ -420,10 +420,14 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
         if (!VideoGenerationMode.isSupported(mode)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.unsupportedVideoGenerationMode"));
         }
+        List<String> safeVideos = videoUrls == null ? List.of() : videoUrls;
+        List<String> safeAudios = audioUrls == null ? List.of() : audioUrls;
+        List<String> resolvedImageRoles = VideoGenerationMode.resolveNonMixedImageRoles(
+                imageRoles, imageUrls.size(), mode, !safeVideos.isEmpty() || !safeAudios.isEmpty());
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", model);
-        payload.put("content", buildContent(prompt, imageUrls, videoUrls, audioUrls, mode, imageRoles));
-        boolean adaptiveRequired = SeedanceFrameSupport.requiresAdaptiveRatio(model, false, mode, imageRoles);
+        payload.put("content", buildContent(prompt, imageUrls, safeVideos, safeAudios, resolvedImageRoles));
+        boolean adaptiveRequired = SeedanceFrameSupport.requiresAdaptiveRatio(model, false, mode, resolvedImageRoles);
         if (!adaptiveRequired) payload.put("ratio", normalizeRatio(AiTaskParameterReader.parameterText(parameters, "size", "adaptive")));
         payload.put("resolution", normalizeResolution(AiTaskParameterReader.parameterText(parameters, "resolution", "720p")));
         payload.put("duration", parseDuration(AiTaskParameterReader.parameterText(parameters, "seconds", "5")));
@@ -442,13 +446,16 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
      */
     private static List<Map<String, Object>> buildContent(
             String prompt, List<String> imageUrls, List<String> videoUrls, String videoGenerationMode) {
-        return buildContent(prompt, imageUrls, videoUrls, List.of(), videoGenerationMode, List.of());
+        List<String> safeVideos = videoUrls == null ? List.of() : videoUrls;
+        List<String> resolvedImageRoles = VideoGenerationMode.resolveNonMixedImageRoles(
+                List.of(), imageUrls.size(), videoGenerationMode, !safeVideos.isEmpty());
+        return buildContent(prompt, imageUrls, safeVideos, List.of(), resolvedImageRoles);
     }
 
     /** 构建保留工作流媒体角色与参考音频的Seedance多模态内容列表。 */
     private static List<Map<String, Object>> buildContent(
             String prompt, List<String> imageUrls, List<String> videoUrls, List<String> audioUrls,
-            String videoGenerationMode, List<String> imageRoles) {
+            List<String> resolvedImageRoles) {
         List<String> safeAudios = audioUrls == null ? List.of() : audioUrls;
         List<Map<String, Object>> content = new ArrayList<>();
         content.add(Map.of("type", "text", "text", referenceAwarePrompt(prompt, imageUrls.size(), videoUrls.size(), safeAudios.size())));
@@ -457,7 +464,7 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
             content.add(Map.of(
                     "type", "image_url",
                     "image_url", Map.of("url", imageUrl),
-                    "role", VideoGenerationMode.imageRole(imageRoles, index, videoGenerationMode)
+                    "role", resolvedImageRoles.get(index)
             ));
         }
         for (String videoUrl : videoUrls) {

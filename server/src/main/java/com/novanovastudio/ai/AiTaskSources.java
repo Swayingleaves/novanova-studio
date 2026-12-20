@@ -28,11 +28,14 @@ public final class AiTaskSources {
     /** 分镜来源 */
     public static final String STORYBOARD = "storyboard";
 
+    /** 漫剧创作来源 */
+    public static final String COMIC_DRAMA = "comicDrama";
+
     /** 外部 Agent MCP 插件来源 */
     public static final String MCP_PLUGIN = "mcpPlugin";
 
     /** 支持记录的生成来源 */
-    private static final Set<String> SUPPORTED_SOURCES = Set.of(ECOMMERCE, VIRAL_CLONE, IMAGE_PAGE, VIDEO_PAGE, CANVAS, STORYBOARD, MCP_PLUGIN);
+    private static final Set<String> SUPPORTED_SOURCES = Set.of(ECOMMERCE, VIRAL_CLONE, IMAGE_PAGE, VIDEO_PAGE, CANVAS, STORYBOARD, COMIC_DRAMA, MCP_PLUGIN);
 
     /**
      * 禁止实例化。

@@ -254,10 +254,13 @@ public class CreditPurchaseMailService {
 
         String totalCreditsText = formatCredits(totalCredits);
         String breakdownText = buildCreditBreakdownText(baseCredits, productBonus, firstBonus);
+        String giftPassText = order.hasGiftImagePass()
+                ? "同时获赠生图畅享卡「<strong>" + HtmlUtils.htmlEscape(firstNonEmpty(order.productName(), "生图畅享卡")) + "</strong>」，权益已自动开通或顺延。"
+                : "";
 
         String bodyHtml = """
                 <p style="margin:0 0 24px;font-size:15px;line-height:1.75;color:#262626;">
-                    您好，%s，您的充值订单 <span style="font-family:monospace;color:#0a0a0a;">%s</span>（¥ %s · %s）已支付成功。%s已自动发放至您的账户，当前可用余额 <strong>%s 积分</strong>。
+                    您好，%s，您的充值订单 <span style="font-family:monospace;color:#0a0a0a;">%s</span>（¥ %s · %s）已支付成功。%s已自动发放至您的账户，当前可用余额 <strong>%s 积分</strong>。%s
                 </p>
                 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%%" style="border-collapse:collapse;margin:0 0 28px;border-top:1px solid #ececec;font-size:13px;">
                     <tr>
@@ -284,6 +287,7 @@ public class CreditPurchaseMailService {
                 HtmlUtils.htmlEscape(paymentMethodText),
                 breakdownText,
                 balanceText,
+                giftPassText,
                 HtmlUtils.htmlEscape(account),
                 HtmlUtils.htmlEscape(paidAtText),
                 balanceText,

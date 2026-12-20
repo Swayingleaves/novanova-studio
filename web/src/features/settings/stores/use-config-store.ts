@@ -27,7 +27,7 @@ export type ModelCapability = "image" | "video" | "text" | "audio";
 export type ModelCreditUnit = "generation" | "second" | "token";
 export type VideoGenerationMode = "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale" | "deep-motion-capture";
 export type VideoResolution = "auto" | "480p" | "720p" | "768p" | "1080p" | "1088p" | "1440p" | "2k" | "4k";
-export type NanaVideoProtocol = "openai" | "seedance" | "dashscope";
+export type NanaVideoProtocol = "openai" | "seedance" | "dashscope" | "kling";
 export type VideoBillingConfiguration = {
     motionCaptureBillingUnit?: "generation" | "second";
     billingUnit: ModelCreditUnit;

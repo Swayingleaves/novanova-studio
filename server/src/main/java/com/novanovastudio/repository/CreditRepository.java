@@ -1308,9 +1308,12 @@ public class CreditRepository {
             sql.append("LEFT JOIN users users ON users.id = tasks.user_id\n")
                     .append("LEFT JOIN platform_ai_model_configs model_configs ON model_configs.model_config_id = tasks.model_config_id\n")
                     .append("LEFT JOIN platform_ai_channels channels ON channels.channel_id = COALESCE(\n")
-                    .append("    model_configs.channel_id,\n")
+                    .append("    NULLIF(BTRIM(model_configs.channel_id), ''),\n")
                     .append("    CASE WHEN position('::' in COALESCE(tasks.request_data ->> 'model', '')) > 0\n")
-                    .append("         THEN split_part(tasks.request_data ->> 'model', '::', 1)\n")
+                    .append("         THEN NULLIF(BTRIM(split_part(tasks.request_data ->> 'model', '::', 1)), '')\n")
+                    .append("         ELSE NULL END,\n")
+                    .append("    CASE WHEN position('::' in COALESCE(tasks.model, '')) > 0\n")
+                    .append("         THEN NULLIF(BTRIM(split_part(tasks.model, '::', 1)), '')\n")
                     .append("         ELSE NULL END)\n");
         }
         sql.append("WHERE tasks.task_type IN ('image', 'video')\n")
@@ -1394,15 +1397,13 @@ public class CreditRepository {
     }
 
     /**
-     * 分页查询全站图片与视频任务记录并返回用户信息。
+     * 构建管理员任务记录分页查询SQL（包含渠道名称三层回退逻辑）。
      *
      * @param query TaskRecordQuery 查询条件
-     * @param page int 页码
-     * @param pageSize int 每页数量
-     * @return Flux<AdminTaskRecordItem> 当前页管理员任务记录
+     * @return String 管理员任务记录查询SQL
      */
-    public Flux<CreditDtos.AdminTaskRecordItem> listAdminTaskRecords(TaskRecordQuery query, int page, int pageSize) {
-        String sql = """
+    static String adminTaskRecordListSql(TaskRecordQuery query) {
+        return """
                 SELECT tasks.id AS task_id,
                        tasks.task_type,
                        tasks.model,
@@ -1433,14 +1434,41 @@ public class CreditRepository {
                        users.nickname,
                        users.email,
                        users.remark,
-                       channels.name AS channel_name,
+                       COALESCE(
+                           NULLIF(BTRIM(channels.name), ''),
+                           NULLIF(BTRIM(tasks.provider), ''),
+                           (SELECT MIN(fallback_channels.name)
+                            FROM platform_ai_model_configs fallback_models
+                            JOIN platform_ai_channels fallback_channels
+                              ON fallback_channels.channel_id = fallback_models.channel_id
+                            WHERE fallback_models.model_name = tasks.model
+                              AND fallback_models.model_type = tasks.task_type
+                              AND fallback_channels.status = 1
+                            HAVING COUNT(DISTINCT fallback_channels.channel_id) = 1)
+                       ) AS channel_name,
                        COALESCE(jsonb_path_query_array(tasks.request_data, '$.references[*].url'), '[]'::jsonb)::text AS reference_image_urls,
                        COALESCE(jsonb_path_query_array(tasks.request_data, '$.videoReferences[*].url'), '[]'::jsonb)::text AS reference_video_urls,
-                       COALESCE(jsonb_path_query_array(tasks.request_data, '$.audioReferences[*].url'), '[]'::jsonb)::text AS reference_audio_urls
+                       COALESCE(jsonb_path_query_array(tasks.request_data, '$.audioReferences[*].url'), '[]'::jsonb)::text AS reference_audio_urls,
+                       CASE WHEN NULLIF(BTRIM(tasks.request_data ->> 'generationSource'), '') = 'storyboard'
+                                 AND EXISTS (SELECT 1 FROM comic_drama_media_results comic_media WHERE comic_media.task_id = tasks.id)
+                            THEN 'comicDrama'
+                            ELSE NULLIF(BTRIM(tasks.request_data ->> 'generationSource'), '') END AS generation_source
                 """ + adminTaskRecordQuery(query) + """
                 ORDER BY tasks.created_at DESC, tasks.id DESC
                 LIMIT :limit OFFSET :offset
                 """;
+    }
+
+    /**
+     * 分页查询全站图片与视频任务记录并返回用户信息。
+     *
+     * @param query TaskRecordQuery 查询条件
+     * @param page int 页码
+     * @param pageSize int 每页数量
+     * @return Flux<AdminTaskRecordItem> 当前页管理员任务记录
+     */
+    public Flux<CreditDtos.AdminTaskRecordItem> listAdminTaskRecords(TaskRecordQuery query, int page, int pageSize) {
+        String sql = adminTaskRecordListSql(query);
         return bindTaskRecordQuery(databaseClient.sql(sql), query)
                 .bind("limit", pageSize)
                 .bind("offset", (page - 1) * pageSize)
@@ -1474,7 +1502,8 @@ public class CreditRepository {
                             row.get("channel_name", String.class),
                             parseStringArray(RowMappers.jsonText(row, "reference_image_urls")),
                             parseStringArray(RowMappers.jsonText(row, "reference_video_urls")),
-                            parseStringArray(RowMappers.jsonText(row, "reference_audio_urls")));
+                            parseStringArray(RowMappers.jsonText(row, "reference_audio_urls")),
+                            row.get("generation_source", String.class));
                 })
                 .all();
     }

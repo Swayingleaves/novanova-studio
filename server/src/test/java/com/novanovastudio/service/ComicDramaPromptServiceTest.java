@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.ai.AiTaskSources;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
@@ -184,10 +185,12 @@ class ComicDramaPromptServiceTest {
         ArgumentCaptor<AiTaskDtos.CreateAiTaskRequest> submitted = ArgumentCaptor.forClass(AiTaskDtos.CreateAiTaskRequest.class);
         verify(aiTaskService, times(3)).createTask(submitted.capture(), any());
         AiTaskDtos.CreateAiTaskRequest staleTask = submitted.getAllValues().getFirst();
-        assertTrue(staleTask.prompt().startsWith("八段正文"));
+        assertTrue(staleTask.prompt().startsWith("【参考资产】"));
+        assertTrue(staleTask.prompt().contains("八段正文"));
         assertTrue(staleTask.prompt().contains("@图片1"));
         assertTrue(staleTask.prompt().contains("@图片2"));
         assertEquals(List.of(frame.reference(), actor.reference()), staleTask.references());
+        assertEquals(AiTaskSources.COMIC_DRAMA, staleTask.generationSource());
     }
 
     /** 手动编辑提示词并显式同步参考图时，应按当前最新参考图刷新快照并消除过期状态。 */
@@ -205,10 +208,14 @@ class ComicDramaPromptServiceTest {
         assertTrue(synced.prompt().contains("@图片2"));
     }
 
-    /** 图片任务使用相同正文但移除自身分镜图并独立编号，快照记录实际输入。 */
+    /** 图片任务使用相同正文但移除自身分镜图并重映射行内 @图片N 引用，快照记录实际输入。 */
     @Test
     void shouldSubmitImageWithOnlyAssetReferencesAndVideoWithExactSavedPrompt() {
-        ComicDramaDtos.PromptVersion version = prompt("shot", List.of(frame, actor));
+        JSONObject bodySnapshot = ComicDramaPromptReferences.snapshot(
+                "以 @图片1 为首帧，@图片2（actor）缓步走过镜头。", List.of(frame, actor), new JSONObject());
+        ComicDramaDtos.PromptVersion version = new ComicDramaDtos.PromptVersion(
+                "prompt-shot", "shot", 1, "ai", ComicDramaPromptReferences.fullPrompt(bodySnapshot),
+                bodySnapshot, "model", BigDecimal.ZERO, "adopted", OffsetDateTime.now());
         bindGeneration("shot", 1, version, List.of(frame, actor));
         when(repository.listShotAssetReferenceImages("project", "shot")).thenReturn(Flux.just(actor));
         when(aiTaskService.quoteTaskCredits(any())).thenReturn(Mono.just(BigDecimal.ONE));
@@ -226,7 +233,9 @@ class ComicDramaPromptServiceTest {
         verify(aiTaskService, times(2)).createTask(tasks.capture(), any());
         AiTaskDtos.CreateAiTaskRequest imageTask = tasks.getAllValues().getFirst();
         assertEquals(List.of(actor.reference()), imageTask.references());
+        assertEquals(AiTaskSources.COMIC_DRAMA, imageTask.generationSource());
         assertTrue(imageTask.prompt().contains("@图片1"));
+        assertTrue(imageTask.prompt().contains("@图片1（actor）"));
         assertFalse(imageTask.prompt().contains("@图片2"));
         assertFalse(imageTask.prompt().contains("首帧与构图参考"));
         ArgumentCaptor<ComicDramaDtos.MediaResult> media = ArgumentCaptor.forClass(ComicDramaDtos.MediaResult.class);
@@ -237,6 +246,7 @@ class ComicDramaPromptServiceTest {
         AiTaskDtos.CreateAiTaskRequest videoTask = tasks.getAllValues().getLast();
         assertEquals(version.prompt(), videoTask.prompt());
         assertEquals(List.of(frame.reference(), actor.reference()), videoTask.references());
+        assertEquals(AiTaskSources.COMIC_DRAMA, videoTask.generationSource());
         ArgumentCaptor<AiTaskDtos.CreateAiTaskRequest> quoted = ArgumentCaptor.forClass(AiTaskDtos.CreateAiTaskRequest.class);
         verify(aiTaskService, times(2)).quoteTaskCredits(quoted.capture());
         assertEquals(quoted.getAllValues(), tasks.getAllValues());
@@ -416,7 +426,7 @@ class ComicDramaPromptServiceTest {
         return shot(id, number, BigDecimal.valueOf(5));
     }
 
-    /** 勾选生成字幕的镜头在合成最终提示词时应向 AI 传入字幕要求，并兜底确保最终提示词包含画面字幕显示。 */
+    /** 勾选生成字幕的镜头在合成最终提示词时应向 AI 传入字幕要求并兜底绑定字幕；未勾选时兜底写入无字幕约束。 */
     @Test
     void shouldIncludeSubtitleDisplayWhenShotEnablesSubtitles() {
         ComicDramaDtos.Shot subtitleShot = new ComicDramaDtos.Shot("shot-sub", null, null, "来源剧本", 1, 1,
@@ -426,11 +436,20 @@ class ComicDramaPromptServiceTest {
         when(repository.getSettings("project")).thenReturn(Mono.just(new ComicDramaDtos.ProductionSettings(
                 "comicDrama", 1, 60, 60, "landscape", "16:9", "国风", "", "", "")));
         when(repository.listShotStoryboardAssets("project", "shot-sub")).thenReturn(Flux.empty());
-        when(repository.listShotReferencesForVideo("project", "shot-sub")).thenReturn(Mono.just(List.of()));
+        when(repository.listShotReferencesForVideo("project", "shot-sub")).thenReturn(Mono.just(List.of(actor)));
         when(repository.nextPromptVersion("project", "shot-sub")).thenReturn(Mono.just(1));
         when(storyboardAgentService.composePrompts(any(), anyString())).thenReturn(Mono.just(
                 new StoryboardDtos.ComposePromptsResponse(List.of(new StoryboardDtos.StoryboardPrompt(
-                        "shot-sub", "镜头规格：中景，5 秒。\n画面内容：林川站在武馆门口。\n场景：林氏武馆。\n视觉风格：国风")), BigDecimal.ONE)));
+                        "shot-sub", """
+                                【视觉风格与约束】
+                                国风；画面无水印，无背景音乐。
+
+                                【分镜时间轴（5秒）】
+                                0-5秒（中景推镜）：@图片1（actor）站在武馆门口开口说：“名字划掉了，我自己挣回来。”
+
+                                【声音设计】
+                                雨声伴随人声对白，无背景音乐。
+                                """.trim())), BigDecimal.ONE)));
 
         ComicDramaDtos.PromptVersion composed = service.composePrompt(
                 new ComicDramaDtos.ComposePromptRequest("project", "shot-sub", "model", 1L, true)).block();
@@ -439,8 +458,24 @@ class ComicDramaPromptServiceTest {
         verify(storyboardAgentService).composePrompts(agent.capture(), anyString());
         assertTrue(agent.getValue().instruction().contains("画面字幕"));
         assertTrue(agent.getValue().instruction().contains("名字划掉了，我自己挣回来。"));
-        assertTrue(composed.prompt().contains("中文字幕「名字划掉了，我自己挣回来。」"));
-        assertTrue(composed.prompt().indexOf("中文字幕") < composed.prompt().indexOf("\n场景："));
+        assertEquals(1, agent.getValue().referenceImages().size());
+        assertEquals("@图片1", agent.getValue().referenceImages().getFirst().tag());
+        assertTrue(composed.prompt().contains("0-5秒台词时段，画面底部居中同步显示清晰简洁的中文字幕「名字划掉了，我自己挣回来。」"));
+        assertTrue(composed.prompt().indexOf("中文字幕") < composed.prompt().indexOf("【声音设计】"));
+        assertTrue(composed.prompt().indexOf("【参考资产】") < composed.prompt().indexOf("【分镜时间轴（5秒）】"));
+
+        // 未勾选字幕时，兜底保证风格约束中存在无字幕提示
+        ComicDramaDtos.Shot noSubShot = new ComicDramaDtos.Shot("shot-nosub", null, null, "来源剧本", 1, 1,
+                BigDecimal.valueOf(5), "中景", "", "林川站在雨夜武馆门口", "", "缓慢推进", "冷色调雨夜",
+                "", "雨声", "", false, "ready", List.of("actor"), 0, null, null);
+        String ensuredNoSub = ComicDramaService.ensureSubtitleInFinalPrompt("""
+                【视觉风格与约束】
+                国风；画面无水印，无背景音乐。
+
+                【分镜时间轴（5秒）】
+                0-5秒（中景推镜）：林川站在武馆门口。
+                """, noSubShot);
+        assertTrue(ensuredNoSub.contains("画面纯净无字幕、无文字、无水印"));
     }
 
     /** 已有最终提示词的镜头，后续勾选或取消「生成字幕」以及修改对白时应自动同步更新最终提示词。 */
@@ -453,7 +488,16 @@ class ComicDramaPromptServiceTest {
                 BigDecimal.valueOf(6), "中景", "", "林川推开武馆大门", "", "缓慢推进", "冷色调雨夜",
                 "从今日起，你不配列在这本册子上。", "雨声", "", true, "ready", List.of("actor"), 0, null, null);
         JSONObject baseSnapshot = ComicDramaPromptReferences.snapshot(
-                "【风格】国漫写实 3D，无字幕。【场景】傍晚的武馆前厅。", List.of(actor), new JSONObject());
+                """
+                【视觉风格与约束】
+                国漫写实 3D；画面纯净无字幕、无文字、无水印，无背景音乐。
+
+                【分镜时间轴（6秒）】
+                0-6秒（中景推进）：林川推开武馆大门开口说道。
+
+                【声音设计】
+                雨声与推门声。
+                """.trim(), List.of(actor), new JSONObject());
         ComicDramaDtos.PromptVersion existingPrompt = new ComicDramaDtos.PromptVersion(
                 "prompt-v1", "shot-toggle", 1, "ai", ComicDramaPromptReferences.fullPrompt(baseSnapshot),
                 baseSnapshot, "model", BigDecimal.ONE, "adopted", OffsetDateTime.now());
@@ -473,13 +517,15 @@ class ComicDramaPromptServiceTest {
         assertEquals(2, v2.versionNumber());
         assertEquals("adopted", v2.status());
         assertFalse(ComicDramaPromptReferences.body(v2).contains("无字幕"));
-        assertTrue(v2.prompt().contains("【字幕】仅在人物开口说出台词的对应时段，画面底部居中同步显示清晰简洁的中文字幕「从今日起，你不配列在这本册子上。」"));
+        assertTrue(ComicDramaPromptReferences.body(v2).contains("画面无水印"));
+        assertTrue(v2.prompt().contains("0-6秒台词时段，画面底部居中同步显示清晰简洁的中文字幕「从今日起，你不配列在这本册子上。」"));
         assertEquals(baseSnapshot.getJSONArray("referenceImages"), v2.sourceSnapshot().getJSONArray("referenceImages"));
 
-        // 关闭生成字幕时自动移除已追加的字幕段落
+        // 关闭生成字幕时自动移除已追加的字幕段落，并恢复“画面纯净无字幕、无文字、无水印”
         String removed = ComicDramaService.syncSubtitleInFinalPrompt(ComicDramaPromptReferences.body(v2), beforeShot);
-        assertFalse(removed.contains("字幕"));
-        assertTrue(removed.contains("【场景】傍晚的武馆前厅。"));
+        assertFalse(removed.contains("中文字幕"));
+        assertTrue(removed.contains("画面纯净无字幕、无文字、无水印"));
+        assertTrue(removed.contains("【声音设计】"));
 
         // 开启字幕状态下修改对白时，自动更新字幕文案
         ComicDramaDtos.Shot editedDialogueShot = new ComicDramaDtos.Shot("shot-toggle", null, null, "来源剧本", 1, 1,
@@ -490,9 +536,32 @@ class ComicDramaPromptServiceTest {
         assertFalse(updatedDialogue.contains("你不配列在这本册子上"));
     }
 
-    /** 分段时间戳提示词应自动把字幕绑定到台词所在秒数区间，剥离说话人前缀，并声明其余无台词时段不显示字幕。 */
+    /** 方案 A 带括号景别的时间段提示词与旧版时间段均应自动把字幕绑定到台词所在秒数区间。 */
     @Test
     void shouldBindSubtitleToExactDialogueTimeRangeInSlicedPrompt() {
+        String schemeAPrompt = """
+                【视觉风格与约束】
+                国漫写实 3D；画面纯净无字幕、无文字、无水印，无背景音乐。
+
+                【分镜时间轴（13秒）】
+                0-5秒（全景缓推至中景）：陈钥在修复舱中苏醒。
+                5-9秒（硬切至手背特写，微距下压）：手背皮肤平整微亮。
+                9-13秒（硬切回中近景，固定微推）：陈钥低头凝视手背，缓慢吐出一句：“……第几次了。”
+
+                【声音设计】
+                金属基座低频嗡鸣贯穿全程，9-13秒人声贴合口型。
+                """.trim();
+        ComicDramaDtos.Shot schemeAShot = new ComicDramaDtos.Shot("shot-scheme-a", null, null, "来源剧本", 1, 1,
+                BigDecimal.valueOf(13), "中景", "", "画面描述", "", "推进", "冷青体积光",
+                "陈钥：……第几次了。", "嗡鸣", "", true, "ready", List.of("actor"), 0, null, null);
+
+        String syncedSchemeA = ComicDramaService.syncSubtitleInFinalPrompt(schemeAPrompt, schemeAShot);
+        assertTrue(syncedSchemeA.contains("9-13秒台词时段，画面底部居中同步显示清晰简洁的中文字幕「……第几次了。」"));
+        assertFalse(syncedSchemeA.contains("「陈钥："));
+        assertTrue(syncedSchemeA.contains("画面无水印"));
+        assertTrue(syncedSchemeA.indexOf("9-13秒台词时段") < syncedSchemeA.indexOf("【声音设计】"));
+
+        // 兼容旧版「2~4.5 秒：…」格式与场景段插入位置
         String slicedPrompt = "画面内容：0~2 秒：中景，林承岳背手站在木柱前；"
                 + "2~4.5 秒：镜头向右侧横移，林承岳嘴唇开合，平直地说出“名字想要，自己挣回来。”；"
                 + "4.5~7 秒：人群从前景掠过；"

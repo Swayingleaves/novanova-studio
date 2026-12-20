@@ -374,6 +374,19 @@ class AiTaskServiceTest {
     }
 
     /**
+     * 漫剧创作来源应允许创建视频任务。
+     */
+    @Test
+    void shouldAllowComicDramaSourceForVideoTask() {
+        AiTaskDtos.CreateAiTaskRequest request = new AiTaskDtos.CreateAiTaskRequest(
+                AiTaskTypes.VIDEO, "生成漫剧视频", "channel-1::model-1", java.util.Map.of("seconds", 5, "resolution", "720p"), List.of(), List.of(), AiTaskSources.COMIC_DRAMA);
+
+        AiTaskDtos.AiGenerationTaskResponse response = service.createTask(request).block();
+
+        Assertions.assertNotNull(response);
+    }
+
+    /**
      * 非图片媒体不能通过图片参考列表进入视频任务，失败时不得创建任务或扣积分。
      */
     @Test
@@ -783,6 +796,29 @@ class AiTaskServiceTest {
         var overDurationRequest = new AiTaskDtos.CreateAiTaskRequest("video", "", "channel-1::model-1",
                 Map.of("seconds", 12, "resolution", "auto"), List.of(), videoRef, "canvas", null, null, "deep-motion-capture");
         Assertions.assertThrows(BusinessException.class, () -> service.quoteTaskCredits(overDurationRequest).block());
+    }
+
+    /** 首尾帧请求缺少图片角色时按顺序自动补齐，显式颠倒角色仍必须拦截。 */
+    @Test
+    void shouldBackfillMissingFirstLastFrameRolesAndRejectReversedRoles() {
+        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
+                "model-config-flf", "channel-1", "model-1", "video", List.of(VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO), true, 0, java.math.BigDecimal.ZERO,
+                false, "high", "generation", 1, new JSONObject(), new VideoBillingConfiguration("generation", 3, 15,
+                Map.of(VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO, Map.of("720p", java.math.BigDecimal.valueOf(10)))),
+                null, null, false, Map.of()))));
+        var firstMissingRole = new AiTaskDtos.AiTaskMediaReference("i1", "first.png", "image/png", "image:1", "https://example.com/1.png");
+        var lastMissingRole = new AiTaskDtos.AiTaskMediaReference("i2", "last.png", "image/png", "image:2", "https://example.com/2.png");
+        var missingRoleRequest = new AiTaskDtos.CreateAiTaskRequest("video", "转场", "channel-1::model-1",
+                Map.of("seconds", 5, "resolution", "720p"), List.of(firstMissingRole, lastMissingRole), List.of(),
+                "videoPage", null, null, VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO);
+        Assertions.assertEquals(10, service.quoteTaskCredits(missingRoleRequest).block().intValue());
+
+        var reversedFirst = new AiTaskDtos.AiTaskMediaReference("i1", "first.png", "image/png", "image:1", "https://example.com/1.png", "last_frame");
+        var reversedLast = new AiTaskDtos.AiTaskMediaReference("i2", "last.png", "image/png", "image:2", "https://example.com/2.png", "first_frame");
+        var reversedRequest = new AiTaskDtos.CreateAiTaskRequest("video", "转场", "channel-1::model-1",
+                Map.of("seconds", 5, "resolution", "720p"), List.of(reversedFirst, reversedLast), List.of(),
+                "videoPage", null, null, VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO);
+        Assertions.assertThrows(BusinessException.class, () -> service.quoteTaskCredits(reversedRequest).block());
     }
 
 }

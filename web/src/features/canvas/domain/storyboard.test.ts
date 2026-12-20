@@ -5,9 +5,9 @@ import { defaultConfig, type AiConfig } from "@/features/settings/stores/use-con
 import type { CanvasStoryboardNode } from "../types";
 import { createStoryboardAssetGenerationState, readStoryboardAssetGenerationProgress, readStoryboardAssetImageCost, readStoryboardModelCost, readStoryboardShotReferenceImages, readStoryboardVideoCost, readStoryboardVideoGenerationMode, readStoryboardVideoGenerationModes, readStoryboardVideoReferenceIssue, readStoryboardVideoResolutionOptions, readStoryboardVideoShotIssue, removeStoryboardAssetAndAssociations, STORYBOARD_ASSET_KIND_LABELS, STORYBOARD_SHOT_SIZES } from "./storyboard";
 
-test("分镜景别覆盖十种标准选项", () => {
-    assert.equal(STORYBOARD_SHOT_SIZES.length, 10);
-    assert.deepEqual(STORYBOARD_SHOT_SIZES.map((item) => item.value), ["大特写", "特写", "近景", "头肩景", "中景", "中远景", "全景", "远景", "大远景", "大全景"]);
+test("分镜景别覆盖十一种标准选项（含长片段多景别）", () => {
+    assert.equal(STORYBOARD_SHOT_SIZES.length, 11);
+    assert.deepEqual(STORYBOARD_SHOT_SIZES.map((item) => item.value), ["大特写", "特写", "近景", "头肩景", "中景", "中远景", "全景", "远景", "大远景", "大全景", "多景别"]);
     assert.equal(STORYBOARD_ASSET_KIND_LABELS.character, "角色");
     assert.equal(STORYBOARD_ASSET_KIND_LABELS.scene, "场景");
     assert.equal(STORYBOARD_ASSET_KIND_LABELS.prop, "道具");

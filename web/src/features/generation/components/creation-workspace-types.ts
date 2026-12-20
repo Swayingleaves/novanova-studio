@@ -121,6 +121,8 @@ export type CreationComposerProps = {
     value: string;
     placeholder: string;
     references: CreationReferenceChip[];
+    /** 替代默认参考素材芯片区域的自定义参考上传插槽（如首尾帧双图槽位）。 */
+    referencesSlot?: ReactNode;
     /** 启用行内素材引用；编号与本次提交的图片/视频附件顺序一致。 */
     imageReferences?: PromptImageReference[];
     styleOptions?: CreationStyleOption[];

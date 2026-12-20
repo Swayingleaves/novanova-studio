@@ -25,8 +25,17 @@ test("历史流水缺少来源时明确显示未记录", () => {
     assert.equal(generationSourceLabel("canvas"), "无限画布");
 });
 
-test("分镜任务来源显示为分镜脚本", () => {
-    assert.equal(generationSourceLabel("storyboard"), "分镜脚本");
+test("分镜任务来源显示为无限画布 · 分镜脚本", () => {
+    assert.equal(generationSourceLabel("storyboard"), "无限画布 · 分镜脚本");
+});
+
+test("全部触发来源文案映射正确", () => {
+    assert.equal(generationSourceLabel("imagePage"), "图片创作");
+    assert.equal(generationSourceLabel("videoPage"), "视频创作");
+    assert.equal(generationSourceLabel("ecommerce"), "电商工具箱");
+    assert.equal(generationSourceLabel("viralClone"), "爆款复刻");
+    assert.equal(generationSourceLabel("drama"), "漫剧创作");
+    assert.equal(generationSourceLabel("mcpPlugin"), "Agent 插件");
 });
 
 test("积分流水类型映射为中文文案", () => {

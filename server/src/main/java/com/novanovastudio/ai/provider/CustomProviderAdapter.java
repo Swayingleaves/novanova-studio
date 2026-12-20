@@ -874,6 +874,13 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         builder.append("- 请求方法: ").append(normalizeMethod(group.requestMethod())).append('\n');
         if (referenceUrls != null && !referenceUrls.isEmpty()) {
             builder.append("- 参考图片: ").append(referenceUrls).append('\n');
+            if (AiTaskTypes.VIDEO.equals(context.task().getTaskType())
+                    && VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO.equals(context.request().videoGenerationMode())
+                    && referenceUrls.size() >= 2) {
+                builder.append("- 视频生成模式: 首尾帧生视频 (first-last-frame-to-video)\n");
+                builder.append("- 首帧图片URL: ").append(referenceUrls.get(0)).append('\n');
+                builder.append("- 尾帧图片URL: ").append(referenceUrls.get(1)).append('\n');
+            }
         }
         if (videoReferenceUrls != null && !videoReferenceUrls.isEmpty()) {
             builder.append("- 参考视频: ").append(videoReferenceUrls).append('\n');
@@ -1049,6 +1056,10 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         placeholders.put("model", group.requestModelName());
         if (referenceUrls != null && !referenceUrls.isEmpty()) {
             placeholders.put("references", referenceUrls);
+            placeholders.put("firstFrameUrl", referenceUrls.get(0));
+            if (referenceUrls.size() > 1) {
+                placeholders.put("lastFrameUrl", referenceUrls.get(1));
+            }
         }
         if (videoReferenceUrls != null && !videoReferenceUrls.isEmpty()) {
             placeholders.put("videoReferences", videoReferenceUrls);

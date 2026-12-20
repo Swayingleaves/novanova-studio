@@ -17,6 +17,7 @@ import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.ai.MediaTokenBillingSupport;
 import com.novanovastudio.ai.VideoAudioSupport;
+import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -56,6 +58,8 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
     private static final Duration IMAGE_TRANSFER_TIMEOUT = Duration.ofSeconds(150);
     /** 登记远程图片地址超时。 */
     private static final Duration IMAGE_REGISTER_TIMEOUT = Duration.ofSeconds(30);
+    /** Wan 系列视频模型名称匹配（与后台能力预置规则一致）。 */
+    private static final Pattern WAN_VIDEO_MODEL_PATTERN = Pattern.compile("(?i)(?:^|[^a-z0-9])wan(?:x|\\d)");
     /** 处理中状态。 */
     private static final Set<String> PROCESSING_STATUSES = Set.of("pending", "processing");
     /** AI HTTP客户端。 */
@@ -138,7 +142,14 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
         payload.put("model", context.model());
         payload.put("prompt", audioReferencePrompt(context.request().prompt(), audioUrls.size()));
         if (!audioUrls.isEmpty()) payload.put("audio_urls", audioUrls);
-        if (!imageUrls.isEmpty()) payload.put("image_urls", imageUrls);
+        if (VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO.equals(context.request().videoGenerationMode())
+                && isWanVideoModel(context.model()) && imageUrls.size() >= 2) {
+            // Evolink 文档：Wan 系列首尾帧使用 image_start / image_end 显式字段，不传 image_urls。
+            payload.put("image_start", imageUrls.get(0));
+            payload.put("image_end", imageUrls.get(1));
+        } else if (!imageUrls.isEmpty()) {
+            payload.put("image_urls", imageUrls);
+        }
         if (!videoUrls.isEmpty()) payload.put("video_urls", videoUrls);
         payload.put("duration", parameterInt(context, "seconds", 5));
         payload.put("quality", normalizeQuality(parameterText(context, "resolution", "720p")));
@@ -369,6 +380,16 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
         if ("image/jpeg".equals(normalized) || "image/jpg".equals(normalized)) return "generated-evolink-image.jpg";
         if ("image/webp".equals(normalized)) return "generated-evolink-image.webp";
         return "generated-evolink-image.png";
+    }
+
+    /**
+     * 判断是否为 Wan 系列视频模型。
+     *
+     * @param model String 模型名称
+     * @return boolean 是否匹配 Wan 系列
+     */
+    static boolean isWanVideoModel(String model) {
+        return model != null && WAN_VIDEO_MODEL_PATTERN.matcher(model.trim()).find();
     }
 
     /**

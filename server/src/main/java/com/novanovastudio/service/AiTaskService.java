@@ -60,6 +60,7 @@ import jakarta.annotation.PreDestroy;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -863,9 +864,30 @@ public class AiTaskService {
         } else {
             mode = mode.trim();
         }
-        if (mode.equals(request.videoGenerationMode())) return request;
+        List<AiTaskDtos.AiTaskMediaReference> references = request.references();
+        boolean referencesChanged = false;
+        if (VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO.equals(mode)
+                && references != null && references.size() == 2) {
+            List<AiTaskDtos.AiTaskMediaReference> normalizedReferences = new ArrayList<>(2);
+            for (int index = 0; index < 2; index++) {
+                AiTaskDtos.AiTaskMediaReference reference = references.get(index);
+                if (reference != null && !StringUtils.hasText(reference.role())) {
+                    String role = VideoGenerationMode.imageRole(null, index, mode);
+                    normalizedReferences.add(new AiTaskDtos.AiTaskMediaReference(
+                            reference.id(), reference.name(), reference.mimeType(),
+                            reference.storageKey(), reference.url(), role));
+                    referencesChanged = true;
+                } else {
+                    normalizedReferences.add(reference);
+                }
+            }
+            if (referencesChanged) {
+                references = normalizedReferences;
+            }
+        }
+        if (mode.equals(request.videoGenerationMode()) && !referencesChanged) return request;
         return new AiTaskDtos.CreateAiTaskRequest(request.taskType(), request.prompt(), request.model(), request.parameters(),
-                request.references(), request.videoReferences(), request.generationSource(), request.generationStyleIds(),
+                references, request.videoReferences(), request.generationSource(), request.generationStyleIds(),
                 request.generationStyleSnapshots(), mode, request.audioReferences());
     }
 

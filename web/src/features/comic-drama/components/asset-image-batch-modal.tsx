@@ -12,7 +12,12 @@ import { useEffectiveConfig } from "@/features/settings/stores/use-config-store"
 import { estimateComicDramaGeneration } from "@/services/api/comic-drama";
 import { availableImageResolutions, resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
-import { assetImageShapeHint, defaultAssetGenSize, getAssetGenSizeOptions } from "../lib/asset-image-options";
+import {
+    assetImageShapeHint,
+    getAssetGenSizeOptions,
+    normalizeAssetGenSizeOption,
+    parseAssetGenSizeOption,
+} from "../lib/asset-image-options";
 import {
     loadAssetImageLastUsedSettings,
     readAssetImageLastUsedSettingsCache,
@@ -75,7 +80,7 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
                     lastUsed.resolution || config.imageResolution || "2K",
                 ),
             );
-            setSize(lastUsed.sizeByCategory?.[bucket] || defaultAssetGenSize(types, aspectRatio));
+            setSize(normalizeAssetGenSizeOption(lastUsed.sizeByCategory?.[bucket], types, aspectRatio));
         };
         const cached = readAssetImageLastUsedSettingsCache();
         if (cached.model || cached.quality || cached.resolution || cached.sizeByCategory) {
@@ -101,12 +106,19 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
         }
         let cancelled = false;
         setEstimating(true);
+        const parsedSize = parseAssetGenSizeOption(size);
         estimateComicDramaGeneration({
             projectId: workspace.projectId,
             targetType: "assetVersion",
             targetIds: versionIds,
             model,
-            settings: { mediaType: "image", quality, resolution, size },
+            settings: {
+                mediaType: "image",
+                quality,
+                resolution,
+                size: parsedSize.size,
+                ...(parsedSize.sceneViewMode ? { sceneViewMode: parsedSize.sceneViewMode } : {}),
+            },
         })
             .then((res) => { if (!cancelled) setCredits(res.estimatedCredits); })
             .catch(() => { if (!cancelled) setCredits(null); })
@@ -129,11 +141,18 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
         }
         setGenerating(true);
         try {
+            const parsedSize = parseAssetGenSizeOption(size);
             const result = await createGenerationTask({
                 targetType: "assetVersion",
                 targetIds: versionIds,
                 model,
-                settings: { mediaType: "image", quality, resolution, size },
+                settings: {
+                    mediaType: "image",
+                    quality,
+                    resolution,
+                    size: parsedSize.size,
+                    ...(parsedSize.sceneViewMode ? { sceneViewMode: parsedSize.sceneViewMode } : {}),
+                },
             });
             message.success(translate("comicDrama.createdCountAssetImageTasksCheckProgressInTheMedia", { value0: result.taskCount }));
             onSubmitted?.();
@@ -154,6 +173,7 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
                 ? "批量生成道具资产图"
                 : translate("comicDrama.generateAssetImagesInBatch");
 
+    const parsedSize = parseAssetGenSizeOption(size);
     const resolutionOptions = availableImageResolutions(config.modelCosts, model);
 
     return (
@@ -222,14 +242,15 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
                                 setSize(val);
                                 rememberAssetSettings({ size: val });
                             }}
-                            options={getAssetGenSizeOptions(translate)}
+                            options={getAssetGenSizeOptions(translate, assetTypes)}
+                            popupMatchSelectWidth={false}
                         />
                     </div>
                 </div>
                 <div className="rounded-lg bg-[var(--studio-panel-solid)] p-3 text-xs leading-5 text-[var(--studio-muted)]">
                     {translate("comicDrama.theServerBuildsPromptsFromAssetAndVersionNames_bcf6cd", {
                         value0: workspace?.settings.visualStyle || translate("comicDrama.notSet_55a04b"),
-                        value1: assetImageShapeHint(assetTypes, translate),
+                        value1: assetImageShapeHint(assetTypes, translate, parsedSize.sceneViewMode),
                     })}
                 </div>
                 <div className="mt-2 flex items-center justify-between border-t border-[var(--studio-line)] pt-3">

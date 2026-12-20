@@ -14,12 +14,12 @@ import { VideoListCover } from "@/features/generation/components/video-list-cove
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 import { AdminUserLabel } from "@/app/(user)/admin/system/components/admin-user-label";
-import { formatCreditTime, generationTypeLabel } from "../credit-page-utils";
+import { formatCreditTime, generationSourceLabel, generationTypeLabel } from "../credit-page-utils";
 import { formatConsumedCredits, formatTaskElapsedTime, TASK_RECORD_PAGE_SIZE, taskRecordStatusLabel, taskRecordStatusTone, taskRecordUserLabel } from "../task-record-utils";
 
 type TaskTypeFilter = "all" | "image" | "video";
 type MediaPreview = { taskId: string; index: number; taskType: "image" | "video"; url: string; source?: "result" | "reference" };
-type TaskRecordView = ServerTaskRecord & Partial<Pick<ServerAdminTaskRecord, "userId" | "username" | "nickname" | "email" | "channelName" | "referenceImageUrls" | "referenceVideoUrls" | "referenceAudioUrls">>;
+type TaskRecordView = ServerTaskRecord & Partial<Pick<ServerAdminTaskRecord, "userId" | "username" | "nickname" | "email" | "channelName" | "referenceImageUrls" | "referenceVideoUrls" | "referenceAudioUrls" | "generationSource">>;
 
 /**
  * 渲染积分页下方的图片与视频生成任务记录。
@@ -369,6 +369,7 @@ function TaskRecordDetail({ record, admin = false, onClose, onPreview, onExpired
         { label: translate("credits.model"), value: record.model || "—" },
         ...(admin ? [{ label: translate("credits.channel"), value: record.channelName || "—" }] : []),
         { label: translate("credits.taskType"), value: generationTypeLabel(record.taskType) },
+        ...(admin ? [{ label: translate("credits.triggerSource"), value: generationSourceLabel(record.generationSource ?? null) }] : []),
         { label: translate("credits.resolution"), value: record.resolution || "—" },
         { label: translate("credits.aspectRatio"), value: record.size || "—" },
         { label: translate("credits.durationSeconds"), value: record.seconds ? `${record.seconds}s` : "—" },

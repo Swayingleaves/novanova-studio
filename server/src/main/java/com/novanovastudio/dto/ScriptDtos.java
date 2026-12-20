@@ -374,10 +374,19 @@ public final class ScriptDtos {
             @Size(max = 64) String targetId, @Size(max = 12000) String instruction,
             @NotBlank @Size(max = 256) String model,
             @Min(value = 30, message = "单集时长不能少于30秒") @Max(value = 600, message = "单集时长不能超过600秒")
-            Integer episodeDurationSeconds) {
+            Integer episodeDurationSeconds,
+            @Min(value = 1, message = "目标集数不能少于1集") @Max(value = 1000, message = "目标集数不能超过1000集")
+            Integer targetEpisodeCount) {
         public GenerateDraftRequest(String projectId, long expectedRevision, String actionType, String targetType,
                                     String targetId, String instruction, String model) {
-            this(projectId, expectedRevision, actionType, targetType, targetId, instruction, model, null);
+            this(projectId, expectedRevision, actionType, targetType, targetId, instruction, model, null, null);
+        }
+
+        public GenerateDraftRequest(String projectId, long expectedRevision, String actionType, String targetType,
+                                    String targetId, String instruction, String model,
+                                    Integer episodeDurationSeconds) {
+            this(projectId, expectedRevision, actionType, targetType, targetId, instruction, model,
+                    episodeDurationSeconds, null);
         }
     }
 

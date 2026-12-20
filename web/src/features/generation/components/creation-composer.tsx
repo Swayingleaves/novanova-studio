@@ -27,6 +27,7 @@ export function CreationComposer({
     value,
     placeholder,
     references,
+    referencesSlot,
     imageReferences,
     styleOptions,
     selectedStyles,
@@ -293,7 +294,7 @@ export function CreationComposer({
                     </div>
                     {notice}
 
-                    {references.length || activeStyles.length || stackedSkills.length ? (
+                    {references.length || activeStyles.length || stackedSkills.length || referencesSlot ? (
                         <div className={`flex flex-wrap items-center gap-2 overflow-hidden transition-all duration-200 ${compact ? "invisible mb-0 max-h-0 opacity-0" : "mb-3 max-h-56 opacity-100"}`}>
                             {onSkillsChange ? (
                                 <AgentSkillChips
@@ -319,6 +320,7 @@ export function CreationComposer({
                                     </button>
                                 </div>
                             ))}
+                            {referencesSlot}
                             {references.map((item) => (
                                 <div key={item.id} className="creation-composer-chip">
                                     <div className="shrink-0">{item.preview}</div>

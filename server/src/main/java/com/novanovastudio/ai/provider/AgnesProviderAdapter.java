@@ -278,22 +278,35 @@ public class AgnesProviderAdapter implements AiProviderAdapter {
                     String sizeParam = AiTaskParameterReader.parameterText(context.request().parameters(), "size", "16:9");
                     AgnesVideoDimensions dimensions = agnesVideoDimensions(sizeParam, AiTaskParameterReader.parameterText(context.request().parameters(), "resolution", "720p"));
                     AgnesVideoTiming timing = agnesVideoTiming(AiTaskParameterReader.parameterText(context.request().parameters(), "seconds", "5"), dimensions.resolution());
+                    boolean isFirstLastFrame = VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO.equals(context.request().videoGenerationMode());
                     boolean hasReferenceMedia = !referenceImages.isEmpty() || !referenceVideos.isEmpty() || !referenceAudios.isEmpty();
+                    String agnesMode = isFirstLastFrame ? "keyframe" : (hasReferenceMedia ? "reference" : "text");
                     Map<String, Object> payload = new java.util.LinkedHashMap<>();
                     payload.put("model", context.model());
-                    payload.put("prompt", agnesReferencePrompt(context.request().prompt(), referenceImages.size(), referenceVideos.size(), referenceAudios.size()));
-                    // Agnes Video 2.5 必填 mode：纯文生用 text，含参考素材用 reference
-                    payload.put("mode", hasReferenceMedia ? "reference" : "text");
                     // 时长以字符串传入，文档限定 "4"-"12"
                     payload.put("seconds", String.valueOf(timing.seconds()));
                     // size 由前端通过 resolution 参数控制（默认 720p），画幅用 aspect_ratio 表达，禁止直接传 width/height
                     payload.put("size", dimensions.resolution().toUpperCase());
                     payload.put("aspect_ratio", normalizeAgnesVideoRatio(sizeParam));
-                    applyAgnesVideoReferenceImages(payload, referenceImages);
-                    applyAgnesVideoReferenceVideos(payload, referenceVideos);
-                    applyAgnesVideoReferenceAudios(payload, referenceAudios);
+                    payload.put("mode", agnesMode);
+                    if (isFirstLastFrame) {
+                        // Agnes keyframe 模式仅接受 first_frame / last_frame，且与 images / videos / audios 互斥。
+                        String rawPrompt = context.request().prompt();
+                        payload.put("prompt", rawPrompt == null ? "" : rawPrompt.trim());
+                        if (!referenceImages.isEmpty()) {
+                            payload.put("first_frame", referenceImages.get(0));
+                        }
+                        if (referenceImages.size() > 1) {
+                            payload.put("last_frame", referenceImages.get(1));
+                        }
+                    } else {
+                        payload.put("prompt", agnesReferencePrompt(context.request().prompt(), referenceImages.size(), referenceVideos.size(), referenceAudios.size()));
+                        applyAgnesVideoReferenceImages(payload, referenceImages);
+                        applyAgnesVideoReferenceVideos(payload, referenceVideos);
+                        applyAgnesVideoReferenceAudios(payload, referenceAudios);
+                    }
                     log.info("创建Agnes视频任务: taskId={}, mode={}, seconds={}, aspectRatio={}, resolution={}, imageCount={}, videoCount={}, audioCount={}",
-                            context.task().getId(), hasReferenceMedia ? "reference" : "text",
+                            context.task().getId(), agnesMode,
                             timing.seconds(), normalizeAgnesVideoRatio(sizeParam), dimensions.resolution(),
                             referenceImages.size(), referenceVideos.size(), referenceAudios.size());
                     return aiHttpClient.sendJsonRequest(context.channel(), "POST", "/videos", com.novanovastudio.ai.AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()));

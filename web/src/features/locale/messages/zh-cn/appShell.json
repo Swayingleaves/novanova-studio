@@ -215,6 +215,7 @@
     "nanaVideoProtocolOpenai": "OpenAI 视频（默认）",
     "nanaVideoProtocolSeedance": "Seedance v3",
     "nanaVideoProtocolDashscope": "阿里 DashScope",
+    "nanaVideoProtocolKling": "可灵 Kling v2",
     "nanaVideoProtocolHelper": "指定该 NANA-API 模型提交视频任务时使用的接口协议格式。",
     "unlimited": "不限制",
     "s": "秒",

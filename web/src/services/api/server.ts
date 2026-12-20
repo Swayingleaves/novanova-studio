@@ -77,7 +77,7 @@ export type ServerAiTaskType = "image" | "video" | "text";
 /** 任务响应和创建请求使用的类型。音频不进入积分筛选里的图片/视频类型。 */
 export type ServerGenerationTaskType = ServerAiTaskType | "audio";
 export type ServerAiTaskStatus = "pending" | "running" | "success" | "failed" | "canceled";
-export type ServerGenerationSource = "ecommerce" | "viralClone" | "imagePage" | "videoPage" | "canvas" | "storyboard" | "script" | "comicDrama" | "drama";
+export type ServerGenerationSource = "ecommerce" | "viralClone" | "imagePage" | "videoPage" | "canvas" | "storyboard" | "script" | "comicDrama" | "drama" | "mcpPlugin";
 
 export type ServerRuntimeConfig = {
     aiTaskPollingIntervalSeconds: number;
@@ -601,6 +601,16 @@ export type ServerCreditDirection = "add" | "spend";
 
 export type ServerCreditSource = "image" | "video" | "text" | "token_charge" | "task_refund" | "card_redeem" | "admin_adjustment" | "initial_grant" | "invitation_reward" | "daily_check_in" | "credit_expired" | "storage_purchase" | "storage_charge" | "credit_purchase" | "first_purchase_bonus";
 
+export type ServerGiftImagePassSummary = {
+    id: number;
+    name: string;
+    description: string;
+    durationDays: number;
+    dailyLimit: number;
+    allowedModels: string[];
+    maxResolution: string | null;
+};
+
 export type ServerCreditProduct = {
     id: number;
     credits: CreditAmount;
@@ -609,10 +619,13 @@ export type ServerCreditProduct = {
     priceAmount: string;
     sortOrder: number;
     enabled: boolean;
+    giftImagePassProductId?: number | null;
+    giftImagePass?: ServerGiftImagePassSummary | null;
 };
 
 export type ServerCreditProductList = {
     products: ServerCreditProduct[];
+    availablePaymentMethods?: string[];
 };
 
 export type ServerCreateCreditOrderResponse = {
@@ -772,6 +785,7 @@ export type ServerAdminTaskRecord = ServerTaskRecord & {
     referenceImageUrls?: string[];
     referenceVideoUrls?: string[];
     referenceAudioUrls?: string[];
+    generationSource?: ServerGenerationSource | null;
 };
 
 export type ServerAdminTaskRecordList = {
@@ -2074,11 +2088,11 @@ export function listAdminCreditProducts() {
     return serverGet<ServerCreditProduct[]>("/config/creditProduct/listCreditProducts", { scope: "platform" });
 }
 
-export function createAdminCreditProduct(input: { credits: CreditAmount; bonusCredits: CreditAmount; priceAmount: string; sortOrder: number; enabled: boolean }) {
+export function createAdminCreditProduct(input: { credits: CreditAmount; bonusCredits: CreditAmount; priceAmount: string; sortOrder: number; enabled: boolean; giftImagePassProductId?: number | null }) {
     return serverPost<ServerCreditProduct>("/config/creditProduct/createCreditProduct", input, { scope: "platform" });
 }
 
-export function updateAdminCreditProduct(input: { id: number; credits: CreditAmount; bonusCredits: CreditAmount; priceAmount: string; sortOrder: number; enabled: boolean }) {
+export function updateAdminCreditProduct(input: { id: number; credits: CreditAmount; bonusCredits: CreditAmount; priceAmount: string; sortOrder: number; enabled: boolean; giftImagePassProductId?: number | null }) {
     return serverPost<ServerCreditProduct>("/config/creditProduct/updateCreditProduct", input, { scope: "platform" });
 }
 

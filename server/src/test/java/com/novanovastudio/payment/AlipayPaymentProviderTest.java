@@ -1,6 +1,8 @@
 package com.novanovastudio.payment;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.alipay.api.internal.util.AlipaySignature;
 import com.novanovastudio.config.NovanovaProperties;
@@ -77,6 +79,14 @@ class AlipayPaymentProviderTest {
         StepVerifier.create(provider.verifyNotification(parameters))
                 .expectErrorMessage("支付宝异步通知签名校验失败")
                 .verify();
+    }
+
+    /** 支付宝启用且配置完整时应判定为可用，关闭时应判定为不可用。 */
+    @Test
+    void shouldReportAvailabilityBasedOnEnabledState() {
+        assertTrue(provider.isAvailable());
+        properties.getAlipay().setEnabled(false);
+        assertFalse(provider.isAvailable());
     }
 
     /** 构造待签名通知参数。 */

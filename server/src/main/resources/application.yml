@@ -274,9 +274,9 @@ novanova:
       # XREADGROUP 阻塞等待新消息的最大时长（秒），超时后返回空并重新轮询
       read-block-seconds: ${AI_TASK_READ_BLOCK_SECONDS:5}
       # 任务分布式锁过期时间（秒），通过 SET NX PX 设置；超时未完成任务锁自动释放
-      lock-ttl-seconds: ${AI_TASK_LOCK_TTL_SECONDS:300}
+      lock-ttl-seconds: ${AI_TASK_LOCK_TTL_SECONDS:60}
       # 任务执行期间锁自动续期间隔（秒），续期前校验锁值防止误续他人锁
-      lock-renew-seconds: ${AI_TASK_LOCK_RENEW_SECONDS:60}
+      lock-renew-seconds: ${AI_TASK_LOCK_RENEW_SECONDS:15}
       # 图片和视频入口同一用户可同时执行的主Agent请求数；画布入口固定为1
       page-request-concurrency: ${AI_PAGE_REQUEST_CONCURRENCY:16}
       # Pending 列表中的消息空闲超过该时间（秒）后，通过 XCLAIM 转移给当前消费者重新执行

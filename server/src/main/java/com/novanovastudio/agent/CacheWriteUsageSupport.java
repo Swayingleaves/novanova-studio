@@ -99,6 +99,10 @@ public final class CacheWriteUsageSupport {
             }
             JSONObject usage = root.getJSONObject("usage");
             if (usage == null) {
+                JSONObject response = root.getJSONObject("response");
+                usage = response == null ? null : response.getJSONObject("usage");
+            }
+            if (usage == null) {
                 return 0L;
             }
             JSONObject promptDetails = usage.getJSONObject("prompt_tokens_details");
@@ -106,6 +110,15 @@ public final class CacheWriteUsageSupport {
                 long value = firstPositiveLong(
                         promptDetails.getLong("cache_write_tokens"),
                         promptDetails.getLong("cache_creation_input_tokens"));
+                if (value > 0L) {
+                    return value;
+                }
+            }
+            JSONObject inputDetails = usage.getJSONObject("input_tokens_details");
+            if (inputDetails != null) {
+                long value = firstPositiveLong(
+                        inputDetails.getLong("cache_write_tokens"),
+                        inputDetails.getLong("cache_creation_input_tokens"));
                 if (value > 0L) {
                     return value;
                 }

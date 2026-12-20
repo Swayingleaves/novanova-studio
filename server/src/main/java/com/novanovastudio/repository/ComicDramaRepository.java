@@ -6,6 +6,7 @@ import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.ComicDramaDtos;
 import com.novanovastudio.dto.StoryboardDtos;
+import com.novanovastudio.service.ComicDramaPromptReferences;
 import io.r2dbc.spi.Row;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
@@ -286,13 +287,14 @@ public class ComicDramaRepository {
 
     /** 将镜头草稿返回的新资产严格插入当前项目，不覆盖已有稳定标识。 */
     public Mono<Long> createShotDraftAsset(String projectId, ComicDramaDtos.Asset asset) {
-        return databaseClient.sql("""
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                 INSERT INTO comic_drama_assets(id,script_project_id,asset_type,source_entity_id,name,description,
                     voice_preference,usage_status)
-                VALUES (:id,:projectId,:assetType,NULL,:name,:description,CAST(:voicePreference AS jsonb),'active')
+                VALUES (:id,:projectId,:assetType,:sourceEntityId,:name,:description,CAST(:voicePreference AS jsonb),'active')
                 ON CONFLICT (id) DO NOTHING
-                """).bind("id", asset.id()).bind("projectId", projectId).bind("assetType", asset.assetType())
-                .bind("name", asset.name()).bind("description", text(asset.description()))
+                """).bind("id", asset.id()).bind("projectId", projectId).bind("assetType", asset.assetType());
+        spec = bindNullable(spec, "sourceEntityId", asset.sourceEntityId(), String.class);
+        return spec.bind("name", asset.name()).bind("description", text(asset.description()))
                 .bind("voicePreference", json(asset.voicePreference())).fetch().rowsUpdated();
     }
 
@@ -314,6 +316,55 @@ public class ComicDramaRepository {
                 SELECT v.* FROM comic_drama_asset_versions v JOIN comic_drama_assets a ON a.id=v.asset_id
                 WHERE a.script_project_id=:projectId AND v.id IN (:versionIds) ORDER BY v.id
                 """).bind("projectId", projectId).bind("versionIds", versionIds)
+                .map((row, metadata) -> mapAssetVersion(row)).all();
+    }
+
+    /**
+     * 批量查询指定资产各自最适合复用的非归档版本。
+     * <p>
+     * 优先选择已有可用图片（已完成/待更新的生成图或手动上传参考图）的版本，其次选择正在排队或生成中的版本，
+     * 再优先默认变体并按创建时间倒序取最新记录，确保后续分集拆镜头可直接沿用已有资产图。
+     *
+     * @param projectId 所属共享剧本项目ID
+     * @param assetIds 待查询的资产ID列表
+     * @return 每个资产对应的首选可复用版本流
+     */
+    public Flux<ComicDramaDtos.AssetVersion> listPreferredReusableAssetVersions(String projectId, List<String> assetIds) {
+        if (assetIds == null || assetIds.isEmpty()) {
+            return Flux.empty();
+        }
+        return databaseClient.sql("""
+                SELECT DISTINCT ON (v.asset_id) v.*
+                FROM comic_drama_asset_versions v
+                JOIN comic_drama_assets a ON a.id = v.asset_id
+                WHERE a.script_project_id = :projectId
+                  AND v.asset_id IN (:assetIds)
+                  AND v.status <> 'archived'
+                ORDER BY v.asset_id,
+                         (EXISTS (
+                             SELECT 1 FROM comic_drama_media_results mr
+                             WHERE mr.script_project_id = :projectId
+                               AND mr.target_type = 'assetVersion'
+                               AND mr.target_id = v.id
+                               AND mr.media_type = 'image'
+                               AND mr.status IN ('completed', 'needsUpdate')
+                         ) OR EXISTS (
+                             SELECT 1 FROM jsonb_array_elements(v.reference_media) AS rm
+                             WHERE jsonb_typeof(rm) = 'object'
+                               AND COALESCE(NULLIF(BTRIM(rm->>'storageKey'), ''), NULLIF(BTRIM(rm->>'url'), '')) IS NOT NULL
+                         )) DESC,
+                         EXISTS (
+                             SELECT 1 FROM comic_drama_media_results mr
+                             WHERE mr.script_project_id = :projectId
+                               AND mr.target_type = 'assetVersion'
+                               AND mr.target_id = v.id
+                               AND mr.media_type = 'image'
+                               AND mr.status IN ('queued', 'processing')
+                         ) DESC,
+                         (v.variant_type = 'default') DESC,
+                         v.created_at DESC,
+                         v.id
+                """).bind("projectId", projectId).bind("assetIds", assetIds)
                 .map((row, metadata) -> mapAssetVersion(row)).all();
     }
 
@@ -496,19 +547,66 @@ public class ComicDramaRepository {
                 .map((row, metadata) -> row.get("id", String.class)).one();
     }
 
-    /** 查询镜头实际引用的资产版本并转换为分镜Agent资产输入。 */
+    /** 查询镜头实际引用的资产版本并转换为分镜Agent资产输入（清洗默认版本后缀并注入人物声线配置）。 */
     public Flux<StoryboardDtos.StoryboardAsset> listShotStoryboardAssets(String projectId, String shotId) {
         return databaseClient.sql("""
-                SELECT v.id,a.asset_type,a.name,v.version_name,v.appearance_description
+                SELECT v.id, a.asset_type, a.name, v.version_name, v.appearance_description,
+                       a.voice_preference, ch.age AS character_age, ch.speech_style AS character_speech_style
                 FROM comic_drama_shot_asset_versions sav
                 JOIN comic_drama_asset_versions v ON v.id=sav.asset_version_id
                 JOIN comic_drama_assets a ON a.id=v.asset_id
                 JOIN comic_drama_shots sh ON sh.id=sav.shot_id
-                WHERE sh.script_project_id=:projectId AND sh.id=:shotId ORDER BY sav.sort_order,v.id
+                LEFT JOIN LATERAL (
+                    SELECT c.age, c.speech_style
+                    FROM script_characters c
+                    WHERE a.asset_type='character'
+                      AND c.project_id=a.script_project_id
+                      AND (c.id=a.source_entity_id OR LOWER(TRIM(c.name))=LOWER(TRIM(a.name)))
+                    ORDER BY CASE WHEN a.source_entity_id IS NOT NULL AND c.id=a.source_entity_id THEN 0 ELSE 1 END,
+                             c.sort_order, c.id
+                    LIMIT 1
+                ) ch ON TRUE
+                WHERE sh.script_project_id=:projectId AND sh.id=:shotId ORDER BY sav.sort_order, v.id
                 """).bind("projectId", projectId).bind("shotId", shotId)
-                .map((row, metadata) -> new StoryboardDtos.StoryboardAsset(row.get("id", String.class),
-                        row.get("asset_type", String.class), row.get("name", String.class) + "-" + row.get("version_name", String.class),
-                        row.get("appearance_description", String.class))).all();
+                .map((row, metadata) -> {
+                    String assetType = row.get("asset_type", String.class);
+                    String displayName = ComicDramaPromptReferences.formatAssetDisplayName(
+                            row.get("name", String.class), row.get("version_name", String.class));
+                    String voiceProfile = resolveCharacterVoiceProfile(assetType,
+                            object(row, "voice_preference"),
+                            row.get("character_age", String.class),
+                            row.get("character_speech_style", String.class));
+                    return new StoryboardDtos.StoryboardAsset(
+                            row.get("id", String.class),
+                            assetType,
+                            displayName,
+                            row.get("appearance_description", String.class),
+                            voiceProfile);
+                }).all();
+    }
+
+    /** 解析角色资产声线提示：优先读取资产自定义声线，其次回退剧本人物年龄与说话风格。 */
+    private String resolveCharacterVoiceProfile(String assetType, JSONObject voicePreference,
+                                                String characterAge, String speechStyle) {
+        if (!"character".equals(assetType)) {
+            return null;
+        }
+        if (voicePreference != null) {
+            for (String key : List.of("voiceDescription", "timbre", "tone", "description")) {
+                String value = voicePreference.getString(key);
+                if (StringUtils.hasText(value)) {
+                    return value.trim();
+                }
+            }
+        }
+        List<String> fallback = new ArrayList<>();
+        if (StringUtils.hasText(characterAge)) {
+            fallback.add("年龄：" + characterAge.trim());
+        }
+        if (StringUtils.hasText(speechStyle)) {
+            fallback.add("说话风格：" + speechStyle.trim());
+        }
+        return fallback.isEmpty() ? null : String.join("；", fallback);
     }
 
     /** 保存待确认镜头草稿，并将同项目此前未处理的待确认草稿自动标记为已放弃。 */
@@ -858,7 +956,8 @@ public class ComicDramaRepository {
                 )
                 SELECT sa.version_id,
                        sa.asset_type,
-                       sa.asset_name || '-' || sa.version_name AS name,
+                       sa.asset_name,
+                       sa.version_name,
                        sa.reference_role,
                        sa.reference_media,
                        m.result_data, m.id AS media_id
@@ -879,7 +978,8 @@ public class ComicDramaRepository {
                 // 该行可能既没有已生成图、reference_media 也为空，必须用 Optional 兜住而不是把 null 交给下游（r2dbc 的 map 收到 null 会抛空值校验异常）
                 .map((row, metadata) -> {
                     String versionId = row.get("version_id", String.class);
-                    String name = row.get("name", String.class);
+                    String name = ComicDramaPromptReferences.formatAssetDisplayName(
+                            row.get("asset_name", String.class), row.get("version_name", String.class));
                     String role = row.get("reference_role", String.class);
                     JSONObject resultData = object(row, "result_data");
                     JSONArray refMediaArray = array(row, "reference_media");

@@ -134,4 +134,69 @@ class ScriptSourceParserTest {
         assertEquals(List.of("第一章 开始", "第二章 继续"),
                 parsed.sections().stream().map(ScriptSourceParser.ParsedSection::title).toList());
     }
+
+    /**
+     * Markdown 小说带 UTF-8 BOM 和井号前缀的显式章节标题应剥离 # 后保留完整偏移。
+     */
+    @Test
+    void shouldParseMarkdownExplicitChaptersAndStripBom(@TempDir Path tempDir) throws Exception {
+        Path file = tempDir.resolve("novel.md");
+        String content = "\uFEFF# 书名\n\n## 第一章 睁眼\n\n陈钥在修复舱中醒来。\n\n## 第二章 净化征召\n\n楼下青年递来钥匙。";
+        Files.writeString(file, content, StandardCharsets.UTF_8);
+
+        ScriptSourceParser.ParsedSource parsed = parser.parse(file, "md", "UTF-8", "novel");
+
+        assertEquals(List.of("第一章 睁眼", "第二章 净化征召"),
+                parsed.sections().stream().map(ScriptSourceParser.ParsedSection::title).toList());
+        assertFalse(parsed.text().startsWith("\uFEFF"));
+        assertEquals(0, parsed.sections().getFirst().startOffset());
+        assertEquals(parsed.text().length(), parsed.sections().getLast().endOffset());
+    }
+
+    /**
+     * Markdown 小说使用无「第X章」前缀的 ## 标题时应按 ## 切分并忽略代码块中的 # 注释。
+     */
+    @Test
+    void shouldSplitMarkdownByAtxLevelTwoHeadingsAndIgnoreCodeFences(@TempDir Path tempDir) throws Exception {
+        Path file = tempDir.resolve("atx.md");
+        String content = """
+                # 我的小说
+
+                ## 序幕
+                暴风雨夜。
+                ```bash
+                ## 这不是标题
+                ```
+
+                ## 睁眼
+                陈钥醒来。
+
+                ## 尾声
+                天亮了。
+                """;
+        Files.writeString(file, content, StandardCharsets.UTF_8);
+
+        ScriptSourceParser.ParsedSource parsed = parser.parse(file, "md", "UTF-8", "novel");
+
+        assertEquals(List.of("序幕", "睁眼", "尾声"),
+                parsed.sections().stream().map(ScriptSourceParser.ParsedSection::title).toList());
+    }
+
+    /**
+     * Markdown 剧本支持带井号前缀的场次标题、普通 ## 场次标题以及 GB18030 编码。
+     */
+    @Test
+    void shouldParseMarkdownScriptScenesAndGb18030Encoding(@TempDir Path tempDir) throws Exception {
+        Path explicit = tempDir.resolve("script-explicit.md");
+        Files.writeString(explicit, "## 第1场 修复舱\n\n冷光。\n\n## INT. LAB - NIGHT\n\n陈钥看手。", StandardCharsets.UTF_8);
+        ScriptSourceParser.ParsedSource explicitParsed = parser.parse(explicit, "md", "UTF-8", "script");
+        assertEquals(List.of("第1场 修复舱", "INT. LAB - NIGHT"),
+                explicitParsed.sections().stream().map(ScriptSourceParser.ParsedSection::title).toList());
+
+        Path gbk = tempDir.resolve("script-gbk.md");
+        Files.write(gbk, "## 开场\n\n雨夜。\n\n## 对峙\n\n推门。".getBytes(java.nio.charset.Charset.forName("GB18030")));
+        ScriptSourceParser.ParsedSource gbkParsed = parser.parse(gbk, "md", "GB18030", "script");
+        assertEquals(List.of("开场", "对峙"),
+                gbkParsed.sections().stream().map(ScriptSourceParser.ParsedSection::title).toList());
+    }
 }

@@ -81,9 +81,14 @@ export default function CreditOrdersPage() {
                         {creditAmount(record.credits || 0).greaterThan(0) ? `（+${creditText(record.credits)} 积分）` : ""}
                     </span>
                 ) : (
-                    <span className="font-medium tabular-nums text-[var(--studio-ink)]">
-                        {creditText(record.credits)} {translate("credits.creditsUnit")}
-                    </span>
+                    <div>
+                        <span className="font-medium tabular-nums text-[var(--studio-ink)]">
+                            {creditText(record.credits)} {translate("credits.creditsUnit")}
+                        </span>
+                        {record.productName ? (
+                            <div className="text-xs text-[var(--studio-muted)]">赠：{record.productName}</div>
+                        ) : null}
+                    </div>
                 ),
         },
         {

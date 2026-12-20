@@ -1,5 +1,6 @@
 package com.novanovastudio.payment;
 
+import com.novanovastudio.common.BusinessException;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.Map;
@@ -32,6 +33,20 @@ public interface PaymentProvider {
      * 校验不通过时应直接抛出业务异常，避免先落库生成无效待支付订单。
      */
     default void ensureConfigured() {
+    }
+
+    /**
+     * 判断支付渠道是否已启用且必要配置完整。
+     *
+     * @return boolean 渠道可用时返回 true
+     */
+    default boolean isAvailable() {
+        try {
+            ensureConfigured();
+            return true;
+        } catch (BusinessException | IllegalArgumentException exception) {
+            return false;
+        }
     }
 
     /**
