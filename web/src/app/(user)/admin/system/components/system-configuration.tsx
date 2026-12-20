@@ -39,6 +39,7 @@ import {
     type ModelCapability,
     type ModelChannel,
     type VideoBillingConfiguration,
+    type VideoGenerationConstraints,
     type VideoGenerationMode,
     type VideoResolution,
 } from "@/features/settings/stores/use-config-store";
@@ -91,7 +92,7 @@ import { applyCustomConfigCopy, copyModelConfig } from "./model-config-copy";
 import type { CustomGroupField, CustomModelMode } from "./model-config-copy";
 import { ModelConfigAutoFillModal } from "./model-config-auto-fill-modal";
 import { VideoGenerationConstraintsEditor } from "./video-generation-constraints-editor";
-import { videoConstraintConfigurationIssues } from "@/features/generation/lib/video-generation-constraints";
+import { isAudioCapableVideoMode, videoAudioConstraintModelIssue, videoConstraintConfigurationIssues } from "@/features/generation/lib/video-generation-constraints";
 import { CreditProductManagement } from "./credit-product-management";
 import { ImagePassManagement } from "./image-pass-management";
 import { CommunityConfigManagement } from "./community-config-management";
@@ -4183,20 +4184,32 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                         size="small"
                                         aria-label={translate("appShell.audioInputSupported")}
                                         checked={editingModelConfig.capabilities.includes("audio-input")}
-                                        disabled={isSaving || (!editingModelConfig.capabilities.includes("audio-input") && !editingModelConfig.capabilities.includes("reference-to-video"))}
+                                        disabled={isSaving}
                                         onChange={(checked) => {
-                                            const group = editingModelConfig.customModelConfig?.["reference-to-video"];
+                                            const nextCustomModelConfig =
+                                                editingModelConfig.isCustomModel && !checked && editingModelConfig.customModelConfig
+                                                    ? Object.fromEntries(
+                                                          Object.entries(editingModelConfig.customModelConfig).map(([mode, group]) => {
+                                                              if (!group?.videoGenerationConstraints || !isAudioCapableVideoMode(mode as VideoGenerationMode)) {
+                                                                  return [mode, group];
+                                                              }
+                                                              return [
+                                                                  mode,
+                                                                  {
+                                                                      ...group,
+                                                                      videoGenerationConstraints: {
+                                                                          ...group.videoGenerationConstraints,
+                                                                          maximumAudioCount: mode === "reference-to-video" ? 0 : undefined,
+                                                                      },
+                                                                  },
+                                                              ];
+                                                          }),
+                                                      )
+                                                    : editingModelConfig.customModelConfig;
                                             setEditingModelConfig({
                                                 ...editingModelConfig,
                                                 capabilities: checked ? uniqueModels([...editingModelConfig.capabilities, "audio-input"]) : editingModelConfig.capabilities.filter((value) => value !== "audio-input"),
-                                                ...(editingModelConfig.isCustomModel && group
-                                                    ? {
-                                                          customModelConfig: {
-                                                              ...editingModelConfig.customModelConfig,
-                                                              "reference-to-video": { ...group, videoGenerationConstraints: { ...group.videoGenerationConstraints, maximumAudioCount: checked ? undefined : 0 } },
-                                                          },
-                                                      }
-                                                    : {}),
+                                                ...(editingModelConfig.isCustomModel ? { customModelConfig: nextCustomModelConfig } : {}),
                                             });
                                         }}
                                     />
@@ -4694,6 +4707,18 @@ function customVideoConfigurationIssue(config: ServerModelConfig) {
         if (!config.capabilities.includes(mode)) continue;
         const issue = videoConstraintConfigurationIssues(mode, config.customModelConfig?.[mode]?.videoGenerationConstraints, config.capabilities.includes("audio-input"))[0];
         if (issue) return { mode, ...issue };
+    }
+    const constraintsByMode = Object.fromEntries(
+        Object.entries(config.customModelConfig || {})
+            .filter(([, group]) => group?.videoGenerationConstraints)
+            .map(([mode, group]) => [mode, group.videoGenerationConstraints]),
+    ) as Partial<Record<VideoGenerationMode, VideoGenerationConstraints>>;
+    const audioModelIssue = videoAudioConstraintModelIssue(config.capabilities, constraintsByMode);
+    if (audioModelIssue) {
+        const firstAudioMode = VIDEO_GENERATION_CAPABILITY_OPTIONS.find(
+            ({ value: mode }) => isAudioCapableVideoMode(mode) && config.capabilities.includes(mode),
+        )?.value;
+        if (firstAudioMode) return { mode: firstAudioMode, field: "maximumAudioCount" as const, message: audioModelIssue };
     }
     return null;
 }

@@ -575,19 +575,19 @@ export function resolveModelOptionSpecs(
             if (typeof item.maximumImageCount === "number" && Number.isSafeInteger(item.maximumImageCount) && item.maximumImageCount > maxImageCount) {
                 maxImageCount = item.maximumImageCount;
             }
-            if (mode === "reference-to-video") {
-                if (typeof item.maximumVideoCount === "number" && Number.isSafeInteger(item.maximumVideoCount) && item.maximumVideoCount > maxVideoCount) {
-                    maxVideoCount = item.maximumVideoCount;
-                }
-                if (audioAllowed && typeof item.maximumAudioCount === "number" && Number.isSafeInteger(item.maximumAudioCount) && item.maximumAudioCount > maxAudioCount) {
-                    maxAudioCount = item.maximumAudioCount;
-                }
+            if (mode === "reference-to-video" && typeof item.maximumVideoCount === "number" && Number.isSafeInteger(item.maximumVideoCount) && item.maximumVideoCount > maxVideoCount) {
+                maxVideoCount = item.maximumVideoCount;
+            }
+            if (audioAllowed && mode !== "video-upscale" && mode !== "deep-motion-capture"
+                && typeof item.maximumAudioCount === "number" && Number.isSafeInteger(item.maximumAudioCount) && item.maximumAudioCount > maxAudioCount) {
+                maxAudioCount = item.maximumAudioCount;
             }
         }
     } else {
         // 非自定义模型：后台基础与计费配置了数量上限时直接使用，未配置时按能力推断默认值
         const billing = entry.videoBillingConfiguration;
         const supportsReference = capabilities.includes("reference-to-video");
+        const supportsAudio = capabilities.includes("audio-input");
         maxImageCount = billing?.maximumReferenceImageCount ?? (supportsReference
             ? SEEDANCE_REFERENCE_LIMITS.images
             : capabilities.includes("first-last-frame-to-video")
@@ -596,7 +596,7 @@ export function resolveModelOptionSpecs(
                     ? 1
                     : 0);
         maxVideoCount = billing?.maximumReferenceVideoCount ?? (supportsReference ? SEEDANCE_REFERENCE_LIMITS.videos : 0);
-        maxAudioCount = billing?.maximumReferenceAudioCount ?? (supportsReference && capabilities.includes("audio-input") ? BUILTIN_VIDEO_MAX_AUDIO_COUNT : 0);
+        maxAudioCount = supportsAudio ? (billing?.maximumReferenceAudioCount ?? BUILTIN_VIDEO_MAX_AUDIO_COUNT) : 0;
     }
 
     return {

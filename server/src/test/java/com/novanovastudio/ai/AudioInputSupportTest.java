@@ -13,14 +13,18 @@ import org.junit.jupiter.api.Test;
  * @date 2026-09-10 15:00
  */
 class AudioInputSupportTest {
-    /** 开启输入能力必须同时满足视频类型和全能参考模式，渠道由管理员自行配置。 */
+    /** 开启输入能力只需满足视频类型且至少开启一个标准视频生成模式，不再强绑定全能参考。 */
     @Test
     void shouldValidateConfiguredCapability() {
         List<String> capabilities = List.of("reference-to-video", "audio-input");
         Assertions.assertDoesNotThrow(() -> AudioInputSupport.validateCapability("video", capabilities));
+        Assertions.assertDoesNotThrow(() -> AudioInputSupport.validateCapability("video", List.of("image-to-video", "audio-input")));
+        Assertions.assertDoesNotThrow(() -> AudioInputSupport.validateCapability("video", List.of("text-to-video", "audio-input")));
+        Assertions.assertDoesNotThrow(() -> AudioInputSupport.validateCapability("video", List.of("first-last-frame-to-video", "audio-input")));
         Assertions.assertDoesNotThrow(() -> AudioInputSupport.validateCapability("video", List.of("reference-to-video", "audio-input", "custom-capability")));
         Assertions.assertThrows(BusinessException.class, () -> AudioInputSupport.validateCapability("text", capabilities));
         Assertions.assertThrows(BusinessException.class, () -> AudioInputSupport.validateCapability("video", List.of("audio-input")));
+        Assertions.assertThrows(BusinessException.class, () -> AudioInputSupport.validateCapability("video", List.of("video-upscale", "audio-input")));
     }
 
     /** 数量、文件大小、每段和合计时长边界均使用媒体记录校验。 */

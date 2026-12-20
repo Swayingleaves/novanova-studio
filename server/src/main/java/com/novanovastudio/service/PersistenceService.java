@@ -1426,6 +1426,7 @@ public class PersistenceService {
                     throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.videoConstraintAudioPlaceholderMissing", mode));
                 }
             }
+            VideoGenerationConstraintSupport.validateModelAudioConstraints(capabilities, normalized);
         }
         return Map.copyOf(normalized);
     }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { defaultConfig, type AiConfig, type VideoGenerationConstraints, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
-import { VIDEO_ASPECT_RATIOS, readVideoGenerationConstraintIssue, videoConstraintConfigurationIssues } from "./video-generation-constraints";
+import { VIDEO_ASPECT_RATIOS, readVideoGenerationConstraintIssue, videoAudioConstraintModelIssue, videoConstraintConfigurationIssues } from "./video-generation-constraints";
 import { quoteVideoGeneration, reconcileVideoSettingsForModel } from "./video-billing";
 import { quoteVideoWorkflow } from "./video-workflow-billing";
 import { readVideoDurationRange } from "./video-duration";
@@ -42,11 +42,28 @@ test("四种模式配置完整、缺失、非法整数及空比例集合", () =>
     assert.ok(videoConstraintConfigurationIssues("first-last-frame-to-video", constraints(), false).length);
 });
 
-test("全能参考与音频开关联动且必须允许一种素材", () => {
+test("全能参考与音频开关解耦，单模式可填 0 且模型级至少允许一种模式接收音频", () => {
     assert.deepEqual(videoConstraintConfigurationIssues("reference-to-video", constraints({ minimumImageCount: 0 }), true), []);
-    assert.ok(videoConstraintConfigurationIssues("reference-to-video", constraints({ maximumAudioCount: 0 }), true).length);
+    assert.deepEqual(videoConstraintConfigurationIssues("reference-to-video", constraints({ maximumAudioCount: 0 }), true), []);
     assert.ok(videoConstraintConfigurationIssues("reference-to-video", constraints(), false).length);
+    assert.ok(videoConstraintConfigurationIssues("image-to-video", constraints({ maximumAudioCount: 1 }), false).length);
     assert.ok(videoConstraintConfigurationIssues("reference-to-video", constraints({ minimumImageCount: 0, maximumImageCount: 0, maximumVideoCount: 0, maximumAudioCount: 0 }), false).length);
+    assert.ok(videoAudioConstraintModelIssue(["image-to-video", "reference-to-video", "audio-input"], {
+        "image-to-video": constraints({ maximumAudioCount: 0 }),
+        "reference-to-video": constraints({ maximumAudioCount: 0 }),
+    }));
+    assert.equal(videoAudioConstraintModelIssue(["image-to-video", "audio-input"], {
+        "image-to-video": constraints({ maximumAudioCount: 1 }),
+    }), "");
+    // 仅图生视频 + 音频输入（无全能参考）支持报价和音频数量上限校验
+    const i2vOnly = customConfig();
+    const billing = i2vOnly.videoModelBillingConfigurations[0];
+    billing.capabilities = ["image-to-video", "audio-input"];
+    i2vOnly.modelCapabilities = [{ model: "custom", capabilities: ["image-to-video", "audio-input"] }];
+    billing.videoGenerationConstraints!["image-to-video"] = constraints({ maximumAudioCount: 1 });
+    assert.equal(readVideoGenerationConstraintIssue({ config: i2vOnly, mode: "image-to-video", imageCount: 1, audioCount: 1 }), "");
+    assert.match(readVideoGenerationConstraintIssue({ config: i2vOnly, mode: "image-to-video", imageCount: 1, audioCount: 2 }), /1.*2/);
+    assert.equal(quoteVideoGeneration({ config: i2vOnly, model: "custom", mode: "image-to-video", resolution: "720p", seconds: 5, imageReferenceCount: 1, audioReferenceCount: 1 }).available, true);
 });
 
 test("七种比例逐一允许，像素尺寸和未配置比例拒绝", () => {

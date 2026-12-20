@@ -147,12 +147,15 @@ function assertQuoteCredits(quote: ReturnType<typeof quoteVideoGeneration>, cred
 }
 
 
-test("音频输入能力不新增计费模式，切换能力或模式会阻止提交", () => {
+test("音频输入能力不新增计费模式，可在图生视频等标准模式使用", () => {
     const config = configFor();
-    config.modelCapabilities = [{ model: "video-model", capabilities: ["reference-to-video", "audio-input"] }];
+    config.modelCapabilities = [{ model: "video-model", capabilities: ["reference-to-video", "image-to-video", "audio-input"] }];
     const input = { config, model: "video-model", mode: "reference-to-video" as const, resolution: "720p", seconds: 4, audioReferenceCount: 1 };
     assertQuoteCredits(quoteVideoGeneration(input), 20);
-    assert.deepEqual(quoteVideoGeneration({ ...input, mode: "text-to-video" }), { available: false, reason: "音频输入仅支持全能参考模式" });
+    assertQuoteCredits(quoteVideoGeneration({ ...input, mode: "image-to-video", imageReferenceCount: 1 }), 16);
+    config.videoModelBillingConfigurations[0].capabilities.push("video-upscale");
+    config.videoModelBillingConfigurations[0].videoBillingConfiguration!.modePrices["video-upscale"] = { "720p": 5 };
+    assert.equal(quoteVideoGeneration({ ...input, mode: "video-upscale", videoReferenceCount: 1 }).available, false);
     config.modelCapabilities[0].capabilities = ["reference-to-video"];
     assert.deepEqual(quoteVideoGeneration(input), { available: false, reason: "当前模型未开启音频输入能力" });
     assert.equal(input.audioReferenceCount, 1);
@@ -265,7 +268,7 @@ test("根据输入内容自动切换视频生成模式", () => {
         "reference-to-video",
     );
 
-    // 3. 含视频或音频（含与图片混用）：强制切换到全能参考
+    // 3. 含视频参考切换到全能参考；图+音默认保留/切到图生视频，若仅全能参考支持音频则切到全能参考
     assert.equal(
         resolveVideoModeForInput({ currentMode: "text-to-video", imageCount: 0, videoCount: 1, audioCount: 0, hasText: true }),
         "reference-to-video",
@@ -276,7 +279,19 @@ test("根据输入内容自动切换视频生成模式", () => {
     );
     assert.equal(
         resolveVideoModeForInput({ currentMode: "image-to-video", imageCount: 1, videoCount: 0, audioCount: 1, hasText: true }),
+        "image-to-video",
+    );
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "image-to-video", imageCount: 1, videoCount: 0, audioCount: 1, hasText: true, audioSupportedModes: ["reference-to-video"] }),
         "reference-to-video",
+    );
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "image-to-video", imageCount: 1, videoCount: 0, audioCount: 1, hasText: true, audioSupportedModes: ["image-to-video"] }),
+        "image-to-video",
+    );
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "text-to-video", imageCount: 0, videoCount: 0, audioCount: 1, hasText: true, audioSupportedModes: ["text-to-video"] }),
+        "text-to-video",
     );
     assert.equal(
         resolveVideoModeForInput({ currentMode: "first-last-frame-to-video", imageCount: 2, videoCount: 1, audioCount: 0, hasText: true, manualModeLocked: true }),

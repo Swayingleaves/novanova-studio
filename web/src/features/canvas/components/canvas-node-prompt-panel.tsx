@@ -28,7 +28,7 @@ import { modelCreditBalance } from "@/features/team/credit-balance";
 import { CreditCostDisplay, requestCreditCost } from "@/features/generation/constants/credits";
 import { availableVideoModelsForMode, quoteVideoGeneration, reconcileVideoSettingsForModel } from "@/features/generation/lib/video-billing";
 import { probeVideoDurationSeconds } from "@/features/generation/lib/video-duration";
-import { isSingleVideoMode, readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
+import { audioSupportedModesForVideoModel, isSingleVideoMode, readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
 import { uploadImage } from "@/features/storage/services/image-storage";
 import { isAudioFile, uploadAudioFile } from "@/features/storage/services/audio-storage";
 import { activateCanvasAudio, releaseCanvasAudio } from "../services/canvas-audio-playback";
@@ -223,16 +223,21 @@ export function CanvasNodePromptPanel({
                   taskCount: normalizeVideoGenerationCount(config.count),
               });
     const modelSupportsAudio = mode === "video" && !singleVideoMode && Boolean(config.modelCapabilities.find((item) => item.model === config.model)?.capabilities.includes("audio-input"));
+    const audioSupportedModes = useMemo(
+        () => (mode === "video" ? audioSupportedModesForVideoModel(config, config.model) : []),
+        [config, mode],
+    );
     const canAddReference = mode === "video" && (singleVideoMode ? videoReferenceCounts.videos === 0 : modelSupportsAudio || config.videoGenerationMode === "image-to-video" || config.videoGenerationMode === "reference-to-video");
-    const audioModeAllowed = config.videoGenerationMode === "reference-to-video";
+    const audioModeAllowed = !singleVideoMode && audioSupportedModes.includes(config.videoGenerationMode);
+    const preferredAudioMode = audioSupportedModes.includes("reference-to-video") ? "reference-to-video" : audioSupportedModes[0];
     const previousAudioCountRef = useRef(0);
     useEffect(() => {
         const audioCountIncreased = videoReferenceCounts.audios > previousAudioCountRef.current;
         previousAudioCountRef.current = videoReferenceCounts.audios;
-        if (mode === "video" && audioCountIncreased && modelSupportsAudio && !audioModeAllowed && !isCustomVideoModel) {
-            onConfigChange(node.id, { videoGenerationMode: "reference-to-video" });
+        if (mode === "video" && audioCountIncreased && modelSupportsAudio && !audioModeAllowed && preferredAudioMode) {
+            onConfigChange(node.id, { videoGenerationMode: preferredAudioMode });
         }
-    }, [audioModeAllowed, isCustomVideoModel, mode, modelSupportsAudio, node.id, onConfigChange, videoReferenceCounts.audios]);
+    }, [audioModeAllowed, mode, modelSupportsAudio, node.id, onConfigChange, preferredAudioMode, videoReferenceCounts.audios]);
     const queryClient = useQueryClient();
     const spaceBrand = useSpaceBrand();
     const myPassQuery = useMyImagePass();
@@ -367,8 +372,8 @@ export function CanvasNodePromptPanel({
         }
         const isAssociatedMedia = mode === "image" || mode === "video";
         if (!isAssociatedMedia && (!onMentionSelect || !onMentionSelect(reference))) return;
-        if (reference.kind === "audio" && !audioModeAllowed && !isCustomVideoModel) {
-            onConfigChange(node.id, { videoGenerationMode: "reference-to-video" });
+        if (reference.kind === "audio" && !audioModeAllowed && preferredAudioMode) {
+            onConfigChange(node.id, { videoGenerationMode: preferredAudioMode });
         }
         if (isAssociatedMedia) {
             // 图片和视频节点的候选已经关联，可立即替换查询并恢复光标，方便连续插入。

@@ -22,23 +22,27 @@ export function VideoGenerationConstraintsEditor({ mode, constraints, audioEnabl
     };
     const issues = videoConstraintConfigurationIssues(mode, constraints, audioEnabled);
     const ratioIssue = issues.find((item) => item.field === "supportedAspectRatios");
-    const fields: Array<{ field: VideoConstraintField; minimum: number; maximum?: number }> = upscale
+    const fields: Array<{ field: VideoConstraintField; minimum: number; maximum?: number; required?: boolean }> = upscale
         ? [{ field: "minimumDurationSeconds", minimum: 1 }, { field: "maximumDurationSeconds", minimum: 1 }]
         : [
               { field: "minimumDurationSeconds", minimum: 1 },
               { field: "maximumDurationSeconds", minimum: 1 },
               { field: "minimumImageCount", minimum: fixedImages ?? (mode === "image-to-video" ? 1 : 0), maximum: fixedImages },
               { field: "maximumImageCount", minimum: fixedImages ?? 0, maximum: fixedImages },
-              ...(mode === "reference-to-video" ? [{ field: "maximumVideoCount" as const, minimum: 0 }, { field: "maximumAudioCount" as const, minimum: audioEnabled ? 1 : 0, maximum: audioEnabled ? undefined : 0 }] : []),
+              ...(mode === "reference-to-video"
+                  ? [{ field: "maximumVideoCount" as const, minimum: 0 }, { field: "maximumAudioCount" as const, minimum: 0, maximum: audioEnabled ? undefined : 0 }]
+                  : audioEnabled
+                    ? [{ field: "maximumAudioCount" as const, minimum: 0, required: false }]
+                    : []),
           ];
     const updateConstraints = (patch: Partial<VideoGenerationConstraints>) => onChange({ ...current, ...patch });
     return (
         <section className="mt-3 border-t border-[var(--studio-line)] pt-3" data-video-constraints={mode}>
             <div className="grid gap-x-4 sm:grid-cols-2">
-                {fields.map(({ field, minimum, maximum }) => {
+                {fields.map(({ field, minimum, maximum, required = true }) => {
                     const issue = issues.find((item) => item.field === field);
-                    return <Form.Item key={field} label={videoConstraintFieldLabel(field)} htmlFor={`${mode}-${field}`} layout="vertical" required validateStatus={issue ? "error" : undefined} help={issue?.message}>
-                        <InputNumber id={`${mode}-${field}`} className="w-full!" min={minimum} max={maximum ?? 2147483647} precision={0} value={current[field] as number | null | undefined} onChange={(value) => updateConstraints({ [field]: value })} />
+                    return <Form.Item key={field} label={videoConstraintFieldLabel(field)} htmlFor={`${mode}-${field}`} layout="vertical" required={required} validateStatus={issue ? "error" : undefined} help={issue?.message}>
+                        <InputNumber id={`${mode}-${field}`} className="w-full!" min={minimum} max={maximum ?? 2147483647} precision={0} placeholder={!required ? "0" : undefined} value={current[field] as number | null | undefined} onChange={(value) => updateConstraints({ [field]: value })} />
                     </Form.Item>;
                 })}
             </div>
