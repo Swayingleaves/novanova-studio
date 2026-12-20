@@ -131,6 +131,11 @@ export function RevenueStatistics({ userId, startDate, endDate }: RevenueStatist
                     <div>
                         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[var(--studio-ink)]">
                             <span>{translate("administration.creditPackage", { value0: formatCredits(baseCredits) })}</span>
+                            {record.productName ? (
+                                <Tag className="m-0" color="cyan">
+                                    赠 {record.productName}
+                                </Tag>
+                            ) : null}
                             {firstPurchase.greaterThan(0) ? (
                                 <Tag className="m-0 whitespace-normal!" color="gold">
                                     {translate("administration.revenueFirstPurchaseBonusCredits")} {formatCredits(firstPurchase.toFixed())}

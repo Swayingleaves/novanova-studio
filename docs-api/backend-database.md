@@ -153,7 +153,7 @@ OAuth2 第三方登录（Google、linux.do、抖音、微信）的启用状态�
 
 | 表 | 作用 | 关键字段、约束与索引 |
 | --- | --- | --- |
-| `credit_products` | 平台可售积分商品配置 | `credits` 为基础积分数量，`bonus_credits` 为购买时额外赠送的积分数量，`price_amount` 为人民币金额；`enabled` 控制启停，`sort_order` 控制展示顺序；启用状态、排序和标识联合索引；仅平台作用域可读写 |
+| `credit_products` | 平台可售积分商品配置 | `credits` 为基础积分数量，`bonus_credits` 为购买时额外赠送的积分数量，`price_amount` 为人民币金额；`gift_image_pass_product_id` 为可选关联的附赠生图畅享卡商品标识（为空表示不赠送）；`enabled` 控制启停，`sort_order` 控制展示顺序；启用状态、排序和标识联合索引；仅平台作用域可读写 |
 | `credit_purchase_orders` | 用户购买积分的订单和渠道快照 | `order_no` 唯一；保存商品、最终到账积分和金额快照，客户端不能覆盖金额；`payment_method` 支持 `alipay` 和 `wechat`；状态为 `pending`、`processing`、`paid`、`closed` 或 `cancelled`；`wallet_team_id` 固定为 `0`；用户+创建时间、待支付过期时间、钱包+状态及微信待支付分页扫描索引；渠道交易号按支付方式唯一；`first_purchase_bonus_credits` 记录该单实发的首充赠送积分，大于 `0` 时由部分唯一索引保证每个用户最多一条 |
 | `user_credit_transactions` | 积分余额变更流水 | 新增 `credit_purchase` 类型；`billing_reference` 使用平台订单号并建立唯一约束，支付宝重复通知不会重复入账；V77 追加 `first_purchase_bonus` 类型，`billing_reference` 为订单号加 `:first-bonus` 后缀 |
 
@@ -188,7 +188,7 @@ OAuth2 第三方登录（Google、linux.do、抖音、微信）的启用状态�
 | `user_image_passes` | 用户持有的生图畅享卡 | 快照商品名称、每日上限、模型与分辨率范围；`status` 为 `active`/`expired`/`revoked`；`source` 为 `purchase`/`admin_grant`；按用户和左闭右开的生效区间排斥重叠。已支付的跨档订单从末张到期时起完整生效，未到开始时间显示为待生效，下单时仍拦截跨档换购 |
 | `user_image_pass_daily_usages` | 每日额度消耗统计 | `(pass_id, usage_date)` 唯一（`usage_date` 为北京时间 `Asia/Shanghai` 自然日），通过 `INSERT ... ON CONFLICT ... WHERE used_count + count <= daily_limit` 原子扣减 |
 | `image_pass_task_consumptions` | 生图任务扣减与退还幂等记录 | 主键 `task_id`，`status` 为 `consumed` 或 `refunded`，保证任务失败或未发往供应商取消时幂等退还当日张数。重查成功从 refunded 原子恢复为 consumed，仅补记原卡原日，可能超过当日上限，不转扣积分 |
-| `credit_purchase_orders`（扩展） | 兼容多商品订单 | 新增 `product_type`（`credit`/`image_pass`）、`image_pass_product_id`、`product_name` 和下单时固定的 `image_pass_snapshot`（JSONB）。同款且每日额度、适用模型和分辨率一致时按快照天数续期，权益变化时另排完整时段；`product_id` 允许为空、`credits >= 0` 并校验与 `product_type` 一致；首充统计与抢占仅限 `product_type = 'credit'` |
+| `credit_purchase_orders`（扩展） | 兼容多商品订单 | 新增 `product_type`（`credit`/`image_pass`）、`image_pass_product_id`、`product_name` 和下单时固定的 `image_pass_snapshot`（JSONB）。支持 `product_type = 'image_pass'` 直购以及 `product_type = 'credit'` 随积分商品附赠生图畅享卡（同时记录畅享卡标识、名称和规则快照）。同款且每日额度、适用模型和分辨率一致时按快照天数续期，权益变化时另排完整时段；`product_id` 允许为空、`credits >= 0` 并校验与 `product_type` 一致；首充统计与抢占仅限 `product_type = 'credit'` |
 
 ## 邮件群发（V65、V66、V67、V126 / 社区版 V127）
 

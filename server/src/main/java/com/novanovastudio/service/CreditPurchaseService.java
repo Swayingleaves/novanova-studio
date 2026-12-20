@@ -162,8 +162,11 @@ public class CreditPurchaseService {
     public Mono<PaymentDtos.CreditProductResponse> createProduct(PaymentDtos.CreateCreditProductRequest request) {
         validateProduct(request.credits(), request.bonusCredits(), request.priceAmount(), request.sortOrder());
         validateEnabled(request.enabled());
-        return requirePlatform().then(Mono.defer(() -> purchaseRepository.createProduct(request.credits(), request.bonusCredits(), request.priceAmount(), request.sortOrder(), request.enabled())
-                .map(this::productResponse)));
+        return requirePlatform().then(Mono.defer(() -> validateGiftImagePass(request.giftImagePassProductId())
+                .then(Mono.defer(() -> purchaseRepository.createProduct(
+                                request.credits(), request.bonusCredits(), request.priceAmount(),
+                                request.sortOrder(), request.enabled(), request.giftImagePassProductId())
+                        .map(this::productResponse)))));
     }
 
     /**
@@ -175,9 +178,12 @@ public class CreditPurchaseService {
     public Mono<PaymentDtos.CreditProductResponse> updateProduct(PaymentDtos.UpdateCreditProductRequest request) {
         validateProduct(request.credits(), request.bonusCredits(), request.priceAmount(), request.sortOrder());
         validateEnabled(request.enabled());
-        return requirePlatform().then(Mono.defer(() -> purchaseRepository.updateProduct(request.id(), request.credits(), request.bonusCredits(), request.priceAmount(), request.sortOrder(), request.enabled())
-                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "积分商品不存在")))
-                .map(this::productResponse)));
+        return requirePlatform().then(Mono.defer(() -> validateGiftImagePass(request.giftImagePassProductId())
+                .then(Mono.defer(() -> purchaseRepository.updateProduct(
+                                request.id(), request.credits(), request.bonusCredits(), request.priceAmount(),
+                                request.sortOrder(), request.enabled(), request.giftImagePassProductId())
+                        .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "积分商品不存在")))
+                        .map(this::productResponse)))));
     }
 
     /**
@@ -212,7 +218,22 @@ public class CreditPurchaseService {
                     if (!product.enabled()) throw new BusinessException(ErrorCode.BUSINESS_ERROR, "积分商品已停用");
                     String orderNo = createOrderNo();
                     OffsetDateTime expiresAt = OffsetDateTime.now().plusMinutes(ORDER_EXPIRATION_MINUTES);
-                    return purchaseRepository.createOrder(orderNo, userId, product.id(), product.credits(), product.totalCredits(), product.priceAmount(), paymentMethod, expiresAt)
+                    Mono<CreditPurchaseRepository.Order> createdOrderMono;
+                    if (product.giftImagePassProductId() != null) {
+                        if (imagePassRepository == null) {
+                            return Mono.error(new BusinessException(ErrorCode.SYSTEM_ERROR, "生图畅享卡服务未初始化"));
+                        }
+                        createdOrderMono = imagePassRepository.findProduct(product.giftImagePassProductId())
+                                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "关联的生图畅享卡商品不存在")))
+                                .flatMap(giftPass -> purchaseRepository.createOrder(
+                                        orderNo, userId, product.id(), product.credits(), product.totalCredits(),
+                                        product.priceAmount(), paymentMethod, expiresAt, giftPass));
+                    } else {
+                        createdOrderMono = purchaseRepository.createOrder(
+                                orderNo, userId, product.id(), product.credits(), product.totalCredits(),
+                                product.priceAmount(), paymentMethod, expiresAt);
+                    }
+                    return createdOrderMono
                             .flatMap(order -> provider.createPayment(new PaymentProvider.PaymentOrder(order.orderNo(),
                                             orderSubject(order.credits()), order.priceAmount(), order.expiresAt()))
                                     .map(paymentUrl -> orderResponse(order, paymentUrl)));
@@ -709,7 +730,20 @@ public class CreditPurchaseService {
                 .flatMap(balance -> creditRepository.createCreditPurchaseTransaction(claimedOrder.userId(), claimedOrder.orderNo(), claimedOrder.credits(), balance,
                                 "购买积分订单：" + claimedOrder.orderNo())
                         .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "积分购买流水已存在")))
-                        .then(grantFirstPurchaseBonus(claimedOrder, balance)));
+                        .then(grantFirstPurchaseBonus(claimedOrder, balance))
+                        .flatMap(finalBalance -> {
+                            if (!claimedOrder.hasGiftImagePass()) {
+                                return Mono.just(finalBalance);
+                            }
+                            if (imagePassService == null) {
+                                return Mono.error(new BusinessException(ErrorCode.SYSTEM_ERROR, "生图畅享卡结算服务不可用"));
+                            }
+                            // 仅发放关联的生图畅享卡权益本身，不额外叠加畅享卡自身的附赠积分。
+                            return imagePassService.activatePassFromOrder(
+                                            claimedOrder.userId(), claimedOrder.imagePassProductId(),
+                                            claimedOrder.orderNo(), "购买积分商品附赠")
+                                    .thenReturn(finalBalance);
+                        }));
     }
 
     private Mono<SettlementResult> publishSettlementSuccess(SettlementResult result, String providerTradeNo) {
@@ -808,6 +842,24 @@ public class CreditPurchaseService {
     }
 
     /**
+     * 校验关联赠送的生图畅享卡商品是否存在（允许关联未上架的专属赠卡）。
+     *
+     * @param giftImagePassProductId Long 关联的生图畅享卡商品标识，可为空
+     * @return Mono<Void> 校验完成信号
+     */
+    private Mono<Void> validateGiftImagePass(Long giftImagePassProductId) {
+        if (giftImagePassProductId == null) {
+            return Mono.empty();
+        }
+        if (imagePassRepository == null) {
+            return Mono.error(new BusinessException(ErrorCode.SYSTEM_ERROR, "生图畅享卡服务未初始化"));
+        }
+        return imagePassRepository.findProduct(giftImagePassProductId)
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "关联的生图畅享卡商品不存在")))
+                .then();
+    }
+
+    /**
      * 校验商品启用状态。
      *
      * @param enabled Boolean 商品是否启用
@@ -843,7 +895,19 @@ public class CreditPurchaseService {
      * @return CreditProductResponse 商品响应
      */
     private PaymentDtos.CreditProductResponse productResponse(CreditPurchaseRepository.Product product) {
-        return new PaymentDtos.CreditProductResponse(product.id(), product.credits(), product.bonusCredits(), product.totalCredits(), product.priceAmount().setScale(2).toPlainString(), product.sortOrder(), product.enabled());
+        PaymentDtos.GiftImagePassSummary giftSummary = product.giftImagePass() == null ? null
+                : new PaymentDtos.GiftImagePassSummary(
+                        product.giftImagePass().id(),
+                        product.giftImagePass().name(),
+                        product.giftImagePass().description(),
+                        product.giftImagePass().durationDays(),
+                        product.giftImagePass().dailyLimit(),
+                        product.giftImagePass().allowedModels(),
+                        product.giftImagePass().maxResolution());
+        return new PaymentDtos.CreditProductResponse(
+                product.id(), product.credits(), product.bonusCredits(), product.totalCredits(),
+                product.priceAmount().setScale(2).toPlainString(), product.sortOrder(), product.enabled(),
+                product.giftImagePassProductId(), giftSummary);
     }
 
     /**

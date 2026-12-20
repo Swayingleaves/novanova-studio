@@ -163,9 +163,12 @@ export default function CreditPurchasePage() {
     // 到账总额包含首充赠送，bonusCredits 为 0 时与订单积分一致。
     const paidTotalCredits = creditAmount(orderStatus?.credits || 0).add(creditAmount(orderStatus?.bonusCredits || 0));
     const paidIsImagePass = orderStatus?.productType === "image_pass";
+    const paidHasGiftImagePass = !paidIsImagePass && Boolean(orderStatus?.productName);
     const paidSuccessText = paidIsImagePass
         ? `「${orderStatus?.productName || "生图畅享卡"}」已开通生效！${paidTotalCredits.gt(0) ? ` 附赠 ${creditText(paidTotalCredits)} 积分已到账。` : ""}`
-        : translate("credits.paymentSuccessDescription", { value0: creditText(paidTotalCredits) });
+        : paidHasGiftImagePass
+          ? `${translate("credits.paymentSuccessDescription", { value0: creditText(paidTotalCredits) })}，附赠「${orderStatus?.productName}」已开通生效！`
+          : translate("credits.paymentSuccessDescription", { value0: creditText(paidTotalCredits) });
 
     useEffect(() => {
         if (selectedChoice !== null) return;
@@ -193,7 +196,7 @@ export default function CreditPurchasePage() {
             .then(setUser)
             .catch(() => undefined);
         void bonusQuery.refetch();
-        if (orderStatus.productType === "image_pass") {
+        if (orderStatus.productType === "image_pass" || orderStatus.productName) {
             void invalidateMyImagePass(queryClient);
         }
         if (notifiedPaidOrderRef.current !== orderStatus.orderNo) {
@@ -404,13 +407,21 @@ export default function CreditPurchasePage() {
                                 const seconds = estimateCreationQuantity(totalCredits, creationPrices?.videoSecond, translate.locale);
                                 const firstBonusWins = firstBonusCredits.gt(productBonus);
                                 return (
-                                    <button
+                                    <div
                                         key={product.id}
-                                        type="button"
+                                        role="button"
+                                        tabIndex={0}
                                         aria-pressed={selected}
                                         onClick={() => setSelectedChoice({ kind: "credit", id: product.id })}
+                                        onKeyDown={(event) => {
+                                            if (event.target !== event.currentTarget) return;
+                                            if (event.key === "Enter" || event.key === " ") {
+                                                event.preventDefault();
+                                                setSelectedChoice({ kind: "credit", id: product.id });
+                                            }
+                                        }}
                                         className={cn(
-                                            "group relative flex min-h-[190px] flex-col overflow-visible rounded-[20px] border-2 p-6 pt-8 text-left transition duration-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--studio-action)]",
+                                            "group relative flex min-h-[190px] cursor-pointer flex-col overflow-visible rounded-[20px] border-2 p-6 pt-8 text-left transition duration-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--studio-action)]",
                                             selected
                                                 ? "border-[var(--studio-action)] bg-[var(--studio-surface-soft)] shadow-[0_0_0_1px_var(--studio-action),0_0_28px_color-mix(in_srgb,var(--studio-action)_38%,transparent)]"
                                                 : "border-[var(--studio-line-strong)] bg-[var(--studio-surface)] hover:border-[var(--studio-action)] hover:shadow-[0_0_22px_color-mix(in_srgb,var(--studio-action)_24%,transparent)]",
@@ -453,6 +464,34 @@ export default function CreditPurchasePage() {
                                                 {translate("credits.totalCreditsLabel", { value0: creditText(totalCredits) })}
                                             </span>
                                         </div>
+                                        {product.giftImagePass ? (
+                                            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--studio-primary-line)] bg-[var(--studio-primary-soft)] px-3 py-2 text-xs text-[var(--studio-ink)]">
+                                                <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
+                                                    <Sparkles className="size-3.5 shrink-0 text-[var(--studio-primary)]" aria-hidden />
+                                                    <span className="truncate">
+                                                        赠「{product.giftImagePass.name}」（{product.giftImagePass.durationDays}天 · 每日{product.giftImagePass.dailyLimit}张）
+                                                    </span>
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    onClick={(event) => {
+                                                        event.stopPropagation();
+                                                        setRuleModalDetail({
+                                                            name: product.giftImagePass!.name,
+                                                            description: product.giftImagePass!.description,
+                                                            durationDays: product.giftImagePass!.durationDays,
+                                                            dailyLimit: product.giftImagePass!.dailyLimit,
+                                                            allowedModels: product.giftImagePass!.allowedModels,
+                                                            maxResolution: product.giftImagePass!.maxResolution,
+                                                        });
+                                                    }}
+                                                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-xs! font-medium text-[var(--studio-action)]! hover:underline"
+                                                >
+                                                    <Info className="size-3.5" aria-hidden />
+                                                    规则详情
+                                                </button>
+                                            </div>
+                                        ) : null}
                                         {images || seconds ? (
                                             <div className="mt-4 grid w-full gap-2 border-t border-[var(--studio-line)] pt-3 text-sm text-[var(--studio-text)]">
                                                 {images ? (
@@ -469,7 +508,7 @@ export default function CreditPurchasePage() {
                                                 ) : null}
                                             </div>
                                         ) : null}
-                                    </button>
+                                    </div>
                                 );
                             })}
                         </div>
@@ -680,12 +719,12 @@ export default function CreditPurchasePage() {
                             {selectedImagePassProduct
                                 ? `已选：${selectedImagePassProduct.name}（${selectedImagePassProduct.durationDays}天 · 每日上限 ${selectedImagePassProduct.dailyLimit} 张${creditAmount(selectedImagePassProduct.bonusCredits || 0).gt(0) ? ` · 附赠 ${creditText(selectedImagePassProduct.bonusCredits)} 积分` : ""}），应付 ¥ ${selectedImagePassProduct.priceAmount}`
                                 : selectedProduct
-                                  ? translate("credits.selectedProductSummary", {
+                                  ? `${translate("credits.selectedProductSummary", {
                                         value0: creditText(selectedProduct.credits),
                                         value1: selectedEffectiveBonus.isZero() ? "" : ` + ${creditText(selectedEffectiveBonus)} ${translate("credits.creditsUnit")}`,
                                         value2: creditText(creditAmount(selectedProduct.credits).add(selectedEffectiveBonus)),
                                         value3: selectedProduct.priceAmount,
-                                    })
+                                    })}${selectedProduct.giftImagePass ? ` + 赠「${selectedProduct.giftImagePass.name}」` : ""}`
                                   : translate("credits.selectProductFirst")}
                         </div>
                         <Button

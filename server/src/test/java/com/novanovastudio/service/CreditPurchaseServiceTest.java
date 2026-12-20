@@ -653,4 +653,120 @@ class CreditPurchaseServiceTest {
         verify(creditRepository).changeBalance(42L, new BigDecimal("50"));
         verify(purchaseRepository, never()).claimFirstPurchaseBonus(anyLong(), anyString(), any());
     }
+
+    /** 新增/编辑积分商品关联不存在的生图畅享卡应拒绝；关联已存在（含未上架赠卡）的畅享卡应成功。 */
+    @Test
+    void shouldValidateAndAllowUnlistedGiftImagePassOnCreditProduct() {
+        ImagePassRepository imagePassRepository = mock(ImagePassRepository.class);
+        ImagePassService imagePassService = mock(ImagePassService.class);
+        purchaseService.setImagePassSupport(imagePassRepository, imagePassService);
+
+        ImagePassRepository.Product unlistedGiftPass = new ImagePassRepository.Product(
+                15L, "专属赠卡", "仅随积分套餐赠送", new BigDecimal("99.00"), 30, 50,
+                List.of(), "2K", new BigDecimal("20"), 10, false);
+        CreditPurchaseRepository.GiftImagePass giftSummary = new CreditPurchaseRepository.GiftImagePass(
+                15L, "专属赠卡", "仅随积分套餐赠送", 30, 50, List.of(), "2K");
+        CreditPurchaseRepository.Product savedProduct = new CreditPurchaseRepository.Product(
+                8L, new BigDecimal("1000"), BigDecimal.ZERO, new BigDecimal("100.00"), 10, true, 15L, giftSummary);
+
+        when(imagePassRepository.findProduct(999L)).thenReturn(Mono.empty());
+        when(imagePassRepository.findProduct(15L)).thenReturn(Mono.just(unlistedGiftPass));
+        when(purchaseRepository.createProduct(
+                new BigDecimal("1000"), BigDecimal.ZERO, new BigDecimal("100.00"), 10, true, 15L))
+                .thenReturn(Mono.just(savedProduct));
+        when(purchaseRepository.updateProduct(
+                8L, new BigDecimal("1000"), BigDecimal.ZERO, new BigDecimal("100.00"), 10, true, 15L))
+                .thenReturn(Mono.just(savedProduct));
+
+        StepVerifier.create(purchaseService.createProduct(new PaymentDtos.CreateCreditProductRequest(
+                        new BigDecimal("1000"), BigDecimal.ZERO, new BigDecimal("100.00"), 10, true, 999L))
+                        .contextWrite(TeamScope.PLATFORM::apply))
+                .expectErrorSatisfies(error -> assertEquals(ErrorCode.RESOURCE_NOT_FOUND, ((BusinessException) error).getCode()))
+                .verify();
+
+        StepVerifier.create(purchaseService.createProduct(new PaymentDtos.CreateCreditProductRequest(
+                        new BigDecimal("1000"), BigDecimal.ZERO, new BigDecimal("100.00"), 10, true, 15L))
+                        .contextWrite(TeamScope.PLATFORM::apply))
+                .assertNext(resp -> {
+                    assertEquals(15L, resp.giftImagePassProductId());
+                    assertEquals("专属赠卡", resp.giftImagePass().name());
+                    assertEquals(30, resp.giftImagePass().durationDays());
+                })
+                .verifyComplete();
+
+        StepVerifier.create(purchaseService.updateProduct(new PaymentDtos.UpdateCreditProductRequest(
+                        8L, new BigDecimal("1000"), BigDecimal.ZERO, new BigDecimal("100.00"), 10, true, 15L))
+                        .contextWrite(TeamScope.PLATFORM::apply))
+                .assertNext(resp -> assertEquals(15L, resp.giftImagePassProductId()))
+                .verifyComplete();
+    }
+
+    /** 购买关联生图畅享卡的积分商品应写入畅享卡快照，结算时同事务发积分、首充赠送并激活畅享卡。 */
+    @Test
+    void shouldCreateAndSettleCreditOrderWithGiftImagePass() {
+        ImagePassRepository imagePassRepository = mock(ImagePassRepository.class);
+        ImagePassService imagePassService = mock(ImagePassService.class);
+        purchaseService.setImagePassSupport(imagePassRepository, imagePassService);
+
+        ImagePassRepository.Product giftPass = new ImagePassRepository.Product(
+                15L, "专属赠卡", "仅随积分套餐赠送", new BigDecimal("99.00"), 30, 50,
+                List.of(), "2K", new BigDecimal("20"), 10, false);
+        CreditPurchaseRepository.GiftImagePass giftSummary = new CreditPurchaseRepository.GiftImagePass(
+                15L, "专属赠卡", "仅随积分套餐赠送", 30, 50, List.of(), "2K");
+        CreditPurchaseRepository.Product product = new CreditPurchaseRepository.Product(
+                8L, new BigDecimal("200"), BigDecimal.ZERO, new BigDecimal("20.00"), 10, true, 15L, giftSummary);
+        CreditPurchaseRepository.Order pendingOrder = new CreditPurchaseRepository.Order(
+                20L, "order-gift-1", 42L, 8L, new BigDecimal("200"), new BigDecimal("20.00"),
+                0L, "alipay", "pending", null, OffsetDateTime.now().plusMinutes(10),
+                null, OffsetDateTime.now(), BigDecimal.ZERO, new BigDecimal("200"),
+                "credit", 15L, "专属赠卡");
+        CreditPurchaseRepository.Order processingOrder = new CreditPurchaseRepository.Order(
+                20L, "order-gift-1", 42L, 8L, new BigDecimal("200"), new BigDecimal("20.00"),
+                0L, "alipay", "processing", "ali-trade-gift", OffsetDateTime.now().plusMinutes(10),
+                null, OffsetDateTime.now(), BigDecimal.ZERO, new BigDecimal("200"),
+                "credit", 15L, "专属赠卡");
+        CreditPurchaseRepository.Order paidOrder = new CreditPurchaseRepository.Order(
+                20L, "order-gift-1", 42L, 8L, new BigDecimal("200"), new BigDecimal("20.00"),
+                0L, "alipay", "paid", "ali-trade-gift", OffsetDateTime.now().plusMinutes(10),
+                OffsetDateTime.now(), OffsetDateTime.now(), new BigDecimal("100.000000"), new BigDecimal("200"),
+                "credit", 15L, "专属赠卡");
+
+        when(purchaseRepository.findProduct(8L)).thenReturn(Mono.just(product));
+        when(imagePassRepository.findProduct(15L)).thenReturn(Mono.just(giftPass));
+        when(purchaseRepository.createOrder(anyString(), eq(42L), eq(8L), eq(new BigDecimal("200")),
+                eq(new BigDecimal("200")), eq(new BigDecimal("20.00")), eq("alipay"),
+                any(OffsetDateTime.class), eq(giftPass))).thenReturn(Mono.just(pendingOrder));
+        when(provider.createPayment(any())).thenReturn(Mono.just("https://openapi.alipay.com/gateway.do?gift=1"));
+
+        StepVerifier.create(purchaseService.createOrder(new PaymentDtos.CreateCreditOrderRequest(8L, "alipay"))
+                        .contextWrite(TeamScope.PLATFORM::apply))
+                .expectNextMatches(resp -> "order-gift-1".equals(resp.orderNo()))
+                .verifyComplete();
+
+        when(provider.verifyNotification(any())).thenReturn(Mono.just(
+                notification("app-id", "order-gift-1", "20.00", "ali-trade-gift", "TRADE_SUCCESS")));
+        when(purchaseRepository.findOrder("order-gift-1")).thenReturn(Mono.just(pendingOrder));
+        when(purchaseRepository.claimOrderForSettlement("order-gift-1", "ali-trade-gift")).thenReturn(Mono.just(processingOrder));
+        when(creditRepository.getFirstPurchaseBonusPercent()).thenReturn(Mono.just(new BigDecimal("50")));
+        when(purchaseRepository.claimFirstPurchaseBonus(42L, "order-gift-1", new BigDecimal("100.000000")))
+                .thenReturn(Mono.just(new BigDecimal("100.000000")));
+        when(creditRepository.changeBalance(42L, new BigDecimal("200"))).thenReturn(Mono.just(new BigDecimal("200")));
+        when(creditRepository.changeBalance(42L, new BigDecimal("100.000000"))).thenReturn(Mono.just(new BigDecimal("300")));
+        when(creditRepository.createCreditPurchaseTransaction(42L, "order-gift-1", new BigDecimal("200"),
+                new BigDecimal("200"), "购买积分订单：order-gift-1")).thenReturn(Mono.just(1L));
+        when(creditRepository.createFirstPurchaseBonusTransaction(42L, "order-gift-1",
+                new BigDecimal("100.000000"), new BigDecimal("300"), "首充赠送（50%）：order-gift-1")).thenReturn(Mono.just(2L));
+        when(imagePassService.activatePassFromOrder(42L, 15L, "order-gift-1", "购买积分商品附赠"))
+                .thenReturn(Mono.empty());
+        when(purchaseRepository.markOrderPaid(eq("order-gift-1"), any(OffsetDateTime.class))).thenReturn(Mono.just(paidOrder));
+
+        StepVerifier.create(purchaseService.handleAlipayNotification(Map.of("out_trade_no", "order-gift-1")))
+                .verifyComplete();
+
+        verify(creditRepository).changeBalance(42L, new BigDecimal("200"));
+        verify(creditRepository).changeBalance(42L, new BigDecimal("100.000000"));
+        // 畅享卡自身的 bonusCredits(20) 不应叠加发放
+        verify(creditRepository, never()).changeBalance(42L, new BigDecimal("20"));
+        verify(imagePassService).activatePassFromOrder(42L, 15L, "order-gift-1", "购买积分商品附赠");
+    }
 }

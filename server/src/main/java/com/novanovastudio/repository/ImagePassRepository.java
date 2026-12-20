@@ -161,7 +161,7 @@ public class ImagePassRepository {
     public Mono<Product> findOrderProduct(String orderNo, Long userId) {
         return databaseClient.sql("""
                 SELECT image_pass_snapshot::text AS snapshot FROM credit_purchase_orders
-                WHERE order_no = :orderNo AND user_id = :userId AND product_type = 'image_pass'
+                WHERE order_no = :orderNo AND user_id = :userId
                   AND image_pass_snapshot IS NOT NULL
                 """)
                 .bind("orderNo", orderNo).bind("userId", userId)

@@ -212,4 +212,31 @@ class ImagePassServiceTest {
                 .verify();
         verify(passRepository, never()).insertActivePass(anyLong(), anyLong(), anyString(), anyInt(), any(), any(), any(), any(), anyString(), any(), any());
     }
+
+    /** 随积分订单附赠的畅享卡激活时应把备注透传写入权益记录。 */
+    @Test
+    void shouldPassRemarkWhenActivatingPassFromOrder() {
+        OffsetDateTime now = OffsetDateTime.ofInstant(FIXED_INSTANT, ZoneOffset.ofHours(8));
+        ImagePassRepository.Product giftProduct = new ImagePassRepository.Product(
+                9L, "附赠畅享卡", "", new BigDecimal("59.00"), 15, 30,
+                List.of(), "2K", BigDecimal.ZERO, 10, false);
+        ImagePassRepository.UserImagePass created = new ImagePassRepository.UserImagePass(
+                8L, 10L, 9L, "附赠畅享卡", 30, List.of(), "2K",
+                "active", now, now.plusDays(15), "purchase", "ord-gift", null, "购买积分商品附赠", now);
+
+        when(passRepository.findOrderProduct("ord-gift", 10L)).thenReturn(Mono.just(giftProduct));
+        when(passRepository.markExpiredActivePasses(eq(10L), any())).thenReturn(Mono.empty());
+        when(passRepository.findLastPassForUpdate(10L)).thenReturn(Mono.empty());
+        when(passRepository.insertActivePass(
+                10L, 9L, "附赠畅享卡", 30, List.of(), "2K",
+                now, now.plusDays(15), "purchase", "ord-gift", "购买积分商品附赠"))
+                .thenReturn(Mono.just(created));
+
+        StepVerifier.create(service.activatePassFromOrder(10L, 9L, "ord-gift", "购买积分商品附赠"))
+                .expectNext(created)
+                .verifyComplete();
+        verify(passRepository).insertActivePass(
+                10L, 9L, "附赠畅享卡", 30, List.of(), "2K",
+                now, now.plusDays(15), "purchase", "ord-gift", "购买积分商品附赠");
+    }
 }

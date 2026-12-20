@@ -185,7 +185,21 @@ public class ImagePassService {
      * @return Mono<UserImagePass> 生效后的权益卡
      */
     public Mono<ImagePassRepository.UserImagePass> activatePassFromOrder(Long userId, Long productId, String orderNo) {
+        return activatePassFromOrder(userId, productId, orderNo, null);
+    }
+
+    /**
+     * 在支付结算事务内激活或顺延用户生图畅享卡，并可写入备注说明。
+     *
+     * @param userId    Long 用户标识
+     * @param productId Long 生图畅享卡商品标识
+     * @param orderNo   String 支付订单号
+     * @param remark    String 权益备注说明，为空时不覆盖原有备注
+     * @return Mono<UserImagePass> 生效后的权益卡
+     */
+    public Mono<ImagePassRepository.UserImagePass> activatePassFromOrder(Long userId, Long productId, String orderNo, String remark) {
         OffsetDateTime now = now();
+        String normalizedRemark = normalizeRemark(remark);
         return passRepository.findOrderProduct(orderNo, userId)
                 .filter(product -> productId.equals(product.id()))
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "畅享卡订单缺少匹配的权益快照，请人工核对")))
@@ -197,17 +211,17 @@ public class ImagePassService {
                             if (existing.productId().equals(product.id()) && existing.dailyLimit() == product.dailyLimit()
                                     && java.util.Objects.equals(existing.maxResolution(), product.maxResolution())
                                     && java.util.Set.copyOf(existing.allowedModels()).equals(java.util.Set.copyOf(product.allowedModels()))) {
-                                return passRepository.extendActivePass(existing.id(), startsAt.plusDays(product.durationDays()), orderNo, null);
+                                return passRepository.extendActivePass(existing.id(), startsAt.plusDays(product.durationDays()), orderNo, normalizedRemark);
                             }
                             return passRepository.insertActivePass(
                                     userId, product.id(), product.name(), product.dailyLimit(),
                                     product.allowedModels(), product.maxResolution(),
-                                    startsAt, startsAt.plusDays(product.durationDays()), "purchase", orderNo, null);
+                                    startsAt, startsAt.plusDays(product.durationDays()), "purchase", orderNo, normalizedRemark);
                         })
                         .switchIfEmpty(Mono.defer(() -> passRepository.insertActivePass(
                                 userId, product.id(), product.name(), product.dailyLimit(),
                                 product.allowedModels(), product.maxResolution(),
-                                now, now.plusDays(product.durationDays()), "purchase", orderNo, null))));
+                                now, now.plusDays(product.durationDays()), "purchase", orderNo, normalizedRemark))));
     }
 
     /**
