@@ -8,6 +8,7 @@ import { AssetPickerModal } from "@/features/assets/components/asset-picker-moda
 import { resolveImageUrl, reuseOrUploadImage, uploadImage } from "@/features/storage/services/image-storage";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { modelOptionLabel, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { formatTextBillingRate, isTextBillingPositiveAt, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { generateProductImage, listProducts, quoteProductImage, saveProduct, type Photo, type Product, type ProductDetails, type ProductImageInput } from "@/services/api/ecommerce";
 import { waitAiTask } from "@/services/api/server";
 
@@ -55,7 +56,11 @@ export function ProductLibrary({ product, onChange, onSelect, input, onBusy }: {
         if (!model || !config.textModels.includes(model)) throw new Error("请先选择支持图片输入的文本模型。");
         const request = { ...input, model, count: 1, notes: "", options: { 智能识别: "是" }, details: undefined, logoKey: undefined };
         const price = await quoteProductImage(request);
-        if (!window.confirm("使用 " + modelOptionLabel(config, model, false) + " 识别当前商品，预计 " + price + " 积分。确认提交？")) return;
+        const textBilling = resolveModelTextBillingConfiguration(config.modelCosts, model);
+        const costHint = isTextBillingPositiveAt(textBilling)
+            ? "按实际 Token 用量结算（" + formatTextBillingRate(textBilling) + "）"
+            : "预计 " + price + " 积分";
+        if (!window.confirm("使用 " + modelOptionLabel(config, model, false) + " 识别当前商品，" + costHint + "。确认提交？")) return;
         const created = await generateProductImage(request, price, crypto.randomUUID());
         const result = await waitAiTask(created.id);
         const content = (result.resultData as { content?: string })?.content;

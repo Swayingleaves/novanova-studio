@@ -77,6 +77,7 @@ export type ViralCloneQuote = {
     estimatedShots: number;
     totalCredits: number;
     videoMode: string;
+    analysisTokenBilled?: boolean;
 };
 
 export type AnalysisSummary = {

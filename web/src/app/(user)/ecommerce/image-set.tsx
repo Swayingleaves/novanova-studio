@@ -10,6 +10,7 @@ import { EcommerceImageSettings } from "./image-settings";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { modelOptionLabel, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { formatTextBillingRate, isTextBillingPositiveAt, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { teamStorageKey } from "@/features/team/stores/use-team-store";
 import { uploadImage } from "@/features/storage/services/image-storage";
 import { imageKinds, mainPosition, presetItems, suggestedItems, totalCredits } from "@/features/ecommerce/image-set";
@@ -130,12 +131,18 @@ export function ImageSetTool() {
     async function suggest() {
         const request = { ...plan.input, model: textModel, options: { 智能规划: "是" } };
         const price = await quoteProductImage(request);
+        const textBilling = resolveModelTextBillingConfiguration(config.modelCosts, textModel);
+        const tokenBilled = isTextBillingPositiveAt(textBilling);
         const confirmed = await modal.confirm({
             title: "智能规划商品套图",
             centered: true,
             content: (
                 <div className="space-y-2 break-words">
-                    <p>使用 {modelOptionLabel(config, textModel, false)} 规划套图，预计消耗 <strong>{price} 积分</strong>。</p>
+                    {tokenBilled ? (
+                        <p>使用 {modelOptionLabel(config, textModel, false)} 规划套图，<strong>按实际 Token 用量结算</strong>（{formatTextBillingRate(textBilling)}）。</p>
+                    ) : (
+                        <p>使用 {modelOptionLabel(config, textModel, false)} 规划套图，预计消耗 <strong>{price} 积分</strong>。</p>
+                    )}
                     <p>规划成功后，新方案将替换当前分项。你可以核对并修改方案后再生成图片。</p>
                 </div>
             ),

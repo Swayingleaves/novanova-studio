@@ -221,13 +221,14 @@ public class ViralCloneService {
             return Mono.zip(
                     tasks.quoteTaskCredits(analysisReq).onErrorReturn(BigDecimal.ZERO),
                     tasks.quoteTaskCredits(frameReq),
-                    tasks.quoteTaskCredits(videoReq))
+                    tasks.quoteTaskCredits(videoReq),
+                    tasks.isTextModelTokenBilled(ctx.analysisModel()).onErrorReturn(false))
                     .map(tuple -> {
                         BigDecimal analysis = CreditAmounts.of(tuple.getT1());
                         BigDecimal frames = CreditAmounts.multiply(tuple.getT2(), estimatedShots);
                         BigDecimal videos = CreditAmounts.multiply(tuple.getT3(), estimatedShots);
                         BigDecimal total = CreditAmounts.of(analysis.add(frames).add(videos));
-                        return new QuoteResponse(analysis, frames, videos, estimatedShots, total, videoMode);
+                        return new QuoteResponse(analysis, frames, videos, estimatedShots, total, videoMode, Boolean.TRUE.equals(tuple.getT4()));
                     });
         });
     }

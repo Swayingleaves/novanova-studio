@@ -554,6 +554,20 @@ public class AiTaskService {
     }
 
     /**
+     * 判断指定文本模型当前是否启用了按 Token 实时计费（存在正数单价）。
+     *
+     * @param model String 文本模型标识（为空时使用默认文本模型）
+     * @return Mono<Boolean> 是否按实际 Token 用量结算
+     */
+    public Mono<Boolean> isTextModelTokenBilled(String model) {
+        return resolveModel(TYPE_TEXT, model)
+                .map(resolved -> textTokenBillingService != null
+                        ? textTokenBillingService.hasPositiveRateNow(resolved.textBillingConfiguration())
+                        : resolved.textBillingConfiguration() != null
+                                && resolved.textBillingConfiguration().hasPositiveRateAt(java.time.Instant.now()));
+    }
+
+    /**
      * 爆款复刻视频模型轨道能力画像。
      *
      * @param model String 规范化模型标识
