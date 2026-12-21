@@ -42,6 +42,20 @@ public final class SiteSettingsDtos {
     }
 
     /**
+     * 首页欢迎词分段字体配置。
+     *
+     * @param start int 起始字符下标（含，基于 UTF-16 字符串偏移）
+     * @param end int 结束字符下标（不含）
+     * @param fontKey String 预设字体键（bricolage、syne、fredoka、serif、mono）
+     */
+    public record GreetingFontSpan(
+            int start,
+            int end,
+            String fontKey
+    ) {
+    }
+
+    /**
      * 平台站点配置响应。
      *
      * @param creditStoreUrl String 发卡网站地址，未配置时为 null
@@ -53,6 +67,9 @@ public final class SiteSettingsDtos {
      * @param footerBrandText String 前端首页页脚左侧品牌文案，留空时为空字符串
      * @param footerCopyrightText String 前端首页页脚右侧版权文案，留空时为空字符串
      * @param footerLinkGroups List<FooterLinkGroup> 前端首页页脚自定义链接分组列表
+     * @param homepageGreetingText String 首页欢迎词自定义文案，未配置时为 null
+     * @param homepageGreetingShowLogo boolean 首页欢迎词左侧是否显示品牌 Logo
+     * @param homepageGreetingSpans List<GreetingFontSpan> 首页欢迎词分段字体配置
      */
     public record SiteSettings(
             String creditStoreUrl,
@@ -63,8 +80,37 @@ public final class SiteSettingsDtos {
             String icpRecordNumber,
             String footerBrandText,
             String footerCopyrightText,
-            List<FooterLinkGroup> footerLinkGroups
+            List<FooterLinkGroup> footerLinkGroups,
+            String homepageGreetingText,
+            boolean homepageGreetingShowLogo,
+            List<GreetingFontSpan> homepageGreetingSpans
     ) {
+
+        /** 兼容仅传入站点品牌与页脚字段的既有构造调用。 */
+        public SiteSettings(
+                String creditStoreUrl,
+                String brandName,
+                String brandLogoUrl,
+                String brandIntroduction,
+                String githubUrl,
+                String icpRecordNumber,
+                String footerBrandText,
+                String footerCopyrightText,
+                List<FooterLinkGroup> footerLinkGroups) {
+            this(
+                    creditStoreUrl,
+                    brandName,
+                    brandLogoUrl,
+                    brandIntroduction,
+                    githubUrl,
+                    icpRecordNumber,
+                    footerBrandText,
+                    footerCopyrightText,
+                    footerLinkGroups,
+                    null,
+                    true,
+                    List.of());
+        }
     }
 
     /**
@@ -98,6 +144,20 @@ public final class SiteSettingsDtos {
             String footerBrandText,
             String footerCopyrightText,
             List<FooterLinkGroup> footerLinkGroups
+    ) {
+    }
+
+    /**
+     * 保存首页欢迎词配置请求。
+     *
+     * @param text String 自定义欢迎词文案，最多 80 字，为空时回退系统默认多语言欢迎词
+     * @param showLogo Boolean 左侧是否显示站点品牌 Logo
+     * @param spans List<GreetingFontSpan> 分段字体配置列表
+     */
+    public record SaveHomepageGreetingSettingsRequest(
+            String text,
+            Boolean showLogo,
+            List<GreetingFontSpan> spans
     ) {
     }
 }

@@ -71,6 +71,17 @@ public class SiteSettingsService {
     /** 默认页脚左侧品牌文案。 */
     static final String DEFAULT_FOOTER_BRAND_TEXT = "Novanova Studio";
 
+    /** 首页欢迎词最大长度。 */
+    static final int MAX_HOMEPAGE_GREETING_LENGTH = 80;
+
+    /** 首页欢迎词分段字体最大数量。 */
+    static final int MAX_GREETING_FONT_SPANS = 30;
+
+    /** 允许的首页欢迎词预设字体键集合。 */
+    static final Set<String> ALLOWED_GREETING_FONT_KEYS = Set.of(
+            "bricolage", "syne", "fredoka", "serif", "mono"
+    );
+
     /** 默认页脚右侧版权文案。 */
     static final String DEFAULT_FOOTER_COPYRIGHT_TEXT = "© 2026 All rights reserved";
 
@@ -267,6 +278,137 @@ public class SiteSettingsService {
                                 .flatMap(settings -> signSettings(settings, MediaAccessService.Purpose.PREVIEW));
                     });
         }));
+    }
+
+    /**
+     * 平台管理员保存首页欢迎词配置。
+     *
+     * @param request SaveHomepageGreetingSettingsRequest 保存请求
+     * @return Mono<SiteSettings> 保存后的站点配置
+     */
+    public Mono<SiteSettingsDtos.SiteSettings> saveHomepageGreetingSettings(
+            SiteSettingsDtos.SaveHomepageGreetingSettingsRequest request) {
+        return requirePlatformAdministrator().then(Mono.defer(() -> {
+            String text = normalizeHomepageGreetingText(request == null ? null : request.text());
+            boolean showLogo = request == null || request.showLogo() == null || request.showLogo();
+            List<SiteSettingsDtos.GreetingFontSpan> spans = normalizeGreetingFontSpans(
+                    text, request == null ? null : request.spans());
+            String spansJson = JSON.toJSONString(spans);
+            return repository.upsertHomepageGreetingSettings(text, showLogo, spansJson)
+                    .doOnNext(record -> log.info(
+                            "保存首页欢迎词配置成功: hasCustomText={}, showLogo={}, spanCount={}",
+                            record.getHomepageGreetingText() != null,
+                            showLogo,
+                            spans.size()))
+                    .map(SiteSettingsService::toDto)
+                    .flatMap(settings -> signSettings(settings, MediaAccessService.Purpose.PREVIEW));
+        }));
+    }
+
+    /**
+     * 规范化并校验首页欢迎词文案，留空返回 null（前端回退默认多语言欢迎词）。
+     *
+     * @param rawText String 原始欢迎词
+     * @return String 规范化后的欢迎词或 null
+     */
+    static String normalizeHomepageGreetingText(String rawText) {
+        if (rawText == null || rawText.trim().isEmpty()) {
+            return null;
+        }
+        String trimmed = rawText.trim();
+        if (trimmed.length() > MAX_HOMEPAGE_GREETING_LENGTH) {
+            throw new BusinessException(
+                    ErrorCode.PARAM_INVALID,
+                    "首页欢迎词最多 " + MAX_HOMEPAGE_GREETING_LENGTH + " 个字符");
+        }
+        return trimmed;
+    }
+
+    /**
+     * 规范化并校验首页欢迎词分段字体区间，自动按起始下标排序并拒绝重叠/越界区间。
+     *
+     * @param text String 规范化后的欢迎词，为 null 时返回空列表
+     * @param rawSpans List<GreetingFontSpan> 原始分段列表
+     * @return List<GreetingFontSpan> 合法有序的分段字体列表
+     */
+    static List<SiteSettingsDtos.GreetingFontSpan> normalizeGreetingFontSpans(
+            String text,
+            List<SiteSettingsDtos.GreetingFontSpan> rawSpans) {
+        if (text == null || rawSpans == null || rawSpans.isEmpty()) {
+            return List.of();
+        }
+        if (rawSpans.size() > MAX_GREETING_FONT_SPANS) {
+            throw new BusinessException(
+                    ErrorCode.PARAM_INVALID,
+                    "字体分段数量最多 " + MAX_GREETING_FONT_SPANS + " 段");
+        }
+        int maxLen = text.length();
+        List<SiteSettingsDtos.GreetingFontSpan> normalized = new ArrayList<>(rawSpans.size());
+        for (SiteSettingsDtos.GreetingFontSpan span : rawSpans) {
+            if (span == null || span.fontKey() == null) {
+                continue;
+            }
+            String fontKey = span.fontKey().trim();
+            if ("default".equals(fontKey) || fontKey.isEmpty()) {
+                continue;
+            }
+            if (!ALLOWED_GREETING_FONT_KEYS.contains(fontKey)) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "不支持的欢迎词字体标识: " + fontKey);
+            }
+            if (span.start() < 0 || span.end() <= span.start() || span.end() > maxLen) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "欢迎词字体区间越界或无效");
+            }
+            normalized.add(new SiteSettingsDtos.GreetingFontSpan(span.start(), span.end(), fontKey));
+        }
+        normalized.sort((a, b) -> a.start() != b.start()
+                ? Integer.compare(a.start(), b.start())
+                : Integer.compare(a.end(), b.end()));
+        for (int i = 1; i < normalized.size(); i++) {
+            if (normalized.get(i).start() < normalized.get(i - 1).end()) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "欢迎词字体区间存在重叠");
+            }
+        }
+        return List.copyOf(normalized);
+    }
+
+    /**
+     * 解析数据库存储的欢迎词分段字体 JSON，异常或空内容降级为空列表。
+     *
+     * @param json String 数据库 JSON 字符串
+     * @param text String 欢迎词文案
+     * @return List<GreetingFontSpan> 合法分段列表
+     */
+    private static List<SiteSettingsDtos.GreetingFontSpan> parseGreetingFontSpans(String json, String text) {
+        if (text == null || text.isBlank() || json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<SiteSettingsDtos.GreetingFontSpan> parsed =
+                    JSON.parseArray(json, SiteSettingsDtos.GreetingFontSpan.class);
+            if (parsed == null || parsed.isEmpty()) {
+                return List.of();
+            }
+            int maxLen = text.length();
+            List<SiteSettingsDtos.GreetingFontSpan> result = new ArrayList<>(parsed.size());
+            for (SiteSettingsDtos.GreetingFontSpan span : parsed) {
+                if (span == null || span.fontKey() == null) {
+                    continue;
+                }
+                String fontKey = span.fontKey().trim();
+                if (!ALLOWED_GREETING_FONT_KEYS.contains(fontKey)) {
+                    continue;
+                }
+                if (span.start() < 0 || span.end() <= span.start() || span.end() > maxLen) {
+                    continue;
+                }
+                result.add(new SiteSettingsDtos.GreetingFontSpan(span.start(), span.end(), fontKey));
+            }
+            result.sort((a, b) -> Integer.compare(a.start(), b.start()));
+            return List.copyOf(result);
+        } catch (RuntimeException exception) {
+            log.warn("解析首页欢迎词字体分段 JSON 失败，已降级为空列表: {}", exception.getMessage());
+            return List.of();
+        }
     }
 
     /**
@@ -510,6 +652,10 @@ public class SiteSettingsService {
         String brandName = record.getBrandName() == null || record.getBrandName().isBlank()
                 ? DEFAULT_BRAND_NAME
                 : record.getBrandName().trim();
+        String greetingText = record.getHomepageGreetingText() == null || record.getHomepageGreetingText().isBlank()
+                ? null
+                : record.getHomepageGreetingText().trim();
+        boolean showLogo = record.getHomepageGreetingShowLogo() == null || record.getHomepageGreetingShowLogo();
         return new SiteSettingsDtos.SiteSettings(
                 record.getCreditStoreUrl(),
                 brandName,
@@ -519,7 +665,10 @@ public class SiteSettingsService {
                 record.getIcpRecordNumber(),
                 record.getFooterBrandText() == null ? "" : record.getFooterBrandText(),
                 record.getFooterCopyrightText() == null ? "" : record.getFooterCopyrightText(),
-                parseFooterLinkGroups(record.getFooterLinkGroupsJson()));
+                parseFooterLinkGroups(record.getFooterLinkGroupsJson()),
+                greetingText,
+                showLogo,
+                parseGreetingFontSpans(record.getHomepageGreetingSpansJson(), greetingText));
     }
 
     /**
@@ -675,7 +824,10 @@ public class SiteSettingsService {
                             settings.icpRecordNumber(),
                             settings.footerBrandText(),
                             settings.footerCopyrightText(),
-                            signedGroups);
+                            signedGroups,
+                            settings.homepageGreetingText(),
+                            settings.homepageGreetingShowLogo(),
+                            settings.homepageGreetingSpans());
                 });
     }
 

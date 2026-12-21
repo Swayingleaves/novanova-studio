@@ -47,6 +47,15 @@ public final class PlatformSiteSettingsRecords {
         /** 前端首页页脚自定义链接分组 JSON 数组 */
         private String footerLinkGroupsJson;
 
+        /** 首页欢迎词自定义文案，为空时沿用系统默认多语言欢迎词 */
+        private String homepageGreetingText;
+
+        /** 首页欢迎词左侧是否显示品牌 Logo */
+        private Boolean homepageGreetingShowLogo;
+
+        /** 首页欢迎词分段字体配置 JSON 数组 */
+        private String homepageGreetingSpansJson;
+
         /** 创建时间 */
         private OffsetDateTime createdAt;
 

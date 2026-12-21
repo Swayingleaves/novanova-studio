@@ -1361,3 +1361,13 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | `platform_creation_composer_configs` | `module_key`（最长 32，主键，限定 `image`/`video`/`homepage`）、`default_creation_mode`（最长 16，默认 `'agent'`，限定 `agent`/`chat`，隐藏模式切换按钮时强制生效）、`items_json`（`JSONB`，默认 `'[]'::jsonb`，保存组件 `{ componentKey, enabled, sortOrder }` 有序列表）、`created_at`/`updated_at` |
 
 后台入口为「界面管理 · AI对话框」，按图片页（`image`）、视频页（`video`）、首页（`homepage`）独立配置并保存。公开读取走 `GET /api/v1/platform/listCreationComposerConfigs`，未登录及全部团队空间均可读取，缺失模块或组件按默认全开补齐；平台管理员保存走 `POST /api/v1/admin/platform/saveCreationComposerConfig`，仅平台空间的全局管理员可修改。
+
+## 平台首页欢迎词扩展字段（企业版 V169 / 社区版 V170）
+
+| 表 | 新增字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `platform_site_settings` | `homepage_greeting_text` | `VARCHAR(80)` | 首页欢迎词自定义文案（最多 80 字，为空时沿用系统默认多语言欢迎词） |
+| `platform_site_settings` | `homepage_greeting_show_logo` | `BOOLEAN NOT NULL DEFAULT TRUE` | 首页欢迎词左侧是否显示站点品牌 Logo |
+| `platform_site_settings` | `homepage_greeting_spans` | `JSONB NOT NULL DEFAULT '[]'::jsonb` | 首页欢迎词分段字体配置数组，元素含 `start`、`end`、`fontKey` |
+
+后台入口为「界面管理 · 首页欢迎词」。读取沿用公开接口 `GET /api/v1/platform/getSiteSettings`，平台管理员保存走 `POST /api/v1/admin/platform/saveHomepageGreetingSettings`（仅平台空间的全局管理员可修改）。

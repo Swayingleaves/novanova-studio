@@ -31,6 +31,8 @@ public class SiteSettingsRepository {
                                github_url, icp_record_number,
                                footer_brand_text, footer_copyright_text,
                                footer_link_groups::text AS footer_link_groups,
+                               homepage_greeting_text, homepage_greeting_show_logo,
+                               homepage_greeting_spans::text AS homepage_greeting_spans,
                                created_at, updated_at
                         FROM platform_site_settings
                         WHERE id = 1
@@ -56,6 +58,8 @@ public class SiteSettingsRepository {
                                   github_url, icp_record_number,
                                   footer_brand_text, footer_copyright_text,
                                   footer_link_groups::text AS footer_link_groups,
+                                  homepage_greeting_text, homepage_greeting_show_logo,
+                                  homepage_greeting_spans::text AS homepage_greeting_spans,
                                   created_at, updated_at
                         """);
         spec = R2dbcBindings.bindNullable(spec, "creditStoreUrl", creditStoreUrl, String.class);
@@ -107,6 +111,8 @@ public class SiteSettingsRepository {
                                   github_url, icp_record_number,
                                   footer_brand_text, footer_copyright_text,
                                   footer_link_groups::text AS footer_link_groups,
+                                  homepage_greeting_text, homepage_greeting_show_logo,
+                                  homepage_greeting_spans::text AS homepage_greeting_spans,
                                   created_at, updated_at
                         """);
         spec = spec.bind("brandName", brandName);
@@ -117,6 +123,42 @@ public class SiteSettingsRepository {
         spec = spec.bind("footerBrandText", footerBrandText);
         spec = spec.bind("footerCopyrightText", footerCopyrightText);
         spec = spec.bind("footerLinkGroups", footerLinkGroupsJson);
+        return spec.map((row, metadata) -> mapRecord(row)).one();
+    }
+
+    /**
+     * 更新首页欢迎词配置并返回最新落库记录。
+     *
+     * @param text String 自定义欢迎词文案，可为 null
+     * @param showLogo boolean 左侧是否显示品牌 Logo
+     * @param spansJson String 分段字体配置 JSON 字符串
+     * @return Mono<SiteSettingsRecord> 更新后的配置记录
+     */
+    public Mono<PlatformSiteSettingsRecords.SiteSettingsRecord> upsertHomepageGreetingSettings(
+            String text,
+            boolean showLogo,
+            String spansJson) {
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                        INSERT INTO platform_site_settings(
+                            id, homepage_greeting_text, homepage_greeting_show_logo, homepage_greeting_spans
+                        )
+                        VALUES (1, :greetingText, :showLogo, CAST(:greetingSpans AS JSONB))
+                        ON CONFLICT (id) DO UPDATE SET
+                            homepage_greeting_text = EXCLUDED.homepage_greeting_text,
+                            homepage_greeting_show_logo = EXCLUDED.homepage_greeting_show_logo,
+                            homepage_greeting_spans = EXCLUDED.homepage_greeting_spans,
+                            updated_at = CURRENT_TIMESTAMP
+                        RETURNING credit_store_url, brand_name, brand_logo_url, brand_introduction,
+                                  github_url, icp_record_number,
+                                  footer_brand_text, footer_copyright_text,
+                                  footer_link_groups::text AS footer_link_groups,
+                                  homepage_greeting_text, homepage_greeting_show_logo,
+                                  homepage_greeting_spans::text AS homepage_greeting_spans,
+                                  created_at, updated_at
+                        """);
+        spec = R2dbcBindings.bindNullable(spec, "greetingText", text, String.class);
+        spec = spec.bind("showLogo", showLogo);
+        spec = spec.bind("greetingSpans", spansJson);
         return spec.map((row, metadata) -> mapRecord(row)).one();
     }
 
@@ -138,6 +180,9 @@ public class SiteSettingsRepository {
         record.setFooterBrandText(row.get("footer_brand_text", String.class));
         record.setFooterCopyrightText(row.get("footer_copyright_text", String.class));
         record.setFooterLinkGroupsJson(row.get("footer_link_groups", String.class));
+        record.setHomepageGreetingText(row.get("homepage_greeting_text", String.class));
+        record.setHomepageGreetingShowLogo(row.get("homepage_greeting_show_logo", Boolean.class));
+        record.setHomepageGreetingSpansJson(row.get("homepage_greeting_spans", String.class));
         record.setCreatedAt(row.get("created_at", OffsetDateTime.class));
         record.setUpdatedAt(row.get("updated_at", OffsetDateTime.class));
         return record;

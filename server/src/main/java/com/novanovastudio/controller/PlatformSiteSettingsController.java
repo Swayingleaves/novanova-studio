@@ -61,4 +61,17 @@ public class PlatformSiteSettingsController {
             @RequestBody SiteSettingsDtos.SaveHeaderFooterSettingsRequest request) {
         return service.saveHeaderFooterSettings(request).map(ApiResponse::ok);
     }
+
+    /**
+     * 平台管理员保存首页欢迎词配置。
+     *
+     * @param request SaveHomepageGreetingSettingsRequest 首页欢迎词配置请求
+     * @return Mono<ApiResponse<SiteSettings>> 保存后的站点配置
+     */
+    @PostMapping("/admin/platform/saveHomepageGreetingSettings")
+    @RequireRole("admin")
+    public Mono<ApiResponse<SiteSettingsDtos.SiteSettings>> saveHomepageGreetingSettings(
+            @RequestBody SiteSettingsDtos.SaveHomepageGreetingSettingsRequest request) {
+        return service.saveHomepageGreetingSettings(request).map(ApiResponse::ok);
+    }
 }

@@ -1,4 +1,5 @@
 import { serverGet, serverPost } from "./server";
+import type { GreetingFontSpan } from "@/features/site-settings/lib/homepage-greeting";
 
 export type FooterLinkItem = {
     label: string;
@@ -22,6 +23,9 @@ export type SiteSettings = {
     footerBrandText: string;
     footerCopyrightText: string;
     footerLinkGroups: FooterLinkGroup[];
+    homepageGreetingText: string | null;
+    homepageGreetingShowLogo: boolean;
+    homepageGreetingSpans: GreetingFontSpan[];
 };
 
 export type SaveHeaderFooterSettingsRequest = {
@@ -43,6 +47,16 @@ export const getSiteSettings = () =>
 export const saveCreditStoreSettings = (creditStoreUrl: string | null) =>
     serverPost<SiteSettings>("/admin/platform/saveCreditStoreSettings", { creditStoreUrl });
 
+export type SaveHomepageGreetingSettingsRequest = {
+    text: string | null;
+    showLogo: boolean;
+    spans: GreetingFontSpan[];
+};
+
 /** 平台管理员保存页头与页尾配置。 */
 export const saveHeaderFooterSettings = (settings: SaveHeaderFooterSettingsRequest) =>
     serverPost<SiteSettings>("/admin/platform/saveHeaderFooterSettings", settings);
+
+/** 平台管理员保存首页欢迎词配置。 */
+export const saveHomepageGreetingSettings = (payload: SaveHomepageGreetingSettingsRequest) =>
+    serverPost<SiteSettings>("/admin/platform/saveHomepageGreetingSettings", payload);
