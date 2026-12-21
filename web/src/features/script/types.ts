@@ -148,6 +148,8 @@ export type ScriptProjectDetail = {
     id: string;
     /** 原文类型；空串表示该项目不是由导入原文创建的。 */
     sourceType: ScriptSourceType | "";
+    /** 导入模式：adapt 原文校对/改编，direct 剧本免改编直导。 */
+    importMode?: ScriptSourceImportMode | "";
     overview: ScriptOverview;
     outlineSections: OutlineSection[];
     storyEvents: StoryEvent[];
@@ -190,7 +192,7 @@ export type AnalysisReport = { id: string; projectId: string; scopeType: "projec
 export type ReadinessItem = { key: string; status: "ready" | "suggested" | "missing"; title: string; description: string; targetSection: string };
 export type ProductionReadiness = { projectId: string; ready: boolean; items: ReadinessItem[] };
 
-export type ScriptWorkspaceSection = "overview" | "outline" | "characters" | "world" | "episodes" | "source" | "storyBible" | "adaptation" | "versions";
+export type ScriptWorkspaceSection = "overview" | "outline" | "characters" | "world" | "episodes" | "source" | "directImport" | "storyBible" | "adaptation" | "versions";
 
 export type NovelAdaptationSettings = {
     format: ScriptContentType;
@@ -298,6 +300,8 @@ export type EpisodeBodiesJob = {
 };
 
 export type ScriptSourceType = "novel" | "script";
+export type ScriptSourceImportMode = "adapt" | "direct";
+export type ScriptSourceDirectImportStatus = "none" | "ready" | "confirmed";
 export type ScriptSourceFileEncoding = "UTF-8" | "GB18030";
 /** 原文导入任务状态，与 script_source_import_tasks.status 对齐。 */
 export type ScriptSourceImportTaskStatus = "queued" | "running" | "completed" | "failed";
@@ -338,8 +342,143 @@ export type ScriptSourceImportStatus = {
     textEncoding: string | null;
     revision: number;
     confirmedRevision: number | null;
+    importMode?: ScriptSourceImportMode;
+    directImportStatus?: ScriptSourceDirectImportStatus;
 };
-export type ScriptSourceUploadResult = { projectId: string; documentId: string; taskId: string };
+export type ScriptSourceUploadResult = { projectId: string; documentId: string; taskId: string; importMode?: ScriptSourceImportMode };
+
+export type DirectImportCharacterDraft = {
+    id: string;
+    name: string;
+    identity: string;
+    age: string;
+    occupation: string;
+    roleType: string;
+    personality: string;
+    appearanceDescription: string;
+    backgroundStory: string;
+    speechStyle: string;
+};
+export type DirectImportLocationDraft = {
+    id: string;
+    name: string;
+    defaultTime: string;
+    atmosphere: string;
+    spacePurpose: string;
+};
+export type DirectImportBlockDraft = {
+    id: string;
+    blockType: "action" | "dialogue" | "narration" | "transition";
+    characterId: string;
+    characterName: string;
+    content: string;
+    startLine: number;
+    endLine: number;
+    needsReview: boolean;
+    sourceMethod: string;
+};
+export type DirectImportSceneDraft = {
+    id: string;
+    sceneCode: string;
+    title: string;
+    locationId: string;
+    locationName: string;
+    interiorExterior: "interior" | "exterior" | "mixed";
+    timeDescription: string;
+    actionSummary: string;
+    startLine: number;
+    endLine: number;
+    needsReview: boolean;
+    sourceMethod: string;
+    characterIds: string[];
+    blocks: DirectImportBlockDraft[];
+};
+export type DirectImportEpisodeDraft = {
+    id: string;
+    episodeNumber: number;
+    title: string;
+    summary: string;
+    startLine: number;
+    endLine: number;
+    sceneCount: number;
+    blockCount: number;
+    reviewCount: number;
+    needsAiReview: boolean;
+    sourceMethod: string;
+    scenes: DirectImportSceneDraft[];
+};
+export type DirectImportHeaderMeta = {
+    title: string;
+    logline: string;
+    synopsis: string;
+    genre: string;
+    narrativeStyle: string;
+};
+export type DirectImportCoverageStats = {
+    totalLines: number;
+    nonEmptyLines: number;
+    classifiedLines: number;
+    reviewLines: number;
+    episodeCount: number;
+    sceneCount: number;
+    blockCount: number;
+    characterCount: number;
+    locationCount: number;
+    coverageRate: number;
+};
+export type DirectImportPreview = {
+    documentId: string;
+    projectId: string;
+    fileName: string;
+    importMode: "direct";
+    status: "ready" | "confirmed" | "none";
+    revision: number;
+    sourceRevision: number;
+    warning: string;
+    header: DirectImportHeaderMeta;
+    stats: DirectImportCoverageStats;
+    characters: DirectImportCharacterDraft[];
+    locations: DirectImportLocationDraft[];
+    episodes: DirectImportEpisodeDraft[];
+    confirmedAt: string | null;
+};
+export type DirectImportAiRecognizeQuote = {
+    revision: number;
+    episodeCount: number;
+    lineCount: number;
+    model: string;
+    billingConfiguration?: TextBillingConfiguration;
+    costEstimate?: TokenCostEstimate;
+};
+export type DirectImportAiRecognizeResponse = {
+    preview: DirectImportPreview;
+    tokenUsage?: TokenUsageSummary;
+    updatedEpisodes: number;
+};
+export type DirectImportAiEnrichQuote = {
+    revision: number;
+    episodeCount: number;
+    characterCount: number;
+    locationCount: number;
+    model: string;
+    billingConfiguration?: TextBillingConfiguration;
+    costEstimate?: TokenCostEstimate;
+};
+export type DirectImportAiEnrichResponse = {
+    preview: DirectImportPreview;
+    tokenUsage?: TokenUsageSummary;
+};
+export type DirectImportConfirmResult = {
+    projectRevision: number;
+    stage: ScriptStage;
+    completionRate: number;
+    episodeCount: number;
+    sceneCount: number;
+    blockCount: number;
+    characterCount: number;
+    locationCount: number;
+    directImportRevision: number;
+};
 
 /** 原文定位请求，偏移为规范化正文 UTF-16 起点含、终点不含；key 变化时重新定位。 */
 export type ScriptSourceFocus = { start: number; end: number; key: string };

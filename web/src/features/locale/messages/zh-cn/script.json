@@ -946,5 +946,12 @@
     "quickEditBlock": "微调",
     "blockSavedInline": "已更新正文块",
     "askAiForScene": "AI 优化",
-    "targetDurationCountSeconds": "目标时长 {value0} 秒"
+    "targetDurationCountSeconds": "目标时长 {value0} 秒",
+    "directImportGroup": "剧本直导",
+    "directImportPreview": "直导预览",
+    "scriptImportMode": "导入方式",
+    "directImportModeLabel": "免改编直导（推荐：最大程度原样识别）",
+    "adaptImportModeLabel": "原文校对 / 改编（走知识库与改编流程）",
+    "directImportUploadHint": "上传后先用免费规则引擎按分集、场次、动作、对白、旁白、转场进行原样识别并生成「直导预览」；不改编剧情，核对后一键写入正式剧本。",
+    "directImportUploadedParsingPreview": "剧本已上传，正在生成免改编直导预览"
 }

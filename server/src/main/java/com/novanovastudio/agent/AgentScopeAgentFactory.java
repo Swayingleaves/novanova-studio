@@ -137,6 +137,54 @@ public class AgentScopeAgentFactory {
     }
 
     /**
+     * 创建剧本免改编直导的行级结构标注Agent，仅返回批内行号范围与结构标签，严禁改写或转抄正文。
+     *
+     * @param model Model 用户选择的文本模型
+     * @return ReActAgent 剧本行级结构标注Agent
+     */
+    public ReActAgent scriptDirectImportTagAgent(Model model) {
+        String prompt = """
+                你是专业剧本结构标注助手。你的唯一任务是对输入的剧本行列表进行逐行结构分类，**严禁改写、润色、删减或重抄正文**。
+                输入格式为 {"lines":[{"lineNo":1,"text":"..."}]}，lineNo 是批内从 1 开始连续递增的整数。
+                你必须返回 segments 数组，每个元素包含：
+                - startLine / endLine：批内行号（1起，包含首尾），必须覆盖所有非空剧本行，不得跳过或编造行号；
+                - kind：仅允许 episode（分集标题）、scene（场次标题）、action（动作/舞台描写）、dialogue（对白）、narration（无角色旁白/解说）、transition（转场/黑场/闪回/字幕卡）、meta（出场人物/纯场次说明等元数据）；
+                - title：仅 episode/scene 填写简短标题，其余留空；
+                - interiorExterior：仅 scene 填写 interior / exterior / mixed，其余留空；
+                - timeDescription：仅 scene 填写时间（如 日、夜、黄昏），其余留空；
+                - locationName：仅 scene 填写地点名称，其余留空；
+                - speaker：仅 dialogue 填写说话人姓名（不包含括号情绪或OS/VO标记），其余留空。
+                分类规则：
+                1. 带角色名的 OS / VO / 画外音 / 电话台词（如「林知夏（OS）：……」）必须标为 dialogue，speaker 填「林知夏」，以便下游配音保留说话人；
+                2. 没有具体说话人的「旁白：……」「画外音：……」标为 narration，speaker 留空；
+                3. 「【本集结束】」「[本集完]」「剧名：…」「集数：…」「本集标题：…」「出场人物：…」等边界/元信息行标为 meta；
+                4. 同一角色连续跨行的对白可合并为一个 dialogue 片段，但不要跨越场次或说话人；
+                5. 绝不输出任何正文内容字段，服务端会按行号直接从原稿逐字切片。
+                """;
+        return build("script-direct-import-tag-agent", prompt, model,
+                "只能返回 ScriptDirectImportDtos.AiTagResult 结构化结果，不得调用工具、不得解释或输出额外文本。", false);
+    }
+
+    /**
+     * 创建剧本直导设定补全Agent，仅基于已解析的剧本摘要补全概览、人物与地点描述及分集摘要，绝不改动正文。
+     *
+     * @param model Model 用户选择的文本模型
+     * @return ReActAgent 剧本设定补全Agent
+     */
+    public ReActAgent scriptDirectImportEnrichAgent(Model model) {
+        String prompt = """
+                你是专业剧本资料整理助手。请严格基于输入的已解析剧本摘要，补全故事概览、人物/地点文字设定及每集简短摘要。
+                核心规则：
+                1. 所有引用必须逐字使用输入给出的批内短序号（人物 c1..cN，地点 l1..lN，分集 ep1..epN），禁止编造或输出数据库 UUID；
+                2. 只提炼输入剧本中能核实的信息，不要凭空编造未出现的关键设定或情节；没有依据的字段留空字符串；
+                3. 不得修改或重写任何剧本文本；
+                4. 仅返回结构化结果，字段保持简明中文、可直接用于剧本工作台和漫剧下游。
+                """;
+        return build("script-direct-import-enrich-agent", prompt, model,
+                "只能返回 ScriptDirectImportDtos.AiEnrichOutput 结构化结果，不得调用工具、不得解释或输出额外文本。", false);
+    }
+
+    /**
      * 创建视频技能工作流对话Agent，负责多轮理解意图并起草阶段提示词。
      *
      * @param model Model 用户明确选择的文本模型

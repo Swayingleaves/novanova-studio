@@ -553,6 +553,42 @@ public class ScriptService {
     }
 
     /**
+     * 将免改编直导的正式剧本快照事务性写入项目；若项目已有正式分集或人物，先自动留检查点版本。
+     *
+     * @param userId Long 项目所属用户标识
+     * @param projectId String 剧本项目标识
+     * @param snapshot ProjectSnapshot 待写入的正式剧本快照
+     * @param checkpointName String 写前检查点名称
+     * @return Mono&lt;MutationResult&gt; 最新项目修订、阶段与完成度
+     */
+    public Mono<ScriptDtos.MutationResult> applyDirectImportSnapshot(Long userId, String projectId,
+                                                                     ScriptDtos.ProjectSnapshot snapshot,
+                                                                     String checkpointName) {
+        return requireProject(userId, projectId).flatMap(existing -> {
+            long currentRevision = existing.revision();
+            validateSnapshot(projectId, snapshot);
+            Mono<Void> maybeCheckpoint = repository.listEpisodes(projectId).hasElements()
+                    .flatMap(hasEpisodes -> hasEpisodes
+                            ? createCheckpointVersion(projectId, currentRevision, userId, checkpointName, "剧本免改编直导覆盖写入前")
+                            : Mono.empty());
+            Mono<Void> apply = repository.updateOverview(userId, projectId, currentRevision, snapshot.project().overview())
+                    .flatMap(this::requireRevisionAdvanced).then()
+                    .then(repository.clearProjectContent(projectId))
+                    .then(repository.replaceCharacters(projectId, snapshot.project().characters(), snapshot.project().characterRelations()))
+                    .then(repository.replaceWorld(projectId, snapshot.project().worldSetting(), snapshot.project().worldItems(), snapshot.project().locations()))
+                    .thenMany(Flux.fromIterable(snapshot.episodeDetails()).concatMap(detail -> repository.replaceEpisode(projectId, detail))).then()
+                    .then(repository.replaceOutline(projectId, snapshot.project().outlineSections(), snapshot.project().storyEvents()));
+            return requireSnapshotStableIdsAvailable(projectId, snapshot)
+                    .then(maybeCheckpoint)
+                    .then(transactionalOperator.transactional(apply.then(recalculateProgress(userId, projectId))))
+                    .flatMap(result -> existing.productionStartedAt() != null
+                            ? comicDramaImpactService.markUpstreamChanges(projectId, "directImport",
+                                    List.of(projectId), "剧本免改编直导更新正式剧本").thenReturn(result)
+                            : Mono.just(result));
+        });
+    }
+
+    /**
      * 查询进入漫剧创作前的生产准备度。
      *
      * @param projectId 剧本项目标识
@@ -1724,18 +1760,20 @@ public class ScriptService {
         Mono<List<ScriptDtos.Location>> locations = repository.listLocations(projectId).collectList();
         Mono<List<ScriptDtos.EpisodeSummary>> episodes = repository.listEpisodes(projectId).collectList();
         // 空串表示该项目不是由导入原文创建的，前端据此直接显示空状态而不再请求原文接口。
-        Mono<String> sourceType = scriptSourceRepository.findSourceTypeByProject(userId, projectId).defaultIfEmpty("");
-        return Mono.zip(project, Mono.zip(outlines, events, characters, relations), Mono.zip(world, worldItems, locations, episodes), sourceType)
+        Mono<ScriptSourceRepository.SourceMeta> sourceMeta = scriptSourceRepository.findSourceMetaByProject(userId, projectId)
+                .defaultIfEmpty(new ScriptSourceRepository.SourceMeta("", ""));
+        return Mono.zip(project, Mono.zip(outlines, events, characters, relations), Mono.zip(world, worldItems, locations, episodes), sourceMeta)
                 .flatMap(tuple -> {
                     ScriptRepository.ProjectRecord record = tuple.getT1();
                     var story = tuple.getT2();
                     var setting = tuple.getT3();
+                    ScriptSourceRepository.SourceMeta meta = tuple.getT4();
                     // 封面在响应前现签，数据库仍保留创建时写入的原始地址。
                     return mediaAccessService.signUrl(text(record.coverUrl()), MediaAccessService.Purpose.PREVIEW)
-                            .map(coverUrl -> new ScriptDtos.ProjectDetail(record.id(), tuple.getT4(), record.overview(), story.getT1(), story.getT2(),
+                            .map(coverUrl -> new ScriptDtos.ProjectDetail(record.id(), meta.sourceType(), record.overview(), story.getT1(), story.getT2(),
                                     story.getT3(), story.getT4(), setting.getT1(), setting.getT2(), setting.getT3(), setting.getT4(),
                                     record.stage(), record.completionRate(), record.productionStartedAt() != null, record.revision(),
-                                    record.createdAt(), record.updatedAt(), coverUrl));
+                                    record.createdAt(), record.updatedAt(), coverUrl, meta.importMode()));
                 });
     }
 

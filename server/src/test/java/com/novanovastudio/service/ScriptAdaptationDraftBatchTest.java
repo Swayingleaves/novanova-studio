@@ -83,6 +83,8 @@ class ScriptAdaptationDraftBatchTest {
                 Validation.buildDefaultValidatorFactory().getValidator(), comicDramaImpactService, novelAdaptationRepository,
                 scriptSourceRepository, com.novanovastudio.MediaAccessTestSupport.echo(), storageBillingService);
         lenient().when(scriptSourceRepository.findSourceTypeByProject(anyLong(), anyString())).thenReturn(Mono.just(""));
+        lenient().when(scriptSourceRepository.findSourceMetaByProject(anyLong(), anyString()))
+                .thenReturn(Mono.just(new ScriptSourceRepository.SourceMeta("", "")));
         when(currentUserProvider.currentUserId()).thenReturn(Mono.just(8L));
         when(transactionManager.getReactiveTransaction(any())).thenReturn(Mono.just(transaction));
         lenient().when(transactionManager.commit(transaction)).thenReturn(Mono.empty());

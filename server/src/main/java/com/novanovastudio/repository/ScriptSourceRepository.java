@@ -23,7 +23,20 @@ public class ScriptSourceRepository {
     /** 原文记录。 */
     public record Document(String id, String projectId, long userId, String sourceType, String fileName,
                            String fileExtension, String textEncoding, String storageConfigId, String objectKey,
-                           String fileSha256, long revision, Long confirmedRevision, String status, String warning) { }
+                           String fileSha256, long revision, Long confirmedRevision, String status, String warning,
+                           String importMode, String directImportStatus, long directImportRevision,
+                           java.time.OffsetDateTime directImportConfirmedAt) {
+        /** 兼容不含直导字段的既有构造调用。 */
+        public Document(String id, String projectId, long userId, String sourceType, String fileName,
+                        String fileExtension, String textEncoding, String storageConfigId, String objectKey,
+                        String fileSha256, long revision, Long confirmedRevision, String status, String warning) {
+            this(id, projectId, userId, sourceType, fileName, fileExtension, textEncoding, storageConfigId, objectKey,
+                    fileSha256, revision, confirmedRevision, status, warning, "adapt", "none", 0L, null);
+        }
+    }
+
+    /** 项目原文元信息：用于项目详情按类型与模式切换工作台导航。 */
+    public record SourceMeta(String sourceType, String importMode) { }
 
     /**
      * 查询同一客户端请求的导入记录。
@@ -91,6 +104,23 @@ public class ScriptSourceRepository {
     }
 
     /**
+     * 读取项目原文类型与导入模式，供项目详情切换小说改编或免改编直导导航。
+     * @param userId long 用户标识
+     * @param projectId String 项目标识
+     * @return Mono<SourceMeta> 原文类型与导入模式
+     */
+    public Mono<SourceMeta> findSourceMetaByProject(long userId, String projectId) {
+        return databaseClient.sql("SELECT source_type, import_mode FROM script_source_documents WHERE user_id=:userId AND project_id=:projectId")
+                .bind("userId", userId).bind("projectId", projectId)
+                .map((row, metadata) -> {
+                    String sourceType = row.get("source_type", String.class);
+                    String importMode = row.get("import_mode", String.class);
+                    return new SourceMeta(sourceType == null ? "" : sourceType,
+                            importMode == null || importMode.isBlank() ? "adapt" : importMode);
+                }).one();
+    }
+
+    /**
      * 按任务标识读取原文。
      * @param taskId String 任务标识
      * @return Mono<Document> 原文记录
@@ -110,9 +140,12 @@ public class ScriptSourceRepository {
      * @return Mono<Void> 写入结果
      */
     public Mono<Void> create(Document document, String clientRequestId, String sha256, long bytes, String taskId) {
-        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("INSERT INTO script_source_documents(id,project_id,user_id,client_request_id,source_type,file_name,file_extension,text_encoding,storage_config_id,object_key,file_sha256,file_bytes) VALUES (:id,:projectId,:userId,:requestId,:sourceType,:fileName,:extension,:encoding,:storageId,:objectKey,:sha256,:bytes)")
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("INSERT INTO script_source_documents(id,project_id,user_id,client_request_id,source_type,import_mode,direct_import_status,file_name,file_extension,text_encoding,storage_config_id,object_key,file_sha256,file_bytes) VALUES (:id,:projectId,:userId,:requestId,:sourceType,:importMode,:directImportStatus,:fileName,:extension,:encoding,:storageId,:objectKey,:sha256,:bytes)")
                 .bind("id", document.id()).bind("projectId", document.projectId()).bind("userId", document.userId())
-                .bind("requestId", clientRequestId).bind("sourceType", document.sourceType()).bind("fileName", document.fileName())
+                .bind("requestId", clientRequestId).bind("sourceType", document.sourceType())
+                .bind("importMode", document.importMode() == null ? "adapt" : document.importMode())
+                .bind("directImportStatus", document.directImportStatus() == null ? "none" : document.directImportStatus())
+                .bind("fileName", document.fileName())
                 .bind("extension", document.fileExtension())
                 .bind("storageId", document.storageConfigId()).bind("objectKey", document.objectKey())
                 .bind("sha256", sha256).bind("bytes", bytes);
@@ -194,7 +227,9 @@ public class ScriptSourceRepository {
                         document.projectId(), document.id(), row.get("id", String.class), row.get("status", String.class),
                         row.get("stage", String.class), row.get("processed_sections", Integer.class), row.get("total_sections", Integer.class),
                         row.get("error_message", String.class), document.warning(), document.fileName(),
-                        document.textEncoding(), document.revision(), document.confirmedRevision())).one();
+                        document.textEncoding(), document.revision(), document.confirmedRevision(),
+                        document.importMode() == null ? "adapt" : document.importMode(),
+                        document.directImportStatus() == null ? "none" : document.directImportStatus())).one();
     }
 
     /**
@@ -571,10 +606,18 @@ public class ScriptSourceRepository {
      * @return Document 原文记录
      */
     private Document mapDocument(io.r2dbc.spi.Row row) {
+        String importMode = row.get("import_mode", String.class);
+        String directStatus = row.get("direct_import_status", String.class);
+        Long directRevision = row.get("direct_import_revision", Long.class);
         return new Document(row.get("id", String.class), row.get("project_id", String.class), row.get("user_id", Long.class),
                 row.get("source_type", String.class), row.get("file_name", String.class), row.get("file_extension", String.class),
                 row.get("text_encoding", String.class), row.get("storage_config_id", String.class), row.get("object_key", String.class),
-                row.get("file_sha256", String.class), row.get("revision", Long.class), row.get("confirmed_revision", Long.class), row.get("status", String.class), row.get("warning", String.class));
+                row.get("file_sha256", String.class), row.get("revision", Long.class), row.get("confirmed_revision", Long.class),
+                row.get("status", String.class), row.get("warning", String.class),
+                importMode == null || importMode.isBlank() ? "adapt" : importMode,
+                directStatus == null || directStatus.isBlank() ? "none" : directStatus,
+                directRevision == null ? 0L : directRevision,
+                row.get("direct_import_confirmed_at", java.time.OffsetDateTime.class));
     }
 
     /**

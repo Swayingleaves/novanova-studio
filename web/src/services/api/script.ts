@@ -7,6 +7,12 @@ import { serverGet, serverPost, serverUpload } from "./server";
 import type {
     AnalysisReport,
     CharacterRelation,
+    DirectImportAiEnrichQuote,
+    DirectImportAiEnrichResponse,
+    DirectImportAiRecognizeQuote,
+    DirectImportAiRecognizeResponse,
+    DirectImportConfirmResult,
+    DirectImportPreview,
     EpisodeBodiesJob,
     EpisodeBodiesMode,
     EpisodeBodiesQuote,
@@ -29,6 +35,7 @@ import type {
     ScriptProjectList,
     ScriptSourceDetectChaptersQuote,
     ScriptSourceFileEncoding,
+    ScriptSourceImportMode,
     ScriptSourceImportStatus,
     ScriptSourceSectionDetail,
     ScriptSourceTree,
@@ -254,10 +261,11 @@ export function enterComicDrama(projectId: string, expectedRevision: number) {
 
 const SOURCE_PATH = `${SCRIPT_PATH}/source`;
 
-export function uploadScriptSource(input: { file: File; sourceType: ScriptSourceType; contentType: ScriptContentType; title: string; encoding?: ScriptSourceFileEncoding; clientRequestId: string }) {
+export function uploadScriptSource(input: { file: File; sourceType: ScriptSourceType; importMode?: ScriptSourceImportMode; contentType: ScriptContentType; title: string; encoding?: ScriptSourceFileEncoding; clientRequestId: string }) {
     const formData = new FormData();
     formData.set("file", input.file, input.file.name);
     formData.set("sourceType", input.sourceType);
+    if (input.importMode) formData.set("importMode", input.importMode);
     formData.set("contentType", input.contentType);
     formData.set("title", input.title);
     if (input.encoding) formData.set("encoding", input.encoding);
@@ -303,6 +311,42 @@ export function quoteScriptSourceDetectChapters(projectId: string, expectedRevis
 
 export function detectScriptSourceChapters(projectId: string, expectedRevision: number, model: string) {
     return serverPost<{ revision: number; confirmedRevision: number | null; chapterCount: number; warning: string; tokenUsage?: TokenUsageSummary }>(`${SOURCE_PATH}/detectChapters`, { projectId, expectedRevision, model });
+}
+
+// ---- 剧本免改编直导 ----
+
+const DIRECT_IMPORT_PATH = `${SCRIPT_PATH}/directImport`;
+
+export function getDirectImportPreview(projectId: string) {
+    return serverPost<DirectImportPreview>(`${DIRECT_IMPORT_PATH}/getPreview`, { projectId });
+}
+
+export function reparseDirectImport(projectId: string, expectedRevision: number) {
+    return serverPost<DirectImportPreview>(`${DIRECT_IMPORT_PATH}/reparse`, { projectId, expectedRevision });
+}
+
+export function saveDirectImportPreview(projectId: string, expectedRevision: number, preview: DirectImportPreview) {
+    return serverPost<DirectImportPreview>(`${DIRECT_IMPORT_PATH}/savePreview`, { projectId, expectedRevision, preview });
+}
+
+export function quoteDirectImportAiRecognize(input: { projectId: string; expectedRevision: number; episodeIds: string[]; model: string }) {
+    return serverPost<DirectImportAiRecognizeQuote>(`${DIRECT_IMPORT_PATH}/quoteAiRecognize`, input);
+}
+
+export function runDirectImportAiRecognize(input: { projectId: string; expectedRevision: number; episodeIds: string[]; model: string }) {
+    return serverPost<DirectImportAiRecognizeResponse>(`${DIRECT_IMPORT_PATH}/aiRecognize`, input);
+}
+
+export function quoteDirectImportAiEnrich(input: { projectId: string; expectedRevision: number; model: string }) {
+    return serverPost<DirectImportAiEnrichQuote>(`${DIRECT_IMPORT_PATH}/quoteAiEnrich`, input);
+}
+
+export function runDirectImportAiEnrich(input: { projectId: string; expectedRevision: number; model: string }) {
+    return serverPost<DirectImportAiEnrichResponse>(`${DIRECT_IMPORT_PATH}/aiEnrich`, input);
+}
+
+export function confirmDirectImport(projectId: string, expectedRevision: number) {
+    return serverPost<DirectImportConfirmResult>(`${DIRECT_IMPORT_PATH}/confirm`, { projectId, expectedRevision });
 }
 
 const STORY_BIBLE_PATH = `${SCRIPT_PATH}/storyBible`;

@@ -946,5 +946,12 @@
     "quickEditBlock": "Edit",
     "blockSavedInline": "Text block updated",
     "askAiForScene": "Ask AI",
-    "targetDurationCountSeconds": "Target duration: {value0}s"
+    "targetDurationCountSeconds": "Target duration: {value0}s",
+    "directImportGroup": "Direct Import",
+    "directImportPreview": "Import Preview",
+    "scriptImportMode": "Import mode",
+    "directImportModeLabel": "Direct import (recommended: preserve original script)",
+    "adaptImportModeLabel": "Source review / adaptation (Story Bible & adapt flow)",
+    "directImportUploadHint": "Runs a free deterministic parser to preserve episodes, scenes, action, dialogue, narration, and transitions into a review preview without rewriting.",
+    "directImportUploadedParsingPreview": "Script uploaded. Generating direct import preview."
 }

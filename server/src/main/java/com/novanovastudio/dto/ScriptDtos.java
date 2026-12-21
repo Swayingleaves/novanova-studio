@@ -164,14 +164,31 @@ public final class ScriptDtos {
                                 @NotNull @Size(max = 500) List<@Valid Scene> scenes) {
     }
 
-    /** 项目基础详情，不包含分集正文。sourceType 为空表示该项目不是由导入原文创建的。coverUrl 为空表示未设置封面。 */
+    /** 项目基础详情，不包含分集正文。sourceType 为空表示该项目不是由导入原文创建的。importMode 为 adapt 或 direct。coverUrl 为空表示未设置封面。 */
     public record ProjectDetail(String id, String sourceType, ProjectOverview overview, List<OutlineSection> outlineSections,
                                 List<StoryEvent> storyEvents, List<Character> characters,
                                 List<CharacterRelation> characterRelations, WorldSetting worldSetting,
                                 List<WorldItem> worldItems, List<Location> locations,
                                 List<EpisodeSummary> episodes, String stage, int completionRate,
                                 boolean productionStarted, long revision, OffsetDateTime createdAt,
-                                OffsetDateTime updatedAt, String coverUrl) {
+                                OffsetDateTime updatedAt, String coverUrl, String importMode) {
+        /** 显式声明规范构造器供 Fastjson2 反序列化历史快照。 */
+        @com.alibaba.fastjson2.annotation.JSONCreator
+        public ProjectDetail {
+        }
+
+        /** 兼容不包含 importMode 的既有构造调用。 */
+        public ProjectDetail(String id, String sourceType, ProjectOverview overview, List<OutlineSection> outlineSections,
+                             List<StoryEvent> storyEvents, List<Character> characters,
+                             List<CharacterRelation> characterRelations, WorldSetting worldSetting,
+                             List<WorldItem> worldItems, List<Location> locations,
+                             List<EpisodeSummary> episodes, String stage, int completionRate,
+                             boolean productionStarted, long revision, OffsetDateTime createdAt,
+                             OffsetDateTime updatedAt, String coverUrl) {
+            this(id, sourceType, overview, outlineSections, storyEvents, characters, characterRelations, worldSetting,
+                    worldItems, locations, episodes, stage, completionRate, productionStarted, revision, createdAt,
+                    updatedAt, coverUrl, "");
+        }
     }
 
     /** 用于版本保存与恢复的完整项目快照。 */
