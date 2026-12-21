@@ -10,22 +10,27 @@ import type { HomepageCreationTarget } from "@/features/homepage/lib/homepage-na
 import { useTranslation } from "@/features/locale/use-translation";
 import { FantasticShow } from "@/features/shared-work/components/fantastic-show";
 import { useSiteSettingsStore } from "@/features/site-settings/stores/use-site-settings-store";
+import {
+    buildGreetingSegments,
+    defaultGreetingSpansForText,
+    getGreetingFontPreset,
+} from "@/features/site-settings/lib/homepage-greeting";
 import { useSpaceBrand } from "@/features/team/use-space-brand";
 
-const nanaFont = { fontFamily: '"Nana Fredoka", "Novanova Bricolage", sans-serif' } as const;
-
-function renderGreeting(text: string) {
-    const start = text.toLowerCase().indexOf("nana");
-    if (start < 0) return text;
-    return (
-        <>
-            {text.slice(0, start)}
-            <span style={nanaFont} className="inline-block px-[0.04em] align-baseline text-[1.12em] leading-none font-medium">
-                {text.slice(start, start + 4)}
+function renderGreeting(text: string, spans: ReturnType<typeof defaultGreetingSpansForText>) {
+    return buildGreetingSegments(text, spans).map((segment, index) => {
+        if (segment.fontKey === "default") return <span key={index}>{segment.text}</span>;
+        const preset = getGreetingFontPreset(segment.fontKey);
+        return (
+            <span
+                key={index}
+                style={preset.fontFamily ? { fontFamily: preset.fontFamily } : undefined}
+                className={preset.className}
+            >
+                {segment.text}
             </span>
-            {text.slice(start + 4)}
-        </>
-    );
+        );
+    });
 }
 
 export default function IndexPage() {
@@ -39,6 +44,12 @@ export default function IndexPage() {
     const footerBrandText = brand.isTeam ? brand.name : siteSettings.footerBrandText.trim();
     const footerCopyrightText = siteSettings.footerCopyrightText.trim();
     const icpRecordNumber = siteSettings.icpRecordNumber?.trim() || "";
+    const customGreetingText = siteSettings.homepageGreetingText?.trim() || "";
+    const greetingText = customGreetingText || translate("page.greeting");
+    const greetingSpans = customGreetingText
+        ? siteSettings.homepageGreetingSpans
+        : defaultGreetingSpansForText(greetingText);
+    const showGreetingLogo = siteSettings.homepageGreetingShowLogo;
 
     useEffect(() => {
         void useSiteSettingsStore.getState().refresh();
@@ -49,8 +60,10 @@ export default function IndexPage() {
             <div className="mx-auto w-full max-w-[1480px] px-4 pb-10 pt-16 md:px-8">
                 <div className="mx-auto w-full max-w-[860px]">
                     <h1 className="flex flex-wrap items-center justify-center gap-3 text-center text-[clamp(28px,3vw,40px)] font-medium tracking-tight text-[var(--studio-ink)]">
-                        <img src={brand.logoUrl} alt="" aria-hidden="true" className="size-10 shrink-0 object-contain sm:size-12" />
-                        <span>{renderGreeting(translate("page.greeting"))}</span>
+                        {showGreetingLogo ? (
+                            <img src={brand.logoUrl} alt="" aria-hidden="true" className="size-10 shrink-0 object-contain sm:size-12" />
+                        ) : null}
+                        <span>{renderGreeting(greetingText, greetingSpans)}</span>
                     </h1>
                     {teamIntroduction ? <p className="mx-auto mt-3 max-w-xl wrap-anywhere whitespace-pre-wrap text-center text-sm leading-6 text-[var(--studio-muted)]">{teamIntroduction}</p> : null}
                     <div className="mt-5 flex justify-center" role="group" aria-label={translate("page.creationEntry")}>

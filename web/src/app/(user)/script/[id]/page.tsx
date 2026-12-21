@@ -12,11 +12,13 @@ import { App, Alert, Button, Drawer, Progress, Spin, Tag } from "antd";
 import { ArrowLeft, Bot, BookOpenText, CheckCircle2, ChevronDown, ChevronRight, CircleAlert, FileClock, FileText, Globe2, Library, ListTree, Plus, Save, ScrollText, Sparkles, Users } from "lucide-react";
 
 import { enterComicDrama, getScriptProductionReadiness } from "@/services/api/script";
+import { initializeComicDramaProject } from "@/services/api/comic-drama";
 import { ScriptAiPanel } from "@/features/script/components/script-ai-panel";
 import { ScriptSectionEditor } from "@/features/script/components/section-editors";
 import { ScriptEpisodeReader } from "@/features/script/components/script-episode-reader";
 import { ScriptOutlineWorkspace } from "@/features/script/components/script-outline-workspace";
 import { ScriptSourcePanel } from "@/features/script/components/script-source-panel";
+import { ScriptDirectImportPanel } from "@/features/script/components/script-direct-import-panel";
 import { StoryBiblePanel } from "@/features/script/components/story-bible-panel";
 import { NovelAdaptationPanel } from "@/features/script/components/novel-adaptation-panel";
 import { createScriptScene } from "@/features/script/lib/script-episode-editing";
@@ -25,8 +27,8 @@ import type { ScriptSourceFocus, ScriptWorkspaceSection } from "@/features/scrip
 import { useResizableRightPanel } from "@/shared/hooks/use-resizable-right-panel";
 import styles from "./script-directory.module.css";
 
-/** 左侧目录的一级分组：剧本创作入口与小说素材入口分开。 */
-const getNavigationGroups = (translate = translateMessage): Array<{ label: string; items: Array<{ key: ScriptWorkspaceSection; label: string; icon: typeof BookOpenText }> }> => ([
+/** 左侧目录的一级分组：免改编直导项目切换为「直导预览 + 原文」，其余项目保持「小说」分组。 */
+const getNavigationGroups = (translate = translateMessage, importMode: string = ""): Array<{ label: string; items: Array<{ key: ScriptWorkspaceSection; label: string; icon: typeof BookOpenText }> }> => ([
     {
         label: translate("script.script"),
         items: [
@@ -38,14 +40,22 @@ const getNavigationGroups = (translate = translateMessage): Array<{ label: strin
             { key: "versions", label: translate("script.versionHistory"), icon: FileClock },
         ],
     },
-    {
-        label: translate("script.novel"),
-        items: [
-            { key: "source", label: translate("script.source"), icon: FileText },
-            { key: "storyBible", label: translate("script.storyBible"), icon: Library },
-            { key: "adaptation", label: translate("script.novelAdaptation_b946fb"), icon: Sparkles },
-        ],
-    },
+    importMode === "direct"
+        ? {
+            label: translate("script.directImportGroup"),
+            items: [
+                { key: "directImport", label: translate("script.directImportPreview"), icon: Sparkles },
+                { key: "source", label: translate("script.source"), icon: FileText },
+            ],
+        }
+        : {
+            label: translate("script.novel"),
+            items: [
+                { key: "source", label: translate("script.source"), icon: FileText },
+                { key: "storyBible", label: translate("script.storyBible"), icon: Library },
+                { key: "adaptation", label: translate("script.novelAdaptation_b946fb"), icon: Sparkles },
+            ],
+        },
 ]);
 
 /**
@@ -126,8 +136,10 @@ export default function ScriptWorkspacePage() {
         setSceneEditRequestId("");
         setExpandedEpisodeIds([]);
         setAssistantOpen(false);
-        /* 上传原文后带 source=1 进入，直接停在“原文”核对解析进度。 */
-        if (new URLSearchParams(window.location.search).get("source") === "1") setSection("source");
+        /* 上传直导剧本后带 directImport=1 进入，直接停在「直导预览」；其余带 source=1 停在「原文」。 */
+        const search = new URLSearchParams(window.location.search);
+        if (search.get("directImport") === "1") setSection("directImport");
+        else if (search.get("source") === "1") setSection("source");
         void loadProject(projectId).then(() => loadSupportingData()).catch(() => undefined);
     }, [loadProject, loadSupportingData, params.id, setAssistantOpen]);
     /**
@@ -276,6 +288,11 @@ export default function ScriptWorkspacePage() {
                     setEntering(true);
                     try {
                         await enterComicDrama(projectId, latestProject.revision);
+                        // 确保下游漫剧项目与生产设置已初始化（服务端幂等），避免跳转后 getWorkspace 返回 404。
+                        await initializeComicDramaProject({
+                            scriptProjectId: projectId,
+                            projectType: latestProject.overview.contentType,
+                        });
                         router.push(`/comic-drama?scriptProjectId=${encodeURIComponent(projectId)}`);
                     } catch (requestError) {
                         message.error(requestError instanceof Error ? requestError.message : translate("script.couldNotOpenComicDrama"));
@@ -350,7 +367,7 @@ export default function ScriptWorkspacePage() {
                         <span className="absolute left-1/2 top-1/2 h-12 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--studio-muted)] opacity-0 transition-opacity group-hover:opacity-60 group-focus-visible:opacity-80 group-active:opacity-100" />
                     </button>
                 </aside>
-                {section === "episodes" ? <ScriptEpisodeReader selectedEpisodeId={selectedEpisodeId} selectedSceneId={selectedSceneId} sceneEditRequestId={sceneEditRequestId} onSceneEditRequestHandled={() => setSceneEditRequestId("")} onSelectEpisode={selectEpisode} onSelectScene={selectScene} onOpenAiGeneration={() => setAssistantOpen(true)} /> : section === "outline" ? <ScriptOutlineWorkspace key={project.id} onOpenAiGeneration={() => setAssistantOpen(true)} /> : section === "source" ? <ScriptSourcePanel focus={sourceFocus} /> : section === "storyBible" ? <StoryBiblePanel onOpenSource={(start, end) => { setSourceFocus({ start, end, key: nanoid() }); setSection("source"); }} /> : section === "adaptation" ? <NovelAdaptationPanel onOpenStoryBible={() => setSection("storyBible")} /> : <>
+                {section === "episodes" ? <ScriptEpisodeReader selectedEpisodeId={selectedEpisodeId} selectedSceneId={selectedSceneId} sceneEditRequestId={sceneEditRequestId} onSceneEditRequestHandled={() => setSceneEditRequestId("")} onSelectEpisode={selectEpisode} onSelectScene={selectScene} onOpenAiGeneration={() => setAssistantOpen(true)} /> : section === "outline" ? <ScriptOutlineWorkspace key={project.id} onOpenAiGeneration={() => setAssistantOpen(true)} /> : section === "directImport" ? <ScriptDirectImportPanel onOpenEpisodes={() => applySection("episodes")} onOpenSource={() => applySection("source")} onOpenComicDrama={() => void openProduction()} /> : section === "source" ? <ScriptSourcePanel focus={sourceFocus} /> : section === "storyBible" ? <StoryBiblePanel onOpenSource={(start, end) => { setSourceFocus({ start, end, key: nanoid() }); setSection("source"); }} /> : section === "adaptation" ? <NovelAdaptationPanel onOpenStoryBible={() => setSection("storyBible")} /> : <>
                     <section className="min-h-0 overflow-y-auto p-4 sm:p-6"><div className="mx-auto max-w-5xl rounded-xl border border-[var(--studio-line)] bg-[var(--studio-panel-solid)] p-4 sm:p-6"><ScriptSectionEditor section={section} /></div></section>
                 </>}
                 {AI_PANEL_SECTIONS.includes(section) ? (
@@ -429,7 +446,7 @@ function Directory({ section, selectedEpisodeId, selectedSceneId, expandedEpisod
     };
     return (
         <nav aria-label={translate("script.scriptWorkspaceContents")}>
-            {getNavigationGroups(translate).map((group, groupIndex) => (
+            {getNavigationGroups(translate, project.importMode).map((group, groupIndex) => (
                 <div key={group.label} className={groupIndex ? "mt-5 border-t border-[var(--studio-line)] pt-4" : ""}>
                     <p className="px-3 text-xs font-medium uppercase tracking-wide text-[var(--studio-faint)]">{group.label}</p>
                     <div className="mt-2 space-y-1">

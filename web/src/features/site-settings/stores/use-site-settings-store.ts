@@ -3,6 +3,7 @@
 import { create } from "zustand";
 
 import { getSiteSettings, type FooterLinkGroup, type FooterLinkItem, type SiteSettings } from "@/services/api/site-settings";
+import { normalizeGreetingFontSpans } from "@/features/site-settings/lib/homepage-greeting";
 
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
     creditStoreUrl: null,
@@ -14,6 +15,9 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
     footerBrandText: "Novanova Studio",
     footerCopyrightText: "© 2026 All rights reserved",
     footerLinkGroups: [],
+    homepageGreetingText: null,
+    homepageGreetingShowLogo: true,
+    homepageGreetingSpans: [],
 };
 
 /** 规范化页脚自定义链接分组，去除首尾空白、将空白可选字段归一为 null 并过滤无效空项。 */
@@ -46,6 +50,7 @@ export function normalizeFooterLinkGroups(raw: unknown): FooterLinkGroup[] {
 
 /** 规范化站点配置字段，保留已保存的空字符串，避免把管理员显式清空的页脚文案还原成默认值。 */
 export function normalizeSiteSettings(raw: Partial<SiteSettings> | null | undefined): SiteSettings {
+    const greetingText = raw?.homepageGreetingText?.trim() || null;
     return {
         creditStoreUrl: raw?.creditStoreUrl?.trim() || null,
         brandName: raw?.brandName?.trim() || DEFAULT_SITE_SETTINGS.brandName,
@@ -56,6 +61,9 @@ export function normalizeSiteSettings(raw: Partial<SiteSettings> | null | undefi
         footerBrandText: typeof raw?.footerBrandText === "string" ? raw.footerBrandText.trim() : DEFAULT_SITE_SETTINGS.footerBrandText,
         footerCopyrightText: typeof raw?.footerCopyrightText === "string" ? raw.footerCopyrightText.trim() : DEFAULT_SITE_SETTINGS.footerCopyrightText,
         footerLinkGroups: normalizeFooterLinkGroups(raw?.footerLinkGroups),
+        homepageGreetingText: greetingText,
+        homepageGreetingShowLogo: typeof raw?.homepageGreetingShowLogo === "boolean" ? raw.homepageGreetingShowLogo : true,
+        homepageGreetingSpans: greetingText ? normalizeGreetingFontSpans(raw?.homepageGreetingSpans, greetingText.length) : [],
     };
 }
 

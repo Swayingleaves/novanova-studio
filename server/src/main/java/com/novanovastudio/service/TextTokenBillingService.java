@@ -56,6 +56,16 @@ public class TextTokenBillingService {
     }
 
     /**
+     * 判断文本模型在当前时刻是否存在正数 Token 计费单价。
+     *
+     * @param billing TextBillingConfiguration 模型 Token 计费配置
+     * @return boolean 当前是否按 Token 实时收费
+     */
+    public boolean hasPositiveRateNow(TextBillingConfiguration billing) {
+        return billing != null && billing.hasPositiveRateAt(clock.instant());
+    }
+
+    /**
      * 若模型在当前时段存在正数计费单价，则校验发起方钱包可用余额大于 0。
      *
      * @param userId        Long 用户 ID

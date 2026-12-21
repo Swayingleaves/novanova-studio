@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Source%20Available%20(No%20Resale)-orange.svg" alt="Source-Available License"></a>
   <img src="https://img.shields.io/badge/Java-21-orange.svg" alt="Java 21">
   <img src="https://img.shields.io/badge/Spring%20Boot-3.5-brightgreen.svg" alt="Spring Boot 3.5">
   <img src="https://img.shields.io/badge/Next.js-16-black.svg" alt="Next.js 16">
@@ -279,7 +279,7 @@ Once running, open `http://127.0.0.1:5554` (update default admin credentials, `A
 - 📖 **Documentation Portal**: [nanai.tv/docs/en](https://nanai.tv/docs/en) (MDX source in [`docs/`](docs/))
 - 🧩 **Engineering & API Docs**: [docs-api/](docs-api/)
 - 🧭 **Product Overview**: [PRODUCT.md](PRODUCT.md)
-- 📄 **License**: [MIT License](LICENSE)
+- 📄 **License**: [Source-Available License (MIT-based; allows internal modification & SaaS operation, prohibits resale of source/images, outsourcing & paid deployment)](LICENSE)
 - 🔗 **Community Links**: [Linux Do](https://linux.do/) · [AgentScope Java](https://java.agentscope.io/v2/en/intro.html)
 
 ---

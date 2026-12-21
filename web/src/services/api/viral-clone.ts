@@ -1,4 +1,5 @@
 import { serverGet, serverPost } from "./server";
+import { requestBrowserNotificationPermission } from "@/features/ai-task/lib/task-completion-notification";
 import type { ProductDetails } from "./ecommerce";
 import type { AudioStrategy, ViralCloneKey } from "@/features/viral-clone/modes";
 
@@ -76,6 +77,7 @@ export type ViralCloneQuote = {
     estimatedShots: number;
     totalCredits: number;
     videoMode: string;
+    analysisTokenBilled?: boolean;
 };
 
 export type AnalysisSummary = {
@@ -194,8 +196,10 @@ export const deleteViralClonePersona = (personaId: string, version: number) =>
 export const quoteViralCloneJob = (input: ViralCloneInput) =>
     serverPost<ViralCloneQuote>("/viralClone/quoteJob", input);
 
-export const createViralCloneJob = (requestId: string, input: ViralCloneInput) =>
-    serverPost<ViralCloneJobDetail>("/viralClone/createJob", { requestId, input });
+export const createViralCloneJob = (requestId: string, input: ViralCloneInput) => {
+    void requestBrowserNotificationPermission({ automatic: true });
+    return serverPost<ViralCloneJobDetail>("/viralClone/createJob", { requestId, input });
+};
 
 export const listViralCloneJobs = (toolKey = "", status = "", page = 1) =>
     serverGet<ViralCloneJobPage>("/viralClone/listJobs?" + new URLSearchParams({ toolKey, status, page: String(page) }));
@@ -206,16 +210,25 @@ export const getViralCloneJob = (jobId: string) =>
 export const confirmViralCloneScript = (
     jobId: string,
     shots: Array<ShotScriptData & { shotIndex: number }>,
-) => serverPost<ViralCloneJobDetail>("/viralClone/confirmScript", { jobId, shots });
+) => {
+    void requestBrowserNotificationPermission({ automatic: true });
+    return serverPost<ViralCloneJobDetail>("/viralClone/confirmScript", { jobId, shots });
+};
 
-export const regenerateViralCloneShotFrame = (jobId: string, shotIndex: number, imagePrompt?: string) =>
-    serverPost<ViralCloneJobDetail>("/viralClone/regenerateShotFrame", { jobId, shotIndex, imagePrompt });
+export const regenerateViralCloneShotFrame = (jobId: string, shotIndex: number, imagePrompt?: string) => {
+    void requestBrowserNotificationPermission({ automatic: true });
+    return serverPost<ViralCloneJobDetail>("/viralClone/regenerateShotFrame", { jobId, shotIndex, imagePrompt });
+};
 
-export const confirmViralCloneFrames = (jobId: string) =>
-    serverPost<ViralCloneJobDetail>("/viralClone/confirmFrames", { jobId });
+export const confirmViralCloneFrames = (jobId: string) => {
+    void requestBrowserNotificationPermission({ automatic: true });
+    return serverPost<ViralCloneJobDetail>("/viralClone/confirmFrames", { jobId });
+};
 
-export const regenerateViralCloneShotVideo = (jobId: string, shotIndex: number, videoPrompt?: string) =>
-    serverPost<ViralCloneJobDetail>("/viralClone/regenerateShotVideo", { jobId, shotIndex, videoPrompt });
+export const regenerateViralCloneShotVideo = (jobId: string, shotIndex: number, videoPrompt?: string) => {
+    void requestBrowserNotificationPermission({ automatic: true });
+    return serverPost<ViralCloneJobDetail>("/viralClone/regenerateShotVideo", { jobId, shotIndex, videoPrompt });
+};
 
 export const recomposeViralCloneJob = (jobId: string, audioStrategy: AudioStrategy) =>
     serverPost<ViralCloneJobDetail>("/viralClone/recomposeJob", { jobId, audioStrategy });

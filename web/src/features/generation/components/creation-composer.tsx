@@ -7,11 +7,21 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { App, Button, Input, Modal, Popover, Segmented, Tooltip } from "antd";
 import type { TextAreaRef } from "antd/es/input/TextArea";
-import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowUp, Bot, Copy, LoaderCircle, Maximize2, Square, X } from "lucide-react";
 
 import type { CreationComposerProps, CreationStyleOption } from "@/features/generation/components/creation-workspace-types";
+import {
+    isComposerComponentEnabled,
+    orderedLeftComposerComponentKeys,
+    resolveEffectiveCreationMode,
+} from "@/features/generation/lib/creation-composer-config";
 import type { CreationMode } from "@/features/generation/lib/creation-mode-preference";
+import {
+    useCreationComposerConfigStore,
+    useCreationComposerModuleConfig,
+} from "@/features/generation/stores/use-creation-composer-config-store";
+import type { CreationComposerComponentKey } from "@/services/api/creation-composer-config";
 import { CreditCostDisplay } from "@/features/generation/constants/credits";
 import { GenerationStyleCover, GenerationStyleMenu } from "@/features/generation/components/generation-style-picker";
 import { filterGenerationStyles, MAX_GENERATION_STYLE_SELECTION_COUNT } from "@/features/generation/lib/generation-style-library";
@@ -23,6 +33,8 @@ import { ReferencePromptInput, type ReferencePromptInputHandle } from "@/feature
 import { AgentSkillChips, AgentSkillSelector } from "@/features/skill-market/components/agent-skill-selector";
 
 export function CreationComposer({
+    composerModule,
+    modelPicker,
     agentLabel,
     value,
     placeholder,
@@ -79,16 +91,43 @@ export function CreationComposer({
     const [styleQuery, setStyleQuery] = useState("");
     const [styleCommand, setStyleCommand] = useState<{ start: number; end: number } | null>(null);
     const [highlightedStyleIndex, setHighlightedStyleIndex] = useState(0);
+    const moduleConfig = useCreationComposerModuleConfig(composerModule);
+    useEffect(() => {
+        if (!composerModule) return;
+        void useCreationComposerConfigStore.getState().refresh();
+        const reload = () => {
+            if (document.visibilityState !== "hidden") void useCreationComposerConfigStore.getState().refresh();
+        };
+        window.addEventListener("focus", reload);
+        document.addEventListener("visibilitychange", reload);
+        return () => {
+            window.removeEventListener("focus", reload);
+            document.removeEventListener("visibilitychange", reload);
+        };
+    }, [composerModule]);
+
+    const styleEnabled = isComposerComponentEnabled(moduleConfig, "style");
+    const skillEnabled = isComposerComponentEnabled(moduleConfig, "skill");
+    const uploadEnabled = isComposerComponentEnabled(moduleConfig, "upload");
+    const promptLibraryEnabled = isComposerComponentEnabled(moduleConfig, "prompt-library");
+    const assetsEnabled = isComposerComponentEnabled(moduleConfig, "assets");
+    const modeEnabled = isComposerComponentEnabled(moduleConfig, "mode");
+    const optimizePromptEnabled = isComposerComponentEnabled(moduleConfig, "optimize-prompt");
+    const leftComponentOrder = useMemo(() => orderedLeftComposerComponentKeys(moduleConfig), [moduleConfig]);
+
     const toolbarActions = actions.filter((action) => action.placement !== "submit");
-    const submitActions = actions.filter((action) => action.placement === "submit");
+    const submitActions = actions.filter(
+        (action) => action.placement === "submit" && (action.key !== "optimize-prompt" || optimizePromptEnabled),
+    );
     const requestActive = running || queued;
-    const chatMode = creationMode === "chat";
+    const effectiveCreationMode = resolveEffectiveCreationMode(creationMode ?? "agent", moduleConfig);
+    const chatMode = effectiveCreationMode === "chat";
     const availableStyles = styleOptions ?? [];
-    const activeStyles: CreationStyleOption[] = chatMode ? [] : selectedStyles ?? [];
+    const activeStyles: CreationStyleOption[] = chatMode || !styleEnabled ? [] : selectedStyles ?? [];
     const activeSkill = chatMode ? null : selectedSkill;
     const stackedSkills = useMemo(
-        () => (chatMode ? [] : selectedSkills ?? (activeSkill ? [activeSkill] : [])),
-        [activeSkill, chatMode, selectedSkills],
+        () => (chatMode || !skillEnabled ? [] : selectedSkills ?? (activeSkill ? [activeSkill] : [])),
+        [activeSkill, chatMode, selectedSkills, skillEnabled],
     );
     const filteredStyles = useMemo(() => {
         return filterGenerationStyles(availableStyles, styleQuery);
@@ -116,15 +155,15 @@ export function CreationComposer({
     }, [filteredStyles.length]);
 
     useEffect(() => {
-        if (!chatMode) return;
+        if (!chatMode && styleEnabled) return;
         setStyleMenuOpenState(false);
         setStyleCommand(null);
         setStyleQuery("");
-    }, [chatMode]);
+    }, [chatMode, styleEnabled]);
 
     const updatePrompt = (nextValue: string, cursor: number) => {
         onChange(nextValue);
-        const command = chatMode ? null : getStyleCommandRange(nextValue, cursor);
+        const command = chatMode || !styleEnabled ? null : getStyleCommandRange(nextValue, cursor);
         if (!command) {
             setStyleCommand(null);
             closeStyleMenu();
@@ -166,7 +205,7 @@ export function CreationComposer({
     };
 
     const pasteStyleMessage = (pastedText: string) => {
-        if (chatMode || !onStyleSelect) return false;
+        if (chatMode || !styleEnabled || !onStyleSelect) return false;
         const parsed = parseGenerationStyleMessage(pastedText, availableStyles);
         if (!parsed) return false;
         const textarea = inputRef.current?.resizableTextArea?.textArea;
@@ -357,57 +396,94 @@ export function CreationComposer({
 
                     <div className={`creation-composer-toolbar flex flex-nowrap items-center gap-2 overflow-hidden transition-all duration-200 ${compact ? "invisible mt-0 max-h-0 opacity-0" : embedded ? "mt-3 max-h-none opacity-100" : "mt-3 max-h-24 opacity-100"}`}>
                         <div className="creation-composer-toolbar-main">
-                            <GenerationStyleMenu
-                                styles={availableStyles}
-                                selected={activeStyles}
-                                loading={styleLoading}
-                                error={styleError}
-                                open={styleMenuOpen}
-                                disabled={chatMode}
-                                query={styleQuery}
-                                highlightedIndex={highlightedStyleIndex}
-                                placement="topLeft"
-                                dataTour="composer-style"
-                                onOpenChange={(open) => {
-                                    if (open) openStyleMenu();
-                                    else closeStyleMenu();
-                                }}
-                                onQueryChange={setStyleQuery}
-                                onHighlightedIndexChange={setHighlightedStyleIndex}
-                                onSelect={chooseStyle}
-                            />
-                            {onSkillsChange ? (
-                                <AgentSkillSelector
-                                    variant="creation"
-                                    skillOptions={skillOptions ?? []}
-                                    selectedSkills={stackedSkills}
-                                    loading={skillLoading}
-                                    disabled={chatMode}
-                                    defaultImportTargetType={skillTargetType || "general"}
-                                    onChange={onSkillsChange}
-                                    onRefreshSkills={onRefreshSkills}
-                                />
-                            ) : null}
-                            {toolbarActions.map(renderAction)}
+                            {(() => {
+                                const actionByKey = new Map(toolbarActions.map((action) => [action.key, action]));
+                                const leftSlots = new Map<CreationComposerComponentKey, ReactNode>();
+                                if (styleEnabled) {
+                                    leftSlots.set(
+                                        "style",
+                                        <GenerationStyleMenu
+                                            key="composer-style"
+                                            styles={availableStyles}
+                                            selected={activeStyles}
+                                            loading={styleLoading}
+                                            error={styleError}
+                                            open={styleMenuOpen}
+                                            disabled={chatMode}
+                                            query={styleQuery}
+                                            highlightedIndex={highlightedStyleIndex}
+                                            placement="topLeft"
+                                            dataTour="composer-style"
+                                            onOpenChange={(open) => {
+                                                if (open) openStyleMenu();
+                                                else closeStyleMenu();
+                                            }}
+                                            onQueryChange={setStyleQuery}
+                                            onHighlightedIndexChange={setHighlightedStyleIndex}
+                                            onSelect={chooseStyle}
+                                        />,
+                                    );
+                                }
+                                if (skillEnabled && onSkillsChange) {
+                                    leftSlots.set(
+                                        "skill",
+                                        <AgentSkillSelector
+                                            key="composer-skill"
+                                            variant="creation"
+                                            skillOptions={skillOptions ?? []}
+                                            selectedSkills={stackedSkills}
+                                            loading={skillLoading}
+                                            disabled={chatMode}
+                                            defaultImportTargetType={skillTargetType || "general"}
+                                            onChange={onSkillsChange}
+                                            onRefreshSkills={onRefreshSkills}
+                                        />,
+                                    );
+                                }
+                                const uploadAction = actionByKey.get("upload");
+                                if (uploadEnabled && uploadAction) {
+                                    leftSlots.set("upload", renderAction(uploadAction));
+                                }
+                                const promptLibraryAction = actionByKey.get("prompt-library");
+                                if (promptLibraryEnabled && promptLibraryAction) {
+                                    leftSlots.set("prompt-library", renderAction(promptLibraryAction));
+                                }
+                                const assetsAction = actionByKey.get("assets");
+                                if (assetsEnabled && assetsAction) {
+                                    leftSlots.set("assets", renderAction(assetsAction));
+                                }
+                                const extraActions = toolbarActions.filter(
+                                    (action) => action.key !== "upload" && action.key !== "prompt-library" && action.key !== "assets",
+                                );
+                                return (
+                                    <>
+                                        {leftComponentOrder.map((key) => leftSlots.get(key) ?? null)}
+                                        {modelPicker}
+                                        {extraActions.map(renderAction)}
+                                    </>
+                                );
+                            })()}
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
-                            <Tooltip title={requestActive ? translate("generation.modeSwitchLocked") : chatModeLocked ? translate("generation.skillMarketAgentOnly") : chatMode ? translate("generation.switchToAgentMode") : translate("generation.switchToChatMode")}>
-                                <span className="inline-flex h-9 items-center" data-tour="composer-mode">
-                                    <Segmented
-                                        className="creation-composer-mode"
-                                        value={chatMode && !chatModeLocked ? "chat" : "agent"}
-                                        options={[
-                                            { label: translate("generation.agentModeShort"), value: "agent" },
-                                            { label: translate("generation.chatModeShort"), value: "chat", disabled: chatModeLocked },
-                                        ]}
-                                        disabled={requestActive}
-                                        onChange={(value) => {
-                                            if (chatModeLocked && value === "chat") return;
-                                            onCreationModeChange?.(value as CreationMode);
-                                        }}
-                                    />
-                                </span>
-                            </Tooltip>
+                            {modeEnabled ? (
+                                <Tooltip title={requestActive ? translate("generation.modeSwitchLocked") : chatModeLocked ? translate("generation.skillMarketAgentOnly") : chatMode ? translate("generation.switchToAgentMode") : translate("generation.switchToChatMode")}>
+                                    <span className="inline-flex h-9 items-center" data-tour="composer-mode">
+                                        <Segmented
+                                            className="creation-composer-mode"
+                                            value={chatMode && !chatModeLocked ? "chat" : "agent"}
+                                            options={[
+                                                { label: translate("generation.agentModeShort"), value: "agent" },
+                                                { label: translate("generation.chatModeShort"), value: "chat", disabled: chatModeLocked },
+                                            ]}
+                                            disabled={requestActive}
+                                            onChange={(value) => {
+                                                if (chatModeLocked && value === "chat") return;
+                                                onCreationModeChange?.(value as CreationMode);
+                                            }}
+                                        />
+                                    </span>
+                                </Tooltip>
+                            ) : null}
                             {submitActions.map(renderAction)}
                             {requestActive && onStop ? (
                                 <Tooltip title={queued ? translate("generation.leaveQueue") : translate("generation.stopGeneration")}>

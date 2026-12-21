@@ -59,5 +59,21 @@
     "unlinkAccountConfirmDescription": "解除后，下次使用该第三方账号登录将需要重新绑定或创建账号。",
     "unlinkAccountConfirmOk": "确认解除",
     "accountUnlinked": "已解除第三方账号关联",
-    "failedToUnlinkAccount": "解除关联失败"
+    "failedToUnlinkAccount": "解除关联失败",
+    "taskNotificationTitle": "生成完成提醒",
+    "taskNotificationDescription": "图片或视频生成成功后播放提示音，并在页面处于后台或未聚焦时弹出浏览器桌面通知。",
+    "taskNotificationSoundLabel": "生成完成提示音",
+    "taskNotificationSoundDescription": "在前台或后台收到图片、视频生成完成结果时播放提示音，2 秒内批量完成仅响一次。",
+    "taskNotificationSoundPreview": "试听",
+    "taskNotificationSoundUnavailable": "当前浏览器不支持播放提示音",
+    "taskNotificationBrowserLabel": "浏览器桌面通知",
+    "taskNotificationBrowserDescription": "仅在当前标签页处于后台或未聚焦时弹出系统通知，点击可切回本页面。",
+    "taskNotificationPermissionGranted": "已授权",
+    "taskNotificationPermissionDefault": "未授权",
+    "taskNotificationPermissionDenied": "已拒绝",
+    "taskNotificationPermissionUnsupported": "不支持",
+    "taskNotificationAuthorize": "请求授权",
+    "taskNotificationDeniedHint": "浏览器已拒绝通知权限，请在地址栏站点设置中重新允许通知。",
+    "taskNotificationGrantedToast": "已开启浏览器桌面通知权限",
+    "taskNotificationDeniedToast": "未获得浏览器通知权限，可在浏览器站点设置中开启"
 }

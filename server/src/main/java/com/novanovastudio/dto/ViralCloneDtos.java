@@ -189,12 +189,13 @@ public final class ViralCloneDtos {
     /**
      * 提交前参考积分报价响应。
      *
-     * @param analysisCredits 文本分析预估积分
-     * @param frameCredits    首帧替换图预估积分合计
-     * @param videoCredits    视频生成预估积分合计
-     * @param estimatedShots  预估分镜数量
-     * @param totalCredits    参考总积分
-     * @param videoMode       预计优先使用的视频生成轨（reference-to-video 或 image-to-video）
+     * @param analysisCredits     文本分析预估积分（按 Token 实时计费时为 0）
+     * @param frameCredits        首帧替换图预估积分合计
+     * @param videoCredits        视频生成预估积分合计
+     * @param estimatedShots      预估分镜数量
+     * @param totalCredits        参考总积分（当 analysisTokenBilled 为 true 时不含视频拆解费用）
+     * @param videoMode           预计优先使用的视频生成轨（reference-to-video 或 image-to-video）
+     * @param analysisTokenBilled 视频拆解文本模型是否按实际 Token 用量结算
      */
     public record QuoteResponse(
             BigDecimal analysisCredits,
@@ -202,7 +203,8 @@ public final class ViralCloneDtos {
             BigDecimal videoCredits,
             int estimatedShots,
             BigDecimal totalCredits,
-            String videoMode
+            String videoMode,
+            boolean analysisTokenBilled
     ) {}
 
     /**

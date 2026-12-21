@@ -881,6 +881,24 @@ CREATE INDEX idx_api_logs_status_code ON api_logs (status_code);
 
 每个接口都按当前用户校验项目归属；`uploadSource` 使用 `client_request_id` 防止重复创建剧本项目，并在写入对象存储前确认默认桶拒绝匿名读取。
 
+### 剧本免改编直导（migration V166 / migration-community V167）
+
+在 `script_source_documents` 上补充直导模式与预览状态字段，并新增 1:1 预览草稿表 `script_direct_import_drafts`：
+
+| 表/字段 | 作用 | 关键索引或约束 |
+| --- | --- | --- |
+| `script_source_documents.import_mode` | 导入模式：`adapt` 原文校对/改编、`direct` 剧本免改编直导 | `CHECK (import_mode IN ('adapt', 'direct'))`，默认 `'adapt'` |
+| `script_source_documents.direct_import_status` | 免改编直导状态：`none` 未启用、`ready` 待核对、`confirmed` 已写入正式剧本 | `CHECK (direct_import_status IN ('none', 'ready', 'confirmed'))`，默认 `'none'` |
+| `script_source_documents.direct_import_revision` | 直导预览修订号，用于保存校对、重解析与 AI 识别乐观锁 | 默认 `0` |
+| `script_source_documents.direct_import_confirmed_at` | 直导结果最近一次确认写入正式剧本的时间 | 可空 |
+| `script_direct_import_drafts` | 暂存直导结构化预览 JSON（头部信息、人物、地点、分集、场次、正文块、覆盖率统计） | `document_id` 主键级联；`project_id` 唯一级联 |
+
+约定：
+
+- 免改编直导跳过故事知识库与全书改编，先经确定性规则解析落入 `script_direct_import_drafts`；AI 行级标注仅返回批内行号范围与结构标签，服务端从 `normalized_text` 逐字切片回填正文。
+- 确认写入正式剧本时在一个事务内自动留检查点版本（若项目已有正式内容），替换人物/地点/分集/场次/正文块（`origin='original'`）并在已进入漫剧制作时标记下游变更影响。
+- 直导接口：`POST /api/v1/script/directImport/{getPreview,reparse,savePreview,quoteAiRecognize,aiRecognize,quoteAiEnrich,aiEnrich,confirm}`。
+
 
 ## 故事知识库（Story Bible）
 
@@ -1335,3 +1353,21 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 - `viral_clone_shots` 以 `(job_id, shot_index)` 为复合主键，保存原视频镜头时间区间、抽帧图 `source_frame_key`、原片段 `source_clip_key`、脚本提示词 `script_data`、首帧替换图结果与重试次数、单镜视频结果与生成轨模式，支持断点续跑与单镜重生成后重新合片。
 - 积分流水表 `user_credit_transactions` 的生成来源约束 `ck_user_credit_transactions_generation_source` 新增 `viralClone`。
 - 爆款复刻模板示意图回填（企业版 V161 / 社区版 V162）：为 12 个内置模板补充站内 `.webp` 示意图封面地址，已由管理员自定义上传的封面保留不变。
+
+## 平台 AI 对话框组件配置（企业版 V168 / 社区版 V169）
+
+| 表 | 关键字段及约束 |
+| --- | --- |
+| `platform_creation_composer_configs` | `module_key`（最长 32，主键，限定 `image`/`video`/`homepage`）、`default_creation_mode`（最长 16，默认 `'agent'`，限定 `agent`/`chat`，隐藏模式切换按钮时强制生效）、`items_json`（`JSONB`，默认 `'[]'::jsonb`，保存组件 `{ componentKey, enabled, sortOrder }` 有序列表）、`created_at`/`updated_at` |
+
+后台入口为「界面管理 · AI对话框」，按图片页（`image`）、视频页（`video`）、首页（`homepage`）独立配置并保存。公开读取走 `GET /api/v1/platform/listCreationComposerConfigs`，未登录及全部团队空间均可读取，缺失模块或组件按默认全开补齐；平台管理员保存走 `POST /api/v1/admin/platform/saveCreationComposerConfig`，仅平台空间的全局管理员可修改。
+
+## 平台首页欢迎词扩展字段（企业版 V169 / 社区版 V170）
+
+| 表 | 新增字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `platform_site_settings` | `homepage_greeting_text` | `VARCHAR(80)` | 首页欢迎词自定义文案（最多 80 字，为空时沿用系统默认多语言欢迎词） |
+| `platform_site_settings` | `homepage_greeting_show_logo` | `BOOLEAN NOT NULL DEFAULT TRUE` | 首页欢迎词左侧是否显示站点品牌 Logo |
+| `platform_site_settings` | `homepage_greeting_spans` | `JSONB NOT NULL DEFAULT '[]'::jsonb` | 首页欢迎词分段字体配置数组，元素含 `start`、`end`、`fontKey` |
+
+后台入口为「界面管理 · 首页欢迎词」。读取沿用公开接口 `GET /api/v1/platform/getSiteSettings`，平台管理员保存走 `POST /api/v1/admin/platform/saveHomepageGreetingSettings`（仅平台空间的全局管理员可修改）。

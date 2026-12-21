@@ -62,11 +62,12 @@ public class ScriptSourceController {
             @RequestPart(value = "contentType", required = false) String contentType,
             @RequestPart(value = "title", required = false) String title,
             @RequestPart(value = "encoding", required = false) String encoding,
+            @RequestPart(value = "importMode", required = false) String importMode,
             @RequestPart("clientRequestId") String clientRequestId,
             ServerHttpRequest httpRequest) {
-        log.debug("上传原文请求: url={}, headers={}, sourceType={}, contentType={}, title={}, encoding={}, clientRequestId={}",
-                httpRequest.getURI(), sanitizedHeaders(httpRequest), sourceType, contentType, title, encoding, clientRequestId);
-        return file.flatMap(filePart -> scriptSourceService.upload(filePart, sourceType, contentType, title, encoding, clientRequestId))
+        log.debug("上传原文请求: url={}, headers={}, sourceType={}, importMode={}, contentType={}, title={}, encoding={}, clientRequestId={}",
+                httpRequest.getURI(), sanitizedHeaders(httpRequest), sourceType, importMode, contentType, title, encoding, clientRequestId);
+        return file.flatMap(filePart -> scriptSourceService.upload(filePart, sourceType, contentType, title, encoding, clientRequestId, importMode))
                 .map(ApiResponse::ok)
                 .doOnNext(response -> log.debug("上传原文响应: response={}", response));
     }

@@ -9,6 +9,7 @@ import { usePathname as useBrowserPathname } from "next/navigation";
 
 import { useCanvasStore } from "@/features/canvas/stores/use-canvas-store";
 import { useAiTaskStore } from "@/features/ai-task/stores/use-ai-task-store";
+import { clearPendingTaskNotificationBatch, installTaskNotificationAudioUnlock } from "@/features/ai-task/lib/task-completion-notification";
 import { useConfigStore } from "@/features/settings/stores/use-config-store";
 import { useAssetStore } from "@/features/assets/stores/use-asset-store";
 import { useNotificationStore } from "@/features/notification/stores/use-notification-store";
@@ -42,6 +43,12 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
     useEffect(() => {
         hydrateSession();
     }, [hydrateSession]);
+
+    useEffect(() => installTaskNotificationAudioUnlock(), []);
+
+    useEffect(() => () => {
+        clearPendingTaskNotificationBatch();
+    }, [user?.id]);
 
     useEffect(() => {
         if (!businessEnabled) return;

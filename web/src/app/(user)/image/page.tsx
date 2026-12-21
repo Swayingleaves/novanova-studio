@@ -51,6 +51,8 @@ import { imageReferenceAttachments, referenceMediaType, referenceMediaUrl } from
 import { reconcileImageMentions, type PromptImageReference } from "@/features/generation/lib/image-reference-mentions";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { useCreationMode } from "@/features/generation/hooks/use-creation-mode";
+import { isComposerComponentEnabled } from "@/features/generation/lib/creation-composer-config";
+import { useCreationComposerModuleConfig } from "@/features/generation/stores/use-creation-composer-config-store";
 import type { CreationMode } from "@/features/generation/lib/creation-mode-preference";
 import { useRecentReferenceAssets } from "@/features/generation/hooks/use-recent-reference-assets";
 import type { RecentReferenceAsset } from "@/features/generation/lib/recent-reference-assets";
@@ -188,6 +190,12 @@ export default function ImagePage() {
     const [uploadingReferenceIds, setUploadingReferenceIds] = useState<string[]>([]);
     const newDraftHydratedRef = useRef(false);
     const { mode: creationMode, changeMode: changeCreationMode } = useCreationMode("image");
+    const composerConfig = useCreationComposerModuleConfig("image");
+    const composerStyleEnabled = isComposerComponentEnabled(composerConfig, "style");
+    const composerSkillEnabled = isComposerComponentEnabled(composerConfig, "skill");
+    const effectiveSelectedStyles = composerStyleEnabled && creationMode !== "chat" ? selectedStyles : [];
+    const effectiveSelectedSkills = (composerSkillEnabled || Boolean(activeId)) && creationMode !== "chat" ? selectedSkills : [];
+    const effectiveSelectedSkill = effectiveSelectedSkills.find((item) => item.skillMode !== "rule") || null;
     const [skillMarketTaskActive, setSkillMarketTaskActive] = useState(false);
     const skillTaskLockedRef = useRef(false);
     // Chat 模式不走 Agent 规划，风格与技能都不参与生成，切换时清空避免残留
@@ -414,11 +422,11 @@ export default function ImagePage() {
     const model = effectiveConfig.imageModel || effectiveConfig.model;
     const agentCreationSettings = {
         model,
-        size: selectedSkill?.aspectRatio || config.size,
+        size: effectiveSelectedSkill?.aspectRatio || config.size,
         resolution: config.imageResolution,
         quality: config.quality,
         count: 1,
-        ...(selectedStyles.length ? { generationStyleIds: selectedStyles.map((style) => style.id) } : {}),
+        ...(effectiveSelectedStyles.length ? { generationStyleIds: effectiveSelectedStyles.map((style) => style.id) } : {}),
     };
 
     // Refs to access latest state in SSE callbacks (updated inline to avoid React batch staleness)
@@ -438,8 +446,8 @@ export default function ImagePage() {
     const { sessionId, isStreaming, isQueued, isStopping, sendMessage, submitQuestionAnswers, cancelMessage, isSessionBusy, hasInflightWork, resetSession, restoreSession } = useAgentChatSSE({
         entrySource: "imagePage",
         creationSettings: agentCreationSettings,
-        skillId: selectedSkill ? String(selectedSkill.id) : undefined,
-        skillIds: selectedSkills.map((item) => String(item.id)),
+        skillId: effectiveSelectedSkill ? String(effectiveSelectedSkill.id) : undefined,
+        skillIds: effectiveSelectedSkills.map((item) => String(item.id)),
         mode: creationMode,
         onRequestActivity: () => {
             void refreshConversations();
@@ -877,8 +885,8 @@ export default function ImagePage() {
                     role: "user" as const,
                     text,
                     ...(chatAttachments.length ? { attachments: chatAttachments } : {}),
-                    generationStyles: selectedStyles,
-                    skill: selectedSkill,
+                    generationStyles: effectiveSelectedStyles,
+                    skill: effectiveSelectedSkill,
                 },
             ];
             chatMessagesRef.current = next;
@@ -887,6 +895,8 @@ export default function ImagePage() {
 
         // Send via Agent SSE — chat model resolved server-side from user config
         await sendMessage(text, attachments.length ? attachments : undefined, agentCreationSettings);
+        if (!composerStyleEnabled && selectedStyles.length) setSelectedStyles([]);
+        if (!composerSkillEnabled && !activeId && selectedSkills.length) setSelectedSkills([]);
         if (passCovered) {
             void invalidateMyImagePass(queryClient);
         }
@@ -1356,7 +1366,7 @@ export default function ImagePage() {
                 operationId: "image-page",
                 generationType: "image",
                 prompt,
-                generationStyleIds: selectedStyles.map((style) => style.id),
+                generationStyleIds: effectiveSelectedStyles.map((style) => style.id),
                 imageReferences: promptReferences,
                 onSuccess: (optimizedPrompt) => setPrompt(reconcileImageMentions(optimizedPrompt, promptReferences, previousImageReferencesRef.current)),
             }),
@@ -1366,22 +1376,6 @@ export default function ImagePage() {
             label: translate("image.assetLibrary"),
             icon: <FolderPlus className="size-3.5" />,
             onClick: () => setAssetPickerOpen(true),
-            trailing: (
-                <ModelPicker
-                    config={effectiveConfig}
-                    value={model}
-                    onChange={(value) => {
-                        updateConfig("imageModel", value);
-                        const nextResolution = reconcileImageResolutionForModel(effectiveConfig, value, config.imageResolution);
-                        if (nextResolution) {
-                            updateImageSettings("imageResolution", nextResolution);
-                        }
-                    }}
-                    capability="image"
-                    showChannel={false}
-                    className="creation-composer-model-picker min-w-0 max-w-52"
-                />
-            ),
         },
         {
             key: "settings",
@@ -1582,6 +1576,23 @@ export default function ImagePage() {
                     ) : undefined
                 }
                 composer={{
+                    composerModule: "image",
+                    modelPicker: (
+                        <ModelPicker
+                            config={effectiveConfig}
+                            value={model}
+                            onChange={(value) => {
+                                updateConfig("imageModel", value);
+                                const nextResolution = reconcileImageResolutionForModel(effectiveConfig, value, config.imageResolution);
+                                if (nextResolution) {
+                                    updateImageSettings("imageResolution", nextResolution);
+                                }
+                            }}
+                            capability="image"
+                            showChannel={false}
+                            className="creation-composer-model-picker min-w-0 max-w-52"
+                        />
+                    ),
                     agentLabel: "Image Agent",
                     value: prompt,
                     placeholder: translate("image.describeSubjectStyleCompositionLightingAndPurpose"),

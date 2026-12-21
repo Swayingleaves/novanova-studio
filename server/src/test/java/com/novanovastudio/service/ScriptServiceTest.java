@@ -78,6 +78,8 @@ class ScriptServiceTest {
                 .thenReturn(Mono.just(0L));
         // 概览保存会读项目详情，详情里包含原文类型：这些用例不关心原文，统一当作未导入。
         lenient().when(scriptSourceRepository.findSourceTypeByProject(anyLong(), anyString())).thenReturn(Mono.just(""));
+        lenient().when(scriptSourceRepository.findSourceMetaByProject(anyLong(), anyString()))
+                .thenReturn(Mono.just(new ScriptSourceRepository.SourceMeta("", "")));
         lenient().when(scriptSourceRepository.findOwnedDocument(anyLong(), anyString())).thenReturn(Mono.empty());
         service = new ScriptService(repository, currentUserProvider, transactionalOperator, validator,
                 comicDramaImpactService, novelAdaptationRepository, scriptSourceRepository,

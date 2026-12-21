@@ -117,10 +117,12 @@ public class ViralCloneWorkflowRunner {
             return Mono.empty();
         }
         if ("pending".equals(job.status()) || "analyzing".equals(job.status())) {
-            if (shots.isEmpty()) {
-                return runAnalysisStage(job, tool);
+            boolean analysisCompleted = !shots.isEmpty()
+                    && shots.stream().allMatch(s -> s.scriptData() != null && StringUtils.hasText(s.scriptData().imagePrompt()));
+            if (!analysisCompleted) {
+                return runAnalysisStage(job, tool, shots);
             }
-            // 若镜头已存在，按是否开启暂停节点直接进入后续阶段。
+            // 若镜头脚本已生成完毕，按是否开启暂停节点直接进入后续阶段。
             String next = job.pauseAtCheckpoints() ? "waitingScript" : "generatingFrames";
             int progress = job.pauseAtCheckpoints() ? 30 : 35;
             return repository.updateJobState(job.id(), next, progress, "", job.pauseAtCheckpoints())
@@ -138,7 +140,19 @@ public class ViralCloneWorkflowRunner {
         return Mono.empty();
     }
 
-    private Mono<Void> runAnalysisStage(JobRow job, Tool tool) {
+    private Mono<Void> runAnalysisStage(JobRow job, Tool tool, List<ShotRow> existingShots) {
+        Mono<Boolean> reuseExisting = (StringUtils.hasText(job.analysisTaskId()) && !existingShots.isEmpty())
+                ? findExistingTask(job.userId(), job.analysisTaskId())
+                        .flatMap(existing -> resolveExistingTask(job.id(), job.userId(), existing, "analysis")
+                                .flatMap(doneTask -> applyAnalysisResult(
+                                        job, existingShots.stream().map(ShotRow::shotIndex).toList(), doneTask))
+                                .thenReturn(true))
+                        .defaultIfEmpty(false)
+                : Mono.just(false);
+        return reuseExisting.flatMap(reused -> reused ? Mono.empty() : extractAndAnalyze(job, tool));
+    }
+
+    private Mono<Void> extractAndAnalyze(JobRow job, Tool tool) {
         CloneInput input = job.inputs();
         String videoModel = firstNonEmpty(input.videoModel(), tool.settings().defaultVideoModel());
         String analysisModel = firstNonEmpty(tool.settings().analysisModel(), "");
@@ -185,34 +199,54 @@ public class ViralCloneWorkflowRunner {
                 .concatMap(shot -> storeShotAssets(job.userId(), shot))
                 .collectList()
                 .flatMap(storedShots -> {
-                    List<AiTaskMediaReference> frameRefs = storedShots.stream()
-                            .map(item -> new AiTaskMediaReference(
-                                    "shot-" + item.shot().shotIndex(),
-                                    "镜头" + item.shot().shotIndex() + "首帧",
-                                    item.frameMedia().mimeType(),
-                                    item.frameMedia().storageKey(),
-                                    item.frameMedia().url()))
-                            .toList();
-                    String prompt = buildAnalysisPrompt(job, tool, prep.probe(), storedShots);
-                    CreateAiTaskRequest req = new CreateAiTaskRequest(
-                            AiTaskTypes.TEXT, prompt, analysisModel, Map.of(),
-                            frameRefs, List.of(), AiTaskSources.VIRAL_CLONE);
-                    return checkNotCanceled(job.id())
-                            .then(aiTaskService.createTaskForUser(job.userId(), req,
-                                    task -> repository.updateAnalysisTaskId(job.id(), task.id()).then()))
-                            .flatMap(task -> waitTaskCompletion(job.id(), job.userId(), task.id()))
-                            .flatMap(doneTask -> {
-                                String rawText = extractTextResult(doneTask.resultData());
-                                ParsedAnalysis parsed = parseAnalysisJson(rawText, storedShots, job.inputs());
-                                List<ShotRow> rows = buildShotRows(job.id(), storedShots, parsed.scripts());
-                                String nextStatus = job.pauseAtCheckpoints() ? "waitingScript" : "generatingFrames";
-                                int progress = job.pauseAtCheckpoints() ? 30 : 35;
-                                return repository.replaceShots(job.id(), rows)
-                                        .then(repository.updateJobAnalysis(
-                                                job.id(), parsed.summary(), nextStatus, progress, job.pauseAtCheckpoints()))
-                                        .then(job.pauseAtCheckpoints() ? Mono.empty() : executePipeline(job.id()));
-                            });
+                    List<ShotRow> initialRows = buildInitialShotRows(job.id(), storedShots);
+                    List<Integer> shotIndexes = storedShots.stream().map(item -> item.shot().shotIndex()).toList();
+                    // 先落库分镜基础素材，再发起分析任务，确保中断恢复时无需重新切帧和重复提交。
+                    return repository.replaceShots(job.id(), initialRows)
+                            .then(checkNotCanceled(job.id()))
+                            .then(Mono.defer(() -> {
+                                Mono<Boolean> reuseLegacy = StringUtils.hasText(job.analysisTaskId())
+                                        ? findExistingTask(job.userId(), job.analysisTaskId())
+                                                .flatMap(existing -> resolveExistingTask(job.id(), job.userId(), existing, "analysis")
+                                                        .flatMap(doneTask -> applyAnalysisResult(job, shotIndexes, doneTask))
+                                                        .thenReturn(true))
+                                                .defaultIfEmpty(false)
+                                        : Mono.just(false);
+                                return reuseLegacy.flatMap(reused -> {
+                                    if (reused) {
+                                        return Mono.empty();
+                                    }
+                                    List<AiTaskMediaReference> frameRefs = storedShots.stream()
+                                            .map(item -> new AiTaskMediaReference(
+                                                    "shot-" + item.shot().shotIndex(),
+                                                    "镜头" + item.shot().shotIndex() + "首帧",
+                                                    item.frameMedia().mimeType(),
+                                                    item.frameMedia().storageKey(),
+                                                    item.frameMedia().url()))
+                                            .toList();
+                                    String prompt = buildAnalysisPrompt(job, tool, prep.probe(), storedShots);
+                                    CreateAiTaskRequest req = new CreateAiTaskRequest(
+                                            AiTaskTypes.TEXT, prompt, analysisModel, Map.of(),
+                                            frameRefs, List.of(), AiTaskSources.VIRAL_CLONE);
+                                    return aiTaskService.createTaskForUser(job.userId(), req,
+                                                    task -> repository.updateAnalysisTaskId(job.id(), task.id()).then())
+                                            .flatMap(task -> waitTaskCompletion(job.id(), job.userId(), task.id()))
+                                            .flatMap(doneTask -> applyAnalysisResult(job, shotIndexes, doneTask));
+                                });
+                            }));
                 });
+    }
+
+    private Mono<Void> applyAnalysisResult(JobRow job, List<Integer> shotIndexes, AiGenerationTaskResponse doneTask) {
+        String rawText = extractTextResult(doneTask.resultData());
+        ParsedAnalysis parsed = parseAnalysisJson(rawText, shotIndexes, job.inputs());
+        String nextStatus = job.pauseAtCheckpoints() ? "waitingScript" : "generatingFrames";
+        int progress = job.pauseAtCheckpoints() ? 30 : 35;
+        return Flux.fromIterable(shotIndexes)
+                .concatMap(shotIndex -> repository.updateShotScript(job.id(), shotIndex, parsed.scripts().get(shotIndex)))
+                .then(repository.updateJobAnalysis(
+                        job.id(), parsed.summary(), nextStatus, progress, job.pauseAtCheckpoints()))
+                .then(job.pauseAtCheckpoints() ? Mono.empty() : executePipeline(job.id()));
     }
 
     private Mono<StoredShotAsset> storeShotAssets(long userId, ExtractedShot shot) {
@@ -258,7 +292,22 @@ public class ViralCloneWorkflowRunner {
                                                List<AiTaskMediaReference> extraRefs, String imageModel,
                                                String aspectRatio) {
         return checkNotCanceled(job.id())
-                .then(toImageReference(job.userId(), shot.sourceFrameKey(), "原镜头首帧"))
+                .then(Mono.defer(() -> {
+                    Mono<Boolean> reuseExisting = findExistingTask(job.userId(), shot.frameTaskId())
+                            .flatMap(existing -> resolveExistingTask(
+                                            job.id(), job.userId(), existing, "frame-" + shot.shotIndex())
+                                    .flatMap(done -> persistShotFrameResult(job, shot, done))
+                                    .thenReturn(true))
+                            .defaultIfEmpty(false);
+                    return reuseExisting.flatMap(reused -> reused ? Mono.empty()
+                            : createShotFrameTask(job, tool, template, shot, extraRefs, imageModel, aspectRatio));
+                }));
+    }
+
+    private Mono<Void> createShotFrameTask(JobRow job, Tool tool, Template template, ShotRow shot,
+                                           List<AiTaskMediaReference> extraRefs, String imageModel,
+                                           String aspectRatio) {
+        return toImageReference(job.userId(), shot.sourceFrameKey(), "原镜头首帧")
                 .flatMap(sourceFrameRef -> {
                     List<AiTaskMediaReference> refs = new ArrayList<>();
                     refs.add(sourceFrameRef);
@@ -297,16 +346,18 @@ public class ViralCloneWorkflowRunner {
                     return aiTaskService.createTaskForUser(job.userId(), req,
                                     task -> repository.updateShotFrameTask(job.id(), shot.shotIndex(), task.id(), "frameRunning").then())
                             .flatMap(task -> waitTaskCompletion(job.id(), job.userId(), task.id()))
-                            .flatMap(done -> {
-                                String frameKey = extractStorageKey(done.resultData());
-                                if (!StringUtils.hasText(frameKey)) {
-                                    return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
-                                            "镜头 " + shot.shotIndex() + " 首帧生图未返回有效图片"));
-                                }
-                                return repository.updateShotFrameResult(
-                                        job.id(), shot.shotIndex(), frameKey, "frameReady", "").then();
-                            });
+                            .flatMap(done -> persistShotFrameResult(job, shot, done));
                 });
+    }
+
+    private Mono<Void> persistShotFrameResult(JobRow job, ShotRow shot, AiGenerationTaskResponse done) {
+        String frameKey = extractStorageKey(done.resultData());
+        if (!StringUtils.hasText(frameKey)) {
+            return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
+                    "镜头 " + shot.shotIndex() + " 首帧生图未返回有效图片"));
+        }
+        return repository.updateShotFrameResult(
+                job.id(), shot.shotIndex(), frameKey, "frameReady", "").then();
     }
 
     private Mono<Void> runVideosStage(JobRow job, Tool tool, List<ShotRow> shots) {
@@ -348,7 +399,26 @@ public class ViralCloneWorkflowRunner {
         String audioOutput = useReferenceTrack ? profile.referenceAudioOutput() : profile.imageAudioOutput();
 
         return checkNotCanceled(job.id())
-                .then(toImageReference(job.userId(), shot.frameStorageKey(), "first_frame"))
+                .then(Mono.defer(() -> {
+                    Mono<Boolean> reuseExisting = findExistingTask(job.userId(), shot.videoTaskId())
+                            .flatMap(existing -> resolveExistingTask(
+                                            job.id(), job.userId(), existing, "video-" + shot.shotIndex())
+                                    .flatMap(done -> persistShotVideoResult(
+                                            job, shot, firstNonEmpty(shot.videoMode(), mode), done))
+                                    .thenReturn(true))
+                            .defaultIfEmpty(false);
+                    return reuseExisting.flatMap(reused -> reused ? Mono.empty()
+                            : createShotVideoTask(job, tool, template, shot, extraRefs, profile,
+                                    useReferenceTrack, mode, seconds, ratio, audioOutput));
+                }));
+    }
+
+    private Mono<Void> createShotVideoTask(JobRow job, Tool tool, Template template, ShotRow shot,
+                                           List<AiTaskMediaReference> extraRefs,
+                                           AiTaskService.VideoCloneModelProfile profile,
+                                           boolean useReferenceTrack, String mode, int seconds,
+                                           String ratio, String audioOutput) {
+        return toImageReference(job.userId(), shot.frameStorageKey(), "first_frame")
                 .flatMap(frameRef -> {
                     List<AiTaskMediaReference> imageRefs = new ArrayList<>();
                     imageRefs.add(new AiTaskMediaReference(
@@ -404,17 +474,19 @@ public class ViralCloneWorkflowRunner {
                                         task -> repository.updateShotVideoTask(
                                                 job.id(), shot.shotIndex(), task.id(), mode, "videoRunning").then())
                                 .flatMap(task -> waitTaskCompletion(job.id(), job.userId(), task.id()))
-                                .flatMap(done -> {
-                                    String videoKey = extractStorageKey(done.resultData());
-                                    if (!StringUtils.hasText(videoKey)) {
-                                        return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
-                                                "镜头 " + shot.shotIndex() + " 未返回生成视频"));
-                                    }
-                                    return repository.updateShotVideoResult(
-                                            job.id(), shot.shotIndex(), videoKey, mode, "success", "").then();
-                                });
+                                .flatMap(done -> persistShotVideoResult(job, shot, mode, done));
                     });
                 });
+    }
+
+    private Mono<Void> persistShotVideoResult(JobRow job, ShotRow shot, String mode, AiGenerationTaskResponse done) {
+        String videoKey = extractStorageKey(done.resultData());
+        if (!StringUtils.hasText(videoKey)) {
+            return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
+                    "镜头 " + shot.shotIndex() + " 未返回生成视频"));
+        }
+        return repository.updateShotVideoResult(
+                job.id(), shot.shotIndex(), videoKey, mode, "success", "").then();
     }
 
     private Mono<Void> runComposeStage(JobRow job, List<ShotRow> shots) {
@@ -500,6 +572,39 @@ public class ViralCloneWorkflowRunner {
         private JobCanceledException(String message) {
             super(message);
         }
+    }
+
+    private Mono<AiGenerationTaskResponse> findExistingTask(long userId, String taskId) {
+        if (!StringUtils.hasText(taskId)) {
+            return Mono.empty();
+        }
+        return aiTaskService.getTaskForUser(userId, taskId)
+                .onErrorResume(BusinessException.class, ex -> {
+                    if (ex.getCode() == ErrorCode.RESOURCE_NOT_FOUND) {
+                        log.warn("爆款复刻关联的子任务不存在，将重新创建: taskId={}", taskId);
+                        return Mono.empty();
+                    }
+                    return Mono.error(ex);
+                });
+    }
+
+    private Mono<AiGenerationTaskResponse> resolveExistingTask(String jobId, long userId,
+                                                               AiGenerationTaskResponse existing,
+                                                               String stageLabel) {
+        if ("success".equals(existing.status())) {
+            log.info("爆款复刻复用已完成子任务: jobId={}, stage={}, taskId={}", jobId, stageLabel, existing.id());
+            return Mono.just(existing);
+        }
+        if ("canceled".equals(existing.status())) {
+            return Mono.error(new JobCanceledException("子任务已取消"));
+        }
+        if ("failed".equals(existing.status())) {
+            String err = StringUtils.hasText(existing.errorMessage()) ? existing.errorMessage() : "子任务执行失败";
+            return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, err));
+        }
+        log.info("爆款复刻恢复等待执行中的子任务: jobId={}, stage={}, taskId={}, status={}",
+                jobId, stageLabel, existing.id(), existing.status());
+        return waitTaskCompletion(jobId, userId, existing.id());
     }
 
     private Mono<AiGenerationTaskResponse> waitTaskCompletion(String jobId, long userId, String taskId) {
@@ -687,7 +792,7 @@ public class ViralCloneWorkflowRunner {
 
     private record ParsedAnalysis(AnalysisSummary summary, Map<Integer, ShotScriptData> scripts) {}
 
-    private static ParsedAnalysis parseAnalysisJson(String rawText, List<StoredShotAsset> shots, CloneInput input) {
+    private static ParsedAnalysis parseAnalysisJson(String rawText, List<Integer> shotIndexes, CloneInput input) {
         String cleaned = stripCodeFence(rawText);
         JSONObject obj = null;
         try {
@@ -722,8 +827,7 @@ public class ViralCloneWorkflowRunner {
                 scriptMap.put(index, new ShotScriptData(title, camera, action, dialogue, imagePrompt, videoPrompt));
             }
         }
-        for (StoredShotAsset s : shots) {
-            int idx = s.shot().shotIndex();
+        for (Integer idx : shotIndexes) {
             scriptMap.putIfAbsent(idx, new ShotScriptData(
                     "镜头 " + idx,
                     "参考原片景别与运镜",
@@ -737,13 +841,13 @@ public class ViralCloneWorkflowRunner {
                 obj == null ? "紧凑自然" : firstNonEmpty(obj.getString("pacing"), "紧凑自然"),
                 obj == null ? "" : safeText(obj.getString("narrativeSummary")),
                 obj == null ? "" : safeText(obj.getString("characterGuidance")),
-                shots.size());
+                shotIndexes.size());
         return new ParsedAnalysis(summary, scriptMap);
     }
 
-    private static List<ShotRow> buildShotRows(String jobId, List<StoredShotAsset> storedShots,
-                                             Map<Integer, ShotScriptData> scripts) {
+    private static List<ShotRow> buildInitialShotRows(String jobId, List<StoredShotAsset> storedShots) {
         List<ShotRow> rows = new ArrayList<>(storedShots.size());
+        ShotScriptData emptyScript = new ShotScriptData("", "", "", "", "", "");
         for (StoredShotAsset asset : storedShots) {
             ExtractedShot s = asset.shot();
             rows.add(new ShotRow(
@@ -754,7 +858,7 @@ public class ViralCloneWorkflowRunner {
                     s.durationSeconds(),
                     asset.frameMedia().storageKey(),
                     asset.clipMedia() == null ? null : asset.clipMedia().storageKey(),
-                    scripts.get(s.shotIndex()),
+                    emptyScript,
                     null, null, 0,
                     null, null, null, 0,
                     "pending", ""));

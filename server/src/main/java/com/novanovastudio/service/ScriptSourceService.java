@@ -106,6 +106,12 @@ public class ScriptSourceService {
     /** 原文解析器。 */
     private final ScriptSourceParser parser;
 
+    /** 剧本免改编直导规则解析器。 */
+    private final ScriptDirectImportParser directImportParser;
+
+    /** 剧本免改编直导草稿仓储。 */
+    private final com.novanovastudio.repository.ScriptDirectImportRepository directImportRepository;
+
     /** 对象存储与持久化服务。 */
     private final PersistenceService persistenceService;
 
@@ -146,6 +152,24 @@ public class ScriptSourceService {
      */
     public Mono<ScriptSourceDtos.UploadResult> upload(FilePart file, String sourceType, String contentType,
                                                       String title, String encoding, String clientRequestId) {
+        return upload(file, sourceType, contentType, title, encoding, clientRequestId, "adapt");
+    }
+
+    /**
+     * 上传原文文件并创建空白剧本项目，支持指定免改编直导模式。
+     *
+     * @param file FilePart 上传文件
+     * @param sourceType String 小说或剧本
+     * @param contentType String 内容形式
+     * @param title String 项目名称
+     * @param encoding String TXT编码
+     * @param clientRequestId String 客户端幂等请求标识
+     * @param importMode String 导入模式：adapt 或 direct
+     * @return Mono&lt;UploadResult&gt; 项目、原文、任务标识与导入模式
+     */
+    public Mono<ScriptSourceDtos.UploadResult> upload(FilePart file, String sourceType, String contentType,
+                                                      String title, String encoding, String clientRequestId,
+                                                      String importMode) {
         return currentUserProvider.currentUserId().flatMap(userId -> {
             String requestId = trimToNull(clientRequestId);
             if (requestId == null || requestId.length() > 64) {
@@ -163,6 +187,7 @@ public class ScriptSourceService {
                 return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "仅支持TXT、MD、DOCX和DOC文件"));
             }
             String normalizedType = normalizeSourceType(sourceType);
+            String normalizedMode = normalizeImportMode(normalizedType, importMode);
             String normalizedEncoding = normalizeEncoding(extension, encoding);
             String projectTitle = projectTitle(title, fileName);
             String projectContentType = normalizeContentType(contentType);
@@ -170,9 +195,10 @@ public class ScriptSourceService {
             // 同一客户端请求标识直接返回已创建的项目，避免重复创建剧本项目与重复上传。
             return repository.findByRequest(userId, requestId)
                     .flatMap(existing -> repository.findTaskId(existing.id())
-                            .map(taskId -> new ScriptSourceDtos.UploadResult(existing.projectId(), existing.id(), taskId)))
-                    .switchIfEmpty(Mono.defer(() -> createImport(file, userId, requestId, normalizedType, projectContentType,
-                            extension, normalizedEncoding, projectTitle, importedFileName)));
+                            .map(taskId -> new ScriptSourceDtos.UploadResult(existing.projectId(), existing.id(),
+                                    taskId, existing.importMode() == null ? "adapt" : existing.importMode())))
+                    .switchIfEmpty(Mono.defer(() -> createImport(file, userId, requestId, normalizedType,
+                            normalizedMode, projectContentType, extension, normalizedEncoding, projectTitle, importedFileName)));
         }).subscribeOn(Schedulers.boundedElastic());
     }
 
@@ -551,11 +577,12 @@ public class ScriptSourceService {
      * @return Mono&lt;UploadResult&gt; 上传结果
      */
     private Mono<ScriptSourceDtos.UploadResult> createImport(FilePart file, long userId, String requestId, String sourceType,
-                                                             String contentType, String extension, String encoding,
-                                                             String projectTitle, String fileName) {
+                                                             String importMode, String contentType, String extension,
+                                                             String encoding, String projectTitle, String fileName) {
         String documentId = UUID.randomUUID().toString();
         String projectId = UUID.randomUUID().toString();
         String taskId = UUID.randomUUID().toString();
+        String initialDirectStatus = "none";
         Path staged;
         try {
             // 上传先落磁盘暂存，避免超限文件被聚合进内存。
@@ -571,12 +598,13 @@ public class ScriptSourceService {
                                 repository.createProject(projectId, userId, projectTitle, contentType)
                                         .then(repository.create(new ScriptSourceRepository.Document(documentId, projectId, userId,
                                                         sourceType, fileName, extension, encoding, prepared.storageId(),
-                                                        prepared.objectKey(), "", 0, null, "queued", ""),
+                                                        prepared.objectKey(), "", 0, null, "queued", "",
+                                                        importMode, initialDirectStatus, 0L, null),
                                                 requestId, prepared.sha256(), prepared.bytes(), taskId)))
                         // 数据库创建失败时清理已写入的对象存储文件，避免留下孤儿对象。
                         .onErrorResume(error -> deleteStoredObject(prepared).then(Mono.error(error)))
                         .then(enqueue(taskId))
-                        .thenReturn(new ScriptSourceDtos.UploadResult(projectId, documentId, taskId)))
+                        .thenReturn(new ScriptSourceDtos.UploadResult(projectId, documentId, taskId, importMode)))
                 .doFinally(signal -> deleteQuietly(staged));
     }
 
@@ -677,7 +705,20 @@ public class ScriptSourceService {
                         .thenMany(Flux.fromIterable(inserts))
                         .concatMap(section -> repository.insertSection(documentId, section))
                         .then(persistChunks(documentId, parsed.text(), sections, topLevelIndexes, processed))
+                        .then(Mono.defer(() -> persistDirectImportDraftIfNeeded(document, parsed.text())))
                         .then(repository.complete(documentId)));
+    }
+
+    /** 免改编直导模式下，原文解析完毕立即运行免费规则引擎生成预览草稿。 */
+    private Mono<Void> persistDirectImportDraftIfNeeded(ScriptSourceRepository.Document document, String normalizedText) {
+        if (!"direct".equals(document.importMode())) {
+            return Mono.empty();
+        }
+        String defaultTitle = projectTitle(null, document.fileName());
+        var preview = directImportParser.parse(document.id(), document.projectId(),
+                document.fileName(), defaultTitle, normalizedText, document.revision());
+        return directImportRepository.upsertDraft(document.id(), document.projectId(), preview)
+                .then(directImportRepository.markReady(document.id()));
     }
 
     /**
@@ -965,6 +1006,27 @@ public class ScriptSourceService {
             return value;
         }
         throw new BusinessException(ErrorCode.PARAM_INVALID, "请选择导入类型：小说或剧本");
+    }
+
+    /**
+     * 校验导入模式，仅剧本支持免改编直导，小说强制使用改编流程。
+     *
+     * @param sourceType String 已校验的原文类型
+     * @param importMode String 请求导入模式
+     * @return String adapt 或 direct
+     */
+    private String normalizeImportMode(String sourceType, String importMode) {
+        if (!"script".equals(sourceType)) {
+            return "adapt";
+        }
+        String value = trimToNull(importMode);
+        if (value == null || "adapt".equals(value)) {
+            return "adapt";
+        }
+        if ("direct".equals(value)) {
+            return "direct";
+        }
+        throw new BusinessException(ErrorCode.PARAM_INVALID, "不支持的剧本导入模式");
     }
 
     /**

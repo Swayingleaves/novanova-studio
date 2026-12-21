@@ -729,7 +729,7 @@ public class StoryboardAgentService {
             if (!expectedShotIds.contains(shotId) || promptByShotId.putIfAbsent(shotId, finalPrompt) != null) {
                 throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.storyboardAgentReturnedMissingDuplicateOrExtraShotIDs"));
             }
-            if (!isChinesePrompt(finalPrompt)) {
+            if (!isChinesePrompt(removeFirstOccurrence(normalizeLineBreaks(finalPrompt), normalizedVisualStyle))) {
                 throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.storyboardFinalPromptsMustPrimarilyUseChinese"));
             }
             StoryboardDtos.StoryboardShot shot = shots.stream().filter(item -> item.id().equals(shotId)).findFirst().orElseThrow();
@@ -1117,6 +1117,21 @@ public class StoryboardAgentService {
             }
         }
         return chineseCharacterCount > 0 && chineseCharacterCount >= otherLetterCount * 2;
+    }
+
+    /**
+     * 移除文本中首次出现的目标子串，避免原样保留的英文视觉风格干扰正文中文占比校验。
+     *
+     * @param value String 已统一换行符的提示词文本
+     * @param target String 需要剔除一次的原样视觉风格文本
+     * @return String 剔除首次命中内容后的文本；未命中时返回原文
+     */
+    private String removeFirstOccurrence(String value, String target) {
+        int index = value.indexOf(target);
+        if (index < 0) {
+            return value;
+        }
+        return value.substring(0, index) + value.substring(index + target.length());
     }
 
     /**

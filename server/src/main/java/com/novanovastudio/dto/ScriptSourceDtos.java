@@ -13,12 +13,26 @@ public final class ScriptSourceDtos {
     private ScriptSourceDtos() { }
 
     /** 上传结果。 */
-    public record UploadResult(String projectId, String documentId, String taskId) { }
+    public record UploadResult(String projectId, String documentId, String taskId, String importMode) {
+        /** 兼容不含 importMode 的调用。 */
+        public UploadResult(String projectId, String documentId, String taskId) {
+            this(projectId, documentId, taskId, "adapt");
+        }
+    }
 
     /** 导入进度。 */
     public record ImportStatus(String projectId, String documentId, String taskId, String status, String stage,
                                int processedSections, int totalSections, String errorMessage, String warning,
-                               String fileName, String textEncoding, long revision, Long confirmedRevision) { }
+                               String fileName, String textEncoding, long revision, Long confirmedRevision,
+                               String importMode, String directImportStatus) {
+        /** 兼容不含直导状态字段的既有构造调用。 */
+        public ImportStatus(String projectId, String documentId, String taskId, String status, String stage,
+                            int processedSections, int totalSections, String errorMessage, String warning,
+                            String fileName, String textEncoding, long revision, Long confirmedRevision) {
+            this(projectId, documentId, taskId, status, stage, processedSections, totalSections, errorMessage,
+                    warning, fileName, textEncoding, revision, confirmedRevision, "adapt", "none");
+        }
+    }
 
     /** 原文结构段。 */
     public record Section(String id, String parentId, String sectionType, String title, int startOffset,

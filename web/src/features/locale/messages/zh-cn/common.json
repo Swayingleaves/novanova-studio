@@ -43,5 +43,16 @@
   "aiWatermarkProfileDescription": "控制导出图片是否附带“AI生成”标识。",
   "aiWatermarkProfileAction": "修改设置",
   "aiWatermarkCurrentKeep": "当前：导出时保留 AI 生成水印",
-  "aiWatermarkCurrentRemoved": "当前：导出时不添加 AI 生成水印"
+  "aiWatermarkCurrentRemoved": "当前：导出时不添加 AI 生成水印",
+  "taskSourceImagePage": "图片生成页面",
+  "taskSourceVideoPage": "视频生成页面",
+  "taskSourceStoryboard": "分镜",
+  "taskNotifyImageCompletedTitle": "图片生成已完成",
+  "taskNotifyVideoCompletedTitle": "视频生成已完成",
+  "taskNotifySingleBody": "任务已完成，请返回查看。",
+  "taskNotifySingleBodyWithSource": "来自{source}，请返回查看。",
+  "taskNotifyBatchCompletedTitle": "生成任务已完成",
+  "taskNotifyBatchBodyMixed": "有 {total} 个任务已完成（{imageCount} 个图片、{videoCount} 个视频）。",
+  "taskNotifyBatchBodyImageOnly": "有 {count} 个图片生成任务已完成。",
+  "taskNotifyBatchBodyVideoOnly": "有 {count} 个视频生成任务已完成。"
 }

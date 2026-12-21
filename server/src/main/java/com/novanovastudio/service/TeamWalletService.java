@@ -37,7 +37,20 @@ public class TeamWalletService {
      */
     public Mono<JSONObject> getWalletBalances() {
         return currentUserProvider.currentUserId().flatMap(userId -> TeamScope.current().flatMap(scope ->
-                repository.query("SELECT team_id, credit_balance::TEXT credit_balance, frozen FROM user_credit_accounts WHERE user_id = :userId AND team_id IN (0, :teamId)",
+                repository.query("""
+                        SELECT accounts.team_id,
+                               (accounts.credit_balance - COALESCE((
+                                   SELECT SUM(grants.remaining_amount)
+                                   FROM user_credit_grants grants
+                                   WHERE grants.user_id = accounts.user_id
+                                     AND grants.team_id = accounts.team_id
+                                     AND grants.remaining_amount > 0
+                                     AND grants.expires_at <= CURRENT_TIMESTAMP
+                               ), 0))::TEXT AS credit_balance,
+                               accounts.frozen
+                        FROM user_credit_accounts accounts
+                        WHERE accounts.user_id = :userId AND accounts.team_id IN (0, :teamId)
+                        """,
                         Map.of("userId", userId, "teamId", scope.teamId())).collectList()
                         .map(wallets -> {
                             JSONObject result = new JSONObject();

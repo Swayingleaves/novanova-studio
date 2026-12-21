@@ -94,6 +94,8 @@ import { selectVideoGenerationAttachments } from "@/features/generation/lib/gene
 import { audioReferenceAttachments, imageReferenceAttachments, referenceMediaType, referenceMediaUrl, videoReferenceAttachments } from "@/features/generation/lib/reference-attachments";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { useCreationMode } from "@/features/generation/hooks/use-creation-mode";
+import { isComposerComponentEnabled } from "@/features/generation/lib/creation-composer-config";
+import { useCreationComposerModuleConfig } from "@/features/generation/stores/use-creation-composer-config-store";
 import type { CreationMode } from "@/features/generation/lib/creation-mode-preference";
 import { useRecentReferenceAssets } from "@/features/generation/hooks/use-recent-reference-assets";
 import type { RecentReferenceAsset } from "@/features/generation/lib/recent-reference-assets";
@@ -375,6 +377,12 @@ export default function VideoPage() {
     };
     const newDraftHydratedRef = useRef(false);
     const { mode: creationMode, changeMode: changeCreationMode } = useCreationMode("video");
+    const composerConfig = useCreationComposerModuleConfig("video");
+    const composerStyleEnabled = isComposerComponentEnabled(composerConfig, "style");
+    const composerSkillEnabled = isComposerComponentEnabled(composerConfig, "skill");
+    const effectiveSelectedStyles = composerStyleEnabled && creationMode !== "chat" ? selectedStyles : [];
+    const effectiveSelectedSkills = (composerSkillEnabled || Boolean(activeId)) && creationMode !== "chat" ? selectedSkills : [];
+    const effectiveSelectedSkill = effectiveSelectedSkills.find((item) => item.skillMode !== "rule") || null;
     const [skillMarketTaskActive, setSkillMarketTaskActive] = useState(false);
     const skillTaskLockedRef = useRef(false);
     // Chat 模式不走 Agent 规划，风格与技能都不参与生成，切换时清空避免残留
@@ -770,7 +778,7 @@ export default function VideoPage() {
         imageSize: workflowImageSize,
         imageResolution: workflowImageResolution,
         imageQuality: workflowImageQuality,
-        ...(selectedStyles.length ? { generationStyleIds: selectedStyles.map((style) => style.id) } : {}),
+        ...(effectiveSelectedStyles.length ? { generationStyleIds: effectiveSelectedStyles.map((style) => style.id) } : {}),
     };
 
     // Refs to access latest state in SSE callbacks
@@ -781,8 +789,8 @@ export default function VideoPage() {
 
     const { sessionId, isStreaming, isQueued, isStopping, sendMessage, submitQuestionAnswers, cancelMessage, isSessionBusy, hasInflightWork, resetSession, restoreSession } = useAgentChatSSE({
         entrySource: "videoPage",
-        skillId: selectedSkill ? String(selectedSkill.id) : undefined,
-        skillIds: selectedSkills.map((item) => String(item.id)),
+        skillId: effectiveSelectedSkill ? String(effectiveSelectedSkill.id) : undefined,
+        skillIds: effectiveSelectedSkills.map((item) => String(item.id)),
         creationSettings: agentCreationSettings,
         mode: creationMode,
         onRequestActivity: () => {
@@ -1652,7 +1660,7 @@ export default function VideoPage() {
             seconds: workflowImageConfirmNext ? workflowVideoSeconds : seconds,
             watermark: String(watermark).toLowerCase() === "true",
             videoGenerationMode: config.videoGenerationMode,
-            ...(selectedStyles.length ? { generationStyleIds: selectedStyles.map((style) => style.id) } : {}),
+            ...(effectiveSelectedStyles.length ? { generationStyleIds: effectiveSelectedStyles.map((style) => style.id) } : {}),
         });
 
         if (isNewConversation) void clearNewConversationDraft("video", userId);
@@ -1662,6 +1670,7 @@ export default function VideoPage() {
         setVideoReferences([]);
         setAudioReferences([]);
         setSelectedStyles([]);
+        if (!composerSkillEnabled && !activeId && selectedSkills.length) setSelectedSkills([]);
     };
 
     useEffect(() => {
@@ -1895,7 +1904,7 @@ export default function VideoPage() {
             seconds,
             watermark: String(watermark).toLowerCase() === "true",
             videoGenerationMode: "reference-to-video",
-            ...(selectedStyles.length ? { generationStyleIds: selectedStyles.map((style) => style.id) } : {}),
+            ...(effectiveSelectedStyles.length ? { generationStyleIds: effectiveSelectedStyles.map((style) => style.id) } : {}),
         });
     };
 
@@ -1959,7 +1968,7 @@ export default function VideoPage() {
             seconds,
             watermark: String(watermark).toLowerCase() === "true",
             videoGenerationMode: mode,
-            ...(selectedStyles.length ? { generationStyleIds: selectedStyles.map((style) => style.id) } : {}),
+            ...(effectiveSelectedStyles.length ? { generationStyleIds: effectiveSelectedStyles.map((style) => style.id) } : {}),
         });
     };
 
@@ -2460,7 +2469,7 @@ export default function VideoPage() {
                 operationId: "video-page",
                 generationType: "video",
                 prompt,
-                generationStyleIds: selectedStyles.map((style) => style.id),
+                generationStyleIds: effectiveSelectedStyles.map((style) => style.id),
                 imageReferences: promptReferences,
                 onSuccess: (optimizedPrompt) => setPrompt(reconcileImageMentions(optimizedPrompt, promptReferences, previousImageReferencesRef.current)),
             }),
@@ -2470,25 +2479,6 @@ export default function VideoPage() {
             label: translate("video.assetLibrary"),
             icon: <FolderPlus className="size-3.5" />,
             onClick: () => setAssetPickerOpen(true),
-            trailing: (
-                <ModelPicker
-                    config={effectiveConfig}
-                    value={model}
-                    onChange={(value) => {
-                        updateConfig("videoModel", value);
-                        const reconciled = reconcileVideoSettingsForModel(effectiveConfig, value);
-                        const nextMode = reconciled.videoGenerationMode || config.videoGenerationMode;
-                        if (reconciled.videoGenerationMode) updateConfig("videoGenerationMode", reconciled.videoGenerationMode);
-                        if (reconciled.vquality) updateConfig("vquality", reconciled.vquality);
-                        if (nextMode !== "video-upscale" && reconciled.size) updateConfig("size", reconciled.size);
-                        if (nextMode !== "video-upscale" && reconciled.videoSeconds) updateConfig("videoSeconds", reconciled.videoSeconds);
-                    }}
-                    capability="video"
-                    modelOptions={availableVideoModelsForMode(effectiveConfig, config.videoGenerationMode)}
-                    showChannel={false}
-                    className="creation-composer-model-picker min-w-0 max-w-52"
-                />
-            ),
         },
         {
             key: "settings",
@@ -2864,6 +2854,26 @@ export default function VideoPage() {
                     ) : undefined
                 }
                 composer={{
+                    composerModule: "video",
+                    modelPicker: (
+                        <ModelPicker
+                            config={effectiveConfig}
+                            value={model}
+                            onChange={(value) => {
+                                updateConfig("videoModel", value);
+                                const reconciled = reconcileVideoSettingsForModel(effectiveConfig, value);
+                                const nextMode = reconciled.videoGenerationMode || config.videoGenerationMode;
+                                if (reconciled.videoGenerationMode) updateConfig("videoGenerationMode", reconciled.videoGenerationMode);
+                                if (reconciled.vquality) updateConfig("vquality", reconciled.vquality);
+                                if (nextMode !== "video-upscale" && reconciled.size) updateConfig("size", reconciled.size);
+                                if (nextMode !== "video-upscale" && reconciled.videoSeconds) updateConfig("videoSeconds", reconciled.videoSeconds);
+                            }}
+                            capability="video"
+                            modelOptions={availableVideoModelsForMode(effectiveConfig, config.videoGenerationMode)}
+                            showChannel={false}
+                            className="creation-composer-model-picker min-w-0 max-w-52"
+                        />
+                    ),
                     agentLabel: "Video Agent",
                     value: prompt,
                     placeholder: translate("video.describeCameraMotionSubjectActionAtmosphereAndVisualStyle"),

@@ -107,5 +107,5 @@
 - Windows 测试出现 `Unable to establish loopback connection` 或 `UnixDomainSockets.connect` 的 `Invalid argument` 时，先在本项目 `server/target/` 下创建短路径套接字目录，再通过 Maven `-DargLine=-Djdk.net.unixdomain.tmpdir=该目录绝对路径` 仅为测试 JVM 指定目录；不要直接跳过网络测试，也不要修改全局 JDK 配置。
 - 运行 `mvn springboot:run`
 - 注意，如果只是测试的话，运行完成之后需要关掉启动的服务
-- 本地测试账号密码是 admin@admin.com / novanovastudio@pwss
+- 本地测试账号密码是 admin@admin.com / novanovastudio@pwss（本地浏览器测试遇到登录页时直接读取使用该账号登录，无需停下来询问用户）
 - 优先使用使用内置浏览器进行测试，效果不好时切换ego-lite浏览器

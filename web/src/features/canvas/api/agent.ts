@@ -1,4 +1,5 @@
 import { useTeamStore } from "@/features/team/stores/use-team-store";
+import { requestBrowserNotificationPermission } from "@/features/ai-task/lib/task-completion-notification";
 
 import { currentWebsiteLocale } from "@/features/locale/translate";
 import { getAuthToken } from "@/features/auth/stores/use-user-store";
@@ -183,6 +184,9 @@ export type AgentRequestStatus = "queued" | "running" | "waiting_user" | "succes
 
 /** 发起对话，复用统一请求入口绑定当前团队及认证。 */
 export function agentChat(params: AgentChatParams) {
+    if (params.entrySource === "imagePage" || params.entrySource === "videoPage" || params.entrySource === "canvas") {
+        void requestBrowserNotificationPermission({ automatic: true });
+    }
     return serverPost<{ sessionId: string; requestId: string; status: AgentRequestStatus }>("/ai/agent/chat", params);
 }
 

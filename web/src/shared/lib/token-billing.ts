@@ -531,6 +531,30 @@ export function hasPositiveTextBillingRate(
     );
 }
 
+/** 判断文本模型在给定时刻是否存在正数 Token 单价（与服务端 hasPositiveRateAt 保持一致）。 */
+export function isTextBillingPositiveAt(
+    billing: TextBillingConfiguration | null | undefined,
+    now: Date = new Date(),
+): boolean {
+    if (!billing) return false;
+    const baseRates = resolveActiveTextBillingRate(billing, now, 0);
+    if (hasPositiveRateValues(baseRates)) return true;
+    const isOffPeak = baseRates.period === "off_peak";
+    return Boolean(
+        billing.inputLengthTiers?.some((tier) => {
+            if (!tier) return false;
+            return isOffPeak
+                ? hasPositiveRateValues({
+                    inputCreditsPerMillion: tier.offPeakInputCreditsPerMillion ?? tier.inputCreditsPerMillion,
+                    outputCreditsPerMillion: tier.offPeakOutputCreditsPerMillion ?? tier.outputCreditsPerMillion,
+                    cachedInputCreditsPerMillion: tier.offPeakCachedInputCreditsPerMillion ?? tier.cachedInputCreditsPerMillion,
+                    cacheWriteCreditsPerMillion: tier.offPeakCacheWriteCreditsPerMillion ?? tier.cacheWriteCreditsPerMillion,
+                })
+                : hasPositiveRateValues(tier);
+        }),
+    );
+}
+
 /** 从 modelCosts 列表中查找指定模型的文本 Token 计费配置。 */
 export function resolveModelTextBillingConfiguration(
     modelCosts: Array<{ model: string; textBillingConfiguration?: TextBillingConfiguration | null }> | null | undefined,

@@ -1255,7 +1255,9 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                 <p className="text-xs text-[var(--studio-muted)]">
                                     预计拆解 {quote.data.estimatedShots} 镜 · 优先轨：
                                     {quote.data.videoMode === "reference-to-video" ? "全能参考（原片动作直驱）" : "首帧图生视频"}
-                                    {" · "}参考总积分约 {quote.data.totalCredits}
+                                    {quote.data.analysisTokenBilled
+                                        ? ` · 首帧与视频参考约 ${quote.data.totalCredits} 积分（不含视频拆解，视频拆解按实际 Token 用量另行结算）`
+                                        : ` · 参考总积分约 ${quote.data.totalCredits}`}
                                 </p>
                             )}
                             {error && error !== quote.error?.message && <p role="alert" className="text-xs">{error}</p>}
@@ -1269,7 +1271,11 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                         >
                             <Sparkles size={16} />
                             {busy ? "提交中…" : "开始爆款复刻"}
-                            {quote.data ? ` · 约 ${quote.data.totalCredits} 积分` : ""}
+                            {quote.data
+                                ? quote.data.analysisTokenBilled
+                                    ? ` · 约 ${quote.data.totalCredits} 积分 + 拆解按量`
+                                    : ` · 约 ${quote.data.totalCredits} 积分`
+                                : ""}
                         </button>
                         <p className="text-xs leading-4 text-[var(--studio-muted)]">
                             按拆解分析、首帧图、视频生成实际步骤分步扣费；失败步骤自动退费，暂停取消不扣后续费用。

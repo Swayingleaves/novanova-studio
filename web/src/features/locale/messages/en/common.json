@@ -43,5 +43,16 @@
   "aiWatermarkProfileDescription": "Controls whether exported images carry the \"AI generated\" label.",
   "aiWatermarkProfileAction": "Change settings",
   "aiWatermarkCurrentKeep": "Current: exports keep the AI-generated watermark",
-  "aiWatermarkCurrentRemoved": "Current: exports omit the AI-generated watermark"
+  "aiWatermarkCurrentRemoved": "Current: exports omit the AI-generated watermark",
+  "taskSourceImagePage": "Image Studio",
+  "taskSourceVideoPage": "Video Studio",
+  "taskSourceStoryboard": "Storyboard",
+  "taskNotifyImageCompletedTitle": "Image generation complete",
+  "taskNotifyVideoCompletedTitle": "Video generation complete",
+  "taskNotifySingleBody": "Your task is ready. Return to view it.",
+  "taskNotifySingleBodyWithSource": "From {source}. Return to view it.",
+  "taskNotifyBatchCompletedTitle": "Generation tasks complete",
+  "taskNotifyBatchBodyMixed": "{total} tasks completed ({imageCount} image, {videoCount} video).",
+  "taskNotifyBatchBodyImageOnly": "{count} image generation tasks completed.",
+  "taskNotifyBatchBodyVideoOnly": "{count} video generation tasks completed."
 }

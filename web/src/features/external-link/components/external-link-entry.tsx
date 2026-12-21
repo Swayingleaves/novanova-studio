@@ -47,8 +47,8 @@ export function ExternalLinkEntry() {
                 aria-expanded={open}
                 onClick={() => {
                     setOpen(true);
-                    // 签名地址默认一小时过期，打开前刷新一次，保证弹窗里拿到的是刚签发的封面地址。
-                    void useExternalLinkStore.getState().refresh();
+                    // 签名地址默认一小时过期，打开前强制刷新一次，保证弹窗里拿到的是刚签发的封面地址。
+                    void useExternalLinkStore.getState().refresh({ force: true });
                 }}
             >
                 <span className="max-w-40 truncate">{config.title}</span>

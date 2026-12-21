@@ -104,8 +104,10 @@ public class StorageFileService {
         return currentUserProvider.currentUserId().flatMap(userId -> owned(userId, objectId).flatMap(object -> {
             if (object.get("deletedAt") != null) return Mono.just(JSONObject.of("objectId", objectId, "status", "deleted"));
             long identifier = object.getLongValue("objectId");
-            return TeamScope.current().flatMap(scope -> referenceRepository.referencedObjects(scope.teamId(), userId, List.of(identifier)).hasElements())
-                    .flatMap(referenced -> referenced ? Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT, "文件仍被其他内容或任务引用，请先解除引用再删除"))
+            return TeamScope.current().flatMap(scope -> referenceRepository.referencedObjectUsages(scope.teamId(), userId, identifier).collectList())
+                    .flatMap(usages -> !usages.isEmpty()
+                            ? Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
+                                    "文件仍被以下内容引用：" + String.join("、", usages) + "，请先解除引用再删除"))
                             : repository.requestDeletion(userId, identifier))
                     .thenReturn(JSONObject.of("objectId", objectId, "status", "pendingDeletion"))
                     .doOnSuccess(result -> log.info("登记本人云文件删除：userId={}, objectId={}", userId, objectId));

@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Source%20Available%20(No%20Resale)-orange.svg" alt="Source-Available License"></a>
   <img src="https://img.shields.io/badge/Java-21-orange.svg" alt="Java 21">
   <img src="https://img.shields.io/badge/Spring%20Boot-3.5-brightgreen.svg" alt="Spring Boot 3.5">
   <img src="https://img.shields.io/badge/Next.js-16-black.svg" alt="Next.js 16">
@@ -307,7 +307,7 @@ Docker 部署会自动执行 Flyway 迁移：
 - 📖 **在线文档站**：[nanai.tv/docs/zh-cn](https://nanai.tv/docs/zh-cn)（仓库内文档源码位于 [`docs/`](docs/)）
 - 🧩 **工程与 API 文档**：[docs-api/](docs-api/)
 - 🧭 **产品定位说明**：[PRODUCT.md](PRODUCT.md)
-- 📄 **开源许可证**：[MIT License](LICENSE)
+- 📄 **许可协议**：[Source-Available License（基于 MIT 修改，允许内部二开与对外 SaaS 运营，禁止转售源码/镜像及付费外包代部署）](LICENSE)
 - 🔗 **友情链接**：[Linux Do 开源社区](https://linux.do/) · [AgentScope Java](https://java.agentscope.io/v2/en/intro.html)
 
 ---

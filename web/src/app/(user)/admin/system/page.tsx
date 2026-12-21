@@ -100,6 +100,9 @@ import { SystemConfiguration, type ConfigurationTabKey, type SystemConfiguration
 import { EcommerceManagement } from "./components/ecommerce-management";
 import { ViralCloneManagement } from "./components/viral-clone-management";
 import { NavigationMenuManagement } from "./components/navigation-menu-management";
+import { CreationComposerManagement } from "./components/creation-composer-management";
+import { HomepageGreetingManagement } from "./components/homepage-greeting-management";
+import { CommunityConfigTab, ExternalLinkConfigTab, HeaderFooterConfigTab } from "./components/interface-settings-tabs";
 import { OAuthClientManagement } from "./components/oauth-client-management";
 import { OAuthIntegrationManagement } from "./components/oauth-integration-management";
 import { StandardOAuth2Management } from "./components/standard-oauth2-management";
@@ -188,17 +191,14 @@ export default function AdminSystemPage() {
                 { key: "configuration:objectStorage", label: translate("appShell.objectStorage_2caed1"), tab: "configuration", sub: "objectStorage" },
                 ...(!team ? [{ key: "configuration:timeouts", label: translate("administration.timeoutSettings"), tab: "configuration", sub: "timeouts" }] : []),
                 ...(!team ? [{ key: "configuration:modelStats", label: translate("administration.modelStatsSettings"), tab: "configuration", sub: "modelStats" }] : []),
-                { key: "configuration:community", label: translate("administration.communityConfig"), tab: "configuration", sub: "community" },
-                { key: "configuration:externalLink", label: translate("administration.externalLinkConfig"), tab: "configuration", sub: "externalLink" },
                 ...(!team ? [{ key: "configuration:videoExport", label: translate("administration.videoExportSettings"), tab: "configuration", sub: "videoExport" }] : []),
                 ...(!team ? [{ key: "configuration:clientDownload", label: translate("administration.clientDownloadSettings"), tab: "configuration", sub: "clientDownload" }] : []),
                 ...(!team ? [{ key: "configuration:creditStore", label: translate("administration.creditStoreConfig"), tab: "configuration", sub: "creditStore" }] : []),
-                ...(!team ? [{ key: "configuration:headerFooter", label: translate("administration.headerFooterConfig"), tab: "configuration", sub: "headerFooter" }] : []),
             ],
         },
         ...(!team ? [{ key: "ecommerce", label: translate("common.ecommerce"), icon: <PanelLeft className="size-4" />, tab: "ecommerce" }] : []),
         ...(!team ? [{ key: "viralClone", label: translate("common.viralClone"), icon: <Flame className="size-4" />, tab: "viralClone" }] : []),
-        ...(!team ? [{ key: "navigationMenus", label: translate("administration.menuManagement"), icon: <PanelLeft className="size-4" />, tab: "navigationMenus" }] : []),
+        ...(!team ? [{ key: "navigationMenus", label: translate("administration.interfaceManagement"), icon: <PanelLeft className="size-4" />, tab: "navigationMenus" }] : []),
         ...(!team ? [{ key: "identityAuth", label: translate("administration.identityAuthentication"), icon: <ShieldCheck className="size-4" />, leaves: [
             { key: "identityAuth:oauth", label: translate("administration.oauthIntegration"), tab: "identityAuth", sub: "oauth" },
             { key: "identityAuth:standardOAuth2", label: translate("administration.standardOAuth2"), tab: "identityAuth", sub: "standardOAuth2" },
@@ -225,7 +225,18 @@ export default function AdminSystemPage() {
         { key: "configuration", label: translate("appShell.configurationPreferences"), children: <SystemConfiguration ref={systemConfigRef} activeTab={configurationTabKey} onTabChange={setConfigurationTabKey} /> },
         ...(!team ? [{ key: "ecommerce", label: translate("common.ecommerce"), children: <EcommerceManagement /> }] : []),
         ...(!team ? [{ key: "viralClone", label: translate("common.viralClone"), children: <ViralCloneManagement /> }] : []),
-        ...(!team ? [{ key: "navigationMenus", label: translate("administration.menuManagement"), children: <NavigationMenuManagement /> }] : []),
+        ...(!team ? [{ key: "navigationMenus", label: translate("administration.interfaceManagement"), children: <Tabs
+            defaultActiveKey="menus"
+            destroyOnHidden={false}
+            items={[
+                { key: "menus", label: translate("administration.menuManagement"), children: <NavigationMenuManagement /> },
+                { key: "aiComposer", label: translate("administration.aiComposerTab"), children: <CreationComposerManagement /> },
+                { key: "homepageGreeting", label: translate("administration.homepageGreetingTab"), children: <HomepageGreetingManagement /> },
+                { key: "community", label: translate("administration.communityConfig"), children: <CommunityConfigTab /> },
+                { key: "externalLink", label: translate("administration.externalLinkConfig"), children: <ExternalLinkConfigTab /> },
+                { key: "headerFooter", label: translate("administration.headerFooterConfig"), children: <HeaderFooterConfigTab /> },
+            ]}
+        /> }] : []),
         ...(!team ? [{ key: "identityAuth", label: translate("administration.identityAuthentication"), children: <Tabs
             activeKey={identityAuthTabKey}
             onChange={(tabKey) => setIdentityAuthTabKey(tabKey as IdentityAuthTabKey)}

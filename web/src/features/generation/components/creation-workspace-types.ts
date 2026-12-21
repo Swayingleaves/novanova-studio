@@ -6,6 +6,7 @@ import type { AgentActivityState, ThinkingBlockState } from "@/features/chat/typ
 import type { GenerationStyleOption, SkillOption, SkillType } from "@/services/api/server";
 import type { PromptImageReference } from "@/features/generation/lib/image-reference-mentions";
 import type { CreationMode } from "@/features/generation/lib/creation-mode-preference";
+import type { CreationComposerModuleKey } from "@/services/api/creation-composer-config";
 
 export type CreationConversationStatus = "running" | "unreadSuccess" | "unreadFailed" | "none";
 
@@ -117,6 +118,10 @@ export type CreationMessageThreadProps = {
 };
 
 export type CreationComposerProps = {
+    /** 对话框所属平台配置模块，传入后自动应用后台的组件显隐、排序与默认模式配置。 */
+    composerModule?: CreationComposerModuleKey;
+    /** 固定展示在左侧可配置工具栏之后、设置按钮之前的模型选择器。 */
+    modelPicker?: ReactNode;
     agentLabel?: string;
     value: string;
     placeholder: string;

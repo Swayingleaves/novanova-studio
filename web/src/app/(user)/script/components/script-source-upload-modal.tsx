@@ -10,7 +10,7 @@ import { App, Button, Input, Modal, Select } from "antd";
 import { Upload } from "lucide-react";
 
 import { uploadScriptSource } from "@/services/api/script";
-import type { ScriptContentType, ScriptSourceFileEncoding, ScriptSourceType } from "@/features/script/types";
+import type { ScriptContentType, ScriptSourceFileEncoding, ScriptSourceImportMode, ScriptSourceType } from "@/features/script/types";
 
 const getContentTypes = (translate = translateMessage): Array<{ value: ScriptContentType; label: string }> => ([
     { value: "comicDrama", label: translate("script.comicDrama") },
@@ -45,6 +45,7 @@ export function ScriptSourceUploadModal({ open, onClose }: { open: boolean; onCl
     /* 请求标识在打开弹窗时生成，重试沿用同一个标识，避免重复创建项目。 */
     const requestIdRef = useRef(nanoid());
     const [sourceType, setSourceType] = useState<ScriptSourceType>("novel");
+    const [importMode, setImportMode] = useState<ScriptSourceImportMode>("direct");
     const [contentType, setContentType] = useState<ScriptContentType>("comicDrama");
     const [title, setTitle] = useState("");
     const [encoding, setEncoding] = useState<ScriptSourceFileEncoding>("UTF-8");
@@ -57,6 +58,7 @@ export function ScriptSourceUploadModal({ open, onClose }: { open: boolean; onCl
     const reset = () => {
         requestIdRef.current = nanoid();
         setSourceType("novel");
+        setImportMode("direct");
         setContentType("comicDrama");
         setTitle("");
         setEncoding("UTF-8");
@@ -96,17 +98,23 @@ export function ScriptSourceUploadModal({ open, onClose }: { open: boolean; onCl
         }
         setUploading(true);
         try {
+            const effectiveMode: ScriptSourceImportMode = sourceType === "script" ? importMode : "adapt";
             const result = await uploadScriptSource({
                 file,
                 sourceType,
+                importMode: effectiveMode,
                 contentType,
                 title: title.trim(),
                 encoding: isTextFile ? encoding : undefined,
                 clientRequestId: requestIdRef.current,
             });
-            message.success(translate("script.sourceUploadedParsingStructureAndText"));
+            message.success(effectiveMode === "direct"
+                ? translate("script.directImportUploadedParsingPreview")
+                : translate("script.sourceUploadedParsingStructureAndText"));
             reset();
-            router.push(`/script/${result.projectId}?source=1`);
+            router.push(effectiveMode === "direct"
+                ? `/script/${result.projectId}?directImport=1`
+                : `/script/${result.projectId}?source=1`);
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("script.couldNotUploadTheSourceTryAgain"));
         } finally {
@@ -117,9 +125,26 @@ export function ScriptSourceUploadModal({ open, onClose }: { open: boolean; onCl
     return (
         <Modal title={translate("script.uploadScriptNovel")} open={open} onCancel={close} onOk={() => void submit()} confirmLoading={uploading} okText={translate("script.uploadAndParse")} cancelText={translate("script.cancel")} width={560} destroyOnHidden>
             <div className="flex flex-col gap-4 pt-2">
-                <p className="text-xs leading-5 text-[var(--studio-muted)]">{translate("script.uploadingSavesOnlySourceTextAndChapterStructureItDoes")}</p>
+                <p className="text-xs leading-5 text-[var(--studio-muted)]">
+                    {sourceType === "script" && importMode === "direct"
+                        ? translate("script.directImportUploadHint")
+                        : translate("script.uploadingSavesOnlySourceTextAndChapterStructureItDoes")}
+                </p>
                 <label className="flex flex-col gap-2 text-sm text-[var(--studio-text)]">{translate("script.importType")}<Select value={sourceType} options={getSourceTypes(translate)} onChange={setSourceType} />
                 </label>
+                {sourceType === "script" ? (
+                    <label className="flex flex-col gap-2 text-sm text-[var(--studio-text)]">
+                        {translate("script.scriptImportMode")}
+                        <Select
+                            value={importMode}
+                            options={[
+                                { value: "direct", label: translate("script.directImportModeLabel") },
+                                { value: "adapt", label: translate("script.adaptImportModeLabel") },
+                            ]}
+                            onChange={setImportMode}
+                        />
+                    </label>
+                ) : null}
                 <label className="flex flex-col gap-2 text-sm text-[var(--studio-text)]">{translate("script.contentFormat")}<Select value={contentType} options={getContentTypes(translate)} onChange={setContentType} />
                 </label>
                 <label className="flex flex-col gap-2 text-sm text-[var(--studio-text)]">{translate("script.sourceFile")}<span className="flex items-center gap-3">

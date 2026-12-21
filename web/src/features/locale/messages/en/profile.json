@@ -59,5 +59,21 @@
     "unlinkAccountConfirmDescription": "After unlinking, signing in with this third-party account again will require re-linking.",
     "unlinkAccountConfirmOk": "Unlink",
     "accountUnlinked": "Account unlinked",
-    "failedToUnlinkAccount": "Failed to unlink account"
+    "failedToUnlinkAccount": "Failed to unlink account",
+    "taskNotificationTitle": "Generation completion alerts",
+    "taskNotificationDescription": "Play a chime when image or video generation succeeds, and show a browser notification while the tab is in the background or unfocused.",
+    "taskNotificationSoundLabel": "Completion sound",
+    "taskNotificationSoundDescription": "Plays a gentle chime whenever an image or video finishes. Multiple completions within 2 seconds play once.",
+    "taskNotificationSoundPreview": "Preview",
+    "taskNotificationSoundUnavailable": "Audio playback is not supported in this browser",
+    "taskNotificationBrowserLabel": "Browser desktop notifications",
+    "taskNotificationBrowserDescription": "Shown only when this tab is hidden or unfocused. Click to return to this tab.",
+    "taskNotificationPermissionGranted": "Allowed",
+    "taskNotificationPermissionDefault": "Not granted",
+    "taskNotificationPermissionDenied": "Blocked",
+    "taskNotificationPermissionUnsupported": "Unsupported",
+    "taskNotificationAuthorize": "Allow notifications",
+    "taskNotificationDeniedHint": "Notifications are blocked by your browser. Re-enable them in site settings.",
+    "taskNotificationGrantedToast": "Browser notifications enabled",
+    "taskNotificationDeniedToast": "Browser notification permission was not granted"
 }
