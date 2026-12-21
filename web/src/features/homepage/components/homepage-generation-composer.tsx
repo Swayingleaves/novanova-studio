@@ -17,6 +17,8 @@ import { VideoSettingsPanel, videoResolutionLabel, videoSecondsLabel, videoSizeL
 import type { CreationComposerAction, CreationReferenceChip, CreationStyleOption } from "@/features/generation/components/creation-workspace-types";
 import { requestCreditCost } from "@/features/generation/constants/credits";
 import { useCreationMode } from "@/features/generation/hooks/use-creation-mode";
+import { isComposerComponentEnabled } from "@/features/generation/lib/creation-composer-config";
+import { useCreationComposerModuleConfig } from "@/features/generation/stores/use-creation-composer-config-store";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { useRecentReferenceAssets } from "@/features/generation/hooks/use-recent-reference-assets";
 import { formatImageGenerationSettingsSummary, formatVideoGenerationSettingsSummary } from "@/features/generation/lib/generation-settings-summary";
@@ -79,7 +81,10 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
     const user = useUserStore((state) => state.user);
     const showAuthModal = useUserStore((state) => state.showAuthModal);
     const { recentReferenceAssets, recordRecentReferenceAsset } = useRecentReferenceAssets(user?.id);
-    const { mode: creationMode, changeMode: changeCreationMode } = useCreationMode(target);
+    const { mode: creationMode, changeMode: changeCreationMode, modeEnabled } = useCreationMode(target, "homepage");
+    const composerConfig = useCreationComposerModuleConfig("homepage");
+    const composerStyleEnabled = isComposerComponentEnabled(composerConfig, "style");
+    const composerSkillEnabled = isComposerComponentEnabled(composerConfig, "skill");
     const { optimizingOperationId, optimizePrompt } = usePromptOptimization();
     const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
     const theme = canvasThemes[resolvedTheme];
@@ -588,7 +593,7 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
                 operationId: `homepage-${target}`,
                 generationType: target,
                 prompt,
-                generationStyleIds: selectedStyles.map((style) => style.id),
+                generationStyleIds: composerStyleEnabled && creationMode !== "chat" ? selectedStyles.map((style) => style.id) : [],
                 imageReferences: promptReferences,
                 onSuccess: (optimizedPrompt) => onPromptChange(reconcileImageMentions(optimizedPrompt, promptReferences, previousReferencesRef.current)),
             }),
@@ -598,29 +603,6 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
             label: translate(target === "image" ? "image.assetLibrary" : "video.assetLibrary"),
             icon: <FolderPlus className="size-3.5" />,
             onClick: () => setAssetPickerOpen(true),
-            trailing: (
-                <ModelPicker
-                    config={effectiveConfig}
-                    value={target === "image" ? imageModel : videoModel}
-                    onChange={(value) => {
-                        if (target === "image") {
-                            if (value !== imageModel) setImageSettingsModified(true);
-                            updateConfig("imageModel", value);
-                            const nextResolution = reconcileImageResolutionForModel(effectiveConfig, value, config.imageResolution);
-                            if (nextResolution) {
-                                updateImageSetting("imageResolution", nextResolution);
-                            }
-                        } else {
-                            if (value !== videoModel) setVideoSettingsModified(true);
-                            updateConfig("videoModel", value);
-                        }
-                    }}
-                    capability={target}
-                    modelOptions={target === "video" ? availableVideoModelsForMode(effectiveConfig, config.videoGenerationMode) : undefined}
-                    showChannel={false}
-                    className="creation-composer-model-picker min-w-0 max-w-52"
-                />
-            ),
         },
         { key: "settings", label: settingsSummary || translate(target === "image" ? "image.moreSettings" : "video.moreSettings"), className: settingsSummary ? "creation-composer-action-settings" : undefined, icon: <Cog className="size-3.5" />, onClick: () => setSettingsOpen(true) },
     ];
@@ -649,14 +631,19 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
                 return;
             }
         }
-        writeCreationMode(target, creationMode);
+        if (modeEnabled) {
+            writeCreationMode(target, creationMode);
+        }
+        const effectiveStyles = composerStyleEnabled && creationMode !== "chat" ? selectedStyles : [];
+        const effectiveSkills = composerSkillEnabled && creationMode !== "chat" ? selectedSkills : [];
+        const effectiveSkill = composerSkillEnabled && creationMode !== "chat" ? selectedSkill : null;
         const stored = storeHomepageCreationHandoff({
             target,
             prompt: text,
             creationMode,
-            styles: creationMode === "chat" ? [] : selectedStyles,
-            skill: creationMode === "chat" ? null : selectedSkill,
-            skills: creationMode === "chat" ? [] : selectedSkills,
+            styles: effectiveStyles,
+            skill: effectiveSkill,
+            skills: effectiveSkills,
             images,
             videos: target === "video" ? videos : [],
             imageSettings: { quality: config.quality, imageResolution: config.imageResolution, size: config.size, count: config.count, imageModel: config.imageModel || "" },
@@ -676,6 +663,30 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
             <input ref={fileInputRef} type="file" accept={target === "video" ? "image/*,video/*" : "image/*"} multiple className="hidden" onChange={(event) => { addFiles(event.target.files); event.target.value = ""; }} />
             <CreationComposer
                 embedded
+                composerModule="homepage"
+                modelPicker={
+                    <ModelPicker
+                        config={effectiveConfig}
+                        value={target === "image" ? imageModel : videoModel}
+                        onChange={(value) => {
+                            if (target === "image") {
+                                if (value !== imageModel) setImageSettingsModified(true);
+                                updateConfig("imageModel", value);
+                                const nextResolution = reconcileImageResolutionForModel(effectiveConfig, value, config.imageResolution);
+                                if (nextResolution) {
+                                    updateImageSetting("imageResolution", nextResolution);
+                                }
+                            } else {
+                                if (value !== videoModel) setVideoSettingsModified(true);
+                                updateConfig("videoModel", value);
+                            }
+                        }}
+                        capability={target}
+                        modelOptions={target === "video" ? availableVideoModelsForMode(effectiveConfig, config.videoGenerationMode) : undefined}
+                        showChannel={false}
+                        className="creation-composer-model-picker min-w-0 max-w-52"
+                    />
+                }
                 agentLabel={target === "image" ? "Image Agent" : "Video Agent"}
                 value={prompt}
                 placeholder={translate(target === "image" ? "image.describeSubjectStyleCompositionLightingAndPurpose" : "video.describeCameraMotionSubjectActionAtmosphereAndVisualStyle")}

@@ -100,6 +100,7 @@ import { SystemConfiguration, type ConfigurationTabKey, type SystemConfiguration
 import { EcommerceManagement } from "./components/ecommerce-management";
 import { ViralCloneManagement } from "./components/viral-clone-management";
 import { NavigationMenuManagement } from "./components/navigation-menu-management";
+import { CreationComposerManagement } from "./components/creation-composer-management";
 import { OAuthClientManagement } from "./components/oauth-client-management";
 import { OAuthIntegrationManagement } from "./components/oauth-integration-management";
 import { StandardOAuth2Management } from "./components/standard-oauth2-management";
@@ -198,7 +199,7 @@ export default function AdminSystemPage() {
         },
         ...(!team ? [{ key: "ecommerce", label: translate("common.ecommerce"), icon: <PanelLeft className="size-4" />, tab: "ecommerce" }] : []),
         ...(!team ? [{ key: "viralClone", label: translate("common.viralClone"), icon: <Flame className="size-4" />, tab: "viralClone" }] : []),
-        ...(!team ? [{ key: "navigationMenus", label: translate("administration.menuManagement"), icon: <PanelLeft className="size-4" />, tab: "navigationMenus" }] : []),
+        ...(!team ? [{ key: "navigationMenus", label: translate("administration.interfaceManagement"), icon: <PanelLeft className="size-4" />, tab: "navigationMenus" }] : []),
         ...(!team ? [{ key: "identityAuth", label: translate("administration.identityAuthentication"), icon: <ShieldCheck className="size-4" />, leaves: [
             { key: "identityAuth:oauth", label: translate("administration.oauthIntegration"), tab: "identityAuth", sub: "oauth" },
             { key: "identityAuth:standardOAuth2", label: translate("administration.standardOAuth2"), tab: "identityAuth", sub: "standardOAuth2" },
@@ -225,7 +226,14 @@ export default function AdminSystemPage() {
         { key: "configuration", label: translate("appShell.configurationPreferences"), children: <SystemConfiguration ref={systemConfigRef} activeTab={configurationTabKey} onTabChange={setConfigurationTabKey} /> },
         ...(!team ? [{ key: "ecommerce", label: translate("common.ecommerce"), children: <EcommerceManagement /> }] : []),
         ...(!team ? [{ key: "viralClone", label: translate("common.viralClone"), children: <ViralCloneManagement /> }] : []),
-        ...(!team ? [{ key: "navigationMenus", label: translate("administration.menuManagement"), children: <NavigationMenuManagement /> }] : []),
+        ...(!team ? [{ key: "navigationMenus", label: translate("administration.interfaceManagement"), children: <Tabs
+            defaultActiveKey="menus"
+            destroyOnHidden={false}
+            items={[
+                { key: "menus", label: translate("administration.menuManagement"), children: <NavigationMenuManagement /> },
+                { key: "aiComposer", label: translate("administration.aiComposerTab"), children: <CreationComposerManagement /> },
+            ]}
+        /> }] : []),
         ...(!team ? [{ key: "identityAuth", label: translate("administration.identityAuthentication"), children: <Tabs
             activeKey={identityAuthTabKey}
             onChange={(tabKey) => setIdentityAuthTabKey(tabKey as IdentityAuthTabKey)}

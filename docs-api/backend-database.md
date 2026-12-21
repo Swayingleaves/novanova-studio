@@ -1353,3 +1353,11 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 - `viral_clone_shots` 以 `(job_id, shot_index)` 为复合主键，保存原视频镜头时间区间、抽帧图 `source_frame_key`、原片段 `source_clip_key`、脚本提示词 `script_data`、首帧替换图结果与重试次数、单镜视频结果与生成轨模式，支持断点续跑与单镜重生成后重新合片。
 - 积分流水表 `user_credit_transactions` 的生成来源约束 `ck_user_credit_transactions_generation_source` 新增 `viralClone`。
 - 爆款复刻模板示意图回填（企业版 V161 / 社区版 V162）：为 12 个内置模板补充站内 `.webp` 示意图封面地址，已由管理员自定义上传的封面保留不变。
+
+## 平台 AI 对话框组件配置（企业版 V168 / 社区版 V169）
+
+| 表 | 关键字段及约束 |
+| --- | --- |
+| `platform_creation_composer_configs` | `module_key`（最长 32，主键，限定 `image`/`video`/`homepage`）、`default_creation_mode`（最长 16，默认 `'agent'`，限定 `agent`/`chat`，隐藏模式切换按钮时强制生效）、`items_json`（`JSONB`，默认 `'[]'::jsonb`，保存组件 `{ componentKey, enabled, sortOrder }` 有序列表）、`created_at`/`updated_at` |
+
+后台入口为「界面管理 · AI对话框」，按图片页（`image`）、视频页（`video`）、首页（`homepage`）独立配置并保存。公开读取走 `GET /api/v1/platform/listCreationComposerConfigs`，未登录及全部团队空间均可读取，缺失模块或组件按默认全开补齐；平台管理员保存走 `POST /api/v1/admin/platform/saveCreationComposerConfig`，仅平台空间的全局管理员可修改。
