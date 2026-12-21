@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Checkbox, Empty, Spin, Tag, Tooltip } from "antd";
+import { App, Button, Checkbox, Empty, Modal, Spin, Tag, Tooltip } from "antd";
 import {
     AlertCircle,
     ArrowDown,
@@ -10,6 +10,7 @@ import {
     ChevronUp,
     Clapperboard,
     Columns2,
+    Copy,
     Download,
     Film,
     Image as ImageIcon,
@@ -35,6 +36,7 @@ import {
 import { useTranslation } from "@/features/locale/use-translation";
 import { cancelAiTasksWithRefundPolicy } from "@/features/generation/lib/cancel-provider-generation";
 import { getAiTaskInfo } from "@/services/api/server";
+import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { useResizableRightPanel } from "@/shared/hooks/use-resizable-right-panel";
 import { modelOptionName, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
@@ -131,6 +133,7 @@ export function UnifiedStudioStage({
     const translate = useTranslation();
     const assistantName = translate("comicDrama.nanaAgent");
     const { message, modal } = App.useApp();
+    const copyText = useCopyText();
     const config = useEffectiveConfig();
     const pendingImpactTargets = usePendingImpactTargets();
     const videoExportEnabled = useVideoExportSettingsStore((state) => state.enabled);
@@ -197,6 +200,7 @@ export function UnifiedStudioStage({
         if (!splitRightMode) setRightTab("inspector");
     }, [fieldHighlight, setSelectedShotId, splitRightMode]);
     const [generationShotIds, setGenerationShotIds] = useState<string[]>([]);
+    const [failedMediaDetail, setFailedMediaDetail] = useState<{ shot: ComicDramaShot; media: ComicDramaMediaResult } | null>(null);
     const [deleteTargetShot, setDeleteTargetShot] = useState<ComicDramaShot | null>(null);
     const [assetBatch, setAssetBatch] = useState<{ versionIds: string[]; types: ComicDramaAssetType[] } | null>(null);
     const [loadingAssetBatchId, setLoadingAssetBatchId] = useState<string | null>(null);
@@ -230,6 +234,16 @@ export function UnifiedStudioStage({
     // 连续预览播放状态
     const [previewPlaying, setPreviewPlaying] = useState(false);
     const previewVideoRef = useRef<HTMLVideoElement>(null);
+    // 已生成视频从元数据读取的真实时长（按媒体 ID 缓存），避免与分镜规划时长混淆。
+    const [actualVideoDurations, setActualVideoDurations] = useState<Record<string, number>>({});
+    const recordVideoDuration = (mediaId: string | undefined, duration: number) => {
+        if (!mediaId || !Number.isFinite(duration) || duration <= 0) return;
+        setActualVideoDurations((prev) => {
+            const existing = prev[mediaId];
+            if (existing !== undefined && Math.abs(existing - duration) < 0.05) return prev;
+            return { ...prev, [mediaId]: duration };
+        });
+    };
 
     const promptModel = config.textModel || "";
     const promptBillingRate = useMemo(
@@ -1154,7 +1168,11 @@ export function UnifiedStudioStage({
         const isVid = media?.mediaType === "video" && Boolean(url);
         const boxCls = compact ? "aspect-video w-full" : "aspect-video w-full";
 
-        if (isVid) {
+        if (isVid && media) {
+            const actualDuration = actualVideoDurations[media.id];
+            const plannedDuration = Number(shot.durationSeconds || 0);
+            const hasDurationMismatch =
+                actualDuration !== undefined && plannedDuration > 0 && Math.abs(actualDuration - plannedDuration) >= 0.5;
             return (
                 <div
                     className={`group relative ${boxCls} cursor-pointer overflow-hidden rounded-lg border border-[var(--studio-line)] bg-black`}
@@ -1170,6 +1188,7 @@ export function UnifiedStudioStage({
                         muted
                         playsInline
                         preload="metadata"
+                        onLoadedMetadata={(e) => recordVideoDuration(media.id, e.currentTarget.duration)}
                         className="h-full w-full object-cover"
                     />
                     <div className="absolute inset-0 flex items-center justify-center bg-black/25 opacity-0 transition-opacity group-hover:opacity-100">
@@ -1180,9 +1199,18 @@ export function UnifiedStudioStage({
                     <span className="absolute left-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white tabular-nums">
                         #{String(shot.shotNumber).padStart(2, "0")}
                     </span>
-                    <span className="absolute bottom-1.5 right-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[11px] text-white tabular-nums">
-                        {Number(shot.durationSeconds || 0).toFixed(1)}s
-                    </span>
+                    {actualDuration !== undefined ? (
+                        <span
+                            title={
+                                hasDurationMismatch
+                                    ? `视频实际时长 ${actualDuration.toFixed(1)}s（分镜规划 ${plannedDuration.toFixed(1)}s）`
+                                    : `视频实际时长 ${actualDuration.toFixed(1)}s`
+                            }
+                            className="absolute bottom-1.5 right-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[11px] text-white tabular-nums"
+                        >
+                            {actualDuration.toFixed(1)}s
+                        </span>
+                    ) : null}
                 </div>
             );
         }
@@ -1211,16 +1239,37 @@ export function UnifiedStudioStage({
             );
         }
         if (media?.status === "failed") {
+            const stopped = media.failureReason === "任务已取消";
+            const openDetail = () => setFailedMediaDetail({ shot, media });
             return (
-                <div className={`flex ${boxCls} flex-col items-center justify-center gap-1.5 rounded-lg border border-[var(--studio-danger)] bg-[var(--studio-surface-raised)] p-2 text-center`}>
+                <div
+                    role="button"
+                    tabIndex={0}
+                    title={stopped ? "点击查看停止说明" : "点击查看失败原因"}
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        openDetail();
+                    }}
+                    onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            openDetail();
+                        }
+                    }}
+                    className={`flex ${boxCls} cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-[var(--studio-danger)] bg-[var(--studio-surface-raised)] p-2 text-center transition-colors hover:bg-[color-mix(in_srgb,var(--studio-danger)_8%,var(--studio-surface-raised))]`}
+                >
                     <AlertCircle className="size-4 text-[var(--studio-danger)]" />
+                    <span className="text-[11px] text-[var(--studio-danger)]">
+                        {stopped ? "已停止 · 点击查看" : "点击查看原因"}
+                    </span>
                     <button
                         type="button"
                         onClick={(e) => {
                             e.stopPropagation();
                             setGenerationShotIds([shot.id]);
                         }}
-                        className="cursor-pointer rounded border border-[var(--studio-line-strong)] bg-[var(--studio-surface)] px-2 py-0.5 text-xs! text-[var(--studio-ink)]! hover:bg-[var(--studio-surface-hover)]"
+                        className="mt-0.5 cursor-pointer rounded border border-[var(--studio-line-strong)] bg-[var(--studio-surface)] px-2 py-0.5 text-xs! text-[var(--studio-ink)]! hover:bg-[var(--studio-surface-hover)]"
                     >
                         重试本镜
                     </button>
@@ -1498,6 +1547,7 @@ export function UnifiedStudioStage({
                                                     autoPlay={previewPlaying}
                                                     controls
                                                     playsInline
+                                                    onLoadedMetadata={(e) => recordVideoDuration(activePreviewMedia?.id, e.currentTarget.duration)}
                                                     onEnded={() => {
                                                         if (previewPlaying && activeShotIndex < episodeShots.length - 1) {
                                                             stepPreviewShot(1);
@@ -1527,6 +1577,48 @@ export function UnifiedStudioStage({
                                                             停止生成
                                                         </Button>
                                                     ) : null}
+                                                </div>
+                                            ) : activePreviewMedia?.status === "failed" && activeShot ? (
+                                                <div
+                                                    role="button"
+                                                    tabIndex={0}
+                                                    onClick={() => setFailedMediaDetail({ shot: activeShot, media: activePreviewMedia })}
+                                                    onKeyDown={(e) => {
+                                                        if (e.key === "Enter" || e.key === " ") {
+                                                            e.preventDefault();
+                                                            setFailedMediaDetail({ shot: activeShot, media: activePreviewMedia });
+                                                        }
+                                                    }}
+                                                    className="flex max-w-md cursor-pointer flex-col items-center gap-2 p-6 text-center"
+                                                >
+                                                    <AlertCircle className="size-8 text-[var(--studio-danger)]" />
+                                                    <div className="text-sm font-medium text-white">
+                                                        镜头 #{activeShot.shotNumber} {activePreviewMedia.failureReason === "任务已取消" ? "视频生成已停止" : "视频生成失败"}
+                                                    </div>
+                                                    <div className="line-clamp-2 text-xs text-white/75">
+                                                        {activePreviewMedia.failureReason?.trim() || "点击查看详细失败原因"}
+                                                    </div>
+                                                    <div className="mt-1 flex items-center gap-2">
+                                                        <Button
+                                                            size="small"
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                setFailedMediaDetail({ shot: activeShot, media: activePreviewMedia });
+                                                            }}
+                                                        >
+                                                            查看失败原因
+                                                        </Button>
+                                                        <Button
+                                                            type="primary"
+                                                            size="small"
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                setGenerationShotIds([activeShot.id]);
+                                                            }}
+                                                        >
+                                                            重试本镜
+                                                        </Button>
+                                                    </div>
                                                 </div>
                                             ) : (
                                                 <div className="flex flex-col items-center gap-2 p-6 text-center">
@@ -1697,7 +1789,10 @@ export function UnifiedStudioStage({
                                                                 #{String(shot.shotNumber).padStart(2, "0")}
                                                             </span>
                                                             <Tag className="!m-0 text-[11px]">{shot.shotSize || (Number(shot.durationSeconds || 0) >= 10 ? "多景别" : "中景")}</Tag>
-                                                            <span className="font-mono text-xs text-[var(--studio-muted)] tabular-nums">
+                                                            <span
+                                                                title="分镜规划时长"
+                                                                className="font-mono text-xs text-[var(--studio-muted)] tabular-nums"
+                                                            >
                                                                 {Number(shot.durationSeconds || 0).toFixed(1)}s
                                                             </span>
                                                             {renderShotStatusTag(shot, media)}
@@ -2112,6 +2207,84 @@ export function UnifiedStudioStage({
                 targetShot={createAssetTarget?.shot || null}
                 onClose={() => setCreateAssetTarget(null)}
             />
+            <Modal
+                title={
+                    failedMediaDetail ? (
+                        <div className="flex flex-wrap items-center gap-2 pr-6">
+                            <AlertCircle className="size-4 shrink-0 text-[var(--studio-danger)]" />
+                            <span className="font-mono text-sm font-semibold text-[var(--studio-danger)]">
+                                #{String(failedMediaDetail.shot.shotNumber).padStart(2, "0")}
+                            </span>
+                            <span>
+                                {failedMediaDetail.media.failureReason === "任务已取消" ? "视频生成已停止" : "视频生成失败原因"}
+                            </span>
+                        </div>
+                    ) : null
+                }
+                open={Boolean(failedMediaDetail)}
+                onCancel={() => setFailedMediaDetail(null)}
+                width={560}
+                mask={{ closable: true }}
+                destroyOnHidden
+                footer={
+                    failedMediaDetail ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <Button
+                                icon={<Copy className="size-3.5" />}
+                                disabled={!failedMediaDetail.media.failureReason?.trim()}
+                                onClick={() => {
+                                    const reason = failedMediaDetail.media.failureReason?.trim();
+                                    if (reason) copyText(reason, "已复制失败原因");
+                                }}
+                            >
+                                复制原因
+                            </Button>
+                            <div className="flex items-center gap-2">
+                                <Button onClick={() => setFailedMediaDetail(null)}>关闭</Button>
+                                <Button
+                                    type="primary"
+                                    onClick={() => {
+                                        const shotId = failedMediaDetail.shot.id;
+                                        setFailedMediaDetail(null);
+                                        setGenerationShotIds([shotId]);
+                                    }}
+                                >
+                                    重试本镜
+                                </Button>
+                            </div>
+                        </div>
+                    ) : null
+                }
+            >
+                {failedMediaDetail ? (
+                    <div className="space-y-3 pt-1">
+                        <div className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--studio-danger)] bg-[var(--studio-surface-raised)] p-3 text-sm leading-relaxed text-[var(--studio-ink)] select-text">
+                            {failedMediaDetail.media.failureReason?.trim() || "暂无详细失败原因，请稍后重试或查看后台任务日志。"}
+                        </div>
+                        {failedMediaDetail.media.taskId || failedMediaDetail.media.updatedAt ? (
+                            <div className="space-y-1 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] px-3 py-2 text-xs text-[var(--studio-muted)]">
+                                {failedMediaDetail.media.taskId ? (
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="truncate font-mono">任务 ID：{failedMediaDetail.media.taskId}</span>
+                                        <button
+                                            type="button"
+                                            onClick={() => copyText(failedMediaDetail.media.taskId || "", "已复制任务 ID")}
+                                            className="shrink-0 cursor-pointer text-xs! text-[var(--studio-action)]! hover:underline"
+                                        >
+                                            复制
+                                        </button>
+                                    </div>
+                                ) : null}
+                                {failedMediaDetail.media.updatedAt ? (
+                                    <div>
+                                        {failedMediaDetail.media.failureReason === "任务已取消" ? "停止时间" : "失败时间"}：{new Date(failedMediaDetail.media.updatedAt).toLocaleString("zh-CN", { hour12: false })}
+                                    </div>
+                                ) : null}
+                            </div>
+                        ) : null}
+                    </div>
+                ) : null}
+            </Modal>
         </div>
     );
 }

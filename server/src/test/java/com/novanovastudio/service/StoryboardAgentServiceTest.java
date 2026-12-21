@@ -128,6 +128,50 @@ class StoryboardAgentServiceTest {
     }
 
     /**
+     * 用户指定较长的纯英文视觉风格时，只要提示词正文以中文为主，就应允许通过校验。
+     */
+    @Test
+    void shouldAllowLongEnglishVisualStyleWhenBodyIsChinese() {
+        String visualStyle = """
+                **Visual Style: Dramatic Japanese Manga-Inspired Anime**
+
+                High-end Japanese anime visual aesthetic inspired by dramatic manga illustration, extravagant character design, theatrical action direction, and avant-garde fashion illustration.
+                """.trim();
+        List<StoryboardDtos.StoryboardShot> shots = List.of(shot("shot-1", 1));
+        StoryboardDtos.PromptCompositionResult result = new StoryboardDtos.PromptCompositionResult(List.of(
+                new StoryboardDtos.StoryboardPrompt("shot-1", formattedPrompt("雨夜街道中的角色缓慢前行", visualStyle))));
+
+        List<StoryboardDtos.StoryboardPrompt> prompts = invokePromptValidation(shots, visualStyle, result);
+
+        Assertions.assertTrue(prompts.getFirst().finalPrompt().contains(visualStyle));
+    }
+
+    /**
+     * 即使原样保留了英文视觉风格，提示词正文以英文为主时仍应被拒绝。
+     */
+    @Test
+    void shouldStillRejectEnglishBodyWhenVisualStyleIsEnglish() {
+        String visualStyle = "Dramatic Japanese Manga-Inspired Anime";
+        List<StoryboardDtos.StoryboardShot> shots = List.of(shot("shot-1", 1));
+        StoryboardDtos.PromptCompositionResult result = new StoryboardDtos.PromptCompositionResult(List.of(
+                new StoryboardDtos.StoryboardPrompt("shot-1", """
+                        【视觉风格与约束】
+                        %s. Dark wet cobblestones, cold blue neon reflections, no subtitles, no watermark, no background music.
+
+                        【分镜时间轴（5秒）】
+                        0-5秒（远景缓推）：A warrior walks slowly through a rain-soaked street under cinematic lighting.
+
+                        【声音设计】
+                        Rainfall and distant thunder with subtle footsteps.
+                        """.formatted(visualStyle).trim())));
+
+        BusinessException exception = Assertions.assertThrows(
+                BusinessException.class, () -> invokePromptValidation(shots, visualStyle, result));
+
+        Assertions.assertEquals("分镜Agent返回的最终提示词必须以中文为主", exception.getMessage());
+    }
+
+    /**
      * 最终提示词必须以固定八段格式回传，且保留用户输入的视觉风格。
      */
     @Test
