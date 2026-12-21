@@ -601,8 +601,8 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             useTeamStore.getState().team ? Promise.resolve({ invitationRewardCredits: "0" }) : getInvitationRewardSettings(),
             useTeamStore.getState().team ? Promise.resolve({ checkInCredits: "0" }) : getCheckInRewardSettings(),
             useTeamStore.getState().team ? Promise.resolve({ percent: "0" }) : getFirstPurchaseBonusSettings(),
-            useTeamStore.getState().team ? Promise.resolve() : useCommunityStore.getState().refresh(),
-            useTeamStore.getState().team ? Promise.resolve() : useExternalLinkStore.getState().refresh(),
+            useTeamStore.getState().team ? Promise.resolve() : useCommunityStore.getState().refresh({ force: true }),
+            useTeamStore.getState().team ? Promise.resolve() : useExternalLinkStore.getState().refresh({ force: true }),
             useTeamStore.getState().team ? Promise.resolve(defaultTimeoutSettings()) : getTimeoutSettings(),
             useTeamStore.getState().team ? Promise.resolve(DEFAULT_VIDEO_EXPORT_SETTINGS) : getVideoExportSettings(),
             useTeamStore.getState().team ? Promise.resolve({ macIntelUrl: null, macAppleSiliconUrl: null, windowsUrl: null }) : getClientDownloadSettings(),
@@ -1303,8 +1303,8 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             const saved = draftCommunityConfigs.map((item) => ({ ...item, name: item.name.trim(), imageUrl: item.imageUrl.trim() }));
             setCommunityBaseline(saved.map((item) => ({ ...item })));
             setDraftCommunityConfigs(saved);
-            // 保存后立即刷新全局浮层数据，不必等用户重新载入页面。
-            void useCommunityStore.getState().refresh();
+            // 保存后立即强制刷新全局浮层数据，不必等用户重新载入页面。
+            void useCommunityStore.getState().refresh({ force: true });
             message.success(translate("administration.communitySaved"));
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("administration.communitySaveFailed"));
@@ -1336,8 +1336,8 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             await saveExternalLinkConfig(saved);
             setExternalLinkBaseline(saved);
             setDraftExternalLink(saved);
-            // 保存后立即刷新全局顶部入口，不必等用户重新载入页面。
-            void useExternalLinkStore.getState().refresh();
+            // 保存后立即强制刷新全局顶部入口，不必等用户重新载入页面。
+            void useExternalLinkStore.getState().refresh({ force: true });
             message.success(translate("administration.externalLinkSaved"));
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("administration.externalLinkSaveFailed"));
@@ -1353,7 +1353,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
             const empty = emptyExternalLinkDraft();
             setExternalLinkBaseline(empty);
             setDraftExternalLink(empty);
-            void useExternalLinkStore.getState().refresh();
+            void useExternalLinkStore.getState().refresh({ force: true });
             message.success(translate("administration.externalLinkRemoved"));
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("administration.externalLinkSaveFailed"));

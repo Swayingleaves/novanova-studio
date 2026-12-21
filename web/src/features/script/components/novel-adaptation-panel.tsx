@@ -8,6 +8,7 @@ import { App, Alert, Button, InputNumber, Progress, Select, Steps, Tag } from "a
 import { nanoid } from "nanoid";
 
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
+import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import { useModelConfigurationGuard } from "@/features/settings/hooks/use-model-configuration-guard";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { advanceWholeBookAdaptation, cancelWholeBookAdaptation, confirmWholeBookAdaptation, listActiveWholeBookAdaptation, listStoryBibleItems, quoteWholeBookAdaptation, retryWholeBookAdaptation, wholeBookAdaptationStatus } from "@/services/api/script";
@@ -302,7 +303,7 @@ export function NovelAdaptationPanel({ onOpenStoryBible }: { onOpenStoryBible?: 
         });
     };
 
-    /** 取消任务并退还未完成单元的积分。 */
+    /** 取消任务，按实际用量结算并保留已完成内容；仅在确有退款时显示退回金额。 */
     const cancelJob = () => {
         if (!job) return;
         modal.confirm({
@@ -313,8 +314,20 @@ export function NovelAdaptationPanel({ onOpenStoryBible }: { onOpenStoryBible?: 
             onOk: async () => {
                 setJobBusy(true);
                 try {
-                    setJob(await cancelWholeBookAdaptation(projectId, job.jobId));
-                    message.success(translate("script.canceledCreditsForUnfinishedWorkHaveBeenRefunded_f9127e"));
+                    const next = await cancelWholeBookAdaptation(projectId, job.jobId);
+                    setJob(next);
+                    void refreshCreditWallets().catch(() => undefined);
+                    const hasRefund = creditAmount(next.refundedCredits).gt(0);
+                    message.success(
+                        hasRefund
+                            ? translate("script.wholeBookCancellationResultWithRefund", {
+                                credits: creditText(next.credits),
+                                refund: creditText(next.refundedCredits),
+                            })
+                            : translate("script.canceledCreditsForUnfinishedWorkHaveBeenRefunded_f9127e", {
+                                credits: creditText(next.credits),
+                            }),
+                    );
                 } catch (error) {
                     message.error(error instanceof Error ? error.message : translate("script.couldNotCancel"));
                 } finally { setJobBusy(false); }
@@ -415,7 +428,7 @@ export function NovelAdaptationPanel({ onOpenStoryBible }: { onOpenStoryBible?: 
                     <Tag color={job.status === "completed" ? "green" : job.status === "failed" ? "red" : job.status === "canceled" ? "default" : job.status === "awaiting" ? "gold" : "blue"} className="mr-0">{getJobStatusLabels(translate)[job.status]}</Tag>
                     <span>{getPhaseLabels(translate)[job.phase]} · {STAGE_LABELS[job.stage] || job.stage}</span>
                     <span>{translate("script.countCountGenerationCalls_57e638", { value0: job.processedUnits, value1: job.totalUnits })}</span>
-                    <span>{translate("script.creditsReservedForThisStageCountcount_3ba93d", { value0: job.credits, value1: job.refundedCredits ? translate("script.refundedCount", { value0: job.refundedCredits }) : "" })}</span>
+                    <span>{translate("script.creditsReservedForThisStageCountcount_3ba93d", { value0: creditText(job.credits), value1: creditAmount(job.refundedCredits).gt(0) ? translate("script.refundedCount", { value0: creditText(job.refundedCredits) }) : "" })}</span>
                 </div>
                 {job.status === "queued" || job.status === "running" ? <Progress percent={job.totalUnits ? Math.min(99, Math.round(job.processedUnits / job.totalUnits * 100)) : 0} size="small" showInfo={false} strokeColor="var(--studio-primary)" /> : null}
                 {job.errorMessage ? <Alert type="error" showIcon title={job.errorMessage} /> : null}
