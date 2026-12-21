@@ -1,6 +1,7 @@
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import type { TokenUsageSummary } from "@/shared/lib/token-billing";
 import { serverGet, serverPost, type ServerAiTask } from "./server";
+import { requestBrowserNotificationPermission } from "@/features/ai-task/lib/task-completion-notification";
 import type { VideoCompositionTask } from "./video-composition";
 import type {
     ComicDramaAgentChatResponse,
@@ -178,6 +179,7 @@ export function estimateComicDramaGeneration(input: { projectId: string; targetT
 }
 
 export function createComicDramaGenerationTask(input: { projectId: string; expectedRevision: number; targetType: string; targetIds: string[]; model: string; settings: Record<string, unknown>; confirmed: true }) {
+    void requestBrowserNotificationPermission({ automatic: true });
     return serverPost<{ mediaResults: ComicDramaMediaResult[]; taskCount: number; chargedCredits: CreditAmount }>(`${COMIC_DRAMA_PATH}/createGenerationTask`, input);
 }
 
@@ -231,6 +233,7 @@ export function listComicDramaBatchTasks(projectId: string) {
 }
 
 export function createComicDramaBatchTask(input: { projectId: string; expectedRevision: number; scope: string; targetIds: string[]; taskType: string; model: string; settings: Record<string, unknown>; confirmed: true }) {
+    void requestBrowserNotificationPermission({ automatic: true });
     return serverPost<ComicDramaBatchTask>(`${COMIC_DRAMA_PATH}/createBatchTask`, input);
 }
 

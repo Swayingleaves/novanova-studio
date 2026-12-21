@@ -7,6 +7,7 @@ import type { ImageSizeMappings } from "@/features/generation/lib/image-size-map
 import { useTeamStore } from "@/features/team/stores/use-team-store";
 import { notifyInsufficientCredits, useInsufficientCreditsStore } from "@/features/credits/insufficient-credits";
 import { notifyStorageCapacityChanged } from "@/features/storage/capacity-events";
+import { requestBrowserNotificationPermission } from "@/features/ai-task/lib/task-completion-notification";
 import { translateMessage as translate } from "@/features/locale/translate";
 
 import { currentWebsiteLocale, currentLanguageTag } from "@/features/locale/translate";
@@ -1848,6 +1849,9 @@ export function uploadServerMedia(file: Blob, input: ServerMediaInput, fileName 
 }
 
 export function createAiTask(input: ServerAiTaskCreateInput) {
+    if (input.taskType === "image" || input.taskType === "video") {
+        void requestBrowserNotificationPermission({ automatic: true });
+    }
     return serverPost<ServerAiTask>("/ai/task/createTask", input);
 }
 

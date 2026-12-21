@@ -1,4 +1,5 @@
 import { serverGet, serverPost, type ServerAiTask } from "./server";
+import { requestBrowserNotificationPermission } from "@/features/ai-task/lib/task-completion-notification";
 
 import type { PosterDocument } from "@/features/ecommerce/poster";
 import type { CreationKey } from "@/features/ecommerce/creation-tools";
@@ -46,8 +47,10 @@ export type ProductImageRun = { input: ProductImageInput; task: ServerAiTask };
 export const getProductImageTool = (toolKey: CreationKey, admin = false) => serverGet<ProductImageTool>("/ecommerce/getTool?toolKey=" + toolKey + "&admin=" + admin);
 export const publishProductImageTool = (tool: ProductImageTool) => serverPost<number>("/ecommerce/saveTool", tool);
 export const quoteProductImage = (input: ProductImageInput) => serverPost<number>("/ecommerce/quoteRun", input);
-export const generateProductImage = (input: ProductImageInput, credits: number, requestId: string) =>
-    serverPost<ServerAiTask>("/ecommerce/createRun", { requestId, credits, input });
+export const generateProductImage = (input: ProductImageInput, credits: number, requestId: string) => {
+    void requestBrowserNotificationPermission({ automatic: true });
+    return serverPost<ServerAiTask>("/ecommerce/createRun", { requestId, credits, input });
+};
 export type WorkPage<T> = { items: T[]; total: number; active: number };
 export const listProductImages = (key = "", status = "", page = 1) =>
     serverGet<WorkPage<ProductImageRun>>("/ecommerce/listRuns?" + new URLSearchParams({ toolKey: key, status, page: String(page) }));
@@ -75,6 +78,8 @@ export const listImageSets = (status: string, page: number) => serverGet<WorkPag
 export const getImageSet = (setId: string) => serverGet<ImageSetProgress>("/ecommerce/getImageSet?setId=" + encodeURIComponent(setId));
 export const confirmMainImage = (setId: string, attempt: number) => serverPost<number>("/ecommerce/confirmMainImage", { setId, attempt });
 export const quoteRemainingItems = (setId: string) => serverGet<number[]>("/ecommerce/quoteRemainingItems?setId=" + encodeURIComponent(setId));
-export const submitImageSetItem = (item: Omit<ImageSetAttempt, "task"> & { setId: string; credits: number }) =>
-    serverPost<number>("/ecommerce/submitImageSetItem", item);
+export const submitImageSetItem = (item: Omit<ImageSetAttempt, "task"> & { setId: string; credits: number }) => {
+    void requestBrowserNotificationPermission({ automatic: true });
+    return serverPost<number>("/ecommerce/submitImageSetItem", item);
+};
 export const stopImageSet = (setId: string) => serverPost<number>("/ecommerce/stopImageSet", { setId });

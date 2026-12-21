@@ -6,9 +6,9 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, App, Avatar, Button, Descriptions, Form, Input, Modal, Popconfirm, Skeleton, Tag } from "antd";
+import { Alert, App, Avatar, Button, Descriptions, Form, Input, Modal, Popconfirm, Skeleton, Switch, Tag } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { Camera, Copy, Link2, LockKeyhole, LogIn, Save, Unlink } from "lucide-react";
+import { Bell, Camera, Copy, Link2, LockKeyhole, LogIn, Save, Unlink, Volume2 } from "lucide-react";
 
 import { changeCurrentUserPassword, getCurrentUserInfo, getInvitationInfo, listLinkedIdentities, unlinkIdentity, updateCurrentUserProfile } from "@/services/api/server";
 import { oauth2ProviderIconPath } from "@/features/auth/lib/oauth2-provider-icons";
@@ -17,6 +17,8 @@ import { useUserStore, type ServerUserProfile } from "@/features/auth/stores/use
 import { useTeamStore } from "@/features/team/stores/use-team-store";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { useWatermarkStore } from "@/features/watermark/stores/use-watermark-store";
+import { useTaskNotificationStore } from "@/features/ai-task/stores/use-task-notification-store";
+import { playCompletionChime } from "@/features/ai-task/lib/task-completion-notification";
 
 type ProfileFormValues = Pick<ServerUserProfile, "username" | "nickname" | "avatar">;
 type PasswordFormValues = { currentPassword: string; newPassword: string; confirmPassword: string };
@@ -94,6 +96,7 @@ export default function ProfilePage() {
                 ) : null}
                 {user && profile && !loading ? <ProfileEditor profile={profile} onProfileUpdated={setProfile} /> : null}
                 {user && profile && !loading ? <LinkedAccountsCard userId={profile.id} /> : null}
+                {user && profile && !loading ? <TaskNotificationSettingsCard userId={profile.id} /> : null}
                 {user && profile && !loading ? <WatermarkSettingsCard /> : null}
             </div>
         </main>
@@ -207,6 +210,111 @@ function LinkedAccountsCard({ userId }: { userId: number }) {
                     })}
                 </div>
             ) : null}
+        </section>
+    );
+}
+
+/** 图片/视频生成完成提醒设置，包含提示音开关、试听与浏览器桌面通知授权管理。 */
+function TaskNotificationSettingsCard({ userId }: { userId: number }) {
+    const translate = useTranslation();
+    const { message } = App.useApp();
+    const settings = useTaskNotificationStore((state) => state.settings);
+    const permission = useTaskNotificationStore((state) => state.permission);
+    const refresh = useTaskNotificationStore((state) => state.refresh);
+    const setSoundEnabled = useTaskNotificationStore((state) => state.setSoundEnabled);
+    const setBrowserNotificationEnabled = useTaskNotificationStore((state) => state.setBrowserNotificationEnabled);
+    const requestPermission = useTaskNotificationStore((state) => state.requestPermission);
+    const [mounted, setMounted] = useState(false);
+
+    useEffect(() => {
+        setMounted(true);
+        refresh();
+    }, [refresh, userId]);
+
+    const handleAuthorize = async () => {
+        const result = await requestPermission();
+        if (result === "granted") {
+            message.success(translate("profile.taskNotificationGrantedToast"));
+        } else if (result === "denied") {
+            message.warning(translate("profile.taskNotificationDeniedToast"));
+        }
+    };
+
+    const handlePreview = () => {
+        if (!playCompletionChime()) {
+            message.warning(translate("profile.taskNotificationSoundUnavailable"));
+        }
+    };
+
+    const permissionTag = !mounted
+        ? null
+        : permission === "granted"
+            ? { color: "success" as const, label: translate("profile.taskNotificationPermissionGranted") }
+            : permission === "denied"
+                ? { color: "error" as const, label: translate("profile.taskNotificationPermissionDenied") }
+                : permission === "default"
+                    ? { color: "default" as const, label: translate("profile.taskNotificationPermissionDefault") }
+                    : { color: "default" as const, label: translate("profile.taskNotificationPermissionUnsupported") };
+
+    return (
+        <section className="studio-panel-solid rounded-xl border border-[var(--studio-line)] p-5">
+            <div className="min-w-0">
+                <h2 className="text-base font-medium text-[var(--studio-ink)]">{translate("profile.taskNotificationTitle")}</h2>
+                <p className="mt-1 text-sm text-[var(--studio-muted)]">{translate("profile.taskNotificationDescription")}</p>
+            </div>
+            <div className="mt-4 flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] px-3.5 py-3">
+                    <div className="flex min-w-0 items-start gap-3">
+                        <Volume2 className="mt-0.5 size-4 shrink-0 text-[var(--studio-muted)]" aria-hidden="true" />
+                        <div className="min-w-0">
+                            <div className="text-sm font-medium text-[var(--studio-ink)]">{translate("profile.taskNotificationSoundLabel")}</div>
+                            <p className="mt-0.5 text-xs leading-5 text-[var(--studio-muted)]">{translate("profile.taskNotificationSoundDescription")}</p>
+                        </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-3">
+                        <Button size="small" onClick={handlePreview}>
+                            {translate("profile.taskNotificationSoundPreview")}
+                        </Button>
+                        <Switch
+                            checked={mounted ? settings.soundEnabled : true}
+                            aria-label={translate("profile.taskNotificationSoundLabel")}
+                            onChange={setSoundEnabled}
+                        />
+                    </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] px-3.5 py-3">
+                    <div className="flex min-w-0 items-start gap-3">
+                        <Bell className="mt-0.5 size-4 shrink-0 text-[var(--studio-muted)]" aria-hidden="true" />
+                        <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm font-medium text-[var(--studio-ink)]">{translate("profile.taskNotificationBrowserLabel")}</span>
+                                {permissionTag ? (
+                                    <Tag color={permissionTag.color} className="mr-0!">
+                                        {permissionTag.label}
+                                    </Tag>
+                                ) : null}
+                            </div>
+                            <p className="mt-0.5 text-xs leading-5 text-[var(--studio-muted)]">{translate("profile.taskNotificationBrowserDescription")}</p>
+                            {mounted && permission === "denied" ? (
+                                <p className="mt-1 text-xs leading-5 text-[var(--studio-muted)]">{translate("profile.taskNotificationDeniedHint")}</p>
+                            ) : null}
+                        </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-3">
+                        {mounted && permission === "default" && settings.browserNotificationEnabled ? (
+                            <Button size="small" onClick={() => void handleAuthorize()}>
+                                {translate("profile.taskNotificationAuthorize")}
+                            </Button>
+                        ) : null}
+                        <Switch
+                            checked={mounted ? settings.browserNotificationEnabled : true}
+                            aria-label={translate("profile.taskNotificationBrowserLabel")}
+                            onChange={setBrowserNotificationEnabled}
+                        />
+                    </div>
+                </div>
+            </div>
         </section>
     );
 }
