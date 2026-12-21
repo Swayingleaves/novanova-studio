@@ -1,16 +1,118 @@
-MIT License
+Novanova Studio Source-Available License (MIT-based with No-Resale Restriction)
+Novanova Studio 源码可用许可协议（基于 MIT 修改，禁止转售与代部署版）
 
 Copyright (c) 2026 zhenglin
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+【生效说明】
+本协议自发布本协议的版本/提交起生效。在此之前已按标准 MIT License 发布的
+历史版本仍受其发布时的原许可条款约束。
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+-------------------------------------------------------------------------------
+一、授权与允许的使用（Permitted Uses）
+-------------------------------------------------------------------------------
+在严格遵守本协议全部条款（尤其是第二节“限制与禁止事项”）的前提下，特此
+免费授予任何获取本软件及其相关文档（以下简称“本软件”）副本的个人、团队
+或组织以下非排他、不可转让、不可再许可的权利：
+
+1. 学习与内部使用：由使用方自身（或其正式在职内部人员）使用、复制、修改、
+   合并本软件，用于个人学习、研究以及团队或企业内部业务生产。
+2. 内部二次开发：由使用方自身（或其正式在职内部人员）基于本软件进行二次
+   开发、功能扩展与定制化改造。
+3. 对外商业运营：由使用方自身将本软件或基于本软件二次开发的版本部署于自有
+   或受控的服务器/云环境中，向终端用户对外提供在线商业运营服务（包括但不
+   限于 SaaS 平台、在线订阅、积分/额度充值、工具会员及 AI 内容生成变现等）。
+4. 非营利性分享：在完整保留本版权声明、本许可协议全文及所有限制条款的
+   前提下，可以免费复制、Fork 或分享本软件及二次开发代码（例如在公开代码
+   托管平台免费开源协作）。
+
+-------------------------------------------------------------------------------
+二、限制与禁止事项（Restrictions）
+-------------------------------------------------------------------------------
+未经著作权人书面商业授权，任何个人、团队或组织均不得实施以下行为：
+
+1. 禁止转售源码与软件产品：不得直接或变相出售、出租、转售、有偿转让或
+   有偿再许可本软件或任何基于本软件二次开发/衍生版本的源代码、编译产物、
+   可执行程序或软件产品本身。
+2. 禁止出售打包镜像与整合包：不得将本软件或二次开发版本打包为安装程序、
+   一键整合包、预装环境、Docker 镜像、虚拟机镜像或云市场付费镜像等形式，
+   进行有偿出售、分发或捆绑销售；亦不得将其作为付费课程、付费社群、知识
+   付费或会员权益的附带商品进行有偿交付。
+3. 禁止变相售卖、付费外包与代部署：不得将本软件或二次开发版本包装为可重
+   复售卖的通用软件产品；亦不得以“付费代部署”“外包定制开发”“私有化交付”
+   “安装调试费”“技术服务费”或任何类似名义，为第三方提供本软件或二次开发
+   版本的安装、部署、交付、运维或收费改造服务。本软件仅允许使用方自身
+   （或其正式在职内部人员）在自有或受控环境中自行部署、开发与使用。
+4. 禁止移除声明或“洗白”协议：不得删除、隐藏、修改或绕过本软件中的原始
+   版权声明、作者标识及本许可协议内容；亦不得将本软件或其衍生版本以标准
+   MIT 或其他更宽松的协议重新发布，以规避本协议的限制条款。
+5. 禁止冒用品牌：本协议不授予著作权人的商标、品牌名称（包括但不限于
+   Novanova Studio、NanaiTV）或 Logo 的使用权。对外商业运营或宣传时，
+   不得使公众误认为其服务由原项目官方提供或背书。
+
+-------------------------------------------------------------------------------
+三、保留权利与第三方组件
+-------------------------------------------------------------------------------
+1. 保留权利：除本协议明确授予的权限外，本软件的一切其他权利均由著作权人
+   保留。如您有出售源码/镜像、产品打包分发、商业转授权、收费外包或代部署
+   交付等需求，请联系著作权人获取书面商业授权：
+   Email: zhenglin.cn.cq@gmail.com
+2. 第三方组件：本软件所包含或引用的第三方开源依赖、模型、素材及资源（如
+   单独附带 LICENSE/NOTICE 文件的内容），仍各自遵循其原有许可协议。
+
+-------------------------------------------------------------------------------
+四、免责声明（Disclaimer & Limitation of Liability）
+-------------------------------------------------------------------------------
+本软件按“原样”（AS IS）提供，不附带任何明示或默示的担保，包括但不限于对
+适销性、特定用途适用性及不侵权的担保。在任何情况下，无论是在合同诉讼、
+侵权诉讼或其他诉讼中，作者或版权持有人均不对因本软件、使用本软件或与本
+软件的其他交易而产生或与之相关的任何索赔、损害赔偿或其他责任承担责任。
+
+-------------------------------------------------------------------------------
+English Reference Version
+-------------------------------------------------------------------------------
+Effective Date Notice: This license applies starting from the release/commit in
+which it is included. Prior versions released under the standard MIT License
+remain governed by the MIT License.
+
+Permission is hereby granted, free of charge, to any person or organization
+obtaining a copy of this software and associated documentation files (the
+"Software"), for such user entity itself (and its internal employees) to use,
+copy, modify, merge, and run the Software, including operating it commercially
+as a hosted/SaaS service (such as subscriptions, credit/points top-ups, or
+content generation services), and to share it free of charge, subject to the
+following conditions and restrictions:
+
+1. No Resale of Software or Source Code: Without prior written commercial
+   authorization from the copyright holder, you may NOT sell, resell, rent,
+   lease, sublicense, or otherwise transfer for a fee the Software or any
+   modified or derivative version of it as a software product or source code.
+2. No Sale of Images or Bundles: You may NOT package the Software or any
+   derivative version into installers, one-click bundles, pre-configured
+   environments, Docker images, VM images, or cloud marketplace images for
+   sale, bundled sale, or as a paid perk of courses, paid communities, or
+   memberships.
+3. No Disguised Resale, Outsourcing, or Paid Deployment: You may NOT wrap the
+   Software or any derivative version as a reusable commercial product, nor
+   provide installation, deployment, turnkey delivery, maintenance, or paid
+   customization/outsourcing services involving the Software or any derivative
+   version for third parties (including under labels such as deployment fees,
+   setup fees, or technical service fees). Deployment, modification, and use
+   are permitted only by the user entity itself (and its internal employees)
+   within its own controlled environment.
+4. Attribution and No Relicensing: The above copyright notice, this license
+   notice, and all restrictions must be included in all copies or substantial
+   portions of the Software. You may NOT remove or alter them, nor relicense
+   the Software or its derivatives under a more permissive license (such as
+   standard MIT).
+5. Trademarks: This license does not grant rights to use the trademarks, brand
+   names (including "Novanova Studio" and "NanaiTV"), or logos of the copyright
+   holder.
+6. Third-Party Components: Third-party dependencies, models, and assets
+   distributed with or referenced by the Software remain governed by their own
+   respective licenses.
+
+For commercial resale, distribution, outsourcing, or deployment licensing,
+please contact: zhenglin.cn.cq@gmail.com
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
@@ -19,3 +121,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+（若中英文版本表述存在歧义，以中文版本为准。/ In the event of any
+discrepancy between the Chinese and English texts, the Chinese version shall
+prevail.）
