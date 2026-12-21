@@ -33,16 +33,17 @@ export function PromptMentionText({ text, references }: { text: string; referenc
 /** 与输入框 @ 芯片保持一致：缩略图 + 编号，悬停显示素材名称。 */
 function ReferenceMentionChip({ reference }: { reference: PromptImageReference }) {
     return (
-        <span className="inline-flex items-center gap-1 rounded-sm bg-[var(--studio-surface-hover)] px-1 text-[var(--studio-action)] align-baseline whitespace-nowrap" title={reference.name}>
+        // 让编号文字与正文共用基线，缩略图只在行内居中，不参与决定文字基线。
+        <span className="inline-block rounded-sm bg-[var(--studio-surface-hover)] px-1 text-[var(--studio-action)] align-baseline whitespace-nowrap" title={reference.name}>
             {!reference.previewUrl ? (
-                <span className="inline-block size-5 shrink-0 rounded-xs bg-[var(--studio-media)] align-middle" />
+                <span className="mr-1 inline-block size-5 rounded-xs bg-[var(--studio-media)] align-middle" />
             ) : reference.kind === "video" ? (
-                <span className="relative inline-block size-5 shrink-0 overflow-hidden rounded-xs bg-black/70 align-middle">
+                <span className="relative mr-1 inline-block size-5 overflow-hidden rounded-xs bg-black/70 align-middle">
                     <video src={reference.previewUrl} muted playsInline preload="metadata" className="block size-full object-cover" />
                     <span className="pointer-events-none absolute inset-0 grid place-items-center text-[8px] leading-none text-white">▶</span>
                 </span>
             ) : (
-                <img src={reference.previewUrl} alt="" draggable={false} className="inline-block size-5 shrink-0 rounded-xs object-cover align-middle" />
+                <img src={reference.previewUrl} alt="" draggable={false} className="mr-1 inline-block size-5 rounded-xs object-cover align-middle" />
             )}
             {`@${reference.label}`}
         </span>
