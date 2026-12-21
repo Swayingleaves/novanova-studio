@@ -44,7 +44,12 @@ public class PixelRouterProviderAdapter implements AiProviderAdapter {
         return AiTaskTypes.IMAGE.equals(type) || AiTaskTypes.VIDEO.equals(type);
     }
 
-    /** 根据已保存的任务编号选择恢复轮询或幂等提交。 */
+    /**
+     * 根据已保存的任务编号选择恢复轮询或幂等提交。
+     *
+     * @param context 任务上下文
+     * @return 已转存的媒体及供应商任务编号
+     */
     @Override
     public Mono<JSONObject> execute(AiTaskExecutionContext context) {
         return Mono.defer(() -> {
@@ -75,7 +80,6 @@ public class PixelRouterProviderAdapter implements AiProviderAdapter {
             }
             body.put("max_cost", limit);
             String size = AiTaskParameterReader.parameterText(request.parameters(), "size", "").trim();
-            body.remove("aspect_ratio");
             if ("16:9".equals(size) || "9:16".equals(size) || (!video && "1:1".equals(size))) {
                 body.put("aspect_ratio", size);
             }
@@ -96,6 +100,7 @@ public class PixelRouterProviderAdapter implements AiProviderAdapter {
             });
         }).timeout(AiTaskPollingSupport.taskWaitTimeout(properties, context.task().getTaskType()))
                 .onErrorMap(TimeoutException.class, e -> AiErrorSupport.providerPollingTimeout("Pixel Router 任务等待超时"))
+                .flatMap(receipt -> store(context, receipt))
                 .doOnError(e -> log.error("Pixel Router 任务失败，任务编号={}，异常类型={}",
                         context.task().getId(), e.getClass().getSimpleName()));
     }
@@ -137,10 +142,18 @@ public class PixelRouterProviderAdapter implements AiProviderAdapter {
         });
     }
 
-    /** 费用上限由提交请求执行，已完成任务即使未回传费用也要保存。 */
+    /**
+     * 校验任务回执，必要时继续轮询。提交时已指定费用上限。
+     *
+     * @param context 任务上下文
+     * @param id 原任务编号
+     * @param job 当前回执
+     * @return 已完成的任务回执
+     */
     private Mono<JSONObject> handle(AiTaskExecutionContext context, String id, JSONObject job) {
         boolean sandbox = id.startsWith("gen_");
-        if (!id.equals(job.getString("id")) || (job.containsKey("sandbox") && !Boolean.valueOf(sandbox).equals(job.get("sandbox")))) {
+        Object sandboxFlag = job.get("sandbox");
+        if (!id.equals(job.getString("id")) || (sandboxFlag != null && !Boolean.valueOf(sandbox).equals(sandboxFlag))) {
             return Mono.error(invalid("id"));
         }
         String status = job.getString("status");
@@ -154,13 +167,25 @@ public class PixelRouterProviderAdapter implements AiProviderAdapter {
         if (!"completed".equals(status)) {
             return Mono.error(AiErrorSupport.providerTaskFailure(job, "Pixel Router 任务失败"));
         }
+        return Mono.just(job);
+    }
+
+    /**
+     * 在任务等待计时结束后转存媒体，允许回执返回规范模型名或省略模型名。
+     *
+     * @param context 任务上下文
+     * @param job 已核对任务编号和环境的完成回执
+     * @return 转存结果及供应商任务编号
+     */
+    private Mono<JSONObject> store(AiTaskExecutionContext context, JSONObject job) {
+        String id = job.getString("id");
+        boolean sandbox = id.startsWith("gen_");
         String url = job.getString("output");
         String type = context.task().getTaskType();
         if (sandbox && url != null && url.matches("(/media/)?[a-zA-Z0-9_-]+[.](jpg|webp|png|mp4)")) {
             url = "https://pixelrouter.ai/media/" + url.substring(url.lastIndexOf('/') + 1);
         }
         if (!type.equals(job.getString("type"))
-                || !("auto".equals(context.model()) || context.model().equals(job.getString("model")))
                 || url == null || !url.startsWith("https://") || (sandbox && !url.startsWith("https://pixelrouter.ai/media/"))) {
             return Mono.error(AiErrorSupport.providerTaskFailure(job, "Pixel Router 任务结果无效"));
         }

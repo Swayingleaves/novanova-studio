@@ -14,10 +14,12 @@ import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.PersistenceDtos;
 import com.novanovastudio.entity.AiGenerationTask;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
+import reactor.test.StepVerifier;
 
 class PixelRouterProviderAdapterTest {
     private final AiHttpClient client = mock(AiHttpClient.class);
@@ -30,13 +32,17 @@ class PixelRouterProviderAdapterTest {
     }
 
     private AiTaskExecutionContext context(String type, String key, Map<String, Object> params) {
+        return context(type, key, params, "auto");
+    }
+
+    private AiTaskExecutionContext context(String type, String key, Map<String, Object> params, String model) {
         var task = new AiGenerationTask();
         task.setId("task-1");
         task.setUserId(7L);
         task.setTaskType(type);
         return new AiTaskExecutionContext(task,
-                new AiTaskDtos.AiChannelConfig("1", "Pixel Router", " https://pixelrouter.ai/v1/ ", key, "pixelrouter", List.of("auto")),
-                "auto", false, "", new AiTaskDtos.CreateAiTaskRequest(type, "湖泊", "auto",
+                new AiTaskDtos.AiChannelConfig("1", "Pixel Router", " https://pixelrouter.ai/v1/ ", key, "pixelrouter", List.of(model)),
+                model, false, "", new AiTaskDtos.CreateAiTaskRequest(type, "湖泊", model,
                         params, List.of(), List.of(), "imagePage"),
                 () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty());
     }
@@ -65,7 +71,7 @@ class PixelRouterProviderAdapterTest {
     @Test
     void malformedDurationAndSizeUseSafeDefaultsAndPreserveConfiguredLimit() {
         var context = context("video", " pr_live_fixture ", Map.of("seconds", "auto", "size", "1920x1080"));
-        context.customBodyParameters().putAll(Map.of("max_cost", 1.25, "model", "bad", "resolution", "720p"));
+        context.customBodyParameters().putAll(Map.of("max_cost", 1.25, "model", "bad", "resolution", "720p", "aspect_ratio", "9:16"));
         when(client.sendBearerJsonUrlRequest(any(), eq("POST"), anyString(), any(), anyMap())).thenAnswer(call -> {
             AiTaskDtos.AiChannelConfig channel = call.getArgument(0);
             assertEquals("pr_live_fixture", channel.apiKey());
@@ -74,7 +80,7 @@ class PixelRouterProviderAdapterTest {
             assertEquals(5, body.get("duration"));
             assertEquals("720p", body.get("resolution"));
             assertEquals("auto", body.get("model"));
-            assertFalse(body.containsKey("aspect_ratio"));
+            assertEquals("9:16", body.get("aspect_ratio"));
             return Mono.just(JSONObject.of("id", id, "status", "failed", "error", "Insufficient balance"));
         });
         var failure = assertThrows(AiProviderException.class, () -> adapter.execute(context).block());
@@ -109,5 +115,39 @@ class PixelRouterProviderAdapterTest {
         context.task().setProviderTaskId(id.replace("live_", "gen_"));
         assertThrows(BusinessException.class, () -> adapter.execute(context).block());
         verifyNoInteractions(client);
+    }
+
+    @Test
+    void acceptsCanonicalOrMissingModelAndNullEnvironment() {
+        var context = context("image", "pr_live_fixture", Map.of(), "alias");
+        context.task().setProviderTaskId(id);
+        var job = JSONObject.of("id", id, "status", "completed", "type", "image",
+                "model", "test/image", "output", "https://example.org/image");
+        job.put("sandbox", null);
+        when(client.sendBearerJsonUrlRequest(any(), eq("GET"), endsWith(id), isNull())).thenReturn(Mono.just(job));
+        when(media.storeGeneratedImageItem(eq(7L), any(), isNull(), isNull(), eq(0)))
+                .thenReturn(Mono.just(mock(PersistenceDtos.UploadedMediaResponse.class)));
+        assertEquals(id, adapter.execute(context).block().getString("providerTaskId"));
+        job.remove("model");
+        assertEquals(id, adapter.execute(context).block().getString("providerTaskId"));
+        job.put("sandbox", true);
+        assertThrows(BusinessException.class, () -> adapter.execute(context).block());
+        verify(media, times(2)).storeGeneratedImageItem(eq(7L), any(), isNull(), isNull(), eq(0));
+    }
+
+    @Test
+    void completedMediaStorageCanOutlastPollingDeadline() {
+        var context = context();
+        context.task().setProviderTaskId(id);
+        var job = JSONObject.of("id", id, "status", "completed", "type", "image",
+                "output", "https://example.org/image");
+        when(client.sendBearerJsonUrlRequest(any(), eq("GET"), endsWith(id), isNull())).thenReturn(Mono.just(job));
+        Duration delay = Duration.ofSeconds(new NovanovaProperties().timeoutSettings().taskWaitTimeoutSeconds() + 1L);
+        when(media.storeGeneratedImageItem(eq(7L), any(), isNull(), isNull(), eq(0)))
+                .thenAnswer(call -> Mono.delay(delay).thenReturn(mock(PersistenceDtos.UploadedMediaResponse.class)));
+        StepVerifier.withVirtualTime(() -> adapter.execute(context))
+                .thenAwait(delay)
+                .assertNext(result -> assertEquals(id, result.getString("providerTaskId")))
+                .verifyComplete();
     }
 }
