@@ -62,6 +62,7 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
     const activeSessionIdRef = useRef<string>("");
     const activeRequestIdRef = useRef<string>("");
     const isRunningRef = useRef(false);
+    const endedRequestIdsRef = useRef<string[]>([]);
     const pendingEventsRef = useRef<AgentEvent[]>([]);
     const liveTimelineRef = useRef<AgentTimelineItem[]>([]);
     const streamingTextRef = useRef("");
@@ -85,7 +86,11 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
         setStreamingText(next);
     }, []);
 
-    const finishRunningState = useCallback(() => {
+    const finishRunningState = useCallback((endedRequestId?: string) => {
+        const endedRid = endedRequestId || activeRequestIdRef.current;
+        if (endedRid) {
+            endedRequestIdsRef.current = [...endedRequestIdsRef.current.filter((id) => id !== endedRid), endedRid].slice(-20);
+        }
         isRunningRef.current = false;
         activeRequestIdRef.current = "";
         setIsRunning(false);
@@ -101,6 +106,8 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
     const handleEvent = useCallback((data: AgentEvent) => {
         const activeSid = activeSessionIdRef.current;
         if (!activeSid || data.sessionId !== activeSid) return;
+        // 忽略已终结（完成/取消/失败）回合的迟到事件，防止界面重新跳回运行中
+        if (data.requestId && endedRequestIdsRef.current.includes(data.requestId)) return;
         const activeRid = activeRequestIdRef.current;
         if (activeRid && data.requestId && data.requestId !== activeRid) return;
 
@@ -207,7 +214,7 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
             case "task-complete": {
                 const finalText = (data.text || streamingTextRef.current || "").trim();
                 const capturedTimeline = liveTimelineRef.current;
-                finishRunningState();
+                finishRunningState(data.requestId);
                 clearRoundBuffer();
                 setPendingQuestion(null);
                 callbacksRef.current.onTaskComplete?.({
@@ -221,7 +228,7 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
             }
             case "canceled": {
                 const capturedTimeline = liveTimelineRef.current;
-                finishRunningState();
+                finishRunningState(data.requestId);
                 clearRoundBuffer();
                 callbacksRef.current.onCanceled?.(data.text || "已停止生成", capturedTimeline);
                 return;
@@ -234,7 +241,7 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
                     useInsufficientCreditsStore.getState().scope,
                 );
                 const capturedTimeline = liveTimelineRef.current;
-                finishRunningState();
+                finishRunningState(data.requestId);
                 clearRoundBuffer();
                 callbacksRef.current.onError?.(data.errorMessage || "请求执行失败", capturedTimeline);
                 return;

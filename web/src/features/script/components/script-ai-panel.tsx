@@ -2544,7 +2544,11 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 onSubmit={handleComposerSubmit}
                 onStop={
                     streamingRunning && project?.id && sessionId
-                        ? () => void cancelTurn((sid) => cancelScriptAgentChat(project.id, sid))
+                        ? () => {
+                            void cancelTurn((sid) => cancelScriptAgentChat(project.id, sid)).catch((error) => {
+                                message.error(error instanceof Error ? error.message : "停止生成失败，请重试");
+                            });
+                        }
                         : undefined
                 }
                 topBar={

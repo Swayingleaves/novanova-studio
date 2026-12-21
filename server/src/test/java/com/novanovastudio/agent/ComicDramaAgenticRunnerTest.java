@@ -267,6 +267,53 @@ class ComicDramaAgenticRunnerTest {
         Assertions.assertNull(h.runner.getActiveTurn(1L, "sess-cd-active"));
     }
 
+    @Test
+    void shouldEmitCanceledEventWithRequestIdWhenCancelTurnCalled() throws Exception {
+        CountDownLatch streamStarted = new CountDownLatch(1);
+        Model hangingModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                return Flux.never();
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-comic-hanging-model";
+            }
+        };
+
+        Harness h = newHarness(hangingModel);
+        AgentSession session = defaultSession("sess-cd-cancel");
+        Mockito.when(h.sessionService.findSession(1L, "sess-cd-cancel")).thenReturn(Mono.just(session));
+        Mockito.when(h.comicDramaService.getWorkspace("proj-1")).thenAnswer(inv -> {
+            streamStarted.countDown();
+            return Mono.just(sampleWorkspace(true));
+        });
+
+        ComicDramaDtos.AgentChatRequest req = new ComicDramaDtos.AgentChatRequest(
+                "proj-1", "ep1", "shot1", List.of(), "帮我分析一下分镜节奏", "ch-1::deepseek");
+        ComicDramaDtos.AgentStreamStartResponse started = h.runner.startTurn(1L, "sess-cd-cancel", req).block();
+        Assertions.assertNotNull(started);
+        Assertions.assertTrue(streamStarted.await(5, TimeUnit.SECONDS));
+
+        // 非归属用户取消不应误停回合或发射 canceled 事件
+        h.runner.cancelTurn(2L, "sess-cd-cancel").block();
+        Assertions.assertTrue(h.events.stream().noneMatch(e -> "canceled".equals(e.type())));
+        Assertions.assertNotNull(h.runner.getActiveTurn(1L, "sess-cd-cancel"));
+
+        // 归属用户取消应终止流式订阅并发射带 requestId 的 canceled 事件
+        h.runner.cancelTurn(1L, "sess-cd-cancel").block();
+        long deadline = System.currentTimeMillis() + 5000;
+        while (h.runner.getActiveTurn(1L, "sess-cd-cancel") != null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        Assertions.assertNull(h.runner.getActiveTurn(1L, "sess-cd-cancel"));
+        Assertions.assertTrue(h.events.stream().anyMatch(e ->
+                "canceled".equals(e.type())
+                        && "sess-cd-cancel".equals(e.sessionId())
+                        && started.requestId().equals(e.requestId())));
+    }
+
     private Harness newHarness(Model fakeModel) {
         AgentScopeModelFactory modelFactory = Mockito.mock(AgentScopeModelFactory.class);
         SkillPromptAssembler skillAssembler = Mockito.mock(SkillPromptAssembler.class);

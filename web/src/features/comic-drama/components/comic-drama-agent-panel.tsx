@@ -778,7 +778,15 @@ export function ComicDramaAgentPanel({
                 placeholder={`告诉${assistantName}如何修改镜头、重写提示词或规划本集出片…（Enter 发送）`}
                 onChange={setDraft}
                 onSubmit={() => void handleSend()}
-                onStop={projectId && sessionId ? () => void cancelTurn((sid) => cancelComicDramaAgentChat(projectId, sid)) : undefined}
+                onStop={
+                    projectId && sessionId
+                        ? () => {
+                            void cancelTurn((sid) => cancelComicDramaAgentChat(projectId, sid)).catch((error) => {
+                                message.error(error instanceof Error ? error.message : "停止生成失败，请重试");
+                            });
+                        }
+                        : undefined
+                }
                 topBar={
                     <>
                         <span className="inline-flex max-w-[175px] items-center gap-1 rounded-md border border-[var(--studio-line)] bg-[color-mix(in_srgb,var(--studio-ink)_6%,transparent)] px-2 py-0.5 text-[11px] text-[var(--studio-ink)]">

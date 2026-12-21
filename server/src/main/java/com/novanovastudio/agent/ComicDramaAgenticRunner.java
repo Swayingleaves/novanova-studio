@@ -167,12 +167,35 @@ public class ComicDramaAgenticRunner {
                 snapshot.requestId(), snapshot.status(), snapshot.liveTimeline(), snapshot.streamingText());
     }
 
-    /** 请求停止当前正在执行的漫剧流式回合。 */
+    /**
+     * 请求停止当前正在执行的漫剧流式回合，并主动发射 canceled SSE 事件以解除前端运行态。
+     *
+     * @param userId Long 当前用户 ID
+     * @param sessionId String 会话 ID
+     * @return Mono<Void> 取消完成信号
+     */
     public Mono<Void> cancelTurn(Long userId, String sessionId) {
-        if (StringUtils.hasText(sessionId)) {
-            executionRegistry.requestCancellation(userId, sessionId);
-            executionRegistry.dispose(sessionId);
+        if (!StringUtils.hasText(sessionId)) {
+            return Mono.empty();
         }
+        AgentExecutionRegistry.AgentCancellation cancellation = executionRegistry.requestCancellation(userId, sessionId);
+        if (!cancellation.active()) {
+            return Mono.empty();
+        }
+        // 在 dispose 清理 activeRun 与解绑 requestId 之前先捕获请求标识
+        AgenticLoopRunner.ActiveTurnSnapshot activeTurn = loopRunner.getActiveTurn(userId, sessionId);
+        String requestId = activeTurn == null ? null : activeTurn.requestId();
+        AgentEvent canceledEvent = AgentEvent.canceled(sessionId, "已停止生成");
+        if (StringUtils.hasText(requestId)) {
+            canceledEvent = canceledEvent.withRequestId(requestId);
+        }
+        try {
+            executionRegistry.dispose(sessionId);
+        } finally {
+            // dispose 仅触发 Reactor cancel 信号，不会进入 onErrorResume 或 finalizeTurn，须在此发射终态事件
+            eventEmitter.emit(userId, canceledEvent);
+        }
+        log.info("已停止漫剧流式助手对话: userId={}, sessionId={}, requestId={}", userId, sessionId, requestId);
         return Mono.empty();
     }
 
