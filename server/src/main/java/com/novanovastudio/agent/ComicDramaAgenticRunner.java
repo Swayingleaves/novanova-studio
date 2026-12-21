@@ -72,10 +72,11 @@ public class ComicDramaAgenticRunner {
             你是 Novanova Studio 的 Nana 助手（Nana Agent），负责漫剧制片协作，协助创作者高效完成单集分镜编排、镜头画面与对白打磨、最终视频提示词优化及出片流程诊断与执行。
 
             核心工作规范：
-            1. 先查后改：优先调用 comic_get_workspace_summary（必要时调用 comic_get_shot_detail）获取最新分集状态与镜头清单。镜头均使用批内短序号（s1、s2...，从 1 起），严禁编造或输出数据库 UUID。
+            1. 先查后改：优先调用 comic_get_workspace_summary（必要时调用 comic_get_shot_detail）获取最新分集状态与镜头清单。镜头使用批内短序号（s1、s2...，从 1 起），资产版本使用批内短序号（a1、a2...，从 1 起），严禁编造或输出数据库 UUID。
             2. 实事求是汇报资产就绪状态：以 comic_get_workspace_summary 返回的实时状态字段（assetSummary、assetImageStatus、missingAssetImageCount、assets、finalPrompt、videoStatus）为唯一事实依据；当 missingAssetImageCount 为 0 时，不得声称缺少资产图或建议补齐。
             3. 非破坏性的文本/镜头属性/单条提示词修改（comic_update_shot）：若用户明确要求修改镜头景别、运镜、时长、画面描述、动作、光影、对白、音效或最终视频提示词，直接调用 comic_update_shot 落库生效并反馈修改详情。
             4. 消耗积分或高成本批量操作（comic_split_episode_shots、comic_compose_prompts、comic_generate_asset_images、comic_generate_shot_videos、comic_export_video）：
+               - 用户只要求生成某个资产或某一类资产时，调用 comic_generate_asset_images 必须传入对应的 assetRefs（优先）、assetTypes（character / scene / prop）或 assetNames 进行精准筛选，严禁把未要求的缺失资产一并提交；
                - 若用户只是询问方案、缺口或尚未明确拍板模型/范围/确认扣费，请先调用 ask_user_questions 发起 1~3 题确认卡片（涉及图片/视频模型时，选项 value 必须严格取自上下文【当前项目已配置的可选生成模型】中的真实 modelId），等用户点击「继续」后再执行；
                - 若用户已在消息或卡片回答中明确确认执行，直接调用对应工具并依据返回的 chargedCredits、taskCount 等真实结果简洁反馈消耗积分数与执行结果，严禁伪造未执行的结果。
             """;
@@ -452,11 +453,14 @@ public class ComicDramaAgenticRunner {
         // 5. 为缺失资产版本生成资产参考图
         Map<String, Object> genAssetsParams = schema(Map.of(
                 "shotRefs", arrayProp("目标镜头短序号（为空时检查当前分集所有镜头中真正缺少资产图的版本）", prop("string", "镜头短序号")),
+                "assetRefs", arrayProp("可选，精准指定要生成的资产版本短序号（如 [\"a1\"]，出自 comic_get_workspace_summary / comic_get_shot_detail 的 assets[].assetRef）", prop("string", "资产短序号")),
+                "assetTypes", arrayProp("可选，按资产类型筛选：character（人物）/ scene（场景）/ prop（道具）", prop("string", "资产类型")),
+                "assetNames", arrayProp("可选，按资产名称精准筛选（匹配资产名或「资产名-版本名」）", prop("string", "资产名称")),
                 "model", prop("string", "可选的图片模型 ID（须出自已启用图片模型目录）"),
                 "size", prop("string", "画幅比例，如 16:9 或 9:16"),
                 "quality", prop("string", "画质档位：low / medium / high")), List.of());
         toolkit.registerAgentTool(agentTool("comic_generate_asset_images",
-                "为指定镜头（或当前分集）真正缺失图片的资产版本创建资产生成任务并立即预扣费，返回任务数与实际消耗积分。",
+                "为指定镜头（或当前分集）真正缺失图片的资产版本创建资产生成任务并立即预扣费；可通过 assetRefs、assetTypes、assetNames 精确只生成单个或某类资产，返回任务数、实际提交资产清单与消耗积分。",
                 genAssetsParams, (callId, args) -> executeGenerateAssetImages(userId, sessionId, callId, projectId, defaultEpisodeId, catalog, args)
                         .onErrorResume(err -> Mono.just(errResult(callId, "comic_generate_asset_images", err.getMessage())))));
 
@@ -620,6 +624,12 @@ public class ComicDramaAgenticRunner {
             ConfiguredModelCatalog catalog,
             Map<String, Object> args) {
         List<String> requestedRefs = toStringList(args.get("shotRefs"));
+        Set<String> requestedAssetRefs = new HashSet<>(toStringList(args.get("assetRefs")));
+        Set<String> requestedTypes = toStringList(args.get("assetTypes")).stream()
+                .map(s -> s.toLowerCase(java.util.Locale.ROOT)).collect(java.util.stream.Collectors.toSet());
+        Set<String> requestedNames = toStringList(args.get("assetNames")).stream()
+                .map(s -> s.toLowerCase(java.util.Locale.ROOT)).collect(java.util.stream.Collectors.toSet());
+        boolean hasAssetFilter = !requestedAssetRefs.isEmpty() || !requestedTypes.isEmpty() || !requestedNames.isEmpty();
         return comicDramaService.getWorkspace(projectId)
                 .flatMap(ws -> buildShotMappingWithReadiness(ws, projectId, defaultEpisodeId)
                         .flatMap(snap -> {
@@ -630,14 +640,25 @@ public class ComicDramaAgenticRunner {
                             List<String> missingVersionIds = targetShotIds.stream()
                                     .flatMap(shotId -> snap.readiness().missingVersionIdsByShot().getOrDefault(shotId, List.of()).stream())
                                     .distinct()
+                                    .filter(versionId -> matchesAssetFilter(
+                                            snap.readiness().byVersionId().get(versionId),
+                                            requestedAssetRefs, requestedTypes, requestedNames))
                                     .toList();
                             if (missingVersionIds.isEmpty()) {
+                                String emptyMsg = hasAssetFilter
+                                        ? "按指定筛选条件未找到待生成图片的缺失资产（可能已就绪、正在生成中，或名称/类型/短序号未匹配）。"
+                                        : "目标镜头关联的资产图均已就绪或正在生成中，无需重复生成。";
                                 return Mono.just(okResult(callId, "comic_generate_asset_images", Map.of(
                                         "ok", true,
-                                        "message", "目标镜头关联的资产图均已就绪或正在生成中，无需重复生成。",
+                                        "message", emptyMsg,
                                         "taskCount", 0,
                                         "chargedCredits", "0")));
                             }
+                            List<String> submittedAssetNames = missingVersionIds.stream()
+                                    .map(snap.readiness().byVersionId()::get)
+                                    .filter(java.util.Objects::nonNull)
+                                    .map(AssetVersionInfo::name)
+                                    .toList();
                             String modelId = resolveMediaModelId(str(args.get("model")), "image", catalog);
                             if (!StringUtils.hasText(modelId)) {
                                 return Mono.just(errResult(callId, "comic_generate_asset_images", "未找到已启用的图片生成模型，请先配置图片模型"));
@@ -658,6 +679,7 @@ public class ComicDramaAgenticRunner {
                                         out.put("ok", true);
                                         out.put("workspaceChanged", true);
                                         out.put("taskCount", res.taskCount());
+                                        out.put("generatedAssets", submittedAssetNames);
                                         out.put("model", modelId);
                                         out.put("chargedCredits", charged);
                                         eventEmitter.emit(userId, AgentEvent.toolResult(
@@ -885,6 +907,7 @@ public class ComicDramaAgenticRunner {
             if ("missing".equals(info.status())) missing++;
             else if ("generating".equals(info.status())) generating++;
             JSONObject a = new JSONObject();
+            a.put("assetRef", info.assetRef());
             a.put("type", info.type());
             a.put("name", info.name());
             a.put("status", info.status());
@@ -983,6 +1006,7 @@ public class ComicDramaAgenticRunner {
         }
 
         Map<String, AssetVersionInfo> byVersionId = new LinkedHashMap<>();
+        int[] assetRefSeq = {0};
         Map<String, List<String>> missingByShot = new LinkedHashMap<>();
         Set<String> episodeReadyIds = new HashSet<>();
         Set<String> episodeGeneratingIds = new HashSet<>();
@@ -1001,13 +1025,14 @@ public class ComicDramaAgenticRunner {
                     shotMissing.add(versionId);
                 }
                 byVersionId.computeIfAbsent(versionId, id -> {
+                    String assetRef = "a" + (++assetRefSeq[0]);
                     ComicDramaDtos.AssetVersion version = versionById.get(id);
                     ComicDramaDtos.Asset asset = version == null ? null : assetById.get(version.assetId());
                     String type = asset == null || !StringUtils.hasText(asset.assetType()) ? "asset" : asset.assetType();
                     String baseName = asset == null || !StringUtils.hasText(asset.name()) ? "未命名资产" : asset.name().trim();
                     String displayName = version != null && StringUtils.hasText(version.versionName())
                             ? baseName + "-" + version.versionName().trim() : baseName;
-                    return new AssetVersionInfo(id, type, displayName, status);
+                    return new AssetVersionInfo(id, assetRef, type, baseName, displayName, status);
                 });
             }
             missingByShot.put(shot.id(), shotMissing);
@@ -1150,8 +1175,35 @@ public class ComicDramaAgenticRunner {
         return StringUtils.hasText(value) ? value : null;
     }
 
+    private boolean matchesAssetFilter(
+            AssetVersionInfo info,
+            Set<String> requestedAssetRefs,
+            Set<String> requestedTypes,
+            Set<String> requestedNames) {
+        if (requestedAssetRefs.isEmpty() && requestedTypes.isEmpty() && requestedNames.isEmpty()) {
+            return true;
+        }
+        if (info == null) {
+            return false;
+        }
+        if (!requestedAssetRefs.isEmpty() && !requestedAssetRefs.contains(info.assetRef())) {
+            return false;
+        }
+        if (!requestedTypes.isEmpty() && !requestedTypes.contains(info.type().toLowerCase(java.util.Locale.ROOT))) {
+            return false;
+        }
+        if (!requestedNames.isEmpty()) {
+            String displayLower = info.name().toLowerCase(java.util.Locale.ROOT);
+            String baseLower = info.baseName().toLowerCase(java.util.Locale.ROOT);
+            if (!requestedNames.contains(displayLower) && !requestedNames.contains(baseLower)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private record ShotRefMapping(Map<String, ComicDramaDtos.Shot> refToShot, Map<String, String> idToRef) {}
-    private record AssetVersionInfo(String id, String type, String name, String status) {}
+    private record AssetVersionInfo(String id, String assetRef, String type, String baseName, String name, String status) {}
     private record AssetReadinessSnapshot(
             Map<String, AssetVersionInfo> byVersionId,
             Map<String, List<String>> missingVersionIdsByShot,
