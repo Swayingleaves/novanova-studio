@@ -56,7 +56,13 @@ Copyright (c) 2026 zhenglin
    保留。如您有出售源码/镜像、产品打包分发、商业转授权、收费外包或代部署
    交付等需求，请联系著作权人获取书面商业授权：
    Email: zhenglin.cn.cq@gmail.com
-2. 第三方组件：本软件所包含或引用的第三方开源依赖、模型、素材及资源（如
+2. 贡献者特别授权：对于本项目的贡献者（Contributors，指经著作权人认可并
+   合并过实质性代码或重要文档贡献的个人或组织），在事先向著作权人申请并
+   获得书面授权后，可免费获得基于本软件进行二次修改及商业售卖（包括但不
+   限于出售衍生软件或源码等）的许可。具体授权范围、期限及限制以书面授权
+   内容为准；未经著作权人书面授权前，贡献者仍须遵守本协议第二节全部限制
+   条款。
+3. 第三方组件：本软件所包含或引用的第三方开源依赖、模型、素材及资源（如
    单独附带 LICENSE/NOTICE 文件的内容），仍各自遵循其原有许可协议。
 
 -------------------------------------------------------------------------------
@@ -110,6 +116,14 @@ following conditions and restrictions:
 6. Third-Party Components: Third-party dependencies, models, and assets
    distributed with or referenced by the Software remain governed by their own
    respective licenses.
+7. Contributor Special Authorization: Recognized Contributors to this project
+   (individuals or organizations whose substantive code or documentation
+   contributions have been accepted by the copyright holder) may, upon prior
+   application and written authorization from the copyright holder, receive a
+   free license to modify and commercially sell the Software or its derivative
+   versions. The exact scope, duration, and conditions shall be governed by the
+   written authorization. Prior to obtaining such written authorization,
+   Contributors remain bound by all restrictions above.
 
 For commercial resale, distribution, outsourcing, or deployment licensing,
 please contact: zhenglin.cn.cq@gmail.com
