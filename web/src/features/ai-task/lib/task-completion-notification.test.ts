@@ -128,6 +128,8 @@ test("仅在图片和视频成功时触发，忽略文本、音频、失败和�
     coordinator.handleCompletedTask({ id: "t-failed", taskType: "image", status: "failed" });
     coordinator.handleCompletedTask({ id: "t-canceled", taskType: "video", status: "canceled" });
     coordinator.handleCompletedTask({ id: "t-already", taskType: "image", status: "success" }, "success");
+    coordinator.handleCompletedTask({ id: "t-viral-img", taskType: "image", status: "success", requestData: { generationSource: "viralClone" } });
+    coordinator.handleCompletedTask({ id: "t-viral-vid", taskType: "video", status: "success", requestData: { generationSource: "viralClone" } });
     clock.advanceBy(BATCH_MERGE_WINDOW_MS + 500);
 
     assert.equal(soundCount, 0);

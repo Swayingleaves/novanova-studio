@@ -18,9 +18,10 @@ const CreditChart = dynamic(() => import("@/app/(user)/credits/components/credit
     loading: () => <Skeleton active className="px-5 py-6" paragraph={{ rows: 7 }} />,
 });
 
-/** 收入金额提示文案，元为单位保留两位小数。 */
+/** 收入金额提示文案，元为单位保留两位小数，负数前置负号。 */
 function formatRevenueTooltip(value: number) {
-    return `¥ ${value.toLocaleString(currentLanguageTag(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const formatted = Math.abs(value).toLocaleString(currentLanguageTag(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return value < 0 ? `-¥ ${formatted}` : `¥ ${formatted}`;
 }
 
 /** 支付方式展示文案。 */
@@ -209,8 +210,10 @@ export function RevenueStatistics({ userId, startDate, endDate }: RevenueStatist
                 />
             ) : null}
 
-            <div className="grid gap-4 sm:grid-cols-3">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <RevenueStat label={translate("administration.totalRevenue")} loading={overviewQuery.isLoading} value={formatRevenueTooltip(Number(overview?.totalRevenue || 0))} highlight />
+                <RevenueStat label={translate("administration.consumedAmount")} loading={overviewQuery.isLoading} value={formatRevenueTooltip(Number(overview?.consumedAmount || 0))} />
+                <RevenueStat label={translate("administration.remainingAmount")} loading={overviewQuery.isLoading} value={formatRevenueTooltip(Number(overview?.remainingAmount || 0))} />
                 <RevenueStat label={translate("administration.paidOrders")} loading={overviewQuery.isLoading} value={`${overview?.orderCount || 0} ${translate("administration.ordersUnit")}`} />
                 <RevenueStat label={translate("administration.revenueBaseCredits")} loading={overviewQuery.isLoading} value={formatCredits(overview?.baseCredits || 0)} />
                 <RevenueStat label={translate("administration.revenueBonusCredits")} loading={overviewQuery.isLoading} value={formatCredits(overview?.bonusCredits || 0)} />

@@ -856,6 +856,10 @@ export type ServerRevenueTrendItem = {
 export type ServerRevenueOverview = {
     /** 本期收入合计，单位元。 */
     totalRevenue: string;
+    /** 本期已消耗金额，单位元（按个人钱包净消耗积分 ÷ 10 折算）。 */
+    consumedAmount: string;
+    /** 本期剩余金额，单位元（收入合计 - 已消耗金额）。 */
+    remainingAmount: string;
     /** 本期已支付订单数。 */
     orderCount: number;
     /** 本期购买积分合计。 */

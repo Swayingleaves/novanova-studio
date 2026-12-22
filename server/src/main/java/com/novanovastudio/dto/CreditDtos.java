@@ -420,6 +420,8 @@ public final class CreditDtos {
      * 管理员收入概览响应。
      *
      * @param totalRevenue String 本期收入合计，单位元
+     * @param consumedAmount String 本期已消耗金额，单位元（按个人钱包净消耗积分 ÷ 10 折算）
+     * @param remainingAmount String 本期剩余金额，单位元（等于收入合计减去已消耗金额）
      * @param orderCount Long 本期已支付订单数
      * @param baseCredits BigDecimal 本期购买积分合计
      * @param bonusCredits BigDecimal 本期商品赠送合计
@@ -429,6 +431,8 @@ public final class CreditDtos {
      * @param trend List<RevenueTrendItem> 月度收入趋势
      */
     public record RevenueOverviewResponse(String totalRevenue,
+                                          String consumedAmount,
+                                          String remainingAmount,
                                           Long orderCount,
                                           @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal baseCredits,
                                           @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal bonusCredits,
