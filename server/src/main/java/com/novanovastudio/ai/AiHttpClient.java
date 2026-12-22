@@ -775,11 +775,11 @@ public class AiHttpClient {
             builder.header("If-None-Match", "\"" + knownVersion.trim() + "\"");
         }
         try {
-            log.info("官方目录拉取请求: url={}, headers=Accept=application/json, Authorization=Bearer ***", uri);
+            log.debug("官方目录拉取请求: url={}, headers=Accept=application/json, Authorization=Bearer ***", uri);
             HttpResponse<String> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
             String responseBody = response.body() == null ? "" : response.body();
             String safeBody = sanitizeModelResponse(responseBody, apiKey);
-            log.info("官方目录拉取响应: url={}, status={}, body={}", uri,
+            log.debug("官方目录拉取响应: url={}, status={}, body={}", uri,
                     response.statusCode(), abbreviateModelResponse(safeBody));
             if (response.statusCode() == 404) {
                 throw new NanaCatalogNotFoundException("HTTP 404");
