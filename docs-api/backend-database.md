@@ -1371,3 +1371,14 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | `platform_site_settings` | `homepage_greeting_spans` | `JSONB NOT NULL DEFAULT '[]'::jsonb` | 首页欢迎词分段字体配置数组，元素含 `start`、`end`、`fontKey` |
 
 后台入口为「界面管理 · 首页欢迎词」。读取沿用公开接口 `GET /api/v1/platform/getSiteSettings`，平台管理员保存走 `POST /api/v1/admin/platform/saveHomepageGreetingSettings`（仅平台空间的全局管理员可修改）。
+
+## 平台对话框上方动效扩展字段（企业版 V170 / 社区版 V171）
+
+| 表 | 新增字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `platform_site_settings` | `composer_effect_enabled` | `BOOLEAN NOT NULL DEFAULT FALSE` | 对话框上方动效总开关：true 开启、false 关闭（默认关闭） |
+| `platform_site_settings` | `composer_effect_theme` | `VARCHAR(32) NOT NULL DEFAULT 'snow'` | 预设主题：`snow`（雪花）、`firecracker`（爆竹礼炮）、`flower`（鲜花花瓣）、`leaf`（秋日落叶）、`confetti`（彩纸屑庆典） |
+| `platform_site_settings` | `composer_effect_density` | `INTEGER NOT NULL DEFAULT 60` | 飘落密度（`20`–`100`，默认 `60`） |
+| `platform_site_settings` | `composer_effect_pile_height` | `INTEGER NOT NULL DEFAULT 16` | 底部堆积高度像素（`0`–`28`，`0` 表示不堆积，默认 `16`） |
+
+后台入口为「界面管理 · 对话框上方动效」。读取沿用公开接口 `GET /api/v1/platform/getSiteSettings`，平台管理员保存走 `POST /api/v1/admin/platform/saveComposerEffectSettings`（仅平台空间的全局管理员可修改）。

@@ -70,6 +70,10 @@ public final class SiteSettingsDtos {
      * @param homepageGreetingText String 首页欢迎词自定义文案，未配置时为 null
      * @param homepageGreetingShowLogo boolean 首页欢迎词左侧是否显示品牌 Logo
      * @param homepageGreetingSpans List<GreetingFontSpan> 首页欢迎词分段字体配置
+     * @param composerEffectEnabled boolean 对话框上方动效是否开启
+     * @param composerEffectTheme String 对话框上方动效预设主题（snow、firecracker、flower、leaf、confetti）
+     * @param composerEffectDensity int 对话框上方动效飘落密度（20-100）
+     * @param composerEffectPileHeight int 对话框上方动效底部堆积高度像素（0-28）
      */
     public record SiteSettings(
             String creditStoreUrl,
@@ -83,7 +87,11 @@ public final class SiteSettingsDtos {
             List<FooterLinkGroup> footerLinkGroups,
             String homepageGreetingText,
             boolean homepageGreetingShowLogo,
-            List<GreetingFontSpan> homepageGreetingSpans
+            List<GreetingFontSpan> homepageGreetingSpans,
+            boolean composerEffectEnabled,
+            String composerEffectTheme,
+            int composerEffectDensity,
+            int composerEffectPileHeight
     ) {
 
         /** 兼容仅传入站点品牌与页脚字段的既有构造调用。 */
@@ -109,7 +117,44 @@ public final class SiteSettingsDtos {
                     footerLinkGroups,
                     null,
                     true,
-                    List.of());
+                    List.of(),
+                    false,
+                    "snow",
+                    60,
+                    16);
+        }
+
+        /** 兼容未传入对话框上方动效字段的既有构造调用。 */
+        public SiteSettings(
+                String creditStoreUrl,
+                String brandName,
+                String brandLogoUrl,
+                String brandIntroduction,
+                String githubUrl,
+                String icpRecordNumber,
+                String footerBrandText,
+                String footerCopyrightText,
+                List<FooterLinkGroup> footerLinkGroups,
+                String homepageGreetingText,
+                boolean homepageGreetingShowLogo,
+                List<GreetingFontSpan> homepageGreetingSpans) {
+            this(
+                    creditStoreUrl,
+                    brandName,
+                    brandLogoUrl,
+                    brandIntroduction,
+                    githubUrl,
+                    icpRecordNumber,
+                    footerBrandText,
+                    footerCopyrightText,
+                    footerLinkGroups,
+                    homepageGreetingText,
+                    homepageGreetingShowLogo,
+                    homepageGreetingSpans,
+                    false,
+                    "snow",
+                    60,
+                    16);
         }
     }
 
@@ -158,6 +203,22 @@ public final class SiteSettingsDtos {
             String text,
             Boolean showLogo,
             List<GreetingFontSpan> spans
+    ) {
+    }
+
+    /**
+     * 保存对话框上方动效配置请求。
+     *
+     * @param enabled Boolean 是否开启对话框上方动效
+     * @param theme String 预设主题（snow、firecracker、flower、leaf、confetti）
+     * @param density Integer 飘落密度（20-100）
+     * @param pileHeight Integer 底部堆积高度像素（0-28）
+     */
+    public record SaveComposerEffectSettingsRequest(
+            Boolean enabled,
+            String theme,
+            Integer density,
+            Integer pileHeight
     ) {
     }
 }

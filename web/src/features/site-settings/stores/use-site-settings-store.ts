@@ -2,8 +2,24 @@
 
 import { create } from "zustand";
 
-import { getSiteSettings, type FooterLinkGroup, type FooterLinkItem, type SiteSettings } from "@/services/api/site-settings";
+import { getSiteSettings, type ComposerEffectTheme, type FooterLinkGroup, type FooterLinkItem, type SiteSettings } from "@/services/api/site-settings";
 import { normalizeGreetingFontSpans } from "@/features/site-settings/lib/homepage-greeting";
+
+const COMPOSER_EFFECT_THEMES = new Set<ComposerEffectTheme>(["snow", "firecracker", "flower", "leaf", "confetti"]);
+
+/** 规范化对话框上方动效主题标识。 */
+export function normalizeComposerEffectTheme(raw: unknown): ComposerEffectTheme {
+    if (typeof raw === "string") {
+        const lower = raw.trim().toLowerCase() as ComposerEffectTheme;
+        if (COMPOSER_EFFECT_THEMES.has(lower)) return lower;
+    }
+    return "snow";
+}
+
+function clampNumber(raw: unknown, min: number, max: number, fallback: number): number {
+    if (typeof raw !== "number" || !Number.isFinite(raw)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(raw)));
+}
 
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
     creditStoreUrl: null,
@@ -18,6 +34,10 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
     homepageGreetingText: null,
     homepageGreetingShowLogo: true,
     homepageGreetingSpans: [],
+    composerEffectEnabled: false,
+    composerEffectTheme: "snow",
+    composerEffectDensity: 60,
+    composerEffectPileHeight: 16,
 };
 
 /** 规范化页脚自定义链接分组，去除首尾空白、将空白可选字段归一为 null 并过滤无效空项。 */
@@ -64,6 +84,10 @@ export function normalizeSiteSettings(raw: Partial<SiteSettings> | null | undefi
         homepageGreetingText: greetingText,
         homepageGreetingShowLogo: typeof raw?.homepageGreetingShowLogo === "boolean" ? raw.homepageGreetingShowLogo : true,
         homepageGreetingSpans: greetingText ? normalizeGreetingFontSpans(raw?.homepageGreetingSpans, greetingText.length) : [],
+        composerEffectEnabled: Boolean(raw?.composerEffectEnabled),
+        composerEffectTheme: normalizeComposerEffectTheme(raw?.composerEffectTheme),
+        composerEffectDensity: clampNumber(raw?.composerEffectDensity, 20, 100, DEFAULT_SITE_SETTINGS.composerEffectDensity),
+        composerEffectPileHeight: clampNumber(raw?.composerEffectPileHeight, 0, 28, DEFAULT_SITE_SETTINGS.composerEffectPileHeight),
     };
 }
 

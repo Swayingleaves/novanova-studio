@@ -56,6 +56,18 @@ public final class PlatformSiteSettingsRecords {
         /** 首页欢迎词分段字体配置 JSON 数组 */
         private String homepageGreetingSpansJson;
 
+        /** 对话框上方动效总开关 */
+        private Boolean composerEffectEnabled;
+
+        /** 对话框上方动效预设主题 */
+        private String composerEffectTheme;
+
+        /** 对话框上方动效飘落密度（20-100） */
+        private Integer composerEffectDensity;
+
+        /** 对话框上方动效底部堆积高度像素（0-28） */
+        private Integer composerEffectPileHeight;
+
         /** 创建时间 */
         private OffsetDateTime createdAt;
 

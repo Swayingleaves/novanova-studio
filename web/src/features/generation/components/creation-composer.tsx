@@ -28,7 +28,7 @@ import { filterGenerationStyles, MAX_GENERATION_STYLE_SELECTION_COUNT } from "@/
 import { getStyleCommandRange, parseGenerationStyleMessage, removeStyleCommand } from "@/features/generation/lib/style-command";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { useSpaceBrand } from "@/features/team/use-space-brand";
-import { ComposerSnow } from "@/features/generation/components/composer-snow";
+import { ComposerEffect } from "@/features/generation/components/composer-effect";
 import { ReferencePromptInput, type ReferencePromptInputHandle } from "@/features/generation/components/reference-prompt-input";
 import { AgentSkillChips, AgentSkillSelector } from "@/features/skill-market/components/agent-skill-selector";
 
@@ -303,7 +303,7 @@ export function CreationComposer({
     return (
         <div className="creation-composer-band">
             <div className={`group relative mx-auto w-full max-w-5xl${embedded ? "" : " lg:-left-4"}`}>
-                <ComposerSnow />
+                <ComposerEffect />
                 <div className={`creation-composer-tray px-3 py-3 sm:px-4${compact ? " creation-composer-tray-compact" : ""}`}>
                     <div className="creation-composer-head">
                         <span className="inline-flex min-w-0 items-center gap-2">

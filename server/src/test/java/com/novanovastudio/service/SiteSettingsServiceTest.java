@@ -325,4 +325,33 @@ class SiteSettingsServiceTest {
         Assertions.assertNotNull(saved);
         Assertions.assertEquals(resinedLogo, saved.brandLogoUrl());
     }
+
+    /** 对话框上方动效主题、密度与堆积高度应正确规范化并拦截非法值。 */
+    @Test
+    void shouldNormalizeAndValidateComposerEffectSettings() {
+        Assertions.assertEquals("snow", SiteSettingsService.normalizeComposerEffectTheme(null));
+        Assertions.assertEquals("snow", SiteSettingsService.normalizeComposerEffectTheme("   "));
+        Assertions.assertEquals("firecracker", SiteSettingsService.normalizeComposerEffectTheme(" Firecracker "));
+        Assertions.assertEquals("flower", SiteSettingsService.normalizeComposerEffectTheme("flower"));
+        Assertions.assertEquals("leaf", SiteSettingsService.normalizeComposerEffectTheme("leaf"));
+        Assertions.assertEquals("confetti", SiteSettingsService.normalizeComposerEffectTheme("confetti"));
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeComposerEffectTheme("rain"));
+
+        Assertions.assertEquals(60, SiteSettingsService.normalizeComposerEffectDensity(null));
+        Assertions.assertEquals(20, SiteSettingsService.normalizeComposerEffectDensity(20));
+        Assertions.assertEquals(100, SiteSettingsService.normalizeComposerEffectDensity(100));
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeComposerEffectDensity(19));
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeComposerEffectDensity(101));
+
+        Assertions.assertEquals(16, SiteSettingsService.normalizeComposerEffectPileHeight(null));
+        Assertions.assertEquals(0, SiteSettingsService.normalizeComposerEffectPileHeight(0));
+        Assertions.assertEquals(28, SiteSettingsService.normalizeComposerEffectPileHeight(28));
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeComposerEffectPileHeight(-1));
+        Assertions.assertThrows(BusinessException.class,
+                () -> SiteSettingsService.normalizeComposerEffectPileHeight(29));
+    }
 }

@@ -102,6 +102,7 @@ import { ViralCloneManagement } from "./components/viral-clone-management";
 import { NavigationMenuManagement } from "./components/navigation-menu-management";
 import { CreationComposerManagement } from "./components/creation-composer-management";
 import { HomepageGreetingManagement } from "./components/homepage-greeting-management";
+import { ComposerEffectManagement } from "./components/composer-effect-management";
 import { CommunityConfigTab, ExternalLinkConfigTab, HeaderFooterConfigTab } from "./components/interface-settings-tabs";
 import { OAuthClientManagement } from "./components/oauth-client-management";
 import { OAuthIntegrationManagement } from "./components/oauth-integration-management";
@@ -232,6 +233,7 @@ export default function AdminSystemPage() {
                 { key: "menus", label: translate("administration.menuManagement"), children: <NavigationMenuManagement /> },
                 { key: "aiComposer", label: translate("administration.aiComposerTab"), children: <CreationComposerManagement /> },
                 { key: "homepageGreeting", label: translate("administration.homepageGreetingTab"), children: <HomepageGreetingManagement /> },
+                { key: "composerEffect", label: translate("administration.composerEffectTab"), children: <ComposerEffectManagement /> },
                 { key: "community", label: translate("administration.communityConfig"), children: <CommunityConfigTab /> },
                 { key: "externalLink", label: translate("administration.externalLinkConfig"), children: <ExternalLinkConfigTab /> },
                 { key: "headerFooter", label: translate("administration.headerFooterConfig"), children: <HeaderFooterConfigTab /> },
