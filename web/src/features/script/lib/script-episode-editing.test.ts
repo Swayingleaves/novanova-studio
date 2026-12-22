@@ -26,4 +26,9 @@ test("移除出场人物会修正对白引用且陈旧AI草稿可被识别", () 
     assert.equal(synchronizeDialogueCharacters(blocks, [])[1].characterId, null);
     assert.equal(isScriptAiDraftStale({ baseRevision: 3 }, 4), true);
     assert.equal(isScriptAiDraftStale({ baseRevision: 4 }, 4), false);
+    assert.equal(isScriptAiDraftStale({ baseRevision: 3, targetType: "overview" }, 4), true);
+    assert.equal(isScriptAiDraftStale({ baseRevision: 3, targetType: "episode" }, 4), false);
+    assert.equal(isScriptAiDraftStale({ baseRevision: 3, targetType: "scene" }, 4), false);
+    assert.equal(isScriptAiDraftStale({ baseRevision: 3, targetType: "block" }, 4), false);
+    assert.equal(isScriptAiDraftStale({ baseRevision: 5, targetType: "episode" }, 4), true);
 });

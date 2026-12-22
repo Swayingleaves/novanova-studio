@@ -65,6 +65,7 @@ public class ViralCloneWorkflowRunner {
 
     private static final int LEASE_SECONDS = 300;
     private static final long MAX_VIDEO_BYTES = 500L * 1024 * 1024;
+    private static final Duration FRAME_REPERSIST_TIMEOUT = Duration.ofSeconds(60);
     private static final Set<String> TERMINAL_TASK_STATUSES = Set.of("success", "failed", "canceled");
 
     private final TeamTaskScopeService teamTaskScopeService;
@@ -356,8 +357,11 @@ public class ViralCloneWorkflowRunner {
             return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
                     "镜头 " + shot.shotIndex() + " 首帧生图未返回有效图片"));
         }
-        return repository.updateShotFrameResult(
-                job.id(), shot.shotIndex(), frameKey, "frameReady", "").then();
+        // 首帧刚生成完立刻校验并补转存对象存储，避免上游临时外链在后续生视频阶段失效。
+        return ensurePersistedFrameMedia(job.userId(), job.id(), shot.shotIndex(), frameKey)
+                .flatMap(media -> repository.updateShotFrameResult(
+                        job.id(), shot.shotIndex(), media.storageKey(), "frameReady", ""))
+                .then();
     }
 
     private Mono<Void> runVideosStage(JobRow job, Tool tool, List<ShotRow> shots) {
@@ -418,7 +422,10 @@ public class ViralCloneWorkflowRunner {
                                            AiTaskService.VideoCloneModelProfile profile,
                                            boolean useReferenceTrack, String mode, int seconds,
                                            String ratio, String audioOutput) {
-        return toImageReference(job.userId(), shot.frameStorageKey(), "first_frame")
+        return ensurePersistedFrameMedia(job.userId(), job.id(), shot.shotIndex(), shot.frameStorageKey())
+                .map(media -> new AiTaskMediaReference(
+                        media.storageKey(), "first_frame", firstNonEmpty(media.mimeType(), "image/png"),
+                        media.storageKey(), media.url()))
                 .flatMap(frameRef -> {
                     List<AiTaskMediaReference> imageRefs = new ArrayList<>();
                     imageRefs.add(new AiTaskMediaReference(
@@ -695,6 +702,71 @@ public class ViralCloneWorkflowRunner {
     private Mono<AiTaskMediaReference> toImageReference(long userId, String storageKey, String role) {
         return persistenceService.getMediaInfoForUser(userId, storageKey, MediaAccessService.Purpose.THIRD_PARTY)
                 .map(media -> new AiTaskMediaReference(storageKey, role, firstNonEmpty(media.mimeType(), "image/png"), storageKey, media.url()));
+    }
+
+    /**
+     * 确保镜头首帧实景图已转存到平台对象存储，防止将上游临时外链透传给下游视频模型。
+     * <p>
+     * 若媒体记录只有原始外链（objectStorage 为空），尝试立即重新下载并转存到默认对象存储后更新镜头首帧键；
+     * 若补转存失败则直接报错并提示重抽首帧，避免继续向视频模型发起注定失败的请求。
+     *
+     * @param userId long 任务所属用户标识
+     * @param jobId String 爆款复刻任务标识
+     * @param shotIndex int 镜头序号
+     * @param storageKey String 当前首帧媒体存储键
+     * @return Mono<UploadedMediaResponse> 已落库对象存储的媒体信息（含第三方用途签名地址）
+     */
+    private Mono<PersistenceDtos.UploadedMediaResponse> ensurePersistedFrameMedia(
+            long userId, String jobId, int shotIndex, String storageKey) {
+        return persistenceService.getMediaInfoForUser(userId, storageKey, MediaAccessService.Purpose.THIRD_PARTY)
+                .flatMap(media -> {
+                    if (media.objectStorage() != null && StringUtils.hasText(media.objectStorage().key())) {
+                        return Mono.just(media);
+                    }
+                    String remoteUrl = firstNonEmpty(media.sourceUrl(), media.url());
+                    if (!isHttpUrl(remoteUrl)) {
+                        return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
+                                "镜头 " + shotIndex + " 的首帧实景图未转存到对象存储，请先重抽该镜头首帧图后再生成视频"));
+                    }
+                    String mimeType = firstNonEmpty(media.mimeType(), "image/png");
+                    log.warn("爆款复刻首帧图未转存对象存储，尝试补转存: jobId={}, shotIndex={}, storageKey={}",
+                            jobId, shotIndex, storageKey);
+                    return aiHttpClient.downloadRemoteBinary(remoteUrl, mimeType, FRAME_REPERSIST_TIMEOUT)
+                            .flatMap(binary -> {
+                                String storedMime = firstNonEmpty(binary.mimeType(), mimeType);
+                                String fileName = "shot-frame-repersist-" + shotIndex + imageExtensionFromMime(storedMime);
+                                return persistenceService.storeGeneratedMediaForUser(
+                                        userId, "image", fileName, storedMime, binary.data(),
+                                        media.width(), media.height(), null, remoteUrl);
+                            })
+                            .flatMap(stored -> repository.updateShotFrameResult(
+                                            jobId, shotIndex, stored.storageKey(), "frameReady", "")
+                                    .then(persistenceService.getMediaInfoForUser(
+                                            userId, stored.storageKey(), MediaAccessService.Purpose.THIRD_PARTY))
+                                    .doOnSuccess(ignored -> log.info(
+                                            "爆款复刻首帧图补转存对象存储成功: jobId={}, shotIndex={}, oldKey={}, newKey={}",
+                                            jobId, shotIndex, storageKey, stored.storageKey())))
+                            .onErrorResume(error -> {
+                                log.error("爆款复刻首帧图补转存对象存储失败: jobId={}, shotIndex={}, storageKey={}",
+                                        jobId, shotIndex, storageKey, error);
+                                return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
+                                        "镜头 " + shotIndex + " 的首帧实景图未转存到对象存储，且重新下载失败，请先重抽该镜头首帧图后再生成视频"));
+                            });
+                });
+    }
+
+    private static boolean isHttpUrl(String url) {
+        if (!StringUtils.hasText(url)) return false;
+        String lower = url.trim().toLowerCase(Locale.ROOT);
+        return lower.startsWith("http://") || lower.startsWith("https://");
+    }
+
+    private static String imageExtensionFromMime(String mimeType) {
+        if (mimeType == null) return ".png";
+        String lower = mimeType.toLowerCase(Locale.ROOT);
+        if (lower.contains("jpeg") || lower.contains("jpg")) return ".jpg";
+        if (lower.contains("webp")) return ".webp";
+        return ".png";
     }
 
     private Mono<AiTaskMediaReference> toVideoReference(long userId, String storageKey, String role) {

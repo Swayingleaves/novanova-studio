@@ -34,7 +34,19 @@ export function synchronizeDialogueCharacters(blocks: ScriptBlock[], characterId
         : block);
 }
 
-/** 判断AI草稿是否基于当前项目修订号生成。 */
-export function isScriptAiDraftStale(draft: Pick<ScriptAiDraft, "baseRevision">, currentRevision: number) {
+const SCOPED_AI_DRAFT_TARGET_TYPES = new Set(["episode", "scene", "block"]);
+
+/**
+ * 判断AI草稿是否已过期。
+ * 项目级草稿仍严格比对项目修订号；单集/场次/正文块草稿在应用其他分集后项目修订号会递增，
+ * 此时由服务端按目标内容快照（sourceData）精确校验冲突，前端仅拦截异常的未来修订号。
+ */
+export function isScriptAiDraftStale(
+    draft: Pick<ScriptAiDraft, "baseRevision"> & Partial<Pick<ScriptAiDraft, "targetType">>,
+    currentRevision: number,
+) {
+    if (draft.targetType && SCOPED_AI_DRAFT_TARGET_TYPES.has(draft.targetType)) {
+        return draft.baseRevision > currentRevision;
+    }
     return draft.baseRevision !== currentRevision;
 }
