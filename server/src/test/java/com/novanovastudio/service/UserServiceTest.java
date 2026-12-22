@@ -2,8 +2,10 @@ package com.novanovastudio.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -71,6 +73,7 @@ class UserServiceTest {
         var identity = new OAuth2Dtos.LinkedIdentityInfo("wechat", "微信", "创作者", "", "2026-05-01T08:00:00Z");
         var statistics = new UserDtos.UserDetailStatistics(BigDecimal.TEN, BigDecimal.ONE, BigDecimal.valueOf(11),
                 new BigDecimal("1.234567"), 4, 2, 1);
+        when(context.currentUserProvider.currentUserId()).thenReturn(Mono.just(1L));
         when(context.userRepository.findById(8L)).thenReturn(Mono.just(user));
         when(context.passwordLoginLockService.lockedUntilByUserIds(List.of(8L))).thenReturn(Mono.just(Map.of(8L, lockedUntil)));
         when(context.thirdPartyAuthenticationService.listLinkedIdentities(8L)).thenReturn(Mono.deferContextual(scope -> {
@@ -87,6 +90,7 @@ class UserServiceTest {
                     assertEquals(8L, detail.user().id());
                     assertEquals(UserService.STATUS_DISABLED, detail.user().status());
                     assertEquals("重点跟进", detail.user().remark());
+                    assertTrue(detail.user().canResetPassword());
                     assertEquals(user.getCreditBalance(), detail.user().creditBalance());
                     assertEquals("2026-04-20T05:00:00Z", detail.registeredAt());
                     assertEquals(DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(lockedUntil), detail.user().passwordLockedUntil());
@@ -99,6 +103,7 @@ class UserServiceTest {
     @Test
     void shouldRejectMissingUserBeforeLoadingDetail() {
         TestContext context = testContext();
+        when(context.currentUserProvider.currentUserId()).thenReturn(Mono.just(1L));
         when(context.userRepository.findById(8L)).thenReturn(Mono.empty());
         StepVerifier.create(context.service.getUserDetail(8L)).expectError(BusinessException.class).verify();
         verify(context.userRepository, never()).getUserDetailStatistics(any());
@@ -669,12 +674,16 @@ class UserServiceTest {
         TestContext context = testContext();
         User user = normalUser(8L);
         OffsetDateTime lockedUntil = OffsetDateTime.now().plusMinutes(5);
+        when(context.currentUserProvider.currentUserId()).thenReturn(Mono.just(1L));
         when(context.userRepository.listUsers(1, 20, null, 8L, null, null, null, null)).thenReturn(Flux.just(user));
         when(context.userRepository.countUsers(null, 8L, null, null, null, null)).thenReturn(Mono.just(1L));
         when(context.passwordLoginLockService.lockedUntilByUserIds(java.util.List.of(8L))).thenReturn(Mono.just(Map.of(8L, lockedUntil)));
 
         StepVerifier.create(context.service.listUsers(1, 20, null, 8L, null, null, null, null))
-                .assertNext(response -> assertTrue(DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(lockedUntil).equals(response.users().getFirst().passwordLockedUntil())))
+                .assertNext(response -> {
+                    assertTrue(DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(lockedUntil).equals(response.users().getFirst().passwordLockedUntil()));
+                    assertTrue(response.users().getFirst().canResetPassword());
+                })
                 .verifyComplete();
 
         verify(context.userRepository).listUsers(1, 20, null, 8L, null, null, null, null);
@@ -725,33 +734,37 @@ class UserServiceTest {
         verify(context.creditService).initializeAccount(8L);
     }
 
-    /** 平台管理员重置无邮箱账号后更新令牌版本，并清除错误锁定。 */
+    /** 平台管理员重置账号（含已绑定邮箱账号）后生成临时密码、标记强制改密，并清除错误锁定。 */
     @Test
     void shouldResetPasswordAccountByPlatformAdministrator() {
         TestContext context = testContext();
         when(context.currentUserProvider.currentUser()).thenReturn(Mono.just(new com.novanovastudio.security.CurrentUser(1L, "admin@example.com", "admin", 1)));
-        User target = normalUser(8L); target.setEmail(null);
+        User target = normalUser(8L); target.setEmail("member@example.com");
         when(context.userRepository.lockUser(8L)).thenReturn(Mono.just(target));
-        when(context.passwordEncoder.encode("new-password")).thenReturn("new-hash");
-        when(context.userRepository.updatePasswordAfterReset(8L, "new-hash")).thenReturn(Mono.empty());
+        when(context.passwordEncoder.encode(anyString())).thenReturn("temp-hash");
+        when(context.userRepository.updatePasswordAfterTemporaryReset(8L, "temp-hash")).thenReturn(Mono.empty());
         when(context.passwordLoginLockService.clear(8L)).thenReturn(Mono.empty());
-        StepVerifier.create(context.service.resetUserPassword(new UserDtos.AdminResetPasswordRequest(8L, "new-password"))).verifyComplete();
+        StepVerifier.create(context.service.resetUserPassword(new UserDtos.AdminResetPasswordRequest(8L)))
+                .assertNext(response -> {
+                    assertNotNull(response.temporaryPassword());
+                    assertEquals(12, response.temporaryPassword().length());
+                })
+                .verifyComplete();
         var order = org.mockito.Mockito.inOrder(context.userRepository, context.passwordLoginLockService);
         order.verify(context.userRepository).lockUser(8L);
-        order.verify(context.userRepository).updatePasswordAfterReset(8L, "new-hash");
+        order.verify(context.userRepository).updatePasswordAfterTemporaryReset(8L, "temp-hash");
         order.verify(context.passwordLoginLockService).clear(8L);
     }
 
-    /** 有邮箱账号仍使用邮件找回，不允许该入口越过邮箱身份校验。 */
+    /** 平台管理员不允许在用户管理中重置自己的密码。 */
     @Test
-    void shouldRejectResetForEmailAccount() {
+    void shouldRejectResetForCurrentAdministrator() {
         TestContext context = testContext();
-        User user = normalUser(8L); user.setEmail("member@example.com");
         when(context.currentUserProvider.currentUser()).thenReturn(Mono.just(new com.novanovastudio.security.CurrentUser(1L, "admin@example.com", "admin", 1)));
-        when(context.userRepository.lockUser(8L)).thenReturn(Mono.just(user));
-        StepVerifier.create(context.service.resetUserPassword(new UserDtos.AdminResetPasswordRequest(8L, "new-password")))
+        StepVerifier.create(context.service.resetUserPassword(new UserDtos.AdminResetPasswordRequest(1L)))
                 .expectError(BusinessException.class).verify();
-        verify(context.userRepository, never()).updatePasswordAfterReset(any(), any());
+        verify(context.userRepository, never()).lockUser(any());
+        verify(context.userRepository, never()).updatePasswordAfterTemporaryReset(any(), any());
         verify(context.passwordLoginLockService, never()).clear(any());
     }
 
@@ -760,10 +773,47 @@ class UserServiceTest {
     void shouldRejectPlatformPasswordResetFromTeamContext() {
         TestContext context = testContext();
         when(context.currentUserProvider.currentUser()).thenReturn(Mono.just(new com.novanovastudio.security.CurrentUser(1L, "admin@example.com", "admin", 1)));
-        StepVerifier.create(context.service.resetUserPassword(new UserDtos.AdminResetPasswordRequest(8L, "new-password"))
+        StepVerifier.create(context.service.resetUserPassword(new UserDtos.AdminResetPasswordRequest(8L))
                         .contextWrite(new com.novanovastudio.security.TeamScope(101, "administrator")::apply))
                 .expectError(BusinessException.class).verify();
         verify(context.userRepository, never()).lockUser(any());
+    }
+
+    /** 强制改密成功后清除标记并返回最新用户资料。 */
+    @Test
+    void shouldCompleteForcedPasswordChange() {
+        TestContext context = testContext();
+        User user = normalUser(8L);
+        user.setPassword("temp-hash");
+        user.setMustChangePassword(true);
+        when(context.currentUserProvider.currentUserId()).thenReturn(Mono.just(8L));
+        when(context.userRepository.findById(8L)).thenReturn(Mono.just(user));
+        when(context.passwordEncoder.matches("NewPass123", "temp-hash")).thenReturn(false);
+        when(context.passwordEncoder.encode("NewPass123")).thenReturn("new-hash");
+        when(context.userRepository.completeForcedPasswordChange(8L, "new-hash")).thenReturn(Mono.empty());
+        StepVerifier.create(context.service.completeForcedPasswordChange(new UserDtos.CompleteForcedPasswordChangeRequest("NewPass123")))
+                .assertNext(profile -> assertFalse(profile.passwordChangeRequired()))
+                .verifyComplete();
+        verify(context.userRepository).completeForcedPasswordChange(8L, "new-hash");
+    }
+
+    /** 非强制改密状态或新密码与临时密码相同时拒绝修改。 */
+    @Test
+    void shouldRejectForcedPasswordChangeWhenNotRequiredOrUnchanged() {
+        TestContext context = testContext();
+        User user = normalUser(8L);
+        user.setPassword("temp-hash");
+        user.setMustChangePassword(false);
+        when(context.currentUserProvider.currentUserId()).thenReturn(Mono.just(8L));
+        when(context.userRepository.findById(8L)).thenReturn(Mono.just(user));
+        StepVerifier.create(context.service.completeForcedPasswordChange(new UserDtos.CompleteForcedPasswordChangeRequest("NewPass123")))
+                .expectError(BusinessException.class).verify();
+
+        user.setMustChangePassword(true);
+        when(context.passwordEncoder.matches("TempPass123", "temp-hash")).thenReturn(true);
+        StepVerifier.create(context.service.completeForcedPasswordChange(new UserDtos.CompleteForcedPasswordChangeRequest("TempPass123")))
+                .expectError(BusinessException.class).verify();
+        verify(context.userRepository, never()).completeForcedPasswordChange(any(), any());
     }
 
     /** 已有邮箱请求绑定验证码时只发送一次，且不重复触发新邮箱分支。 */

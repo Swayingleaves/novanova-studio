@@ -1,5 +1,6 @@
 package com.novanovastudio.common;
 
+import java.security.SecureRandom;
 import java.util.Locale;
 
 /**
@@ -11,6 +12,24 @@ import java.util.Locale;
  * @date 2026-10-18 17:00
  */
 public record AccountIdentifier(String value, String email) {
+
+    /** 临时密码长度 */
+    private static final int TEMPORARY_PASSWORD_LENGTH = 12;
+
+    /** 临时密码大写字母字符集（剔除易混淆字符 I、O） */
+    private static final String UPPER_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+    /** 临时密码小写字母字符集（剔除易混淆字符 l、o） */
+    private static final String LOWER_CHARS = "abcdefghijkmnpqrstuvwxyz";
+
+    /** 临时密码数字字符集（剔除易混淆字符 0、1） */
+    private static final String DIGIT_CHARS = "23456789";
+
+    /** 临时密码合并字符集 */
+    private static final String ALL_TEMP_CHARS = UPPER_CHARS + LOWER_CHARS + DIGIT_CHARS;
+
+    /** 加密级随机数生成器 */
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     /**
      * 解析登录、创建或邀请所使用的账号。
@@ -54,6 +73,29 @@ public record AccountIdentifier(String value, String email) {
         if (password == null || password.codePointCount(0, password.length()) < 8) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.passwordNeedsAtLeastCharacters", 8));
         }
+    }
+
+    /**
+     * 生成 12 位一次性临时密码（不含易混淆字符，至少包含大写字母、小写字母与数字）。
+     *
+     * @return 随机临时密码明文
+     */
+    public static String generateTemporaryPassword() {
+        char[] chars = new char[TEMPORARY_PASSWORD_LENGTH];
+        chars[0] = UPPER_CHARS.charAt(SECURE_RANDOM.nextInt(UPPER_CHARS.length()));
+        chars[1] = LOWER_CHARS.charAt(SECURE_RANDOM.nextInt(LOWER_CHARS.length()));
+        chars[2] = DIGIT_CHARS.charAt(SECURE_RANDOM.nextInt(DIGIT_CHARS.length()));
+        for (int i = 3; i < TEMPORARY_PASSWORD_LENGTH; i++) {
+            chars[i] = ALL_TEMP_CHARS.charAt(SECURE_RANDOM.nextInt(ALL_TEMP_CHARS.length()));
+        }
+        // 使用 Fisher-Yates 洗牌打散固定位置的字符类型，避免前三位分布可预测。
+        for (int i = TEMPORARY_PASSWORD_LENGTH - 1; i > 0; i--) {
+            int j = SECURE_RANDOM.nextInt(i + 1);
+            char temp = chars[i];
+            chars[i] = chars[j];
+            chars[j] = temp;
+        }
+        return new String(chars);
     }
 
     /**

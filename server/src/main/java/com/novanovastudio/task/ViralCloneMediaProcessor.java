@@ -37,10 +37,28 @@ public class ViralCloneMediaProcessor {
 
     private static final long PROBE_TIMEOUT_SECONDS = 30L;
     private static final long PROCESS_TIMEOUT_SECONDS = 180L;
+    /** 默认单镜拆解时长上限（秒）。 */
+    public static final int DEFAULT_MAX_SHOT_DURATION_SECONDS = 15;
+    /** 允许的单镜拆解时长上限挡位（秒）。 */
+    public static final List<Integer> ALLOWED_MAX_SHOT_DURATION_SECONDS = List.of(5, 10, 15, 30, 45);
     private static final int MIN_SHOT_DURATION_MS = 2500;
-    private static final int MAX_SHOT_DURATION_MS = 10000;
-    private static final int TARGET_SPLIT_DURATION_MS = 6000;
     private static final Pattern PTS_TIME_PATTERN = Pattern.compile("pts_time:([0-9]+(?:\\.[0-9]+)?)");
+
+    /**
+     * 规范化单镜拆解时长上限（秒），仅允许 5/10/15/30/45，为空时默认 15。
+     *
+     * @param raw Integer 原始配置值
+     * @return int 规范化后的秒数上限
+     */
+    public static int normalizeMaxShotDurationSeconds(Integer raw) {
+        if (raw == null) {
+            return DEFAULT_MAX_SHOT_DURATION_SECONDS;
+        }
+        if (!ALLOWED_MAX_SHOT_DURATION_SECONDS.contains(raw)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "单镜拆解时长上限仅支持 5 / 10 / 15 / 30 / 45 秒");
+        }
+        return raw;
+    }
 
     private final NovanovaProperties properties;
 
@@ -116,8 +134,27 @@ public class ViralCloneMediaProcessor {
      */
     public List<ExtractedShot> segmentAndExtract(Path sourceVideo, VideoProbe probe, boolean multiShot,
                                                  int maxShots, boolean extractClips, Path workDir) {
+        return segmentAndExtract(sourceVideo, probe, multiShot, maxShots,
+                DEFAULT_MAX_SHOT_DURATION_SECONDS, extractClips, workDir);
+    }
+
+    /**
+     * 按指定单镜时长上限拆解原视频镜头时间区间并抽取各镜首帧与可选片段。
+     *
+     * @param sourceVideo            Path 原视频文件
+     * @param probe                  VideoProbe 原视频探测信息
+     * @param multiShot              boolean 是否启用多镜头切分
+     * @param maxShots               int 最大拆解镜头数
+     * @param maxShotDurationSeconds int 单镜拆解时长上限（秒）
+     * @param extractClips           boolean 是否切出每个镜头的原视频片段
+     * @param workDir                Path 工作临时目录
+     * @return List<ExtractedShot> 提取后的镜头清单
+     */
+    public List<ExtractedShot> segmentAndExtract(Path sourceVideo, VideoProbe probe, boolean multiShot,
+                                                 int maxShots, int maxShotDurationSeconds,
+                                                 boolean extractClips, Path workDir) {
         List<Long> cuts = multiShot ? detectSceneCutsMs(sourceVideo) : List.of();
-        List<SegmentRange> segments = computeSegments(probe.durationMs(), cuts, multiShot, maxShots);
+        List<SegmentRange> segments = computeSegments(probe.durationMs(), cuts, multiShot, maxShots, maxShotDurationSeconds);
         List<ExtractedShot> result = new ArrayList<>(segments.size());
         for (SegmentRange seg : segments) {
             long offsetMs = seg.startMs() + Math.min(300L, Math.max(0L, (seg.endMs() - seg.startMs()) / 8L));
@@ -134,7 +171,7 @@ public class ViralCloneMediaProcessor {
     }
 
     /**
-     * 根据场景切换点与时长限制计算稳定的镜头时间区间。
+     * 根据场景切换点与默认 15 秒上限计算稳定的镜头时间区间。
      *
      * @param totalDurationMs long 原视频总时长毫秒
      * @param detectedCutsMs  List<Long> FFmpeg 探测到的转场时间点（毫秒）
@@ -144,10 +181,27 @@ public class ViralCloneMediaProcessor {
      */
     public static List<SegmentRange> computeSegments(long totalDurationMs, List<Long> detectedCutsMs,
                                                      boolean multiShot, int maxShots) {
+        return computeSegments(totalDurationMs, detectedCutsMs, multiShot, maxShots, DEFAULT_MAX_SHOT_DURATION_SECONDS);
+    }
+
+    /**
+     * 根据场景切换点与指定单镜时长上限计算稳定的镜头时间区间。
+     *
+     * @param totalDurationMs        long 原视频总时长毫秒
+     * @param detectedCutsMs         List<Long> FFmpeg 探测到的转场时间点（毫秒）
+     * @param multiShot              boolean 是否多镜头模式
+     * @param maxShots               int 允许的最大镜头数
+     * @param maxShotDurationSeconds int 单镜拆解时长上限（秒）
+     * @return List<SegmentRange> 有序镜头区间列表
+     */
+    public static List<SegmentRange> computeSegments(long totalDurationMs, List<Long> detectedCutsMs,
+                                                     boolean multiShot, int maxShots, int maxShotDurationSeconds) {
         int safeTotal = (int) Math.max(1000L, totalDurationMs);
         int cap = Math.max(1, maxShots);
+        int maxDurationSec = Math.max(5, maxShotDurationSeconds);
+        int maxShotDurationMs = maxDurationSec * 1000;
         if (!multiShot || cap == 1) {
-            int sec = clampDurationSeconds(safeTotal);
+            int sec = clampDurationSeconds(safeTotal, maxDurationSec);
             return List.of(new SegmentRange(1, 0, safeTotal, sec));
         }
 
@@ -184,14 +238,14 @@ public class ViralCloneMediaProcessor {
             }
         }
 
-        // 拆分过长片段。
+        // 拆分超过单镜时长上限的片段。
         List<int[]> split = new ArrayList<>();
         for (int[] seg : merged) {
             int span = seg[1] - seg[0];
-            if (span <= MAX_SHOT_DURATION_MS) {
+            if (span <= maxShotDurationMs) {
                 split.add(seg);
             } else {
-                int parts = (int) Math.ceil((double) span / TARGET_SPLIT_DURATION_MS);
+                int parts = (int) Math.ceil((double) span / maxShotDurationMs);
                 double step = (double) span / parts;
                 for (int p = 0; p < parts; p++) {
                     int s = seg[0] + (int) Math.round(p * step);
@@ -201,6 +255,25 @@ public class ViralCloneMediaProcessor {
                     }
                 }
             }
+        }
+
+        // 在不超过单镜时长上限（按四舍五入秒数对齐）的前提下，优先合并最短相邻段，减少无谓的细碎切镜。
+        int mergeLimitMs = maxDurationSec * 1000 + 499;
+        while (split.size() > 1) {
+            int bestIdx = -1;
+            int bestCombined = Integer.MAX_VALUE;
+            for (int i = 0; i < split.size() - 1; i++) {
+                int combined = split.get(i + 1)[1] - split.get(i)[0];
+                if (combined <= mergeLimitMs && combined < bestCombined) {
+                    bestCombined = combined;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx < 0) {
+                break;
+            }
+            split.get(bestIdx)[1] = split.get(bestIdx + 1)[1];
+            split.remove(bestIdx + 1);
         }
 
         // 超出最大镜头数上限时均匀合并相邻较短段。
@@ -222,7 +295,7 @@ public class ViralCloneMediaProcessor {
         for (int i = 0; i < split.size(); i++) {
             int start = split.get(i)[0];
             int end = split.get(i)[1];
-            result.add(new SegmentRange(i + 1, start, end, clampDurationSeconds(end - start)));
+            result.add(new SegmentRange(i + 1, start, end, clampDurationSeconds(end - start, maxDurationSec)));
         }
         return result;
     }
@@ -452,9 +525,9 @@ public class ViralCloneMediaProcessor {
         }
     }
 
-    private static int clampDurationSeconds(int durationMs) {
+    private static int clampDurationSeconds(int durationMs, int maxDurationSec) {
         int sec = (int) Math.round(durationMs / 1000.0);
-        return Math.max(4, Math.min(15, sec));
+        return Math.max(4, Math.min(Math.max(15, maxDurationSec), sec));
     }
 
     private static String formatSeconds(long ms) {

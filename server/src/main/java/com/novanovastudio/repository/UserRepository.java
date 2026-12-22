@@ -753,7 +753,7 @@ public class UserRepository {
     }
 
     /**
-     * 更新重置后的密码并递增令牌版本。
+     * 更新重置后的密码并递增令牌版本，同时清除强制改密标记。
      *
      * @param userId Long 用户ID
      * @param encodedPassword String 新密码哈希
@@ -764,6 +764,7 @@ public class UserRepository {
                 UPDATE users
                 SET password = :password,
                     token_version = token_version + 1,
+                    must_change_password = FALSE,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = :userId
                 """)
@@ -774,5 +775,54 @@ public class UserRepository {
                 .flatMap(updatedRows -> updatedRows == 1
                         ? Mono.<Void>empty()
                         : Mono.error(new IllegalStateException("密码重置用户不存在")));
+    }
+
+    /**
+     * 管理员重置为临时密码：更新密码哈希、递增令牌版本踢出旧会话，并标记下次登录必须修改密码。
+     *
+     * @param userId Long 用户ID
+     * @param encodedPassword String 临时密码哈希
+     * @return Mono<Void> 操作结果
+     */
+    public Mono<Void> updatePasswordAfterTemporaryReset(Long userId, String encodedPassword) {
+        return databaseClient.sql("""
+                UPDATE users
+                SET password = :password,
+                    token_version = token_version + 1,
+                    must_change_password = TRUE,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = :userId
+                """)
+                .bind("password", encodedPassword)
+                .bind("userId", userId)
+                .fetch()
+                .rowsUpdated()
+                .flatMap(updatedRows -> updatedRows == 1
+                        ? Mono.<Void>empty()
+                        : Mono.error(new IllegalStateException("密码重置用户不存在")));
+    }
+
+    /**
+     * 完成强制修改密码：更新密码哈希并清除强制改密标记，保留当前登录会话。
+     *
+     * @param userId Long 当前用户ID
+     * @param encodedPassword String 新密码哈希
+     * @return Mono<Void> 操作结果
+     */
+    public Mono<Void> completeForcedPasswordChange(Long userId, String encodedPassword) {
+        return databaseClient.sql("""
+                UPDATE users
+                SET password = :password,
+                    must_change_password = FALSE,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = :userId
+                """)
+                .bind("password", encodedPassword)
+                .bind("userId", userId)
+                .fetch()
+                .rowsUpdated()
+                .flatMap(updatedRows -> updatedRows == 1
+                        ? Mono.<Void>empty()
+                        : Mono.error(new IllegalStateException("密码修改用户不存在")));
     }
 }

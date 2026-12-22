@@ -19,6 +19,12 @@ import { EcommerceImageSettings } from "../ecommerce/image-settings";
 import { AssetPickerModal } from "@/features/assets/components/asset-picker-modal";
 import { CreationSettingsModal, SettingsRatioGlyph } from "@/features/generation/components/creation-settings-modal";
 import { PromptExpandButton } from "@/features/generation/components/prompt-expand-button";
+import { ReferencePromptInput } from "@/features/generation/components/reference-prompt-input";
+import {
+    reconcileImageMentions,
+    type PromptImageReference,
+} from "@/features/generation/lib/image-reference-mentions";
+import { seedanceReferenceLabel } from "@/features/generation/lib/seedance-video";
 import {
     sizeFromAspectRatio,
     VideoSettingsPanel,
@@ -42,8 +48,13 @@ import { listProducts, type Photo, type Product } from "@/services/api/ecommerce
 import { productsKey, restorePhoto } from "../ecommerce/product-library";
 import {
     AUDIO_STRATEGY_OPTIONS,
+    CLONE_MODE_OPTIONS,
+    DEFAULT_MAX_SHOT_DURATION_SECONDS,
+    MAX_SHOT_DURATION_OPTIONS,
+    defaultCloneModeForTool,
     resolveBuiltinTemplateCover,
     type AudioStrategy,
+    type CloneMode,
     type ViralCloneKey,
 } from "@/features/viral-clone/modes";
 import {
@@ -131,6 +142,8 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
     const [videoSettingsOpen, setVideoSettingsOpen] = useState(false);
     const [notes, setNotes] = useState("");
     const [audioStrategy, setAudioStrategy] = useState<AudioStrategy>("native");
+    const [cloneMode, setCloneMode] = useState<CloneMode>(() => defaultCloneModeForTool(toolKey));
+    const [maxShotDurationSeconds, setMaxShotDurationSeconds] = useState<number>(DEFAULT_MAX_SHOT_DURATION_SECONDS);
     const [pauseAtCheckpoints, setPauseAtCheckpoints] = useState(false);
 
     const [pickerMode, setPickerMode] = useState<"video" | "character" | "product" | null>(null);
@@ -147,6 +160,60 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
     const effectiveTemplateKey = templateKey || settings?.templates[0]?.key || "";
     const effectiveImageModel = imageModel || settings?.defaultImageModel || config.defaultImageModel || imageModels[0] || "";
     const effectiveVideoModel = videoModel || settings?.defaultVideoModel || config.defaultVideoModel || videoModels[0] || "";
+    const videoSupportsReference = useMemo(() => {
+        if (!effectiveVideoModel) return false;
+        const caps = config.modelCapabilities.find((item) => item.model === effectiveVideoModel)?.capabilities || [];
+        return caps.includes("reference-to-video");
+    }, [config.modelCapabilities, effectiveVideoModel]);
+    const effectiveCloneMode: CloneMode = cloneMode === "direct" && videoSupportsReference ? "direct" : "storyboard";
+    const isDirectMode = effectiveCloneMode === "direct";
+
+    // 与服务端传参顺序保持完全一致：原参考视频（视频1）、替换人物图 + 替换商品图（图片1/图片2...）。
+    const promptReferences = useMemo<PromptImageReference[]>(() => {
+        const refs: PromptImageReference[] = [];
+        if (sourceVideo?.storageKey && sourceVideo.url) {
+            refs.push({
+                id: `video:${sourceVideo.storageKey}`,
+                name: "原参考视频",
+                label: seedanceReferenceLabel("video", 0),
+                previewUrl: sourceVideo.url,
+                kind: "video",
+            });
+        }
+        let imageIndex = 0;
+        characterPhotos.forEach((photo, idx) => {
+            refs.push({
+                id: `char:${photo.storageKey}`,
+                name: `人物参考图 ${idx + 1}`,
+                label: seedanceReferenceLabel("image", imageIndex),
+                previewUrl: photo.url,
+                kind: "image",
+            });
+            imageIndex += 1;
+        });
+        productPhotos.forEach((photo, idx) => {
+            refs.push({
+                id: `prod:${photo.storageKey}`,
+                name: `商品参考图 ${idx + 1}`,
+                label: seedanceReferenceLabel("image", imageIndex),
+                previewUrl: photo.url,
+                kind: "image",
+            });
+            imageIndex += 1;
+        });
+        return refs;
+    }, [characterPhotos, productPhotos, sourceVideo?.storageKey, sourceVideo?.url]);
+
+    const previousPromptRefsRef = useRef<PromptImageReference[]>(promptReferences);
+    useEffect(() => {
+        const previous = previousPromptRefsRef.current;
+        previousPromptRefsRef.current = promptReferences;
+        if (previous === promptReferences) return;
+        setNotes((current) => {
+            const next = reconcileImageMentions(current, previous, promptReferences);
+            return next === current ? current : next;
+        });
+    }, [promptReferences]);
 
     useEffect(() => {
         if (!effectiveImageModel) return;
@@ -187,6 +254,8 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                     if (draft.videoModel) setVideoModel(draft.videoModel);
                     if (draft.notes) setNotes(draft.notes);
                     if (draft.audioStrategy) setAudioStrategy(draft.audioStrategy);
+                    if (draft.cloneMode === "direct" || draft.cloneMode === "storyboard") setCloneMode(draft.cloneMode);
+                    if (draft.maxShotDurationSeconds) setMaxShotDurationSeconds(draft.maxShotDurationSeconds);
                     setPauseAtCheckpoints(Boolean(draft.pauseAtCheckpoints));
                     if (draft.trimRange && !urlSourceVideoKey) {
                         skipNextTrimReset.current = true;
@@ -285,15 +354,19 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             notes,
             audioStrategy,
             pauseAtCheckpoints,
+            maxShotDurationSeconds,
+            cloneMode,
             updatedAt: 0,
         }),
         [
             aspectRatio,
             audioStrategy,
             characterPhotos,
+            cloneMode,
             imageModel,
             imageQuality,
             imageResolution,
+            maxShotDurationSeconds,
             notes,
             pauseAtCheckpoints,
             productPhotos,
@@ -372,19 +445,24 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             videoModel: effectiveVideoModel,
             notes,
             audioStrategy,
-            pauseAtCheckpoints,
+            pauseAtCheckpoints: isDirectMode ? false : pauseAtCheckpoints,
             imageQuality,
             imageResolution,
+            maxShotDurationSeconds,
+            cloneMode: effectiveCloneMode,
         };
     }, [
         aspectRatio,
         audioStrategy,
         characterPhotos,
+        effectiveCloneMode,
         effectiveImageModel,
         effectiveTemplateKey,
         effectiveVideoModel,
         imageQuality,
         imageResolution,
+        isDirectMode,
+        maxShotDurationSeconds,
         notes,
         pauseAtCheckpoints,
         productPhotos,
@@ -397,10 +475,28 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         toolKey,
     ]);
 
-    const quoteKey = inputPayload ? JSON.stringify(inputPayload) : "";
+    const quoteKey = inputPayload
+        ? JSON.stringify({
+              toolKey: inputPayload.toolKey,
+              version: inputPayload.version,
+              templateKey: inputPayload.templateKey,
+              sourceVideoKey: inputPayload.sourceVideoKey,
+              characterKeys: inputPayload.characterKeys,
+              productKeys: inputPayload.productKeys,
+              aspectRatio: inputPayload.aspectRatio,
+              resolution: inputPayload.resolution,
+              imageModel: inputPayload.imageModel,
+              videoModel: inputPayload.videoModel,
+              audioStrategy: inputPayload.audioStrategy,
+              imageQuality: inputPayload.imageQuality,
+              imageResolution: inputPayload.imageResolution,
+              maxShotDurationSeconds: inputPayload.maxShotDurationSeconds,
+              cloneMode: inputPayload.cloneMode,
+          })
+        : "";
     const [stableQuoteKey, setStableQuoteKey] = useState("");
     useEffect(() => {
-        const timer = setTimeout(() => setStableQuoteKey(quoteKey), 450);
+        const timer = setTimeout(() => setStableQuoteKey(quoteKey), 300);
         return () => clearTimeout(timer);
     }, [quoteKey]);
 
@@ -408,7 +504,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         settings?.enabled &&
             inputPayload &&
             !overDurationLimit &&
-            imageModels.includes(effectiveImageModel) &&
+            (isDirectMode || imageModels.includes(effectiveImageModel)) &&
             videoModels.includes(effectiveVideoModel),
     );
 
@@ -416,6 +512,8 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         queryKey: ["viralCloneQuote", stableQuoteKey],
         queryFn: () => quoteViralCloneJob(inputPayload!),
         enabled: ready && !busy && stableQuoteKey === quoteKey && Boolean(inputPayload),
+        // 切换模型/分辨率/拆解上限时保留上一次报价，避免底部提示高度来回塌陷导致上方滚动区闪动。
+        placeholderData: (previous) => previous,
         retry: false,
         staleTime: 30000,
     });
@@ -664,6 +762,8 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             setVideoModel(prev.videoModel);
             setNotes(prev.notes);
             setAudioStrategy(prev.audioStrategy);
+            setCloneMode(prev.cloneMode === "direct" || prev.cloneMode === "storyboard" ? prev.cloneMode : defaultCloneModeForTool(toolKey));
+            setMaxShotDurationSeconds(prev.maxShotDurationSeconds ?? DEFAULT_MAX_SHOT_DURATION_SECONDS);
             setPauseAtCheckpoints(prev.pauseAtCheckpoints);
         } catch (reason) {
             setError((reason as Error).message);
@@ -712,7 +812,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                 <p className="text-sm text-[var(--studio-muted)]">该复刻模式当前已下架</p>
             ) : (
                 <>
-                    <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
+                    <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1 [scrollbar-gutter:stable]">
                         <TemplateGallery
                             templates={settings.templates.map((t) => ({
                                 ...t,
@@ -1119,14 +1219,42 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                         模板 · {selectedTemplate.name}
                                     </span>
                                 )}
-                                <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--studio-title)]">
-                                    <input
-                                        type="checkbox"
-                                        checked={pauseAtCheckpoints}
-                                        onChange={(e) => setPauseAtCheckpoints(e.target.checked)}
-                                    />
-                                    <span>关键节点暂停确认（脚本 / 首帧图可修改重抽）</span>
-                                </label>
+                                <div
+                                    className="inline-flex items-center gap-0.5 rounded-lg bg-[var(--studio-surface-raised)] p-0.5"
+                                    role="group"
+                                    aria-label="复刻生成模式"
+                                >
+                                    {CLONE_MODE_OPTIONS.map((opt) => {
+                                        const disabled = opt.value === "direct" && !videoSupportsReference;
+                                        return (
+                                            <button
+                                                key={opt.value}
+                                                type="button"
+                                                disabled={disabled}
+                                                title={
+                                                    disabled
+                                                        ? "当前所选视频模型不支持全能参考，无法使用直出复刻"
+                                                        : opt.hint
+                                                }
+                                                aria-pressed={effectiveCloneMode === opt.value}
+                                                onClick={() => setCloneMode(opt.value)}
+                                                className="cursor-pointer rounded-md px-2.5 py-1 text-xs! aria-pressed:bg-[var(--studio-panel)] aria-pressed:font-medium aria-pressed:text-[var(--studio-action)]! disabled:cursor-not-allowed disabled:opacity-45"
+                                            >
+                                                {opt.label}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                                {!isDirectMode && (
+                                    <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--studio-title)]">
+                                        <input
+                                            type="checkbox"
+                                            checked={pauseAtCheckpoints}
+                                            onChange={(e) => setPauseAtCheckpoints(e.target.checked)}
+                                        />
+                                        <span>关键节点暂停确认（脚本 / 首帧图可修改重抽）</span>
+                                    </label>
+                                )}
                                 <span className="ml-auto inline-flex items-center gap-1.5 text-xs text-[var(--studio-muted)]">
                                     <span>共 {notes.length} 字</span>
                                     <PromptExpandButton
@@ -1143,19 +1271,23 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                 </span>
                             </div>
 
-                            <textarea
-                                aria-label="补充创作要求"
-                                rows={2}
-                                maxLength={2000}
-                                value={notes}
-                                onChange={(e) => setNotes(e.target.value)}
-                                placeholder={
-                                    toolKey === "talkingHead"
-                                        ? "输入改写后的口播台词、语速情绪或穿搭场景要求（可选）…"
-                                        : "描述需要重点保留或调整的动作细节、商品卖点、口播台词等（可选）…"
-                                }
-                                className="block w-full resize-none bg-transparent py-1 text-sm! outline-none"
-                            />
+                            <div className="min-h-[56px] max-h-[140px] overflow-y-auto py-1">
+                                <ReferencePromptInput
+                                    value={notes}
+                                    images={promptReferences}
+                                    placeholder={
+                                        promptReferences.length > 0
+                                            ? toolKey === "talkingHead"
+                                                ? "输入改写后的口播台词或要求，输入 @ 可引用上方视频与图片…"
+                                                : "描述替换要求或动作细节，输入 @ 可引用上方视频与图片…"
+                                            : toolKey === "talkingHead"
+                                                ? "输入改写后的口播台词、语速情绪或穿搭场景要求（可选）…"
+                                                : "描述需要重点保留或调整的动作细节、商品卖点、口播台词等（可选）…"
+                                    }
+                                    onChange={(nextValue) => setNotes(nextValue.slice(0, 2000))}
+                                    onPaste={() => undefined}
+                                />
+                            </div>
 
                             {/* 音频策略分段 */}
                             <div className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--studio-surface-raised)] p-1" role="group" aria-label="音频策略">
@@ -1172,6 +1304,32 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                     </button>
                                 ))}
                             </div>
+
+                            {/* 单镜拆解时长上限（首帧精控的多镜头模式可调） */}
+                            {!isDirectMode && settings.maxShots > 1 && (
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <span className="shrink-0 text-[11px] font-medium text-[var(--studio-muted)]">
+                                        单镜拆解上限
+                                    </span>
+                                    <div
+                                        className="grid flex-1 grid-cols-5 gap-1 rounded-lg bg-[var(--studio-surface-raised)] p-1"
+                                        role="group"
+                                        aria-label="单镜拆解时长上限"
+                                    >
+                                        {MAX_SHOT_DURATION_OPTIONS.map((sec) => (
+                                            <button
+                                                key={sec}
+                                                type="button"
+                                                aria-pressed={maxShotDurationSeconds === sec}
+                                                onClick={() => setMaxShotDurationSeconds(sec)}
+                                                className="cursor-pointer rounded-md py-1 text-xs! aria-pressed:bg-[var(--studio-panel)] aria-pressed:font-medium aria-pressed:text-[var(--studio-action)]!"
+                                            >
+                                                {sec}s
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
 
                             {/* 视频与首帧图模型配置（对齐图片页/视频页统一风格） */}
                             <div className="space-y-1.5">
@@ -1214,47 +1372,56 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                         </Button>
                                     </Tooltip>
                                 </div>
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="w-8 shrink-0 text-[11px] font-medium text-[var(--studio-muted)]">首帧</span>
-                                    <ModelPicker
-                                        config={config}
-                                        capability="image"
-                                        modelOptions={imageModels}
-                                        showChannel={false}
-                                        value={imageModels.includes(effectiveImageModel) ? effectiveImageModel : ""}
-                                        placeholder="选择生图模型"
-                                        onChange={(nextModel) => {
-                                            setImageModel(nextModel);
-                                            const nextResolution = reconcileImageResolutionForModel(config, nextModel, imageResolution);
-                                            if (nextResolution) {
-                                                setImageResolution(nextResolution);
-                                            }
-                                        }}
-                                        className="creation-composer-model-picker min-w-0 max-w-52"
-                                    />
-                                    <EcommerceImageSettings
-                                        title="首帧图设置"
-                                        model={effectiveImageModel}
-                                        value={{ quality: imageQuality, resolution: imageResolution }}
-                                        onChange={(patch) => {
-                                            if (patch.quality) setImageQuality(patch.quality);
-                                            if (patch.resolution) setImageResolution(patch.resolution);
-                                        }}
-                                    />
-                                </div>
+                                {!isDirectMode && (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="w-8 shrink-0 text-[11px] font-medium text-[var(--studio-muted)]">首帧</span>
+                                        <ModelPicker
+                                            config={config}
+                                            capability="image"
+                                            modelOptions={imageModels}
+                                            showChannel={false}
+                                            value={imageModels.includes(effectiveImageModel) ? effectiveImageModel : ""}
+                                            placeholder="选择生图模型"
+                                            onChange={(nextModel) => {
+                                                setImageModel(nextModel);
+                                                const nextResolution = reconcileImageResolutionForModel(config, nextModel, imageResolution);
+                                                if (nextResolution) {
+                                                    setImageResolution(nextResolution);
+                                                }
+                                            }}
+                                            className="creation-composer-model-picker min-w-0 max-w-52"
+                                        />
+                                        <EcommerceImageSettings
+                                            title="首帧图设置"
+                                            model={effectiveImageModel}
+                                            value={{ quality: imageQuality, resolution: imageResolution }}
+                                            onChange={(patch) => {
+                                                if (patch.quality) setImageQuality(patch.quality);
+                                                if (patch.resolution) setImageResolution(patch.resolution);
+                                            }}
+                                        />
+                                    </div>
+                                )}
                             </div>
 
                             {!videoModels.length && (
                                 <p className="text-xs">当前空间暂无支持图生视频或全能参考的视频模型，请联系管理员配置。</p>
                             )}
-                            {!imageModels.length && (
+                            {!isDirectMode && !imageModels.length && (
                                 <p className="text-xs">当前空间暂无支持图生图的首帧生图模型，请联系管理员配置。</p>
+                            )}
+                            {isDirectMode && (
+                                <p className="text-[11px] text-[var(--studio-muted)]">
+                                    直出模式：跳过拆解与首帧生图，直接将原参考视频 + 替换参考图 + 提示词发给视频模型。
+                                    {!videoSupportsReference ? "（当前模型不支持全能参考）" : ""}
+                                </p>
                             )}
                             {quote.error && <p role="alert" className="text-xs">{quote.error.message}</p>}
                             {quote.data && (
                                 <p className="text-xs text-[var(--studio-muted)]">
-                                    预计拆解 {quote.data.estimatedShots} 镜 · 优先轨：
-                                    {quote.data.videoMode === "reference-to-video" ? "全能参考（原片动作直驱）" : "首帧图生视频"}
+                                    {isDirectMode
+                                        ? `直出复刻（整段直发 · ${quote.data.videoMode === "reference-to-video" ? "全能参考" : quote.data.videoMode}）`
+                                        : `${settings.maxShots > 1 ? `按单镜上限 ${maxShotDurationSeconds}s · ` : ""}预计拆解 ${quote.data.estimatedShots} 镜 · 优先轨：${quote.data.videoMode === "reference-to-video" ? "全能参考（原片动作直驱）" : "首帧图生视频"}`}
                                     {quote.data.analysisTokenBilled
                                         ? ` · 首帧与视频参考约 ${quote.data.totalCredits} 积分（不含视频拆解，视频拆解按实际 Token 用量另行结算）`
                                         : ` · 参考总积分约 ${quote.data.totalCredits}`}

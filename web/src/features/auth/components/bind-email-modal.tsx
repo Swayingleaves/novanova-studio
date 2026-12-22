@@ -30,7 +30,7 @@ export function BindEmailModal() {
     const [submitting, setSubmitting] = useState(false);
     const [countdown, setCountdown] = useState(0);
 
-    const open = Boolean(user?.emailBindingRequired);
+    const open = Boolean(user?.emailBindingRequired && !user?.passwordChangeRequired);
 
     useEffect(() => {
         if (countdown <= 0) return;

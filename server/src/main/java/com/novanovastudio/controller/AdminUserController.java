@@ -168,12 +168,13 @@ public class AdminUserController {
     }
 
     /**
-     * 超级管理员重置无邮箱账号的全局密码。
-     * @param request 目标账号与新密码
-     * @return 重置完成响应
+     * 平台管理员重置目标账号密码并生成临时密码。
+     *
+     * @param request 目标账号标识
+     * @return 一次性临时密码响应
      */
     @PostMapping("/resetUserPassword")
-    public Mono<ApiResponse<String>> resetUserPassword(@Valid @RequestBody UserDtos.AdminResetPasswordRequest request) {
-        return adminGuard.requireAdmin().then(userService.resetUserPassword(request)).thenReturn(ApiResponse.ok("ok"));
+    public Mono<ApiResponse<UserDtos.TemporaryPasswordResetResponse>> resetUserPassword(@Valid @RequestBody UserDtos.AdminResetPasswordRequest request) {
+        return adminGuard.requireAdmin().then(userService.resetUserPassword(request)).map(ApiResponse::ok);
     }
 }

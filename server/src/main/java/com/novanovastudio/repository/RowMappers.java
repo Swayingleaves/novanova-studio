@@ -58,6 +58,7 @@ public final class RowMappers {
         user.setOnboardingVersion(onboardingVersion == null ? 0 : onboardingVersion);
         Integer creationTourVersion = row.get("creation_tour_version", Integer.class);
         user.setCreationTourVersion(creationTourVersion == null ? 0 : creationTourVersion);
+        user.setMustChangePassword(Boolean.TRUE.equals(row.get("must_change_password", Boolean.class)));
         user.setRegisteredAt(row.get("registered_at", OffsetDateTime.class));
         user.setCreatedAt(row.get("created_at", OffsetDateTime.class));
         user.setUpdatedAt(row.get("updated_at", OffsetDateTime.class));

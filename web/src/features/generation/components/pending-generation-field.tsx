@@ -34,9 +34,18 @@ export function PendingGenerationField({ variant, progress, className = "" }: Pe
         >
             <div className="studio-skeleton studio-skeleton-media h-full w-full" aria-hidden="true" />
             {showProgress ? (
-                <span className="pointer-events-none absolute right-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-[11px] font-medium tabular-nums text-white">
-                    {normalizedProgress}%
-                </span>
+                <>
+                    <span className="pointer-events-none absolute right-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-[11px] font-medium tabular-nums text-white">
+                        {normalizedProgress}%
+                    </span>
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-black/20" aria-hidden="true">
+                        <div
+                            data-pending-generation-progress-bar="true"
+                            className="h-full w-full origin-left bg-[var(--studio-action)] transition-transform duration-300 ease-out motion-reduce:transition-none"
+                            style={{ transform: `scaleX(${normalizedProgress / 100})` }}
+                        />
+                    </div>
+                </>
             ) : null}
         </div>
     );

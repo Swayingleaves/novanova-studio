@@ -4,10 +4,11 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { Suspense, useEffect, useRef, useState } from "react";
 import { App, Avatar, Button, Input, Space, Tag } from "antd";
-import { CircleAlert, LoaderCircle, Mail, ShieldCheck, UserRound } from "lucide-react";
+import { CircleAlert, Mail, ShieldCheck, UserRound } from "lucide-react";
 import { useRouter, useSearchParams } from "@/shared/lib/team-navigation";
 
 import { TermsDialog } from "@/features/auth/components/terms-dialog";
+import { BrandLoader } from "@/shared/components/brand-loader";
 import { consumeOAuth2Redirect, isWeChatTermsPending, oauth2ErrorMessage } from "@/features/auth/lib/oauth2-login";
 import { oauth2ProviderIconPath } from "@/features/auth/lib/oauth2-provider-icons";
 import { completeAuthentication } from "@/features/auth/lib/complete-authentication";
@@ -283,7 +284,7 @@ function OAuth2CallbackLoading({ subtitle }: { subtitle?: string }) {
         <main className="studio-shell-bg flex min-h-dvh items-center justify-center px-4" role="status" aria-label={translate("auth.completingSignIn")}>
             <div className="fixed right-4 top-4 z-50"><LanguageMenu /></div>
             <section className="studio-glass w-full max-w-[380px] rounded-xl p-8 text-center">
-                <LoaderCircle className="mx-auto size-8 animate-spin text-[var(--studio-primary)] motion-reduce:animate-none" aria-hidden="true" />
+                <BrandLoader size="lg" className="mx-auto" ariaLabel={translate("auth.completingSignIn")} />
                 <h1 className="studio-title mt-4 text-lg font-semibold">{translate("auth.completingSignIn")}</h1>
                 <p className="studio-subtitle mt-2 text-sm">{subtitle ?? translate("auth.creatingYourLocalSignInSession")}</p>
             </section>

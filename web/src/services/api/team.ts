@@ -17,7 +17,7 @@ export const listMyInvitations = () => serverGet<TeamInvitation[]>("/team/listMy
 export const acceptInvitation = (invitationId: string) => serverPost<TeamSummary>("/team/acceptInvitation", { invitationId });
 export const listMembers = () => serverGet<TeamMember[]>("/team/listMembers");
 export const getManagedTeam = () => serverGet<ManagedTeam & { consumedCredits: string }>("/team/getTeam");
-export const resetMemberPassword = (input: { userId: number; newPassword: string }) => serverPost("/team/resetMemberPassword", input);
+export const resetMemberPassword = (input: { userId: number }) => serverPost<{ temporaryPassword: string }>("/team/resetMemberPassword", input);
 export const updateMemberRole = (input: { userId: number; memberRole: TeamMember["memberRole"] }) => serverPost("/team/updateMemberRole", input);
 export const resendInvitation = (invitationId: string) => serverPost("/team/resendInvitation", { invitationId });
 export const listInvitations = () => serverGet<TeamInvitation[]>("/team/listInvitations");

@@ -2,7 +2,7 @@ import localforage from "localforage";
 import { teamStorageKey } from "@/features/team/stores/use-team-store";
 import type { ProductDetails } from "@/services/api/ecommerce";
 import type { PersonaProfile, ViralCloneInput } from "@/services/api/viral-clone";
-import type { AudioStrategy, ViralCloneKey } from "./modes";
+import { DEFAULT_MAX_SHOT_DURATION_SECONDS, defaultCloneModeForTool, type AudioStrategy, type CloneMode, type ViralCloneKey } from "./modes";
 
 export type ViralCloneDraft = {
     sourceVideoKey?: string;
@@ -23,6 +23,8 @@ export type ViralCloneDraft = {
     pauseAtCheckpoints: boolean;
     imageQuality?: string;
     imageResolution?: string;
+    maxShotDurationSeconds?: number;
+    cloneMode?: CloneMode;
     updatedAt: number;
 };
 
@@ -75,6 +77,8 @@ export async function loadViralCloneDraft(
             pauseAtCheckpoints: Boolean(stored?.pauseAtCheckpoints),
             imageQuality: stored?.imageQuality || "medium",
             imageResolution: stored?.imageResolution || "2K",
+            maxShotDurationSeconds: stored?.maxShotDurationSeconds ?? DEFAULT_MAX_SHOT_DURATION_SECONDS,
+            cloneMode: stored?.cloneMode === "direct" || stored?.cloneMode === "storyboard" ? stored.cloneMode : defaultCloneModeForTool(toolKey),
             updatedAt: stored?.updatedAt || Date.now(),
         };
     } catch {
@@ -142,6 +146,8 @@ export function buildMultiShotTransferDraft(
         pauseAtCheckpoints: current.pauseAtCheckpoints,
         imageQuality: current.imageQuality,
         imageResolution: current.imageResolution,
+        maxShotDurationSeconds: current.maxShotDurationSeconds ?? DEFAULT_MAX_SHOT_DURATION_SECONDS,
+        cloneMode: current.cloneMode,
         updatedAt: Date.now(),
     };
 }

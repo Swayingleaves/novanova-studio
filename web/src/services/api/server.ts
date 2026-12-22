@@ -1085,6 +1085,11 @@ export function changeCurrentUserPassword(input: { currentPassword: string; newP
     return serverPost("/auth/changePassword", input);
 }
 
+/** 完成登录后强制修改密码（无需重复输入临时密码）。 */
+export function completeForcedPasswordChange(input: { newPassword: string }) {
+    return serverPost<ServerUserProfile>("/auth/completeForcedPasswordChange", input);
+}
+
 export function sendBindEmailCode(email: string) {
     return serverPost("/auth/sendBindEmailCode", { email });
 }
@@ -1167,8 +1172,12 @@ export function adjustServerUserCredits(input: { userId: number; changeAmount: C
     return serverPost<CreditBalance>("/admin/user/adjustUserCredits", input);
 }
 
-export function resetServerUserPassword(input: { userId: number; newPassword: string }) {
-    return serverPost("/admin/user/resetUserPassword", input);
+export type TemporaryPasswordResetResult = {
+    temporaryPassword: string;
+};
+
+export function resetServerUserPassword(input: { userId: number }) {
+    return serverPost<TemporaryPasswordResetResult>("/admin/user/resetUserPassword", input);
 }
 
 export function unlockServerUserPassword(userId: number) {

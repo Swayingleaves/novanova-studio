@@ -18,6 +18,7 @@ import { AnnouncementPopupModal } from "@/features/notification/components/annou
 import { TopNotificationBanner } from "@/features/notification/components/top-notification-banner";
 import { AuthModal } from "@/features/auth/components/auth-modal";
 import { BindEmailModal } from "@/features/auth/components/bind-email-modal";
+import { ForceChangePasswordModal } from "@/features/auth/components/force-change-password-modal";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { MobileNavDrawer } from "@/features/app-shell/components/mobile-nav-drawer";
 import { ProductTour } from "@/features/onboarding/components/product-tour";
@@ -131,6 +132,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
 
             <AuthModal />
+            <ForceChangePasswordModal />
             <BindEmailModal />
             <ShareWorkDialog />
             <WatermarkSettingsDialog />

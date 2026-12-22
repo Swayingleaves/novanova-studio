@@ -45,6 +45,35 @@ class ViralCloneMediaProcessorTest {
     }
 
     @Test
+    void shouldRespectConfigurableMaxShotDurationSeconds() {
+        // 28.7 秒无切点视频，默认 15s 上限应拆成 2 镜（而不是旧的 5 镜）。
+        List<SegmentRange> default15 = ViralCloneMediaProcessor.computeSegments(28700L, List.of(), true, 12);
+        assertThat(default15).hasSize(2);
+        assertThat(default15.getFirst().endMs()).isEqualTo(14350);
+        assertThat(default15.getLast().endMs()).isEqualTo(28700);
+
+        // 5s 上限 -> 6 镜；10s 上限 -> 3 镜；30s / 45s 上限 -> 1 镜。
+        assertThat(ViralCloneMediaProcessor.computeSegments(28700L, List.of(), true, 12, 5)).hasSize(6);
+        assertThat(ViralCloneMediaProcessor.computeSegments(28700L, List.of(), true, 12, 10)).hasSize(3);
+        assertThat(ViralCloneMediaProcessor.computeSegments(28700L, List.of(), true, 12, 30)).hasSize(1);
+        assertThat(ViralCloneMediaProcessor.computeSegments(28700L, List.of(), true, 12, 45)).hasSize(1);
+
+        assertThat(ViralCloneMediaProcessor.normalizeMaxShotDurationSeconds(null)).isEqualTo(15);
+        assertThat(ViralCloneMediaProcessor.normalizeMaxShotDurationSeconds(30)).isEqualTo(30);
+
+        // 28.7 秒带自然切点（5.1s / 15.4s / 25.6s）在 15s 上限下应优先合并相邻段为 2 镜，且生成秒数均不超过 15s。
+        List<SegmentRange> mergedWithCuts = ViralCloneMediaProcessor.computeSegments(
+                28700L, List.of(5100L, 15400L, 25600L), true, 12, 15);
+        assertThat(mergedWithCuts).hasSize(2);
+        assertThat(mergedWithCuts.get(0).startMs()).isEqualTo(0);
+        assertThat(mergedWithCuts.get(0).endMs()).isEqualTo(15400);
+        assertThat(mergedWithCuts.get(0).durationSeconds()).isEqualTo(15);
+        assertThat(mergedWithCuts.get(1).startMs()).isEqualTo(15400);
+        assertThat(mergedWithCuts.get(1).endMs()).isEqualTo(28700);
+        assertThat(mergedWithCuts.get(1).durationSeconds()).isEqualTo(13);
+    }
+
+    @Test
     void shouldBuildComposeCommandForNativeKeepSourceAndMuteAudioStrategies() {
         ViralCloneMediaProcessor processor = new ViralCloneMediaProcessor(new NovanovaProperties());
         List<Path> shots = List.of(Path.of("shot1.mp4"), Path.of("shot2.mp4"));

@@ -15,9 +15,24 @@ export const viralCloneGroups = [
 
 export type AudioStrategy = "native" | "keepSource" | "mute";
 
+export type CloneMode = "direct" | "storyboard";
+
+export const CLONE_MODE_OPTIONS: Array<{ value: CloneMode; label: string; hint: string }> = [
+    { value: "direct", label: "直出复刻", hint: "跳过拆解和首帧，直接将原视频 + 替换图 + 提示词发给视频模型" },
+    { value: "storyboard", label: "首帧精控", hint: "先拆解脚本并生成替换首帧图，再逐镜生成视频并合片" },
+];
+
+export function defaultCloneModeForTool(toolKey: ViralCloneKey): CloneMode {
+    return toolKey === "singleShot" ? "direct" : "storyboard";
+}
+
+export const DEFAULT_MAX_SHOT_DURATION_SECONDS = 15;
+export const MAX_SHOT_DURATION_OPTIONS = [5, 10, 15, 30, 45] as const;
+export type MaxShotDurationSeconds = (typeof MAX_SHOT_DURATION_OPTIONS)[number];
+
 export const AUDIO_STRATEGY_OPTIONS: Array<{ value: AudioStrategy; label: string; hint: string }> = [
     { value: "native", label: "模型原生配音", hint: "由视频模型按台词与氛围生成声音" },
-    { value: "keepSource", label: "保留原视频音轨", hint: "成片后通过 FFmpeg 贴回原视频声音" },
+    { value: "keepSource", label: "保留原视频音轨", hint: "合成时贴回原视频声音（浏览器本地处理）" },
     { value: "mute", label: "静音无声", hint: "输出纯画面无音轨成片" },
 ];
 
@@ -28,7 +43,7 @@ export const JOB_STATUS_LABELS: Record<string, string> = {
     generatingFrames: "生成首帧图中",
     waitingFrames: "待确认首帧图",
     generatingVideos: "生成视频中",
-    composing: "合片与音轨处理中",
+    composing: "待合成成片",
     success: "已完成",
     failed: "失败",
     canceled: "已取消",

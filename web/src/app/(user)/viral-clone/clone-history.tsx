@@ -2,6 +2,7 @@
 
 import { useContext, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { App } from "antd";
 import { Eye, Film, RefreshCw, XCircle } from "lucide-react";
 import { WorkView } from "../ecommerce/work-panels";
 import {
@@ -30,7 +31,6 @@ const ACTIVE_STATUSES = new Set([
     "analyzing",
     "generatingFrames",
     "generatingVideos",
-    "composing",
 ]);
 
 function JobCard({
@@ -42,10 +42,14 @@ function JobCard({
     onOpenDetail: (jobId: string) => void;
     onRefresh: () => void;
 }) {
+    const { modal, message } = App.useApp();
     const [busy, setBusy] = useState(false);
     const modeLabel = viralCloneModes.find((m) => m.key === job.toolKey)?.name || job.toolKey;
     const isActive = ACTIVE_STATUSES.has(job.status);
-    const isWaiting = job.status === "waitingScript" || job.status === "waitingFrames";
+    const isWaiting =
+        job.status === "waitingScript" ||
+        job.status === "waitingFrames" ||
+        job.status === "composing";
     const cover = job.resultCoverUrl || job.sourceCoverUrl;
 
     return (
@@ -120,25 +124,39 @@ function JobCard({
                         ? "去确认脚本"
                         : job.status === "waitingFrames"
                             ? "去确认首帧图"
-                            : "查看详情 / 双屏对比"}
+                            : job.status === "composing"
+                                ? "去合成成片"
+                                : "查看详情 / 双屏对比"}
                 </button>
                 {(isActive || isWaiting) && (
                     <button
                         type="button"
                         disabled={busy}
-                        onClick={async () => {
-                            if (!window.confirm("确认取消该爆款复刻任务？")) return;
-                            setBusy(true);
-                            try {
-                                await cancelViralCloneJob(job.jobId);
-                                onRefresh();
-                            } finally {
-                                setBusy(false);
-                            }
+                        onClick={() => {
+                            modal.confirm({
+                                title: "停止爆款复刻任务",
+                                centered: true,
+                                content: "将取消进行中的子任务，已完成子步骤不退费，未开始步骤不再扣费。",
+                                okText: "确认停止",
+                                cancelText: "继续执行",
+                                okButtonProps: { danger: true },
+                                onOk: async () => {
+                                    setBusy(true);
+                                    try {
+                                        await cancelViralCloneJob(job.jobId);
+                                        onRefresh();
+                                        message.success("已停止任务并取消进行中的子任务");
+                                    } catch (reason) {
+                                        message.error((reason as Error).message || "停止任务失败");
+                                    } finally {
+                                        setBusy(false);
+                                    }
+                                },
+                            });
                         }}
                         className="flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs! text-[var(--studio-muted)]! hover:bg-[var(--studio-surface-raised)]"
                     >
-                        <XCircle size={14} />取消
+                        <XCircle size={14} />停止任务
                     </button>
                 )}
             </div>

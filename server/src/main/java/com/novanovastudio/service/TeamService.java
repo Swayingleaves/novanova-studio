@@ -218,32 +218,34 @@ public class TeamService {
     }
 
     /**
-     * 创建团队仅可重置仍在本团队的无邮箱普通成员，移除与重置共用团队行锁。
-     * @param request 目标成员及新密码
-     * @return 重置完成信号
+     * 创建团队仅可重置仍在本团队的无邮箱普通成员，生成临时密码并标记下次登录必须改密，移除与重置共用团队行锁。
+     * @param request 目标成员标识
+     * @return 仅本次返回的一次性临时密码
      */
-    public Mono<Void> resetMemberPassword(UserDtos.AdminResetPasswordRequest request) {
-        AccountIdentifier.validatePassword(request.newPassword());
-        return TeamScope.requireAdministrator().flatMap(scope -> currentUserProvider.currentUserId().flatMap(operator ->
-                repository.lockTeam(scope.teamId()).switchIfEmpty(Mono.error(missing("团队不存在")))
-                        .flatMap(team -> {
-                            if (!team.getBooleanValue("enabled")) return Mono.error(denied("团队已禁用"));
-                            // 再次读取操作者成员状态，防止权限在请求期间发生变化。
-                            return repository.findMembership(scope.teamId(), operator)
-                                    .filter(member -> "administrator".equals(member.getString("memberRole")) && "active".equals(member.getString("memberStatus")))
-                                    .switchIfEmpty(Mono.error(denied("需要当前团队管理员权限")));
-                        })
-                        .then(Mono.defer(() -> requireMember(scope.teamId(), request.userId())))
-                        .then(Mono.defer(() -> userRepository.lockUser(request.userId()).switchIfEmpty(Mono.error(missing("账号不存在")))))
-                        .flatMap(user -> {
-                            if (user.getEmail() != null || !"user".equals(user.getRole()) || !Long.valueOf(scope.teamId()).equals(user.getCreatedByTeamId()))
-                                return Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED, SystemMessage.of("business.cannotResetMemberPassword")));
-                            return Mono.fromCallable(() -> passwordEncoder.encode(request.newPassword())).subscribeOn(Schedulers.boundedElastic())
-                                    .flatMap(encoded -> userRepository.updatePasswordAfterReset(user.getId(), encoded));
-                        }).as(transactionalOperator::transactional)
-                        .then(Mono.defer(() -> passwordLoginLockService.clear(request.userId())))
-                        .doOnSuccess(ignored -> log.info("创建团队重置成员全局密码：teamId={}, operatorUserId={}, userId={}", scope.teamId(), operator, request.userId()))
-                        .contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true))));
+    public Mono<UserDtos.TemporaryPasswordResetResponse> resetMemberPassword(UserDtos.AdminResetPasswordRequest request) {
+        return TeamScope.requireAdministrator().flatMap(scope -> currentUserProvider.currentUserId().flatMap(operator -> {
+            String temporaryPassword = com.novanovastudio.common.AccountIdentifier.generateTemporaryPassword();
+            return repository.lockTeam(scope.teamId()).switchIfEmpty(Mono.error(missing("团队不存在")))
+                    .flatMap(team -> {
+                        if (!team.getBooleanValue("enabled")) return Mono.error(denied("团队已禁用"));
+                        // 再次读取操作者成员状态，防止权限在请求期间发生变化。
+                        return repository.findMembership(scope.teamId(), operator)
+                                .filter(member -> "administrator".equals(member.getString("memberRole")) && "active".equals(member.getString("memberStatus")))
+                                .switchIfEmpty(Mono.error(denied("需要当前团队管理员权限")));
+                    })
+                    .then(Mono.defer(() -> requireMember(scope.teamId(), request.userId())))
+                    .then(Mono.defer(() -> userRepository.lockUser(request.userId()).switchIfEmpty(Mono.error(missing("账号不存在")))))
+                    .flatMap(user -> {
+                        if (user.getEmail() != null || !"user".equals(user.getRole()) || !Long.valueOf(scope.teamId()).equals(user.getCreatedByTeamId()))
+                            return Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED, SystemMessage.of("business.cannotResetMemberPassword")));
+                        return Mono.fromCallable(() -> passwordEncoder.encode(temporaryPassword)).subscribeOn(Schedulers.boundedElastic())
+                                .flatMap(encoded -> userRepository.updatePasswordAfterTemporaryReset(user.getId(), encoded));
+                    }).as(transactionalOperator::transactional)
+                    .then(Mono.defer(() -> passwordLoginLockService.clear(request.userId())))
+                    .doOnSuccess(ignored -> log.info("创建团队重置成员临时密码：teamId={}, operatorUserId={}, userId={}", scope.teamId(), operator, request.userId()))
+                    .thenReturn(new UserDtos.TemporaryPasswordResetResponse(temporaryPassword))
+                    .contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true));
+        }));
     }
 
     /** @return 当前团队最近邀请 */

@@ -1,7 +1,7 @@
 import { serverGet, serverPost } from "./server";
 import { requestBrowserNotificationPermission } from "@/features/ai-task/lib/task-completion-notification";
 import type { ProductDetails } from "./ecommerce";
-import type { AudioStrategy, ViralCloneKey } from "@/features/viral-clone/modes";
+import type { AudioStrategy, CloneMode, ViralCloneKey } from "@/features/viral-clone/modes";
 
 export type ViralCloneTemplate = {
     key: string;
@@ -68,6 +68,8 @@ export type ViralCloneInput = {
     pauseAtCheckpoints: boolean;
     imageQuality?: string;
     imageResolution?: string;
+    maxShotDurationSeconds?: number;
+    cloneMode?: CloneMode;
 };
 
 export type ViralCloneQuote = {
@@ -232,6 +234,26 @@ export const regenerateViralCloneShotVideo = (jobId: string, shotIndex: number, 
 
 export const recomposeViralCloneJob = (jobId: string, audioStrategy: AudioStrategy) =>
     serverPost<ViralCloneJobDetail>("/viralClone/recomposeJob", { jobId, audioStrategy });
+
+export type CompleteViralCloneCompositionRequest = {
+    jobId: string;
+    audioStrategy: AudioStrategy;
+    videoStorageKey: string;
+    coverStorageKey?: string;
+    width: number;
+    height: number;
+    durationMs: number;
+};
+
+export const completeViralCloneComposition = (payload: CompleteViralCloneCompositionRequest) =>
+    serverPost<ViralCloneJobDetail>("/viralClone/completeComposition", payload);
+
+export type ViralCloneRetryStage = "analyze" | "frame" | "video";
+
+export const retryViralCloneStage = (jobId: string, stage: ViralCloneRetryStage) => {
+    void requestBrowserNotificationPermission({ automatic: true });
+    return serverPost<ViralCloneJobDetail>("/viralClone/retryStage", { jobId, stage });
+};
 
 export const cancelViralCloneJob = (jobId: string) =>
     serverPost<ViralCloneJobDetail>("/viralClone/cancelJob", { jobId });

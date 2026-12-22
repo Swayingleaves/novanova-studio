@@ -4,10 +4,10 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import type { ReactNode } from "react";
 import { useEffect } from "react";
-import { LoaderCircle } from "lucide-react";
 import { usePathname, useRouter } from "@/shared/lib/team-navigation";
 
 import { AppShell } from "@/features/app-shell/components/app-shell";
+import { BrandLoader } from "@/shared/components/brand-loader";
 import { safeAuthRedirect } from "@/features/auth/lib/oauth2-login";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
@@ -82,8 +82,8 @@ export default function UserLayout({ children }: { children: ReactNode }) {
 function UserLoadingFallback() {
     const translate = useTranslation();
     return (
-        <div className="studio-shell-bg flex h-dvh items-center justify-center text-[var(--studio-muted)]" role="status" aria-label={translate("layout.loading")}>
-            <LoaderCircle className="size-7 animate-spin" aria-hidden="true" />
+        <div className="studio-shell-bg flex h-dvh items-center justify-center">
+            <BrandLoader size="lg" ariaLabel={translate("layout.loading")} />
         </div>
     );
 }

@@ -324,7 +324,7 @@ public class ViralCloneRepository {
                 SET lease_expires_at = now() + (:leaseSeconds * interval '1 second'),
                     updated_at = now()
                 WHERE id = :id
-                  AND status IN ('pending','analyzing','generatingFrames','generatingVideos','composing')
+                  AND status IN ('pending','analyzing','generatingFrames','generatingVideos')
                   AND (lease_expires_at IS NULL OR lease_expires_at < now())
                 """)
                 .bind("id", jobId)
@@ -347,7 +347,7 @@ public class ViralCloneRepository {
                 SET lease_expires_at = now() + (:leaseSeconds * interval '1 second'),
                     updated_at = now()
                 WHERE id = :id
-                  AND status IN ('pending','analyzing','generatingFrames','generatingVideos','composing')
+                  AND status IN ('pending','analyzing','generatingFrames','generatingVideos')
                 """)
                 .bind("id", jobId)
                 .bind("leaseSeconds", leaseSeconds)
@@ -364,7 +364,7 @@ public class ViralCloneRepository {
     public Flux<String> listRecoverableJobIds() {
         return database.sql("""
                 SELECT id FROM viral_clone_jobs
-                WHERE status IN ('pending','analyzing','generatingFrames','generatingVideos','composing')
+                WHERE status IN ('pending','analyzing','generatingFrames','generatingVideos')
                   AND (lease_expires_at IS NULL OR lease_expires_at < now())
                 ORDER BY created_at ASC
                 LIMIT 50
@@ -497,6 +497,33 @@ public class ViralCloneRepository {
     }
 
     /**
+     * 写入客户端合成回传的成片元数据并更新音频策略与成功状态。
+     *
+     * @param jobId         String 任务标识
+     * @param audioStrategy String 生效的音频策略
+     * @param resultData    ResultData 成片结果元数据
+     * @return Mono<Long> 更新行数
+     */
+    public Mono<Long> completeJobComposition(String jobId, String audioStrategy, ResultData resultData) {
+        return database.sql("""
+                UPDATE viral_clone_jobs
+                SET audio_strategy = :audioStrategy,
+                    result_data = CAST(:resultData AS jsonb),
+                    status = 'success',
+                    progress = 100,
+                    error_message = '',
+                    lease_expires_at = NULL,
+                    updated_at = now()
+                WHERE id = :id AND status <> 'canceled'
+                """)
+                .bind("id", jobId)
+                .bind("audioStrategy", audioStrategy)
+                .bind("resultData", JSON.toJSONString(resultData))
+                .fetch()
+                .rowsUpdated();
+    }
+
+    /**
      * 更新任务音频处理策略并切回待合片状态。
      *
      * @param jobId         String 任务标识
@@ -514,6 +541,106 @@ public class ViralCloneRepository {
                 .bind("audioStrategy", audioStrategy)
                 .fetch()
                 .rowsUpdated();
+    }
+
+    /**
+     * 重置任务至「1. 拆解分析」阶段：清空旧分析结果、成片与分镜记录并释放租约。
+     *
+     * @param jobId String 任务标识
+     * @return Mono<Long> 主任务更新行数
+     */
+    public Mono<Long> resetJobForAnalyzeRetry(String jobId) {
+        return database.sql("DELETE FROM viral_clone_shots WHERE job_id = :jobId")
+                .bind("jobId", jobId)
+                .fetch()
+                .rowsUpdated()
+                .then(database.sql("""
+                        UPDATE viral_clone_jobs
+                        SET analysis_task_id = NULL,
+                            analysis_summary = '{}'::jsonb,
+                            result_data = '{}'::jsonb,
+                            status = 'pending',
+                            progress = 0,
+                            error_message = '',
+                            lease_expires_at = NULL,
+                            updated_at = now()
+                        WHERE id = :id AND status <> 'canceled'
+                        """)
+                        .bind("id", jobId)
+                        .fetch()
+                        .rowsUpdated());
+    }
+
+    /**
+     * 重置任务至「2. 首帧实景图」阶段：保留分镜脚本，清空首帧/视频产物与成片并释放租约。
+     *
+     * @param jobId String 任务标识
+     * @return Mono<Long> 主任务更新行数
+     */
+    public Mono<Long> resetJobForFramesRetry(String jobId) {
+        return database.sql("""
+                UPDATE viral_clone_shots
+                SET frame_task_id = NULL,
+                    frame_storage_key = NULL,
+                    video_task_id = NULL,
+                    video_storage_key = NULL,
+                    video_mode = NULL,
+                    status = 'pending',
+                    error_message = '',
+                    updated_at = now()
+                WHERE job_id = :jobId
+                """)
+                .bind("jobId", jobId)
+                .fetch()
+                .rowsUpdated()
+                .then(database.sql("""
+                        UPDATE viral_clone_jobs
+                        SET result_data = '{}'::jsonb,
+                            status = 'generatingFrames',
+                            progress = 35,
+                            error_message = '',
+                            lease_expires_at = NULL,
+                            updated_at = now()
+                        WHERE id = :id AND status <> 'canceled'
+                        """)
+                        .bind("id", jobId)
+                        .fetch()
+                        .rowsUpdated());
+    }
+
+    /**
+     * 重置任务至「3. 视频生成」阶段：保留首帧实景图，清空各镜视频与成片并释放租约。
+     *
+     * @param jobId String 任务标识
+     * @return Mono<Long> 主任务更新行数
+     */
+    public Mono<Long> resetJobForVideosRetry(String jobId) {
+        return database.sql("""
+                UPDATE viral_clone_shots
+                SET video_task_id = NULL,
+                    video_storage_key = NULL,
+                    video_mode = NULL,
+                    status = 'frameReady',
+                    error_message = '',
+                    updated_at = now()
+                WHERE job_id = :jobId
+                """)
+                .bind("jobId", jobId)
+                .fetch()
+                .rowsUpdated()
+                .then(database.sql("""
+                        UPDATE viral_clone_jobs
+                        SET result_data = '{}'::jsonb,
+                            status = 'generatingVideos',
+                            progress = 65,
+                            error_message = '',
+                            lease_expires_at = NULL,
+                            updated_at = now()
+                        WHERE id = :id AND status <> 'canceled'
+                        """)
+                        .bind("id", jobId)
+                        .fetch()
+                        .rowsUpdated());
     }
 
     /**
@@ -785,8 +912,8 @@ public class ViralCloneRepository {
                   AND (
                       :filter = ''
                       OR j.status = :filter
-                      OR (:filter = 'running' AND j.status IN ('pending','analyzing','generatingFrames','generatingVideos','composing'))
-                      OR (:filter = 'waiting' AND j.status IN ('waitingScript','waitingFrames'))
+                      OR (:filter = 'running' AND j.status IN ('pending','analyzing','generatingFrames','generatingVideos'))
+                      OR (:filter = 'waiting' AND j.status IN ('waitingScript','waitingFrames','composing'))
                   )
                 ORDER BY j.created_at DESC, j.id DESC
                 LIMIT 20 OFFSET :offset
@@ -827,11 +954,11 @@ public class ViralCloneRepository {
                 SELECT count(*) FILTER (WHERE (
                            :filter = ''
                            OR status = :filter
-                           OR (:filter = 'running' AND status IN ('pending','analyzing','generatingFrames','generatingVideos','composing'))
-                           OR (:filter = 'waiting' AND status IN ('waitingScript','waitingFrames'))
+                           OR (:filter = 'running' AND status IN ('pending','analyzing','generatingFrames','generatingVideos'))
+                           OR (:filter = 'waiting' AND status IN ('waitingScript','waitingFrames','composing'))
                        )) AS total,
-                       count(*) FILTER (WHERE status IN ('pending','analyzing','generatingFrames','generatingVideos','composing')) AS active,
-                       count(*) FILTER (WHERE status IN ('waitingScript','waitingFrames')) AS waiting
+                       count(*) FILTER (WHERE status IN ('pending','analyzing','generatingFrames','generatingVideos')) AS active,
+                       count(*) FILTER (WHERE status IN ('waitingScript','waitingFrames','composing')) AS waiting
                 FROM viral_clone_jobs
                 WHERE team_id = :team AND user_id = :owner
                   AND (:toolKey = '' OR tool_key = :toolKey)

@@ -3,6 +3,7 @@ package com.novanovastudio.controller;
 import com.novanovastudio.common.ApiResponse;
 import com.novanovastudio.dto.ViralCloneDtos.CancelJobRequest;
 import com.novanovastudio.dto.ViralCloneDtos.CloneInput;
+import com.novanovastudio.dto.ViralCloneDtos.CompleteCompositionRequest;
 import com.novanovastudio.dto.ViralCloneDtos.ConfirmFramesRequest;
 import com.novanovastudio.dto.ViralCloneDtos.ConfirmScriptRequest;
 import com.novanovastudio.dto.ViralCloneDtos.CreateJobRequest;
@@ -14,6 +15,7 @@ import com.novanovastudio.dto.ViralCloneDtos.QuoteResponse;
 import com.novanovastudio.dto.ViralCloneDtos.RecomposeJobRequest;
 import com.novanovastudio.dto.ViralCloneDtos.RegenerateShotFrameRequest;
 import com.novanovastudio.dto.ViralCloneDtos.RegenerateShotVideoRequest;
+import com.novanovastudio.dto.ViralCloneDtos.RetryStageRequest;
 import com.novanovastudio.dto.ViralCloneDtos.Tool;
 import com.novanovastudio.service.ViralCloneService;
 import jakarta.validation.Valid;
@@ -198,6 +200,28 @@ public class ViralCloneController {
     @PostMapping("/recomposeJob")
     public Mono<ApiResponse<JobDetail>> recomposeJob(@RequestBody @Valid RecomposeJobRequest request) {
         return service.recomposeJob(request).map(ApiResponse::ok);
+    }
+
+    /**
+     * 浏览器端完成合片后回传成片与封面。
+     *
+     * @param request CompleteCompositionRequest 合片完成回传请求
+     * @return Mono<ApiResponse<JobDetail>> 更新后的任务详情
+     */
+    @PostMapping("/completeComposition")
+    public Mono<ApiResponse<JobDetail>> completeComposition(@RequestBody @Valid CompleteCompositionRequest request) {
+        return service.completeComposition(request).map(ApiResponse::ok);
+    }
+
+    /**
+     * 按阶段重试爆款复刻任务（analyze / frame / video）。
+     *
+     * @param request RetryStageRequest 重试阶段请求
+     * @return Mono<ApiResponse<JobDetail>> 更新后的任务详情
+     */
+    @PostMapping("/retryStage")
+    public Mono<ApiResponse<JobDetail>> retryStage(@RequestBody @Valid RetryStageRequest request) {
+        return service.retryStage(request).map(ApiResponse::ok);
     }
 
     /**

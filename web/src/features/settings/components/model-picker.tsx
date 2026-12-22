@@ -3,7 +3,7 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { AudioLines, Check, ChevronDown, ChevronRight, Clapperboard, Clock, Image as ImageIcon, Layers, Maximize2, Video, Zap } from "lucide-react";
+import { AudioLines, Check, ChevronDown, ChevronRight, Clapperboard, Clock, Coins, Image as ImageIcon, Layers, Maximize2, Video, Zap } from "lucide-react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { App } from "antd";
 
@@ -21,13 +21,17 @@ import {
     type ModelCapability,
 } from "@/features/settings/stores/use-config-store";
 import {
+    groupModelOptionsByBillingUnit,
     groupModelOptionsByChannel,
     groupModelOptionsByModelFamily,
+    hasMultipleBillingUnits,
+    resolveActiveBillingGroupId,
     resolveActiveChannelId,
     resolveActiveModelFamilyId,
     resolveModelOptionPrice,
     resolveModelOptionSpecs,
     resolveModelSuccessRateTone,
+    type ModelBillingGroupId,
     type ModelOptionPriceBadge,
     type ModelOptionSpecs,
     type ModelPickerGroupMode,
@@ -44,7 +48,8 @@ const MODEL_PICKER_GROUP_BY_STORAGE_KEY = "novanova:model-picker-group-by";
 function readSavedGroupMode(): ModelPickerGroupMode {
     if (typeof window === "undefined") return "channel";
     try {
-        return window.localStorage.getItem(MODEL_PICKER_GROUP_BY_STORAGE_KEY) === "model" ? "model" : "channel";
+        const saved = window.localStorage.getItem(MODEL_PICKER_GROUP_BY_STORAGE_KEY);
+        return saved === "model" || saved === "billing" ? saved : "channel";
     } catch {
         return "channel";
     }
@@ -119,9 +124,16 @@ export function ModelPicker({
         () => groupModelOptionsByModelFamily(options, config, "其他"),
         [config, options],
     );
+    const billingGroups = useMemo(
+        () => groupModelOptionsByBillingUnit(options, config, capability, "其他"),
+        [capability, config, options],
+    );
+    const showBillingGroupTab = useMemo(() => hasMultipleBillingUnits(billingGroups), [billingGroups]);
+    // 列表只有单一计费方式时不展示「按计费」页签，回退到按渠道显示但保留用户偏好。
+    const effectiveGroupMode: ModelPickerGroupMode = groupMode === "billing" && !showBillingGroupTab ? "channel" : groupMode;
     const leftGroups = useMemo(
         () =>
-            groupMode === "model"
+            effectiveGroupMode === "model"
                 ? familyGroups.map((group) => ({
                       id: group.familyId,
                       label: group.familyName,
@@ -129,21 +141,35 @@ export function ModelPicker({
                       models: group.models,
                       iconPath: group.iconPath,
                       monochrome: group.monochrome,
+                      billingId: undefined as ModelBillingGroupId | undefined,
                   }))
-                : channelGroups.map((group) => ({
-                      id: group.channelId,
-                      label: group.channelName,
-                      count: group.models.length,
-                      models: group.models,
-                      iconPath: "",
-                      monochrome: false,
-                  })),
-        [channelGroups, familyGroups, groupMode],
+                : effectiveGroupMode === "billing"
+                  ? billingGroups.map((group) => ({
+                        id: group.billingId,
+                        label: group.billingName,
+                        count: group.models.length,
+                        models: group.models,
+                        iconPath: "",
+                        monochrome: false,
+                        billingId: group.billingId,
+                    }))
+                  : channelGroups.map((group) => ({
+                        id: group.channelId,
+                        label: group.channelName,
+                        count: group.models.length,
+                        models: group.models,
+                        iconPath: "",
+                        monochrome: false,
+                        billingId: undefined as ModelBillingGroupId | undefined,
+                    })),
+        [billingGroups, channelGroups, effectiveGroupMode, familyGroups],
     );
     const activeGroupId =
-        groupMode === "model"
+        effectiveGroupMode === "model"
             ? resolveActiveModelFamilyId(familyGroups, current, hoveredGroupId)
-            : resolveActiveChannelId(channelGroups, current, hoveredGroupId);
+            : effectiveGroupMode === "billing"
+              ? resolveActiveBillingGroupId(billingGroups, current, hoveredGroupId)
+              : resolveActiveChannelId(channelGroups, current, hoveredGroupId);
     const activeGroup = leftGroups.find((group) => group.id === activeGroupId) || leftGroups[0];
 
     const triggerLabel = (model: string) => {
@@ -168,7 +194,7 @@ export function ModelPicker({
 
     const cancelGroupHover = () => window.clearTimeout(groupHoverTimer.current);
 
-    useEffect(() => cancelGroupHover, [open, groupMode]);
+    useEffect(() => cancelGroupHover, [open, effectiveGroupMode]);
 
     // 移向右侧列表时可能斜穿其他分组，只有在目标分组停留后才切换。
     const scheduleGroupHover = (groupId: string) => {
@@ -251,16 +277,21 @@ export function ModelPicker({
                             <div className="flex h-[min(480px,70dvh,var(--radix-popover-content-available-height))] flex-col">
                                 <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1.5">
                                     <span className="text-xs text-muted-foreground">
-                                        {groupMode === "model" ? "按模型系列聚合 · 选择渠道" : "按渠道聚合 · 选择模型"}
+                                        {effectiveGroupMode === "model"
+                                            ? "按模型系列聚合 · 选择渠道"
+                                            : effectiveGroupMode === "billing"
+                                              ? "按计费方式聚合 · 选择模型"
+                                              : "按渠道聚合 · 选择模型"}
                                     </span>
                                     <div className="inline-flex shrink-0 items-center rounded-md border border-border/60 bg-muted/40 p-0.5" role="group" aria-label="分组维度">
                                         {(
                                             [
                                                 { mode: "channel", label: "按渠道" },
                                                 { mode: "model", label: "按模型" },
-                                            ] as const
+                                                ...(showBillingGroupTab ? [{ mode: "billing", label: "按计费" }] : []),
+                                            ] as ReadonlyArray<{ mode: ModelPickerGroupMode; label: string }>
                                         ).map((tab) => {
-                                            const active = groupMode === tab.mode;
+                                            const active = effectiveGroupMode === tab.mode;
                                             return (
                                                 <button
                                                     key={tab.mode}
@@ -284,7 +315,13 @@ export function ModelPicker({
                                     <div
                                         className="flex max-h-24 shrink-0 flex-wrap gap-1 overflow-y-auto border-b border-border/60 p-1.5 sm:block sm:max-h-none sm:w-40 sm:border-r sm:border-b-0"
                                         role="listbox"
-                                        aria-label={groupMode === "model" ? "model-families" : "channels"}
+                                        aria-label={
+                                            effectiveGroupMode === "model"
+                                                ? "model-families"
+                                                : effectiveGroupMode === "billing"
+                                                  ? "billing-units"
+                                                  : "channels"
+                                        }
                                     >
                                         {leftGroups.map((group) => {
                                             const active = group.id === activeGroup?.id;
@@ -313,12 +350,22 @@ export function ModelPicker({
                                                 >
                                                     <span className="flex min-w-0 items-center gap-1">
                                                         {containsSelected ? <span className="size-1.5 shrink-0 rounded-full bg-[var(--studio-primary)]" /> : null}
-                                                        {groupMode === "model" ? (
+                                                        {effectiveGroupMode === "model" ? (
                                                             <span className={cn("model-picker-icon flex size-4 shrink-0 items-center justify-center rounded", group.monochrome && "model-picker-icon-monochrome")}>
                                                                 {group.iconPath ? (
                                                                     <img src={group.iconPath} alt="" className={cn("size-3.5 rounded-[2px]", group.iconPath === "/icons/qwen.svg" && "model-icon-qwen")} />
                                                                 ) : (
                                                                     <Clapperboard className="size-3.5 opacity-70" />
+                                                                )}
+                                                            </span>
+                                                        ) : effectiveGroupMode === "billing" && group.billingId && group.billingId !== "other" ? (
+                                                            <span className="flex size-4 shrink-0 items-center justify-center opacity-75">
+                                                                {group.billingId === "second" ? (
+                                                                    <Clock className="size-3.5" aria-hidden="true" />
+                                                                ) : group.billingId === "token" ? (
+                                                                    <Coins className="size-3.5" aria-hidden="true" />
+                                                                ) : (
+                                                                    <Layers className="size-3.5" aria-hidden="true" />
                                                                 )}
                                                             </span>
                                                         ) : null}
@@ -339,7 +386,7 @@ export function ModelPicker({
                                             const price = resolveModelOptionPrice(config, model, capability);
                                             const specs = resolveModelOptionSpecs(config, model, capability);
                                             const channelName =
-                                                groupMode === "model"
+                                                effectiveGroupMode === "model" || effectiveGroupMode === "billing"
                                                     ? modelOptionChannel(config, model)?.name?.trim() || translate("settings.defaultChannel")
                                                     : "";
                                             const modelText = itemLabel(model);

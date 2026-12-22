@@ -74,6 +74,9 @@ public class User {
     /** 已完成创作页产品导览的版本，图片与视频创作页共用 */
     private Integer creationTourVersion;
 
+    /** 是否需要在下次登录后强制修改密码 */
+    private Boolean mustChangePassword;
+
     /** 注册时间 */
     private OffsetDateTime registeredAt;
 

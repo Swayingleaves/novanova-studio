@@ -28,6 +28,7 @@ export type ServerUserProfile = {
     passwordLockedUntil: string | null;
     canResetPassword: boolean;
     emailBindingRequired?: boolean;
+    passwordChangeRequired?: boolean;
     remark?: string | null;
 };
 
@@ -44,6 +45,7 @@ export type LocalUser = {
     onboardingVersion: number;
     creationTourVersion: number;
     emailBindingRequired: boolean;
+    passwordChangeRequired: boolean;
 };
 
 export type UserSession = {
@@ -178,6 +180,7 @@ function normalizeUser(user: ServerUserProfile): LocalUser {
         onboardingVersion: user.onboardingVersion ?? 0,
         creationTourVersion: user.creationTourVersion ?? 0,
         emailBindingRequired: Boolean(user.emailBindingRequired),
+        passwordChangeRequired: Boolean(user.passwordChangeRequired),
     };
 }
 
