@@ -19,6 +19,17 @@ export function CanvasNodeContextMenu({ menu, onClose, onCreateNode, onCreateAss
     const translate = useTranslation();
     const theme = useCanvasTheme();
     const menuRef = useRef<HTMLDivElement>(null);
+    const [position, setPosition] = useState({ left: menu.x, top: menu.y });
+
+    useLayoutEffect(() => {
+        const element = menuRef.current;
+        if (!element) return;
+        const rect = element.getBoundingClientRect();
+        const margin = 8;
+        const left = Math.max(margin, Math.min(menu.x, window.innerWidth - rect.width - margin));
+        const top = Math.max(margin, Math.min(menu.y, window.innerHeight - rect.height - margin));
+        setPosition((current) => (current.left === left && current.top === top ? current : { left, top }));
+    }, [menu.x, menu.y, menu.type]);
     const nodeActions: MenuAction[] = menu.type === "canvas"
         ? [
               { key: "add-text", label: translate("canvas.addTextNode"), icon: Type, run: () => onCreateNode("text") },
@@ -79,7 +90,7 @@ export function CanvasNodeContextMenu({ menu, onClose, onCreateNode, onCreateAss
     };
 
     return (
-        <div ref={menuRef} role="menu" aria-label={menu.type === "canvas" ? translate("canvas.addCanvasNode") : menu.type === "node" ? translate("canvas.nodeActions") : menu.type === "selection" ? translate("canvas.selectedNodeActions") : translate("canvas.connectionActions")} className="fixed z-[80] min-w-40 rounded-lg border p-1 shadow-xl" style={{ left: menu.x, top: menu.y, background: theme.node.panel, borderColor: theme.toolbar.border }} onPointerDown={(event) => event.stopPropagation()}>
+        <div ref={menuRef} role="menu" aria-label={menu.type === "canvas" ? translate("canvas.addCanvasNode") : menu.type === "node" ? translate("canvas.nodeActions") : menu.type === "selection" ? translate("canvas.selectedNodeActions") : translate("canvas.connectionActions")} className="fixed z-[80] min-w-40 rounded-lg border p-1 shadow-xl" style={{ left: position.left, top: position.top, background: theme.node.panel, borderColor: theme.toolbar.border }} onPointerDown={(event) => event.stopPropagation()} onContextMenu={(event) => event.preventDefault()}>
             {actions.map(renderAction)}
             {menu.type === "canvas" ? <CanvasContextSubmenu label={translate("canvas.addNodeMenu")} icon={Plus} actions={nodeActions} renderAction={renderAction} /> : null}
             {menu.type === "canvas" ? <CanvasContextSubmenu label={translate("canvas.addSettingCardMenu")} icon={IdCard} actions={settingCardActions} renderAction={renderAction} /> : null}

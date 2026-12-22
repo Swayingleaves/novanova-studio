@@ -7067,10 +7067,10 @@ function CanvasWorkspacePage() {
             focusAnimationRef.current = null;
             focusFrameRef.current = null;
         }
-        setViewport((current) => {
-            if (current.x === next.x && current.y === next.y && current.k === next.zoom) return current;
-            return { x: next.x, y: next.y, k: next.zoom };
-        });
+        const current = viewportRef.current;
+        if (current.x === next.x && current.y === next.y && current.k === next.zoom) return;
+        viewportRef.current = { x: next.x, y: next.y, k: next.zoom };
+        setViewport({ x: next.x, y: next.y, k: next.zoom });
         setContextMenu(null);
     }, []);
     const getReactFlowConnectionHandle = useCallback((params: OnConnectStartParams): ConnectionHandle | null => {
@@ -7130,6 +7130,15 @@ function CanvasWorkspacePage() {
         setDialogNodeId(null);
         setContextMenu(null);
     }, []);
+    const handleEdgeContextMenu = useCallback((event: ReactMouseEvent, edgeId: string) => {
+        setSelectedNodeIds(new Set());
+        setSelectedConnectionId(edgeId);
+        setEdgeDeletePopover(null);
+        setPendingConnectionCreate(null);
+        setDialogNodeId(null);
+        setContextMenu({ type: "connection", x: event.clientX, y: event.clientY, connectionId: edgeId });
+    }, []);
+    const handleCloseContextMenu = useCallback(() => setContextMenu(null), []);
     const handlePaneClick = useCallback(() => {
         setSelectedBackgroundLabel(null);
         setSelectedNodeIds(new Set());
@@ -7265,6 +7274,7 @@ function CanvasWorkspacePage() {
                         onNodeContextMenu={handleNodeContextMenu}
                         onSelectionContextMenu={handleSelectionContextMenu}
                         onEdgeClick={handleEdgeClick}
+                        onEdgeContextMenu={handleEdgeContextMenu}
                         onPaneClick={handlePaneClick}
                         onPaneContextMenu={handlePaneContextMenu}
                     />
@@ -7568,7 +7578,7 @@ function CanvasWorkspacePage() {
                     assetPickerDefaultTab={assetPickerDefaultTab}
                     canvasAssetPickerOpen={canvasAssetPickerOpen}
                     canvasAssets={navigationAssets.filter((asset): asset is Extract<CanvasNavigationAsset, { source: "storyboard" }> => asset.source === "storyboard" && Boolean(asset.asset.image?.source))}
-                    onCloseContextMenu={() => setContextMenu(null)}
+                    onCloseContextMenu={handleCloseContextMenu}
                     onCreateNode={createNode}
                     onCreateAssetCard={createAssetCard}
                     onCreateFirstLastFrameVideoTemplate={createFirstLastFrameVideoTemplateNodes}

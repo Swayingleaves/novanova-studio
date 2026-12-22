@@ -79,7 +79,8 @@ const CANVAS_EDGE_DROPLET_LAYERS = [
   { length: 0.026, strokeWidth: 4.1, opacity: 0.86 },
   { length: 0.008, strokeWidth: 5.0, opacity: 1 },
 ] as const;
-const CANVAS_PAN_ON_DRAG = [0, 1, 2];
+// 仅允许左键和中键拖动画布，避免右键进入 d3-zoom 平移流程导致轻微抖动就吞掉右键菜单。
+const CANVAS_PAN_ON_DRAG = [0, 1];
 const CANVAS_SELECTION_KEY_CODES = ["Control", "Meta"];
 const CANVAS_PRO_OPTIONS = { hideAttribution: true };
 const CANVAS_MINIMAP_VISIBLE_STORAGE_KEY = "novanova:canvas:minimap_visible";
@@ -278,6 +279,7 @@ export function CanvasFlow({
   const handleNodeContextMenu = useCallback(
     (event: React.MouseEvent, node: Node) => {
       event.preventDefault();
+      event.stopPropagation();
       onNodeContextMenu?.(event, node.id);
     },
     [onNodeContextMenu],
@@ -295,6 +297,7 @@ export function CanvasFlow({
   const handleEdgeContextMenu = useCallback(
     (event: React.MouseEvent, edge: Edge) => {
       event.preventDefault();
+      event.stopPropagation();
       onEdgeContextMenu?.(event, edge.id);
     },
     [onEdgeContextMenu],
