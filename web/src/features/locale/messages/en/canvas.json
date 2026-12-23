@@ -972,5 +972,12 @@
     "videoTrimmed": "Created trimmed video node",
     "videoTrimFailed": "Failed to trim video",
     "videoTrimRequiresUploadedMedia": "Please upload this video to cloud storage before trimming",
-    "videoClipMustBeAtLeast01Seconds": "Video clip must be at least 0.1 seconds"
+    "videoClipMustBeAtLeast01Seconds": "Video clip must be at least 0.1 seconds",
+    "arrangeCanvas": "Auto-arrange",
+    "arrangeCanvasWithShortcut": "Auto-arrange (Shift + L)",
+    "arrangeSelectedNodes": "{value0, plural, one {Arrange # selected node} other {Arrange # selected nodes}}",
+    "canvasArranged": "{value0, plural, one {Arranged # node} other {Arranged # nodes}}",
+    "canvasAlreadyArranged": "Nodes are already neatly arranged",
+    "notEnoughNodesToArrange": "At least 2 nodes are required to arrange",
+    "arrangeNodesShortcut": "Auto-arrange canvas or selected nodes"
 }

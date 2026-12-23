@@ -115,6 +115,7 @@ import {
     updateCanvasNodeSelection,
 } from "../domain/canvas-page-node";
 import { canComposeVideo, readVideoCompositionConnectionError, synchronizeVideoCompositionInputs } from "../domain/video-composition";
+import { arrangeCanvasLayout } from "../domain/canvas-layout";
 import { canvasNodeContainsPoint, planBatchNodesToVideoConnections, readCanvasNodesBounds } from "../domain/canvas-batch-connection";
 import { createFirstLastFrameVideoTemplate } from "../domain/canvas-first-last-frame-template";
 import { ActiveConnectionPath, ConnectionPath } from "../components/canvas-connections";
@@ -1080,7 +1081,7 @@ function CanvasWorkspacePage() {
     selectionBoxRef.current = selectionBox;
 
     const focusCanvasNodes = useCallback(
-        (nodeIds: string[], zoomToNode = false) => {
+        (nodeIds: string[], zoomToNode = false, options?: { maxZoom?: number; immediate?: boolean }) => {
             if (!nodeIds.length) return false;
             const idSet = new Set(nodeIds);
             const targetNodes = nodesRef.current.filter((node) => idSet.has(node.id));
@@ -1114,7 +1115,8 @@ function CanvasWorkspacePage() {
             const nodeWidth = Math.max(1, bounds.right - bounds.left);
             const nodeHeight = Math.max(1, bounds.bottom - bounds.top);
             const fitZoom = Math.min((visibleWidth * 0.84) / nodeWidth, (visibleHeight * 0.84) / nodeHeight);
-            const scale = zoomToNode || editingVideo ? Math.min(zoomToNode ? 1.75 : viewportRef.current.k, Math.max(0.05, fitZoom)) : viewportRef.current.k;
+            const maxZoom = options?.maxZoom ?? 1.75;
+            const scale = zoomToNode || editingVideo ? Math.min(zoomToNode ? maxZoom : viewportRef.current.k, Math.max(0.05, fitZoom)) : viewportRef.current.k;
             const next = {
                 x: navigationRight + visibleWidth / 2 - centerX * scale,
                 y: topToolbarHeight + visibleHeight / 2 - centerY * scale,
@@ -1125,7 +1127,7 @@ function CanvasWorkspacePage() {
             focusFrameRef.current = null;
             const from = viewportRef.current;
             const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-            if (!zoomToNode || reducedMotion) {
+            if (!zoomToNode || reducedMotion || options?.immediate) {
                 viewportRef.current = next;
                 setViewport(next);
                 return true;
@@ -1149,6 +1151,30 @@ function CanvasWorkspacePage() {
             return true;
         },
         [dialogNodeId, size.height, size.width],
+    );
+
+    const arrangeCanvas = useCallback(
+        (overrideSelectedIds?: string[]) => {
+            const currentNodes = nodesRef.current;
+            if (currentNodes.length < 2) {
+                message.info(translate("canvas.notEnoughNodesToArrange"));
+                return;
+            }
+            const targetSelectedIds = overrideSelectedIds ?? [...selectedNodeIdsRef.current];
+            const result = arrangeCanvasLayout(currentNodes, connectionsRef.current, { selectedNodeIds: targetSelectedIds });
+            if (result.movedCount === 0) {
+                message.info(translate("canvas.canvasAlreadyArranged"));
+                return;
+            }
+            // 先同步 ref，保证紧接着调用 focusCanvasNodes 时读取到整理后的坐标。
+            nodesRef.current = result.nodes;
+            setNodes(result.nodes);
+            if (result.scope === "full") {
+                focusCanvasNodes(result.focusNodeIds, true, { maxZoom: 1, immediate: true });
+            }
+            message.success(translate("canvas.canvasArranged", { value0: result.movedCount }));
+        },
+        [focusCanvasNodes, message],
     );
 
     const requestFocusNodes = useCallback((nodeIds: string[]) => {
@@ -2785,6 +2811,7 @@ function CanvasWorkspacePage() {
                 setSelectionBox(null);
             },
             copy: copySelectedNodes,
+            arrange: () => arrangeCanvas(),
             paste: () => {
                 if (!pasteCopiedNodes()) void pasteSystemClipboard();
             },
@@ -2810,7 +2837,7 @@ function CanvasWorkspacePage() {
                 setPendingConnectionCreate(null);
             },
         }),
-        [copySelectedNodes, confirmDeleteConnection, confirmDeleteNodes, deselectCanvas, pasteCopiedNodes, pasteSystemClipboard, redoCanvas, selectedConnectionId, setConnecting, undoCanvas, translate.locale],
+        [arrangeCanvas, copySelectedNodes, confirmDeleteConnection, confirmDeleteNodes, deselectCanvas, pasteCopiedNodes, pasteSystemClipboard, redoCanvas, selectedConnectionId, setConnecting, undoCanvas, translate.locale],
     );
     useCanvasKeyboardShortcuts(keyboardHandlers);
 
@@ -7525,6 +7552,8 @@ function CanvasWorkspacePage() {
                     selectedCount={selectedNodeIds.size}
                     canUndo={historyState.canUndo}
                     canRedo={historyState.canRedo}
+                    canArrange={nodes.length >= 2}
+                    onArrange={() => arrangeCanvas()}
                     onAddImage={() => createNode("image")}
                     onAddAudio={() => createNode("audio")}
                     onAddVideo={() => createNode("video")}
@@ -7594,6 +7623,7 @@ function CanvasWorkspacePage() {
                     onDeleteConnection={confirmDeleteConnection}
                     onImageInputChange={handleImageInputChange}
                     onUpload={(position) => handleUploadRequest(undefined, position)}
+                    onArrange={arrangeCanvas}
                     onCloseInfo={() => setInfoNodeId(null)}
                     onCloseCrop={() => {
                         if (!croppingNodeId) setCropNodeId(null);

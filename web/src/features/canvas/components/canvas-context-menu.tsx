@@ -3,19 +3,19 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
-import { Box, ChevronRight, Copy, Frame, IdCard, Image, LayoutTemplate, Mountain, Plus, Sparkles, Trash2, Type, AudioLines, Upload, Users, Video } from "lucide-react";
+import { Box, ChevronRight, Copy, Frame, IdCard, Image, LayoutGrid, LayoutTemplate, Mountain, Plus, Sparkles, Trash2, Type, AudioLines, Upload, Users, Video } from "lucide-react";
 
 import { canvasAssetCardLabelKey } from "@/features/assets/lib/asset-library";
 import type { AssetLibrary } from "@/features/assets/stores/use-asset-store";
 import type { CanvasNodeKind, CanvasPoint, ContextMenuState } from "../types";
 import { useCanvasTheme } from "./canvas-theme-provider";
 
-type CanvasNodeContextMenuProps = { menu: ContextMenuState; onClose: () => void; onCreateNode: (kind: CanvasNodeKind) => void; onCreateAssetCard: (library: AssetLibrary) => void; onCreateFirstLastFrameVideoTemplate: () => void; onUpscaleVideo?: () => void; onUpload: (position: CanvasPoint) => void; onDuplicate: () => void; onDelete: () => void; onDeleteBackgroundOnly: () => void; onAddToBackground: (nodeIds: string[]) => void; onAddBackgroundLabel: () => void };
+type CanvasNodeContextMenuProps = { menu: ContextMenuState; onClose: () => void; onCreateNode: (kind: CanvasNodeKind) => void; onCreateAssetCard: (library: AssetLibrary) => void; onCreateFirstLastFrameVideoTemplate: () => void; onUpscaleVideo?: () => void; onUpload: (position: CanvasPoint) => void; onArrange: () => void; onDuplicate: () => void; onDelete: () => void; onDeleteBackgroundOnly: () => void; onAddToBackground: (nodeIds: string[]) => void; onAddBackgroundLabel: () => void };
 type MenuAction = { key: string; label: string; icon: ComponentType<{ className?: string }>; danger?: boolean; run: () => void };
 
 const menuItemClassName = "flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs transition hover:bg-black/5";
 
-export function CanvasNodeContextMenu({ menu, onClose, onCreateNode, onCreateAssetCard, onCreateFirstLastFrameVideoTemplate, onUpscaleVideo, onUpload, onDuplicate, onDelete, onDeleteBackgroundOnly, onAddToBackground, onAddBackgroundLabel }: CanvasNodeContextMenuProps) {
+export function CanvasNodeContextMenu({ menu, onClose, onCreateNode, onCreateAssetCard, onCreateFirstLastFrameVideoTemplate, onUpscaleVideo, onUpload, onArrange, onDuplicate, onDelete, onDeleteBackgroundOnly, onAddToBackground, onAddBackgroundLabel }: CanvasNodeContextMenuProps) {
     const translate = useTranslation();
     const theme = useCanvasTheme();
     const menuRef = useRef<HTMLDivElement>(null);
@@ -50,12 +50,14 @@ export function CanvasNodeContextMenu({ menu, onClose, onCreateNode, onCreateAss
         ? [{ key: "first-last-frame-video", label: translate("canvas.firstLastFrameVideoTemplate"), icon: Video, run: onCreateFirstLastFrameVideoTemplate }]
         : [];
     const backgroundAction: MenuAction | null = menu.type === "canvas" ? { key: "add-background", label: translate("canvas.addBackground"), icon: Frame, run: () => onCreateNode("background") } : null;
+    const arrangeAction: MenuAction | null = menu.type === "canvas" ? { key: "arrange-canvas", label: translate("canvas.arrangeCanvas"), icon: LayoutGrid, run: onArrange } : null;
     const actions: MenuAction[] = menu.type === "canvas"
         ? []
         : [
               ...(menu.type === "node" && menu.nodeKind === "video" && menu.canUpscale && onUpscaleVideo ? [{ key: "one-click-upscale", label: translate("canvas.oneClickUpscale"), icon: Sparkles, run: onUpscaleVideo }] : []),
               ...(menu.type === "node" ? [{ key: "duplicate", label: translate("canvas.duplicate"), icon: Copy, run: onDuplicate }] : []),
               ...(menu.type === "selection" ? [{ key: "add-to-background", label: translate("canvas.addToBackground", { value0: menu.nodeIds.length }), icon: Frame, run: () => onAddToBackground(menu.nodeIds) }] : []),
+              ...(menu.type === "selection" && menu.nodeIds.length >= 2 ? [{ key: "arrange-selection", label: translate("canvas.arrangeSelectedNodes", { value0: menu.nodeIds.length }), icon: LayoutGrid, run: onArrange }] : []),
               ...(menu.type === "node" && menu.nodeKind === "background" ? [{ key: "add-background-description", label: translate("canvas.addBackgroundDescription"), icon: Type, run: onAddBackgroundLabel }, { key: "delete-background-only", label: translate("canvas.deleteBackgroundOnly"), icon: Trash2, danger: true, run: onDeleteBackgroundOnly }] : []),
               { key: "delete", label: menu.type === "selection" ? translate("canvas.deleteSelectedNodes", { value0: menu.nodeIds.length }) : menu.type === "node" ? translate("canvas.deleteNode") : translate("canvas.deleteConnection"), icon: Trash2, danger: true, run: onDelete },
           ];
@@ -96,6 +98,7 @@ export function CanvasNodeContextMenu({ menu, onClose, onCreateNode, onCreateAss
             {menu.type === "canvas" ? <CanvasContextSubmenu label={translate("canvas.addSettingCardMenu")} icon={IdCard} actions={settingCardActions} renderAction={renderAction} /> : null}
             {menu.type === "canvas" ? <CanvasContextSubmenu label={translate("canvas.templateMenu")} icon={LayoutTemplate} actions={templateActions} renderAction={renderAction} /> : null}
             {backgroundAction ? renderAction(backgroundAction) : null}
+            {arrangeAction ? renderAction(arrangeAction) : null}
         </div>
     );
 }

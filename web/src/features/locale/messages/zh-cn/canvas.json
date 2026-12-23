@@ -972,5 +972,12 @@
     "videoTrimmed": "已生成裁剪后的视频节点",
     "videoTrimFailed": "裁剪视频失败",
     "videoTrimRequiresUploadedMedia": "当前视频尚未保存到云端存储，请先上传后再裁剪",
-    "videoClipMustBeAtLeast01Seconds": "视频裁剪片段至少需要 0.1 秒"
+    "videoClipMustBeAtLeast01Seconds": "视频裁剪片段至少需要 0.1 秒",
+    "arrangeCanvas": "一键整理",
+    "arrangeCanvasWithShortcut": "一键整理 (Shift + L)",
+    "arrangeSelectedNodes": "整理选中 {value0} 个节点",
+    "canvasArranged": "已整理 {value0} 个节点",
+    "canvasAlreadyArranged": "当前节点已整齐，无需调整",
+    "notEnoughNodesToArrange": "至少需要 2 个节点才能整理",
+    "arrangeNodesShortcut": "一键整理画布或选中节点"
 }

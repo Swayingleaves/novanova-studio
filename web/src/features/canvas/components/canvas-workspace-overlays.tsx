@@ -52,6 +52,7 @@ type CanvasWorkspaceOverlaysProps = {
     onDeleteConnection: (connectionId: string) => void;
     onImageInputChange: (event: ChangeEvent<HTMLInputElement>) => void;
     onUpload: (position: CanvasPoint) => void;
+    onArrange: (selectedNodeIds?: string[]) => void;
     onCloseInfo: () => void;
     onCloseCrop: () => void;
     onCrop: (node: CanvasNode, crop: CanvasImageCropRect) => void;
@@ -141,6 +142,11 @@ export function CanvasWorkspaceOverlays(props: CanvasWorkspaceOverlaysProps) {
                     onDelete={deleteContextTarget}
                     onUpload={(position) => {
                         props.onUpload(position);
+                        props.onCloseContextMenu();
+                    }}
+                    onArrange={() => {
+                        if (props.contextMenu?.type === "selection") props.onArrange(props.contextMenu.nodeIds);
+                        else props.onArrange([]);
                         props.onCloseContextMenu();
                     }}
                     onDeleteBackgroundOnly={() => {
