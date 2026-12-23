@@ -106,6 +106,25 @@ class UserServiceTest {
     }
 
     /**
+     * 畸形邮箱（引号、括号注释、连续点号等）应在查库与发信前直接拒绝。
+     * @param email String 待拒绝的畸形邮箱
+     */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "\"quoted\"@example.com", "user(comment)@example.com", "a..b@example.com", ".a@example.com", "a@example-.com"
+    })
+    void shouldRejectMalformedEmailBeforeSendingCode(String email) {
+        TestContext context = testContext();
+
+        StepVerifier.create(Mono.defer(() -> context.service.sendEmailCode(new UserDtos.SendEmailCodeRequest(email))))
+                .expectErrorMatches(error -> error instanceof BusinessException businessException
+                        && "business.invalidEmailAddress".equals(businessException.getSystemMessage().key()))
+                .verify();
+
+        org.mockito.Mockito.verifyNoInteractions(context.userRepository, context.mailSender);
+    }
+
+    /**
      * 白名单外邮箱不能获取注册验证码，也不能直接提交注册绕过检查。
      * @param email String 待拒绝的邮箱
      */

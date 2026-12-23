@@ -129,9 +129,10 @@ public class TokenAuthenticationWebFilter implements WebFilter {
      */
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
-        String path = exchange.getRequest().getPath().value();
-        if (OAUTH_USER_INFO_PATTERN.matches(PathContainer.parsePath(path))
-                || MCP_PATTERN.matches(PathContainer.parsePath(path))) {
+        PathContainer pathWithinApplication = exchange.getRequest().getPath().pathWithinApplication();
+        String path = RequestPathNormalizer.normalizedPath(exchange);
+        if (OAUTH_USER_INFO_PATTERN.matches(pathWithinApplication)
+                || MCP_PATTERN.matches(pathWithinApplication)) {
             return chain.filter(exchange);
         }
         // 优先从Authorization头读取Bearer Token，SSE场景兼容query token。
@@ -145,7 +146,7 @@ public class TokenAuthenticationWebFilter implements WebFilter {
                 return chain.filter(exchange);
             }
             // 非 API 路径（静态资源等）不需要登录
-            if (path.startsWith("/api/") && !isPublicPath(path)) {
+            if (path.startsWith("/api/") && !isPublicPath(pathWithinApplication)) {
                 return writeUnauthenticatedError(exchange);
             }
             return chain.filter(exchange);
@@ -200,12 +201,14 @@ public class TokenAuthenticationWebFilter implements WebFilter {
     /**
      * 判断请求路径是否为公开路径（无需登录）。
      *
-     * @param path String 请求路径
+     * @param pathWithinApplication PathContainer 应用内路径容器
      * @return boolean 是否为公开路径
      */
-    private boolean isPublicPath(String path) {
-        PathContainer pathContainer = PathContainer.parsePath(path);
-        return PUBLIC_PATTERNS.stream().anyMatch(pattern -> pattern.matches(pathContainer));
+    private boolean isPublicPath(PathContainer pathWithinApplication) {
+        if (RequestPathNormalizer.hasUnsafeSegment(pathWithinApplication)) {
+            return false;
+        }
+        return PUBLIC_PATTERNS.stream().anyMatch(pattern -> pattern.matches(pathWithinApplication));
     }
 
     /**

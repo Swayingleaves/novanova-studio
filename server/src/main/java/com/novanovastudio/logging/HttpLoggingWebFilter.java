@@ -1,6 +1,7 @@
 package com.novanovastudio.logging;
 
 import com.alibaba.fastjson2.JSON;
+import com.novanovastudio.security.RequestPathNormalizer;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -55,7 +56,7 @@ public class HttpLoggingWebFilter implements WebFilter {
      */
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
-        String path = exchange.getRequest().getPath().value();
+        String path = RequestPathNormalizer.normalizedPath(exchange);
         if (!path.startsWith("/api/")) {
             return chain.filter(exchange);
         }

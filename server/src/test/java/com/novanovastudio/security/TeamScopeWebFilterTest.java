@@ -9,7 +9,9 @@ import static org.mockito.Mockito.when;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.controller.TeamController;
 import com.novanovastudio.repository.TeamRepository;
+import java.net.URI;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
@@ -189,5 +191,21 @@ class TeamScopeWebFilterTest {
         var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/v1/ai/model/listModels").header("X-Team-Id", "101"));
         StepVerifier.create(new TeamScopeWebFilter(repository, users).filter(exchange, request -> Mono.error(new AssertionError("禁用团队不能读取模型")))).verifyComplete();
         assertEquals(HttpStatus.FORBIDDEN, exchange.getResponse().getStatusCode());
+    }
+
+    /** 团队空间不能借 URL 编码或矩阵参数绕过平台专属接口校验。 */
+    @Test
+    void shouldRejectEncodedAndMatrixPlatformOnlyPathsInTeamScope() {
+        TeamRepository repository = mock(TeamRepository.class);
+        TeamScopeWebFilter filter = new TeamScopeWebFilter(repository, new CurrentUserProvider());
+        for (String rawUri : java.util.List.of(
+                "/%61pi/v1/payment/credit/listProducts",
+                "/api/v1/payment;x=1/credit/listProducts")) {
+            var exchange = MockServerWebExchange.from(
+                    MockServerHttpRequest.method(HttpMethod.GET, URI.create(rawUri)).header("X-Team-Id", "101"));
+            StepVerifier.create(filter.filter(exchange, request -> Mono.error(new AssertionError("不应绕过平台专属校验: " + rawUri)))).verifyComplete();
+            assertEquals(HttpStatus.FORBIDDEN, exchange.getResponse().getStatusCode(), "Expected 403 for " + rawUri);
+        }
+        verifyNoInteractions(repository);
     }
 }
