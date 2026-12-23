@@ -54,6 +54,15 @@ export function buildCanvasResourceReferences(
     return mapReferences(orderedNodes, (node) => referencedIds.has(node.id), resolvedOptions);
 }
 
+export type CanvasPendingMediaReference = {
+    id: string;
+    nodeId: string;
+    kind: Exclude<CanvasResourceKind, "text">;
+    title: string;
+    /** 是否存在从该上游节点直接连入目标节点的连线；合成节点展开的间接上游不可直接断开。 */
+    canRemove: boolean;
+};
+
 export function buildNodeMentionReferences(
     node: CanvasNode,
     nodes: CanvasNode[],
@@ -62,6 +71,64 @@ export function buildNodeMentionReferences(
 ): CanvasResourceReference[] {
     const resolvedOptions = { ...options, targetNode: options?.targetNode ?? node };
     return mapReferences(getMentionResourceNodes(node.id, nodes, connections, resolvedOptions.assets), true, resolvedOptions);
+}
+
+/** 提取已直接连入目标节点、但尚无可用媒体内容的占位上游节点，仅用于界面提示，不参与报价与生成。 */
+export function buildPendingMediaReferences(
+    node: CanvasNode,
+    nodes: CanvasNode[],
+    connections: CanvasConnection[],
+    options?: AssetCardReferenceOptions,
+): CanvasPendingMediaReference[] {
+    const graph = buildGraphIndex(nodes, connections);
+    const directParents = graph.parentNodesById.get(node.id) || [];
+    const directParentIds = new Set(directParents.map((parentNode) => parentNode.id));
+    const upstreamNodes = directParents.flatMap((parentNode) => {
+        if (isVideoCompositionNode(parentNode)) {
+            return parentNode.composition.inputVideoNodeIds
+                .map((inputNodeId) => graph.nodeById.get(inputNodeId))
+                .filter((inputNode): inputNode is CanvasNode => Boolean(inputNode));
+        }
+        return [parentNode];
+    });
+
+    const pending: CanvasPendingMediaReference[] = [];
+    uniqueNodes(upstreamNodes)
+        .filter((upstreamNode) => upstreamNode.id !== node.id)
+        .forEach((upstreamNode) => {
+            const canRemove = directParentIds.has(upstreamNode.id);
+            if (isImageNode(upstreamNode) && !upstreamNode.content.source) {
+                pending.push({ id: upstreamNode.id, nodeId: upstreamNode.id, kind: "image", title: upstreamNode.title || "", canRemove });
+                return;
+            }
+            if (isVideoNode(upstreamNode) && !upstreamNode.content.source) {
+                pending.push({ id: upstreamNode.id, nodeId: upstreamNode.id, kind: "video", title: upstreamNode.title || "", canRemove });
+                return;
+            }
+            if (isAudioNode(upstreamNode) && !upstreamNode.content.source) {
+                pending.push({ id: upstreamNode.id, nodeId: upstreamNode.id, kind: "audio", title: upstreamNode.title || "", canRemove });
+                return;
+            }
+            if (isAssetCardNode(upstreamNode)) {
+                // 基于资产卡快照本身判定是否为空，避免因当前目标模式、音频能力或勾选过滤而被误报为无可用内容。
+                const snapshot = resolveAssetCardSnapshot(upstreamNode, options?.assets);
+                const hasAnySnapshotContent = Boolean(
+                    snapshot.portraitCover?.source ||
+                        snapshot.fourViewSheet?.source ||
+                        snapshot.threeViewSheet?.source ||
+                        snapshot.sceneViews.panorama?.source ||
+                        snapshot.sceneViews.frontView?.source ||
+                        snapshot.sceneViews.sideView?.source ||
+                        snapshot.sceneViews.topView?.source ||
+                        snapshot.voice?.url ||
+                        snapshot.plainText.trim(),
+                );
+                if (!hasAnySnapshotContent) {
+                    pending.push({ id: upstreamNode.id, nodeId: upstreamNode.id, kind: "image", title: snapshot.title || upstreamNode.title || "", canRemove });
+                }
+            }
+        });
+    return pending;
 }
 
 export function buildNodeGenerationReferences(node: CanvasNode): CanvasResourceReference[] {

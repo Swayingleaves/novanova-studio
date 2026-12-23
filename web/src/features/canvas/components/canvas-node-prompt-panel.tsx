@@ -41,7 +41,7 @@ import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import type { CanvasGenerationMode, CanvasNode, CanvasNodeKind } from "../types";
 import type { CanvasSettingGraphSkillSnapshot } from "../types";
 import { clampSpeechLanguage, clampSpeechPitch, clampSpeechSpeed, clampSpeechVolume, SPEECH_LANGUAGES, SPEECH_PITCH_MAX, SPEECH_PITCH_MIN, SPEECH_SPEED_MAX, SPEECH_SPEED_MIN, SPEECH_VOLUME_MAX, SPEECH_VOLUME_MIN, isAudioNode, isImageNode, isTextNode, isVideoNode, type CanvasNodeAttributes } from "../domain/canvas-node";
-import { buildNodeGenerationReferences, labelForKind, type CanvasResourceReference } from "../utils/canvas-resource-references";
+import { buildNodeGenerationReferences, labelForKind, type CanvasPendingMediaReference, type CanvasResourceReference } from "../utils/canvas-resource-references";
 import { audioReferenceIdentityKeys, mergeAudioReferences } from "../utils/audio-references";
 import { useCanvasTheme } from "./canvas-theme-provider";
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
@@ -71,6 +71,8 @@ type CanvasNodePromptPanelProps = {
     onMentionSelect?: (reference: CanvasResourceReference) => boolean;
     isPromptGenerating?: boolean;
     mentionReferences?: CanvasResourceReference[];
+    pendingReferences?: CanvasPendingMediaReference[];
+    onFocusReferenceNode?: (nodeId: string) => void;
     onImageSettingsOpenChange?: (open: boolean) => void;
     onAudioSettingsOpenChange?: (open: boolean) => void;
     canGenerateWithoutPrompt?: boolean;
@@ -92,6 +94,8 @@ export function CanvasNodePromptPanel({
     onMentionSelect,
     isPromptGenerating = false,
     mentionReferences = [],
+    pendingReferences = [],
+    onFocusReferenceNode,
     onImageSettingsOpenChange,
     onAudioSettingsOpenChange,
     canGenerateWithoutPrompt = false,
@@ -227,6 +231,7 @@ export function CanvasNodePromptPanel({
         () => (mode === "video" ? audioSupportedModesForVideoModel(config, config.model) : []),
         [config, mode],
     );
+    const visiblePendingReferences = mode === "image" || mode === "video" ? pendingReferences : [];
     const canAddReference = mode === "video" && (singleVideoMode ? videoReferenceCounts.videos === 0 : modelSupportsAudio || config.videoGenerationMode === "image-to-video" || config.videoGenerationMode === "reference-to-video");
     const audioModeAllowed = !singleVideoMode && audioSupportedModes.includes(config.videoGenerationMode);
     const preferredAudioMode = audioSupportedModes.includes("reference-to-video") ? "reference-to-video" : audioSupportedModes[0];
@@ -558,7 +563,7 @@ export function CanvasNodePromptPanel({
                 }}
             />
 
-            {displayReferences.length > 0 || canAddReference ? (
+            {displayReferences.length > 0 || visiblePendingReferences.length > 0 || canAddReference ? (
                 <div className="mb-3 min-w-0 border-b pb-3" style={{ borderColor: theme.node.stroke }}>
                     <p className="mb-2 text-xs font-medium" style={{ color: theme.node.muted }}>
                         {translate("canvas.referenceContent")}</p>
@@ -578,6 +583,24 @@ export function CanvasNodePromptPanel({
                                     if (canInsert) onRemoveReference(reference);
                                     else if (reference.kind !== "audio") removePersistedReference(reference);
                                 }}
+                            />
+                        ))}
+                        {visiblePendingReferences.map((reference) => (
+                            <PendingReferenceContentItem
+                                key={`pending:${reference.id}`}
+                                reference={reference}
+                                theme={theme}
+                                onFocus={() => onFocusReferenceNode?.(reference.nodeId)}
+                                onRemove={() =>
+                                    onRemoveReference({
+                                        id: reference.id,
+                                        nodeId: reference.nodeId,
+                                        kind: reference.kind,
+                                        label: reference.title,
+                                        title: reference.title,
+                                        active: false,
+                                    })
+                                }
                             />
                         ))}
                         {canAddReference ? (
@@ -740,7 +763,11 @@ export function CanvasNodePromptPanel({
                     <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />
                     <p>
                         {videoQuote.reason}
-                        {config.videoGenerationMode !== "text-to-video" && videoReferenceCounts.images + videoReferenceCounts.videos + videoReferenceCounts.audios === 0 ? translate("canvas.uploadReferencesUsingThePlusCardOrConnectImage") : ""}
+                        {config.videoGenerationMode !== "text-to-video" && videoReferenceCounts.images + videoReferenceCounts.videos + videoReferenceCounts.audios === 0
+                            ? visiblePendingReferences.length > 0
+                                ? translate("canvas.connectedUpstreamNodesPending", { value0: visiblePendingReferences.length })
+                                : translate("canvas.uploadReferencesUsingThePlusCardOrConnectImage")
+                            : ""}
                     </p>
                 </div>
             ) : null}
@@ -1372,6 +1399,56 @@ function ReferenceContentItem({ reference, index, canInsert, canRemove, theme, o
                     type="button"
                     title={translate("canvas.removeReference")}
                     aria-label={translate("canvas.remove_74d258", { value0: reference.label })}
+                    className="absolute right-1 top-1 grid size-4 place-items-center rounded-sm opacity-0 transition group-hover:opacity-100 focus:opacity-100"
+                    style={{ background: theme.node.panel, color: theme.node.muted, border: `1px solid ${theme.node.stroke}` }}
+                    onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        onRemove();
+                    }}
+                >
+                    <X className="size-2.5" />
+                </button>
+            ) : null}
+        </div>
+    );
+}
+
+type PendingReferenceContentItemProps = {
+    reference: CanvasPendingMediaReference;
+    theme: CanvasTheme;
+    onFocus: () => void;
+    onRemove: () => void;
+};
+
+function PendingReferenceContentItem({ reference, theme, onFocus, onRemove }: PendingReferenceContentItemProps) {
+    const translate = useTranslation();
+    const Icon = reference.kind === "audio" ? AudioLines : reference.kind === "video" ? Video : ImageIcon;
+    const displayName = reference.title || translate("canvas.referencePendingShort");
+    const tooltip = translate("canvas.pendingUpstreamReferenceTooltip", { value0: displayName });
+
+    return (
+        <div className="group relative size-14 shrink-0">
+            <button
+                type="button"
+                title={tooltip}
+                aria-label={tooltip}
+                className="flex size-full flex-col items-center justify-center gap-0.5 rounded-xl border border-dashed px-1 transition hover:brightness-110 active:scale-95"
+                style={{ borderColor: theme.node.stroke, background: theme.node.fill, color: theme.node.muted }}
+                onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onFocus();
+                }}
+            >
+                <Icon className="size-3.5 shrink-0 opacity-80" />
+                <span className="max-w-full truncate text-[10px]! leading-3">{translate("canvas.referencePendingShort")}</span>
+            </button>
+            {reference.canRemove ? (
+                <button
+                    type="button"
+                    title={translate("canvas.removePendingReference", { value0: displayName })}
+                    aria-label={translate("canvas.removePendingReference", { value0: displayName })}
                     className="absolute right-1 top-1 grid size-4 place-items-center rounded-sm opacity-0 transition group-hover:opacity-100 focus:opacity-100"
                     style={{ background: theme.node.panel, color: theme.node.muted, border: `1px solid ${theme.node.stroke}` }}
                     onClick={(event) => {

@@ -194,7 +194,7 @@ import { clearInitialPromptFromLocation, readInitialPromptFromLocation } from "@
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { applyCanvasAgentOps, type CanvasAgentOp, type CanvasAgentSnapshot } from "../utils/canvas-agent-ops";
 import { positionCanvasAgentAddNodeOps, type CanvasAgentToolResult } from "../utils/canvas-agent-tools";
-import { buildCanvasResourceReferences, buildNodeMentionReferences, getGenerationResourceNodes } from "../utils/canvas-resource-references";
+import { buildCanvasResourceReferences, buildNodeMentionReferences, buildPendingMediaReferences, getGenerationResourceNodes } from "../utils/canvas-resource-references";
 import { resolveAssetCardSnapshot } from "../utils/asset-card-references";
 import { synchronizeVideoNodeGenerationModes, readCanvasVideoNodeReferenceCounts, resolveVideoGenerationMode, resolveVideoNodeGenerationMode } from "../utils/canvas-video-node-mode";
 import {
@@ -1644,6 +1644,10 @@ function CanvasWorkspacePage() {
         nodes.forEach((node) => map.set(node.id, buildNodeMentionReferences(node, nodes, connections, { assets, supportsAudioInput: videoNodeSupportsAudio(node) })));
         return map;
     }, [assets, connections, nodes, translate.locale, videoNodeSupportsAudio]);
+    const promptPanelPendingReferences = useMemo(
+        () => (promptPanelNode ? buildPendingMediaReferences(promptPanelNode, nodes, connections, { assets }) : []),
+        [assets, connections, nodes, promptPanelNode, translate.locale],
+    );
     const cancelVideoCompositionTasksForDeletedNodes = useCallback(
         (nodeIds: Set<string>) => {
             const runningTasks = nodesRef.current
@@ -7656,6 +7660,8 @@ function CanvasWorkspacePage() {
                             isRunning={runningNodeId === promptPanelNode.id || (repaintSubmitting && promptPanelNode.id === repaintImageNode?.id)}
                             isPromptGenerating={promptGeneratingNodeId === promptPanelNode.id}
                             mentionReferences={mentionReferencesByNodeId.get(promptPanelNode.id) || []}
+                            pendingReferences={promptPanelPendingReferences}
+                            onFocusReferenceNode={handleNavigationNodeLocate}
                             onPromptChange={handleNodePromptChange}
                             onConfigChange={handleConfigNodeChange}
                             onGenerate={(nodeId, mode, prompt, styleIds, styleSnapshots) => {
