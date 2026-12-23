@@ -51,6 +51,22 @@ class AiHttpClientTest {
         }
     }
 
+    /** loopling 的模型列表只保留当前可用的视频模型。 */
+    @Test
+    void shouldFetchAvailableLooplingVideoModels() throws IOException {
+        HttpServer server = startJsonServer(200, "{\"object\":\"list\",\"data\":["
+                + "{\"id\":\"seedance-2.5\",\"object\":\"model\",\"type\":\"video\",\"available\":true},"
+                + "{\"id\":\"happywan\",\"object\":\"model\",\"type\":\"video\",\"available\":true},"
+                + "{\"id\":\"magi-2\",\"object\":\"model\",\"type\":\"video\",\"available\":false},"
+                + "{\"id\":\"nano-banana-3\",\"object\":\"model\",\"type\":\"image\",\"available\":true}]}", exchange -> { });
+        try {
+            var result = new AiHttpClient().fetchChannelModelList(baseUrl(server) + "/v1", "test-key", "loopling").block();
+            Assertions.assertEquals(List.of("happywan", "seedance-2.5"), result.models());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     /**
      * OpenAI兼容格式应由服务端携带Bearer鉴权拉取模型并完成去重排序，同时解析模型分组标识。
      *

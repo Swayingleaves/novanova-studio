@@ -215,7 +215,7 @@ flowchart LR
 | `seedance` | — | Seedance 2.x series |
 | `minimax` | — | MiniMax-H3 series |
 
-> Also supports **Evolink / Anthropic** channels and **custom request/response templates** configured from the admin console.
+> Also supports **Evolink / Anthropic / loopling** channels and **custom request/response templates** configured from the admin console.
 
 ### Technical Stack
 
