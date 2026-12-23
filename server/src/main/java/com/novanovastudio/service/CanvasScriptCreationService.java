@@ -286,16 +286,20 @@ public class CanvasScriptCreationService {
                     Map<String, Map<String, Object>> existingAssets = index.findExistingAssetNodesByKey();
                     Map<String, Map<String, Object>> existingBoards = index.findExistingAssetBoardsByKind();
                     double[] anchor = nodeAnchor(sourceNode);
-                    double zoneX = anchor[0] + anchor[2] + COL_GAP;
-                    double startY = anchor[1];
-                    double maxExistingRightX = zoneX;
+                    double preferredZoneX = anchor[0] + anchor[2] + COL_GAP;
+                    double upperThresholdY = anchor[1] - ASSET_STRIP_GAP_Y / 2.0;
+                    double assetStripBottomY = anchor[1] - ASSET_STRIP_GAP_Y;
+                    boolean hasUpperBoard = false;
                     for (Map<String, Object> b : existingBoards.values()) {
                         double[] ba = nodeAnchor(b);
-                        maxExistingRightX = Math.max(maxExistingRightX, ba[0] + ba[2] + ASSET_ZONE_GAP_X);
+                        double bottomY = ba[1] + ba[3];
+                        if (bottomY <= upperThresholdY) {
+                            assetStripBottomY = hasUpperBoard ? Math.max(assetStripBottomY, bottomY) : bottomY;
+                            hasUpperBoard = true;
+                        }
                     }
-                    if (!existingBoards.isEmpty()) {
-                        zoneX = maxExistingRightX;
-                    }
+                    double zoneX = preferredZoneX;
+                    List<ExistingCanvasIndex.Rect> placedRects = new ArrayList<>();
 
                     Map<String, List<ScriptAssetMeta>> newGrouped = new LinkedHashMap<>();
                     for (String kind : ASSET_ZONE_ORDER) {
@@ -337,7 +341,6 @@ public class CanvasScriptCreationService {
                         Map<String, Object> existingBoard = existingBoards.get(kind);
                         boolean hasExistingBoard = existingBoard != null;
                         double[] ebAnchor = hasExistingBoard ? nodeAnchor(existingBoard) : null;
-                        double currentZoneX = hasExistingBoard ? ebAnchor[0] : zoneX;
                         int cols = hasExistingBoard
                                 ? Math.max(1, Math.min(ASSET_ZONE_COLS, Math.max(readStringList(existingBoard.get("memberNodeIds")).size(), groupAssets.size())))
                                 : Math.min(ASSET_ZONE_COLS, groupAssets.size());
@@ -345,13 +348,19 @@ public class CanvasScriptCreationService {
                         double boardW = hasExistingBoard
                                 ? Math.max(ebAnchor[2], BOARD_PAD_X * 2 + cols * ASSET_W + (cols - 1) * ASSET_GAP_X)
                                 : BOARD_PAD_X * 2 + cols * ASSET_W + (cols - 1) * ASSET_GAP_X;
-                        double existingBottomY = hasExistingBoard ? ebAnchor[1] + ebAnchor[3] : 0;
-                        double existingTopY = hasExistingBoard ? ebAnchor[1] : startY;
+                        double existingBottomY = hasExistingBoard ? ebAnchor[1] + ebAnchor[3] : assetStripBottomY;
+                        double existingTopY = hasExistingBoard ? ebAnchor[1] : assetStripBottomY;
                         double addedBlockH = rows * ASSET_H + (rows - 1) * ASSET_GAP_Y;
-                        double boardY = hasExistingBoard ? existingTopY - addedBlockH - ASSET_GAP_Y : startY;
                         double boardH = hasExistingBoard
-                                ? existingBottomY - boardY
+                                ? (existingTopY - (existingTopY - addedBlockH - ASSET_GAP_Y)) + (existingBottomY - existingTopY)
                                 : BOARD_PAD_TOP + addedBlockH + BOARD_PAD_BOTTOM;
+                        double boardY = hasExistingBoard
+                                ? existingTopY - addedBlockH - ASSET_GAP_Y
+                                : assetStripBottomY - boardH;
+                        double currentZoneX = hasExistingBoard
+                                ? ebAnchor[0]
+                                : index.findClearStartX(zoneX, boardW, boardY, assetStripBottomY,
+                                        ASSET_ZONE_GAP_X, Set.of(), placedRects);
                         String boardId = hasExistingBoard ? str(existingBoard.get("id")) : "bg-" + shortUuid();
                         List<String> memberIds = hasExistingBoard
                                 ? new ArrayList<>(readStringList(existingBoard.get("memberNodeIds")))
@@ -371,7 +380,7 @@ public class CanvasScriptCreationService {
                             double ax = currentZoneX + BOARD_PAD_X + col * (ASSET_W + ASSET_GAP_X);
                             double ay = hasExistingBoard
                                     ? existingTopY + BOARD_PAD_TOP - (row + 1) * (ASSET_H + ASSET_GAP_Y)
-                                    : startY + BOARD_PAD_TOP + row * (ASSET_H + ASSET_GAP_Y);
+                                    : boardY + BOARD_PAD_TOP + row * (ASSET_H + ASSET_GAP_Y);
                             Map<String, Object> addOp = new LinkedHashMap<>();
                             addOp.put("type", "add_node");
                             addOp.put("id", nodeId);
@@ -409,8 +418,9 @@ public class CanvasScriptCreationService {
                         } else {
                             ops.add(addBackgroundNodeOp(boardId, assetZoneTitle(kind), assetZoneColor(kind),
                                     currentZoneX, boardY, boardW, boardH, memberIds));
-                            zoneX += boardW + ASSET_ZONE_GAP_X;
+                            zoneX = currentZoneX + boardW + ASSET_ZONE_GAP_X;
                         }
+                        placedRects.add(new ExistingCanvasIndex.Rect(currentZoneX, boardY, currentZoneX + boardW, existingBottomY));
                         ops.addAll(assetOps);
                         ops.addAll(connectOps);
                     }
@@ -564,7 +574,7 @@ public class CanvasScriptCreationService {
         String epNodeId = sceneEntryMode ? null : (reusedEp ? str(existingEpNode.get("id")) : "text-" + shortUuid());
 
         double epX = reusedEp ? nodeAnchor(existingEpNode)[0] : state.episodeColX;
-        double epStartY = reusedEp ? nodeAnchor(existingEpNode)[1] : state.episodeCursorY;
+        double initialEpStartY = reusedEp ? nodeAnchor(existingEpNode)[1] : state.episodeCursorY;
         List<Map<String, Object>> existingSceneNodes = sceneEntryMode
                 ? List.of(sourceNode)
                 : (reusedEp ? index.findExistingSceneNodes(epNodeId) : List.of());
@@ -576,7 +586,8 @@ public class CanvasScriptCreationService {
         int[] estShotsList = new int[scenes.size()];
         String[] sceneBodies = new String[scenes.size()];
 
-        // Phase 1：按估算镜头数预排 4 行竖向分列树形骨架（每列最多 4 场，超过 4 场自动 4×2 换列）。
+        // Phase 1：按估算镜头数预排 4 行竖向分列树形骨架（每列最多 4 场，超过 4 场自动 4×2 换列），并先做 2D 避让。
+        double[] estColHeight = new double[sceneColCount];
         for (int si = 0; si < scenes.size(); si++) {
             ScriptSceneMeta scene = scenes.get(si);
             String code = StringUtils.hasText(scene.sceneCode()) ? scene.sceneCode() : ep.episodeNumber() + "-" + (si + 1);
@@ -586,12 +597,28 @@ public class CanvasScriptCreationService {
             estShotsList[si] = estimateSceneShots(sceneBodies[si], shotDuration);
             int scCol = si / MAX_VERTICAL_ITEMS;
             estColWidth[scCol] = Math.max(estColWidth[scCol], computeSceneBlockWidth(estShotsList[si]));
+            estColHeight[scCol] += computeSceneRowHeight(estShotsList[si]) + SCENE_ROW_GAP;
         }
         double nextColX = sceneEntryMode ? epX : epX + EPISODE_W + COL_GAP;
+        double estMaxColH = 0;
         for (int c = 0; c < sceneColCount; c++) {
             estColStartX[c] = nextColX;
-            estColCursorY[c] = epStartY;
+            estMaxColH = Math.max(estMaxColH, Math.max(0, estColHeight[c] - SCENE_ROW_GAP));
             nextColX += estColWidth[c] + SCENE_COL_GAP_X;
+        }
+        double epStartY;
+        if (!reusedEp && !sceneEntryMode) {
+            double estTreeRightX = nextColX - SCENE_COL_GAP_X;
+            double estTreeH = Math.max(EPISODE_H, estMaxColH);
+            Set<String> phase1Exclude = new LinkedHashSet<>();
+            if (StringUtils.hasText(sourceNodeId)) phase1Exclude.add(sourceNodeId);
+            epStartY = index.findClearStartY(epX, estTreeRightX, state.episodeCursorY, estTreeH,
+                    EPISODE_ROW_GAP, phase1Exclude, state.placedRects);
+        } else {
+            epStartY = initialEpStartY;
+        }
+        for (int c = 0; c < sceneColCount; c++) {
+            estColCursorY[c] = epStartY;
         }
 
         List<Map<String, Object>> phase1Ops = new ArrayList<>();
@@ -825,27 +852,54 @@ public class CanvasScriptCreationService {
 
                                 // 先复用画布已有资产图节点，再把新资产放入对应的「人物/场景/道具」背景板。
                                 List<Map<String, Object>> epMediaOps = new ArrayList<>();
-                                appendGroupedAssetZoneOps(episodeAssetByKey, visualStyle, state, epMediaOps);
+                                appendGroupedAssetZoneOps(episodeAssetByKey, visualStyle, index, state, epMediaOps);
 
                                 int actualColCount = Math.max(1, (int) Math.ceil(pendingResults.size() / (double) MAX_VERTICAL_ITEMS));
                                 double[] actualColWidth = new double[actualColCount];
                                 double[] actualColStartX = new double[actualColCount];
                                 double[] actualColCursorY = new double[actualColCount];
+                                double[] actualColHeight = new double[actualColCount];
                                 for (int i = 0; i < pendingResults.size(); i++) {
                                     int scCol = i / MAX_VERTICAL_ITEMS;
                                     actualColWidth[scCol] = Math.max(actualColWidth[scCol],
                                             computeSceneBlockWidth(pendingResults.get(i).shots().size()));
+                                    actualColHeight[scCol] += computeSceneRowHeight(pendingResults.get(i).shots().size()) + SCENE_ROW_GAP;
                                 }
                                 double colX = sceneEntryMode ? epX : epX + EPISODE_W + COL_GAP;
                                 double actualEpRightX = sceneEntryMode ? epX : epX + EPISODE_W;
+                                double maxPreColH = 0;
                                 for (int c = 0; c < actualColCount; c++) {
                                     actualColStartX[c] = colX;
-                                    actualColCursorY[c] = epStartY;
                                     actualEpRightX = Math.max(actualEpRightX, colX + actualColWidth[c]);
+                                    maxPreColH = Math.max(maxPreColH, Math.max(0, actualColHeight[c] - SCENE_ROW_GAP));
                                     colX += actualColWidth[c] + SCENE_COL_GAP_X;
                                 }
 
-                                double actualMaxBottomY = epStartY + EPISODE_H;
+                                // Phase 2 按真实包围盒再做一次 2D 无重叠复检，避免实际镜头数撑大后压住既有节点。
+                                double checkedStartY = epStartY;
+                                double preActualEpHeight = Math.max(EPISODE_H, maxPreColH);
+                                Set<String> phase2Exclude = new LinkedHashSet<>();
+                                if (StringUtils.hasText(epNodeId)) phase2Exclude.add(epNodeId);
+                                if (StringUtils.hasText(sourceNodeId)) phase2Exclude.add(sourceNodeId);
+                                for (SceneShotsResult sr : pendingResults) {
+                                    phase2Exclude.add(sr.slot().sceneNodeId());
+                                    if (StringUtils.hasText(sr.slot().existingBoardId())) {
+                                        phase2Exclude.add(sr.slot().existingBoardId());
+                                    }
+                                }
+                                if (!reusedEp && !sceneEntryMode) {
+                                    checkedStartY = index.findClearStartY(epX, actualEpRightX, epStartY, preActualEpHeight,
+                                            EPISODE_ROW_GAP, phase2Exclude, state.placedRects);
+                                } else if (sceneEntryMode) {
+                                    double boardBaseX = epX + SCENE_W + COL_GAP;
+                                    checkedStartY = index.findClearStartY(boardBaseX, actualEpRightX, epStartY, preActualEpHeight,
+                                            SCENE_ROW_GAP, phase2Exclude, state.placedRects);
+                                }
+                                for (int c = 0; c < actualColCount; c++) {
+                                    actualColCursorY[c] = checkedStartY;
+                                }
+
+                                double actualMaxBottomY = checkedStartY + EPISODE_H;
                                 for (int ri = 0; ri < pendingResults.size(); ri++) {
                                     SceneShotsResult sr = pendingResults.get(ri);
                                     int scCol = ri / MAX_VERTICAL_ITEMS;
@@ -938,14 +992,16 @@ public class CanvasScriptCreationService {
                                     actualMaxBottomY = Math.max(actualMaxBottomY, actualColCursorY[scCol] - SCENE_ROW_GAP);
                                 }
 
-                                double actualEpHeight = Math.max(EPISODE_H, actualMaxBottomY - epStartY);
-                                double actualEpY = epStartY + (actualEpHeight - EPISODE_H) / 2.0;
+                                double actualEpHeight = Math.max(EPISODE_H, actualMaxBottomY - checkedStartY);
+                                double actualEpY = checkedStartY + (actualEpHeight - EPISODE_H) / 2.0;
                                 if (!sceneEntryMode && !reusedEp && Math.abs(actualEpY - epY) > 1.0) {
                                     epMediaOps.add(moveNodeOp(epNodeId, epX, actualEpY));
                                 }
+                                state.placedRects.add(new ExistingCanvasIndex.Rect(
+                                        epX, checkedStartY, actualEpRightX, checkedStartY + actualEpHeight));
                                 if (!reusedEp && !sceneEntryMode) {
                                     state.episodeColMaxRightX = Math.max(state.episodeColMaxRightX, actualEpRightX);
-                                    state.episodeCursorY = epStartY + actualEpHeight + EPISODE_ROW_GAP;
+                                    state.episodeCursorY = checkedStartY + actualEpHeight + EPISODE_ROW_GAP;
                                     state.processedNewEpisodes++;
                                     if (state.processedNewEpisodes % MAX_VERTICAL_ITEMS == 0) {
                                         state.episodeColX = state.episodeColMaxRightX + EPISODE_COL_GAP_X;
@@ -1546,6 +1602,7 @@ public class CanvasScriptCreationService {
     private void appendGroupedAssetZoneOps(
             Map<String, StoryboardDtos.StoryboardAsset> episodeAssetByKey,
             String visualStyle,
+            ExistingCanvasIndex index,
             OmnipotentRunState state,
             List<Map<String, Object>> ops) {
         Map<String, List<StoryboardDtos.StoryboardAsset>> newByKind = new LinkedHashMap<>();
@@ -1603,6 +1660,8 @@ public class CanvasScriptCreationService {
                 boardW = zone.boardWidth;
                 boardH = BOARD_PAD_TOP + totalRows * ASSET_H + (totalRows - 1) * ASSET_GAP_Y + BOARD_PAD_BOTTOM;
                 boardY = zone.bottomY - boardH;
+                zone.zoneX = index.findClearStartX(zone.zoneX, boardW, boardY, zone.bottomY,
+                        ASSET_ZONE_GAP_X, Set.of(), state.placedRects);
                 zone.boardTopY = boardY;
                 zone.boardHeight = boardH;
 
@@ -1618,6 +1677,7 @@ public class CanvasScriptCreationService {
                 }
                 ops.add(addBackgroundNodeOp(zone.boardId, assetZoneTitle(kind), assetZoneColor(kind),
                         zone.zoneX, boardY, boardW, boardH, zone.memberNodeIds));
+                state.placedRects.add(new ExistingCanvasIndex.Rect(zone.zoneX, boardY, zone.zoneX + boardW, zone.bottomY));
                 nextZoneX = Math.max(nextZoneX, zone.zoneX + boardW + ASSET_ZONE_GAP_X);
             } else {
                 // 已有背景板严格向上扩展新行，确保板内原有卡片无需移动也不会被新卡片覆盖。
@@ -2255,8 +2315,18 @@ public class CanvasScriptCreationService {
     private record ComposedPromptsBundle(Map<String, String> promptsByShotId, BigDecimal chargedCredits) {
     }
 
-    /** 当前画布节点与连线图索引，用于识别已生成的分集、场次、分镜规划、视频与资产节点并实现幂等复用。 */
+    /** 当前画布节点与连线图索引，用于识别已生成的分集、场次、分镜规划、视频与资产节点并实现幂等复用与碰撞避让。 */
     static final class ExistingCanvasIndex {
+        /** 画布矩形包围盒。 */
+        record Rect(double minX, double minY, double maxX, double maxY) {
+            boolean intersects(Rect other, double gap) {
+                return this.minX < other.maxX + gap
+                        && this.maxX + gap > other.minX
+                        && this.minY < other.maxY + gap
+                        && this.maxY + gap > other.minY;
+            }
+        }
+
         private final Map<String, Map<String, Object>> nodesById = new LinkedHashMap<>();
         private final Map<String, List<String>> outgoingIds = new LinkedHashMap<>();
         private final Map<String, List<String>> incomingIds = new LinkedHashMap<>();
@@ -2459,6 +2529,67 @@ public class CanvasScriptCreationService {
             }
             return map;
         }
+
+        /** 返回画布中除排除列表外所有节点的包围盒（含背景板、图片、文本、视频、剧本）。 */
+        List<Rect> occupiedRects(Set<String> excludeNodeIds) {
+            List<Rect> rects = new ArrayList<>();
+            for (Map.Entry<String, Map<String, Object>> entry : nodesById.entrySet()) {
+                if (excludeNodeIds != null && excludeNodeIds.contains(entry.getKey())) continue;
+                double[] a = nodeAnchor(entry.getValue());
+                rects.add(new Rect(a[0], a[1], a[0] + a[2], a[1] + a[3]));
+            }
+            return rects;
+        }
+
+        /** 在指定 X 区间 [minX, maxX] 内从 preferredY 向下查找完全无重叠的空闲起始 Y。 */
+        double findClearStartY(
+                double minX, double maxX, double preferredY, double height, double gap,
+                Set<String> excludeNodeIds, List<Rect> extraOccupied) {
+            List<Rect> occupied = occupiedRects(excludeNodeIds);
+            if (extraOccupied != null && !extraOccupied.isEmpty()) {
+                occupied.addAll(extraOccupied);
+            }
+            double candidateY = preferredY;
+            for (int iter = 0; iter < 500; iter++) {
+                Rect candidate = new Rect(minX, candidateY, maxX, candidateY + height);
+                double nextY = candidateY;
+                boolean collided = false;
+                for (Rect r : occupied) {
+                    if (candidate.intersects(r, gap)) {
+                        collided = true;
+                        nextY = Math.max(nextY, r.maxY() + gap);
+                    }
+                }
+                if (!collided) return candidateY;
+                candidateY = Math.max(candidateY + 1, nextY);
+            }
+            return candidateY;
+        }
+
+        /** 在指定 Y 区间 [minY, maxY] 内从 preferredX 向右查找完全无重叠的空闲起始 X。 */
+        double findClearStartX(
+                double preferredX, double width, double minY, double maxY, double gap,
+                Set<String> excludeNodeIds, List<Rect> extraOccupied) {
+            List<Rect> occupied = occupiedRects(excludeNodeIds);
+            if (extraOccupied != null && !extraOccupied.isEmpty()) {
+                occupied.addAll(extraOccupied);
+            }
+            double candidateX = preferredX;
+            for (int iter = 0; iter < 500; iter++) {
+                Rect candidate = new Rect(candidateX, minY, candidateX + width, maxY);
+                double nextX = candidateX;
+                boolean collided = false;
+                for (Rect r : occupied) {
+                    if (candidate.intersects(r, gap)) {
+                        collided = true;
+                        nextX = Math.max(nextX, r.maxX() + gap);
+                    }
+                }
+                if (!collided) return candidateX;
+                candidateX = Math.max(candidateX + 1, nextX);
+            }
+            return candidateX;
+        }
     }
 
     /** 单个资产分类（人物/场景/道具）背景板分区状态。 */
@@ -2507,6 +2638,7 @@ public class CanvasScriptCreationService {
         final Set<String> countedReusedAssetIds = new LinkedHashSet<>();
         final List<Map<String, Object>> assetNodeSummary = new ArrayList<>();
         final List<Map<String, Object>> videoNodeSummary = new ArrayList<>();
+        final List<ExistingCanvasIndex.Rect> placedRects = new ArrayList<>();
         final Map<String, Map<String, Object>> stepsById = new LinkedHashMap<>();
 
         OmnipotentRunState(String progressBatchId, double epBaseX, double treeStartY,
@@ -2531,7 +2663,9 @@ public class CanvasScriptCreationService {
                 }
             }
             Map<String, Map<String, Object>> existingBoards = index.findExistingAssetBoardsByKind();
-            double maxBottom = assetStripBottomY;
+            double upperThresholdY = treeStartY - ASSET_STRIP_GAP_Y / 2.0;
+            double upperMaxBottom = assetStripBottomY;
+            boolean hasUpperZone = false;
             for (Map.Entry<String, Map<String, Object>> entry : existingBoards.entrySet()) {
                 Map<String, Object> board = entry.getValue();
                 double[] ba = nodeAnchor(board);
@@ -2545,11 +2679,15 @@ public class CanvasScriptCreationService {
                 zone.cols = ASSET_ZONE_COLS;
                 zone.memberNodeIds.addAll(readStringList(board.get("memberNodeIds")));
                 assetZones.put(entry.getKey(), zone);
-                maxBottom = Math.max(maxBottom, zone.bottomY);
+                // 仅对齐确实位于树形上方资产带的背景板，防止旧版放在下方的背景板把新资产带拖进视频区。
+                if (zone.bottomY <= upperThresholdY) {
+                    upperMaxBottom = hasUpperZone ? Math.max(upperMaxBottom, zone.bottomY) : zone.bottomY;
+                    hasUpperZone = true;
+                }
                 hasPreloadedZones = true;
             }
-            if (hasPreloadedZones) {
-                assetStripBottomY = maxBottom;
+            if (hasUpperZone) {
+                assetStripBottomY = upperMaxBottom;
             }
         }
 

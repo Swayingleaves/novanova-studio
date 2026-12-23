@@ -245,6 +245,31 @@ class CanvasScriptCreationServiceTest {
         Assertions.assertTrue(instruction.contains("画面纯净无字幕、无文字、无水印"));
     }
 
+    @Test
+    void shouldAvoidOverlapWhenExistingAssetBoardOccupiesRightOfScriptNode() {
+        Map<String, Object> scriptNode = node("script-1", "script", "《岁华老酱坊》", Map.of(), 0, 0, 760, 460);
+        // 模拟旧版放在右侧下方的巨大人物资产背景板（y = 0..3300）
+        Map<String, Object> bigCharBoard = bgNode("bg-char", "人物资产", List.of(), 900, 0, 1820, 3300);
+        // 模拟位于上方资产带的已有背景板（y = -600..-160）
+        Map<String, Object> upperSceneBoard = bgNode("bg-scene", "场景资产", List.of(), 900, -600, 1820, 440);
+
+        Map<String, Object> snapshot = Map.of(
+                "nodes", List.of(scriptNode, bigCharBoard, upperSceneBoard),
+                "connections", List.of());
+        CanvasScriptCreationService.ExistingCanvasIndex index =
+                CanvasScriptCreationService.ExistingCanvasIndex.fromSnapshot(snapshot);
+
+        // 分集树块必须自动避让到巨大人物资产背景板下方（3300 + 140 = 3440）
+        double clearY = index.findClearStartY(900, 3800, 0, 1600, 140,
+                java.util.Set.of("script-1"), List.of());
+        Assertions.assertEquals(3440.0, clearY);
+
+        // 上方资产带新建板必须自动避让到已有场景资产背景板右侧（900 + 1820 + 96 = 2816）
+        double clearX = index.findClearStartX(900, 1000, -600, -160, 96,
+                java.util.Set.of(), List.of());
+        Assertions.assertEquals(2816.0, clearX);
+    }
+
     private static Map<String, Object> node(String id, String kind, String title, Map<String, Object> content,
                                             double x, double y, double w, double h) {
         Map<String, Object> m = new LinkedHashMap<>();
