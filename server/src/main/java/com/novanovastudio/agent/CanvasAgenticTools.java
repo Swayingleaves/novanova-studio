@@ -116,7 +116,9 @@ public class CanvasAgenticTools {
                     }
                     String textModel = context.request() == null || context.request().creationSettings() == null
                             ? null : context.request().creationSettings().textModel();
-                    return scriptCreationService.parseScriptNodeStructure(context.userId(), context.requestId(), matched.getFirst(), textModel)
+                    return scriptCreationService.parseScriptNodeStructure(
+                                    context.userId(), context.requestId(), matched.getFirst(),
+                                    context.rawCanvasSnapshot(), textModel)
                             .map(data -> okResult(callId, "canvas_parse_script_structure", data))
                             .onErrorResume(err -> Mono.just(errResult(callId, "canvas_parse_script_structure", err.getMessage())));
                 }));
@@ -125,7 +127,7 @@ public class CanvasAgenticTools {
                 "canvas_run_omnipotent_script_creation",
                 "执行画布剧本「全能创作」全流程：复用漫剧底层分镜与提示词合成引擎，"
                         + "依次在画布创建「分集文本节点 → 场次文本节点 → 场次分镜规划文本节点 → 去重角色/场景/道具待生图节点 + 分镜视频节点（写入最终提示词）」，"
-                        + "并严格按 @图片1/@图片2 顺序完成连线。资产图片和视频节点均保持待生成（idle）状态，绝不自动扣费生图或生视频。",
+                        + "并严格按 @图片1/@图片2 顺序完成连线。会自动识别并复用画布上已存在的分集、场次、分镜规划、视频与资产图节点，避免重复创建。资产图片和视频节点均保持待生成（idle）状态，绝不自动扣费生图或生视频。",
                 schema(Map.of(
                         "node_id", prop("string", "源剧本或文本节点 ID"),
                         "episode_numbers", arrayProp("目标集号列表（从 1 起），留空表示全部集数", prop("integer", "集号")),
@@ -156,7 +158,7 @@ public class CanvasAgenticTools {
                             ? null : context.request().creationSettings().textModel();
                     return scriptCreationService.runOmnipotentCreation(
                                     context.userId(), context.sessionId(), context.requestId(),
-                                    matched.getFirst(), epNums, str(args.get("aspect_ratio")),
+                                    matched.getFirst(), context.rawCanvasSnapshot(), epNums, str(args.get("aspect_ratio")),
                                     str(args.get("visual_style")), shotDuration, textModel,
                                     context::updateCanvasSnapshot)
                             .map(data -> okResult(callId, "canvas_run_omnipotent_script_creation", data))
@@ -170,7 +172,7 @@ public class CanvasAgenticTools {
                         "node_id", prop("string", "源剧本或文本节点 ID"),
                         "asset_kinds", arrayProp("资产类别列表：character / scene / prop", prop("string", "类别")),
                         "visual_style", prop("string", "整体视觉风格描述，可选"),
-                        "size", prop("string", "资产图比例，如 3:4、16:9、1:1，可选")),
+                        "size", prop("string", "资产图比例，默认 16:9，可选 16:9、9:16、3:4、1:1")),
                         List.of("node_id", "asset_kinds")),
                 (callId, args) -> {
                     if (scriptCreationService == null) {
@@ -185,7 +187,7 @@ public class CanvasAgenticTools {
                             ? null : context.request().creationSettings().textModel();
                     return scriptCreationService.prepareScriptAssetNodes(
                                     context.userId(), context.sessionId(), context.requestId(),
-                                    matched.getFirst(), strList(args.get("asset_kinds")),
+                                    matched.getFirst(), context.rawCanvasSnapshot(), strList(args.get("asset_kinds")),
                                     str(args.get("visual_style")), str(args.get("size")),
                                     textModel, context::updateCanvasSnapshot)
                             .map(data -> okResult(callId, "canvas_prepare_script_asset_nodes", data))

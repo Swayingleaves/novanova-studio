@@ -668,10 +668,12 @@ function CanvasWorkspacePage() {
         setPreviewAsset(null);
         setOpenedAssetCardNodeId(null);
         agentTaskCreatedNodeIdsRef.current = [];
+        agentTaskPreservedNodeIdsRef.current = [];
     }, [projectId]);
     const { start: startGenerationRequest, finish: finishGenerationRequest, stopByRunningId: stopRegisteredGenerationRequests, listTargetNodeIds: listGenerationTargetNodeIds, isRunning: isGenerationRunning } = useCanvasGenerationRequests();
 
     const agentTaskCreatedNodeIdsRef = useRef<string[]>([]);
+    const agentTaskPreservedNodeIdsRef = useRef<string[]>([]);
     const nodesRef = useRef(nodes);
     const connectionsRef = useRef(connections);
     const selectedNodeIdsRef = useRef(selectedNodeIds);
@@ -1683,19 +1685,23 @@ function CanvasWorkspacePage() {
 
     const finalizeAgentTaskNodesLayout = useCallback(() => {
         const createdIds = agentTaskCreatedNodeIdsRef.current;
-        if (!createdIds.length) return;
+        const preservedIds = agentTaskPreservedNodeIdsRef.current;
+        if (!createdIds.length && !preservedIds.length) return;
         agentTaskCreatedNodeIdsRef.current = [];
+        agentTaskPreservedNodeIdsRef.current = [];
         const currentNodes = nodesRef.current;
         const existingIds = new Set(currentNodes.map((node) => node.id));
         const aliveCreatedIds = createdIds.filter((id) => existingIds.has(id));
-        if (!aliveCreatedIds.length) return;
-        const arranged = arrangeCanvasAgentTaskNodes(currentNodes, aliveCreatedIds);
+        const alivePreservedIds = preservedIds.filter((id) => existingIds.has(id));
+        const allFocusIds = Array.from(new Set([...aliveCreatedIds, ...alivePreservedIds]));
+        if (!allFocusIds.length) return;
+        const arranged = aliveCreatedIds.length ? arrangeCanvasAgentTaskNodes(currentNodes, aliveCreatedIds) : currentNodes;
         if (arranged !== currentNodes) {
-            requestFocusNodes(aliveCreatedIds);
+            requestFocusNodes(allFocusIds);
             nodesRef.current = arranged;
             setNodes(arranged);
         } else {
-            focusCanvasNodes(aliveCreatedIds);
+            focusCanvasNodes(allFocusIds);
         }
     }, [focusCanvasNodes, requestFocusNodes]);
 
@@ -1708,8 +1714,19 @@ function CanvasWorkspacePage() {
             safeOps.forEach((operation) => (operation.type === "run_generation" ? generationOps : stateOps).push(operation));
             const next = applyCanvasAgentOps(before, stateOps);
             const beforeNodeIds = new Set(before.nodes.map((node) => node.id));
+            const batchPreservesLayout = stateOps.some((op) => op.type === "add_node" && op.preserveLayout === true);
+            const preservedAddIds = new Set(
+                stateOps
+                    .filter((op) => op.type === "add_node" && (op.preserveLayout === true || op.nodeType === "background") && op.id)
+                    .map((op) => op.id as string),
+            );
             next.nodes.forEach((node) => {
-                if (!beforeNodeIds.has(node.id) && !agentTaskCreatedNodeIdsRef.current.includes(node.id)) {
+                if (beforeNodeIds.has(node.id)) return;
+                if (batchPreservesLayout || preservedAddIds.has(node.id) || isBackgroundNode(node)) {
+                    if (!agentTaskPreservedNodeIdsRef.current.includes(node.id)) {
+                        agentTaskPreservedNodeIdsRef.current.push(node.id);
+                    }
+                } else if (!agentTaskCreatedNodeIdsRef.current.includes(node.id)) {
                     agentTaskCreatedNodeIdsRef.current.push(node.id);
                 }
             });
@@ -4710,6 +4727,7 @@ function CanvasWorkspacePage() {
             setQuestionSubmitting(false);
             resetTextStream(false);
             agentTaskCreatedNodeIdsRef.current = [];
+            agentTaskPreservedNodeIdsRef.current = [];
             const sessionId = activeAgentSessionIdRef.current;
             if (sessionId) terminateActivePlan(sessionId, "canceled");
             activePlanMessageIdRef.current = null;
@@ -4804,6 +4822,7 @@ function CanvasWorkspacePage() {
             resetThinkings();
             setQuestionSubmitting(false);
             agentTaskCreatedNodeIdsRef.current = [];
+            agentTaskPreservedNodeIdsRef.current = [];
             const sessionId = activeAgentSessionIdRef.current;
             const messageId = activeAgentAssistantMessageIdRef.current;
             resetTextStream(false);
@@ -5234,6 +5253,7 @@ function CanvasWorkspacePage() {
 
             try {
                 agentTaskCreatedNodeIdsRef.current = [];
+                agentTaskPreservedNodeIdsRef.current = [];
                 const reconciledVideo = reconcileVideoSettingsForModel(canvasEffectiveConfig, resolvedCanvasVideoModel);
                 const effectiveVideoMode = reconciledVideo.videoGenerationMode || config.videoGenerationMode;
                 const effectiveVideoResolution = reconciledVideo.vquality || config.vquality || "720p";
@@ -5465,6 +5485,7 @@ function CanvasWorkspacePage() {
             }
             try {
                 agentTaskCreatedNodeIdsRef.current = [];
+                agentTaskPreservedNodeIdsRef.current = [];
                 const submitted = await sendAgentMessage(
                     effectivePrompt,
                     [],

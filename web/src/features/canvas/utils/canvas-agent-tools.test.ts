@@ -354,3 +354,82 @@ test("图片生成工具携带 referenceNodeIds 时先连线参考节点再触�
     });
     assert.equal(execution.ops[2]?.nodeId, "image-fixed-ref");
 });
+
+test("canvas_apply_ops 透传 preserveLayout 并保留 background 节点与精确坐标", () => {
+    const execution = resolveCanvasAgentTool("canvas_apply_ops", {
+        preserveLayout: true,
+        ops: [
+            {
+                type: "add_node",
+                id: "bg-char",
+                nodeType: "background",
+                title: "人物资产",
+                x: 800,
+                y: -600,
+                width: 800,
+                height: 472,
+                attributes: {
+                    backgroundColor: "color-mix(in srgb, var(--studio-info) 12%, var(--studio-surface-raised))",
+                    memberNodeIds: ["img-1"],
+                },
+            },
+            {
+                type: "add_node",
+                id: "img-1",
+                nodeType: "image",
+                title: "【角色】苏以晴",
+                x: 844,
+                y: -512,
+                width: 340,
+                height: 340,
+                attributes: { prompt: "角色设定图", size: "3:4", status: "idle" },
+            },
+        ],
+    });
+
+    assert.ok(execution);
+    assert.equal(execution.result.ok, true);
+    assert.equal(execution.ops.length, 2);
+    assert.equal(execution.ops[0]?.preserveLayout, true);
+    assert.equal(execution.ops[1]?.preserveLayout, true);
+
+    const positioned = positionCanvasAgentAddNodeOps(execution.ops, { x: 0, y: 0 });
+    assert.equal(positioned.length, 2);
+    assert.equal(positioned[0]?.nodeType, "background");
+
+    const initialSnapshot = {
+        projectId: "proj-1",
+        title: "测试画布",
+        nodes: [],
+        connections: [],
+        selectedNodeIds: [],
+        viewport: { x: 0, y: 0, k: 1 },
+    };
+    const next = applyCanvasAgentOps(initialSnapshot, positioned);
+    const board = next.nodes.find((node) => node.id === "bg-char");
+    const member = next.nodes.find((node) => node.id === "img-1");
+
+    assert.ok(board && board.kind === "background");
+    assert.deepEqual(board.frame.position, { x: 800, y: -600 });
+    assert.equal(board.frame.width, 800);
+    assert.equal(board.frame.height, 472);
+    assert.deepEqual(board.memberNodeIds, ["img-1"]);
+    assert.equal(board.backgroundColor, "color-mix(in srgb, var(--studio-info) 12%, var(--studio-surface-raised))");
+
+    assert.ok(member && member.kind === "image");
+    assert.deepEqual(member.frame.position, { x: 844, y: -512 });
+
+    const expanded = applyCanvasAgentOps(next, [
+        {
+            type: "update_node",
+            id: "bg-char",
+            patch: { position: { x: 800, y: -1004 }, height: 876 },
+            attributes: { memberNodeIds: ["img-1", "img-2"] },
+        },
+    ]);
+    const updatedBoard = expanded.nodes.find((node) => node.id === "bg-char");
+    assert.ok(updatedBoard && updatedBoard.kind === "background");
+    assert.deepEqual(updatedBoard.frame.position, { x: 800, y: -1004 });
+    assert.equal(updatedBoard.frame.height, 876);
+    assert.deepEqual(updatedBoard.memberNodeIds, ["img-1", "img-2"]);
+});

@@ -175,6 +175,8 @@ export type CanvasNodeAttributes = {
     storyboardAssets?: CanvasStoryboardAsset[];
     videoCompositionInputVideoNodeIds?: string[];
     videoCompositionResultVideoNodeId?: string;
+    backgroundColor?: string;
+    memberNodeIds?: string[];
 };
 
 export function isImageNode(node: CanvasNode): node is CanvasImageNode {
@@ -439,7 +441,10 @@ export function applyCanvasNodeAttributes(node: CanvasNode, attributes?: CanvasN
             resultVideoNodeId: attributes.videoCompositionResultVideoNodeId,
         });
     }
-    if (isBackgroundNode(framed)) return framed;
+    if (isBackgroundNode(framed)) {
+        const withColor = attributes.backgroundColor ? updateCanvasBackgroundColor(framed, attributes.backgroundColor) : framed;
+        return attributes.memberNodeIds ? updateCanvasBackgroundMembers(withColor, attributes.memberNodeIds) : withColor;
+    }
     if (isAssetCardNode(framed)) return framed;
     if (isScriptNode(framed)) return framed;
     const withContent = updateVideoNodeContent(framed, {

@@ -34,6 +34,8 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -103,49 +105,81 @@ public class CanvasScriptCreationService {
     /** 默认单镜头时长。 */
     private static final int DEFAULT_SHOT_DURATION = 5;
 
-    /** 布局常量（资产区 3 列网格、视频按场次每行 4 个网格排布）。 */
+    /** 布局常量：树形每列最多 4 个节点（超过 4 个自动 4×2 换列），三类资产独立背景板分区。 */
+    private static final int MAX_VERTICAL_ITEMS = 4;
     private static final double COL_GAP = 140;
     private static final double ROW_GAP = 72;
+    private static final double SCENE_COL_GAP_X = 180;
+    private static final double EPISODE_COL_GAP_X = 220;
     private static final double EPISODE_W = 420;
     private static final double EPISODE_H = 300;
+    private static final double EPISODE_ROW_GAP = 140;
     private static final double SCENE_W = 460;
     private static final double SCENE_H = 340;
+    private static final double SCENE_ROW_GAP = 96;
     private static final double BOARD_W = 540;
     private static final double BOARD_H = 440;
-    private static final double ASSET_W = 360;
-    private static final double ASSET_H = 360;
-    private static final double ASSET_GAP_X = 48;
-    private static final double ASSET_GAP_Y = 56;
-    private static final int ASSET_COLS = 3;
-    private static final double VIDEO_W = 520;
-    private static final double VIDEO_H = 340;
+    private static final double ASSET_W = 400;
+    private static final double ASSET_H = 225;
+    private static final double ASSET_GAP_X = 44;
+    private static final double ASSET_GAP_Y = 64;
+    private static final int ASSET_ZONE_COLS = 4;
+    private static final double BOARD_PAD_X = 44;
+    private static final double BOARD_PAD_TOP = 88;
+    private static final double BOARD_PAD_BOTTOM = 44;
+    private static final double ASSET_ZONE_GAP_X = 96;
+    private static final double ASSET_STRIP_GAP_Y = 160;
+    private static final List<String> ASSET_ZONE_ORDER = List.of("character", "scene", "prop");
+    private static final double VIDEO_W = 500;
+    private static final double VIDEO_H = 320;
     private static final double VIDEO_GAP_X = 48;
-    private static final int VIDEO_COLS = 4;
+    private static final double VIDEO_GAP_Y = 64;
     private static final int DEFAULT_COMPOSE_CONCURRENCY = 4;
+
+    /** 识别分集标题中的集号（如「第1集 · 《滚烫的酱粑》」）。 */
+    private static final Pattern EPISODE_TITLE_NUM_PATTERN = Pattern.compile("^第\\s*(\\d+)\\s*集(?:[\\s·:：—\\-]|$)(.*)$");
+
+    /** 识别场次标题或正文首部的场次编号（如「场1 · ...」「1-1 · ...」）。 */
+    private static final Pattern SCENE_CODE_PATTERN = Pattern.compile("^(?:##\\s*)?(场\\s*\\d+|\\d+\\s*-\\s*\\d+)(?:[\\s·:：—\\-]|$)(.*)$");
+
+    /** 识别资产图片节点标题（如「【角色】陈建国」）。 */
+    private static final Pattern ASSET_NODE_TITLE_PATTERN = Pattern.compile("^【(角色|人物|场景|道具)】\\s*(.+)$");
 
     /**
      * 解析画布剧本或文本节点的结构（分集、场次、角色/场景/道具资产），必要时调用模型补全。
+     * <p>
+     * 当目标节点本身就是画布上已生成的分集或场次文本节点时，优先从画布上下游连线读取已有场次与原剧本设定，
+     * 并统计画布已完成进度，避免重复调用大模型拆解或重复创建节点。
      *
      * @param userId 当前用户 ID
      * @param requestId 请求标识
      * @param sourceNode 画布源节点
+     * @param canvasSnapshot 当前画布完整快照（可为空）
      * @param selectedTextModel 文本模型 ID，可为空
-     * @return 供 Agent 判断是否需要让用户选集的结构摘要
+     * @return 供 Agent 判断是否需要选集及了解已完成进度的结构摘要
      */
     public Mono<Map<String, Object>> parseScriptNodeStructure(
             Long userId,
             String requestId,
             Map<String, Object> sourceNode,
+            Map<String, Object> canvasSnapshot,
             String selectedTextModel) {
-        return resolveStructuredScript(userId, requestId, sourceNode, selectedTextModel)
+        String sourceNodeId = str(sourceNode.get("id"));
+        ExistingCanvasIndex index = ExistingCanvasIndex.fromSnapshot(canvasSnapshot);
+        String nodeRole = index.detectSourceRole(sourceNode);
+        return resolveStructuredScript(userId, requestId, sourceNode, index, nodeRole, selectedTextModel)
                 .map(parsed -> {
                     Map<String, Object> result = new LinkedHashMap<>();
-                    result.put("sourceNodeId", str(sourceNode.get("id")));
+                    result.put("sourceNodeId", sourceNodeId);
+                    result.put("nodeRole", nodeRole);
                     result.put("title", parsed.title());
                     result.put("episodeCount", parsed.episodes().size());
                     int sceneCount = parsed.episodes().stream().mapToInt(ep -> ep.scenes().size()).sum();
                     result.put("sceneCount", sceneCount);
-                    result.put("needsEpisodeSelection", parsed.episodes().size() > 1);
+                    boolean needsSelection = !"episode".equals(nodeRole)
+                            && !"scene".equals(nodeRole)
+                            && parsed.episodes().size() > 1;
+                    result.put("needsEpisodeSelection", needsSelection);
                     List<Map<String, Object>> epList = new ArrayList<>();
                     for (ScriptEpisodeMeta ep : parsed.episodes()) {
                         Map<String, Object> row = new LinkedHashMap<>();
@@ -166,6 +200,7 @@ public class CanvasScriptCreationService {
                     result.put("assetCounts", assetCounts);
                     result.put("assets", parsed.assets().stream().map(a -> Map.of(
                             "kind", a.kind(), "name", a.name(), "description", truncate(a.description(), 120))).toList());
+                    result.put("existingCanvasProgress", computeExistingProgress(parsed, sourceNodeId, nodeRole, index));
                     return result;
                 });
     }
@@ -173,6 +208,7 @@ public class CanvasScriptCreationService {
     /**
      * 执行「全能创作」全流程：分集文本节点 → 场次文本节点 → 场次分镜规划文本节点 → 去重资产图片节点 + 分镜视频节点及连线。
      * <p>
+     * 会自动检测并复用画布上已存在的分集、场次、分镜规划、视频与资产图节点，避免重复创建；
      * 资产图片节点与视频节点均以待生成（idle）状态创建，不自动触发收费生图或生视频。
      */
     public Mono<Map<String, Object>> runOmnipotentCreation(
@@ -180,6 +216,7 @@ public class CanvasScriptCreationService {
             String sessionId,
             String requestId,
             Map<String, Object> sourceNode,
+            Map<String, Object> canvasSnapshot,
             List<Integer> targetEpisodeNumbers,
             String aspectRatio,
             String visualStyle,
@@ -191,23 +228,34 @@ public class CanvasScriptCreationService {
         String effectiveStyle = StringUtils.hasText(visualStyle) ? visualStyle.trim() : DEFAULT_VISUAL_STYLE;
         int effectiveShotDuration = shotDurationSeconds != null && shotDurationSeconds >= 2 && shotDurationSeconds <= 15
                 ? shotDurationSeconds : DEFAULT_SHOT_DURATION;
+        ExistingCanvasIndex index = ExistingCanvasIndex.fromSnapshot(canvasSnapshot);
+        String nodeRole = index.detectSourceRole(sourceNode);
 
-        return resolveStructuredScript(userId, requestId, sourceNode, selectedTextModel)
-                .flatMap(parsed -> resolveEffectiveModelId(selectedTextModel)
-                        .flatMap(modelId -> executeOmnipotentPhases(
-                                userId, sessionId, sourceNode, sourceNodeId, parsed,
-                                targetEpisodeNumbers, effectiveAspectRatio, effectiveStyle,
-                                effectiveShotDuration, modelId, onSnapshotUpdated)));
+        return resolveStructuredScript(userId, requestId, sourceNode, index, nodeRole, selectedTextModel)
+                .flatMap(parsed -> {
+                    if (areAllTargetScenesCompleted(parsed, targetEpisodeNumbers, sourceNodeId, nodeRole, index)) {
+                        return Mono.just(buildAlreadyCompletedResult(
+                                parsed, sourceNodeId, nodeRole, index,
+                                targetEpisodeNumbers, effectiveAspectRatio, effectiveStyle));
+                    }
+                    return resolveEffectiveModelId(selectedTextModel)
+                            .flatMap(modelId -> executeOmnipotentPhases(
+                                    userId, sessionId, sourceNode, sourceNodeId, index, nodeRole, parsed,
+                                    targetEpisodeNumbers, effectiveAspectRatio, effectiveStyle,
+                                    effectiveShotDuration, modelId, onSnapshotUpdated));
+                });
     }
 
     /**
      * 为剧本或文本节点单独抽取指定类别（角色/场景/道具）资产，在画布创建待生图图片节点并连线。
+     * 已存在同类同名资产图片节点时直接复用并补齐缺失连线，不重复创建。
      */
     public Mono<Map<String, Object>> prepareScriptAssetNodes(
             Long userId,
             String sessionId,
             String requestId,
             Map<String, Object> sourceNode,
+            Map<String, Object> canvasSnapshot,
             List<String> assetKinds,
             String visualStyle,
             String size,
@@ -216,8 +264,10 @@ public class CanvasScriptCreationService {
         String sourceNodeId = str(sourceNode.get("id"));
         String effectiveStyle = StringUtils.hasText(visualStyle) ? visualStyle.trim() : DEFAULT_VISUAL_STYLE;
         Set<String> kindFilter = normalizeKindFilter(assetKinds);
+        ExistingCanvasIndex index = ExistingCanvasIndex.fromSnapshot(canvasSnapshot);
+        String nodeRole = index.detectSourceRole(sourceNode);
 
-        return resolveStructuredScript(userId, requestId, sourceNode, selectedTextModel)
+        return resolveStructuredScript(userId, requestId, sourceNode, index, nodeRole, selectedTextModel)
                 .flatMap(parsed -> {
                     List<ScriptAssetMeta> filtered = parsed.assets().stream()
                             .filter(a -> kindFilter.contains(a.kind()))
@@ -225,60 +275,149 @@ public class CanvasScriptCreationService {
                     if (filtered.isEmpty()) {
                         return Mono.just(Map.<String, Object>of(
                                 "createdCount", 0,
+                                "reusedCount", 0,
                                 "message", "未从当前节点中识别出指定类别的资产设定",
                                 "assetImageNodes", List.of()));
                     }
+                    Map<String, Map<String, Object>> existingAssets = index.findExistingAssetNodesByKey();
+                    Map<String, Map<String, Object>> existingBoards = index.findExistingAssetBoardsByKind();
                     double[] anchor = nodeAnchor(sourceNode);
-                    double startX = anchor[0] + anchor[2] + COL_GAP;
+                    double zoneX = anchor[0] + anchor[2] + COL_GAP;
                     double startY = anchor[1];
-                    int cols = Math.min(3, Math.max(1, (int) Math.ceil(Math.sqrt(filtered.size()))));
-
-                    List<Map<String, Object>> ops = new ArrayList<>();
-                    List<Map<String, Object>> createdList = new ArrayList<>();
-                    for (int i = 0; i < filtered.size(); i++) {
-                        ScriptAssetMeta asset = filtered.get(i);
-                        String nodeId = "image-" + shortUuid();
-                        String title = assetNodeTitle(asset.kind(), asset.name());
-                        String effectiveSize = StringUtils.hasText(size) ? size.trim() : defaultAssetSize(asset.kind());
-                        String prompt = renderAssetPromptSafe(asset.kind(), asset.name(), asset.description(), effectiveStyle);
-                        int col = i % cols;
-                        int row = i / cols;
-                        Map<String, Object> addOp = new LinkedHashMap<>();
-                        addOp.put("type", "add_node");
-                        addOp.put("id", nodeId);
-                        addOp.put("nodeType", "image");
-                        addOp.put("title", title);
-                        addOp.put("x", startX + col * (ASSET_W + 64));
-                        addOp.put("y", startY + row * (ASSET_H + ROW_GAP));
-                        addOp.put("width", ASSET_W);
-                        addOp.put("height", ASSET_H);
-                        Map<String, Object> attrs = new LinkedHashMap<>();
-                        attrs.put("prompt", prompt);
-                        attrs.put("size", effectiveSize);
-                        attrs.put("status", "idle");
-                        addOp.put("attributes", attrs);
-                        ops.add(addOp);
-
-                        if (StringUtils.hasText(sourceNodeId)) {
-                            ops.add(Map.of(
-                                    "type", "connect_nodes",
-                                    "sourceNodeId", sourceNodeId,
-                                    "targetNodeId", nodeId));
-                        }
-                        Map<String, Object> rowMeta = new LinkedHashMap<>();
-                        rowMeta.put("nodeId", nodeId);
-                        rowMeta.put("kind", asset.kind());
-                        rowMeta.put("name", asset.name());
-                        rowMeta.put("title", title);
-                        rowMeta.put("size", effectiveSize);
-                        rowMeta.put("prompt", prompt);
-                        createdList.add(rowMeta);
+                    double maxExistingRightX = zoneX;
+                    for (Map<String, Object> b : existingBoards.values()) {
+                        double[] ba = nodeAnchor(b);
+                        maxExistingRightX = Math.max(maxExistingRightX, ba[0] + ba[2] + ASSET_ZONE_GAP_X);
                     }
+                    if (!existingBoards.isEmpty()) {
+                        zoneX = maxExistingRightX;
+                    }
+
+                    Map<String, List<ScriptAssetMeta>> newGrouped = new LinkedHashMap<>();
+                    for (String kind : ASSET_ZONE_ORDER) {
+                        newGrouped.put(kind, new ArrayList<>());
+                    }
+                    List<Map<String, Object>> ops = new ArrayList<>();
+                    List<Map<String, Object>> summaryList = new ArrayList<>();
+                    int reusedCount = 0;
+
+                    for (ScriptAssetMeta asset : filtered) {
+                        String key = asset.kind() + "\u0000" + asset.name().trim();
+                        Map<String, Object> existingNode = existingAssets.get(key);
+                        if (existingNode != null) {
+                            String existingId = str(existingNode.get("id"));
+                            if (StringUtils.hasText(sourceNodeId) && !index.hasConnection(sourceNodeId, existingId)) {
+                                ops.add(connectOp(sourceNodeId, existingId));
+                            }
+                            reusedCount++;
+                            Map<String, Object> rowMeta = new LinkedHashMap<>();
+                            rowMeta.put("nodeId", existingId);
+                            rowMeta.put("kind", asset.kind());
+                            rowMeta.put("name", asset.name());
+                            rowMeta.put("title", str(existingNode.get("title")));
+                            rowMeta.put("size", str(mapOf(existingNode.get("generation")).get("size")));
+                            rowMeta.put("reused", true);
+                            rowMeta.put("hasMedia", !isNodeMediaEmpty(existingNode));
+                            summaryList.add(rowMeta);
+                            continue;
+                        }
+                        newGrouped.computeIfAbsent(asset.kind(), k -> new ArrayList<>()).add(asset);
+                    }
+
+                    int createdCount = 0;
+                    for (String kind : ASSET_ZONE_ORDER) {
+                        List<ScriptAssetMeta> groupAssets = newGrouped.getOrDefault(kind, List.of());
+                        if (groupAssets.isEmpty()) {
+                            continue;
+                        }
+                        Map<String, Object> existingBoard = existingBoards.get(kind);
+                        boolean hasExistingBoard = existingBoard != null;
+                        double[] ebAnchor = hasExistingBoard ? nodeAnchor(existingBoard) : null;
+                        double currentZoneX = hasExistingBoard ? ebAnchor[0] : zoneX;
+                        int cols = hasExistingBoard
+                                ? Math.max(1, Math.min(ASSET_ZONE_COLS, Math.max(readStringList(existingBoard.get("memberNodeIds")).size(), groupAssets.size())))
+                                : Math.min(ASSET_ZONE_COLS, groupAssets.size());
+                        int rows = (int) Math.ceil(groupAssets.size() / (double) cols);
+                        double boardW = hasExistingBoard
+                                ? Math.max(ebAnchor[2], BOARD_PAD_X * 2 + cols * ASSET_W + (cols - 1) * ASSET_GAP_X)
+                                : BOARD_PAD_X * 2 + cols * ASSET_W + (cols - 1) * ASSET_GAP_X;
+                        double existingBottomY = hasExistingBoard ? ebAnchor[1] + ebAnchor[3] : 0;
+                        double existingTopY = hasExistingBoard ? ebAnchor[1] : startY;
+                        double addedBlockH = rows * ASSET_H + (rows - 1) * ASSET_GAP_Y;
+                        double boardY = hasExistingBoard ? existingTopY - addedBlockH - ASSET_GAP_Y : startY;
+                        double boardH = hasExistingBoard
+                                ? existingBottomY - boardY
+                                : BOARD_PAD_TOP + addedBlockH + BOARD_PAD_BOTTOM;
+                        String boardId = hasExistingBoard ? str(existingBoard.get("id")) : "bg-" + shortUuid();
+                        List<String> memberIds = hasExistingBoard
+                                ? new ArrayList<>(readStringList(existingBoard.get("memberNodeIds")))
+                                : new ArrayList<>();
+                        List<Map<String, Object>> assetOps = new ArrayList<>();
+                        List<Map<String, Object>> connectOps = new ArrayList<>();
+
+                        for (int i = 0; i < groupAssets.size(); i++) {
+                            ScriptAssetMeta asset = groupAssets.get(i);
+                            String nodeId = "image-" + shortUuid();
+                            memberIds.add(nodeId);
+                            String title = assetNodeTitle(asset.kind(), asset.name());
+                            String effectiveSize = StringUtils.hasText(size) ? size.trim() : defaultAssetSize(asset.kind());
+                            String prompt = renderAssetPromptSafe(asset.kind(), asset.name(), asset.description(), effectiveStyle);
+                            int col = i % cols;
+                            int row = i / cols;
+                            double ax = currentZoneX + BOARD_PAD_X + col * (ASSET_W + ASSET_GAP_X);
+                            double ay = hasExistingBoard
+                                    ? existingTopY + BOARD_PAD_TOP - (row + 1) * (ASSET_H + ASSET_GAP_Y)
+                                    : startY + BOARD_PAD_TOP + row * (ASSET_H + ASSET_GAP_Y);
+                            Map<String, Object> addOp = new LinkedHashMap<>();
+                            addOp.put("type", "add_node");
+                            addOp.put("id", nodeId);
+                            addOp.put("nodeType", "image");
+                            addOp.put("title", title);
+                            addOp.put("x", ax);
+                            addOp.put("y", ay);
+                            addOp.put("width", ASSET_W);
+                            addOp.put("height", ASSET_H);
+                            addOp.put("preserveLayout", true);
+                            Map<String, Object> attrs = new LinkedHashMap<>();
+                            attrs.put("prompt", prompt);
+                            attrs.put("size", effectiveSize);
+                            attrs.put("status", "idle");
+                            addOp.put("attributes", attrs);
+                            assetOps.add(addOp);
+
+                            if (StringUtils.hasText(sourceNodeId)) {
+                                connectOps.add(connectOp(sourceNodeId, nodeId));
+                            }
+                            Map<String, Object> rowMeta = new LinkedHashMap<>();
+                            rowMeta.put("nodeId", nodeId);
+                            rowMeta.put("kind", asset.kind());
+                            rowMeta.put("name", asset.name());
+                            rowMeta.put("title", title);
+                            rowMeta.put("size", effectiveSize);
+                            rowMeta.put("prompt", prompt);
+                            rowMeta.put("reused", false);
+                            summaryList.add(rowMeta);
+                            createdCount++;
+                        }
+
+                        if (hasExistingBoard) {
+                            ops.add(updateBackgroundNodeOp(boardId, currentZoneX, boardY, boardW, boardH, memberIds));
+                        } else {
+                            ops.add(addBackgroundNodeOp(boardId, assetZoneTitle(kind), assetZoneColor(kind),
+                                    currentZoneX, boardY, boardW, boardH, memberIds));
+                            zoneX += boardW + ASSET_ZONE_GAP_X;
+                        }
+                        ops.addAll(assetOps);
+                        ops.addAll(connectOps);
+                    }
+                    final int finalCreated = createdCount;
+                    final int finalReused = reusedCount;
                     return applyCanvasOps(userId, sessionId, ops, onSnapshotUpdated)
                             .map(ok -> {
                                 Map<String, Object> out = new LinkedHashMap<>();
-                                out.put("createdCount", createdList.size());
-                                out.put("assetImageNodes", createdList);
+                                out.put("createdCount", finalCreated);
+                                out.put("reusedCount", finalReused);
+                                out.put("assetImageNodes", summaryList);
                                 out.put("visualStyle", effectiveStyle);
                                 out.put("canvasApplied", ok);
                                 return out;
@@ -287,15 +426,18 @@ public class CanvasScriptCreationService {
     }
 
     /**
-     * 执行「全能创作」：按集增量完成「文本层级 → 并发拆镜 → 并发提示词合成 → 铺设分镜规划/去重资产图/分镜视频节点及连线」。
+     * 执行「全能创作」：按集增量完成「文本层级 → 并发拆镜 → 并发提示词合成 → 铺设分镜规划/分区资产背景板/树形 4×2 视频节点及连线」。
      * <p>
-     * 资产图节点采用 3 列网格并跨集复用，视频节点按场次每行最多 4 个横向排布，所有过程通过 toolBatch 实时推送进度。
+     * 资产节点按「人物资产 / 场景资产 / 道具资产」分到独立背景板分区并跨集与跨次复用；
+     * 下方镜场节点按从左到右树形竖排，同列超过 4 个自动换列形成 4×2 网格，所有过程通过 toolBatch 实时推送进度。
      */
     private Mono<Map<String, Object>> executeOmnipotentPhases(
             Long userId,
             String sessionId,
             Map<String, Object> sourceNode,
             String sourceNodeId,
+            ExistingCanvasIndex index,
+            String nodeRole,
             ParsedCanvasScript parsed,
             List<Integer> targetEpisodeNumbers,
             String aspectRatio,
@@ -303,22 +445,13 @@ public class CanvasScriptCreationService {
             int shotDuration,
             String textModelId,
             Consumer<Map<String, Object>> onSnapshotUpdated) {
-        Set<Integer> epFilter = targetEpisodeNumbers == null || targetEpisodeNumbers.isEmpty()
-                ? Set.of() : new LinkedHashSet<>(targetEpisodeNumbers);
-        List<ScriptEpisodeMeta> episodes = parsed.episodes().stream()
-                .filter(ep -> epFilter.isEmpty() || epFilter.contains(ep.episodeNumber()))
-                .toList();
-        if (episodes.isEmpty()) {
-            episodes = parsed.episodes();
-        }
-        final List<ScriptEpisodeMeta> targetEpisodes = episodes;
+        List<ScriptEpisodeMeta> targetEpisodes = selectTargetEpisodes(parsed, targetEpisodeNumbers);
         final double[] anchor = nodeAnchor(sourceNode);
-        final double epX = anchor[0] + anchor[2] + COL_GAP;
-        final double sceneX = epX + EPISODE_W + COL_GAP;
-        final double boardX = sceneX + SCENE_W + COL_GAP;
-        final double assetBaseX = boardX + BOARD_W + COL_GAP;
-        final double assetAreaWidth = ASSET_COLS * ASSET_W + (ASSET_COLS - 1) * ASSET_GAP_X;
-        final double videoBaseX = assetBaseX + assetAreaWidth + COL_GAP;
+        final double epBaseX = "episode".equals(nodeRole) || "scene".equals(nodeRole)
+                ? anchor[0]
+                : anchor[0] + anchor[2] + COL_GAP;
+        final double treeStartY = anchor[1];
+        double assetStripBottomY = anchor[1] - ASSET_STRIP_GAP_Y;
 
         final Map<String, String> scriptAssetDescriptions = new LinkedHashMap<>();
         for (ScriptAssetMeta meta : parsed.assets()) {
@@ -329,9 +462,11 @@ public class CanvasScriptCreationService {
 
         final OmnipotentRunState state = new OmnipotentRunState(
                 "omnipotent-" + shortUuid(),
-                anchor[1],
-                anchor[1],
+                epBaseX,
+                treeStartY,
+                assetStripBottomY,
                 targetEpisodes.size());
+        state.preloadExistingAssets(index);
         final int concurrency = resolveComposeConcurrency();
 
         emitProgress(userId, sessionId, state.progressBatchId, "running",
@@ -348,33 +483,42 @@ public class CanvasScriptCreationService {
                     int epIndex = indexed.getT1().intValue() + 1;
                     ScriptEpisodeMeta ep = indexed.getT2();
                     return processSingleEpisode(
-                            userId, sessionId, sourceNodeId, ep, epIndex, targetEpisodes.size(),
-                            epX, sceneX, boardX, assetBaseX, videoBaseX,
+                            userId, sessionId, sourceNode, sourceNodeId, index, nodeRole, ep, epIndex, targetEpisodes.size(),
                             aspectRatio, visualStyle, shotDuration, textModelId, concurrency,
                             scriptAssetDescriptions, state, onSnapshotUpdated);
                 })
                 .then(Mono.fromSupplier(() -> {
                     String status = state.canceled ? "canceled" : "done";
                     String summary = state.canceled
-                            ? String.format("已停止全能创作：已完成 %d/%d 集（%d 场 / %d 资产图 / %d 视频节点）",
-                                    state.completedEpisodes, state.totalEpisodes, state.totalScenes,
-                                    state.assetNodeSummary.size(), state.videoNodeSummary.size())
-                            : String.format("全能创作完成：%d 集 / %d 场 / %d 资产图 / %d 视频节点",
-                                    state.completedEpisodes, state.totalScenes,
-                                    state.assetNodeSummary.size(), state.videoNodeSummary.size());
+                            ? String.format("已停止全能创作：新增 %d 集/%d 场/%d 资产图/%d 视频，复用 %d 集/%d 场/%d 资产图/%d 视频",
+                                    state.createdEpisodes, state.createdScenes,
+                                    state.createdAssetNodes, state.createdVideoNodes,
+                                    state.reusedEpisodes, state.reusedScenes,
+                                    state.reusedAssetNodes, state.reusedVideoNodes)
+                            : String.format("全能创作完成：新增 %d 集/%d 场/%d 分镜/%d 资产图/%d 视频，复用 %d 集/%d 场/%d 分镜/%d 资产图/%d 视频",
+                                    state.createdEpisodes, state.createdScenes, state.createdStoryboardNodes,
+                                    state.createdAssetNodes, state.createdVideoNodes,
+                                    state.reusedEpisodes, state.reusedScenes, state.reusedStoryboardNodes,
+                                    state.reusedAssetNodes, state.reusedVideoNodes);
                     emitProgress(userId, sessionId, state.progressBatchId, state.canceled ? "error" : "done",
                             summary, state.snapshotSteps(summary, state.canceled ? "error" : "done"));
 
                     Map<String, Object> result = new LinkedHashMap<>();
                     result.put("title", parsed.title());
+                    result.put("nodeRole", nodeRole);
                     result.put("visualStyle", visualStyle);
                     result.put("aspectRatio", aspectRatio);
                     result.put("canceled", state.canceled);
-                    result.put("createdEpisodeCount", state.completedEpisodes);
-                    result.put("createdSceneCount", state.totalScenes);
-                    result.put("createdStoryboardNodeCount", state.totalStoryboardNodes);
-                    result.put("createdAssetImageNodeCount", state.assetNodeSummary.size());
-                    result.put("createdVideoNodeCount", state.videoNodeSummary.size());
+                    result.put("createdEpisodeCount", state.createdEpisodes);
+                    result.put("createdSceneCount", state.createdScenes);
+                    result.put("createdStoryboardNodeCount", state.createdStoryboardNodes);
+                    result.put("createdAssetImageNodeCount", state.createdAssetNodes);
+                    result.put("createdVideoNodeCount", state.createdVideoNodes);
+                    result.put("reusedEpisodeCount", state.reusedEpisodes);
+                    result.put("reusedSceneCount", state.reusedScenes);
+                    result.put("reusedStoryboardNodeCount", state.reusedStoryboardNodes);
+                    result.put("reusedAssetImageNodeCount", state.reusedAssetNodes);
+                    result.put("reusedVideoNodeCount", state.reusedVideoNodes);
                     result.put("assetImageNodes", List.copyOf(state.assetNodeSummary));
                     result.put("videoNodes", List.copyOf(state.videoNodeSummary));
                     result.put("chargedCredits", CreditAmounts.text(CreditAmounts.of(state.totalCredits)));
@@ -384,19 +528,17 @@ public class CanvasScriptCreationService {
                 }));
     }
 
-    /** 按集执行：先落盘文本层级，再并发拆镜与并发合成最终提示词，最后立刻将本集节点推到画布。 */
+    /** 按集执行：优先复用画布已有的分集、场次、分镜规划与视频节点，仅对缺失场次执行拆镜、合成提示词与画布写入。 */
     private Mono<Void> processSingleEpisode(
             Long userId,
             String sessionId,
+            Map<String, Object> sourceNode,
             String sourceNodeId,
+            ExistingCanvasIndex index,
+            String nodeRole,
             ScriptEpisodeMeta ep,
             int epIndex,
             int totalEpisodes,
-            double epX,
-            double sceneX,
-            double boardX,
-            double assetBaseX,
-            double videoBaseX,
             String aspectRatio,
             String visualStyle,
             int shotDuration,
@@ -409,50 +551,163 @@ public class CanvasScriptCreationService {
         List<ScriptSceneMeta> scenes = ep.scenes().isEmpty()
                 ? List.of(new ScriptSceneMeta(ep.episodeNumber() + "-1", ep.title(), "", "", "", List.of(), ep.rawContent()))
                 : ep.scenes();
-        double epStartY = state.episodeCursorY;
-        String epNodeId = "text-" + shortUuid();
+        boolean sceneEntryMode = "scene".equals(nodeRole);
+        boolean episodeEntryMode = "episode".equals(nodeRole);
+        Map<String, Object> existingEpNode = sceneEntryMode
+                ? null
+                : (episodeEntryMode ? sourceNode : index.findExistingEpisodeNode(sourceNodeId, ep.episodeNumber(), ep.title()));
+        boolean reusedEp = existingEpNode != null;
+        String epNodeId = sceneEntryMode ? null : (reusedEp ? str(existingEpNode.get("id")) : "text-" + shortUuid());
+
+        double epX = reusedEp ? nodeAnchor(existingEpNode)[0] : state.episodeColX;
+        double epStartY = reusedEp ? nodeAnchor(existingEpNode)[1] : state.episodeCursorY;
+        List<Map<String, Object>> existingSceneNodes = sceneEntryMode
+                ? List.of(sourceNode)
+                : (reusedEp ? index.findExistingSceneNodes(epNodeId) : List.of());
+
+        int sceneColCount = Math.max(1, (int) Math.ceil(scenes.size() / (double) MAX_VERTICAL_ITEMS));
+        double[] estColWidth = new double[sceneColCount];
+        double[] estColStartX = new double[sceneColCount];
+        double[] estColCursorY = new double[sceneColCount];
+        int[] estShotsList = new int[scenes.size()];
+        String[] sceneBodies = new String[scenes.size()];
+
+        // Phase 1：按估算镜头数预排 4 行竖向分列树形骨架（每列最多 4 场，超过 4 场自动 4×2 换列）。
+        for (int si = 0; si < scenes.size(); si++) {
+            ScriptSceneMeta scene = scenes.get(si);
+            String code = StringUtils.hasText(scene.sceneCode()) ? scene.sceneCode() : ep.episodeNumber() + "-" + (si + 1);
+            sceneBodies[si] = sceneEntryMode
+                    ? extractNodeText(sourceNode)
+                    : formatSceneNodeText(code, scene);
+            estShotsList[si] = estimateSceneShots(sceneBodies[si], shotDuration);
+            int scCol = si / MAX_VERTICAL_ITEMS;
+            estColWidth[scCol] = Math.max(estColWidth[scCol], computeSceneBlockWidth(estShotsList[si]));
+        }
+        double nextColX = sceneEntryMode ? epX : epX + EPISODE_W + COL_GAP;
+        for (int c = 0; c < sceneColCount; c++) {
+            estColStartX[c] = nextColX;
+            estColCursorY[c] = epStartY;
+            nextColX += estColWidth[c] + SCENE_COL_GAP_X;
+        }
 
         List<Map<String, Object>> phase1Ops = new ArrayList<>();
         List<ScenePlanSlot> sceneSlots = new ArrayList<>();
-        double sceneCursorY = epStartY;
+        Set<String> matchedSceneIds = new LinkedHashSet<>();
+        double estMaxBottomY = epStartY + EPISODE_H;
+        int createdScenesInEp = 0;
+        int reusedScenesInEp = 0;
 
-        // 预计算每场最小行高（按估计镜头数/4换行留出空间，后续按实际镜头数再精算行高）。
         for (int si = 0; si < scenes.size(); si++) {
             ScriptSceneMeta scene = scenes.get(si);
-            String sceneNodeId = "text-" + shortUuid();
             String code = StringUtils.hasText(scene.sceneCode()) ? scene.sceneCode() : ep.episodeNumber() + "-" + (si + 1);
             String sceneTitle = code + (StringUtils.hasText(scene.location()) ? " · " + scene.location()
                     : (StringUtils.hasText(scene.title()) ? " · " + scene.title() : ""));
-            String sceneBody = formatSceneNodeText(code, scene);
-            int estShots = estimateSceneShots(sceneBody, shotDuration);
-            double estRowH = computeSceneRowHeight(estShots);
-            phase1Ops.add(addTextNodeOp(sceneNodeId, sceneTitle, sceneBody, sceneX, sceneCursorY, SCENE_W, SCENE_H));
-            phase1Ops.add(connectOp(epNodeId, sceneNodeId));
-            sceneSlots.add(new ScenePlanSlot(ep, scene, code, sceneTitle, sceneNodeId, sceneCursorY, sceneBody));
-            sceneCursorY += estRowH + ROW_GAP;
-        }
-        double epBlockHeight = Math.max(EPISODE_H, sceneCursorY - ROW_GAP - epStartY);
-        double epY = epStartY + (epBlockHeight - EPISODE_H) / 2.0;
+            Map<String, Object> existingSceneNode = sceneEntryMode
+                    ? sourceNode
+                    : index.matchExistingSceneNode(existingSceneNodes, code, sceneTitle, matchedSceneIds);
+            boolean reusedScene = existingSceneNode != null;
+            String sceneNodeId = reusedScene ? str(existingSceneNode.get("id")) : "text-" + shortUuid();
+            if (reusedScene) {
+                matchedSceneIds.add(sceneNodeId);
+                reusedScenesInEp++;
+            } else {
+                createdScenesInEp++;
+            }
 
-        StringBuilder epText = new StringBuilder();
-        epText.append("# ").append(ep.title()).append("\n\n");
-        if (StringUtils.hasText(ep.summary())) {
-            epText.append("**剧情梗概**：").append(ep.summary().trim()).append("\n\n");
-        }
-        epText.append("包含场次：").append(scenes.size()).append(" 场");
+            Map<String, Object> existingBoard = reusedScene ? index.findExistingStoryboardBoard(sceneNodeId) : null;
+            String existingBoardId = existingBoard == null ? null : str(existingBoard.get("id"));
+            List<Map<String, Object>> existingVideos = existingBoardId == null
+                    ? List.of() : index.findExistingVideosForBoard(existingBoardId);
+            boolean alreadyCompleted = existingBoardId != null && !existingVideos.isEmpty();
 
-        phase1Ops.add(0, addTextNodeOp(epNodeId, "第" + ep.episodeNumber() + "集 · " + ep.title(),
-                epText.toString().trim(), epX, epY, EPISODE_W, EPISODE_H));
-        if (StringUtils.hasText(sourceNodeId)) {
-            phase1Ops.add(1, connectOp(sourceNodeId, epNodeId));
+            int scCol = si / MAX_VERTICAL_ITEMS;
+            double estRowH = computeSceneRowHeight(estShotsList[si]);
+            double sx = reusedScene ? nodeAnchor(existingSceneNode)[0] : estColStartX[scCol];
+            double sy = reusedScene ? nodeAnchor(existingSceneNode)[1] : estColCursorY[scCol] + (estRowH - SCENE_H) / 2.0;
+            String effectiveSceneBody = reusedScene && StringUtils.hasText(extractNodeText(existingSceneNode))
+                    ? extractNodeText(existingSceneNode)
+                    : sceneBodies[si];
+            String effectiveSceneTitle = reusedScene && StringUtils.hasText(str(existingSceneNode.get("title")))
+                    ? str(existingSceneNode.get("title"))
+                    : sceneTitle;
+
+            if (!reusedScene) {
+                phase1Ops.add(addTextNodeOp(sceneNodeId, effectiveSceneTitle, effectiveSceneBody, sx, sy, SCENE_W, SCENE_H));
+                if (StringUtils.hasText(epNodeId)) {
+                    phase1Ops.add(connectOp(epNodeId, sceneNodeId));
+                }
+            } else if (StringUtils.hasText(epNodeId) && !index.hasConnection(epNodeId, sceneNodeId)) {
+                phase1Ops.add(connectOp(epNodeId, sceneNodeId));
+            }
+            sceneSlots.add(new ScenePlanSlot(
+                    ep, scene, code, effectiveSceneTitle, sceneNodeId, sx, sy, effectiveSceneBody,
+                    reusedScene, existingBoardId, existingVideos.size(), alreadyCompleted));
+            estColCursorY[scCol] += estRowH + SCENE_ROW_GAP;
+            estMaxBottomY = Math.max(estMaxBottomY, estColCursorY[scCol] - SCENE_ROW_GAP);
+        }
+
+        double epBlockHeight = Math.max(EPISODE_H, estMaxBottomY - epStartY);
+        double epY = reusedEp ? nodeAnchor(existingEpNode)[1] : epStartY + (epBlockHeight - EPISODE_H) / 2.0;
+
+        if (!sceneEntryMode) {
+            if (!reusedEp) {
+                StringBuilder epText = new StringBuilder();
+                epText.append("# ").append(ep.title()).append("\n\n");
+                if (StringUtils.hasText(ep.summary())) {
+                    epText.append("**剧情梗概**：").append(ep.summary().trim()).append("\n\n");
+                }
+                epText.append("包含场次：").append(scenes.size()).append(" 场");
+                phase1Ops.add(0, addTextNodeOp(epNodeId, "第" + ep.episodeNumber() + "集 · " + ep.title(),
+                        epText.toString().trim(), epX, epY, EPISODE_W, EPISODE_H));
+                if (StringUtils.hasText(sourceNodeId)) {
+                    phase1Ops.add(1, connectOp(sourceNodeId, epNodeId));
+                }
+            } else if (!episodeEntryMode && StringUtils.hasText(sourceNodeId) && !index.hasConnection(sourceNodeId, epNodeId)) {
+                phase1Ops.add(0, connectOp(sourceNodeId, epNodeId));
+            }
+        }
+
+        final int epCreatedScenes = createdScenesInEp;
+        final int epReusedScenes = reusedScenesInEp;
+        if (!sceneEntryMode) {
+            if (reusedEp) state.reusedEpisodes++;
+            else state.createdEpisodes++;
+        }
+        state.createdScenes += epCreatedScenes;
+        state.reusedScenes += epReusedScenes;
+
+        List<ScenePlanSlot> pendingSlots = sceneSlots.stream().filter(s -> !s.alreadyCompleted()).toList();
+        for (ScenePlanSlot doneSlot : sceneSlots) {
+            if (doneSlot.alreadyCompleted()) {
+                state.reusedStoryboardNodes++;
+                state.reusedVideoNodes += doneSlot.existingVideoCount();
+            }
         }
 
         String stepPrefix = "ep-" + ep.episodeNumber();
-        emitProgress(userId, sessionId, state.progressBatchId, "running",
-                epLabel + " · 创建分集与 " + scenes.size() + " 个场次文本节点",
-                state.upsertStep(stepPrefix + "-text", epLabel + " 文本层级", "running"));
+        if (pendingSlots.isEmpty()) {
+            emitProgress(userId, sessionId, state.progressBatchId, "running",
+                    epLabel + " · 画布已存在全部 " + sceneSlots.size() + " 场分镜与视频节点，已直接复用",
+                    state.upsertStep(stepPrefix + "-reuse", epLabel + " 已复用（跳过重复创建）", "done"));
+            return phase1Ops.isEmpty()
+                    ? Mono.empty()
+                    : applyCanvasOps(userId, sessionId, phase1Ops, onSnapshotUpdated)
+                            .doOnNext(ok -> state.lastCanvasApplied = ok)
+                            .then();
+        }
 
-        return applyCanvasOps(userId, sessionId, phase1Ops, onSnapshotUpdated)
+        String phase1Msg = phase1Ops.isEmpty()
+                ? epLabel + " · 已复用分集与 " + epReusedScenes + " 个场次节点，开始拆镜（待处理 " + pendingSlots.size() + " 场）"
+                : epLabel + " · 同步分集与场次文本节点（新增 " + epCreatedScenes + " / 复用 " + epReusedScenes + "）";
+        emitProgress(userId, sessionId, state.progressBatchId, "running",
+                phase1Msg,
+                state.upsertStep(stepPrefix + "-text", epLabel + " 文本层级", phase1Ops.isEmpty() ? "done" : "running"));
+
+        Mono<Boolean> phase1Mono = phase1Ops.isEmpty()
+                ? Mono.just(true)
+                : applyCanvasOps(userId, sessionId, phase1Ops, onSnapshotUpdated);
+
+        return phase1Mono
                 .flatMap(applied -> {
                     state.lastCanvasApplied = applied;
                     if (isCanceled(sessionId)) {
@@ -460,10 +715,10 @@ public class CanvasScriptCreationService {
                         return Mono.empty();
                     }
                     emitProgress(userId, sessionId, state.progressBatchId, "running",
-                            epLabel + " · 并发拆镜中（共 " + scenes.size() + " 场）...",
+                            epLabel + " · 并发拆镜中（待处理 " + pendingSlots.size() + " 场）...",
                             state.upsertStep(stepPrefix + "-text", epLabel + " 文本层级", "done",
-                                    stepPrefix + "-split", epLabel + " 拆镜（" + scenes.size() + " 场）", "running"));
-                    List<StoryboardDtos.GenerateStoryboardRequest> requests = sceneSlots.stream()
+                                    stepPrefix + "-split", epLabel + " 拆镜（" + pendingSlots.size() + " 场）", "running"));
+                    List<StoryboardDtos.GenerateStoryboardRequest> requests = pendingSlots.stream()
                             .map(slot -> {
                                 int estShots = estimateSceneShots(slot.sceneBody(), shotDuration);
                                 String instruction = "请将该场次拆分为约 " + estShots + " 个镜头，单镜目标时长约 " + shotDuration
@@ -482,11 +737,11 @@ public class CanvasScriptCreationService {
                     state.totalCredits = state.totalCredits.add(
                             segmentsResult.chargedCredits() == null ? BigDecimal.ZERO : segmentsResult.chargedCredits());
 
-                    // 合并跨集去重资产（按 kind + name 复用节点，避免多集重复创建同名角色/场景/道具图）。
-                    List<SceneShotsResult> sceneResults = new ArrayList<>();
+                    // 合并跨集去重资产（按 kind + name 复用节点，避免多集或多次触发重复创建同名角色/场景/道具图）。
+                    List<SceneShotsResult> pendingResults = new ArrayList<>();
                     Map<String, StoryboardDtos.StoryboardAsset> episodeAssetByKey = new LinkedHashMap<>();
-                    for (int i = 0; i < sceneSlots.size(); i++) {
-                        ScenePlanSlot slot = sceneSlots.get(i);
+                    for (int i = 0; i < pendingSlots.size(); i++) {
+                        ScenePlanSlot slot = pendingSlots.get(i);
                         StoryboardDtos.GenerateStoryboardResponse segResp = segmentsResult.segments().get(i);
                         Map<String, String> assetIdToGlobalKey = new LinkedHashMap<>();
                         if (segResp.assets() != null) {
@@ -530,7 +785,7 @@ public class CanvasScriptCreationService {
                                         shot.finalPrompt(), remappedIds));
                             }
                         }
-                        sceneResults.add(new SceneShotsResult(slot, alignedShots));
+                        pendingResults.add(new SceneShotsResult(slot, alignedShots));
                     }
 
                     Map<String, StoryboardDtos.StoryboardAsset> assetById = new LinkedHashMap<>();
@@ -538,15 +793,15 @@ public class CanvasScriptCreationService {
                         assetById.put(asset.id(), asset);
                     }
 
-                    int nonEmptySceneCount = (int) sceneResults.stream().filter(sr -> !sr.shots().isEmpty()).count();
+                    int nonEmptySceneCount = (int) pendingResults.stream().filter(sr -> !sr.shots().isEmpty()).count();
                     AtomicInteger promptDone = new AtomicInteger(0);
                     emitProgress(userId, sessionId, state.progressBatchId, "running",
                             epLabel + " · 合成最终视频提示词（0/" + nonEmptySceneCount + " 场）",
-                            state.upsertStep(stepPrefix + "-split", epLabel + " 拆镜（" + scenes.size() + " 场）", "done",
+                            state.upsertStep(stepPrefix + "-split", epLabel + " 拆镜（" + pendingSlots.size() + " 场）", "done",
                                     stepPrefix + "-prompt", epLabel + " 合成提示词（0/" + nonEmptySceneCount + " 场）", "running"));
 
                     return composePromptsForScenes(
-                                    sceneResults, List.copyOf(assetById.values()), assetById,
+                                    pendingResults, List.copyOf(assetById.values()), assetById,
                                     visualStyle, textModelId, composeConcurrency,
                                     () -> isCanceled(sessionId),
                                     () -> {
@@ -564,63 +819,64 @@ public class CanvasScriptCreationService {
                                 state.totalCredits = state.totalCredits.add(promptResult.chargedCredits());
                                 Map<String, String> finalPrompts = promptResult.promptsByShotId();
 
-                                // 按实际镜头数计算每场精确位置，并将本集「分镜规划 + 新资产图 + 视频节点 + 连线」立即上画布。
+                                // 先复用画布已有资产图节点，再把新资产放入对应的「人物/场景/道具」背景板。
                                 List<Map<String, Object>> epMediaOps = new ArrayList<>();
-                                double actualSceneY = epStartY;
-                                for (SceneShotsResult sr : sceneResults) {
-                                    String boardId = "text-" + shortUuid();
+                                appendGroupedAssetZoneOps(episodeAssetByKey, visualStyle, state, epMediaOps);
+
+                                int actualColCount = Math.max(1, (int) Math.ceil(pendingResults.size() / (double) MAX_VERTICAL_ITEMS));
+                                double[] actualColWidth = new double[actualColCount];
+                                double[] actualColStartX = new double[actualColCount];
+                                double[] actualColCursorY = new double[actualColCount];
+                                for (int i = 0; i < pendingResults.size(); i++) {
+                                    int scCol = i / MAX_VERTICAL_ITEMS;
+                                    actualColWidth[scCol] = Math.max(actualColWidth[scCol],
+                                            computeSceneBlockWidth(pendingResults.get(i).shots().size()));
+                                }
+                                double colX = sceneEntryMode ? epX : epX + EPISODE_W + COL_GAP;
+                                double actualEpRightX = sceneEntryMode ? epX : epX + EPISODE_W;
+                                for (int c = 0; c < actualColCount; c++) {
+                                    actualColStartX[c] = colX;
+                                    actualColCursorY[c] = epStartY;
+                                    actualEpRightX = Math.max(actualEpRightX, colX + actualColWidth[c]);
+                                    colX += actualColWidth[c] + SCENE_COL_GAP_X;
+                                }
+
+                                double actualMaxBottomY = epStartY + EPISODE_H;
+                                for (int ri = 0; ri < pendingResults.size(); ri++) {
+                                    SceneShotsResult sr = pendingResults.get(ri);
+                                    int scCol = ri / MAX_VERTICAL_ITEMS;
+                                    double blockTopY = actualColCursorY[scCol];
+                                    double blockH = computeSceneRowHeight(sr.shots().size());
+                                    double sceneX = actualColStartX[scCol];
+                                    double sceneY = blockTopY + (blockH - SCENE_H) / 2.0;
+                                    double boardX = sceneX + SCENE_W + COL_GAP;
+                                    double boardY = blockTopY + (blockH - BOARD_H) / 2.0;
+                                    double videoBaseX = boardX + BOARD_W + COL_GAP;
+                                    int vRowsUsed = Math.min(MAX_VERTICAL_ITEMS, Math.max(1, sr.shots().size()));
+                                    double usedVideosH = vRowsUsed * VIDEO_H + (vRowsUsed - 1) * VIDEO_GAP_Y;
+                                    double videoStartY = blockTopY + (blockH - usedVideosH) / 2.0;
+
                                     String boardText = formatStoryboardPlanText(sr, assetById, finalPrompts);
-                                    double rowH = computeSceneRowHeight(sr.shots().size());
-                                    if (Math.abs(actualSceneY - sr.slot().sceneY()) > 1.0) {
-                                        epMediaOps.add(moveNodeOp(sr.slot().sceneNodeId(), sceneX, actualSceneY));
+                                    String boardId;
+                                    if (StringUtils.hasText(sr.slot().existingBoardId())) {
+                                        boardId = sr.slot().existingBoardId();
+                                        epMediaOps.add(updateTextNodeOp(boardId, "分镜规划 · " + sr.slot().sceneCode(),
+                                                boardText, boardX, boardY, BOARD_W, BOARD_H));
+                                        state.reusedStoryboardNodes++;
+                                    } else {
+                                        boardId = "text-" + shortUuid();
+                                        epMediaOps.add(addTextNodeOp(boardId, "分镜规划 · " + sr.slot().sceneCode(),
+                                                boardText, boardX, boardY, BOARD_W, BOARD_H));
+                                        state.createdStoryboardNodes++;
                                     }
-                                    epMediaOps.add(addTextNodeOp(boardId, "分镜规划 · " + sr.slot().sceneCode(),
-                                            boardText, boardX, actualSceneY, BOARD_W, BOARD_H));
-                                    epMediaOps.add(connectOp(sr.slot().sceneNodeId(), boardId));
-                                    state.totalStoryboardNodes++;
-
-                                    // 收集本场新出现的资产并按 3 列网格排布；已存在的资产直接复用旧节点 ID。
-                                    for (StoryboardDtos.StoryboardAsset asset : episodeAssetByKey.values()) {
-                                        String key = asset.kind() + "\u0000" + asset.name();
-                                        if (state.globalAssetNodeIdByKey.containsKey(key)) {
-                                            continue;
-                                        }
-                                        int assetIndex = state.globalAssetNodeIdByKey.size();
-                                        String assetNodeId = "image-" + shortUuid();
-                                        state.globalAssetNodeIdByKey.put(key, assetNodeId);
-                                        state.globalAssetNodeIdByAssetId.put(asset.id(), assetNodeId);
-                                        int col = assetIndex % ASSET_COLS;
-                                        int row = assetIndex / ASSET_COLS;
-                                        double ax = assetBaseX + col * (ASSET_W + ASSET_GAP_X);
-                                        double ay = state.assetAreaTopY + row * (ASSET_H + ASSET_GAP_Y);
-                                        String title = assetNodeTitle(asset.kind(), asset.name());
-                                        String assetSize = defaultAssetSize(asset.kind());
-                                        String prompt = renderAssetPromptSafe(asset.kind(), asset.name(), asset.description(), visualStyle);
-                                        Map<String, Object> addImg = new LinkedHashMap<>();
-                                        addImg.put("type", "add_node");
-                                        addImg.put("id", assetNodeId);
-                                        addImg.put("nodeType", "image");
-                                        addImg.put("title", title);
-                                        addImg.put("x", ax);
-                                        addImg.put("y", ay);
-                                        addImg.put("width", ASSET_W);
-                                        addImg.put("height", ASSET_H);
-                                        addImg.put("attributes", Map.of(
-                                                "prompt", prompt,
-                                                "size", assetSize,
-                                                "status", "idle"));
-                                        epMediaOps.add(addImg);
-                                        Map<String, Object> meta = new LinkedHashMap<>();
-                                        meta.put("nodeId", assetNodeId);
-                                        meta.put("kind", asset.kind());
-                                        meta.put("name", asset.name());
-                                        meta.put("title", title);
-                                        meta.put("size", assetSize);
-                                        meta.put("prompt", prompt);
-                                        state.assetNodeSummary.add(meta);
+                                    if (Math.abs(sceneX - sr.slot().sceneX()) > 1.0 || Math.abs(sceneY - sr.slot().sceneY()) > 1.0) {
+                                        epMediaOps.add(moveNodeOp(sr.slot().sceneNodeId(), sceneX, sceneY));
+                                    }
+                                    if (!index.hasConnection(sr.slot().sceneNodeId(), boardId)) {
+                                        epMediaOps.add(connectOp(sr.slot().sceneNodeId(), boardId));
                                     }
 
-                                    // 本场视频节点按每行 VIDEO_COLS(4) 个横向网格排布。
+                                    // 本场视频节点竖向每列最多 4 个，超过 4 个自动换到下一列形成 4×2 网格。
                                     for (int si = 0; si < sr.shots().size(); si++) {
                                         StoryboardDtos.StoryboardShot shot = sr.shots().get(si);
                                         String videoNodeId = "video-" + shortUuid();
@@ -635,10 +891,10 @@ public class CanvasScriptCreationService {
                                                 orderedAssetNodeIds.add(nodeId);
                                             }
                                         }
-                                        int vCol = si % VIDEO_COLS;
-                                        int vRow = si / VIDEO_COLS;
-                                        double vx = videoBaseX + vCol * (VIDEO_W + VIDEO_GAP_X);
-                                        double vy = actualSceneY + vRow * (VIDEO_H + ROW_GAP);
+                                        double[] offset = computeVerticalWrapOffset(
+                                                si, MAX_VERTICAL_ITEMS, VIDEO_W, VIDEO_H, VIDEO_GAP_X, VIDEO_GAP_Y);
+                                        double vx = videoBaseX + offset[0];
+                                        double vy = videoStartY + offset[1];
                                         String videoTitle = "镜" + shot.shotNumber() + " · " + sr.slot().sceneCode();
                                         Map<String, Object> addVid = new LinkedHashMap<>();
                                         addVid.put("type", "add_node");
@@ -649,6 +905,7 @@ public class CanvasScriptCreationService {
                                         addVid.put("y", vy);
                                         addVid.put("width", VIDEO_W);
                                         addVid.put("height", VIDEO_H);
+                                        addVid.put("preserveLayout", true);
                                         Map<String, Object> attrs = new LinkedHashMap<>();
                                         attrs.put("prompt", finalPrompt);
                                         attrs.put("size", aspectRatio);
@@ -664,6 +921,7 @@ public class CanvasScriptCreationService {
                                             epMediaOps.add(connectOp(assetNodeId, videoNodeId));
                                         }
                                         epMediaOps.add(connectOp(boardId, videoNodeId));
+                                        state.createdVideoNodes++;
 
                                         state.videoNodeSummary.add(Map.of(
                                                 "nodeId", videoNodeId,
@@ -672,17 +930,25 @@ public class CanvasScriptCreationService {
                                                 "seconds", shot.durationSeconds(),
                                                 "assetCount", orderedAssetNodeIds.size()));
                                     }
-                                    actualSceneY += rowH + ROW_GAP;
+                                    actualColCursorY[scCol] += blockH + SCENE_ROW_GAP;
+                                    actualMaxBottomY = Math.max(actualMaxBottomY, actualColCursorY[scCol] - SCENE_ROW_GAP);
                                 }
 
-                                double actualEpHeight = Math.max(EPISODE_H, actualSceneY - ROW_GAP - epStartY);
+                                double actualEpHeight = Math.max(EPISODE_H, actualMaxBottomY - epStartY);
                                 double actualEpY = epStartY + (actualEpHeight - EPISODE_H) / 2.0;
-                                if (Math.abs(actualEpY - epY) > 1.0) {
+                                if (!sceneEntryMode && !reusedEp && Math.abs(actualEpY - epY) > 1.0) {
                                     epMediaOps.add(moveNodeOp(epNodeId, epX, actualEpY));
                                 }
-                                state.episodeCursorY = epStartY + actualEpHeight + ROW_GAP * 1.8;
-                                state.completedEpisodes++;
-                                state.totalScenes += scenes.size();
+                                if (!reusedEp && !sceneEntryMode) {
+                                    state.episodeColMaxRightX = Math.max(state.episodeColMaxRightX, actualEpRightX);
+                                    state.episodeCursorY = epStartY + actualEpHeight + EPISODE_ROW_GAP;
+                                    state.processedNewEpisodes++;
+                                    if (state.processedNewEpisodes % MAX_VERTICAL_ITEMS == 0) {
+                                        state.episodeColX = state.episodeColMaxRightX + EPISODE_COL_GAP_X;
+                                        state.episodeCursorY = state.treeStartY;
+                                        state.episodeColMaxRightX = state.episodeColX;
+                                    }
+                                }
 
                                 emitProgress(userId, sessionId, state.progressBatchId, "running",
                                         epLabel + " · 已向画布写入分镜规划、资产图与视频节点",
@@ -786,12 +1052,27 @@ public class CanvasScriptCreationService {
                 });
     }
 
-    /** 将画布节点内容解析为结构化剧本；若规则解析未识别出有效场次或资产，则调用模型补全。 */
+    /**
+     * 将画布节点内容解析为结构化剧本。
+     * <p>
+     * 对已生成的「分集节点」直接从下游连线读取真实场次节点并向上继承原剧本资产设定；
+     * 对已生成的「场次节点」直接构造单场结构并向上继承原剧本资产设定；
+     * 不再对分集摘要或单场节点错误地重复调用大模型猜测结构。
+     */
     private Mono<ParsedCanvasScript> resolveStructuredScript(
             Long userId,
             String requestId,
             Map<String, Object> sourceNode,
+            ExistingCanvasIndex index,
+            String nodeRole,
             String selectedTextModel) {
+        String sourceNodeId = str(sourceNode.get("id"));
+        if ("episode".equals(nodeRole)) {
+            return Mono.just(buildParsedFromEpisodeNode(sourceNode, sourceNodeId, index));
+        }
+        if ("scene".equals(nodeRole)) {
+            return Mono.just(buildParsedFromSceneNode(sourceNode, sourceNodeId, index));
+        }
         String title = str(sourceNode.get("title"));
         Map<String, Object> content = mapOf(sourceNode.get("content"));
         String rawMarkdown = StringUtils.hasText(str(content.get("markdown")))
@@ -814,6 +1095,102 @@ public class CanvasScriptCreationService {
                             ? withDefaultEpisode(parsed, rawMarkdown)
                             : parsed);
                 });
+    }
+
+    /** 从画布已有的分集节点及下游场次节点直接还原分集结构，并从上游剧本节点继承完整资产设定。 */
+    private ParsedCanvasScript buildParsedFromEpisodeNode(
+            Map<String, Object> epNode,
+            String epNodeId,
+            ExistingCanvasIndex index) {
+        String rawTitle = str(epNode.get("title"));
+        int epNum = extractEpisodeNumber(rawTitle);
+        if (epNum <= 0) epNum = 1;
+        String epTitle = stripEpisodePrefix(rawTitle);
+        if (!StringUtils.hasText(epTitle)) epTitle = "第" + epNum + "集";
+        String epText = extractNodeText(epNode);
+
+        List<Map<String, Object>> childSceneNodes = index.findExistingSceneNodes(epNodeId);
+        List<ScriptSceneMeta> scenes = new ArrayList<>();
+        for (int i = 0; i < childSceneNodes.size(); i++) {
+            Map<String, Object> scNode = childSceneNodes.get(i);
+            String scTitle = str(scNode.get("title"));
+            String scBody = extractNodeText(scNode);
+            String scCode = extractSceneCode(scTitle, scBody, epNum + "-" + (i + 1));
+            String location = stripSceneCodePrefix(scTitle);
+            scenes.add(new ScriptSceneMeta(scCode, location, location, "", "", List.of(), scBody));
+        }
+
+        List<ScriptAssetMeta> inheritedAssets = List.of();
+        String summary = "";
+        String scriptTitle = epTitle;
+        Map<String, Object> ancestorScript = index.findAncestorScriptNode(epNodeId);
+        if (ancestorScript != null) {
+            ParsedCanvasScript scriptParsed = parseScriptNodeSilently(ancestorScript);
+            if (scriptParsed != null) {
+                inheritedAssets = scriptParsed.assets();
+                if (StringUtils.hasText(scriptParsed.title())) {
+                    scriptTitle = scriptParsed.title();
+                }
+                int targetEpNum = epNum;
+                ScriptEpisodeMeta matchedEp = scriptParsed.episodes().stream()
+                        .filter(e -> e.episodeNumber() == targetEpNum)
+                        .findFirst()
+                        .orElse(null);
+                if (matchedEp != null) {
+                    if (StringUtils.hasText(matchedEp.summary())) {
+                        summary = matchedEp.summary();
+                    }
+                    if (scenes.isEmpty() && !matchedEp.scenes().isEmpty()) {
+                        scenes = matchedEp.scenes();
+                    }
+                }
+            }
+        }
+        if (scenes.isEmpty()) {
+            scenes = List.of(new ScriptSceneMeta(epNum + "-1", epTitle, "", "", "", List.of(), epText));
+        }
+        ScriptEpisodeMeta epMeta = new ScriptEpisodeMeta(epNum, epTitle, summary, scenes, epText);
+        return new ParsedCanvasScript(
+                scriptTitle, "", scriptTitle + ".md", "md", epText, List.of(),
+                List.of(epMeta), inheritedAssets);
+    }
+
+    /** 从画布已有的单个场次文本节点构造单场结构，并从祖先剧本节点继承资产设定。 */
+    private ParsedCanvasScript buildParsedFromSceneNode(
+            Map<String, Object> scNode,
+            String scNodeId,
+            ExistingCanvasIndex index) {
+        String scTitle = str(scNode.get("title"));
+        String scBody = extractNodeText(scNode);
+        String scCode = extractSceneCode(scTitle, scBody, "1-1");
+        String location = stripSceneCodePrefix(scTitle);
+        ScriptSceneMeta scMeta = new ScriptSceneMeta(scCode, location, location, "", "", List.of(), scBody);
+        List<ScriptAssetMeta> inheritedAssets = List.of();
+        Map<String, Object> ancestorScript = index.findAncestorScriptNode(scNodeId);
+        if (ancestorScript != null) {
+            ParsedCanvasScript scriptParsed = parseScriptNodeSilently(ancestorScript);
+            if (scriptParsed != null) {
+                inheritedAssets = scriptParsed.assets();
+            }
+        }
+        ScriptEpisodeMeta epMeta = new ScriptEpisodeMeta(1, scTitle, "", List.of(scMeta), scBody);
+        return new ParsedCanvasScript(scTitle, "", scTitle + ".md", "md", scBody, List.of(),
+                List.of(epMeta), inheritedAssets);
+    }
+
+    private ParsedCanvasScript parseScriptNodeSilently(Map<String, Object> scriptNode) {
+        try {
+            String raw = extractNodeText(scriptNode);
+            if (!StringUtils.hasText(raw)) return null;
+            String title = str(scriptNode.get("title"));
+            String fileName = StringUtils.hasText(str(mapOf(scriptNode.get("content")).get("fileName")))
+                    ? str(mapOf(scriptNode.get("content")).get("fileName"))
+                    : (StringUtils.hasText(title) ? title + ".md" : "剧本.md");
+            return parserService.parseMarkdownOrText(raw, fileName, "md");
+        } catch (RuntimeException ex) {
+            log.warn("解析上游剧本节点资产设定失败: message={}", ex.getMessage());
+            return null;
+        }
     }
 
     /** 对纯正文或缺失结构/资产的文本单次调用大模型提取分集、场次与角色/场景/道具清单。 */
@@ -966,6 +1343,7 @@ public class CanvasScriptCreationService {
         Map<String, Object> args = new LinkedHashMap<>();
         args.put("ops", ops);
         args.put("internalSync", true);
+        args.put("preserveLayout", true);
         return bridge.executeFrontendTool(userId, sessionId, callId, "canvas_apply_ops", args)
                 .map(result -> {
                     if (result != null && result.ok() && result.data() != null
@@ -1091,10 +1469,199 @@ public class CanvasScriptCreationService {
         return Math.max(2, Math.min(12, est));
     }
 
+    /**
+     * 将本集新识别出的资产按「人物 / 场景 / 道具」分组放入各自的背景板区域。
+     * 画布上已存在的同名同类资产直接复用旧节点 ID 并记入 reusedAssetNodes；
+     * 已存在的分类背景板向上扩展并追加成员，不移动或覆盖已有卡片。
+     */
+    private void appendGroupedAssetZoneOps(
+            Map<String, StoryboardDtos.StoryboardAsset> episodeAssetByKey,
+            String visualStyle,
+            OmnipotentRunState state,
+            List<Map<String, Object>> ops) {
+        Map<String, List<StoryboardDtos.StoryboardAsset>> newByKind = new LinkedHashMap<>();
+        for (String kind : ASSET_ZONE_ORDER) {
+            newByKind.put(kind, new ArrayList<>());
+        }
+        for (StoryboardDtos.StoryboardAsset asset : episodeAssetByKey.values()) {
+            String key = asset.kind() + "\u0000" + asset.name();
+            String existingNodeId = state.globalAssetNodeIdByKey.get(key);
+            if (existingNodeId != null) {
+                state.globalAssetNodeIdByAssetId.put(asset.id(), existingNodeId);
+                if (state.existingAssetNodeIds.contains(existingNodeId) && state.countedReusedAssetIds.add(existingNodeId)) {
+                    state.reusedAssetNodes++;
+                }
+                continue;
+            }
+            newByKind.computeIfAbsent(asset.kind(), k -> new ArrayList<>()).add(asset);
+        }
+
+        boolean singleEpisode = state.totalEpisodes <= 1 && state.assetZones.isEmpty();
+        double nextZoneX = state.epBaseX;
+        if (!state.assetZones.isEmpty()) {
+            for (AssetZoneState z : state.assetZones.values()) {
+                nextZoneX = Math.max(nextZoneX, z.zoneX + z.boardWidth + ASSET_ZONE_GAP_X);
+            }
+        }
+        double fixedSlotW = BOARD_PAD_X * 2 + ASSET_ZONE_COLS * ASSET_W + (ASSET_ZONE_COLS - 1) * ASSET_GAP_X;
+
+        for (int ki = 0; ki < ASSET_ZONE_ORDER.size(); ki++) {
+            String kind = ASSET_ZONE_ORDER.get(ki);
+            List<StoryboardDtos.StoryboardAsset> incoming = newByKind.getOrDefault(kind, List.of());
+            if (incoming.isEmpty()) {
+                continue;
+            }
+            AssetZoneState zone = state.assetZones.computeIfAbsent(kind, k -> new AssetZoneState());
+            boolean firstCreate = zone.boardId == null;
+            int cols = singleEpisode ? Math.min(ASSET_ZONE_COLS, incoming.size()) : (firstCreate ? ASSET_ZONE_COLS : Math.max(1, zone.cols));
+            if (firstCreate) {
+                zone.boardId = "bg-" + shortUuid();
+                zone.zoneX = singleEpisode
+                        ? nextZoneX
+                        : (state.hasPreloadedZones ? nextZoneX : state.epBaseX + ki * (fixedSlotW + ASSET_ZONE_GAP_X));
+                zone.cols = cols;
+                zone.bottomY = state.assetStripBottomY;
+                zone.boardWidth = BOARD_PAD_X * 2 + cols * ASSET_W + (cols - 1) * ASSET_GAP_X;
+                zone.boardTopY = zone.bottomY;
+            }
+
+            List<Map<String, Object>> imageOps = new ArrayList<>();
+            double boardW;
+            double boardY;
+            double boardH;
+            if (firstCreate) {
+                int totalRows = (int) Math.ceil(incoming.size() / (double) zone.cols);
+                boardW = zone.boardWidth;
+                boardH = BOARD_PAD_TOP + totalRows * ASSET_H + (totalRows - 1) * ASSET_GAP_Y + BOARD_PAD_BOTTOM;
+                boardY = zone.bottomY - boardH;
+                zone.boardTopY = boardY;
+                zone.boardHeight = boardH;
+
+                for (int i = 0; i < incoming.size(); i++) {
+                    StoryboardDtos.StoryboardAsset asset = incoming.get(i);
+                    int col = i % zone.cols;
+                    int row = i / zone.cols;
+                    double ax = zone.zoneX + BOARD_PAD_X + col * (ASSET_W + ASSET_GAP_X);
+                    double ay = singleEpisode
+                            ? boardY + BOARD_PAD_TOP + row * (ASSET_H + ASSET_GAP_Y)
+                            : zone.bottomY - BOARD_PAD_BOTTOM - ASSET_H - row * (ASSET_H + ASSET_GAP_Y);
+                    imageOps.add(registerAndBuildAssetImageOp(asset, ax, ay, visualStyle, zone, state));
+                }
+                ops.add(addBackgroundNodeOp(zone.boardId, assetZoneTitle(kind), assetZoneColor(kind),
+                        zone.zoneX, boardY, boardW, boardH, zone.memberNodeIds));
+                nextZoneX = Math.max(nextZoneX, zone.zoneX + boardW + ASSET_ZONE_GAP_X);
+            } else {
+                // 已有背景板严格向上扩展新行，确保板内原有卡片无需移动也不会被新卡片覆盖。
+                int addRows = (int) Math.ceil(incoming.size() / (double) zone.cols);
+                boardW = Math.max(zone.boardWidth, BOARD_PAD_X * 2 + zone.cols * ASSET_W + (zone.cols - 1) * ASSET_GAP_X);
+                double baseTopCardY = zone.boardTopY + BOARD_PAD_TOP;
+                for (int i = 0; i < incoming.size(); i++) {
+                    StoryboardDtos.StoryboardAsset asset = incoming.get(i);
+                    int col = i % zone.cols;
+                    int row = i / zone.cols;
+                    double ax = zone.zoneX + BOARD_PAD_X + col * (ASSET_W + ASSET_GAP_X);
+                    double ay = baseTopCardY - (row + 1) * (ASSET_H + ASSET_GAP_Y);
+                    imageOps.add(registerAndBuildAssetImageOp(asset, ax, ay, visualStyle, zone, state));
+                }
+                boardY = baseTopCardY - addRows * (ASSET_H + ASSET_GAP_Y) - BOARD_PAD_TOP;
+                boardH = zone.bottomY - boardY;
+                zone.boardWidth = boardW;
+                zone.boardTopY = boardY;
+                zone.boardHeight = boardH;
+                ops.add(updateBackgroundNodeOp(zone.boardId, zone.zoneX, boardY, boardW, boardH, zone.memberNodeIds));
+            }
+            ops.addAll(imageOps);
+        }
+    }
+
+    private Map<String, Object> registerAndBuildAssetImageOp(
+            StoryboardDtos.StoryboardAsset asset,
+            double ax,
+            double ay,
+            String visualStyle,
+            AssetZoneState zone,
+            OmnipotentRunState state) {
+        String key = asset.kind() + "\u0000" + asset.name();
+        String assetNodeId = "image-" + shortUuid();
+        state.globalAssetNodeIdByKey.put(key, assetNodeId);
+        state.globalAssetNodeIdByAssetId.put(asset.id(), assetNodeId);
+        zone.memberNodeIds.add(assetNodeId);
+        state.createdAssetNodes++;
+
+        String title = assetNodeTitle(asset.kind(), asset.name());
+        String assetSize = defaultAssetSize(asset.kind());
+        String prompt = renderAssetPromptSafe(asset.kind(), asset.name(), asset.description(), visualStyle);
+        Map<String, Object> addImg = new LinkedHashMap<>();
+        addImg.put("type", "add_node");
+        addImg.put("id", assetNodeId);
+        addImg.put("nodeType", "image");
+        addImg.put("title", title);
+        addImg.put("x", ax);
+        addImg.put("y", ay);
+        addImg.put("width", ASSET_W);
+        addImg.put("height", ASSET_H);
+        addImg.put("preserveLayout", true);
+        addImg.put("attributes", Map.of(
+                "prompt", prompt,
+                "size", assetSize,
+                "status", "idle"));
+
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("nodeId", assetNodeId);
+        meta.put("kind", asset.kind());
+        meta.put("name", asset.name());
+        meta.put("title", title);
+        meta.put("size", assetSize);
+        meta.put("prompt", prompt);
+        meta.put("reused", false);
+        state.assetNodeSummary.add(meta);
+        return addImg;
+    }
+
+    /**
+     * 计算「每列最多 maxRows 个、超过自动换到下一列」的网格偏移量（如 maxRows=4 时形成 4×2、4×3 排布）。
+     *
+     * @return 长度为 2 的数组：[offsetX, offsetY]
+     */
+    static double[] computeVerticalWrapOffset(
+            int index, int maxRows, double itemW, double itemH, double gapX, double gapY) {
+        int safeRows = Math.max(1, maxRows);
+        int safeIndex = Math.max(0, index);
+        int row = safeIndex % safeRows;
+        int col = safeIndex / safeRows;
+        return new double[]{col * (itemW + gapX), row * (itemH + gapY)};
+    }
+
+    /** 计算单场树块高度：视频竖向每列最多 4 个，超过 4 个换列不再拉高。 */
     static double computeSceneRowHeight(int shotCount) {
-        int rows = Math.max(1, (int) Math.ceil(Math.max(1, shotCount) / (double) VIDEO_COLS));
-        double videosHeight = rows * (VIDEO_H + ROW_GAP) - ROW_GAP;
+        int vRows = Math.min(MAX_VERTICAL_ITEMS, Math.max(1, shotCount));
+        double videosHeight = vRows * VIDEO_H + (vRows - 1) * VIDEO_GAP_Y;
         return Math.max(Math.max(SCENE_H, BOARD_H), videosHeight);
+    }
+
+    /** 计算单场树块总宽度（场次文本 + 分镜规划 + 按 4 行换列后的视频列宽）。 */
+    static double computeSceneBlockWidth(int shotCount) {
+        int vCols = Math.max(1, (int) Math.ceil(Math.max(1, shotCount) / (double) MAX_VERTICAL_ITEMS));
+        double videosWidth = vCols * VIDEO_W + (vCols - 1) * VIDEO_GAP_X;
+        return SCENE_W + COL_GAP + BOARD_W + COL_GAP + videosWidth;
+    }
+
+    /** 资产分区背景板标题。 */
+    static String assetZoneTitle(String kind) {
+        return switch (kind) {
+            case "character" -> "人物资产";
+            case "scene" -> "场景资产";
+            default -> "道具资产";
+        };
+    }
+
+    /** 资产分区背景板语义底色（基于主题 CSS 变量，自动适配浅色与深色画布）。 */
+    static String assetZoneColor(String kind) {
+        return switch (kind) {
+            case "character" -> "color-mix(in srgb, var(--studio-info) 12%, var(--studio-surface-raised))";
+            case "scene" -> "color-mix(in srgb, var(--studio-success) 12%, var(--studio-surface-raised))";
+            default -> "color-mix(in srgb, var(--studio-warning) 12%, var(--studio-surface-raised))";
+        };
     }
 
     private int resolveComposeConcurrency() {
@@ -1135,12 +1702,330 @@ public class CanvasScriptCreationService {
         op.put("y", y);
         op.put("width", width);
         op.put("height", height);
+        op.put("preserveLayout", true);
         op.put("attributes", Map.of("content", content, "status", "success"));
+        return op;
+    }
+
+    private static Map<String, Object> addBackgroundNodeOp(String id, String title, String backgroundColor,
+                                                           double x, double y, double width, double height,
+                                                           List<String> memberNodeIds) {
+        Map<String, Object> op = new LinkedHashMap<>();
+        op.put("type", "add_node");
+        op.put("id", id);
+        op.put("nodeType", "background");
+        op.put("title", title);
+        op.put("x", x);
+        op.put("y", y);
+        op.put("width", width);
+        op.put("height", height);
+        op.put("preserveLayout", true);
+        Map<String, Object> attrs = new LinkedHashMap<>();
+        attrs.put("backgroundColor", backgroundColor);
+        attrs.put("memberNodeIds", new ArrayList<>(memberNodeIds));
+        op.put("attributes", attrs);
+        return op;
+    }
+
+    private static Map<String, Object> updateBackgroundNodeOp(String id, double x, double y, double width, double height,
+                                                              List<String> memberNodeIds) {
+        Map<String, Object> op = new LinkedHashMap<>();
+        op.put("type", "update_node");
+        op.put("id", id);
+        Map<String, Object> patch = new LinkedHashMap<>();
+        patch.put("position", Map.of("x", x, "y", y));
+        patch.put("width", width);
+        patch.put("height", height);
+        op.put("patch", patch);
+        op.put("attributes", Map.of("memberNodeIds", new ArrayList<>(memberNodeIds)));
         return op;
     }
 
     private static Map<String, Object> connectOp(String sourceNodeId, String targetNodeId) {
         return Map.of("type", "connect_nodes", "sourceNodeId", sourceNodeId, "targetNodeId", targetNodeId);
+    }
+
+    private static Map<String, Object> updateTextNodeOp(String id, String title, String content,
+                                                        double x, double y, double width, double height) {
+        Map<String, Object> op = new LinkedHashMap<>();
+        op.put("type", "update_node");
+        op.put("id", id);
+        Map<String, Object> patch = new LinkedHashMap<>();
+        patch.put("title", title);
+        patch.put("position", Map.of("x", x, "y", y));
+        patch.put("width", width);
+        patch.put("height", height);
+        op.put("patch", patch);
+        op.put("attributes", Map.of("content", content, "status", "success"));
+        return op;
+    }
+
+    private static List<ScriptEpisodeMeta> selectTargetEpisodes(
+            ParsedCanvasScript parsed,
+            List<Integer> targetEpisodeNumbers) {
+        Set<Integer> epFilter = targetEpisodeNumbers == null || targetEpisodeNumbers.isEmpty()
+                ? Set.of() : new LinkedHashSet<>(targetEpisodeNumbers);
+        List<ScriptEpisodeMeta> episodes = parsed.episodes().stream()
+                .filter(ep -> epFilter.isEmpty() || epFilter.contains(ep.episodeNumber()))
+                .toList();
+        return episodes.isEmpty() ? parsed.episodes() : episodes;
+    }
+
+    private static Map<String, Object> computeExistingProgress(
+            ParsedCanvasScript parsed,
+            String sourceNodeId,
+            String nodeRole,
+            ExistingCanvasIndex index) {
+        int existingEp = 0;
+        int existingSc = 0;
+        int existingBoard = 0;
+        int existingVid = 0;
+        int pendingSc = 0;
+
+        for (ScriptEpisodeMeta ep : parsed.episodes()) {
+            List<ScriptSceneMeta> scenes = ep.scenes().isEmpty()
+                    ? List.of(new ScriptSceneMeta(ep.episodeNumber() + "-1", ep.title(), "", "", "", List.of(), ep.rawContent()))
+                    : ep.scenes();
+            if ("scene".equals(nodeRole)) {
+                existingSc++;
+                Map<String, Object> board = index.findExistingStoryboardBoard(sourceNodeId);
+                if (board != null) {
+                    existingBoard++;
+                    int vids = index.findExistingVideosForBoard(str(board.get("id"))).size();
+                    existingVid += vids;
+                    if (vids == 0) pendingSc++;
+                } else {
+                    pendingSc++;
+                }
+                continue;
+            }
+            Map<String, Object> epNode = "episode".equals(nodeRole)
+                    ? index.getNode(sourceNodeId)
+                    : index.findExistingEpisodeNode(sourceNodeId, ep.episodeNumber(), ep.title());
+            if (epNode == null) {
+                pendingSc += scenes.size();
+                continue;
+            }
+            existingEp++;
+            List<Map<String, Object>> existingSceneNodes = index.findExistingSceneNodes(str(epNode.get("id")));
+            Set<String> used = new LinkedHashSet<>();
+            for (int si = 0; si < scenes.size(); si++) {
+                ScriptSceneMeta sc = scenes.get(si);
+                String code = StringUtils.hasText(sc.sceneCode()) ? sc.sceneCode() : ep.episodeNumber() + "-" + (si + 1);
+                String title = code + (StringUtils.hasText(sc.location()) ? " · " + sc.location() : "");
+                Map<String, Object> scNode = index.matchExistingSceneNode(existingSceneNodes, code, title, used);
+                if (scNode == null) {
+                    pendingSc++;
+                    continue;
+                }
+                used.add(str(scNode.get("id")));
+                existingSc++;
+                Map<String, Object> board = index.findExistingStoryboardBoard(str(scNode.get("id")));
+                if (board != null) {
+                    existingBoard++;
+                    int vids = index.findExistingVideosForBoard(str(board.get("id"))).size();
+                    existingVid += vids;
+                    if (vids == 0) pendingSc++;
+                } else {
+                    pendingSc++;
+                }
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("existingEpisodeCount", existingEp);
+        out.put("existingSceneCount", existingSc);
+        out.put("existingStoryboardCount", existingBoard);
+        out.put("existingVideoCount", existingVid);
+        out.put("existingAssetImageCount", index.findExistingAssetNodesByKey().size());
+        out.put("pendingSceneCount", pendingSc);
+        return out;
+    }
+
+    private static boolean areAllTargetScenesCompleted(
+            ParsedCanvasScript parsed,
+            List<Integer> targetEpisodeNumbers,
+            String sourceNodeId,
+            String nodeRole,
+            ExistingCanvasIndex index) {
+        List<ScriptEpisodeMeta> episodes = selectTargetEpisodes(parsed, targetEpisodeNumbers);
+        if (episodes.isEmpty()) return false;
+        for (ScriptEpisodeMeta ep : episodes) {
+            List<ScriptSceneMeta> scenes = ep.scenes().isEmpty()
+                    ? List.of(new ScriptSceneMeta(ep.episodeNumber() + "-1", ep.title(), "", "", "", List.of(), ep.rawContent()))
+                    : ep.scenes();
+            if ("scene".equals(nodeRole)) {
+                Map<String, Object> board = index.findExistingStoryboardBoard(sourceNodeId);
+                return board != null && !index.findExistingVideosForBoard(str(board.get("id"))).isEmpty();
+            }
+            Map<String, Object> epNode = "episode".equals(nodeRole)
+                    ? index.getNode(sourceNodeId)
+                    : index.findExistingEpisodeNode(sourceNodeId, ep.episodeNumber(), ep.title());
+            if (epNode == null) return false;
+            List<Map<String, Object>> existingSceneNodes = index.findExistingSceneNodes(str(epNode.get("id")));
+            Set<String> used = new LinkedHashSet<>();
+            for (int si = 0; si < scenes.size(); si++) {
+                ScriptSceneMeta sc = scenes.get(si);
+                String code = StringUtils.hasText(sc.sceneCode()) ? sc.sceneCode() : ep.episodeNumber() + "-" + (si + 1);
+                String title = code + (StringUtils.hasText(sc.location()) ? " · " + sc.location() : "");
+                Map<String, Object> scNode = index.matchExistingSceneNode(existingSceneNodes, code, title, used);
+                if (scNode == null) return false;
+                used.add(str(scNode.get("id")));
+                Map<String, Object> board = index.findExistingStoryboardBoard(str(scNode.get("id")));
+                if (board == null || index.findExistingVideosForBoard(str(board.get("id"))).isEmpty()) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static Map<String, Object> buildAlreadyCompletedResult(
+            ParsedCanvasScript parsed,
+            String sourceNodeId,
+            String nodeRole,
+            ExistingCanvasIndex index,
+            List<Integer> targetEpisodeNumbers,
+            String aspectRatio,
+            String visualStyle) {
+        List<ScriptEpisodeMeta> episodes = selectTargetEpisodes(parsed, targetEpisodeNumbers);
+        int reusedEp = 0;
+        int reusedSc = 0;
+        int reusedBoard = 0;
+        int reusedVid = 0;
+        for (ScriptEpisodeMeta ep : episodes) {
+            if ("scene".equals(nodeRole)) {
+                reusedSc++;
+                Map<String, Object> board = index.findExistingStoryboardBoard(sourceNodeId);
+                if (board != null) {
+                    reusedBoard++;
+                    reusedVid += index.findExistingVideosForBoard(str(board.get("id"))).size();
+                }
+                continue;
+            }
+            Map<String, Object> epNode = "episode".equals(nodeRole)
+                    ? index.getNode(sourceNodeId)
+                    : index.findExistingEpisodeNode(sourceNodeId, ep.episodeNumber(), ep.title());
+            if (epNode != null) {
+                reusedEp++;
+                for (Map<String, Object> scNode : index.findExistingSceneNodes(str(epNode.get("id")))) {
+                    reusedSc++;
+                    Map<String, Object> board = index.findExistingStoryboardBoard(str(scNode.get("id")));
+                    if (board != null) {
+                        reusedBoard++;
+                        reusedVid += index.findExistingVideosForBoard(str(board.get("id"))).size();
+                    }
+                }
+            }
+        }
+        Map<String, Map<String, Object>> existingAssets = index.findExistingAssetNodesByKey();
+        List<Map<String, Object>> assetList = new ArrayList<>();
+        for (Map.Entry<String, Map<String, Object>> entry : existingAssets.entrySet()) {
+            String[] parts = entry.getKey().split("\u0000", 2);
+            Map<String, Object> node = entry.getValue();
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("nodeId", str(node.get("id")));
+            row.put("kind", parts.length > 0 ? parts[0] : "character");
+            row.put("name", parts.length > 1 ? parts[1] : str(node.get("title")));
+            row.put("title", str(node.get("title")));
+            row.put("size", str(mapOf(node.get("generation")).get("size")));
+            row.put("reused", true);
+            row.put("hasMedia", !isNodeMediaEmpty(node));
+            assetList.add(row);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("title", parsed.title());
+        result.put("nodeRole", nodeRole);
+        result.put("visualStyle", visualStyle);
+        result.put("aspectRatio", aspectRatio);
+        result.put("canceled", false);
+        result.put("alreadyCompleted", true);
+        result.put("createdEpisodeCount", 0);
+        result.put("createdSceneCount", 0);
+        result.put("createdStoryboardNodeCount", 0);
+        result.put("createdAssetImageNodeCount", 0);
+        result.put("createdVideoNodeCount", 0);
+        result.put("reusedEpisodeCount", reusedEp);
+        result.put("reusedSceneCount", reusedSc);
+        result.put("reusedStoryboardNodeCount", reusedBoard);
+        result.put("reusedVideoNodeCount", reusedVid);
+        result.put("reusedAssetImageNodeCount", existingAssets.size());
+        result.put("assetImageNodes", assetList);
+        result.put("videoNodes", List.of());
+        result.put("chargedCredits", "0");
+        result.put("status", "done");
+        result.put("canvasApplied", false);
+        result.put("message", String.format("画布已存在全部成果（复用 %d 集 / %d 场 / %d 分镜规划 / %d 视频 / %d 资产图节点），未重复创建",
+                reusedEp, reusedSc, reusedBoard, reusedVid, existingAssets.size()));
+        return result;
+    }
+
+    private static int extractEpisodeNumber(String title) {
+        if (!StringUtils.hasText(title)) return -1;
+        Matcher m = EPISODE_TITLE_NUM_PATTERN.matcher(title.trim());
+        if (!m.find()) return -1;
+        try {
+            return Integer.parseInt(m.group(1));
+        } catch (NumberFormatException ignored) {
+            return -1;
+        }
+    }
+
+    private static String stripEpisodePrefix(String title) {
+        if (!StringUtils.hasText(title)) return "";
+        Matcher m = EPISODE_TITLE_NUM_PATTERN.matcher(title.trim());
+        return m.find() ? m.group(2).trim() : title.trim();
+    }
+
+    private static String normalizeSceneCode(String raw) {
+        if (!StringUtils.hasText(raw)) return "";
+        Matcher m = SCENE_CODE_PATTERN.matcher(raw.trim());
+        if (!m.find()) return "";
+        return m.group(1).replaceAll("\\s+", "");
+    }
+
+    private static String extractSceneCode(String title, String body, String fallback) {
+        String code = normalizeSceneCode(title);
+        if (StringUtils.hasText(code)) return code;
+        if (StringUtils.hasText(body)) {
+            for (String line : body.split("\\r?\\n")) {
+                String trimmed = line.trim();
+                if (trimmed.isEmpty()) continue;
+                code = normalizeSceneCode(trimmed);
+                if (StringUtils.hasText(code)) return code;
+                break;
+            }
+        }
+        return fallback;
+    }
+
+    private static String stripSceneCodePrefix(String title) {
+        if (!StringUtils.hasText(title)) return "";
+        Matcher m = SCENE_CODE_PATTERN.matcher(title.trim());
+        return m.find() ? m.group(2).trim() : title.trim();
+    }
+
+    private static String extractNodeText(Map<String, Object> node) {
+        if (node == null) return "";
+        Map<String, Object> content = mapOf(node.get("content"));
+        String md = str(content.get("markdown"));
+        return StringUtils.hasText(md) ? md : str(content.get("text"));
+    }
+
+    private static boolean isNodeMediaEmpty(Map<String, Object> node) {
+        if (node == null) return true;
+        Map<String, Object> content = mapOf(node.get("content"));
+        return !StringUtils.hasText(str(content.get("source")))
+                && !StringUtils.hasText(str(content.get("dataUrl")));
+    }
+
+    private static List<String> readStringList(Object raw) {
+        if (!(raw instanceof List<?> list)) return List.of();
+        List<String> out = new ArrayList<>();
+        for (Object item : list) {
+            String s = str(item);
+            if (StringUtils.hasText(s)) out.add(s);
+        }
+        return out;
     }
 
     private static double[] nodeAnchor(Map<String, Object> node) {
@@ -1149,7 +2034,8 @@ public class CanvasScriptCreationService {
         double x = toDouble(pos.get("x"), 0);
         double y = toDouble(pos.get("y"), 0);
         double w = toDouble(frame.get("width"), 600);
-        return new double[]{x, y, w};
+        double h = toDouble(frame.get("height"), 400);
+        return new double[]{x, y, w, h};
     }
 
     private static Set<String> normalizeKindFilter(List<String> kinds) {
@@ -1186,8 +2072,8 @@ public class CanvasScriptCreationService {
         return "【" + assetKindLabel(kind) + "】" + name;
     }
 
-    private static String defaultAssetSize(String kind) {
-        return "scene".equals(kind) ? "16:9" : "3:4";
+    static String defaultAssetSize(String kind) {
+        return "16:9";
     }
 
     private static String assetPurpose(String kind) {
@@ -1287,7 +2173,9 @@ public class CanvasScriptCreationService {
     /** 场次布局与分镜执行槽位。 */
     private record ScenePlanSlot(ScriptEpisodeMeta episode, ScriptSceneMeta scene,
                                  String sceneCode, String sceneTitle, String sceneNodeId,
-                                 double sceneY, String sceneBody) {
+                                 double sceneX, double sceneY, String sceneBody,
+                                 boolean reusedScene, String existingBoardId,
+                                 int existingVideoCount, boolean alreadyCompleted) {
     }
 
     /** 单场次对齐后的分镜结果。 */
@@ -1298,31 +2186,302 @@ public class CanvasScriptCreationService {
     private record ComposedPromptsBundle(Map<String, String> promptsByShotId, BigDecimal chargedCredits) {
     }
 
+    /** 当前画布节点与连线图索引，用于识别已生成的分集、场次、分镜规划、视频与资产节点并实现幂等复用。 */
+    static final class ExistingCanvasIndex {
+        private final Map<String, Map<String, Object>> nodesById = new LinkedHashMap<>();
+        private final Map<String, List<String>> outgoingIds = new LinkedHashMap<>();
+        private final Map<String, List<String>> incomingIds = new LinkedHashMap<>();
+
+        static ExistingCanvasIndex fromSnapshot(Map<String, Object> snapshot) {
+            ExistingCanvasIndex index = new ExistingCanvasIndex();
+            if (snapshot == null) return index;
+            if (snapshot.get("nodes") instanceof List<?> rawNodes) {
+                for (Object item : rawNodes) {
+                    Map<String, Object> node = mapOf(item);
+                    String id = str(node.get("id"));
+                    if (StringUtils.hasText(id)) {
+                        index.nodesById.put(id, node);
+                    }
+                }
+            }
+            if (snapshot.get("connections") instanceof List<?> rawConns) {
+                for (Object item : rawConns) {
+                    Map<String, Object> conn = mapOf(item);
+                    String src = str(mapOf(conn.get("source")).get("nodeId"));
+                    String tgt = str(mapOf(conn.get("target")).get("nodeId"));
+                    if (StringUtils.hasText(src) && StringUtils.hasText(tgt)) {
+                        List<String> outs = index.outgoingIds.computeIfAbsent(src, k -> new ArrayList<>());
+                        if (!outs.contains(tgt)) outs.add(tgt);
+                        List<String> ins = index.incomingIds.computeIfAbsent(tgt, k -> new ArrayList<>());
+                        if (!ins.contains(src)) ins.add(src);
+                    }
+                }
+            }
+            return index;
+        }
+
+        Map<String, Object> getNode(String id) {
+            return id == null ? null : nodesById.get(id);
+        }
+
+        boolean hasConnection(String sourceId, String targetId) {
+            return outgoingIds.getOrDefault(sourceId, List.of()).contains(targetId);
+        }
+
+        List<Map<String, Object>> outgoingNodes(String nodeId, String kind) {
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (String tid : outgoingIds.getOrDefault(nodeId, List.of())) {
+                Map<String, Object> n = nodesById.get(tid);
+                if (n != null && (kind == null || kind.equals(str(n.get("kind"))))) {
+                    out.add(n);
+                }
+            }
+            return out;
+        }
+
+        List<Map<String, Object>> incomingNodes(String nodeId, String kind) {
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (String sid : incomingIds.getOrDefault(nodeId, List.of())) {
+                Map<String, Object> n = nodesById.get(sid);
+                if (n != null && (kind == null || kind.equals(str(n.get("kind"))))) {
+                    out.add(n);
+                }
+            }
+            return out;
+        }
+
+        /** 识别目标节点在剧本工作流中的角色：script / episode / scene / text。 */
+        String detectSourceRole(Map<String, Object> sourceNode) {
+            if (sourceNode == null) return "text";
+            String kind = str(sourceNode.get("kind"));
+            if ("script".equals(kind)) return "script";
+            if (!"text".equals(kind)) return "text";
+            String id = str(sourceNode.get("id"));
+            String title = str(sourceNode.get("title"));
+            boolean epTitleMatch = extractEpisodeNumber(title) > 0;
+            boolean hasUpstreamScript = !incomingNodes(id, "script").isEmpty();
+            List<Map<String, Object>> childScenes = findExistingSceneNodes(id);
+            boolean hasSceneChild = childScenes.stream().anyMatch(ch ->
+                    StringUtils.hasText(normalizeSceneCode(str(ch.get("title"))))
+                            || StringUtils.hasText(extractSceneCode("", extractNodeText(ch), "")));
+            if ((hasSceneChild && (epTitleMatch || !childScenes.isEmpty())) || (hasUpstreamScript && epTitleMatch)) {
+                return "episode";
+            }
+            boolean hasUpstreamEpisode = incomingNodes(id, "text").stream()
+                    .anyMatch(in -> extractEpisodeNumber(str(in.get("title"))) > 0);
+            if (hasUpstreamEpisode
+                    || StringUtils.hasText(normalizeSceneCode(title))
+                    || StringUtils.hasText(extractSceneCode("", extractNodeText(sourceNode), ""))) {
+                return "scene";
+            }
+            return "text";
+        }
+
+        /** 沿上游连线最多向上 2 跳查找原始剧本节点（scene -> episode -> script 或 episode -> script）。 */
+        Map<String, Object> findAncestorScriptNode(String nodeId) {
+            Set<String> visited = new LinkedHashSet<>();
+            List<String> frontier = new ArrayList<>();
+            frontier.add(nodeId);
+            for (int depth = 0; depth < 2; depth++) {
+                List<String> next = new ArrayList<>();
+                for (String cur : frontier) {
+                    if (!visited.add(cur)) continue;
+                    for (String sid : incomingIds.getOrDefault(cur, List.of())) {
+                        Map<String, Object> node = nodesById.get(sid);
+                        if (node == null) continue;
+                        if ("script".equals(str(node.get("kind")))) return node;
+                        next.add(sid);
+                    }
+                }
+                frontier = next;
+            }
+            return null;
+        }
+
+        Map<String, Object> findExistingEpisodeNode(String parentNodeId, int episodeNumber, String episodeTitle) {
+            String targetNormTitle = episodeTitle == null ? "" : episodeTitle.replaceAll("\\s+", "");
+            for (Map<String, Object> child : outgoingNodes(parentNodeId, "text")) {
+                String t = str(child.get("title"));
+                if (t.startsWith("分镜规划")) continue;
+                int num = extractEpisodeNumber(t);
+                if (num > 0 && num == episodeNumber) return child;
+                String stripped = stripEpisodePrefix(t).replaceAll("\\s+", "");
+                if (!targetNormTitle.isEmpty() && stripped.equals(targetNormTitle)) return child;
+            }
+            return null;
+        }
+
+        List<Map<String, Object>> findExistingSceneNodes(String episodeNodeId) {
+            List<Map<String, Object>> result = new ArrayList<>();
+            for (Map<String, Object> child : outgoingNodes(episodeNodeId, "text")) {
+                if (!str(child.get("title")).startsWith("分镜规划")) {
+                    result.add(child);
+                }
+            }
+            return result;
+        }
+
+        Map<String, Object> matchExistingSceneNode(
+                List<Map<String, Object>> existingScenes,
+                String sceneCode,
+                String sceneTitle,
+                Set<String> usedIds) {
+            String targetCode = normalizeSceneCode(sceneCode);
+            if (StringUtils.hasText(targetCode)) {
+                for (Map<String, Object> sc : existingScenes) {
+                    String id = str(sc.get("id"));
+                    if (usedIds.contains(id)) continue;
+                    if (targetCode.equals(normalizeSceneCode(str(sc.get("title"))))) {
+                        return sc;
+                    }
+                }
+            }
+            String normTargetTitle = sceneTitle == null ? "" : sceneTitle.replaceAll("\\s+", "");
+            if (!normTargetTitle.isEmpty()) {
+                for (Map<String, Object> sc : existingScenes) {
+                    String id = str(sc.get("id"));
+                    if (usedIds.contains(id)) continue;
+                    if (normTargetTitle.equals(str(sc.get("title")).replaceAll("\\s+", ""))) {
+                        return sc;
+                    }
+                }
+            }
+            return null;
+        }
+
+        Map<String, Object> findExistingStoryboardBoard(String sceneNodeId) {
+            for (Map<String, Object> child : outgoingNodes(sceneNodeId, "text")) {
+                if (str(child.get("title")).startsWith("分镜规划")) {
+                    return child;
+                }
+            }
+            return null;
+        }
+
+        List<Map<String, Object>> findExistingVideosForBoard(String boardNodeId) {
+            return outgoingNodes(boardNodeId, "video");
+        }
+
+        Map<String, Map<String, Object>> findExistingAssetNodesByKey() {
+            Map<String, Map<String, Object>> map = new LinkedHashMap<>();
+            for (Map<String, Object> node : nodesById.values()) {
+                if (!"image".equals(str(node.get("kind")))) continue;
+                Matcher m = ASSET_NODE_TITLE_PATTERN.matcher(str(node.get("title")));
+                if (!m.matches()) continue;
+                String kind = normalizeAssetKind(m.group(1));
+                String name = m.group(2).trim();
+                if (kind != null && !name.isEmpty()) {
+                    map.putIfAbsent(kind + "\u0000" + name, node);
+                }
+            }
+            return map;
+        }
+
+        Map<String, Map<String, Object>> findExistingAssetBoardsByKind() {
+            Map<String, Map<String, Object>> map = new LinkedHashMap<>();
+            for (Map<String, Object> node : nodesById.values()) {
+                if (!"background".equals(str(node.get("kind")))) continue;
+                String title = str(node.get("title"));
+                for (String kind : ASSET_ZONE_ORDER) {
+                    if (assetZoneTitle(kind).equals(title)) {
+                        map.putIfAbsent(kind, node);
+                    }
+                }
+            }
+            return map;
+        }
+    }
+
+    /** 单个资产分类（人物/场景/道具）背景板分区状态。 */
+    private static final class AssetZoneState {
+        String boardId;
+        double zoneX;
+        double boardTopY;
+        double bottomY;
+        double boardWidth;
+        double boardHeight;
+        int cols = ASSET_ZONE_COLS;
+        final List<String> memberNodeIds = new ArrayList<>();
+    }
+
     /** 跨集共享的全能创作运行态与进度记录。 */
     private static final class OmnipotentRunState {
         final String progressBatchId;
-        final double assetAreaTopY;
+        final double epBaseX;
+        final double treeStartY;
+        double assetStripBottomY;
         final int totalEpisodes;
+        double episodeColX;
+        double episodeColMaxRightX;
         double episodeCursorY;
         int nextShotNumber = 1;
-        int completedEpisodes = 0;
-        int totalScenes = 0;
-        int totalStoryboardNodes = 0;
+        int processedNewEpisodes = 0;
+        int createdEpisodes = 0;
+        int createdScenes = 0;
+        int createdStoryboardNodes = 0;
+        int createdAssetNodes = 0;
+        int createdVideoNodes = 0;
+        int reusedEpisodes = 0;
+        int reusedScenes = 0;
+        int reusedStoryboardNodes = 0;
+        int reusedAssetNodes = 0;
+        int reusedVideoNodes = 0;
+        boolean hasPreloadedZones = false;
         boolean canceled = false;
         boolean lastCanvasApplied = true;
         BigDecimal totalCredits = BigDecimal.ZERO;
+        final Map<String, AssetZoneState> assetZones = new LinkedHashMap<>();
         final Map<String, StoryboardDtos.StoryboardAsset> globalAssetsByKey = new LinkedHashMap<>();
         final Map<String, String> globalAssetNodeIdByKey = new LinkedHashMap<>();
         final Map<String, String> globalAssetNodeIdByAssetId = new LinkedHashMap<>();
+        final Set<String> existingAssetNodeIds = new LinkedHashSet<>();
+        final Set<String> countedReusedAssetIds = new LinkedHashSet<>();
         final List<Map<String, Object>> assetNodeSummary = new ArrayList<>();
         final List<Map<String, Object>> videoNodeSummary = new ArrayList<>();
         final Map<String, Map<String, Object>> stepsById = new LinkedHashMap<>();
 
-        OmnipotentRunState(String progressBatchId, double startY, double assetAreaTopY, int totalEpisodes) {
+        OmnipotentRunState(String progressBatchId, double epBaseX, double treeStartY,
+                           double assetStripBottomY, int totalEpisodes) {
             this.progressBatchId = progressBatchId;
-            this.episodeCursorY = startY;
-            this.assetAreaTopY = assetAreaTopY;
+            this.epBaseX = epBaseX;
+            this.treeStartY = treeStartY;
+            this.assetStripBottomY = assetStripBottomY;
+            this.episodeColX = epBaseX;
+            this.episodeColMaxRightX = epBaseX;
+            this.episodeCursorY = treeStartY;
             this.totalEpisodes = totalEpisodes;
+        }
+
+        void preloadExistingAssets(ExistingCanvasIndex index) {
+            Map<String, Map<String, Object>> existingAssets = index.findExistingAssetNodesByKey();
+            for (Map.Entry<String, Map<String, Object>> entry : existingAssets.entrySet()) {
+                String id = str(entry.getValue().get("id"));
+                if (StringUtils.hasText(id)) {
+                    globalAssetNodeIdByKey.put(entry.getKey(), id);
+                    existingAssetNodeIds.add(id);
+                }
+            }
+            Map<String, Map<String, Object>> existingBoards = index.findExistingAssetBoardsByKind();
+            double maxBottom = assetStripBottomY;
+            for (Map.Entry<String, Map<String, Object>> entry : existingBoards.entrySet()) {
+                Map<String, Object> board = entry.getValue();
+                double[] ba = nodeAnchor(board);
+                AssetZoneState zone = new AssetZoneState();
+                zone.boardId = str(board.get("id"));
+                zone.zoneX = ba[0];
+                zone.boardTopY = ba[1];
+                zone.boardWidth = ba[2];
+                zone.boardHeight = ba[3];
+                zone.bottomY = ba[1] + ba[3];
+                zone.cols = ASSET_ZONE_COLS;
+                zone.memberNodeIds.addAll(readStringList(board.get("memberNodeIds")));
+                assetZones.put(entry.getKey(), zone);
+                maxBottom = Math.max(maxBottom, zone.bottomY);
+                hasPreloadedZones = true;
+            }
+            if (hasPreloadedZones) {
+                assetStripBottomY = maxBottom;
+            }
         }
 
         synchronized List<Map<String, Object>> upsertStep(String callId, String name, String status) {

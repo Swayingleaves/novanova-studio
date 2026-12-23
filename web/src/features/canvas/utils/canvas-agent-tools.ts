@@ -133,7 +133,7 @@ export function resolveCanvasAgentTool(name: string, args: Record<string, unknow
         case "canvas_set_viewport":
             return successExecution(name, [{ type: "set_viewport", viewport: args.viewport as CanvasAgentOp["viewport"] }]);
         case "canvas_apply_ops":
-            return createApplyOpsExecution(normalizeAgentOps(args.ops));
+            return createApplyOpsExecution(normalizeAgentOps(args.ops, args.preserveLayout === true || args.internalSync === true));
         default:
             return null;
     }
@@ -147,7 +147,7 @@ export function positionCanvasAgentAddNodeOps(ops: CanvasAgentOp[], canvasCenter
             positionedOperations.push(operation);
             continue;
         }
-        const kind = operation.nodeType === undefined ? "text" : readOptionalCanvasNodeType(operation.nodeType);
+        const kind = operation.nodeType === undefined ? "text" : readOptionalApplyOpNodeType(operation.nodeType);
         if (!kind) continue;
         if (operation.position) {
             positionedOperations.push(operation);
@@ -418,12 +418,16 @@ function readNodePatch(value: unknown): CanvasAgentOp["patch"] {
     };
 }
 
-function normalizeAgentOps(value: unknown): CanvasAgentOp[] {
+function normalizeAgentOps(value: unknown, defaultPreserveLayout = false): CanvasAgentOp[] {
     if (!Array.isArray(value)) return [];
     return value.map((item) => {
         const raw = item as Record<string, unknown>;
+        const preserveLayout = raw.preserveLayout !== undefined
+            ? raw.preserveLayout === true
+            : (defaultPreserveLayout ? true : undefined);
         return {
             ...raw,
+            ...(preserveLayout !== undefined ? { preserveLayout } : {}),
             patch: readNodePatch(raw.patch),
             attributes: raw.attributes || (raw.patch as Record<string, unknown> | undefined)?.attributes,
         } as CanvasAgentOp;
@@ -436,6 +440,10 @@ function readOptionalGenerationMode(value: unknown): CanvasGenerationMode | unde
 
 function readOptionalCanvasNodeType(value: unknown): CanvasGenerationMode | "audio" | undefined {
     return value === "audio" ? value : readOptionalGenerationMode(value);
+}
+
+function readOptionalApplyOpNodeType(value: unknown): CanvasGenerationMode | "audio" | "background" | undefined {
+    return value === "background" ? value : readOptionalCanvasNodeType(value);
 }
 
 function generationLabel(mode: "text" | "image" | "video") {

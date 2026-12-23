@@ -2,7 +2,7 @@
 import { translateMessage as translate } from "@/features/locale/translate";
 import { nanoid } from "nanoid";
 
-import { createAudioNode, createImageNode, createTextNode, createVideoNode } from "../constants.ts";
+import { createAudioNode, createBackgroundNode, createImageNode, createTextNode, createVideoNode } from "../constants.ts";
 import {
     applyCanvasNodeAttributes,
     updateCanvasNodeFrame,
@@ -22,15 +22,17 @@ type CanvasAgentNodePatch = {
     height?: number;
 };
 
-type CanvasAgentNodeType = CanvasGenerationMode | "audio";
+type CanvasAgentNodeType = CanvasGenerationMode | "audio" | "background";
 
 type CanvasAgentCommonFields = {
     id?: string;
     ids?: string[];
     nodeId?: string;
     createIfMissing?: boolean;
-    /** 通用 Agent 只允许创建普通生成节点，分镜脚本由专属工作流创建。 */
+    /** 通用 Agent 只允许创建普通生成节点或布局背景板，分镜脚本由专属工作流创建。 */
     nodeType?: CanvasAgentNodeType;
+    /** 为 true 时保留预设坐标，跳过避让偏移与任务结束后的自动按类型重排。 */
+    preserveLayout?: boolean;
     title?: string;
     position?: { x: number; y: number };
     x?: number;
@@ -118,13 +120,27 @@ function reduceAddNode(snapshot: CanvasAgentSnapshot, op: CanvasAgentOp, index: 
     if (!kind) return snapshot;
     const position = readPosition(op, index);
     const input = { id: op.id || `${kind}-${Date.now()}-${index}`, title: op.title, position };
-    const created = kind === "audio" ? createAudioNode(input) : kind === "image" ? createImageNode(input) : kind === "video" ? createVideoNode(input) : createTextNode(input);
+    const created = kind === "background"
+        ? createBackgroundNode({
+              ...input,
+              backgroundColor: op.attributes?.backgroundColor,
+              memberNodeIds: op.attributes?.memberNodeIds,
+          })
+        : kind === "audio"
+          ? createAudioNode(input)
+          : kind === "image"
+            ? createImageNode(input)
+            : kind === "video"
+              ? createVideoNode(input)
+              : createTextNode(input);
     const configured = applyAgentNodeAttributes(created, op.attributes, op);
     const nextNode = updateCanvasNodeFrame(configured, {
         width: readDimension(op.width, configured.frame.width),
         height: readDimension(op.height, configured.frame.height),
     });
-    const safePosition = findNonOverlappingCanvasNodePosition(snapshot.nodes, position, nextNode.frame.width, nextNode.frame.height);
+    const safePosition = kind === "background" || op.preserveLayout === true
+        ? position
+        : findNonOverlappingCanvasNodePosition(snapshot.nodes, position, nextNode.frame.width, nextNode.frame.height);
     return { ...snapshot, nodes: [...snapshot.nodes, updateCanvasNodeFrame(nextNode, { position: safePosition })], selectedNodeIds: [nextNode.id] };
 }
 
@@ -234,7 +250,7 @@ function resolveDeletedNodeIds(nodes: CanvasNode[], op: CanvasAgentOp): Set<stri
 }
 
 function readNodeKind(nodeType?: unknown): CanvasAgentNodeType | null {
-    return nodeType === "audio" || nodeType === "image" || nodeType === "text" || nodeType === "video" ? nodeType : null;
+    return nodeType === "audio" || nodeType === "image" || nodeType === "text" || nodeType === "video" || nodeType === "background" ? nodeType : null;
 }
 
 function readPosition(op: CanvasAgentOp, index: number): { x: number; y: number } {
