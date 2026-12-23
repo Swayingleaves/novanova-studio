@@ -1,6 +1,6 @@
 
 import { translateMessage as translate } from "@/features/locale/translate";
-import { type CanvasAssetCardData, type CanvasAssetCardNode, type CanvasAudioNode, type CanvasBackgroundNode, type CanvasDirectorDeskAspectRatio, type CanvasDirectorDeskCamera, type CanvasDirectorDeskNode, type CanvasDirectorDeskObject, type CanvasDirectorDeskProject, type CanvasExecutionState, type CanvasImageNode, type CanvasNodeFrame, type CanvasNodeKind, type CanvasPoint, type CanvasStoryboardNode, type CanvasTextNode, type CanvasVideoCompositionNode, type CanvasVideoNode } from "./types.ts";
+import { type CanvasAssetCardData, type CanvasAssetCardNode, type CanvasAudioNode, type CanvasBackgroundNode, type CanvasDirectorDeskAspectRatio, type CanvasDirectorDeskCamera, type CanvasDirectorDeskNode, type CanvasDirectorDeskObject, type CanvasDirectorDeskProject, type CanvasExecutionState, type CanvasImageNode, type CanvasNodeFrame, type CanvasNodeKind, type CanvasPoint, type CanvasScriptContent, type CanvasScriptNode, type CanvasStoryboardNode, type CanvasTextNode, type CanvasVideoCompositionNode, type CanvasVideoNode } from "./types.ts";
 
 export interface CreateCanvasNodeInput {
     id: string;
@@ -36,6 +36,12 @@ const TEXT_NODE_TEMPLATE: CanvasNodeTemplate = {
     get title() { return translate("canvas.text_dd8186"); },
     width: 600,
     height: 600,
+};
+
+const SCRIPT_NODE_TEMPLATE: CanvasNodeTemplate = {
+    get title() { return translate("canvas.scriptNode"); },
+    width: 760,
+    height: 460,
 };
 
 const VIDEO_NODE_TEMPLATE: CanvasNodeTemplate = {
@@ -78,6 +84,7 @@ const CANVAS_NODE_TEMPLATES: Record<CanvasNodeKind, CanvasNodeTemplate> = {
     audio: { get title() { return translate("canvas.audio"); }, width: 480, height: 200 },
     image: IMAGE_NODE_TEMPLATE,
     text: TEXT_NODE_TEMPLATE,
+    script: SCRIPT_NODE_TEMPLATE,
     video: VIDEO_NODE_TEMPLATE,
     storyboard: STORYBOARD_NODE_TEMPLATE,
     videoComposition: VIDEO_COMPOSITION_NODE_TEMPLATE,
@@ -309,6 +316,33 @@ export function createAssetCardNode(input: CreateCanvasNodeInput & { assetCard?:
                   library: "character",
                   tags: [],
               },
+    };
+}
+
+/** 创建剧本节点。 */
+export function createScriptNode(input: CreateCanvasNodeInput & { content?: Partial<CanvasScriptContent> }): CanvasScriptNode {
+    const today = new Date();
+    const fallbackDate = `${today.getFullYear()}/${String(today.getMonth() + 1).padStart(2, "0")}/${String(today.getDate()).padStart(2, "0")}`;
+    const markdown = input.content?.markdown ?? "";
+    const sections = input.content?.sections?.length
+        ? input.content.sections
+        : [{ id: "sec-episodes", key: "episodes", title: translate("canvas.scriptEpisodes"), content: markdown }];
+    return {
+        id: input.id,
+        kind: "script",
+        title: input.title?.trim() || SCRIPT_NODE_TEMPLATE.title,
+        frame: createNodeFrame(SCRIPT_NODE_TEMPLATE, input.position),
+        execution: createIdleExecution(),
+        content: {
+            createdDate: input.content?.createdDate || fallbackDate,
+            fileName: input.content?.fileName,
+            sourceFormat: input.content?.sourceFormat,
+            markdown,
+            sections,
+            episodes: input.content?.episodes,
+            assets: input.content?.assets,
+            activeSectionId: input.content?.activeSectionId || sections[0]?.id,
+        },
     };
 }
 

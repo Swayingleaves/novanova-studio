@@ -1170,6 +1170,40 @@ export function listAdminApiLogs(params: { page: number; pageSize: number; keywo
     return serverGet<ServerApiLogList>(`/admin/apiLog/listApiLogs?${query}`);
 }
 
+/** 单条 IP 黑名单规则 */
+export type ServerIpBlacklistRule = {
+    id: number;
+    ipRule: string;
+    enabled: boolean;
+    expiresAt: string | null;
+    remark: string;
+    createdBy: number | null;
+    createdAt: string;
+    updatedAt: string;
+};
+
+/** IP 黑名单分页响应 */
+export type ServerIpBlacklistList = { rules: ServerIpBlacklistRule[]; total: number };
+
+export function listAdminIpBlacklist(params: { page: number; pageSize: number; keyword?: string; enabled?: boolean }) {
+    const query = new URLSearchParams({ page: String(params.page), pageSize: String(params.pageSize) });
+    if (params.keyword?.trim()) query.set("keyword", params.keyword.trim());
+    if (typeof params.enabled === "boolean") query.set("enabled", String(params.enabled));
+    return serverGet<ServerIpBlacklistList>(`/admin/ipBlacklist/listRules?${query}`);
+}
+
+export function createAdminIpBlacklistRule(input: { ipRule: string; enabled?: boolean; expiresAt?: string | null; remark?: string }) {
+    return serverPost<ServerIpBlacklistRule>("/admin/ipBlacklist/createRule", input);
+}
+
+export function updateAdminIpBlacklistRule(input: { id: number; ipRule: string; enabled: boolean; expiresAt?: string | null; remark?: string }) {
+    return serverPost<ServerIpBlacklistRule>("/admin/ipBlacklist/updateRule", input);
+}
+
+export function deleteAdminIpBlacklistRule(id: number) {
+    return serverPost<void>("/admin/ipBlacklist/deleteRule", { id });
+}
+
 export function adjustServerUserCredits(input: { userId: number; changeAmount: CreditAmount; reason: string }) {
     return serverPost<CreditBalance>("/admin/user/adjustUserCredits", input);
 }

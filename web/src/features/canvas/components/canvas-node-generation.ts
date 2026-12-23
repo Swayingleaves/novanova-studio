@@ -172,7 +172,8 @@ export function buildNodeGenerationInputs(
             continue;
         }
         const text = readNodeText(node);
-        if (text) inputs.push({ nodeId: node.id, type: "text", title: node.title, text });
+        const skipUpstreamText = Boolean(targetNode && isVideoNode(targetNode) && targetNode.generation.ignoreUpstreamText);
+        if (text && !skipUpstreamText) inputs.push({ nodeId: node.id, type: "text", title: node.title, text });
     }
     return inputs;
 }

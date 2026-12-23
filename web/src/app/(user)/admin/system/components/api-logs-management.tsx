@@ -6,10 +6,11 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import React, { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Button, Drawer, Input, Pagination, Select, Table, Tag, type TableProps } from "antd";
-import { RefreshCw } from "lucide-react";
+import { Button, Drawer, Input, Pagination, Select, Space, Table, Tag, type TableProps } from "antd";
+import { RefreshCw, ShieldBan } from "lucide-react";
 
 import { listAdminApiLogs, type ServerApiLog } from "@/services/api/server";
+import { IpBlacklistRuleModal } from "./ip-blacklist-management";
 
 const PAGE_SIZE = 20;
 
@@ -26,6 +27,7 @@ export function ApiLogsManagement() {
     const [keyword, setKeyword] = useState("");
     const [result, setResult] = useState<"success" | "error" | undefined>();
     const [selected, setSelected] = useState<ServerApiLog | null>(null);
+    const [banTarget, setBanTarget] = useState<{ ip: string; remark: string } | null>(null);
 
     const query = useQuery({
         queryKey: ["admin-api-logs", page, pageSize, keyword, result],
@@ -42,7 +44,7 @@ export function ApiLogsManagement() {
         errorContent: 240,
         durationMs: 110,
         createdAt: 180,
-        operation: 90,
+        operation: 150,
     });
 
     const handleResize = (key: string) => (event: React.MouseEvent) => {
@@ -156,7 +158,21 @@ export function ApiLogsManagement() {
             key: "operation",
             width: columnWidths.operation,
             onHeaderCell: () => ({ width: columnWidths.operation, onResize: handleResize("operation") }),
-            render: (_, record) => <Button type="link" size="small" onClick={() => setSelected(record)}>{translate("administration.details")}</Button>,
+            render: (_, record) => (
+                <Space size={4}>
+                    <Button type="link" size="small" onClick={() => setSelected(record)}>{translate("administration.details")}</Button>
+                    {record.clientIp && record.clientIp !== "unknown" ? (
+                        <Button
+                            type="link"
+                            size="small"
+                            danger
+                            onClick={() => setBanTarget({ ip: record.clientIp, remark: `来自 API 记录：${record.httpMethod} ${record.requestPath}`.slice(0, 200) })}
+                        >
+                            封禁
+                        </Button>
+                    ) : null}
+                </Space>
+            ),
         },
     ];
 
@@ -229,7 +245,21 @@ export function ApiLogsManagement() {
                     <div className="space-y-4">
                         <DetailRow label={translate("administration.method")}>{selected.httpMethod}</DetailRow>
                         <DetailRow label={translate("administration.endpointURL")}><span className="font-mono break-all">{selected.requestPath}</span></DetailRow>
-                        <DetailRow label={translate("administration.clientIP")}><span className="font-mono">{selected.clientIp}</span></DetailRow>
+                        <DetailRow label={translate("administration.clientIP")}>
+                            <span className="inline-flex items-center gap-2">
+                                <span className="font-mono">{selected.clientIp}</span>
+                                {selected.clientIp && selected.clientIp !== "unknown" ? (
+                                    <Button
+                                        size="small"
+                                        danger
+                                        icon={<ShieldBan className="size-3.5" />}
+                                        onClick={() => setBanTarget({ ip: selected.clientIp, remark: `来自 API 记录：${selected.httpMethod} ${selected.requestPath}`.slice(0, 200) })}
+                                    >
+                                        封禁此 IP
+                                    </Button>
+                                ) : null}
+                            </span>
+                        </DetailRow>
                         <DetailRow label={translate("administration.userID")}>{selected.userId ?? "-"}</DetailRow>
                         <DetailRow label={translate("administration.statusCode")}><Tag color={selected.statusCode < 400 ? "green" : "red"}>{selected.statusCode}</Tag></DetailRow>
                         <DetailRow label={translate("administration.successful")}>{selected.success ? translate("administration.success") : translate("administration.failed")}</DetailRow>
@@ -246,6 +276,13 @@ export function ApiLogsManagement() {
                     </div>
                 )}
             </Drawer>
+
+            <IpBlacklistRuleModal
+                open={Boolean(banTarget)}
+                initialIp={banTarget?.ip}
+                initialRemark={banTarget?.remark}
+                onClose={() => setBanTarget(null)}
+            />
         </div>
     );
 }

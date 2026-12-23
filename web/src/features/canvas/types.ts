@@ -216,7 +216,7 @@ export interface CanvasViewport {
     zoom: number;
 }
 
-export type CanvasNodeKind = "image" | "text" | "video" | "audio" | "storyboard" | "videoComposition" | "directorDesk" | "background" | "assetCard";
+export type CanvasNodeKind = "image" | "text" | "script" | "video" | "audio" | "storyboard" | "videoComposition" | "directorDesk" | "background" | "assetCard";
 
 export type CanvasExecutionPhase = "idle" | "running" | "succeeded" | "failed";
 
@@ -334,6 +334,8 @@ export interface CanvasVideoGenerationSettings {
     videoReferences?: string[];
     /** 新版持久化的参考视频对象存储信息；历史数据可能缺失。 */
     videoReferenceObjectStorages?: ObjectStorageFile[];
+    /** 忽略上游纯文本/剧本节点的提示词拼接（仍正常收集上游图片/视频/音频参考）。 */
+    ignoreUpstreamText?: boolean;
     generationStyleIds: number[];
     generationStyleSnapshots: GenerationStyleSnapshot[];
 }
@@ -707,13 +709,73 @@ export interface CanvasAssetCardData {
     referenceSelection?: CanvasAssetCardReferenceSelection;
 }
 
+/** 剧本节点一级章节。 */
+export interface CanvasScriptSection {
+    id: string;
+    key: string;
+    title: string;
+    content: string;
+}
+
+/** 剧本场次元数据。 */
+export interface CanvasScriptSceneMeta {
+    sceneCode: string;
+    title: string;
+    location: string;
+    timeOfDay: string;
+    interiorExterior: string;
+    characters: string[];
+    content: string;
+}
+
+/** 剧本分集元数据。 */
+export interface CanvasScriptEpisodeMeta {
+    episodeNumber: number;
+    title: string;
+    summary: string;
+    scenes: CanvasScriptSceneMeta[];
+    rawContent: string;
+}
+
+/** 剧本资产元数据。 */
+export interface CanvasScriptAssetMeta {
+    kind: "character" | "scene" | "prop";
+    name: string;
+    description: string;
+}
+
+/** 剧本节点内容数据。 */
+export interface CanvasScriptContent {
+    /** 创建或上传日期（yyyy/MM/dd）。 */
+    createdDate: string;
+    /** 原始文件名。 */
+    fileName?: string;
+    /** 原始文件格式（doc / docx / txt / md）。 */
+    sourceFormat?: string;
+    /** 完整 Markdown 原文。 */
+    markdown: string;
+    /** 分章节目录与正文。 */
+    sections: CanvasScriptSection[];
+    /** 解析出的分集与场次元数据。 */
+    episodes?: CanvasScriptEpisodeMeta[];
+    /** 解析出的角色/场景/道具清单。 */
+    assets?: CanvasScriptAssetMeta[];
+    /** 卡片内当前高亮展示的章节 ID。 */
+    activeSectionId?: string;
+}
+
+/** 画布中的独立剧本节点。 */
+export type CanvasScriptNode = CanvasNodeBase<"script"> & {
+    content: CanvasScriptContent;
+};
+
 /** 画布中的人物/物品/场景设定卡节点。 */
 export type CanvasAssetCardNode = CanvasNodeBase<"assetCard"> & {
     /** 设定卡关联数据与快照。 */
     assetCard: CanvasAssetCardData;
 }
 
-export type CanvasNode = CanvasAudioNode | CanvasImageNode | CanvasTextNode | CanvasVideoNode | CanvasStoryboardNode | CanvasVideoCompositionNode | CanvasDirectorDeskNode | CanvasBackgroundNode | CanvasAssetCardNode;
+export type CanvasNode = CanvasAudioNode | CanvasImageNode | CanvasTextNode | CanvasScriptNode | CanvasVideoNode | CanvasStoryboardNode | CanvasVideoCompositionNode | CanvasDirectorDeskNode | CanvasBackgroundNode | CanvasAssetCardNode;
 
 export interface CanvasConnectionEndpoint {
     nodeId: string;

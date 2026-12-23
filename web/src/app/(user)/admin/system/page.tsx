@@ -17,7 +17,7 @@ import dayjs, { type Dayjs } from "dayjs";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, App, Button, Checkbox, DatePicker, Drawer, Dropdown, Empty, Form, Grid, Image as AntdImage, Input, InputNumber, Modal, Pagination, Segmented, Select, Skeleton, Space, Table, Tabs, Tag, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { Activity, Bell, BookText, Check, ChevronDown, ClipboardCheck, Coins, Edit, Flame, HardDrive, Image as ImageIcon, LayoutTemplate, Mail, Menu as MenuIcon, Palette, PanelLeft, Plus, Power, Search, Send, Settings2, ShieldCheck, Sparkles, Tags, Ticket, Trash2, Upload, UserRound, UsersRound, Video, Wallet, X } from "lucide-react";
+import { Activity, Bell, BookText, Check, ChevronDown, ClipboardCheck, Coins, Edit, Flame, HardDrive, Image as ImageIcon, LayoutTemplate, Mail, Menu as MenuIcon, Palette, PanelLeft, Plus, Power, Search, Send, Settings2, ShieldBan, ShieldCheck, Sparkles, Tags, Ticket, Trash2, Upload, UserRound, UsersRound, Video, Wallet, X } from "lucide-react";
 
 import {
     adjustServerUserCredits,
@@ -111,6 +111,7 @@ import { ResetAccountPasswordModal } from "./components/reset-account-password-m
 import { StorageBillingManagement } from "./components/storage-billing-management";
 import { CreditCardManagement } from "./components/credit-card-management";
 import { ApiLogsManagement } from "./components/api-logs-management";
+import { IpBlacklistManagement } from "./components/ip-blacklist-management";
 import { RevenueStatistics } from "./components/revenue-statistics";
 import { EmailCampaignManagement } from "./components/email-campaign-management";
 import { PaymentSettingsManagement } from "./components/payment-settings-management";
@@ -219,6 +220,7 @@ export default function AdminSystemPage() {
         { key: "sharedWorks", label: "投稿审核", icon: <ClipboardCheck className="size-4" />, tab: "sharedWorks" },
         { key: "storageBilling", label: translate("storage.capacityManagement"), icon: <HardDrive className="size-4" />, tab: "storageBilling" },
         ...(!team ? [{ key: "apiLogs", label: translate("administration.aPIRecords"), icon: <Activity className="size-4" />, tab: "apiLogs" }] : []),
+        ...(!team ? [{ key: "ipBlacklist", label: "IP 封禁", icon: <ShieldBan className="size-4" />, tab: "ipBlacklist" }] : []),
     ];
 
     // 内容区仍交给 antd Tabs 管理，保留首次访问才挂载、切回不丢表单草稿的行为，左侧菜单只负责切换。
@@ -264,6 +266,7 @@ export default function AdminSystemPage() {
         { key: "sharedWorks", label: "投稿审核", children: <SharedWorkList review /> },
         { key: "storageBilling", label: translate("storage.capacityManagement"), children: <StorageBillingManagement /> },
         ...(!team ? [{ key: "apiLogs", label: translate("administration.aPIRecords"), children: <ApiLogsManagement /> }] : []),
+        ...(!team ? [{ key: "ipBlacklist", label: "IP 封禁", children: <IpBlacklistManagement /> }] : []),
     ];
     const currentTabKey = tabItems.some((item) => item.key === activeTabKey) ? activeTabKey : tabItems[0].key;
     const activeMenuLeafKey = currentTabKey === "configuration" ? `configuration:${configurationTabKey}` : currentTabKey === "identityAuth" ? `identityAuth:${identityAuthTabKey}` : currentTabKey;

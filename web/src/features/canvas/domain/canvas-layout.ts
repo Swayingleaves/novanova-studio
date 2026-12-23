@@ -37,6 +37,7 @@ const MIN_ISOLATED_GRID_WIDTH = 1400;
 
 const ISOLATED_KIND_ORDER: Record<CanvasNodeKind, number> = {
     text: 0,
+    script: 0,
     assetCard: 1,
     storyboard: 2,
     image: 3,

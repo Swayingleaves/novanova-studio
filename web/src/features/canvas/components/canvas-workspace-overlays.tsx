@@ -25,6 +25,7 @@ import { useCanvasTheme } from "./canvas-theme-provider";
 type CanvasWorkspaceOverlaysProps = {
     contextMenu: ContextMenuState | null;
     imageInputRef: RefObject<HTMLInputElement | null>;
+    scriptInputRef?: RefObject<HTMLInputElement | null>;
     infoNode: CanvasNode | null;
     cropNode: CanvasNode | null;
     cropLoading: boolean;
@@ -51,7 +52,9 @@ type CanvasWorkspaceOverlaysProps = {
     onAddBackgroundLabel: (nodeId: string, clientX: number, clientY: number) => void;
     onDeleteConnection: (connectionId: string) => void;
     onImageInputChange: (event: ChangeEvent<HTMLInputElement>) => void;
+    onScriptInputChange?: (event: ChangeEvent<HTMLInputElement>) => void;
     onUpload: (position: CanvasPoint) => void;
+    onUploadScript?: (position: CanvasPoint) => void;
     onArrange: (selectedNodeIds?: string[]) => void;
     onCloseInfo: () => void;
     onCloseCrop: () => void;
@@ -144,6 +147,10 @@ export function CanvasWorkspaceOverlays(props: CanvasWorkspaceOverlaysProps) {
                         props.onUpload(position);
                         props.onCloseContextMenu();
                     }}
+                    onUploadScript={props.onUploadScript ? (position) => {
+                        props.onUploadScript?.(position);
+                        props.onCloseContextMenu();
+                    } : undefined}
                     onArrange={() => {
                         if (props.contextMenu?.type === "selection") props.onArrange(props.contextMenu.nodeIds);
                         else props.onArrange([]);
@@ -165,6 +172,9 @@ export function CanvasWorkspaceOverlays(props: CanvasWorkspaceOverlaysProps) {
             ) : null}
 
             <input ref={props.imageInputRef} type="file" multiple accept="image/*,video/*,.mp3,.wav,audio/mpeg,audio/wav" hidden onChange={props.onImageInputChange} />
+            {props.scriptInputRef && props.onScriptInputChange ? (
+                <input ref={props.scriptInputRef} type="file" accept=".doc,.docx,.txt,.md" hidden onChange={props.onScriptInputChange} />
+            ) : null}
             <CanvasNodeInfoModal node={props.infoNode} open={Boolean(props.infoNode)} onClose={props.onCloseInfo} />
 
             {cropSource && props.cropNode ? (

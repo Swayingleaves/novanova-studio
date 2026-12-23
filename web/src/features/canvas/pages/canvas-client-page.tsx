@@ -65,7 +65,9 @@ import { cropDataUrl, splitDataUrl } from "../utils/canvas-image-data";
 import { fitNodeSize } from "../utils/canvas-node-size";
 import { App } from "antd";
 import type { OnConnectEnd, OnConnectStartParams } from "@xyflow/react";
-import { CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKGROUND_PADDING, createAssetCardNode, createAudioNode, createBackgroundNode, getCanvasNodeTemplate } from "../constants";
+import { CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKGROUND_PADDING, createAssetCardNode, createAudioNode, createBackgroundNode, createScriptNode, getCanvasNodeTemplate } from "../constants";
+import { parseCanvasScriptFile } from "../api/script";
+import { CanvasScriptEditorModal } from "../components/canvas-script-editor-modal";
 import {
     applyCanvasNodeAttributes,
     clampSpeechLanguage,
@@ -76,6 +78,7 @@ import {
     isBackgroundNode,
     isDirectorDeskNode,
     isImageNode,
+    isScriptNode,
     isStoryboardNode,
     isTextNode,
     isVideoCompositionNode,
@@ -86,6 +89,7 @@ import {
     updateCanvasNodeFrame,
     updateCanvasNodeTitle,
     updateDirectorDeskData,
+    updateScriptNodeContent,
     updateStoryboardNodeContent,
     updateStoryboardNodeData,
     type CanvasNodeAttributes,
@@ -133,13 +137,15 @@ import type {
     CanvasAssistantTraceStep,
     CanvasAudioNode,
     CanvasDefaultModels,
+    CanvasScriptContent,
+    CanvasScriptNode,
 } from "../types";
 import type { CanvasImageCropRect } from "../components/canvas-node-crop-dialog";
 import { CanvasThemeProvider, useCanvasTheme } from "../components/canvas-theme-provider";
 import type { CanvasImageSplitParams } from "../components/canvas-node-split-dialog";
 import { isSingleVideoMode, readVideoGenerationConstraintIssue, readVideoModeDurationRange, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
 import { buildNodeGenerationContext, buildNodeResponseMessages, hasNodeGenerationInputs, hydrateNodeGenerationContext, resolveNodeGenerationPrompt } from "../components/canvas-node-generation";
-import { CanvasNodeHoverToolbar } from "../components/canvas-node-hover-toolbar";
+import { CanvasNodeHoverToolbar, type CanvasScriptQuickAction } from "../components/canvas-node-hover-toolbar";
 import { CanvasNavigationPanel, CanvasStoryboardAssetPreviewDialog, type CanvasNavigationAsset, type CanvasNavigationPanelState } from "../components/canvas-navigation-panel";
 import { CanvasFlow } from "../components/canvas-flow";
 import { StoryboardWorkspace } from "../components/storyboard-workspace";
@@ -640,6 +646,9 @@ function CanvasWorkspacePage() {
     const [storyboardWorkspaceNodeId, setStoryboardWorkspaceNodeId] = useState<string | null>(null);
     const [directorDeskWorkspaceNodeId, setDirectorDeskWorkspaceNodeId] = useState<string | null>(null);
     const [openedAssetCardNodeId, setOpenedAssetCardNodeId] = useState<string | null>(null);
+    const [editingScriptNodeId, setEditingScriptNodeId] = useState<string | null>(null);
+    const scriptInputRef = useRef<HTMLInputElement | null>(null);
+    const scriptUploadPositionRef = useRef<CanvasPoint | null>(null);
     const [storyboardVideoGenerationNodeId, setStoryboardVideoGenerationNodeId] = useState<string | null>(null);
     const [generatingStoryboardVideoNodeId, setGeneratingStoryboardVideoNodeId] = useState<string | null>(null);
     const [composingStoryboardNodeId, setComposingStoryboardNodeId] = useState<string | null>(null);
@@ -1457,6 +1466,8 @@ function CanvasWorkspacePage() {
     const openedDirectorDeskNode = directorDeskWorkspaceNode && isDirectorDeskNode(directorDeskWorkspaceNode) ? directorDeskWorkspaceNode : null;
     const assetCardDetailNode = openedAssetCardNodeId ? nodeById.get(openedAssetCardNodeId) : null;
     const openedAssetCardNode = assetCardDetailNode && isAssetCardNode(assetCardDetailNode) ? assetCardDetailNode : null;
+    const editingScriptNodeRaw = editingScriptNodeId ? nodeById.get(editingScriptNodeId) : null;
+    const editingScriptNode = editingScriptNodeRaw && isScriptNode(editingScriptNodeRaw) ? editingScriptNodeRaw : null;
     const openedAssetCard = useMemo(
         () => (openedAssetCardNode ? resolveAssetForCardNode(openedAssetCardNode, assets) : null),
         [assets, openedAssetCardNode],
@@ -2929,6 +2940,71 @@ function CanvasWorkspacePage() {
 
     const handleUpdateAssetCard = useCallback((nodeId: string, patch: Partial<CanvasAssetCardData>) => {
         setNodes((prev) => prev.map((node) => (node.id === nodeId && isAssetCardNode(node) ? updateAssetCardNodeData(node, patch) : node)));
+    }, []);
+
+    const handleUpdateScriptNode = useCallback((nodeId: string, patch: Partial<CanvasScriptContent>) => {
+        setNodes((prev) => prev.map((node) => (node.id === nodeId && isScriptNode(node) ? updateScriptNodeContent(node, patch) : node)));
+    }, []);
+
+    const handleUploadScriptRequest = useCallback((position: CanvasPoint) => {
+        scriptUploadPositionRef.current = position;
+        const input = scriptInputRef.current;
+        if (!input) return;
+        input.value = "";
+        input.click();
+    }, []);
+
+    const handleScriptInputChange = useCallback(async (event: ReactChangeEvent<HTMLInputElement>) => {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        if (!file) return;
+        const ext = file.name.includes(".") ? file.name.split(".").pop()?.toLowerCase() || "" : "";
+        if (!["doc", "docx", "txt", "md"].includes(ext)) {
+            message.warning(translate("canvas.scriptUnsupportedFormat"));
+            return;
+        }
+        const position = scriptUploadPositionRef.current || { x: -viewportRef.current.x / viewportRef.current.k + 120, y: -viewportRef.current.y / viewportRef.current.k + 120 };
+        const loadingKey = `script-upload-${Date.now()}`;
+        message.loading({ key: loadingKey, content: translate("canvas.parsingScript"), duration: 0 });
+        try {
+            const parsed = await parseCanvasScriptFile(file);
+            const nodeId = `script-${nanoid()}`;
+            const scriptNode = createScriptNode({
+                id: nodeId,
+                title: parsed.title || file.name.replace(/\.[^.]+$/, ""),
+                position,
+                content: {
+                    createdDate: parsed.createdDate,
+                    fileName: parsed.fileName,
+                    sourceFormat: parsed.sourceFormat,
+                    markdown: parsed.markdown,
+                    sections: parsed.sections,
+                    episodes: parsed.episodes,
+                    assets: parsed.assets,
+                    activeSectionId: parsed.sections[0]?.id,
+                },
+            });
+            setNodes((prev) => {
+                const safePosition = findNonOverlappingCanvasNodePosition(prev, position, scriptNode.frame.width, scriptNode.frame.height);
+                return [...prev, updateCanvasNodeFrame(scriptNode, { position: safePosition })];
+            });
+            setSelectedNodeIds(new Set([nodeId]));
+            message.success({ key: loadingKey, content: translate("canvas.scriptUploadSuccess", { value0: scriptNode.title }) });
+        } catch (error) {
+            message.error({ key: loadingKey, content: error instanceof Error ? error.message : translate("canvas.scriptParseFailed") });
+        }
+    }, [message, translate]);
+
+    const downloadScriptNode = useCallback((node: CanvasScriptNode) => {
+        const blob = new Blob([node.content.markdown || ""], { type: "text/markdown;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = `${(node.title || "script").replace(/[\\/:*?"<>|]/g, "_")}.md`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(url);
     }, []);
 
     const handleBackgroundColorChange = useCallback((node: CanvasBackgroundNode, color: string) => {
@@ -6644,6 +6720,34 @@ function CanvasWorkspacePage() {
     const assistantOpen = assistantMounted;
     const openAgent = () => setAssistantMounted(true);
     const closeAgent = () => setAssistantMounted(false);
+
+    const handleScriptQuickAction = useCallback((node: CanvasDomainNode, action: CanvasScriptQuickAction) => {
+        const contentText = isScriptNode(node) ? node.content.markdown : isTextNode(node) ? node.content.text : "";
+        const ref: CanvasAssistantReference = {
+            id: node.id,
+            type: node.kind,
+            title: node.title || translate(isScriptNode(node) ? "canvas.scriptNode" : "canvas.text_dd8186"),
+            text: contentText,
+        };
+        const titleLabel = ref.title;
+        let displayText = "";
+        let agentText = "";
+        if (action === "omnipotent") {
+            displayText = `全能创作：${titleLabel}`;
+            agentText = `请对引用节点 [${node.id}]《${titleLabel}》执行「全能创作」流程：先调用 canvas_parse_script_structure 检查分集与资产结构；若有多集则先通过 ask_user_questions 请我选择目标集数/画幅/画风，否则直接调用 canvas_run_omnipotent_script_creation 在画布创建分集、场次、分镜规划、去重资产图片节点（待生成）与分镜视频节点（写入最终提示词、待生成）并完成连线，铺完后请我确认是否批量生成缺失资产图。`;
+        } else if (action === "character") {
+            displayText = `生成角色图：${titleLabel}`;
+            agentText = `请从引用节点 [${node.id}]《${titleLabel}》中抽取全部角色设定，先调用 canvas_prepare_script_asset_nodes（asset_kinds: ["character"]）在画布创建预填设定提示词的待生图角色图片节点并连线，然后通过 ask_user_questions 请我确认图片模型、画幅尺寸与是否立即批量生成。`;
+        } else if (action === "scene") {
+            displayText = `生成场景图：${titleLabel}`;
+            agentText = `请从引用节点 [${node.id}]《${titleLabel}》中抽取全部场景设定，先调用 canvas_prepare_script_asset_nodes（asset_kinds: ["scene"]）在画布创建预填设定提示词的待生图场景图片节点并连线，然后通过 ask_user_questions 请我确认图片模型、画幅尺寸与是否立即批量生成。`;
+        } else {
+            displayText = `生成道具图：${titleLabel}`;
+            agentText = `请从引用节点 [${node.id}]《${titleLabel}》中抽取全部关键道具设定，先调用 canvas_prepare_script_asset_nodes（asset_kinds: ["prop"]）在画布创建预填设定提示词的待生图道具图片节点并连线，然后通过 ask_user_questions 请我确认图片模型、画幅尺寸与是否立即批量生成。`;
+        }
+        setAssistantMounted(true);
+        void dispatchCanvasAgentPrompt(displayText, [ref], [], [], agentText);
+    }, [dispatchCanvasAgentPrompt, translate]);
     const openNavigationPanel = () => setNavigationPanelState("expanded");
 
     // Phase 2-3: 转换为 React Flow 格式
@@ -6989,6 +7093,8 @@ function CanvasWorkspacePage() {
             onOpenStoryboard: (node) => setStoryboardWorkspaceNodeId(node.id),
             onOpenDirectorDesk: (node) => setDirectorDeskWorkspaceNodeId(node.id),
             onOpenAssetCard: (node) => setOpenedAssetCardNodeId(node.id),
+            onOpenScriptEditor: (node) => setEditingScriptNodeId(node.id),
+            onUpdateScriptNode: handleUpdateScriptNode,
             onPickAssetForCard: openPickerForAssetCard,
             onUpdateAssetCard: handleUpdateAssetCard,
             onStoryboardInstructionChange: handleStoryboardInstructionChange,
@@ -7054,6 +7160,7 @@ function CanvasWorkspacePage() {
             handleNodeContentChange,
             handleNodeTitleChange,
             handleUpdateAssetCard,
+            handleUpdateScriptNode,
             openPickerForAssetCard,
             handleRetryNode,
             handleStoryboardInstructionChange,
@@ -7537,6 +7644,9 @@ function CanvasWorkspacePage() {
                         setToolbarNodeId(null);
                     }}
                     onOpenAssetCard={(node) => setOpenedAssetCardNodeId(node.id)}
+                    onScriptQuickAction={handleScriptQuickAction}
+                    onOpenScriptEditor={(node) => setEditingScriptNodeId(node.id)}
+                    onDownloadScript={downloadScriptNode}
                     onUpscaleVideo={(node) => createVideoProcessingNode(node, "video-upscale")}
                     motionCapture={captureModel && capturePrice != null && captureBilling?.motionCaptureBillingUnit && toolbarNode ? {
                         title: captureBilling.motionCaptureBillingUnit === "second" && !captureSeconds
@@ -7593,6 +7703,7 @@ function CanvasWorkspacePage() {
                 <CanvasWorkspaceOverlays
                     contextMenu={contextMenu}
                     imageInputRef={imageInputRef}
+                    scriptInputRef={scriptInputRef}
                     infoNode={infoNode}
                     cropNode={cropNode}
                     cropLoading={Boolean(cropNodeId && croppingNodeId === cropNodeId)}
@@ -7622,7 +7733,9 @@ function CanvasWorkspacePage() {
                     onAddBackgroundLabel={addBackgroundLabel}
                     onDeleteConnection={confirmDeleteConnection}
                     onImageInputChange={handleImageInputChange}
+                    onScriptInputChange={(event) => void handleScriptInputChange(event)}
                     onUpload={(position) => handleUploadRequest(undefined, position)}
+                    onUploadScript={handleUploadScriptRequest}
                     onArrange={arrangeCanvas}
                     onCloseInfo={() => setInfoNodeId(null)}
                     onCloseCrop={() => {
@@ -7726,6 +7839,13 @@ function CanvasWorkspacePage() {
                 onClose={() => setStoryboardVideoGenerationNodeId(null)}
                 onGenerate={(nodeId, shotIds, model, settings) => void handleGenerateStoryboardVideos(nodeId, shotIds, model, settings)}
                 onMissingVideoModelConfig={() => showMissingAiConfig("video")}
+            />
+            <CanvasScriptEditorModal
+                open={Boolean(editingScriptNode)}
+                node={editingScriptNode}
+                onClose={() => setEditingScriptNodeId(null)}
+                onUpdate={handleUpdateScriptNode}
+                onDownload={downloadScriptNode}
             />
             {assistantMounted ? (
                 <CanvasChatPanel
@@ -8250,7 +8370,7 @@ async function hydrateCanvasNode(node: CanvasDomainNode): Promise<CanvasDomainNo
         );
         return updateStoryboardNodeData(node, { assets });
     }
-    if (isVideoCompositionNode(node) || isDirectorDeskNode(node) || isBackgroundNode(node)) return node;
+    if (isVideoCompositionNode(node) || isDirectorDeskNode(node) || isBackgroundNode(node) || isScriptNode(node)) return node;
     if (isAssetCardNode(node)) {
         const cover = node.assetCard.cover;
         if (!cover?.storageKey) return node;

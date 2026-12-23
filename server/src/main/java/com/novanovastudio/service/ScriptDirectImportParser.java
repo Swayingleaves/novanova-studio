@@ -61,7 +61,7 @@ public class ScriptDirectImportParser {
     private static final Pattern CN_NUMBERED_SCENE = Pattern.compile(
             "^([0-9]{1,3}\\s*[-－—]\\s*[0-9]{1,3}[A-Za-z]?)(?:[ \\t：:、·—\\-]+(.*)|$)$");
     private static final Pattern CN_NAMED_SCENE = Pattern.compile(
-            "^(第\\s*[0-9一二三四五六七八九十百千万零〇两]+\\s*场|场次\\s*[：:]?\\s*[0-9一二三四五六七八九十百千万零〇两]+)(?:[ \\t：:、·—\\-]+(.*)|$)$");
+            "^(第\\s*[0-9一二三四五六七八九十百千万零〇两]+\\s*场|场次\\s*[：:]?\\s*[0-9一二三四五六七八九十百千万零〇两]+|场\\s*[0-9一二三四五六七八九十百千万零〇两]+)(?:[ \\t：:、·—\\-]+(.*)|$)$");
     /** 英文标准场次头（INT./EXT./INT./EXT./I/E.）。 */
     private static final Pattern EN_SCENE_HEADER = Pattern.compile(
             "^(?:([0-9]+[A-Za-z]?)[.\\s]+)?(INT\\.?\\s*/\\s*EXT\\.?|EXT\\.?\\s*/\\s*INT\\.?|I\\s*/\\s*E\\.?|INT\\.?|EXT\\.?)[ \\t]+(.+?)(?:[ \\t]+[-—–][ \\t]+([^\\n]+))?$",

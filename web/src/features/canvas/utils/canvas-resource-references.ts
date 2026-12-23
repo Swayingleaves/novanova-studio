@@ -3,7 +3,7 @@ import { imageReferenceLabel } from "@/features/generation/lib/image-reference-p
 import { seedanceReferenceLabel } from "@/features/generation/lib/seedance-video";
 import { translateMessage as translate } from "@/features/locale/translate";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
-import { isAssetCardNode, isAudioNode, isImageNode, isTextNode, isVideoCompositionNode, isVideoNode } from "../domain/canvas-node";
+import { isAssetCardNode, isAudioNode, isImageNode, isScriptNode, isTextNode, isVideoCompositionNode, isVideoNode } from "../domain/canvas-node";
 import type { CanvasConnection, CanvasNode } from "../types";
 import {
     resolveAssetCardOutputs,
@@ -292,6 +292,7 @@ function resolveResourceKind(node: CanvasNode, assets?: readonly Asset[]): Canva
     }
     if (isVideoNode(node) && node.content.source) return "video";
     if (isTextNode(node) && readTextContent(node, assets)) return "text";
+    if (isScriptNode(node) && node.content.markdown.trim()) return "text";
     return null;
 }
 
@@ -302,6 +303,7 @@ function readPreviewUrl(node: CanvasNode, assets?: readonly Asset[]): string | u
 
 function readTextContent(node: CanvasNode, assets?: readonly Asset[]): string {
     if (isTextNode(node)) return node.content.text.trim();
+    if (isScriptNode(node)) return node.content.markdown.trim();
     if (isAssetCardNode(node)) {
         return resolveAssetCardSnapshot(node, assets).plainText;
     }

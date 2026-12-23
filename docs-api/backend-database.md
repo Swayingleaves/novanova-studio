@@ -1,5 +1,22 @@
 # 后端数据库说明（已实现）
 
+## IP 黑名单封禁（migration V174 / migration-community V175）
+
+管理后台「IP 封禁」用于维护应用层 IP/CIDR 黑名单规则。服务端 `IpBlacklistWebFilter`（`@Order(Ordered.HIGHEST_PRECEDENCE + 5)`）在 CORS 之后、Token 认证之前拦截命中规则的请求，返回 `403` 标准 JSON；放行 `OPTIONS` 预检和 `/api/v1/health`。内存快照在启动时加载，规则变更后立即刷新本机，并每 30 秒从数据库兜底刷新。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | `BIGSERIAL` | 主键 ID |
+| `ip_rule` | `VARCHAR(64)` | 封禁规则（单个 IPv4/IPv6 或 CIDR 网段），唯一索引 `uk_ip_blacklist_ip_rule` |
+| `enabled` | `BOOLEAN` | 是否启用封禁规则，默认 `true` |
+| `expires_at` | `TIMESTAMPTZ` | 过期时间，为空表示永久封禁 |
+| `remark` | `VARCHAR(255)` | 封禁备注 |
+| `created_by` | `BIGINT` | 创建管理员用户 ID |
+| `created_at` | `TIMESTAMPTZ` | 创建时间 |
+| `updated_at` | `TIMESTAMPTZ` | 更新时间 |
+
+管理接口为 `/api/v1/admin/ipBlacklist/listRules`、`createRule`、`updateRule`、`deleteRule`；创建/启用/修改时禁止封禁操作管理员当前 IP 与回环地址（`127.0.0.1`、`::1`）。
+
 ## 电商工具箱（migration V151 / migration-community V152）
 
 - `ecommerce_image_sets` 以 `set_id` 为主键，按 `team_id, user_id, created_at, set_id` 读取个人套图。只读快照 `plan` 保存商品、方案、模型、顺序、比例与主视觉位置。`selected_attempt` 表示已确认的主视觉版本，`stopped` 阻止后续提交。

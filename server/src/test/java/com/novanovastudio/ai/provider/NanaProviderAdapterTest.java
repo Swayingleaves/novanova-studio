@@ -219,21 +219,30 @@ class NanaProviderAdapterTest {
     }
 
     /**
-     * Wan 完成响应应从 output.results 读取视频地址。
+     * Wan 完成响应应从 output.results 读取视频地址，并兼容直接返回 output.video_url 的结构。
      *
      * @return void 无返回值
      */
     @Test
     void shouldReadWanCompletedVideoUrl() {
-        JSONObject response = JSON.parseObject("""
+        JSONObject resultsResponse = JSON.parseObject("""
                 {"output":{"task_id":"task-1","task_status":"SUCCEEDED","results":[{"url":"https://example.com/wan.mp4"}]},"progress":100}
                 """);
 
-        NanaProviderAdapter.VideoTaskState state = NanaProviderAdapter.readWanState(response);
+        NanaProviderAdapter.VideoTaskState resultsState = NanaProviderAdapter.readWanState(resultsResponse);
 
-        Assertions.assertEquals("succeeded", state.status());
-        Assertions.assertEquals("https://example.com/wan.mp4", state.videoUrl());
-        Assertions.assertEquals(100, state.progress());
+        Assertions.assertEquals("succeeded", resultsState.status());
+        Assertions.assertEquals("https://example.com/wan.mp4", resultsState.videoUrl());
+        Assertions.assertEquals(100, resultsState.progress());
+
+        JSONObject directUrlResponse = JSON.parseObject("""
+                {"output":{"task_id":"task-2","task_status":"SUCCEEDED","video_url":"https://example.com/wan-direct.mp4","kz_video_url":"https://example.com/wan-direct.mp4"}}
+                """);
+
+        NanaProviderAdapter.VideoTaskState directUrlState = NanaProviderAdapter.readWanState(directUrlResponse);
+
+        Assertions.assertEquals("succeeded", directUrlState.status());
+        Assertions.assertEquals("https://example.com/wan-direct.mp4", directUrlState.videoUrl());
     }
 
     /**

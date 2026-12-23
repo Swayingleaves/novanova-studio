@@ -97,6 +97,39 @@ test("自动生成操作携带服务端注入的风格快照", () => {
     });
 });
 
+test("canvas_run_generation 在图片模式下先更新模型尺寸分辨率再原地触发生成", () => {
+    const execution = resolveCanvasAgentTool("canvas_run_generation", {
+        nodeId: "image-existing-1",
+        mode: "image",
+        prompt: "角色苏以晴三视图设定图",
+        model: "chan-1::flux",
+        size: "3:4",
+        quality: "high",
+        imageResolution: "2K",
+    });
+
+    assert.ok(execution);
+    assert.deepEqual(execution.ops, [
+        {
+            type: "update_node",
+            id: "image-existing-1",
+            attributes: {
+                prompt: "角色苏以晴三视图设定图",
+                model: "chan-1::flux",
+                size: "3:4",
+                quality: "high",
+                imageResolution: "2K",
+            },
+        },
+        {
+            type: "run_generation",
+            nodeId: "image-existing-1",
+            mode: "image",
+            prompt: "角色苏以晴三视图设定图",
+        },
+    ]);
+});
+
 test("视频生成工具保留服务端强制的视频模型和计费参数", () => {
     const execution = resolveCanvasAgentTool(
         "canvas_generate_video",

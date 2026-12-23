@@ -12,6 +12,8 @@ import type {
     CanvasImageNode,
     CanvasNode,
     CanvasNodeFrame,
+    CanvasScriptContent,
+    CanvasScriptNode,
     CanvasStoryboardAsset,
     CanvasStoryboardNode,
     CanvasStoryboardShot,
@@ -146,6 +148,7 @@ export type CanvasNodeAttributes = {
     referenceObjectStorages?: ObjectStorageFile[];
     videoReferences?: string[];
     videoReferenceObjectStorages?: ObjectStorageFile[];
+    ignoreUpstreamText?: boolean;
     naturalWidth?: number;
     naturalHeight?: number;
     freeResize?: boolean;
@@ -180,6 +183,19 @@ export function isImageNode(node: CanvasNode): node is CanvasImageNode {
 
 export function isTextNode(node: CanvasNode): node is CanvasTextNode {
     return node.kind === "text";
+}
+
+/** 判断是否为剧本节点。 */
+export function isScriptNode(node: CanvasNode): node is CanvasScriptNode {
+    return node.kind === "script";
+}
+
+/** 更新剧本节点内容。 */
+export function updateScriptNodeContent(node: CanvasScriptNode, patch: Partial<CanvasScriptContent>): CanvasScriptNode {
+    return {
+        ...node,
+        content: mergeDefined(node.content, patch),
+    };
 }
 
 /** 判断是否为音频节点。 */
@@ -425,6 +441,7 @@ export function applyCanvasNodeAttributes(node: CanvasNode, attributes?: CanvasN
     }
     if (isBackgroundNode(framed)) return framed;
     if (isAssetCardNode(framed)) return framed;
+    if (isScriptNode(framed)) return framed;
     const withContent = updateVideoNodeContent(framed, {
         source: attributes.content ?? framed.content.source,
         storageKey: attributes.storageKey,
@@ -448,6 +465,7 @@ export function applyCanvasNodeAttributes(node: CanvasNode, attributes?: CanvasN
         audioReferences: attributes.audioReferences,
         videoReferences: attributes.videoReferences,
         videoReferenceObjectStorages: attributes.videoReferenceObjectStorages,
+        ignoreUpstreamText: attributes.ignoreUpstreamText,
         generationStyleIds: attributes.generationStyleIds,
         generationStyleSnapshots: attributes.generationStyleSnapshots,
     });

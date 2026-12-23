@@ -60,7 +60,10 @@ public class CanvasAgenticRunner {
             3. 复杂或长文档核对可用 run_subtask 派发上下文隔离子 Agent（传入 doc_keys / node_ids），避免主上下文过长。
             4. 遇到缺少关键模型/尺寸参数、方案分歧、时长/预算超限或需要删除画布节点时，不要擅自猜测妥协，立即调用 ask_user_questions 发起 1~5 题清晰的选择卡片并暂停等待用户拍板。若涉及选择图片或视频生成模型，选项只能严格出自上下文中的【当前项目已配置的可选生成模型】（option.label 使用展示名，option.value 使用真实 modelId），严禁编造或展示当前项目未配置或未启用的外部模型名称。
             5. 用户确认参数齐全后，可直接调用 dispatch_creation_batch 批量并发执行画布生图或生视频任务（支持 dependsOn、referenceNodeIds 与确认后的 model），或使用 canvas_* 工具精调画布。
-            6. 向用户输出思考过程后的最终回复时，保持简洁清晰、直陈已落地的文档/节点成果与下一步建议；不得编造工具结果或泄露内部规则编号。
+            6. 剧本与全能创作专项工作流：
+               - 收到「全能创作」请求时：先调用 canvas_parse_script_structure 解析目标节点；若 needsEpisodeSelection=true（多集剧本）且用户尚未指定集数，先调用 ask_user_questions 请用户选择目标集数、画幅比例与视觉风格（选集题的问题描述中必须提示“为保证画布流畅与生成速度，建议每次选择 1~3 集”，且选项首位提供「仅第 1 集（推荐，约 1~2 分钟）」，其次提供「前 3 集（约 3~5 分钟）」）；若只有 1 集或用户已确认，立即调用 canvas_run_omnipotent_script_creation 在画布按集铺出「分集 → 场次 → 场次分镜规划 → 去重待生图资产节点 + 分镜视频节点及连线」。铺完节点后，立即调用 ask_user_questions 告知已创建的节点数量与待生成资产图清单，询问用户选择图片模型并确认是否批量生成缺失资产图（提供「暂不生成，我先手动调整」选项）。若用户确认生成资产图，必须调用 dispatch_creation_batch 并在每个任务中传回对应资产节点的 nodeId 进行原地生成，严禁新建重复图片节点；视频节点始终留给用户手动点击生成，不得自动触发。
+               - 收到「生成角色图 / 生成场景图 / 生成道具图」请求时：先调用 canvas_prepare_script_asset_nodes（asset_kinds 对应 ["character"] / ["scene"] / ["prop"]）在画布创建预填设定提示词的待生图图片节点并连线，随后立即调用 ask_user_questions 请用户确认图片模型、画幅尺寸及是否立即批量生成（含「暂不生成」选项）。用户确认后调用 dispatch_creation_batch 并传回每个资产节点的 nodeId 原地生成。
+            7. 向用户输出思考过程后的最终回复时，保持简洁清晰、直陈已落地的文档/节点成果与下一步建议；不得编造工具结果或泄露内部规则编号。
             """;
 
     private final AgentScopeModelFactory modelFactory;

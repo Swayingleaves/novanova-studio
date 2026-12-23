@@ -11,7 +11,7 @@ import { canvasThemes } from "@/shared/lib/canvas-theme";
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";
 import type { CanvasConnection, CanvasDocument, CanvasNode } from "../types";
-import { isAssetCardNode, isBackgroundNode, isDirectorDeskNode, isImageNode, isStoryboardNode, isTextNode, isVideoCompositionNode, isVideoNode } from "../domain/canvas-node";
+import { isAssetCardNode, isBackgroundNode, isDirectorDeskNode, isImageNode, isScriptNode, isStoryboardNode, isTextNode, isVideoCompositionNode, isVideoNode } from "../domain/canvas-node";
 
 const previewWidth = 320;
 const previewHeight = 180;
@@ -141,6 +141,8 @@ function PreviewNodeShape({ node, theme, imageHref }: { node: PreviewNode; theme
 
     const content = isTextNode(node)
         ? node.content.text
+        : isScriptNode(node)
+            ? node.content.markdown
         : isStoryboardNode(node)
             ? node.storyboard.shots.length ? translate("canvas.generatedShots", { value0: node.storyboard.shots.length }) : node.content.instruction
         : isVideoCompositionNode(node)
@@ -344,6 +346,7 @@ function nodeLabel(node: CanvasNode) {
     if (node.title) return node.title;
     if (isImageNode(node)) return translate("canvas.image");
     if (isTextNode(node)) return translate("canvas.text_dd8186");
+    if (isScriptNode(node)) return translate("canvas.scriptNode");
     if (isStoryboardNode(node)) return translate("canvas.storyboardScript");
     if (isVideoCompositionNode(node)) return translate("canvas.composeVideo");
     if (isDirectorDeskNode(node)) return translate("canvas.3DDirectorDesk");

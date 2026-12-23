@@ -221,11 +221,16 @@ function createRunGenerationExecution(args: Record<string, unknown>): CanvasAgen
     const prompt = settingGraphPrompt && userPrompt
         ? `${settingGraphPrompt}\n\n${userPrompt}`
         : userPrompt;
-    const videoAttributes = mode === "video" ? videoGenerationAttributes(args) : {};
+    const nodeAttributes: NonNullable<CanvasAgentOp["attributes"]> =
+        mode === "video"
+            ? videoGenerationAttributes(args)
+            : mode === "image"
+              ? imageGenerationUpdateAttributes(args, prompt)
+              : {};
     const generationStyleSnapshots = readStyleSnapshots(args.generationStyleSnapshots);
     return {
         ops: [
-            ...(Object.keys(videoAttributes).length ? [{ type: "update_node" as const, id: nodeId, attributes: videoAttributes }] : []),
+            ...(Object.keys(nodeAttributes).length ? [{ type: "update_node" as const, id: nodeId, attributes: nodeAttributes }] : []),
             { type: "run_generation", nodeId, mode, prompt, ...(generationStyleSnapshots.length ? { generationStyleSnapshots } : {}) },
         ],
         result: {
@@ -233,6 +238,18 @@ function createRunGenerationExecution(args: Record<string, unknown>): CanvasAgen
             message: translate("canvas.canvasGenerationStarted"),
             data: { nodeId, status: "running" },
         },
+    };
+}
+
+function imageGenerationUpdateAttributes(args: Record<string, unknown>, prompt: string): NonNullable<CanvasAgentOp["attributes"]> {
+    const hasMeta = Boolean(readString(args.model) || readString(args.size) || readString(args.quality) || readImageResolution(args.imageResolution));
+    if (!hasMeta) return {};
+    return {
+        ...(prompt ? { prompt } : {}),
+        ...(readString(args.model) ? { model: readString(args.model) } : {}),
+        ...(readString(args.size) ? { size: readString(args.size) } : {}),
+        ...(readString(args.quality) ? { quality: readString(args.quality) } : {}),
+        ...(readImageResolution(args.imageResolution) ? { imageResolution: readImageResolution(args.imageResolution) } : {}),
     };
 }
 
@@ -325,6 +342,7 @@ function videoGenerationAttributes(args: Record<string, unknown>): NonNullable<C
         ...(readString(args.vquality) ? { vquality: readString(args.vquality) } : {}),
         ...(videoGenerationMode ? { videoGenerationMode } : {}),
         ...(watermark ? { watermark } : {}),
+        ...(typeof args.ignoreUpstreamText === "boolean" ? { ignoreUpstreamText: args.ignoreUpstreamText } : {}),
     };
 }
 

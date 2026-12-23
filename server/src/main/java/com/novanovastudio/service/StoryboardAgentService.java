@@ -177,13 +177,25 @@ public class StoryboardAgentService {
         });
     }
 
+    /**
+     * 供跨包业务（如画布全能创作）复用的按场次并发分镜生成入口。
+     *
+     * @param requests 按场次顺序排列的分镜生成请求列表
+     * @param modelValue 用户选择的文本模型标识
+     * @return 按输入顺序排列的各片段生成结果、本次总扣费与Token消耗汇总
+     */
+    public Mono<StoryboardSegmentsResult> generateStoryboardSegmentsPublic(
+            List<StoryboardDtos.GenerateStoryboardRequest> requests, String modelValue) {
+        return generateStoryboardSegments(requests, modelValue);
+    }
+
     /** 多片段并发分镜生成的聚合结果。 */
-    record StoryboardSegmentsResult(List<StoryboardDtos.GenerateStoryboardResponse> segments,
-                                    BigDecimal chargedCredits,
-                                    TokenUsageSummary tokenUsage) {
+    public record StoryboardSegmentsResult(List<StoryboardDtos.GenerateStoryboardResponse> segments,
+                                           BigDecimal chargedCredits,
+                                           TokenUsageSummary tokenUsage) {
 
         /** 兼容旧2参构造。 */
-        StoryboardSegmentsResult(List<StoryboardDtos.GenerateStoryboardResponse> segments, BigDecimal chargedCredits) {
+        public StoryboardSegmentsResult(List<StoryboardDtos.GenerateStoryboardResponse> segments, BigDecimal chargedCredits) {
             this(segments, chargedCredits, TokenUsageSummary.empty());
         }
     }
@@ -196,6 +208,41 @@ public class StoryboardAgentService {
      */
     public Mono<StoryboardDtos.ComposePromptsResponse> composePrompts(StoryboardDtos.ComposePromptsRequest request) {
         return composePrompts(request, UUID.randomUUID().toString());
+    }
+
+    /**
+     * 供跨包业务（如画布全能创作）复用的提示词合成入口，按Token实时计费并归并单次合成流水。
+     *
+     * @param request 合成请求
+     * @param operationId 稳定操作标识
+     * @return 提示词、实扣积分与Token消耗
+     */
+    public Mono<StoryboardDtos.ComposePromptsResponse> composePromptsPublic(
+            StoryboardDtos.ComposePromptsRequest request, String operationId) {
+        return composePrompts(request, operationId);
+    }
+
+    /**
+     * 渲染资产设定图提示词文本（纯模板渲染，不创建生成任务、不扣费）。
+     *
+     * @param kind 资产类别（character / scene / prop）
+     * @param name 资产名称
+     * @param description 资产描述
+     * @param visualStyle 整体视觉风格
+     * @param sceneViewMode 场景视图类型，可为空
+     * @return 渲染后的生图提示词
+     */
+    public String renderAssetImagePromptText(String kind, String name, String description,
+                                             String visualStyle, String sceneViewMode) {
+        String normalizedKind = StringUtils.hasText(kind) ? kind.trim() : "character";
+        String normalizedName = StringUtils.hasText(name) ? name.trim() : "未命名资产";
+        String normalizedStyle = StringUtils.hasText(visualStyle) ? visualStyle.trim() : "电影感写实风格";
+        StoryboardDtos.StoryboardAsset asset = new StoryboardDtos.StoryboardAsset(
+                "preview", normalizedKind, normalizedName, description == null ? "" : description.trim());
+        StoryboardDtos.CreateAssetImageTaskRequest req = new StoryboardDtos.CreateAssetImageTaskRequest(
+                "canvas-script", asset, normalizedStyle, "preview",
+                new StoryboardDtos.AssetImageSettings("standard", "1k", "1:1", sceneViewMode));
+        return renderAssetImagePrompt(req);
     }
 
     /**
