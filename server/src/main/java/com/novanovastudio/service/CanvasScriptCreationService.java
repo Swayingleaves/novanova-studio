@@ -145,6 +145,10 @@ public class CanvasScriptCreationService {
     /** 识别资产图片节点标题（如「【角色】陈建国」）。 */
     private static final Pattern ASSET_NODE_TITLE_PATTERN = Pattern.compile("^【(角色|人物|场景|道具)】\\s*(.+)$");
 
+    /** 方案 A 时间轴标题定位正则，用于将【参考资产】确定性插入在分镜时间轴之前（与漫剧格式一致）。 */
+    private static final Pattern TIMELINE_SECTION_HEADER_PATTERN = Pattern.compile(
+            "\\n[ \\t]*\\n(?=【分镜时间轴)");
+
     /**
      * 解析画布剧本或文本节点的结构（分集、场次、角色/场景/道具资产），必要时调用模型补全。
      * <p>
@@ -793,23 +797,23 @@ public class CanvasScriptCreationService {
                         assetById.put(asset.id(), asset);
                     }
 
-                    int nonEmptySceneCount = (int) pendingResults.stream().filter(sr -> !sr.shots().isEmpty()).count();
+                    int totalShotCount = pendingResults.stream().mapToInt(sr -> sr.shots().size()).sum();
                     AtomicInteger promptDone = new AtomicInteger(0);
                     emitProgress(userId, sessionId, state.progressBatchId, "running",
-                            epLabel + " · 合成最终视频提示词（0/" + nonEmptySceneCount + " 场）",
+                            epLabel + " · 逐镜头精合成最终视频提示词（0/" + totalShotCount + " 镜）",
                             state.upsertStep(stepPrefix + "-split", epLabel + " 拆镜（" + pendingSlots.size() + " 场）", "done",
-                                    stepPrefix + "-prompt", epLabel + " 合成提示词（0/" + nonEmptySceneCount + " 场）", "running"));
+                                    stepPrefix + "-prompt", epLabel + " 合成提示词（0/" + totalShotCount + " 镜）", "running"));
 
                     return composePromptsForScenes(
-                                    pendingResults, List.copyOf(assetById.values()), assetById,
+                                    userId, pendingResults, assetById,
                                     visualStyle, textModelId, composeConcurrency,
                                     () -> isCanceled(sessionId),
                                     () -> {
                                         int done = promptDone.incrementAndGet();
                                         emitProgress(userId, sessionId, state.progressBatchId, "running",
-                                                epLabel + " · 合成最终视频提示词（" + done + "/" + nonEmptySceneCount + " 场）",
+                                                epLabel + " · 逐镜头精合成最终视频提示词（" + done + "/" + totalShotCount + " 镜）",
                                                 state.upsertStep(stepPrefix + "-prompt",
-                                                        epLabel + " 合成提示词（" + done + "/" + nonEmptySceneCount + " 场）", "running"));
+                                                        epLabel + " 合成提示词（" + done + "/" + totalShotCount + " 镜）", "running"));
                                     })
                             .flatMap(promptResult -> {
                                 if (isCanceled(sessionId)) {
@@ -953,7 +957,7 @@ public class CanvasScriptCreationService {
                                 emitProgress(userId, sessionId, state.progressBatchId, "running",
                                         epLabel + " · 已向画布写入分镜规划、资产图与视频节点",
                                         state.upsertStep(stepPrefix + "-prompt",
-                                                epLabel + " 合成提示词（" + nonEmptySceneCount + "/" + nonEmptySceneCount + " 场）", "done"));
+                                                epLabel + " 合成提示词（" + totalShotCount + "/" + totalShotCount + " 镜）", "done"));
 
                                 return applyCanvasOps(userId, sessionId, epMediaOps, onSnapshotUpdated)
                                         .doOnNext(ok -> state.lastCanvasApplied = ok)
@@ -962,81 +966,81 @@ public class CanvasScriptCreationService {
                 });
     }
 
-    /** 并发为各场次调用漫剧最终提示词合成引擎（复用 composeConcurrency，单场失败回退到分镜原始提示词）。 */
+    /**
+     * 按镜头粒度并发调用漫剧提示词合成引擎（与漫剧模块一致：单镜头独立精写，互不稀释）。
+     * 每个镜头直接使用自身有序参考图标签（@图片1、@图片2...），合成完成后确定性插入【参考资产】段；
+     * 单镜失败仅回退该镜头，不影响同场其他镜头。
+     */
     private Mono<ComposedPromptsBundle> composePromptsForScenes(
+            Long userId,
             List<SceneShotsResult> sceneResults,
-            List<StoryboardDtos.StoryboardAsset> allAssets,
             Map<String, StoryboardDtos.StoryboardAsset> assetById,
             String visualStyle,
             String textModelId,
             int composeConcurrency,
             java.util.function.BooleanSupplier canceledSupplier,
-            Runnable onSceneCompleted) {
-        List<SceneShotsResult> nonEmpty = sceneResults.stream()
-                .filter(sr -> !sr.shots().isEmpty())
-                .toList();
-        if (nonEmpty.isEmpty()) {
+            Runnable onShotCompleted) {
+        record ShotTask(SceneShotsResult sceneResult, StoryboardDtos.StoryboardShot shot) {}
+        List<ShotTask> tasks = new ArrayList<>();
+        for (SceneShotsResult sr : sceneResults) {
+            for (StoryboardDtos.StoryboardShot shot : sr.shots()) {
+                tasks.add(new ShotTask(sr, shot));
+            }
+        }
+        if (tasks.isEmpty()) {
             return Mono.just(new ComposedPromptsBundle(Map.of(), BigDecimal.ZERO));
         }
-        return Flux.fromIterable(nonEmpty)
-                .flatMapSequential(sr -> {
+        return Flux.fromIterable(tasks)
+                .flatMap(task -> {
                     if (canceledSupplier.getAsBoolean()) {
                         return Mono.empty();
                     }
-                    List<StoryboardDtos.StoryboardAsset> sceneAssets = new ArrayList<>();
+                    SceneShotsResult sr = task.sceneResult();
+                    StoryboardDtos.StoryboardShot shot = task.shot();
+                    List<StoryboardDtos.StoryboardAsset> shotAssets = new ArrayList<>();
                     Set<String> seenIds = new LinkedHashSet<>();
-                    for (StoryboardDtos.StoryboardShot shot : sr.shots()) {
+                    if (shot.assetIds() != null) {
                         for (String aid : shot.assetIds()) {
                             if (seenIds.add(aid) && assetById.containsKey(aid)) {
-                                sceneAssets.add(assetById.get(aid));
+                                shotAssets.add(assetById.get(aid));
                             }
                         }
                     }
-                    List<StoryboardDtos.PromptReferenceImage> refImages = new ArrayList<>();
-                    Map<String, Integer> sceneAssetIndexById = new LinkedHashMap<>();
-                    for (int ri = 0; ri < Math.min(sceneAssets.size(), 24); ri++) {
-                        StoryboardDtos.StoryboardAsset a = sceneAssets.get(ri);
-                        sceneAssetIndexById.put(a.id(), ri + 1);
+                    List<StoryboardDtos.PromptReferenceImage> refImages = new ArrayList<>(shotAssets.size());
+                    for (int ri = 0; ri < Math.min(shotAssets.size(), 24); ri++) {
+                        StoryboardDtos.StoryboardAsset a = shotAssets.get(ri);
                         refImages.add(new StoryboardDtos.PromptReferenceImage(
                                 "@图片" + (ri + 1), a.kind(), a.name(), assetPurpose(a.kind())));
                     }
                     StoryboardDtos.ComposePromptsRequest composeReq = new StoryboardDtos.ComposePromptsRequest(
                             sr.slot().sceneBody(),
-                            "请为本场每个镜头合成可直接提交视频模型的最终中文提示词，严格按参考图片标签引用对应资产。",
+                            buildShotComposeInstruction(shot),
                             visualStyle,
                             textModelId,
-                            sr.shots(),
-                            sceneAssets.isEmpty() ? allAssets : sceneAssets,
+                            List.of(shot),
+                            shotAssets,
                             refImages);
-                    Map<String, StoryboardDtos.StoryboardShot> shotById = new LinkedHashMap<>();
-                    for (StoryboardDtos.StoryboardShot s : sr.shots()) {
-                        shotById.put(s.id(), s);
-                    }
                     return storyboardAgentService
-                            .composePromptsPublic(composeReq, UUID.randomUUID().toString())
+                            .composePromptsPublic(userId, composeReq, UUID.randomUUID().toString())
                             .map(resp -> {
-                                Map<String, String> scenePrompts = new LinkedHashMap<>();
-                                if (resp.prompts() != null) {
-                                    for (StoryboardDtos.StoryboardPrompt p : resp.prompts()) {
-                                        StoryboardDtos.StoryboardShot shot = shotById.get(p.shotId());
-                                        String remapped = remapShotImageTags(p.finalPrompt(), shot, sceneAssetIndexById);
-                                        scenePrompts.put(p.shotId(), remapped);
-                                    }
-                                }
+                                String rawPrompt = resp.prompts() != null && !resp.prompts().isEmpty()
+                                        ? resp.prompts().getFirst().finalPrompt()
+                                        : "";
+                                String enriched = StringUtils.hasText(rawPrompt)
+                                        ? attachReferenceAssetsSection(rawPrompt, shotAssets)
+                                        : buildFallbackVideoPrompt(shot, assetById, visualStyle);
                                 BigDecimal cost = resp.chargedCredits() == null ? BigDecimal.ZERO : resp.chargedCredits();
-                                return new ComposedPromptsBundle(scenePrompts, cost);
+                                return new ComposedPromptsBundle(Map.of(shot.id(), enriched), cost);
                             })
                             .onErrorResume(err -> {
-                                log.warn("场次提示词合成失败，回退分镜原始提示词: scene={}, message={}",
-                                        sr.slot().sceneCode(), err.getMessage());
-                                Map<String, String> fallbackPrompts = new LinkedHashMap<>();
-                                for (StoryboardDtos.StoryboardShot shot : sr.shots()) {
-                                    fallbackPrompts.put(shot.id(), buildFallbackVideoPrompt(shot, assetById, visualStyle));
-                                }
-                                return Mono.just(new ComposedPromptsBundle(fallbackPrompts, BigDecimal.ZERO));
+                                log.warn("单镜头提示词合成失败，仅回退该镜头: scene={}, shot={}, message={}",
+                                        sr.slot().sceneCode(), shot.shotNumber(), err.getMessage());
+                                return Mono.just(new ComposedPromptsBundle(
+                                        Map.of(shot.id(), buildFallbackVideoPrompt(shot, assetById, visualStyle)),
+                                        BigDecimal.ZERO));
                             })
                             .doFinally(sig -> {
-                                if (onSceneCompleted != null) onSceneCompleted.run();
+                                if (onShotCompleted != null) onShotCompleted.run();
                             })
                             .subscribeOn(Schedulers.boundedElastic());
                 }, Math.max(1, composeConcurrency))
@@ -1050,6 +1054,71 @@ public class CanvasScriptCreationService {
                     }
                     return new ComposedPromptsBundle(merged, total);
                 });
+    }
+
+    /**
+     * 构造单个镜头的精细合成指令（对齐漫剧逐镜头精合成规范：明确景别运镜、光影、对白音效及无字幕无水印约束）。
+     */
+    static String buildShotComposeInstruction(StoryboardDtos.StoryboardShot shot) {
+        StringBuilder sb = new StringBuilder();
+        if (shot != null && StringUtils.hasText(shot.visualDescription())) {
+            sb.append(shot.visualDescription().trim()).append('\n');
+        }
+        if (shot != null) {
+            List<String> meta = new ArrayList<>();
+            if (StringUtils.hasText(shot.shotSize())) meta.add("景别：" + shot.shotSize().trim());
+            if (StringUtils.hasText(shot.cameraMovement())) meta.add("运镜：" + shot.cameraMovement().trim());
+            if (StringUtils.hasText(shot.lightingAtmosphere())) meta.add("光影：" + shot.lightingAtmosphere().trim());
+            if (StringUtils.hasText(shot.dialogueVoiceover())) meta.add("对白：" + shot.dialogueVoiceover().trim());
+            if (StringUtils.hasText(shot.soundEffect())) meta.add("音效：" + shot.soundEffect().trim());
+            if (!meta.isEmpty()) {
+                sb.append("镜头要素：").append(String.join("；", meta)).append("。\n");
+            }
+        }
+        sb.append("请按导演脚本流精写本镜头最终视频提示词：在「【视觉风格与约束】」中明确写入「画面纯净无字幕、无文字、无水印」；")
+                .append("在「【分镜时间轴】」中按整秒连续时间段细化景别与机位变化、人物神态与肢体动作、环境光影氛围、对白语气及音效细节，")
+                .append("并直接行内绑定本镜头提供的参考图标签（如 @图片1、@图片2）。");
+        return sb.toString().trim();
+    }
+
+    /**
+     * 按镜头实际关联资产顺序确定性插入「【参考资产】」映射段（格式与漫剧 ComicDramaPromptReferences 保持一致）。
+     * 若正文中已包含「【参考资产】」则不重复插入；否则优先插入在「【分镜时间轴】」之前。
+     */
+    static String attachReferenceAssetsSection(
+            String promptBody, List<StoryboardDtos.StoryboardAsset> shotAssets) {
+        String body = promptBody == null ? "" : promptBody.replace("\r\n", "\n").replace('\r', '\n').trim();
+        if (shotAssets == null || shotAssets.isEmpty() || body.contains("【参考资产】")) {
+            return body;
+        }
+        StringBuilder refLines = new StringBuilder();
+        for (int i = 0; i < shotAssets.size(); i++) {
+            StoryboardDtos.StoryboardAsset a = shotAssets.get(i);
+            if (i > 0) refLines.append('；');
+            String purpose = switch (a.kind()) {
+                case "character" -> "外观与服装参考";
+                case "scene" -> "背景与环境参考";
+                case "prop" -> "外观参考";
+                default -> "参考图";
+            };
+            String label = switch (a.kind()) {
+                case "character" -> "角色";
+                case "scene" -> "场景";
+                case "prop" -> "道具";
+                default -> "资产";
+            };
+            refLines.append("@图片").append(i + 1)
+                    .append(" 为").append(label).append("「").append(a.name()).append("」的").append(purpose);
+        }
+        String refBlock = "【参考资产】\n" + refLines + "。";
+        if (body.isEmpty()) {
+            return refBlock;
+        }
+        Matcher matcher = TIMELINE_SECTION_HEADER_PATTERN.matcher(body);
+        if (matcher.find()) {
+            return matcher.replaceFirst("\n\n" + Matcher.quoteReplacement(refBlock) + "\n\n");
+        }
+        return refBlock + "\n\n" + body;
     }
 
     /**

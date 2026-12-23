@@ -200,6 +200,51 @@ class CanvasScriptCreationServiceTest {
         Assertions.assertEquals("bg-2", index.findExistingAssetBoardsByKind().get("prop").get("id"));
     }
 
+    @Test
+    void shouldAttachReferenceAssetsSectionBeforeTimelineLikeComicDrama() {
+        List<StoryboardDtos.StoryboardAsset> assets = List.of(
+                new StoryboardDtos.StoryboardAsset("a1", "character", "陈建国", "大儿子"),
+                new StoryboardDtos.StoryboardAsset("a2", "scene", "酱坊院内", "老式院落"),
+                new StoryboardDtos.StoryboardAsset("a3", "prop", "百年酱粑", "古法酱料"));
+        String body = """
+                【视觉风格与约束】
+                电影感写实风格，画面纯净无字幕、无文字、无水印。
+
+                【分镜时间轴（5秒）】
+                0-5秒：@图片1在@图片2内抱起@图片3。""";
+
+        String enriched = CanvasScriptCreationService.attachReferenceAssetsSection(body, assets);
+        String expected = """
+                【视觉风格与约束】
+                电影感写实风格，画面纯净无字幕、无文字、无水印。
+
+                【参考资产】
+                @图片1 为角色「陈建国」的外观与服装参考；@图片2 为场景「酱坊院内」的背景与环境参考；@图片3 为道具「百年酱粑」的外观参考。
+
+                【分镜时间轴（5秒）】
+                0-5秒：@图片1在@图片2内抱起@图片3。""";
+
+        Assertions.assertEquals(expected, enriched);
+        // 幂等：已含【参考资产】时不重复插入
+        Assertions.assertEquals(expected, CanvasScriptCreationService.attachReferenceAssetsSection(enriched, assets));
+    }
+
+    @Test
+    void shouldBuildDetailedShotComposeInstruction() {
+        StoryboardDtos.StoryboardShot shot = new StoryboardDtos.StoryboardShot(
+                "s1", 1, 5, "陈建国推开院门", "中景", "黄昏逆光", "爹，我回来了", "木门吱呀声", "缓推", "",
+                List.of("a1"));
+
+        String instruction = CanvasScriptCreationService.buildShotComposeInstruction(shot);
+
+        Assertions.assertTrue(instruction.contains("陈建国推开院门"));
+        Assertions.assertTrue(instruction.contains("景别：中景"));
+        Assertions.assertTrue(instruction.contains("运镜：缓推"));
+        Assertions.assertTrue(instruction.contains("对白：爹，我回来了"));
+        Assertions.assertTrue(instruction.contains("音效：木门吱呀声"));
+        Assertions.assertTrue(instruction.contains("画面纯净无字幕、无文字、无水印"));
+    }
+
     private static Map<String, Object> node(String id, String kind, String title, Map<String, Object> content,
                                             double x, double y, double w, double h) {
         Map<String, Object> m = new LinkedHashMap<>();

@@ -223,6 +223,19 @@ public class StoryboardAgentService {
     }
 
     /**
+     * 供异步画布编排复用的提示词合成入口，显式传入用户 ID，避免切换线程后丢失请求上下文。
+     *
+     * @param userId 当前用户 ID
+     * @param request 合成请求
+     * @param operationId 稳定操作标识
+     * @return 提示词、实扣积分与 Token 消耗
+     */
+    public Mono<StoryboardDtos.ComposePromptsResponse> composePromptsPublic(
+            Long userId, StoryboardDtos.ComposePromptsRequest request, String operationId) {
+        return composePromptsForUser(userId, request, operationId);
+    }
+
+    /**
      * 渲染资产设定图提示词文本（纯模板渲染，不创建生成任务、不扣费）。
      *
      * @param kind 资产类别（character / scene / prop）
@@ -254,17 +267,30 @@ public class StoryboardAgentService {
      */
     Mono<StoryboardDtos.ComposePromptsResponse> composePrompts(StoryboardDtos.ComposePromptsRequest request, String operationId) {
         validateComposeRequest(request);
-        return currentUserProvider.currentUserId().flatMap(userId -> {
-            TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
-            TokenBillingContext billingContext = new TokenBillingContext(
-                    userId, "comicDrama", COMPOSE_OPERATION_NAME, operationId, accumulator);
-            return modelFactory.resolveBillableTextModel(request.model(), billingContext)
-                    .flatMap(model -> composeValidatedPrompts(userId, operationId, model, request))
-                    .map(prompts -> {
-                        TokenUsageSummary usage = accumulator.snapshot();
-                        return new StoryboardDtos.ComposePromptsResponse(prompts, usage.consumedCredits(), usage);
-                    });
-        });
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> composePromptsForUser(userId, request, operationId));
+    }
+
+    /**
+     * 使用显式用户标识执行提示词合成与实时计费。
+     *
+     * @param userId 当前用户 ID
+     * @param request 合成请求
+     * @param operationId 稳定操作标识
+     * @return 提示词、实扣积分与 Token 消耗
+     */
+    private Mono<StoryboardDtos.ComposePromptsResponse> composePromptsForUser(
+            Long userId, StoryboardDtos.ComposePromptsRequest request, String operationId) {
+        validateComposeRequest(request);
+        TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+        TokenBillingContext billingContext = new TokenBillingContext(
+                userId, "comicDrama", COMPOSE_OPERATION_NAME, operationId, accumulator);
+        return modelFactory.resolveBillableTextModel(request.model(), billingContext)
+                .flatMap(model -> composeValidatedPrompts(userId, operationId, model, request))
+                .map(prompts -> {
+                    TokenUsageSummary usage = accumulator.snapshot();
+                    return new StoryboardDtos.ComposePromptsResponse(prompts, usage.consumedCredits(), usage);
+                });
     }
 
     /**
