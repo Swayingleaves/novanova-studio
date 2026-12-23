@@ -259,6 +259,7 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
             AiTaskExecutionContext context, String providerTaskId, String taskPath, int attempt) {
         log.debug("Seedance视频轮询第{}次: providerTaskId={}", attempt + 1, providerTaskId);
         return aiHttpClient.sendJsonRequest(context.channel(), "GET", taskPath, null)
+                .retryWhen(AiTaskPollingSupport.statusQueryRetry(properties))
                 .map(AiJsonUtils::responsePayload)
                 .flatMap(response -> {
                     String status = AiTaskParameterReader.firstNonEmpty(response.getString("status"))

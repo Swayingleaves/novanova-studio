@@ -1054,7 +1054,7 @@ public class AiHttpClient {
                     }
                     return new RemoteMediaFile(bytes, download.mimeType());
                 } catch (Exception exception) {
-                    if (attempt < RESULT_MEDIA_MAXIMUM_ATTEMPTS && isRetryableResultMediaFailure(exception)) {
+                    if (attempt < RESULT_MEDIA_MAXIMUM_ATTEMPTS && isRetryableReadFailure(exception)) {
                         log.warn("结果媒体下载中断，第 {} 次续传: url={}, received={}, reason={}", attempt, uri, received, exception.toString());
                         Thread.sleep(resultMediaRetryDelay.toMillis() * attempt);
                         continue;
@@ -1151,13 +1151,13 @@ public class AiHttpClient {
     }
 
     /**
-     * 判断结果媒体下载失败是否值得续传：连接或读取中断、限流、服务端 5xx 可以重试，
+     * 判断结果媒体下载或任务状态查询失败是否值得重试：连接或读取中断、限流、服务端 5xx 可以重试，
      * 地址失效、鉴权失败这类再试也没用的直接失败。
      *
-     * @param exception Exception 本次下载抛出的异常
-     * @return boolean 值得续传时为 true
+     * @param exception Throwable 本次请求抛出的异常
+     * @return boolean 值得重试时为 true
      */
-    private static boolean isRetryableResultMediaFailure(Exception exception) {
+    static boolean isRetryableReadFailure(Throwable exception) {
         if (exception instanceof AiProviderException providerException) {
             Integer status = providerException.getDetails() == null ? null : providerException.getDetails().httpStatus();
             return status == null || status == 429 || status >= 500;
