@@ -802,7 +802,7 @@ public class CreditService {
             if (isVideoTaskType(taskType.apply(record))) {
                 List<String> keys = storageKeys.apply(record);
                 videoKeys.add(keys == null || keys.isEmpty() ? "" : keys.getFirst());
-            } else {
+            } else if (!isAudioTaskType(taskType.apply(record))) {
                 imageUrls.addAll(urls);
             }
         }
@@ -827,6 +827,10 @@ public class CreditService {
                             thumbnails.add(covers);
                             continue;
                         }
+                        if (isAudioTaskType(taskType.apply(record))) {
+                            thumbnails.add(urls.stream().map(url -> "").toList());
+                            continue;
+                        }
                         thumbnails.add(urls.stream().map(url -> signed.getT1().getOrDefault(url, "")).toList());
                     }
                     return thumbnails;
@@ -841,6 +845,16 @@ public class CreditService {
      */
     private static boolean isVideoTaskType(String taskType) {
         return "video".equals(taskType);
+    }
+
+    /**
+     * 判断任务类型是否为音频生成。
+     *
+     * @param taskType String 任务类型
+     * @return boolean 是否为音频任务
+     */
+    private static boolean isAudioTaskType(String taskType) {
+        return "audio".equals(taskType);
     }
 
     /**
@@ -900,10 +914,10 @@ public class CreditService {
      * 校验任务记录的类型筛选。
      *
      * @param taskType String 任务类型筛选
-     * @return boolean 类型为空或属于支持的图片、视频筛选
+     * @return boolean 类型为空或属于支持的图片、视频、音频筛选
      */
     private boolean isValidTaskRecordType(String taskType) {
-        return taskType == null || List.of("image", "video").contains(taskType);
+        return taskType == null || List.of("image", "video", "audio").contains(taskType);
     }
 
     /**
@@ -1005,7 +1019,7 @@ public class CreditService {
         if (startDate == null || endDate == null || startDate.isAfter(endDate)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidCreditDateFilter"));
         }
-        if (generationType != null && !List.of("image", "video", "text").contains(generationType)) {
+        if (generationType != null && !List.of("image", "video", "audio", "text").contains(generationType)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.generationTypeFilterMustBeImageOrVideo"));
         }
         OffsetDateTime startAt = startDate.atStartOfDay(CREDIT_TIME_ZONE).toOffsetDateTime();
@@ -1031,7 +1045,7 @@ public class CreditService {
         if (direction != null && !List.of("all", "add", "spend").contains(direction)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.creditDirectionMustBeAllAddOrSpend"));
         }
-        if (source != null && !List.of("image", "video", "text", TRANSACTION_TOKEN_CHARGE, "task_refund", TRANSACTION_TASK_TOKEN_REFUND, TRANSACTION_TASK_TOKEN_CHARGE, "card_redeem", "admin_adjustment", "initial_grant", "invitation_reward", TRANSACTION_DAILY_CHECK_IN, TRANSACTION_CREDIT_EXPIRED, "storage_purchase", "storage_charge", "credit_purchase", "first_purchase_bonus").contains(source)) {
+        if (source != null && !List.of("image", "video", "audio", "text", TRANSACTION_TOKEN_CHARGE, "task_refund", TRANSACTION_TASK_TOKEN_REFUND, TRANSACTION_TASK_TOKEN_CHARGE, "card_redeem", "admin_adjustment", "initial_grant", "invitation_reward", TRANSACTION_DAILY_CHECK_IN, TRANSACTION_CREDIT_EXPIRED, "storage_purchase", "storage_charge", "credit_purchase", "first_purchase_bonus").contains(source)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidCreditSourceFilter"));
         }
         OffsetDateTime startAt = startDate.atStartOfDay(CREDIT_TIME_ZONE).toOffsetDateTime();

@@ -1168,7 +1168,7 @@ public class CreditRepository {
             sql.append(" AND credit_transactions.transaction_type <> 'token_charge'\n");
         }
         if (query.source() != null) {
-            if ("image".equals(query.source()) || "video".equals(query.source())) {
+            if ("image".equals(query.source()) || "video".equals(query.source()) || "audio".equals(query.source())) {
                 sql.append(" AND tasks.task_type = :source\n");
             } else if ("text".equals(query.source())) {
                 sql.append(" AND credit_transactions.transaction_type = 'token_charge'\n");
@@ -1316,7 +1316,7 @@ public class CreditRepository {
                     .append("         THEN NULLIF(BTRIM(split_part(tasks.model, '::', 1)), '')\n")
                     .append("         ELSE NULL END)\n");
         }
-        sql.append("WHERE tasks.task_type IN ('image', 'video')\n")
+        sql.append("WHERE tasks.task_type IN ('image', 'video', 'audio')\n")
                 .append("  AND tasks.data_purged = FALSE\n")
                 .append("  AND tasks.created_at >= :startAt\n")
                 .append("  AND tasks.created_at < :endAt\n");

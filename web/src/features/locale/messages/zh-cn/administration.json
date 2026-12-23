@@ -110,6 +110,7 @@
   "all": "全部",
   "generateImage": "生图",
   "generateVideo": "生视频",
+  "generateAudio": "音频",
   "generateText": "文本 / Agent",
   "failedToLoadCreditData": "积分数据加载失败",
   "reload": "重新加载",

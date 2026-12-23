@@ -102,7 +102,7 @@ class CreditRepositoryTest {
         Assertions.assertTrue(adminSql.contains("NULLIF(BTRIM(split_part(tasks.request_data ->> 'model', '::', 1)), '')"));
         Assertions.assertTrue(adminSql.contains("NULLIF(BTRIM(split_part(tasks.model, '::', 1)), '')"));
         Assertions.assertFalse(sql.contains("LEFT JOIN users"));
-        Assertions.assertTrue(sql.contains("tasks.task_type IN ('image', 'video')"));
+        Assertions.assertTrue(sql.contains("tasks.task_type IN ('image', 'video', 'audio')"));
         Assertions.assertTrue(sql.contains("tasks.data_purged = FALSE"));
         Assertions.assertTrue(sql.contains("tasks.task_type = :taskType"));
         Assertions.assertTrue(sql.contains("tasks.id ILIKE :keyword"));
@@ -205,6 +205,27 @@ class CreditRepositoryTest {
                 OffsetDateTime.of(2026, 7, 2, 0, 0, 0, 0, ZoneOffset.ofHours(8)),
                 null,
                 "image",
+                null);
+
+        String sql = CreditRepository.userTransactionQuery(query);
+
+        Assertions.assertTrue(sql.contains("tasks.task_type = :source"));
+        Assertions.assertFalse(sql.contains("credit_transactions.transaction_type = :source"));
+    }
+
+    /**
+     * 来源筛选为音频生成时限定任务类型。
+     */
+    @Test
+    void shouldFilterSourceByAudioTaskType() {
+        CreditRepository.UserCreditQuery query = new CreditRepository.UserCreditQuery(
+                1L,
+                LocalDate.of(2026, 7, 1),
+                LocalDate.of(2026, 7, 1),
+                OffsetDateTime.of(2026, 7, 1, 0, 0, 0, 0, ZoneOffset.ofHours(8)),
+                OffsetDateTime.of(2026, 7, 2, 0, 0, 0, 0, ZoneOffset.ofHours(8)),
+                null,
+                "audio",
                 null);
 
         String sql = CreditRepository.userTransactionQuery(query);

@@ -136,7 +136,7 @@ const UserTrendChart = dynamic(() => import("./components/user-trend-chart").the
     loading: () => <Skeleton active className="px-5 py-6" paragraph={{ rows: 7 }} />,
 });
 
-type GenerationTypeFilter = "all" | "image" | "video" | "text";
+type GenerationTypeFilter = "all" | "image" | "video" | "audio" | "text";
 type TrendUnit = "day" | "month";
 /** 积分统计页签：消耗统计与收入统计。 */
 type CreditStatisticsTab = "usage" | "revenue";
@@ -629,6 +629,7 @@ function CreditConsumptionManagement() {
                         { label: translate("administration.all"), value: "all" },
                         { label: translate("administration.generateImage"), value: "image" },
                         { label: translate("administration.generateVideo"), value: "video" },
+                        { label: translate("administration.generateAudio"), value: "audio" },
                         { label: translate("administration.generateText"), value: "text" },
                     ]}
                     onChange={(value) => {

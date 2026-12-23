@@ -638,7 +638,7 @@ export type ServerCreditTransactionType = "task_charge" | "task_requery_charge" 
 
 export type ServerCreditDirection = "add" | "spend";
 
-export type ServerCreditSource = "image" | "video" | "text" | "token_charge" | "task_refund" | "card_redeem" | "admin_adjustment" | "initial_grant" | "invitation_reward" | "daily_check_in" | "credit_expired" | "storage_purchase" | "storage_charge" | "credit_purchase" | "first_purchase_bonus";
+export type ServerCreditSource = "image" | "video" | "audio" | "text" | "token_charge" | "task_refund" | "card_redeem" | "admin_adjustment" | "initial_grant" | "invitation_reward" | "daily_check_in" | "credit_expired" | "storage_purchase" | "storage_charge" | "credit_purchase" | "first_purchase_bonus";
 
 export type ServerGiftImagePassSummary = {
     id: number;
@@ -770,7 +770,7 @@ export type ServerUserCreditTransaction = {
     id: number;
     transactionType: ServerCreditTransactionType;
     direction: ServerCreditDirection;
-    generationType: ServerAiTaskType | null;
+    generationType: ServerGenerationTaskType | null;
     model: string | null;
     generationSource: ServerGenerationSource | null;
     changeAmount: CreditAmount;
@@ -792,7 +792,7 @@ export type ServerUserCreditTransactionList = {
 
 export type ServerTaskRecord = {
     taskId: string;
-    taskType: "image" | "video";
+    taskType: "image" | "video" | "audio";
     model: string;
     status: ServerAiTaskStatus;
     prompt: string;
@@ -2311,7 +2311,7 @@ export function submitCheckIn() {
     return serverPost<ServerCheckInResult>("/checkIn/checkIn", {});
 }
 
-export function getCreditOverview(params: { startDate: string; endDate: string; generationType?: "image" | "video" | "text"; trendUnit: "day" | "month" }) {
+export function getCreditOverview(params: { startDate: string; endDate: string; generationType?: ServerGenerationTaskType; trendUnit: "day" | "month" }) {
     const query = new URLSearchParams({ startDate: params.startDate, endDate: params.endDate, trendUnit: params.trendUnit });
     if (params.generationType) query.set("generationType", params.generationType);
     return serverGet<ServerCreditOverview>(`/credit/getCreditOverview?${query}`);
@@ -2330,7 +2330,7 @@ export function listCreditTransactions(params: { startDate: string; endDate: str
     return serverGet<ServerUserCreditTransactionList>(`/credit/listCreditTransactions?${query}`);
 }
 
-export function listTaskRecords(params: { startDate: string; endDate: string; taskType?: "image" | "video"; keyword?: string; page: number; pageSize: number }) {
+export function listTaskRecords(params: { startDate: string; endDate: string; taskType?: "image" | "video" | "audio"; keyword?: string; page: number; pageSize: number }) {
     const query = new URLSearchParams({
         startDate: params.startDate,
         endDate: params.endDate,
@@ -2343,7 +2343,7 @@ export function listTaskRecords(params: { startDate: string; endDate: string; ta
 }
 
 /** 查询管理员可见的全站图片与视频任务记录。 */
-export function listAdminTaskRecords(params: { startDate: string; endDate: string; taskType?: "image" | "video"; keyword?: string; page: number; pageSize: number }) {
+export function listAdminTaskRecords(params: { startDate: string; endDate: string; taskType?: "image" | "video" | "audio"; keyword?: string; page: number; pageSize: number }) {
     const query = new URLSearchParams({
         startDate: params.startDate,
         endDate: params.endDate,
@@ -2367,7 +2367,7 @@ export function listRedemptionRecords(params: { startDate?: string; endDate?: st
     return serverGet<ServerRedemptionRecordList>(`/credit/listRedemptionRecords?${query}`);
 }
 
-export function getAdminCreditOverview(params: { filterTeamId?: number; userId?: number; startDate: string; endDate: string; generationType?: "image" | "video" | "text"; trendUnit: "day" | "month" }) {
+export function getAdminCreditOverview(params: { filterTeamId?: number; userId?: number; startDate: string; endDate: string; generationType?: ServerGenerationTaskType; trendUnit: "day" | "month" }) {
     const query = new URLSearchParams({ startDate: params.startDate, endDate: params.endDate, trendUnit: params.trendUnit });
     if (params.filterTeamId !== undefined) query.set("filterTeamId", String(params.filterTeamId));
     if (params.userId !== undefined) query.set("userId", String(params.userId));

@@ -132,3 +132,14 @@ test("Token扣费流水支持文本类型、来源与Token估算明细", () => {
         "文本 / Agent · 剧本创作 · claude-sonnet（输入 5,000 / 输出 800 / 缓存 1,000 / 缓存写入 2,500）",
     );
 });
+
+test("音频任务流水文案与分布统计独立显示", () => {
+    assert.equal(creditTransactionDetail("task_charge", "audio", "fish-audio/s3-pro:free", "音频生成任务扣费"), "音频生成 · fish-audio/s3-pro:free");
+    assert.deepEqual(normalizeGenerationDistribution([
+        { name: "audio", consumedCredits: 5 },
+        { name: "image", consumedCredits: 6 },
+    ]), [
+        { name: "图片生成", value: 6 },
+        { name: "音频生成", value: 5 },
+    ]);
+});
