@@ -398,6 +398,7 @@ export type ServerChannel = {
     lastSyncedAt?: string | null;
     lastSyncStatus?: "idle" | "success" | "failed" | null;
     lastSyncError?: string | null;
+    evolinkCostSettlementEnabled?: boolean | null;
 };
 
 /** 渠道列表响应 */
@@ -563,6 +564,7 @@ export type ServerModelConfig = {
     reasoningEffort: ReasoningEffort;
     requestConcurrency: number;
     convertImageSizeToPixels: boolean;
+    evolinkQualityAsResolution?: boolean;
     imageSizeMappings: ImageSizeMappings | null;
     customBodyParameters: Record<string, unknown>;
     videoBillingConfiguration: VideoBillingConfiguration | null;
@@ -2068,6 +2070,7 @@ export function updateModelConfig(
         | "reasoningEffort"
         | "requestConcurrency"
         | "convertImageSizeToPixels"
+        | "evolinkQualityAsResolution"
         | "imageSizeMappings"
         | "customBodyParameters"
         | "videoBillingConfiguration"

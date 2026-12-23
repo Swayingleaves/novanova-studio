@@ -152,7 +152,39 @@ class ImageSizeProviderRequestTest {
     }
 
     /**
-     * Gemini/Nano Banana 用 quality 表示分辨率档位：不能发 resolution，也不能发画质值。
+     * Evolink 默认（开关关闭）在未指定或为 auto 时应发送 quality=high，并同时发送 resolution。
+     */
+    @Test
+    void shouldDefaultEvolinkImageQualityToHighWhenSwitchOff() {
+        AiHttpClient client = mock(AiHttpClient.class);
+        AiMediaSupport mediaSupport = mock(AiMediaSupport.class);
+        AiGenerationTask task = new AiGenerationTask();
+        task.setId("evolink-default-high-task");
+        task.setTaskType(AiTaskTypes.IMAGE);
+        task.setUserId(7L);
+        AiTaskDtos.CreateAiTaskRequest request = new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.IMAGE, "未来都市天际线",
+                "gpt-image-2.6-sunburst", Map.<String, Object>of("size", "16:9", "resolution", "4k", "quality", "auto"),
+                List.of(), List.of(), "imagePage");
+        AiTaskDtos.AiChannelConfig channel = new AiTaskDtos.AiChannelConfig("channel", "Evolink",
+                "https://api.evolink.ai/v1", "key", "evolink", List.of("gpt-image-2.6-sunburst"));
+        when(client.sendJsonRequest(any(), eq("POST"), eq("/images/generations"), any()))
+                .thenAnswer(invocation -> {
+                    Map<?, ?> payload = invocation.getArgument(3);
+                    Assertions.assertEquals("16:9", payload.get("size"));
+                    Assertions.assertEquals("4K", payload.get("resolution"));
+                    Assertions.assertEquals("high", payload.get("quality"));
+                    return Mono.error(new IllegalStateException("测试已捕获请求"));
+                });
+
+        AiTaskExecutionContext context = new AiTaskExecutionContext(task, channel, "gpt-image-2.6-sunburst", false, "high", request,
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty());
+
+        StepVerifier.create(new EvolinkProviderAdapter(client, mediaSupport, new NovanovaProperties()).execute(context))
+                .expectErrorMessage("测试已捕获请求").verify();
+    }
+
+    /**
+     * 开启 quality 直接作为分辨率开关时：quality 发送分辨率档位，且不发送 resolution 字段。
      */
     @Test
     void shouldSendGeminiResolutionAsQuality() {
@@ -177,8 +209,9 @@ class ImageSizeProviderRequestTest {
                     return Mono.error(new IllegalStateException("测试已捕获请求"));
                 });
 
-        AiTaskExecutionContext context = new AiTaskExecutionContext(task, channel, "gemini-nano-banana-2.1", false, "high", request,
-                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty());
+        AiTaskExecutionContext context = new AiTaskExecutionContext(task, channel, "gemini-nano-banana-2.1", false, "high",
+                new JSONObject(), request, () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty(),
+                false, null, false, null, null, null, true);
 
         StepVerifier.create(new EvolinkProviderAdapter(client, mediaSupport, new NovanovaProperties()).execute(context))
                 .expectErrorMessage("测试已捕获请求").verify();

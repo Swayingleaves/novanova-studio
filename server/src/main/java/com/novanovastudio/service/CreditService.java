@@ -382,6 +382,37 @@ public class CreditService {
                                                       String generationSource, String modelName,
                                                       BigDecimal preChargedCredits, BigDecimal actualCredits,
                                                       long inputTokens, long outputTokens, boolean tokenEstimated) {
+        return settleMediaTaskAdjustment(userId, taskId, taskType, generationSource, modelName,
+                preChargedCredits, actualCredits, inputTokens, outputTokens, tokenEstimated,
+                "Token结算退款", "Token结算补扣");
+    }
+
+    /**
+     * 按上游返回的实扣费用（如 EvoLink {@code usage.cost.cny}）对图片/视频任务执行多退少补结算。
+     * 复用幂等结算事务类型与原钱包路由，补扣允许扣成负数。
+     *
+     * @param userId Long 用户ID
+     * @param taskId String AI任务ID
+     * @param taskType String 任务类型（image / video）
+     * @param generationSource String 生成来源
+     * @param modelName String 模型名称
+     * @param preChargedCredits BigDecimal 预扣积分
+     * @param actualCredits BigDecimal 换算后的实际应扣积分
+     * @return Mono<BigDecimal> 最终结算积分
+     */
+    public Mono<BigDecimal> settleMediaTaskCostUsage(Long userId, String taskId, String taskType,
+                                                     String generationSource, String modelName,
+                                                     BigDecimal preChargedCredits, BigDecimal actualCredits) {
+        return settleMediaTaskAdjustment(userId, taskId, taskType, generationSource, modelName,
+                preChargedCredits, actualCredits, 0L, 0L, false,
+                "实扣结算退款", "实扣结算补扣");
+    }
+
+    private Mono<BigDecimal> settleMediaTaskAdjustment(Long userId, String taskId, String taskType,
+                                                       String generationSource, String modelName,
+                                                       BigDecimal preChargedCredits, BigDecimal actualCredits,
+                                                       long inputTokens, long outputTokens, boolean tokenEstimated,
+                                                       String refundReasonLabel, String chargeReasonLabel) {
         BigDecimal preCharged = CreditAmounts.of(preChargedCredits);
         BigDecimal actual = CreditAmounts.of(actualCredits);
         if (tokenEstimated) {
@@ -407,7 +438,7 @@ public class CreditService {
                             BigDecimal refundAmount = CreditAmounts.of(delta.abs());
                             settleTx = creditRepository.claimTaskTokenSettlementTransaction(
                                             userId, taskId, TRANSACTION_TASK_TOKEN_REFUND, refundAmount,
-                                            taskReason(taskType, "Token结算退款"), generationSource, modelName,
+                                            taskReason(taskType, refundReasonLabel), generationSource, modelName,
                                             inputTokens, outputTokens, false)
                                     .flatMap(transactionId -> creditRepository.changeBalance(userId, refundAmount)
                                             .flatMap(balance -> creditRepository.updateTransactionBalance(transactionId, balance)))
@@ -415,7 +446,7 @@ public class CreditService {
                         } else {
                             settleTx = creditRepository.claimTaskTokenSettlementTransaction(
                                             userId, taskId, TRANSACTION_TASK_TOKEN_CHARGE, delta.negate(),
-                                            taskReason(taskType, "Token结算补扣"), generationSource, modelName,
+                                            taskReason(taskType, chargeReasonLabel), generationSource, modelName,
                                             inputTokens, outputTokens, false)
                                     .flatMap(transactionId -> creditGrantService.consumeCreditsAllowNegative(userId, delta)
                                             .flatMap(balance -> creditRepository.updateTransactionBalance(transactionId, balance)))

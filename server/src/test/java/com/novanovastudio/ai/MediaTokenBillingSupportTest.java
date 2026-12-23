@@ -130,4 +130,34 @@ class MediaTokenBillingSupportTest {
                 cfg.resolveUnitPrice("reference-to-video", "720p", true), usage);
         Assertions.assertEquals(0, new BigDecimal("8.648640").compareTo(actual));
     }
+
+    @Test
+    void shouldAttachAndReadEvolinkCostUsage() {
+        JSONObject raw = JSON.parseObject("""
+                {
+                  "id": "task-unified-1797951300-wx46otg3",
+                  "model": "doubao-seedream-5.5",
+                  "status": "completed",
+                  "type": "image",
+                  "usage": {
+                    "billable_input_images": 2,
+                    "cost": {"credits": 2.7744, "usd": 0.041, "cny": 0.278},
+                    "credits_used": 2.7744,
+                    "generated_images": 1,
+                    "input_images": 2,
+                    "output_pixels": 4460544,
+                    "output_tier": "2K"
+                  }
+                }
+                """);
+
+        JSONObject result = new JSONObject();
+        MediaTokenBillingSupport.attachUsage(result, raw);
+
+        MediaTokenBillingSupport.MediaCostUsage cost = MediaTokenBillingSupport.readAttachedCost(result);
+        Assertions.assertTrue(cost.hasCny());
+        Assertions.assertEquals(0, new BigDecimal("0.278").compareTo(cost.cny()));
+        Assertions.assertEquals(0, new BigDecimal("0.041").compareTo(cost.usd()));
+        Assertions.assertEquals(0, new BigDecimal("2.7744").compareTo(cost.credits()));
+    }
 }

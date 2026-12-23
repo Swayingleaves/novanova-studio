@@ -368,6 +368,7 @@ flowchart TB
 | --- | --- | --- |
 | `request_concurrency` | `INTEGER` | 模型同时执行请求数量，最小值为 `1`，默认值为 `1`。 |
 | `convert_image_size_to_pixels` | `BOOLEAN` | 图像模型是否将 `size` 比例转换为像素尺寸，默认 `false`，普通模型和自定义模型共用。开启后按模型的 `image_size_mappings` 精确查表，未指定档位默认2K；不再按长边或公式计算。已给定像素尺寸原样使用，模板及自定义JSON中手写的size保持优先。接口字段为 `convertImageSizeToPixels`。 |
+| `evolink_quality_as_resolution` | `BOOLEAN` | Evolink 图片模型是否将 `quality` 字段直接作为分辨率档位传递（`1K`/`2K`/`4K`/`8K`）且不发送 `resolution` 字段，默认 `false`。关闭时 `quality` 作为渲染质量（缺省或 `auto` 时默认 `"high"`）并正常发送 `resolution`（适用于 gpt-image、minimax-h3-image 等系列）；开启时直接发送 `"quality": "2K"` 等分辨率档位且不发送 `resolution`（适用于 Nano Banana 等系列）。接口字段为 `evolinkQualityAsResolution`。 |
 | `image_size_mappings` | `JSONB` | 图像模型的尺寸映射，形如 `{"1:1":{"1K":"1024x1024","2K":"2048x2048","4K":"2880x2880"}}`，接口字段为 `imageSizeMappings`。SQL空值或JSON null使用系统默认表；自定义表独立保存，不与默认表逐项合并，未填档位明确报错。文本、视频模型不使用。 |
 | `custom_body_parameters` | `JSONB` | 模型 JSON POST 请求的自定义请求体参数，顶层必须为 JSON 对象，默认 `{}`。 |
 | `video_billing_configuration` | `JSONB` | 视频模型分档计费配置，包含唯一计费方式、最短生成秒数，以及文生视频、图生视频、全能参考三个模式各自的 `Auto/480p/720p/768p/1080p/2k/4k` 单价；空价格表示该模式和分辨率不可用。 |
@@ -1224,6 +1225,7 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | `platform_ai_channels` | `last_synced_at` | `TIMESTAMPTZ` | 最近一次成功同步或探测时间 |
 | `platform_ai_channels` | `last_sync_status` | `VARCHAR(32)` | 最近一次同步状态：`idle` / `success` / `failed` |
 | `platform_ai_channels` | `last_sync_error` | `TEXT` | 最近一次同步失败错误信息 |
+| `platform_ai_channels` | `evolink_cost_settlement_enabled` | `BOOLEAN` | Evolink 渠道是否按上游返回的 `usage.cost.cny` 对图片与视频任务执行多退少补结算，复用渠道的 `credits_per_yuan`、`price_multiplier`、`price_rounding_mode`、`price_rounding_scale` 换算规则，默认 `FALSE` |
 | `platform_ai_model_configs` | `follow_official_sync` | `BOOLEAN` | 是否跟随官方远程更新，存量模型默认 `FALSE` |
 | `platform_ai_model_configs` | `official_sync_status` | `VARCHAR(32)` | 官方同步状态：`synced` / `unavailable` / `removed` / `manual` |
 | `platform_ai_model_configs` | `official_synced_at` | `TIMESTAMPTZ` | 最近一次跟随官方同步时间 |
@@ -1377,7 +1379,7 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | 表 | 新增字段 | 类型 | 说明 |
 | --- | --- | --- | --- |
 | `platform_site_settings` | `composer_effect_enabled` | `BOOLEAN NOT NULL DEFAULT FALSE` | 对话框上方动效总开关：true 开启、false 关闭（默认关闭） |
-| `platform_site_settings` | `composer_effect_theme` | `VARCHAR(32) NOT NULL DEFAULT 'snow'` | 预设主题：`snow`（雪花）、`firecracker`（爆竹礼炮）、`flower`（鲜花花瓣）、`leaf`（秋日落叶）、`confetti`（彩纸屑庆典） |
+| `platform_site_settings` | `composer_effect_theme` | `VARCHAR(32) NOT NULL DEFAULT 'snow'` | 预设主题：`snow`（雪花）、`firecracker`（爆竹礼炮）、`flower`（鲜花花瓣）、`leaf`（秋日落叶）、`confetti`（彩纸屑庆典）、`apple`（平安果/下苹果） |
 | `platform_site_settings` | `composer_effect_density` | `INTEGER NOT NULL DEFAULT 60` | 飘落密度（`20`–`100`，默认 `60`） |
 | `platform_site_settings` | `composer_effect_pile_height` | `INTEGER NOT NULL DEFAULT 16` | 底部堆积高度像素（`0`–`28`，`0` 表示不堆积，默认 `16`） |
 

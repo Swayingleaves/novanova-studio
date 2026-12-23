@@ -248,12 +248,13 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
     }
 
     /**
-     * 判断模型是否使用Gemini/Nano Banana参数语义。
+     * 判断模型是否使用Gemini/Nano Banana家族约束。
      * <p>
-     * 该系列用 quality 表示分辨率档位（1K/2K/4K/8K），没有 resolution 与 n 参数，size 只接受比例枚举。
+     * 该系列单次最多14张参考图、不支持一次生成多张，且 size 只接受比例枚举。
+     * quality 与 resolution 字段语义由模型配置的 evolinkQualityAsResolution 开关独立控制。
      *
      * @param model String 模型名称
-     * @return boolean 是否使用Gemini参数语义
+     * @return boolean 是否属于Gemini/Nano Banana家族
      */
     private static boolean usesGeminiImageSemantics(String model) {
         String normalized = model == null ? "" : model.toLowerCase(Locale.ROOT);
@@ -297,21 +298,27 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
                     !geminiSemantics && context.convertImageSizeToPixels(), context.imageSizeMappings());
             if (StringUtils.hasText(imageSize)) payload.put("size", imageSize);
         }
-        if (geminiSemantics) {
-            // Gemini用quality表达分辨率档位，没有独立画质参数，前端画质选择不参与该模型。
-            payload.put("quality", imageResolution(context.request().parameters()));
+        boolean qualityAsResolution = context.evolinkQualityAsResolution();
+        if (qualityAsResolution) {
+            // 开关开启时 quality 直接表达分辨率档位（如 2K），不发送 resolution 字段。
+            if (context.customBodyParameters() == null || !context.customBodyParameters().containsKey("quality")) {
+                payload.put("quality", imageResolution(context.request().parameters()));
+            }
         } else {
-            // size为比例时，实际像素档位由resolution决定，必须一起传给供应商；显式像素尺寸下该参数会被忽略。
+            // 默认关闭：size 为比例时实际像素档位由 resolution 决定，quality 作为渲染质量（缺省或 auto 默认 high）。
             if (context.customBodyParameters() == null || !context.customBodyParameters().containsKey("resolution")) {
                 String resolution = AiTaskParameterReader.parameterText(context.request().parameters(), "resolution", "");
                 if (StringUtils.hasText(resolution) && !"auto".equalsIgnoreCase(resolution)) {
                     payload.put("resolution", resolution.trim().toUpperCase(Locale.ROOT));
                 }
             }
-            AiTaskParameterReader.putNonAuto(payload, context.request().parameters(), "quality");
+            if (context.customBodyParameters() == null || !context.customBodyParameters().containsKey("quality")) {
+                String quality = AiTaskParameterReader.stringParameter(context.request().parameters(), "quality", "");
+                payload.put("quality", StringUtils.hasText(quality) && !"auto".equalsIgnoreCase(quality) ? quality : "high");
+            }
         }
-        log.info("创建Evolink图片任务: taskId={}, model={}, imageCount={}, quality={}, resolution={}", context.task().getId(),
-                context.model(), imageUrls.size(), payload.get("quality"), payload.get("resolution"));
+        log.info("创建Evolink图片任务: taskId={}, model={}, imageCount={}, qualityAsResolution={}, quality={}, resolution={}", context.task().getId(),
+                context.model(), imageUrls.size(), qualityAsResolution, payload.get("quality"), payload.get("resolution"));
         return aiHttpClient.sendJsonRequest(context.channel(), "POST", IMAGE_GENERATION_PATH, AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
                 .map(AiJsonUtils::responsePayload)
                 .flatMap(created -> {

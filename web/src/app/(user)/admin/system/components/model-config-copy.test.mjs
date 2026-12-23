@@ -66,7 +66,7 @@ test("完整复制保留目标身份、展示名称与管理状态，替换空�
         customBodyParameters: { nested: { value: 1 } }, customModelConfig: { "text-to-video": group({ requestPath: "/video" }) },
     });
     const copy = copyModelConfig(target, source);
-    assert.deepEqual(copy, { ...source, ...preserved, description: undefined, textBillingConfiguration: undefined });
+    assert.deepEqual(copy, { ...source, ...preserved, description: undefined, textBillingConfiguration: undefined, evolinkQualityAsResolution: undefined });
     copy.videoBillingConfiguration.modePrices["text-to-video"]["720p"] = "9";
     copy.customBodyParameters.nested.value = 2;
     copy.customModelConfig["text-to-video"].requestPath = "/changed";

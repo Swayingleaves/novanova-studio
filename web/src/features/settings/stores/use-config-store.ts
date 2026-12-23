@@ -154,6 +154,7 @@ export type ModelChannel = {
     lastSyncedAt?: string | null;
     lastSyncStatus?: "idle" | "success" | "failed" | null;
     lastSyncError?: string | null;
+    evolinkCostSettlementEnabled?: boolean | null;
 };
 
 export type AiConfig = {
@@ -554,6 +555,7 @@ export function createModelChannel(input: Partial<ModelChannel> = {}): ModelChan
         lastSyncedAt: input.lastSyncedAt,
         lastSyncStatus: input.lastSyncStatus,
         lastSyncError: input.lastSyncError,
+        evolinkCostSettlementEnabled: input.evolinkCostSettlementEnabled,
     };
 }
 
@@ -920,6 +922,7 @@ export function normalizeServerModelConfig(config: ServerModelConfig): ServerMod
         creditUnit: normalizeModelCreditUnit(config.creditUnit, config.modelType),
         requestConcurrency: normalizeModelRequestConcurrency(config.requestConcurrency),
         convertImageSizeToPixels: config.modelType === "image" && Boolean(config.convertImageSizeToPixels),
+        evolinkQualityAsResolution: config.modelType === "image" && Boolean(config.evolinkQualityAsResolution),
         imageSizeMappings: config.modelType === "image" ? cloneImageSizeMappings(config.imageSizeMappings) : null,
         imageBillingConfiguration: config.modelType === "image" && config.imageBillingConfiguration
             ? {

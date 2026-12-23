@@ -384,6 +384,7 @@ public class PersistenceService {
                     record.setReasoningEffort(reasoningEffort(request.reasoningEffort()));
                     record.setRequestConcurrency(normalizeRequestConcurrency(request.requestConcurrency()));
                     record.setConvertImageSizeToPixels("image".equals(request.modelType()) && Boolean.TRUE.equals(request.convertImageSizeToPixels()));
+                    record.setEvolinkQualityAsResolution("image".equals(request.modelType()) && Boolean.TRUE.equals(request.evolinkQualityAsResolution()));
                     record.setImageSizeMappings("image".equals(request.modelType())
                             ? JSON.toJSONString(AiImageSizeSupport.normalizeMappings(request.imageSizeMappings())) : null);
                     JSONObject customBodyParameters = request.customBodyParameters() == null
@@ -486,6 +487,7 @@ public class PersistenceService {
                     record.setRequestConcurrency(normalizeRequestConcurrency(
                             request.requestConcurrency() == null ? record.getRequestConcurrency() : request.requestConcurrency()));
                     record.setConvertImageSizeToPixels("image".equals(request.modelType()) && Boolean.TRUE.equals(request.convertImageSizeToPixels()));
+                    record.setEvolinkQualityAsResolution("image".equals(request.modelType()) && Boolean.TRUE.equals(request.evolinkQualityAsResolution()));
                     record.setImageSizeMappings("image".equals(request.modelType())
                             ? JSON.toJSONString(AiImageSizeSupport.normalizeMappings(request.imageSizeMappings())) : null);
                     JSONObject customBodyParameters = request.customBodyParameters() == null
@@ -590,6 +592,9 @@ public class PersistenceService {
                 : (existing != null && existing.getSyncIntervalMinutes() != null
                         ? existing.getSyncIntervalMinutes() : NanaCatalogSyncService.DEFAULT_SYNC_INTERVAL_MINUTES);
         record.setSyncIntervalMinutes(Math.max(1, syncInterval));
+        record.setEvolinkCostSettlementEnabled(request.evolinkCostSettlementEnabled() != null
+                ? request.evolinkCostSettlementEnabled()
+                : (existing != null && Boolean.TRUE.equals(existing.getEvolinkCostSettlementEnabled())));
         if (StringUtils.hasText(request.catalogSnapshot())) {
             record.setCatalogSnapshot(request.catalogSnapshot());
             record.setCatalogVersion(firstNonEmpty(request.catalogVersion(), existing == null ? null : existing.getCatalogVersion()));
@@ -634,7 +639,8 @@ public class PersistenceService {
                 record.getCatalogSnapshot(),
                 record.getLastSyncedAt() == null ? null : record.getLastSyncedAt().toString(),
                 record.getLastSyncStatus() == null ? "idle" : record.getLastSyncStatus(),
-                record.getLastSyncError());
+                record.getLastSyncError(),
+                Boolean.TRUE.equals(record.getEvolinkCostSettlementEnabled()));
     }
 
     /**
@@ -744,7 +750,8 @@ public class PersistenceService {
                 "text".equals(record.getModelType()) ? parseTextBillingConfiguration(record.getTextBillingConfiguration()) : null,
                 Boolean.TRUE.equals(record.getFollowOfficialSync()),
                 StringUtils.hasText(record.getOfficialSyncStatus()) ? record.getOfficialSyncStatus() : "manual",
-                record.getOfficialSyncedAt() == null ? null : record.getOfficialSyncedAt().toString());
+                record.getOfficialSyncedAt() == null ? null : record.getOfficialSyncedAt().toString(),
+                "image".equals(record.getModelType()) && Boolean.TRUE.equals(record.getEvolinkQualityAsResolution()));
     }
 
     /**

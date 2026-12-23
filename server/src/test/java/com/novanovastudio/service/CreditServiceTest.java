@@ -492,4 +492,39 @@ class CreditServiceTest {
 
         verify(creditRepository, never()).getTaskChargeAmount(anyString());
     }
+
+    /**
+     * Evolink 实扣结算多退少补应复用幂等事务类型并写入「实扣结算退款/补扣」原因。
+     */
+    @Test
+    void shouldRefundAndSupplementForEvolinkCostSettlement() {
+        java.math.BigDecimal preCharged = new java.math.BigDecimal("4.000000");
+        java.math.BigDecimal actualRefund = new java.math.BigDecimal("2.780000");
+        java.math.BigDecimal expectedRefund = new java.math.BigDecimal("1.220000");
+
+        when(creditRepository.getTaskChargeAmount("task-cost-1")).thenReturn(Mono.just(preCharged));
+        when(creditRepository.originalWallet("task-cost-1", 8L, "")).thenReturn(Mono.just(0L));
+        when(creditRepository.claimTaskTokenSettlementTransaction(
+                org.mockito.ArgumentMatchers.eq(8L),
+                org.mockito.ArgumentMatchers.eq("task-cost-1"),
+                org.mockito.ArgumentMatchers.eq(CreditService.TRANSACTION_TASK_TOKEN_REFUND),
+                org.mockito.ArgumentMatchers.eq(expectedRefund),
+                org.mockito.ArgumentMatchers.eq("图片生成任务实扣结算退款"),
+                org.mockito.ArgumentMatchers.eq("imagePage"),
+                org.mockito.ArgumentMatchers.eq("doubao-seedream-5.5"),
+                org.mockito.ArgumentMatchers.eq(0L),
+                org.mockito.ArgumentMatchers.eq(0L),
+                org.mockito.ArgumentMatchers.eq(false)))
+                .thenReturn(Mono.just(201L));
+        when(creditRepository.changeBalance(8L, expectedRefund)).thenReturn(Mono.just(new java.math.BigDecimal("11.220000")));
+        when(creditRepository.updateTransactionBalance(201L, new java.math.BigDecimal("11.220000"))).thenReturn(Mono.empty());
+
+        StepVerifier.create(creditService.settleMediaTaskCostUsage(
+                        8L, "task-cost-1", "image", "imagePage", "doubao-seedream-5.5",
+                        preCharged, actualRefund))
+                .assertNext(settled -> Assertions.assertEquals(0, actualRefund.compareTo(settled)))
+                .verifyComplete();
+
+        verify(creditRepository).changeBalance(8L, expectedRefund);
+    }
 }

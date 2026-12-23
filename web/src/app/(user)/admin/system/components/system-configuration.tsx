@@ -1043,6 +1043,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                         reasoningEffort: normalizedConfig.reasoningEffort,
                         requestConcurrency: normalizedConfig.requestConcurrency,
                         convertImageSizeToPixels: normalizedConfig.convertImageSizeToPixels,
+                        evolinkQualityAsResolution: Boolean(normalizedConfig.evolinkQualityAsResolution),
                         imageSizeMappings: normalizedConfig.imageSizeMappings,
                         customBodyParameters: normalizedConfig.customBodyParameters,
                         videoBillingConfiguration: normalizedConfig.videoBillingConfiguration,
@@ -1079,6 +1080,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                         reasoningEffort: normalizedConfig.reasoningEffort,
                         requestConcurrency: normalizedConfig.requestConcurrency,
                         convertImageSizeToPixels: normalizedConfig.convertImageSizeToPixels,
+                        evolinkQualityAsResolution: Boolean(normalizedConfig.evolinkQualityAsResolution),
                         imageSizeMappings: normalizedConfig.imageSizeMappings,
                         customBodyParameters: normalizedConfig.customBodyParameters,
                         videoBillingConfiguration: normalizedConfig.videoBillingConfiguration,
@@ -1806,6 +1808,79 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                         全部存量模型开启跟随并同步
                                                                     </Button>
                                                                 </div>
+                                                            </div>
+                                                        ) : null}
+                                                        {editingChannel.apiFormat === "evolink" ? (
+                                                            <div className="md:col-span-2 space-y-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-3.5">
+                                                                <div className="flex items-center justify-between gap-3">
+                                                                    <div>
+                                                                        <div className="text-sm font-semibold">按实扣费用（usage.cost.cny）多退少补</div>
+                                                                        <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
+                                                                            默认关闭。开启后，图片与视频任务完成时若响应包含有效的 usage.cost.cny，将按下方换算规则计算实际积分，并与预扣积分执行多退少补（优先于 Token 结算；缺失 cost.cny 或 &lt;= 0 时保留预扣不变；补扣允许扣成负数）。
+                                                                        </p>
+                                                                    </div>
+                                                                    <Switch
+                                                                        aria-label="按实扣费用（usage.cost.cny）多退少补"
+                                                                        disabled={isSaving}
+                                                                        checked={Boolean(editingChannel.evolinkCostSettlementEnabled)}
+                                                                        onChange={(checked) => updateDraftChannel(editingChannel.id, { evolinkCostSettlementEnabled: checked })}
+                                                                    />
+                                                                </div>
+                                                                {editingChannel.evolinkCostSettlementEnabled ? (
+                                                                    <div className="grid gap-3 sm:grid-cols-2">
+                                                                        <div>
+                                                                            <label className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">1 元人民币换算积分</label>
+                                                                            <InputNumber
+                                                                                className="w-full!"
+                                                                                min={0}
+                                                                                precision={6}
+                                                                                suffix="积分"
+                                                                                disabled={isSaving}
+                                                                                value={Number(editingChannel.creditsPerYuan ?? 10)}
+                                                                                onChange={(value) => updateDraftChannel(editingChannel.id, { creditsPerYuan: value ?? 10 })}
+                                                                            />
+                                                                        </div>
+                                                                        <div>
+                                                                            <label className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">加价倍率</label>
+                                                                            <InputNumber
+                                                                                className="w-full!"
+                                                                                min={0}
+                                                                                step={0.1}
+                                                                                precision={6}
+                                                                                suffix="倍"
+                                                                                disabled={isSaving}
+                                                                                value={Number(editingChannel.priceMultiplier ?? 1)}
+                                                                                onChange={(value) => updateDraftChannel(editingChannel.id, { priceMultiplier: value ?? 1 })}
+                                                                            />
+                                                                        </div>
+                                                                        <div>
+                                                                            <label className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">取整方式</label>
+                                                                            <Select
+                                                                                className="w-full!"
+                                                                                disabled={isSaving}
+                                                                                value={editingChannel.priceRoundingMode || "round"}
+                                                                                options={[
+                                                                                    { value: "round", label: "四舍五入" },
+                                                                                    { value: "ceil", label: "向上取整" },
+                                                                                    { value: "none", label: "保留原精度（最多6位）" },
+                                                                                ]}
+                                                                                onChange={(value: "ceil" | "round" | "none") => updateDraftChannel(editingChannel.id, { priceRoundingMode: value })}
+                                                                            />
+                                                                        </div>
+                                                                        <div>
+                                                                            <label className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">保留小数位数</label>
+                                                                            <InputNumber
+                                                                                className="w-full!"
+                                                                                min={0}
+                                                                                max={6}
+                                                                                precision={0}
+                                                                                disabled={isSaving || editingChannel.priceRoundingMode === "none"}
+                                                                                value={editingChannel.priceRoundingScale ?? 2}
+                                                                                onChange={(value) => updateDraftChannel(editingChannel.id, { priceRoundingScale: value ?? 2 })}
+                                                                            />
+                                                                        </div>
+                                                                    </div>
+                                                                ) : null}
                                                             </div>
                                                         ) : null}
                                                         <Form.Item label={translate("appShell.models_ea4bf0")} className="mb-0 md:col-span-2">
@@ -2788,6 +2863,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                     const editingModelChannel = draftChannels.find((item) => item.id === editingModelConfig.channelId);
                     const isNanaVideoModel = isVideo && !editingModelConfig.isCustomModel && editingModelChannel?.apiFormat === "nana";
                     const isImage = editingModelConfig.modelType === "image";
+                    const isEvolinkImageModel = isImage && !editingModelConfig.isCustomModel && editingModelChannel?.apiFormat === "evolink";
                     const isAudio = editingModelConfig.modelType === "audio";
                     const isText = editingModelConfig.modelType === "text";
                     const supportsTextProtocol =
@@ -4092,6 +4168,25 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                     ) : null}
                                 </section>
                             ) : null}
+                            {isEvolinkImageModel ? (
+                                <section className="space-y-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
+                                    <div className="flex items-center justify-between gap-3">
+                                        <div>
+                                            <div className="text-sm font-semibold">{translate("appShell.evolinkQualityAsResolution")}</div>
+                                            <p id="evolink-quality-as-resolution-description" className="mt-0.5 text-xs text-[var(--studio-muted)]">
+                                                {translate("appShell.evolinkQualityAsResolutionDescription")}
+                                            </p>
+                                        </div>
+                                        <Switch
+                                            id="evolink-quality-as-resolution"
+                                            aria-label={translate("appShell.evolinkQualityAsResolution")}
+                                            aria-describedby="evolink-quality-as-resolution-description"
+                                            checked={Boolean(editingModelConfig.evolinkQualityAsResolution)}
+                                            onChange={(checked) => updateEditingModelConfig({ evolinkQualityAsResolution: checked })}
+                                        />
+                                    </div>
+                                </section>
+                            ) : null}
                             <section className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)] p-4">
                                 <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
                                     <div className="flex items-center gap-1.5 text-sm font-semibold">
@@ -4255,6 +4350,7 @@ function normalizeModelConfigForSave(config: ServerModelConfig): ServerModelConf
         textBillingConfiguration: config.modelType === "text" ? (normalizeTextBillingConfiguration(config.textBillingConfiguration) || createTextBillingConfiguration()) : null,
         isCustomModel: config.isCustomModel && config.modelType !== "text",
         convertImageSizeToPixels: config.modelType === "image" && Boolean(config.convertImageSizeToPixels),
+        evolinkQualityAsResolution: config.modelType === "image" && Boolean(config.evolinkQualityAsResolution),
         imageSizeMappings: config.modelType === "image" ? normalizeImageSizeMappings(config.imageSizeMappings) : null,
         customModelConfig,
     };
@@ -4303,6 +4399,7 @@ function createDraftModelConfig(channelId: string, modelName: string, modelType:
         reasoningEffort: DEFAULT_REASONING_EFFORT,
         requestConcurrency: 1,
         convertImageSizeToPixels: false,
+        evolinkQualityAsResolution: false,
         imageSizeMappings: modelType === "image" ? cloneImageSizeMappings() : null,
         customBodyParameters: {},
         videoBillingConfiguration: modelType === "video" ? createVideoBillingConfiguration() : null,
@@ -4382,6 +4479,7 @@ function sameModelConfigForUpdate(first: ServerModelConfig, second: ServerModelC
         first.creditUnit === second.creditUnit &&
         first.requestConcurrency === second.requestConcurrency &&
         first.convertImageSizeToPixels === second.convertImageSizeToPixels &&
+        Boolean(first.evolinkQualityAsResolution) === Boolean(second.evolinkQualityAsResolution) &&
         sameValue(first.imageSizeMappings, second.imageSizeMappings) &&
         first.thinkingEnabled === second.thinkingEnabled &&
         first.reasoningEffort === second.reasoningEffort &&
