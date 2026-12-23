@@ -37,7 +37,6 @@ import com.novanovastudio.security.TeamScope;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.storage.MediaAccessService;
 import com.novanovastudio.storage.ObjectStorageService;
-import com.novanovastudio.storage.VideoCoverExtractor;
 import com.novanovastudio.task.ModelTaskExecutionDispatcher;
 import java.io.InputStream;
 import java.net.URI;
@@ -2319,19 +2318,15 @@ public class PersistenceService {
                                         String objectMimeType = "audio".equals(kind) ? probeResult.mimeType() : storedMimeType;
                                         String objectKey = buildObjectKey(objectStorageConfig, kind, storedFileName, objectMimeType);
                                         Integer actualDuration = probeResult.durationMs();
-                                        return Mono.usingWhen(
-                                                captureVideoCover(objectStorageConfig, kind, storedBytes, storedFileName),
-                                                coverObjectKey -> putObject(objectStorageConfig, objectKey, storedBytes, objectMimeType,
+                                        return resolveClientVideoCoverKey(userId, kind, input.metadata())
+                                                .flatMap(coverObjectKey -> putObject(objectStorageConfig, objectKey, storedBytes, objectMimeType,
                                                         StorageFileService.describe(storedFileName, kind, objectMimeType, "upload"))
                                                         .flatMap(publicUrl -> {
                                                             Integer storedDuration = actualDuration < 0 ? null : actualDuration;
                                                             JSONObject metadata = uploadMediaMetadata(input.metadata(), kind, coverObjectKey);
                                                             PersistenceRecords.MediaFileRecord record = buildMediaRecord(userId, storageKey, kind, null, publicUrl, objectKey, objectStorageConfig, objectMimeType, (long) storedBytes.length, storedWidth, storedHeight, storedDuration, metadata);
                                                             return saveUploadedMedia(record);
-                                                        }),
-                                                coverObjectKey -> Mono.empty(),
-                                                (coverObjectKey, error) -> discardVideoCover(objectStorageConfig.id(), coverObjectKey),
-                                                coverObjectKey -> discardVideoCover(objectStorageConfig.id(), coverObjectKey));
+                                                        }));
                                     });
                                 });
                             });
@@ -2351,12 +2346,36 @@ public class PersistenceService {
             return source;
         }
         JSONObject metadata = source == null ? new JSONObject() : new JSONObject(source);
-        // 封面对象键由服务端分配，不能直接使用客户端提交的值。
+        // 封面对象键由服务端根据已校验的图片记录写入，不直接使用客户端提交的 coverObjectKey。
         metadata.remove("coverObjectKey");
+        metadata.remove("coverStorageKey");
         if (StringUtils.hasText(coverObjectKey)) {
             metadata.put("coverObjectKey", coverObjectKey);
         }
         return metadata;
+    }
+
+    /**
+     * 校验前端上传视频时附带的 coverStorageKey（必须是当前用户已上传的图片），返回其对象键。
+     *
+     * @param userId Long 当前用户ID
+     * @param kind String 媒体类型
+     * @param source JSONObject 客户端上传元数据
+     * @return Mono&lt;String&gt; 已校验的封面对象键；未提供或无效时为空字符串
+     */
+    private Mono<String> resolveClientVideoCoverKey(Long userId, String kind, JSONObject source) {
+        if (!"video".equals(kind) || source == null) {
+            return Mono.just("");
+        }
+        String coverStorageKey = firstNonEmpty(source.getString("coverStorageKey"));
+        if (!StringUtils.hasText(coverStorageKey)) {
+            return Mono.just("");
+        }
+        return repository.getMedia(userId, coverStorageKey)
+                .filter(record -> "image".equals(record.getKind()) && StringUtils.hasText(record.getObjectStorageKey()))
+                .map(PersistenceRecords.MediaFileRecord::getObjectStorageKey)
+                .defaultIfEmpty("")
+                .onErrorReturn("");
     }
 
     /**
@@ -2602,11 +2621,9 @@ public class PersistenceService {
             String storageKey = normalizedKind + ":" + newId();
             String objectKey = buildObjectKey(objectStorageConfig, normalizedKind, fileName, mimeType);
             String storedMimeType = firstNonEmpty(mimeType, "application/octet-stream");
-            return captureVideoCover(objectStorageConfig, normalizedKind, data, fileName)
-                    .flatMap(coverObjectKey -> putObject(objectStorageConfig, objectKey, data, storedMimeType,
-                            StorageFileService.describe(firstNonEmpty(fileName, objectKey), normalizedKind, mimeType, "generated"))
-                            .flatMap(publicUrl -> finishGeneratedMedia(objectStorageConfig, userId, storageKey, normalizedKind, sourceUrl, publicUrl, objectKey, storedMimeType, data.length, width, height, durationMs, coverObjectKey))
-                            .onErrorResume(error -> discardVideoCover(objectStorageConfig.id(), coverObjectKey).then(Mono.error(error))));
+            return putObject(objectStorageConfig, objectKey, data, storedMimeType,
+                    StorageFileService.describe(firstNonEmpty(fileName, objectKey), normalizedKind, mimeType, "generated"))
+                    .flatMap(publicUrl -> finishGeneratedMedia(objectStorageConfig, userId, storageKey, normalizedKind, sourceUrl, publicUrl, objectKey, storedMimeType, data.length, width, height, durationMs, ""));
         });
     }
 
@@ -2653,11 +2670,9 @@ public class PersistenceService {
                     String storageKey = normalizedKind + ":" + newId();
                     String objectKey = buildObjectKey(objectStorageConfig, normalizedKind, fileName, mimeType);
                     String storedMimeType = firstNonEmpty(mimeType, "application/octet-stream");
-                    return captureVideoCover(objectStorageConfig, normalizedKind, file)
-                            .flatMap(coverObjectKey -> putObject(objectStorageConfig, objectKey, file, storedMimeType,
-                                    StorageFileService.describe(firstNonEmpty(fileName, objectKey), normalizedKind, mimeType, "generated"))
-                                    .flatMap(publicUrl -> finishGeneratedMedia(objectStorageConfig, userId, storageKey, normalizedKind, sourceUrl, publicUrl, objectKey, storedMimeType, bytes, width, height, durationMs, coverObjectKey))
-                                    .onErrorResume(error -> discardVideoCover(objectStorageConfig.id(), coverObjectKey).then(Mono.error(error))));
+                    return putObject(objectStorageConfig, objectKey, file, storedMimeType,
+                            StorageFileService.describe(firstNonEmpty(fileName, objectKey), normalizedKind, mimeType, "generated"))
+                            .flatMap(publicUrl -> finishGeneratedMedia(objectStorageConfig, userId, storageKey, normalizedKind, sourceUrl, publicUrl, objectKey, storedMimeType, bytes, width, height, durationMs, ""));
                 }));
     }
 
@@ -2701,23 +2716,15 @@ public class PersistenceService {
                     String objectKey = buildObjectKey(objectStorageConfig, normalizedKind, fileName, mimeType);
                     log.info("保存派生媒体到对象存储: userId={}, storageKey={}, objectKey={}, bytes={}, mimeType={}",
                             userId, storageKey, objectKey, bytes, mimeType);
-                    Mono<String> coverMono = "video".equals(normalizedKind)
-                            ? captureVideoCover(objectStorageConfig, normalizedKind, file)
-                            : Mono.just("");
-                    return Mono.usingWhen(
-                            coverMono,
-                            coverObjectKey -> putObject(objectStorageConfig, objectKey, file, firstNonEmpty(mimeType, "application/octet-stream"),
-                                    StorageFileService.describe(firstNonEmpty(fileName, objectKey), normalizedKind, mimeType, "generated"))
-                                    .flatMap(publicUrl -> {
-                                        JSONObject metadata = uploadMediaMetadata(null, normalizedKind, coverObjectKey);
-                                        PersistenceRecords.MediaFileRecord record = buildMediaRecord(userId, storageKey, normalizedKind, null, publicUrl, objectKey,
-                                                objectStorageConfig, mimeType, bytes, width, height, durationMs, metadata);
-                                        return saveUploadedMedia(record)
-                                                .doOnSuccess(ignored -> log.info("派生媒体记录保存成功: userId={}, storageKey={}, objectKey={}", userId, storageKey, objectKey));
-                                    }),
-                            coverObjectKey -> Mono.empty(),
-                            (coverObjectKey, error) -> discardVideoCover(objectStorageConfig.id(), coverObjectKey),
-                            coverObjectKey -> discardVideoCover(objectStorageConfig.id(), coverObjectKey));
+                    return putObject(objectStorageConfig, objectKey, file, firstNonEmpty(mimeType, "application/octet-stream"),
+                            StorageFileService.describe(firstNonEmpty(fileName, objectKey), normalizedKind, mimeType, "generated"))
+                            .flatMap(publicUrl -> {
+                                JSONObject metadata = uploadMediaMetadata(null, normalizedKind, "");
+                                PersistenceRecords.MediaFileRecord record = buildMediaRecord(userId, storageKey, normalizedKind, null, publicUrl, objectKey,
+                                        objectStorageConfig, mimeType, bytes, width, height, durationMs, metadata);
+                                return saveUploadedMedia(record)
+                                        .doOnSuccess(ignored -> log.info("派生媒体记录保存成功: userId={}, storageKey={}, objectKey={}", userId, storageKey, objectKey));
+                            });
                 }));
     }
 
@@ -3344,77 +3351,6 @@ public class PersistenceService {
             return saved;
         }
         return saved.onErrorResume(error -> discardVideoCover(config.id(), coverObjectKey).then(Mono.error(error)));
-    }
-
-    /**
-     * 从视频字节截取封面并上传。截帧失败时返回空键，不影响视频本身保存。
-     *
-     * @param config ObjectStorageConfig 对象存储配置
-     * @param kind String 媒体类型
-     * @param data byte[] 视频字节
-     * @param fileName String 文件名
-     * @return Mono&lt;String&gt; 封面对象键，没有封面时为空
-     */
-    private Mono<String> captureVideoCover(PersistenceDtos.ObjectStorageConfig config, String kind, byte[] data, String fileName) {
-        if (!"video".equals(kind) || data == null || data.length == 0) {
-            return Mono.just("");
-        }
-        return Mono.fromCallable(() -> {
-                    Path input = Files.createTempFile("novanova-generated-video-", ".mp4");
-                    try {
-                        Files.write(input, data);
-                        return input;
-                    } catch (Exception exception) {
-                        deleteCoverSource(input);
-                        throw exception;
-                    }
-                }).subscribeOn(Schedulers.boundedElastic())
-                .flatMap(input -> captureVideoCover(config, kind, input).doFinally(signal -> deleteCoverSource(input)))
-                .onErrorResume(error -> {
-                    log.error("准备视频封面截帧失败", error);
-                    return Mono.just("");
-                });
-    }
-
-    /**
-     * 从本地视频截取封面并上传。截帧失败时返回空键，不影响视频本身保存。
-     *
-     * @param config ObjectStorageConfig 对象存储配置
-     * @param kind String 媒体类型
-     * @param video Path 本地视频
-     * @return Mono&lt;String&gt; 封面对象键，没有封面时为空
-     */
-    private Mono<String> captureVideoCover(PersistenceDtos.ObjectStorageConfig config, String kind, Path video) {
-        if (!"video".equals(kind)) {
-            return Mono.just("");
-        }
-        return Mono.fromCallable(() -> {
-                    byte[] frame = VideoCoverExtractor.extract(video, properties.getAi().getVideoComposition().getFfmpegExecutable());
-                    if (frame == null || frame.length == 0) {
-                        return Optional.<ImageCompressor.CompressedImage>empty();
-                    }
-                    ImageCompressor.CompressedImage compressed = ImageCompressor.compress(frame, "image/jpeg", "cover.jpg");
-                    return compressed.data() == null || compressed.data().length == 0 ? Optional.<ImageCompressor.CompressedImage>empty() : Optional.of(compressed);
-                }).subscribeOn(Schedulers.boundedElastic())
-                .flatMap(compressed -> {
-                    if (compressed.isEmpty()) {
-                        return Mono.just("");
-                    }
-                    ImageCompressor.CompressedImage cover = compressed.get();
-                    String coverObjectKey = buildObjectKey(config, "image", cover.fileName(), cover.mimeType());
-                    return putObject(config, coverObjectKey, cover.data(), cover.mimeType(),
-                            StorageFileService.describe("cover.jpg", "image", cover.mimeType(), "generated"))
-                            .doOnNext(ignored -> log.info("视频封面已保存: coverObjectKey={}, bytes={}", coverObjectKey, cover.data().length))
-                            .thenReturn(coverObjectKey)
-                            .onErrorResume(error -> {
-                                log.error("保存视频封面失败: coverObjectKey={}", coverObjectKey, error);
-                                return discardVideoCover(config.id(), coverObjectKey).thenReturn("");
-                            });
-                })
-                .onErrorResume(error -> {
-                    log.error("截取或保存视频封面失败", error);
-                    return Mono.just("");
-                });
     }
 
     /**

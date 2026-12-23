@@ -31,9 +31,20 @@ import type {
 
 const COMIC_DRAMA_PATH = "/comicDrama";
 
-/** 创建分镜板视频导出任务。 */
+/** 创建分镜板视频导出任务（返回待浏览器合成的时间轴快照）。 */
 export function exportComicDramaVideo(projectId: string, episodeId: string | null) {
     return serverPost<VideoCompositionTask>(`${COMIC_DRAMA_PATH}/exportVideo`, { projectId, episodeId });
+}
+
+/** 回传浏览器端合成完成的分镜成片信息。 */
+export function completeComicDramaExportVideo(payload: {
+    taskId: string;
+    storageKey: string;
+    width: number;
+    height: number;
+    durationMs: number;
+}) {
+    return serverPost<VideoCompositionTask>(`${COMIC_DRAMA_PATH}/completeExportVideo`, payload);
 }
 
 /** 查询项目最近一次视频导出任务。 */

@@ -299,7 +299,11 @@ public class ViralCloneService {
                             firstNonEmpty(request.input().imageResolution(), "2K"),
                             com.novanovastudio.task.ViralCloneMediaProcessor
                                     .normalizeMaxShotDurationSeconds(request.input().maxShotDurationSeconds()),
-                            normalizedCloneMode);
+                            normalizedCloneMode,
+                            request.input().sourceWidth(),
+                            request.input().sourceHeight(),
+                            request.input().sourceDurationMs(),
+                            request.input().preparedShots());
                     JobRow row = new JobRow(
                             jobId, o.teamId(), o.userId(), null, request.requestId(),
                             normalizedInput.toolKey(), isDirect ? "generatingVideos" : "pending",
@@ -484,29 +488,6 @@ public class ViralCloneService {
                                         .then(jobQueue.enqueue(job.id()))
                                         .then(getJob(job.id()));
                             });
-                }));
-    }
-
-    /**
-     * 在各镜头视频就绪后，按指定音频策略重新合片。
-     *
-     * @param request RecomposeJobRequest 重新合片请求
-     * @return Mono<JobDetail> 更新后的任务详情
-     */
-    public Mono<JobDetail> recomposeJob(RecomposeJobRequest request) {
-        return owner().flatMap(o -> repository.findOwnedJob(o.teamId(), o.userId(), request.jobId())
-                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "爆款复刻任务不存在")))
-                .flatMap(job -> {
-                    if (!Set.of("success", "failed").contains(job.status())) {
-                        return Mono.error(invalid("仅支持对已完成或失败任务执行重新合片"));
-                    }
-                    return repository.listShots(job.id()).collectList().flatMap(shots -> {
-                        if (shots.isEmpty() || shots.stream().anyMatch(s -> !StringUtils.hasText(s.videoStorageKey()))) {
-                            return Mono.error(invalid("部分镜头尚未生成视频，无法直接合片"));
-                        }
-                        return repository.prepareRecompose(job.id(), request.audioStrategy())
-                                .then(getJob(job.id()));
-                    });
                 }));
     }
 

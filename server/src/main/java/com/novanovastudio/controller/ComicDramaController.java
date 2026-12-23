@@ -74,6 +74,18 @@ public class ComicDramaController {
     }
 
     /**
+     * 接收浏览器端合成完成的分镜成片并回写导出任务。
+     * @param request 导出结果回传请求
+     * @param httpRequest 当前HTTP请求
+     * @return 更新后的导出任务
+     */
+    @PostMapping("/completeExportVideo")
+    public Mono<ApiResponse<VideoCompositionDtos.VideoCompositionTaskResponse>> completeExportVideo(
+            @Valid @RequestBody VideoCompositionDtos.CompleteStoryboardExportRequest request, ServerHttpRequest httpRequest) {
+        return execute("回传分镜导出结果", httpRequest, request, videoCompositionTaskService.completeStoryboardExport(request));
+    }
+
+    /**
      * 查询项目最近一次成片导出任务。
      * @param request 项目标识
      * @param httpRequest 当前HTTP请求

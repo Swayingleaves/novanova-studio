@@ -401,20 +401,20 @@ public class ComicDramaPipelineService {
         });
     }
 
-    /** 阶段5：触发本集 MP4 成片导出任务并轮询直到完成。 */
+    /** 阶段5：生成待浏览器端合成的分镜导出快照任务。 */
     private Mono<ComicDramaDtos.EpisodePipeline> runExportStage(Long userId, ComicDramaDtos.EpisodePipeline pipeline) {
         if (!pipeline.config().getBooleanValue("includeExport")) {
             return Mono.just(pipeline);
         }
-        JSONObject progress = updateProgress(pipeline, "export", "running", 92, "正在合成并导出本集 MP4 成片...");
+        JSONObject progress = updateProgress(pipeline, "export", "running", 92, "正在准备本集导出时间轴快照...");
         return persistStep(userId, pipeline, "export", "running", progress)
                 .flatMap(running -> videoCompositionTaskService.exportStoryboardVideo(
                                 new VideoCompositionDtos.ExportStoryboardVideoRequest(pipeline.projectId(), pipeline.episodeId()))
                         .flatMap(task -> {
-                            JSONObject withTask = new JSONObject(running.progress());
-                            withTask.put("exportTaskId", task.id());
-                            return persistStep(userId, running, "export", "running", withTask)
-                                    .flatMap(saved -> awaitExportTask(userId, saved, task.id()));
+                            JSONObject ready = updateProgress(running, "export", "pendingBrowserExport", 95,
+                                    "导出时间轴已就绪，请在多轨精剪页面点击完成浏览器端 MP4 合成导出");
+                            ready.put("exportTaskId", task.id());
+                            return persistStep(userId, running, "export", "running", ready);
                         }));
     }
 
@@ -434,24 +434,6 @@ public class ComicDramaPipelineService {
                 .filter(Boolean::booleanValue)
                 .next()
                 .then();
-    }
-
-    /** 轮询等待分镜导出任务完成。 */
-    private Mono<ComicDramaDtos.EpisodePipeline> awaitExportTask(Long userId, ComicDramaDtos.EpisodePipeline pipeline, String taskId) {
-        return Flux.interval(POLL_INTERVAL).take(MAX_POLL_ROUNDS)
-                .concatMap(tick -> checkNotCanceled(userId, pipeline)
-                        .then(videoCompositionTaskService.getLatestStoryboardExport(pipeline.projectId())))
-                .filter(task -> taskId.equals(task.id()) && !List.of("pending", "running").contains(task.status()))
-                .next()
-                .flatMap(task -> {
-                    if ("succeeded".equals(task.status())) {
-                        JSONObject done = updateProgress(pipeline, "export", "completed", 98, "本集 MP4 成片导出完成");
-                        done.put("exportTaskId", task.id());
-                        return persistStep(userId, pipeline, "export", "running", done);
-                    }
-                    return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
-                            StringUtils.hasText(task.errorMessage()) ? task.errorMessage() : "成片导出失败"));
-                });
     }
 
     private Mono<Void> checkNotCanceled(Long userId, ComicDramaDtos.EpisodePipeline pipeline) {

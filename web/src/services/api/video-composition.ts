@@ -1,7 +1,7 @@
 import { getAiTaskPollingIntervalMilliseconds, serverPost, type ServerMediaInfo, type ServerSystemMessage } from "./server";
 
 /** 视频合成任务状态。 */
-export type VideoCompositionTaskStatus = "pending" | "running" | "succeeded" | "failed" | "canceled";
+export type VideoCompositionTaskStatus = "pending" | "pendingBrowserExport" | "running" | "succeeded" | "failed" | "canceled";
 
 /** 视频合成结果媒体。 */
 export type VideoCompositionResultData = Partial<ServerMediaInfo>;
@@ -13,6 +13,7 @@ export type VideoCompositionTask = {
     progress: number;
     sourceStorageKeys: string[];
     resultData: VideoCompositionResultData;
+    inputSnapshot?: unknown;
     errorMessage?: string;
     systemMessage?: ServerSystemMessage | null;
     startedAt?: string;
@@ -76,7 +77,7 @@ export async function waitVideoCompositionTask(taskId: string, options: { signal
  * @return 是否已结束
  */
 export function isFinalVideoCompositionTaskStatus(status: VideoCompositionTaskStatus): boolean {
-    return status === "succeeded" || status === "failed" || status === "canceled";
+    return status === "succeeded" || status === "failed" || status === "canceled" || status === "pendingBrowserExport";
 }
 
 /**

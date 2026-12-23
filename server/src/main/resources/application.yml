@@ -250,9 +250,6 @@ novanova:
       active-lease-seconds: ${AI_VIDEO_COMPOSITION_ACTIVE_LEASE_SECONDS:180}
       # Redis活动任务租约续期间隔
       lease-renew-seconds: ${AI_VIDEO_COMPOSITION_LEASE_RENEW_SECONDS:60}
-      # FFmpeg和FFprobe可执行文件路径，本地开发可通过环境变量覆盖
-      ffmpeg-executable: ${AI_VIDEO_COMPOSITION_FFMPEG_EXECUTABLE:ffmpeg}
-      ffprobe-executable: ${AI_VIDEO_COMPOSITION_FFPROBE_EXECUTABLE:ffprobe}
     # ----------------------------------------------------------
     # AI 任务消费配置
     # 基于 Redis Stream + Consumer Group 实现，不是队列也不是栈。

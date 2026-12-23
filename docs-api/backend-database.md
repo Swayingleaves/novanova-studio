@@ -802,7 +802,7 @@ CREATE INDEX idx_api_logs_status_code ON api_logs (status_code);
 - 发布时由 Flyway 执行至 `V20__Add_Skills.sql`。
 - 服务新增每日 03:00 清理 30 天前 `api_logs` 记录的定时任务（依赖 `@EnableScheduling`）。
 - Redis 必须可用；模型队列、视频合成队列和统一主 Agent 队列均使用各自的 Redis 活动租约配置。
-- 服务端镜像已安装 `ffmpeg` 与 `ffprobe`；可通过 `AI_VIDEO_COMPOSITION_FFMPEG_EXECUTABLE`、`AI_VIDEO_COMPOSITION_FFPROBE_EXECUTABLE` 覆盖二进制路径。
+- 服务端已全面移除 `ffmpeg` 与 `ffprobe` 依赖，视频合成、裁剪、分镜导出与爆款复刻拆解均在浏览器端（WebCodecs + `mediabunny`）完成；音频上传校验使用纯 Java 实现。
 
 ## 8、附录说明
 
@@ -1201,13 +1201,13 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 
 保存时在事务内使用咨询锁 `pg_advisory_xact_lock(hashtext('platform-navigation-menu-configs'))` 串行化后整表重建，任何校验或写入失败整批回滚。团队作用域一律拒绝写入，仅平台空间的全局管理员可修改。
 
-## 平台导出视频配置（企业版 V103/V147、社区版 V104/V148）
+## 平台导出视频配置（V103/V147/V175、社区版 V104/V148/V176）
 
 | 表 | 关键字段及约束 |
 | --- | --- |
-| `platform_video_export_settings` | 单行表，`id` 固定为 1；`enabled`（布尔值，默认 `TRUE`，控制漫剧创作视觉分镜板中是否显示「导出视频」按钮并允许合成下载）、`video_clip_enabled`（布尔值，默认 `TRUE`，是否启用画布视频裁剪）、`video_clip_max_concurrency`（整数，默认 `2`，全站最大同时视频裁剪任务数）、`video_clip_max_user_concurrency`（整数，默认 `1`，单用户最大同时视频裁剪任务数）、`video_clip_max_duration_seconds`（整数，默认 `180`，单次视频裁剪最大允许时长秒数）、`video_clip_ffmpeg_threads`（整数，默认 `2`，单次视频裁剪 FFmpeg 线程数）、`video_clip_timeout_seconds`（整数，默认 `120`，单次视频裁剪超时秒数）、`created_at`/`updated_at` |
+| `platform_video_export_settings` | 单行表，`id` 固定为 1；`enabled`（布尔值，默认 `TRUE`，控制漫剧创作视觉分镜板中是否显示「导出视频」按钮并允许浏览器端合成导出下载）、`video_clip_enabled`（布尔值，默认 `TRUE`，是否启用画布视频裁剪）、`video_clip_max_concurrency`（整数，默认 `2`）、`video_clip_max_user_concurrency`（整数，默认 `1`）、`video_clip_max_duration_seconds`（整数，默认 `180`，单次视频裁剪最大允许时长秒数）、`video_clip_timeout_seconds`（整数，默认 `120`，单次视频裁剪超时秒数）、`created_at`/`updated_at`（注：`V175` / 社区版 `V176` 已移除 `video_clip_ffmpeg_threads` 列） |
 
-后台入口为「配置与用户偏好 · 导出视频」。公开读取走 `GET /api/v1/platform/getVideoExportSettings`，未登录及全部团队空间均可读取，无记录时默认返回 `enabled = true` 与画布视频裁剪默认限制；平台管理员保存走 `POST /api/v1/admin/platform/saveVideoExportSettings`，仅平台空间的全局管理员可修改。开启 `enabled` 时漫剧创作视觉分镜板页面顶部展示「导出视频」按钮，支持后台合成视频并下载；关闭时页面隐藏该按钮，且服务端拒绝创建分镜导出任务与下载分镜导出视频。`video_clip_*` 字段在画布视频裁剪服务中实时生效，用于限制全站与单用户并发数、单次最大裁剪时长、FFmpeg 线程数和单次执行超时。
+后台入口为「配置与用户偏好 · 导出视频」。公开读取走 `GET /api/v1/platform/getVideoExportSettings`，未登录及全部团队空间均可读取，无记录时默认返回 `enabled = true` 与画布视频裁剪默认限制；平台管理员保存走 `POST /api/v1/admin/platform/saveVideoExportSettings`，仅平台空间的全局管理员可修改。开启 `enabled` 时漫剧创作视觉分镜板页面顶部展示「导出视频」按钮，支持浏览器端合成视频并回传下载；关闭时页面隐藏该按钮，且服务端拒绝创建分镜导出快照与下载分镜导出视频。
 
 ## 平台客户端下载链接配置（V105 / 社区版 V106）
 

@@ -169,6 +169,25 @@ public final class ViralCloneDtos {
      * @param maxShotDurationSeconds 可选单镜拆解时长上限（秒，支持 5/10/15/30/45，默认 15）
      * @param cloneMode              可选复刻生成模式（direct 直出复刻 / storyboard 首帧精控，历史记录为空按 storyboard 处理）
      */
+    /**
+     * 浏览器端预拆解出的分镜媒体信息（无 FFmpeg 模式提交）。
+     *
+     * @param shotIndex       分镜序号（从 1 开始）
+     * @param startMs         起始毫秒
+     * @param endMs           结束毫秒
+     * @param durationSeconds 目标时长（秒）
+     * @param frameStorageKey 首帧抽帧图存储键
+     * @param clipStorageKey  可选参考片段视频存储键（R2V 模式）
+     */
+    public record PreparedShot(
+            @Positive int shotIndex,
+            @Min(0) int startMs,
+            @Positive int endMs,
+            @Positive int durationSeconds,
+            @NotBlank @Size(max = 500) String frameStorageKey,
+            @Size(max = 500) String clipStorageKey
+    ) {}
+
     public record CloneInput(
             @NotNull @Pattern(regexp = TOOL_KEYS) String toolKey,
             @Positive long version,
@@ -190,8 +209,41 @@ public final class ViralCloneDtos {
             @Pattern(regexp = "low|medium|high") String imageQuality,
             @Pattern(regexp = "1K|2K|4K|8K") String imageResolution,
             @Min(5) @Max(45) Integer maxShotDurationSeconds,
-            @Pattern(regexp = CLONE_MODES) String cloneMode
+            @Pattern(regexp = CLONE_MODES) String cloneMode,
+            @Positive Integer sourceWidth,
+            @Positive Integer sourceHeight,
+            @Positive Long sourceDurationMs,
+            @Size(max = 20) List<@Valid PreparedShot> preparedShots
     ) {
+
+        /** 兼容未传前端预拆解结果的既有构造调用。 */
+        public CloneInput(
+                String toolKey,
+                long version,
+                String templateKey,
+                String sourceVideoKey,
+                List<String> characterKeys,
+                UUID personaId,
+                PersonaProfile personaSnapshot,
+                List<String> productKeys,
+                UUID productId,
+                EcommerceDtos.Details productDetails,
+                String aspectRatio,
+                String resolution,
+                String imageModel,
+                String videoModel,
+                String notes,
+                String audioStrategy,
+                boolean pauseAtCheckpoints,
+                String imageQuality,
+                String imageResolution,
+                Integer maxShotDurationSeconds,
+                String cloneMode) {
+            this(toolKey, version, templateKey, sourceVideoKey, characterKeys, personaId, personaSnapshot,
+                    productKeys, productId, productDetails, aspectRatio, resolution, imageModel, videoModel,
+                    notes, audioStrategy, pauseAtCheckpoints, imageQuality, imageResolution, maxShotDurationSeconds,
+                    cloneMode, null, null, null, null);
+        }
 
         /** 兼容未传单镜拆解时长上限和复刻生成模式的既有构造调用。 */
         public CloneInput(
@@ -216,7 +268,8 @@ public final class ViralCloneDtos {
                 String imageResolution) {
             this(toolKey, version, templateKey, sourceVideoKey, characterKeys, personaId, personaSnapshot,
                     productKeys, productId, productDetails, aspectRatio, resolution, imageModel, videoModel,
-                    notes, audioStrategy, pauseAtCheckpoints, imageQuality, imageResolution, null, null);
+                    notes, audioStrategy, pauseAtCheckpoints, imageQuality, imageResolution, null, null,
+                    null, null, null, null);
         }
 
         /** 兼容未传复刻生成模式的既有构造调用。 */
@@ -243,7 +296,8 @@ public final class ViralCloneDtos {
                 Integer maxShotDurationSeconds) {
             this(toolKey, version, templateKey, sourceVideoKey, characterKeys, personaId, personaSnapshot,
                     productKeys, productId, productDetails, aspectRatio, resolution, imageModel, videoModel,
-                    notes, audioStrategy, pauseAtCheckpoints, imageQuality, imageResolution, maxShotDurationSeconds, null);
+                    notes, audioStrategy, pauseAtCheckpoints, imageQuality, imageResolution, maxShotDurationSeconds,
+                    null, null, null, null, null);
         }
     }
 
@@ -378,17 +432,6 @@ public final class ViralCloneDtos {
             @NotBlank String jobId,
             @Positive int shotIndex,
             @Size(max = 2000) String videoPrompt
-    ) {}
-
-    /**
-     * 仅重新合成最终成片（支持切换音频策略）请求。
-     *
-     * @param jobId         任务标识
-     * @param audioStrategy 目标音频策略
-     */
-    public record RecomposeJobRequest(
-            @NotBlank String jobId,
-            @NotNull @Pattern(regexp = AUDIO_STRATEGIES) String audioStrategy
     ) {}
 
     /**

@@ -53,6 +53,15 @@ public final class VideoCompositionDtos {
     public record LatestStoryboardExportResponse(VideoCompositionTaskResponse task) {
     }
 
+    /** 浏览器端完成分镜导出后回传结果。 */
+    public record CompleteStoryboardExportRequest(
+            @NotBlank String taskId,
+            @NotBlank String storageKey,
+            @jakarta.validation.constraints.Positive int width,
+            @jakarta.validation.constraints.Positive int height,
+            @jakarta.validation.constraints.Positive int durationMs) {
+    }
+
     /**
      * 视频合成任务响应。
      *
@@ -61,6 +70,7 @@ public final class VideoCompositionDtos {
      * @param progress Integer 任务进度
      * @param sourceStorageKeys List<String> 源视频媒体存储键
      * @param resultData JSONObject 合成结果媒体数据
+     * @param inputSnapshot JSONObject 分镜导出时间轴快照（供浏览器端合成使用）
      * @param errorMessage String 错误信息
      * @param systemMessage SystemMessage 与语言无关的错误说明
      * @param startedAt String 开始时间
@@ -73,6 +83,7 @@ public final class VideoCompositionDtos {
                                                Integer progress,
                                                List<String> sourceStorageKeys,
                                                JSONObject resultData,
+                                               JSONObject inputSnapshot,
                                                String errorMessage,
                                                SystemMessage systemMessage,
                                                String startedAt,
@@ -85,7 +96,7 @@ public final class VideoCompositionDtos {
          * @return VideoCompositionTaskResponse 当前语言任务快照
          */
         public VideoCompositionTaskResponse withLocale(java.util.Locale locale) {
-            return new VideoCompositionTaskResponse(id, status, progress, sourceStorageKeys, resultData, systemMessage == null ? errorMessage : systemMessage.render(locale), systemMessage, startedAt, completedAt, createdAt, updatedAt);
+            return new VideoCompositionTaskResponse(id, status, progress, sourceStorageKeys, resultData, inputSnapshot, systemMessage == null ? errorMessage : systemMessage.render(locale), systemMessage, startedAt, completedAt, createdAt, updatedAt);
         }
     }
 }

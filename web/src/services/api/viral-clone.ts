@@ -48,6 +48,15 @@ export type ViralClonePersona = {
     profile: PersonaProfile;
 };
 
+export type PreparedViralCloneShotInput = {
+    shotIndex: number;
+    startMs: number;
+    endMs: number;
+    durationSeconds: number;
+    frameStorageKey: string;
+    clipStorageKey?: string;
+};
+
 export type ViralCloneInput = {
     toolKey: ViralCloneKey;
     version: number;
@@ -70,6 +79,10 @@ export type ViralCloneInput = {
     imageResolution?: string;
     maxShotDurationSeconds?: number;
     cloneMode?: CloneMode;
+    sourceWidth?: number;
+    sourceHeight?: number;
+    sourceDurationMs?: number;
+    preparedShots?: PreparedViralCloneShotInput[];
 };
 
 export type ViralCloneQuote = {
@@ -231,9 +244,6 @@ export const regenerateViralCloneShotVideo = (jobId: string, shotIndex: number, 
     void requestBrowserNotificationPermission({ automatic: true });
     return serverPost<ViralCloneJobDetail>("/viralClone/regenerateShotVideo", { jobId, shotIndex, videoPrompt });
 };
-
-export const recomposeViralCloneJob = (jobId: string, audioStrategy: AudioStrategy) =>
-    serverPost<ViralCloneJobDetail>("/viralClone/recomposeJob", { jobId, audioStrategy });
 
 export type CompleteViralCloneCompositionRequest = {
     jobId: string;

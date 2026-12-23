@@ -2659,29 +2659,6 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
 
                                                 <div>
                                                     <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">
-                                                        {translate("administration.videoClipFfmpegThreadsLabel")}
-                                                    </label>
-                                                    <InputNumber
-                                                        className="w-full!"
-                                                        min={1}
-                                                        max={32}
-                                                        precision={0}
-                                                        disabled={isSaving}
-                                                        value={draftVideoExportSettings.videoClipFfmpegThreads}
-                                                        suffix={translate("administration.videoClipUnitThreads")}
-                                                        onChange={(value) => {
-                                                            if (typeof value === "number" && Number.isFinite(value)) {
-                                                                setDraftVideoExportSettings((prev) => ({ ...prev, videoClipFfmpegThreads: Math.round(value) }));
-                                                            }
-                                                        }}
-                                                    />
-                                                    <div className="mt-1 text-[11px] leading-4 text-[var(--studio-muted)]">
-                                                        {translate("administration.videoClipFfmpegThreadsHint")}
-                                                    </div>
-                                                </div>
-
-                                                <div>
-                                                    <label className="mb-1.5 block text-xs font-medium text-[var(--studio-ink)]">
                                                         {translate("administration.videoClipTimeoutSecondsLabel")}
                                                     </label>
                                                     <InputNumber

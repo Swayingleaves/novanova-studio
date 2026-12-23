@@ -524,26 +524,6 @@ public class ViralCloneRepository {
     }
 
     /**
-     * 更新任务音频处理策略并切回待合片状态。
-     *
-     * @param jobId         String 任务标识
-     * @param audioStrategy String 目标音频策略
-     * @return Mono<Long> 受影响行数
-     */
-    public Mono<Long> prepareRecompose(String jobId, String audioStrategy) {
-        return database.sql("""
-                UPDATE viral_clone_jobs
-                SET audio_strategy = :audioStrategy, status = 'composing', progress = 90,
-                    error_message = '', lease_expires_at = NULL, updated_at = now()
-                WHERE id = :id AND status <> 'canceled'
-                """)
-                .bind("id", jobId)
-                .bind("audioStrategy", audioStrategy)
-                .fetch()
-                .rowsUpdated();
-    }
-
-    /**
      * 重置任务至「1. 拆解分析」阶段：清空旧分析结果、成片与分镜记录并释放租约。
      *
      * @param jobId String 任务标识

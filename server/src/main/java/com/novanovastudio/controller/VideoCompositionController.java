@@ -31,22 +31,6 @@ public class VideoCompositionController {
     private final VideoCompositionTaskService videoCompositionTaskService;
 
     /**
-     * 创建视频合成任务。
-     *
-     * @param request CreateVideoCompositionRequest 创建请求
-     * @param httpRequest ServerHttpRequest HTTP请求
-     * @return Mono<ApiResponse<VideoCompositionTaskResponse>> 创建结果
-     */
-    @PostMapping("/composeVideo")
-    public Mono<ApiResponse<VideoCompositionDtos.VideoCompositionTaskResponse>> composeVideo(
-            @Valid @RequestBody VideoCompositionDtos.CreateVideoCompositionRequest request, ServerHttpRequest httpRequest) {
-        log.debug("视频合成请求: url=/api/v1/ai/video/composeVideo, headers={}, request={}", httpRequest.getHeaders(), request);
-        return videoCompositionTaskService.createTask(request)
-                .doOnNext(response -> log.debug("视频合成任务已创建: response={}", response))
-                .flatMap(task -> WebsiteLanguage.current().map(locale -> ApiResponse.ok(task.withLocale(locale))));
-    }
-
-    /**
      * 查询视频合成任务状态。
      *
      * @param request VideoCompositionTaskIdRequest 任务ID请求

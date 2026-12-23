@@ -27,8 +27,9 @@ import { requestEdit, requestGeneration, requestImageQuestion } from "@/features
 import { requestVideoGeneration, storeGeneratedVideo } from "@/features/generation/api/video";
 import { composeStoryboardPrompts, createStoryboardAssetImageTask, generateStoryboard, readStoryboardAssetImage } from "@/services/api/storyboard";
 import { cancelAiTasksWithRefundPolicy, isSubmittedMediaTask, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
-import { cancelAiTask, clipAudioMedia, clipVideoMedia, createAiTask, getAiTaskInfo, listSkills, markGenerationCancelForfeit, readAiTaskError, subscribeAiTaskDeltas, waitAiTask, type AiTaskErrorDetails, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server";
-import { cancelCompositionTask, composeVideo, waitVideoCompositionTask, type VideoCompositionTask } from "@/services/api/video-composition";
+import { cancelAiTask, createAiTask, downloadServerMedia, getAiTaskInfo, listSkills, markGenerationCancelForfeit, readAiTaskError, subscribeAiTaskDeltas, uploadServerMedia, waitAiTask, type AiTaskErrorDetails, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server";
+import { captureVideoFirstFrameJpeg, clipAudioBlobInBrowser, clipVideoBlobInBrowser, composeVideosInBrowser } from "@/features/media/browser-media";
+import { cancelCompositionTask, waitVideoCompositionTask, type VideoCompositionTask } from "@/services/api/video-composition";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
 import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
@@ -862,11 +863,17 @@ function CanvasWorkspacePage() {
             message.open({ key: messageKey, type: "loading", content: translate("canvas.uploadingReferenceAudioClipsToCloudStoragePleaseWait", { value0: missing.length }), duration: 0 });
             try {
                 const nextReferenceAudios = await uploadMissingReferenceAudiosToObjectStorage(referenceAudios);
-                const objectStorageById = new Map(nextReferenceAudios.map((audio) => [audio.id, audio.objectStorage]));
+                const nextById = new Map(nextReferenceAudios.map((audio) => [audio.id, audio]));
+                const origById = new Map(referenceAudios.map((audio) => [audio.id, audio]));
                 setNodes((prev) =>
                     prev.map((node) => {
-                        const objectStorageFile = objectStorageById.get(node.id);
-                        return objectStorageFile?.url ? applyCanvasNodeAttributes(node, { objectStorage: objectStorageFile }) : node;
+                        const orig = origById.get(node.id);
+                        const next = nextById.get(node.id);
+                        // 裁剪后的参考音频会生成独立新文件，不能覆盖原节点的完整音频存储引用。
+                        if (!next?.objectStorage?.url || (orig && (orig.trimStartMs !== undefined || orig.trimEndMs !== undefined))) {
+                            return node;
+                        }
+                        return applyCanvasNodeAttributes(node, { objectStorage: next.objectStorage });
                     }),
                 );
                 message.success({ key: messageKey, content: translate("canvas.referenceAudioUploadedToCloudStorage"), duration: 3 });
@@ -1648,6 +1655,9 @@ function CanvasWorkspacePage() {
             runningTasks.forEach(({ compositionNodeId, resultVideoNodeId, taskId }) => {
                 compositionPollControllersRef.current.get(taskId)?.abort();
                 setNodes((currentNodes) => markVideoCompositionTaskFailed(currentNodes, compositionNodeId, resultVideoNodeId, translate("canvas.taskCanceled"), taskId));
+                if (taskId.startsWith("browser-compose:")) {
+                    return;
+                }
                 void cancelCompositionTask(taskId)
                     .then((task) => applyVideoCompositionTask(compositionNodeId, resultVideoNodeId, task))
                     .catch((error) => {
@@ -2743,20 +2753,42 @@ function CanvasWorkspacePage() {
             }
             setVideoTrimmingNodeId(node.id);
             try {
-                const clipped = await clipVideoMedia({
-                    storageKey,
-                    trimStartMs: roundedStartMs,
-                    trimEndMs: roundedEndMs,
-                });
+                const sourceBlob = await downloadServerMedia(storageKey);
+                if (!sourceBlob || sourceBlob.size === 0) {
+                    throw new Error(translate("canvas.videoTrimRequiresUploadedMedia"));
+                }
+                const clippedLocal = await clipVideoBlobInBrowser(sourceBlob, roundedStartMs, roundedEndMs);
+                const cover = await captureVideoFirstFrameJpeg(clippedLocal.blob);
+                let coverStorageKey: string | undefined;
+                if (cover) {
+                    const uploadedCover = await uploadServerMedia(
+                        cover.blob,
+                        { kind: "image", mimeType: "image/jpeg", width: cover.width, height: cover.height },
+                        `video-clip-cover-${Date.now()}.jpg`,
+                    ).catch(() => null);
+                    coverStorageKey = uploadedCover?.storageKey;
+                }
+                const clipped = await uploadServerMedia(
+                    clippedLocal.blob,
+                    {
+                        kind: "video",
+                        mimeType: "video/mp4",
+                        width: clippedLocal.width,
+                        height: clippedLocal.height,
+                        durationMs: clippedLocal.durationMs,
+                        ...(coverStorageKey ? { metadata: { coverStorageKey } } : {}),
+                    },
+                    `video-clip-${roundedStartMs}-${roundedEndMs}.mp4`,
+                );
                 const uploaded: UploadedFile = {
                     url: clipped.url,
                     sourceUrl: clipped.sourceUrl,
                     storageKey: clipped.storageKey,
-                    bytes: clipped.bytes || 0,
+                    bytes: clipped.bytes || clippedLocal.blob.size,
                     mimeType: clipped.mimeType || "video/mp4",
-                    width: clipped.width ?? node.frame.naturalWidth,
-                    height: clipped.height ?? node.frame.naturalHeight,
-                    durationMs: clipped.durationMs ?? (roundedEndMs - roundedStartMs),
+                    width: clipped.width ?? clippedLocal.width ?? node.frame.naturalWidth,
+                    height: clipped.height ?? clippedLocal.height ?? node.frame.naturalHeight,
+                    durationMs: clipped.durationMs ?? clippedLocal.durationMs,
                     objectStorage: clipped.objectStorage,
                 };
                 const size = fitNodeSize(
@@ -3815,18 +3847,20 @@ function CanvasWorkspacePage() {
                     }
                     const hideLoading = message.loading(translate("canvas.clippingAudioForAsset"), 0);
                     try {
-                        const clipped = await clipAudioMedia({
-                            storageKey: node.content.storageKey,
-                            trimStartMs: range.startMs,
-                            trimEndMs: range.endMs,
-                        });
+                        const sourceBlob = await getMediaBlob(node.content.storageKey);
+                        if (!sourceBlob || sourceBlob.size === 0) {
+                            throw new Error(translate("canvas.failedToSaveAudioAsset"));
+                        }
+                        const clippedLocal = await clipAudioBlobInBrowser(sourceBlob, range.startMs, range.endMs);
+                        const clipped = await uploadServerMedia(
+                            clippedLocal.blob,
+                            { kind: "audio", mimeType: clippedLocal.mimeType, durationMs: clippedLocal.durationMs },
+                            `audio-clip-${range.startMs}-${range.endMs}.wav`,
+                        );
                         let waveformPeaks = sliceWaveformPeaks(node.content.waveformPeaks, range.startMs, range.endMs, range.originalDurationMs);
                         try {
-                            const clippedBlob = await getMediaBlob(clipped.storageKey);
-                            if (clippedBlob) {
-                                const metadata = await readAudioMetadata(clippedBlob);
-                                if (metadata.waveformPeaks.length) waveformPeaks = metadata.waveformPeaks;
-                            }
+                            const metadata = await readAudioMetadata(clippedLocal.blob);
+                            if (metadata.waveformPeaks.length) waveformPeaks = metadata.waveformPeaks;
                         } catch {
                             // 浏览器解码失败时保留按裁剪区间切分出的波形预览。
                         }
@@ -6682,15 +6716,14 @@ function CanvasWorkspacePage() {
                 return;
             }
             compositionSubmittingNodeIdsRef.current.add(node.id);
+            const taskId = `browser-compose:${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+            const controller = new AbortController();
+            compositionPollControllersRef.current.set(taskId, controller);
+            const resultId = `video-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
             try {
                 const sourceStorageKeys = currentNode.composition.inputVideoNodeIds.map((inputNodeId) => videoById.get(inputNodeId)?.content.storageKey || "");
-                const task = await composeVideo(sourceStorageKeys);
                 const latestNode = nodesRef.current.find((item): item is CanvasVideoCompositionNode => item.id === currentNode.id && isVideoCompositionNode(item));
-                if (!latestNode) {
-                    void cancelCompositionTask(task.id).catch(() => undefined);
-                    return;
-                }
-                const resultId = `video-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                if (!latestNode) return;
                 const resultTemplate = getCanvasNodeTemplate("video");
                 const resultPosition = findNonOverlappingCanvasNodePosition(
                     nodesRef.current,
@@ -6706,7 +6739,7 @@ function CanvasWorkspacePage() {
                     y: resultPosition.y + resultTemplate.height / 2,
                 };
                 const resultNode = {
-                    ...createCanvasNode("video", resultCenter, { status: NODE_STATUS_LOADING, taskId: task.id, progress: task.progress, size: "" }),
+                    ...createCanvasNode("video", resultCenter, { status: NODE_STATUS_LOADING, taskId, progress: 5, size: "" }),
                     id: resultId,
                     title: translate("canvas.composeVideo"),
                 };
@@ -6715,7 +6748,7 @@ function CanvasWorkspacePage() {
                         item.id === latestNode.id && isVideoCompositionNode(item)
                             ? {
                                   ...item,
-                                  execution: { phase: "running" as const, taskId: task.id, progress: task.progress, startedAt: task.startedAt },
+                                  execution: { phase: "running" as const, taskId, progress: 5, startedAt: new Date().toISOString() },
                                   composition: { ...item.composition, resultVideoNodeId: resultId },
                               }
                             : item,
@@ -6726,16 +6759,84 @@ function CanvasWorkspacePage() {
                 setSelectedNodeIds(new Set([resultId]));
                 setSelectedConnectionId(null);
                 requestFocusNodes([latestNode.id, resultId]);
-                monitorVideoCompositionTask(latestNode.id, resultId, task.id);
+
+                const sourceBlobs: Blob[] = [];
+                for (let i = 0; i < sourceStorageKeys.length; i += 1) {
+                    controller.signal.throwIfAborted();
+                    const blob = await downloadServerMedia(sourceStorageKeys[i]);
+                    if (!blob || blob.size === 0) throw new Error(`下载第 ${i + 1} 段视频失败`);
+                    sourceBlobs.push(blob);
+                }
+                const composed = await composeVideosInBrowser(sourceBlobs, {
+                    signal: controller.signal,
+                    onProgress: (p) => {
+                        const progress = Math.min(90, Math.max(10, p.percent));
+                        setNodes((currentNodes) =>
+                            applyVideoCompositionTaskToNodes(currentNodes, latestNode.id, resultId, {
+                                id: taskId,
+                                status: "running",
+                                progress,
+                                sourceStorageKeys,
+                                resultData: {},
+                            }),
+                        );
+                    },
+                });
+                controller.signal.throwIfAborted();
+                let coverStorageKey: string | undefined;
+                if (composed.cover) {
+                    const uploadedCover = await uploadServerMedia(
+                        composed.cover.blob,
+                        { kind: "image", mimeType: "image/jpeg", width: composed.cover.width, height: composed.cover.height },
+                        `compose-cover-${Date.now()}.jpg`,
+                    ).catch(() => null);
+                    coverStorageKey = uploadedCover?.storageKey;
+                }
+                const uploaded = await uploadServerMedia(
+                    composed.blob,
+                    {
+                        kind: "video",
+                        mimeType: "video/mp4",
+                        width: composed.width,
+                        height: composed.height,
+                        durationMs: composed.durationMs,
+                        ...(coverStorageKey ? { metadata: { coverStorageKey } } : {}),
+                    },
+                    `canvas-video-composition-${Date.now()}.mp4`,
+                );
+                setNodes((currentNodes) =>
+                    applyVideoCompositionTaskToNodes(currentNodes, latestNode.id, resultId, {
+                        id: taskId,
+                        status: "succeeded",
+                        progress: 100,
+                        sourceStorageKeys,
+                        resultData: {
+                            url: uploaded.url,
+                            sourceUrl: uploaded.sourceUrl,
+                            storageKey: uploaded.storageKey,
+                            bytes: uploaded.bytes || composed.blob.size,
+                            mimeType: uploaded.mimeType || "video/mp4",
+                            width: uploaded.width ?? composed.width,
+                            height: uploaded.height ?? composed.height,
+                            durationMs: uploaded.durationMs ?? composed.durationMs,
+                            objectStorage: uploaded.objectStorage,
+                        },
+                        completedAt: new Date().toISOString(),
+                    }),
+                );
             } catch (error) {
+                if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
                 const errorMessage = error instanceof Error ? error.message : translate("canvas.failedToCreateVideoComposition");
                 message.error(errorMessage);
-                setNodes((currentNodes) => currentNodes.map((item) => (item.id === node.id && isVideoCompositionNode(item) ? { ...item, execution: { phase: "failed", errorMessage } } : item)));
+                setNodes((currentNodes) => markVideoCompositionTaskFailed(currentNodes, node.id, resultId, errorMessage, taskId));
             } finally {
+                if (compositionPollControllersRef.current.get(taskId) === controller) {
+                    compositionPollControllersRef.current.delete(taskId);
+                }
                 compositionSubmittingNodeIdsRef.current.delete(node.id);
             }
         },
-        [message, monitorVideoCompositionTask, requestFocusNodes],
+        [message, requestFocusNodes],
     );
 
     const assistantOpen = assistantMounted;

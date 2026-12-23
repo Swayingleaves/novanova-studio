@@ -38,7 +38,9 @@ import { useRecentReferenceAssets } from "@/features/generation/hooks/use-recent
 import type { RecentReferenceAsset } from "@/features/generation/lib/recent-reference-assets";
 import { reuseOrUploadImage, uploadImage } from "@/features/storage/services/image-storage";
 import { uploadMediaFile } from "@/features/storage/services/file-storage";
-import { clipVideoMedia, getServerMediaInfo } from "@/services/api/server";
+import { clipVideoBlobInBrowser, captureVideoFirstFrameJpeg } from "@/features/media/browser-media";
+import { prepareViralCloneBreakdownInBrowser } from "@/features/viral-clone/segment-video";
+import { downloadServerMedia, getServerMediaInfo, uploadServerMedia } from "@/services/api/server";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig, type VideoGenerationMode, type VideoResolution } from "@/features/settings/stores/use-config-store";
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";
@@ -708,11 +710,33 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         setBusy(true);
         setError("");
         try {
-            const clipped = await clipVideoMedia({
-                storageKey: sourceVideo.storageKey,
-                trimStartMs: startMs,
-                trimEndMs: endMs,
-            });
+            const sourceBlob = await downloadServerMedia(sourceVideo.storageKey);
+            if (!sourceBlob || sourceBlob.size === 0) {
+                throw new Error("下载源视频失败，无法裁剪");
+            }
+            const clippedLocal = await clipVideoBlobInBrowser(sourceBlob, startMs, endMs);
+            const cover = await captureVideoFirstFrameJpeg(clippedLocal.blob);
+            let coverStorageKey: string | undefined;
+            if (cover) {
+                const uploadedCover = await uploadServerMedia(
+                    cover.blob,
+                    { kind: "image", mimeType: "image/jpeg", width: cover.width, height: cover.height },
+                    `video-clip-cover-${Date.now()}.jpg`,
+                ).catch(() => null);
+                coverStorageKey = uploadedCover?.storageKey;
+            }
+            const clipped = await uploadServerMedia(
+                clippedLocal.blob,
+                {
+                    kind: "video",
+                    mimeType: "video/mp4",
+                    width: clippedLocal.width,
+                    height: clippedLocal.height,
+                    durationMs: clippedLocal.durationMs,
+                    ...(coverStorageKey ? { metadata: { coverStorageKey } } : {}),
+                },
+                `video-clip-${startMs}-${endMs}.mp4`,
+            );
             setSourceVideo({
                 storageKey: clipped.storageKey,
                 url: clipped.url,
@@ -780,7 +804,24 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             pendingReq.current = { key: quoteKey, id: crypto.randomUUID() };
         }
         try {
-            const detail = await createViralCloneJob(pendingReq.current.id, inputPayload);
+            let finalInput = inputPayload;
+            if (inputPayload.cloneMode !== "direct" && settings) {
+                const prepared = await prepareViralCloneBreakdownInBrowser({
+                    sourceVideoKey: inputPayload.sourceVideoKey,
+                    maxDurationSeconds: settings.maxDurationSeconds,
+                    maxShots: settings.maxShots,
+                    maxShotDurationSeconds: inputPayload.maxShotDurationSeconds ?? DEFAULT_MAX_SHOT_DURATION_SECONDS,
+                    includeClips: quote.data?.videoMode === "reference-to-video",
+                });
+                finalInput = {
+                    ...inputPayload,
+                    sourceWidth: prepared.sourceWidth,
+                    sourceHeight: prepared.sourceHeight,
+                    sourceDurationMs: prepared.sourceDurationMs,
+                    preparedShots: prepared.preparedShots,
+                };
+            }
+            const detail = await createViralCloneJob(pendingReq.current.id, finalInput);
             pendingReq.current = null;
             setSourceVideo(null);
             setCharacterPhotos([]);

@@ -12,7 +12,6 @@ import com.novanovastudio.dto.ViralCloneDtos.JobDetail;
 import com.novanovastudio.dto.ViralCloneDtos.JobPage;
 import com.novanovastudio.dto.ViralCloneDtos.Persona;
 import com.novanovastudio.dto.ViralCloneDtos.QuoteResponse;
-import com.novanovastudio.dto.ViralCloneDtos.RecomposeJobRequest;
 import com.novanovastudio.dto.ViralCloneDtos.RegenerateShotFrameRequest;
 import com.novanovastudio.dto.ViralCloneDtos.RegenerateShotVideoRequest;
 import com.novanovastudio.dto.ViralCloneDtos.RetryStageRequest;
@@ -189,17 +188,6 @@ public class ViralCloneController {
     @PostMapping("/regenerateShotVideo")
     public Mono<ApiResponse<JobDetail>> regenerateShotVideo(@RequestBody @Valid RegenerateShotVideoRequest request) {
         return service.regenerateShotVideo(request).map(ApiResponse::ok);
-    }
-
-    /**
-     * 使用指定音频策略重新合成成片。
-     *
-     * @param request RecomposeJobRequest 重新合片请求
-     * @return Mono<ApiResponse<JobDetail>> 更新后的任务详情
-     */
-    @PostMapping("/recomposeJob")
-    public Mono<ApiResponse<JobDetail>> recomposeJob(@RequestBody @Valid RecomposeJobRequest request) {
-        return service.recomposeJob(request).map(ApiResponse::ok);
     }
 
     /**

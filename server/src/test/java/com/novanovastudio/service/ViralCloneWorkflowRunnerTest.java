@@ -6,7 +6,6 @@ import static org.mockito.Mockito.*;
 
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.ai.AiHttpClient;
-import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos.AiGenerationTaskResponse;
 import com.novanovastudio.dto.ViralCloneDtos.AnalysisSummary;
 import com.novanovastudio.dto.ViralCloneDtos.CloneInput;
@@ -19,7 +18,6 @@ import com.novanovastudio.repository.ViralCloneRepository;
 import com.novanovastudio.repository.ViralCloneRepository.JobRow;
 import com.novanovastudio.repository.ViralCloneRepository.ShotRow;
 import com.novanovastudio.service.AiTaskService.VideoCloneModelProfile;
-import com.novanovastudio.task.ViralCloneMediaProcessor;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -41,7 +39,6 @@ class ViralCloneWorkflowRunnerTest {
     private AiTaskService aiTaskService;
     private PersistenceService persistenceService;
     private AiHttpClient aiHttpClient;
-    private ViralCloneMediaProcessor mediaProcessor;
     private ViralCloneWorkflowRunner runner;
 
     private Tool defaultTool;
@@ -54,10 +51,9 @@ class ViralCloneWorkflowRunnerTest {
         aiTaskService = mock(AiTaskService.class);
         persistenceService = mock(PersistenceService.class);
         aiHttpClient = mock(AiHttpClient.class);
-        mediaProcessor = mock(ViralCloneMediaProcessor.class);
         runner = new ViralCloneWorkflowRunner(
                 teamTaskScopeService, repository, aiTaskService, persistenceService,
-                aiHttpClient, mediaProcessor, new NovanovaProperties());
+                aiHttpClient);
 
         when(teamTaskScopeService.execute(eq("viral_clone_jobs"), anyString(), any()))
                 .thenAnswer(invocation -> {
@@ -301,7 +297,7 @@ class ViralCloneWorkflowRunnerTest {
 
         runner.process("job-5").block(java.time.Duration.ofSeconds(10));
 
-        verifyNoInteractions(aiHttpClient, mediaProcessor);
+        verifyNoInteractions(aiHttpClient);
         verify(aiTaskService, never()).createTaskForUser(anyLong(), any(), any());
         verify(repository).updateShotScript(eq("job-5"), eq(1), argThat(script ->
                 "高清首帧提示词".equals(script.imagePrompt()) && "自然流畅视频提示词".equals(script.videoPrompt())));

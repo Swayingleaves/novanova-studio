@@ -797,7 +797,7 @@ public class ComicDramaAgenticRunner {
                     out.put("taskId", task.id());
                     out.put("status", task.status());
                     eventEmitter.emit(userId, AgentEvent.toolResult(
-                            sessionId, callId, true, "已创建本集 MP4 成片导出任务", out));
+                            sessionId, callId, true, "已生成本集导出快照，请在多轨精剪页完成浏览器端 MP4 合成", out));
                     return okResult(callId, "comic_export_video", out);
                 });
     }

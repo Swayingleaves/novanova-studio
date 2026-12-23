@@ -33,9 +33,6 @@ public final class PlatformVideoExportSettingsRecords {
         /** 单次视频裁剪最大允许时长（秒） */
         private Integer videoClipMaxDurationSeconds;
 
-        /** 单次视频裁剪 FFmpeg 线程数 */
-        private Integer videoClipFfmpegThreads;
-
         /** 单次视频裁剪超时时间（秒） */
         private Integer videoClipTimeoutSeconds;
 

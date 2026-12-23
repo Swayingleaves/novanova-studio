@@ -828,8 +828,14 @@ export function UnifiedStudioStage({
         }
         setExporting(true);
         try {
-            await exportComicDramaVideo(workspace.projectId, episodeId === "all" ? null : episodeId);
-            message.success("本集 MP4 导出任务已创建，可在多轨精剪中查看进度与下载");
+            const task = await exportComicDramaVideo(workspace.projectId, episodeId === "all" ? null : episodeId);
+            if (task.status === "pendingBrowserExport" && task.inputSnapshot) {
+                const { exportStoryboardInBrowser } = await import("@/features/comic-drama/lib/browser-storyboard-export");
+                await exportStoryboardInBrowser(task);
+                message.success("本集 MP4 成片已在浏览器端合成完成，可在多轨精剪中下载");
+            } else {
+                message.success("本集 MP4 导出任务已创建，可在多轨精剪中查看进度与下载");
+            }
             return true;
         } catch (error) {
             handleGenerationError(error, { fallbackMessage: "创建导出任务失败" });

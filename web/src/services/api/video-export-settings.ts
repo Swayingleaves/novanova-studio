@@ -6,7 +6,6 @@ export type VideoExportSettings = {
     videoClipMaxConcurrency: number;
     videoClipMaxUserConcurrency: number;
     videoClipMaxDurationSeconds: number;
-    videoClipFfmpegThreads: number;
     videoClipTimeoutSeconds: number;
 };
 
@@ -16,7 +15,6 @@ export const DEFAULT_VIDEO_EXPORT_SETTINGS: VideoExportSettings = {
     videoClipMaxConcurrency: 2,
     videoClipMaxUserConcurrency: 1,
     videoClipMaxDurationSeconds: 180,
-    videoClipFfmpegThreads: 2,
     videoClipTimeoutSeconds: 120,
 };
 
@@ -32,7 +30,6 @@ export function normalizeVideoExportSettings(raw?: Partial<VideoExportSettings> 
         videoClipMaxConcurrency: positiveIntOrDefault(raw?.videoClipMaxConcurrency, DEFAULT_VIDEO_EXPORT_SETTINGS.videoClipMaxConcurrency),
         videoClipMaxUserConcurrency: positiveIntOrDefault(raw?.videoClipMaxUserConcurrency, DEFAULT_VIDEO_EXPORT_SETTINGS.videoClipMaxUserConcurrency),
         videoClipMaxDurationSeconds: positiveIntOrDefault(raw?.videoClipMaxDurationSeconds, DEFAULT_VIDEO_EXPORT_SETTINGS.videoClipMaxDurationSeconds),
-        videoClipFfmpegThreads: positiveIntOrDefault(raw?.videoClipFfmpegThreads, DEFAULT_VIDEO_EXPORT_SETTINGS.videoClipFfmpegThreads),
         videoClipTimeoutSeconds: positiveIntOrDefault(raw?.videoClipTimeoutSeconds, DEFAULT_VIDEO_EXPORT_SETTINGS.videoClipTimeoutSeconds),
     };
 }

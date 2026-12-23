@@ -33,7 +33,6 @@ public class VideoExportSettingsRepository {
                                video_clip_max_concurrency,
                                video_clip_max_user_concurrency,
                                video_clip_max_duration_seconds,
-                               video_clip_ffmpeg_threads,
                                video_clip_timeout_seconds,
                                created_at,
                                updated_at
@@ -60,7 +59,6 @@ public class VideoExportSettingsRepository {
                             video_clip_max_concurrency,
                             video_clip_max_user_concurrency,
                             video_clip_max_duration_seconds,
-                            video_clip_ffmpeg_threads,
                             video_clip_timeout_seconds
                         )
                         VALUES (
@@ -70,7 +68,6 @@ public class VideoExportSettingsRepository {
                             :videoClipMaxConcurrency,
                             :videoClipMaxUserConcurrency,
                             :videoClipMaxDurationSeconds,
-                            :videoClipFfmpegThreads,
                             :videoClipTimeoutSeconds
                         )
                         ON CONFLICT (id) DO UPDATE SET
@@ -79,7 +76,6 @@ public class VideoExportSettingsRepository {
                             video_clip_max_concurrency = EXCLUDED.video_clip_max_concurrency,
                             video_clip_max_user_concurrency = EXCLUDED.video_clip_max_user_concurrency,
                             video_clip_max_duration_seconds = EXCLUDED.video_clip_max_duration_seconds,
-                            video_clip_ffmpeg_threads = EXCLUDED.video_clip_ffmpeg_threads,
                             video_clip_timeout_seconds = EXCLUDED.video_clip_timeout_seconds,
                             updated_at = CURRENT_TIMESTAMP
                         RETURNING enabled,
@@ -87,7 +83,6 @@ public class VideoExportSettingsRepository {
                                   video_clip_max_concurrency,
                                   video_clip_max_user_concurrency,
                                   video_clip_max_duration_seconds,
-                                  video_clip_ffmpeg_threads,
                                   video_clip_timeout_seconds,
                                   created_at,
                                   updated_at
@@ -97,7 +92,6 @@ public class VideoExportSettingsRepository {
                 .bind("videoClipMaxConcurrency", settings.videoClipMaxConcurrency())
                 .bind("videoClipMaxUserConcurrency", settings.videoClipMaxUserConcurrency())
                 .bind("videoClipMaxDurationSeconds", settings.videoClipMaxDurationSeconds())
-                .bind("videoClipFfmpegThreads", settings.videoClipFfmpegThreads())
                 .bind("videoClipTimeoutSeconds", settings.videoClipTimeoutSeconds())
                 .map((row, metadata) -> mapRecord(row))
                 .one();
@@ -117,7 +111,6 @@ public class VideoExportSettingsRepository {
         record.setVideoClipMaxConcurrency(row.get("video_clip_max_concurrency", Integer.class));
         record.setVideoClipMaxUserConcurrency(row.get("video_clip_max_user_concurrency", Integer.class));
         record.setVideoClipMaxDurationSeconds(row.get("video_clip_max_duration_seconds", Integer.class));
-        record.setVideoClipFfmpegThreads(row.get("video_clip_ffmpeg_threads", Integer.class));
         record.setVideoClipTimeoutSeconds(row.get("video_clip_timeout_seconds", Integer.class));
         record.setCreatedAt(row.get("created_at", OffsetDateTime.class));
         record.setUpdatedAt(row.get("updated_at", OffsetDateTime.class));
