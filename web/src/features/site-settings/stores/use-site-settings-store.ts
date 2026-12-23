@@ -5,7 +5,7 @@ import { create } from "zustand";
 import { getSiteSettings, type ComposerEffectTheme, type FooterLinkGroup, type FooterLinkItem, type SiteSettings } from "@/services/api/site-settings";
 import { normalizeGreetingFontSpans } from "@/features/site-settings/lib/homepage-greeting";
 
-const COMPOSER_EFFECT_THEMES = new Set<ComposerEffectTheme>(["snow", "firecracker", "flower", "leaf", "confetti"]);
+const COMPOSER_EFFECT_THEMES = new Set<ComposerEffectTheme>(["snow", "firecracker", "flower", "leaf", "confetti", "apple", "christmas"]);
 
 /** 规范化对话框上方动效主题标识。 */
 export function normalizeComposerEffectTheme(raw: unknown): ComposerEffectTheme {

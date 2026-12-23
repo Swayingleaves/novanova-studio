@@ -71,7 +71,7 @@ public final class SiteSettingsDtos {
      * @param homepageGreetingShowLogo boolean 首页欢迎词左侧是否显示品牌 Logo
      * @param homepageGreetingSpans List<GreetingFontSpan> 首页欢迎词分段字体配置
      * @param composerEffectEnabled boolean 对话框上方动效是否开启
-     * @param composerEffectTheme String 对话框上方动效预设主题（snow、firecracker、flower、leaf、confetti）
+     * @param composerEffectTheme String 对话框上方动效预设主题（snow、firecracker、flower、leaf、confetti、apple、christmas）
      * @param composerEffectDensity int 对话框上方动效飘落密度（20-100）
      * @param composerEffectPileHeight int 对话框上方动效底部堆积高度像素（0-28）
      */
@@ -210,7 +210,7 @@ public final class SiteSettingsDtos {
      * 保存对话框上方动效配置请求。
      *
      * @param enabled Boolean 是否开启对话框上方动效
-     * @param theme String 预设主题（snow、firecracker、flower、leaf、confetti）
+     * @param theme String 预设主题（snow、firecracker、flower、leaf、confetti、apple、christmas）
      * @param density Integer 飘落密度（20-100）
      * @param pileHeight Integer 底部堆积高度像素（0-28）
      */

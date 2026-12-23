@@ -105,7 +105,7 @@ public class SiteSettingsService {
 
     /** 允许的对话框上方动效预设主题集合。 */
     static final Set<String> ALLOWED_COMPOSER_EFFECT_THEMES = Set.of(
-            "snow", "firecracker", "flower", "leaf", "confetti"
+            "snow", "firecracker", "flower", "leaf", "confetti", "apple", "christmas"
     );
 
     /** 默认页脚右侧版权文案。 */

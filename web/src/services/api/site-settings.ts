@@ -13,7 +13,7 @@ export type FooterLinkGroup = {
     items: FooterLinkItem[];
 };
 
-export type ComposerEffectTheme = "snow" | "firecracker" | "flower" | "leaf" | "confetti";
+export type ComposerEffectTheme = "snow" | "firecracker" | "flower" | "leaf" | "confetti" | "apple" | "christmas";
 
 export type SiteSettings = {
     creditStoreUrl: string | null;

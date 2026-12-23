@@ -335,6 +335,8 @@ class SiteSettingsServiceTest {
         Assertions.assertEquals("flower", SiteSettingsService.normalizeComposerEffectTheme("flower"));
         Assertions.assertEquals("leaf", SiteSettingsService.normalizeComposerEffectTheme("leaf"));
         Assertions.assertEquals("confetti", SiteSettingsService.normalizeComposerEffectTheme("confetti"));
+        Assertions.assertEquals("apple", SiteSettingsService.normalizeComposerEffectTheme("apple"));
+        Assertions.assertEquals("christmas", SiteSettingsService.normalizeComposerEffectTheme("christmas"));
         Assertions.assertThrows(BusinessException.class,
                 () -> SiteSettingsService.normalizeComposerEffectTheme("rain"));
 

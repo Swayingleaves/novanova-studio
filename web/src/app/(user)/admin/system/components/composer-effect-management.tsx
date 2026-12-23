@@ -108,6 +108,10 @@ export function ComposerEffectManagement() {
                 return translate("administration.composerEffectDescLeaf");
             case "confetti":
                 return translate("administration.composerEffectDescConfetti");
+            case "apple":
+                return translate("administration.composerEffectDescApple");
+            case "christmas":
+                return translate("administration.composerEffectDescChristmas");
             case "snow":
             default:
                 return translate("administration.composerEffectDescSnow");
@@ -220,7 +224,7 @@ export function ComposerEffectManagement() {
                             <div className="mb-3 text-xs font-semibold text-[var(--studio-ink)]">
                                 {translate("administration.composerEffectThemeLabel")}
                             </div>
-                            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+                            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                                 {COMPOSER_EFFECT_THEME_LIST.map((item) => {
                                     const Icon = item.icon;
                                     const selected = draft.theme === item.key;

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Flower2, Leaf, PartyPopper, Snowflake, Sparkles, X, type LucideIcon } from "lucide-react";
+import { Apple, Flower2, Leaf, PartyPopper, Snowflake, Sparkles, TreePine, X, type LucideIcon } from "lucide-react";
 
 import { useTranslation } from "@/features/locale/use-translation";
 import { useSiteSettingsStore } from "@/features/site-settings/stores/use-site-settings-store";
@@ -59,13 +59,41 @@ export const COMPOSER_EFFECT_THEME_LIST: ComposerEffectThemeMeta[] = [
         icon: PartyPopper,
         swatches: ["#38bdf8", "#a855f7", "#facc15"],
     },
+    {
+        key: "apple",
+        labelKey: "generation.effectThemeApple",
+        hideKey: "generation.hideApple",
+        showKey: "generation.showApple",
+        icon: Apple,
+        swatches: ["#ef4444", "#dc2626", "#22c55e"],
+    },
+    {
+        key: "christmas",
+        labelKey: "generation.effectThemeChristmas",
+        hideKey: "generation.hideChristmas",
+        showKey: "generation.showChristmas",
+        icon: TreePine,
+        swatches: ["#dc2626", "#16a34a", "#facc15"],
+    },
 ];
 
 export function getComposerEffectThemeMeta(theme: ComposerEffectTheme): ComposerEffectThemeMeta {
     return COMPOSER_EFFECT_THEME_LIST.find((item) => item.key === theme) ?? COMPOSER_EFFECT_THEME_LIST[0];
 }
 
-type ParticleKind = "flake" | "scrap" | "spark" | "petal" | "blossom" | "leaf" | "confetti" | "ribbon";
+type ParticleKind =
+    | "flake"
+    | "scrap"
+    | "spark"
+    | "petal"
+    | "blossom"
+    | "leaf"
+    | "confetti"
+    | "ribbon"
+    | "apple"
+    | "gift"
+    | "tree"
+    | "star";
 
 type Particle = {
     x: number;
@@ -91,7 +119,7 @@ type PileSpeck = {
     h: number;
     angle: number;
     color: string;
-    kind: "rect" | "petal" | "leaf";
+    kind: "rect" | "petal" | "leaf" | "apple" | "gift" | "bauble" | "tree";
 };
 
 type Burst = {
@@ -149,6 +177,33 @@ function readPalette(effectTheme: ComposerEffectTheme): Palette {
                 pileBottom: dark ? "rgba(180, 83, 9, 0.76)" : "rgba(217, 119, 6, 0.68)",
                 edge: dark ? "rgba(253, 224, 71, 0.42)" : "rgba(254, 240, 138, 0.72)",
                 speckColors: ["#f59e0b", "#ea580c", "#d97706", "#b91c1c", "#eab308", "#92400e"],
+            };
+        case "christmas":
+            return dark
+                ? {
+                      particles: ["#ef4444", "#16a34a", "#facc15", "#f87171", "#22c55e"],
+                      softParticles: ["rgba(232, 242, 255, 0.92)", "rgba(253, 224, 71, 0.9)"],
+                      pileTop: "rgba(214, 230, 248, 0.12)",
+                      pileBottom: "rgba(198, 220, 242, 0.68)",
+                      edge: "rgba(255, 255, 255, 0.78)",
+                      speckColors: ["#dc2626", "#16a34a", "#facc15", "#ef4444", "#22c55e", "#f59e0b"],
+                  }
+                : {
+                      particles: ["#dc2626", "#15803d", "#eab308", "#ef4444", "#16a34a"],
+                      softParticles: ["rgba(96, 158, 214, 0.88)", "rgba(234, 179, 8, 0.9)"],
+                      pileTop: "rgba(186, 216, 238, 0.08)",
+                      pileBottom: "rgba(154, 196, 228, 0.78)",
+                      edge: "rgba(255, 255, 255, 0.92)",
+                      speckColors: ["#dc2626", "#15803d", "#eab308", "#ef4444", "#16a34a", "#f59e0b"],
+                  };
+        case "apple":
+            return {
+                particles: ["#ef4444", "#dc2626", "#f43f5e", "#e11d48", "#f97316"],
+                softParticles: ["#fca5a5", "#fda4af", "#fde68a"],
+                pileTop: dark ? "rgba(220, 38, 38, 0.2)" : "rgba(239, 68, 68, 0.16)",
+                pileBottom: dark ? "rgba(153, 27, 27, 0.82)" : "rgba(220, 38, 38, 0.72)",
+                edge: dark ? "rgba(252, 165, 165, 0.52)" : "rgba(255, 255, 255, 0.8)",
+                speckColors: ["#ef4444", "#dc2626", "#e11d48", "#f87171", "#b91c1c", "#f97316"],
             };
         case "confetti":
             return {
@@ -286,6 +341,103 @@ function makeAmbientParticle(
         };
     }
 
+    if (effectTheme === "christmas") {
+        const roll = Math.random();
+        if (roll < 0.45) {
+            return {
+                x,
+                y,
+                vx: (Math.random() - 0.5) * 0.2,
+                vy: 0.28 + Math.random() * 0.42,
+                size: Math.random() < 0.25 ? 1.8 + Math.random() * 0.7 : 0.8 + Math.random() * 1.1,
+                size2: 0,
+                angle: 0,
+                spin: 0,
+                phase,
+                color: palette.softParticles[0],
+                alpha: 0.92,
+                life: 0,
+                maxLife: 0,
+                kind: "flake",
+            };
+        }
+        if (roll < 0.65) {
+            const size = 5.2 + Math.random() * 2.2;
+            return {
+                x,
+                y,
+                vx: (Math.random() - 0.5) * 0.22,
+                vy: 0.45 + Math.random() * 0.45,
+                size,
+                size2: size,
+                angle: (Math.random() - 0.5) * 0.45,
+                spin: (Math.random() - 0.5) * 0.04,
+                phase,
+                color: Math.random() < 0.65 ? "#dc2626" : "#16a34a",
+                alpha: 0.96,
+                life: 0,
+                maxLife: 0,
+                kind: "gift",
+            };
+        }
+        if (roll < 0.82) {
+            const size = 3.2 + Math.random() * 1.8;
+            return {
+                x,
+                y,
+                vx: (Math.random() - 0.5) * 0.24,
+                vy: 0.34 + Math.random() * 0.36,
+                size,
+                size2: size,
+                angle: Math.random() * Math.PI,
+                spin: (Math.random() - 0.5) * 0.05,
+                phase,
+                color: "#facc15",
+                alpha: 0.95,
+                life: 0,
+                maxLife: 0,
+                kind: "star",
+            };
+        }
+        const size = 5.4 + Math.random() * 2.2;
+        return {
+            x,
+            y,
+            vx: (Math.random() - 0.5) * 0.22,
+            vy: 0.38 + Math.random() * 0.38,
+            size,
+            size2: size,
+            angle: (Math.random() - 0.5) * 0.3,
+            spin: (Math.random() - 0.5) * 0.025,
+            phase,
+            color: "#16a34a",
+            alpha: 0.95,
+            life: 0,
+            maxLife: 0,
+            kind: "tree",
+        };
+    }
+
+    if (effectTheme === "apple") {
+        const size = 4.6 + Math.random() * 2.4;
+        return {
+            x,
+            y,
+            vx: (Math.random() - 0.5) * 0.26,
+            vy: 0.55 + Math.random() * 0.65,
+            size,
+            size2: size,
+            angle: (Math.random() - 0.5) * 0.5,
+            spin: (Math.random() - 0.5) * 0.04,
+            phase,
+            color: pick(palette.particles),
+            alpha: 0.96,
+            life: 0,
+            maxLife: 0,
+            kind: "apple",
+        };
+    }
+
     const ribbon = Math.random() < 0.32;
     return {
         x,
@@ -308,15 +460,34 @@ function makeAmbientParticle(
 function buildPileSpecks(effectTheme: ComposerEffectTheme, palette: Palette, width: number, pileCap: number): PileSpeck[] {
     if (pileCap <= 0 || effectTheme === "snow") return [];
     const count = Math.min(180, Math.max(24, Math.round((width / 10) * (pileCap / 16))));
-    const kind: PileSpeck["kind"] = effectTheme === "flower" ? "petal" : effectTheme === "leaf" ? "leaf" : "rect";
+    if (effectTheme === "christmas") {
+        const count = Math.min(80, Math.max(12, Math.round((width / 26) * (pileCap / 16))));
+        const specks: PileSpeck[] = [];
+        for (let i = 0; i < count; i++) {
+            const r = Math.random();
+            const kind: PileSpeck["kind"] = r < 0.35 ? "gift" : r < 0.58 ? "tree" : "bauble";
+            specks.push({
+                xRatio: 0.03 + Math.random() * 0.94,
+                yOffset: kind === "tree" ? 0.85 : 0.28 + Math.random() * 0.55,
+                w: kind === "gift" ? 5 + Math.random() * 2.4 : kind === "tree" ? 5.6 + Math.random() * 2.4 : 2.6 + Math.random() * 1.4,
+                h: kind === "gift" ? 4.8 + Math.random() * 2.2 : kind === "tree" ? 6 + Math.random() * 2.4 : 2.6 + Math.random() * 1.4,
+                angle: kind === "tree" ? (Math.random() - 0.5) * 0.14 : (Math.random() - 0.5) * 0.45,
+                color: kind === "tree" ? (Math.random() < 0.5 ? "#15803d" : "#16a34a") : pick(palette.speckColors),
+                kind,
+            });
+        }
+        return specks;
+    }
+    const kind: PileSpeck["kind"] =
+        effectTheme === "flower" ? "petal" : effectTheme === "leaf" ? "leaf" : effectTheme === "apple" ? "apple" : "rect";
     const specks: PileSpeck[] = [];
     for (let i = 0; i < count; i++) {
         specks.push({
             xRatio: 0.02 + Math.random() * 0.96,
             yOffset: Math.random() * 0.85,
-            w: kind === "leaf" ? 4 + Math.random() * 3.2 : 2.8 + Math.random() * 3.2,
-            h: kind === "leaf" ? 2 + Math.random() * 1.6 : 1.4 + Math.random() * 1.8,
-            angle: (Math.random() - 0.5) * Math.PI,
+            w: kind === "apple" ? 4.4 + Math.random() * 2.2 : kind === "leaf" ? 4 + Math.random() * 3.2 : 2.8 + Math.random() * 3.2,
+            h: kind === "apple" ? 4.2 + Math.random() * 2 : kind === "leaf" ? 2 + Math.random() * 1.6 : 1.4 + Math.random() * 1.8,
+            angle: kind === "apple" ? (Math.random() - 0.5) * 0.8 : (Math.random() - 0.5) * Math.PI,
             color: pick(palette.speckColors),
             kind,
         });
@@ -374,9 +545,106 @@ function drawParticle(context: CanvasRenderingContext2D, p: Particle) {
         context.quadraticCurveTo(0, -w * 1.4, l, 0);
         context.quadraticCurveTo(0, w * 1.4, -l, 0);
         context.fill();
+    } else if (p.kind === "apple") {
+        drawMiniApple(context, p.size, p.color);
+    } else if (p.kind === "gift") {
+        drawMiniGift(context, p.size, p.color);
+    } else if (p.kind === "tree") {
+        drawMiniTree(context, p.size, p.color);
+    } else if (p.kind === "star") {
+        drawFourPointStar(context, p.size, p.color);
     }
 
     context.restore();
+}
+
+function drawMiniGift(context: CanvasRenderingContext2D, size: number, color: string) {
+    const half = size * 0.5;
+    context.fillStyle = color;
+    context.fillRect(-half, -half, size, size);
+    // 金色十字丝带。
+    context.fillStyle = "#facc15";
+    context.fillRect(-size * 0.11, -half, size * 0.22, size);
+    context.fillRect(-half, -size * 0.11, size, size * 0.22);
+    // 顶部蝴蝶结。
+    context.beginPath();
+    context.ellipse(-size * 0.2, -half - size * 0.12, size * 0.19, size * 0.11, -0.35, 0, Math.PI * 2);
+    context.ellipse(size * 0.2, -half - size * 0.12, size * 0.19, size * 0.11, 0.35, 0, Math.PI * 2);
+    context.fill();
+}
+
+function drawMiniTree(context: CanvasRenderingContext2D, size: number, color: string) {
+    // 褐色树干。
+    context.fillStyle = "#78350f";
+    context.fillRect(-size * 0.12, size * 0.34, size * 0.24, size * 0.26);
+    // 双层松树冠。
+    context.fillStyle = color;
+    context.beginPath();
+    context.moveTo(0, -size * 0.28);
+    context.lineTo(-size * 0.54, size * 0.38);
+    context.lineTo(size * 0.54, size * 0.38);
+    context.closePath();
+    context.fill();
+    context.beginPath();
+    context.moveTo(0, -size * 0.62);
+    context.lineTo(-size * 0.38, size * 0.04);
+    context.lineTo(size * 0.38, size * 0.04);
+    context.closePath();
+    context.fill();
+    // 树顶小金星。
+    drawFourPointStar(context, size * 0.26, "#facc15", 0, -size * 0.64);
+}
+
+function drawFourPointStar(
+    context: CanvasRenderingContext2D,
+    r: number,
+    color: string,
+    cx = 0,
+    cy = 0,
+) {
+    const inner = r * 0.32;
+    context.fillStyle = color;
+    context.beginPath();
+    for (let i = 0; i < 8; i++) {
+        const angle = (i * Math.PI) / 4;
+        const radius = i % 2 === 0 ? r : inner;
+        const x = cx + Math.cos(angle) * radius;
+        const y = cy + Math.sin(angle) * radius;
+        if (i === 0) context.moveTo(x, y);
+        else context.lineTo(x, y);
+    }
+    context.closePath();
+    context.fill();
+}
+
+function drawMiniApple(context: CanvasRenderingContext2D, r: number, color: string) {
+    // 绘制带顶部微凹与高光的双瓣小苹果轮廓。
+    context.fillStyle = color;
+    context.beginPath();
+    context.arc(-r * 0.34, r * 0.05, r * 0.66, 0, Math.PI * 2);
+    context.arc(r * 0.34, r * 0.05, r * 0.66, 0, Math.PI * 2);
+    context.fill();
+
+    // 左上角柔和反光点。
+    context.fillStyle = "rgba(255, 255, 255, 0.42)";
+    context.beginPath();
+    context.ellipse(-r * 0.48, -r * 0.14, r * 0.18, r * 0.28, -0.5, 0, Math.PI * 2);
+    context.fill();
+
+    // 褐色果柄。
+    context.strokeStyle = "#78350f";
+    context.lineWidth = Math.max(1, r * 0.18);
+    context.lineCap = "round";
+    context.beginPath();
+    context.moveTo(0, -r * 0.42);
+    context.quadraticCurveTo(r * 0.1, -r * 0.85, r * 0.22, -r * 0.96);
+    context.stroke();
+
+    // 翠绿小叶子。
+    context.fillStyle = "#22c55e";
+    context.beginPath();
+    context.ellipse(r * 0.4, -r * 0.72, r * 0.36, r * 0.19, -0.45, 0, Math.PI * 2);
+    context.fill();
 }
 
 export type ComposerEffectCanvasProps = {
@@ -531,6 +799,21 @@ export function ComposerEffectCanvas({ theme, density, pileHeight, className }: 
                     } else if (s.kind === "petal") {
                         context.beginPath();
                         context.ellipse(0, 0, s.w * 0.5, s.h * 0.5, 0, 0, Math.PI * 2);
+                        context.fill();
+                    } else if (s.kind === "apple") {
+                        drawMiniApple(context, s.w * 0.65, s.color);
+                    } else if (s.kind === "gift") {
+                        drawMiniGift(context, s.w, s.color);
+                    } else if (s.kind === "tree") {
+                        drawMiniTree(context, s.w, s.color);
+                    } else if (s.kind === "bauble") {
+                        context.fillStyle = s.color;
+                        context.beginPath();
+                        context.arc(0, 0, s.w * 0.5, 0, Math.PI * 2);
+                        context.fill();
+                        context.fillStyle = "rgba(255,255,255,0.5)";
+                        context.beginPath();
+                        context.arc(-s.w * 0.16, -s.w * 0.16, s.w * 0.14, 0, Math.PI * 2);
                         context.fill();
                     } else {
                         context.beginPath();
