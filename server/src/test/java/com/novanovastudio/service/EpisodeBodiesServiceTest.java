@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.alibaba.fastjson2.JSON;
@@ -17,6 +18,7 @@ import com.novanovastudio.agent.AgentScopeModelFactory;
 import com.novanovastudio.agent.TokenBillingContext;
 import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.common.BusinessException;
+import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.ScriptDtos;
 import com.novanovastudio.repository.NovelAdaptationJobRepository;
 import com.novanovastudio.repository.NovelAdaptationRepository;
@@ -37,6 +39,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.transaction.reactive.TransactionalOperator;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
@@ -221,6 +224,33 @@ class EpisodeBodiesServiceTest {
                 characters.stream().map(item -> ((JSONObject) item).getString("id")).toList());
         assertEquals(List.of("loc-forest", "loc-village"),
                 locations.stream().map(item -> ((JSONObject) item).getString("id")).toList());
+    }
+
+    /**
+     * 验证查询分集正文批量任务列表时，剧本鉴权或不存在异常会直接向上传播，且不会查询任务仓储。
+     */
+    @Test
+    void shouldPropagateProjectAuthorizationErrorWhenListingJobs() {
+        when(scriptService.getProject("proj-other"))
+                .thenReturn(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "剧本不存在")));
+
+        BusinessException exception = assertThrows(BusinessException.class, () -> service.list("proj-other").block());
+        assertEquals(ErrorCode.RESOURCE_NOT_FOUND, exception.getCode());
+        verifyNoInteractions(jobRepository);
+    }
+
+    /**
+     * 验证剧本鉴权通过后才会查询对应项目的分集正文批量任务列表。
+     */
+    @Test
+    void shouldListJobsAfterProjectAuthorizationPasses() {
+        when(scriptService.getProject("proj-1"))
+                .thenReturn(Mono.just(snapshot("ep-37", List.of(), List.of(), "标题", "摘要").project()));
+        when(jobRepository.listRecentByPhase("proj-1", EpisodeBodiesService.PHASE_BODIES, 20))
+                .thenReturn(Flux.empty());
+
+        assertEquals(List.of(), service.list("proj-1").block());
+        verify(jobRepository).listRecentByPhase("proj-1", EpisodeBodiesService.PHASE_BODIES, 20);
     }
 
     private NovelAdaptationJobRepository.Job job() {

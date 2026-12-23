@@ -199,7 +199,8 @@ public class EpisodeBodiesService {
      * @return Mono&lt;List&lt;Job&gt;&gt; 任务列表
      */
     public Mono<List<EpisodeBodiesDtos.Job>> list(String projectId) {
-        return projectEpisodes(projectId)
+        return scriptService.getProject(projectId)
+                .map(project -> project.episodes() == null ? List.<ScriptDtos.EpisodeSummary>of() : project.episodes())
                 .flatMap(episodes -> jobRepository.listRecentByPhase(projectId, PHASE_BODIES, 20)
                         .flatMapSequential(job -> view(job, episodes), 4)
                         .collectList());

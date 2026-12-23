@@ -1,6 +1,7 @@
 package com.novanovastudio.common;
 
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * 用户名与邮箱共用的账号标识规则，禁止在两种账号之间自动回退。
@@ -12,6 +13,24 @@ import java.util.Locale;
  */
 public record AccountIdentifier(String value, String email) {
 
+    /** 严格邮箱格式（拒绝引号、括号注释、连续点号等畸形地址，避免 SMTP 解析差异与滥用）。 */
+    private static final Pattern STRICT_EMAIL_PATTERN = Pattern.compile(
+            "^[a-z0-9_+-]+(?:\\.[a-z0-9_+-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$");
+
+    /**
+     * 校验已转为小写的邮箱是否符合安全格式要求。
+     *
+     * @param email String 待校验邮箱（已去空白并转小写）
+     * @return boolean 是否合法
+     */
+    public static boolean isValidEmail(String email) {
+        if (email == null || email.isEmpty() || email.length() > 100) {
+            return false;
+        }
+        int atIndex = email.indexOf('@');
+        return atIndex > 0 && atIndex <= 64 && STRICT_EMAIL_PATTERN.matcher(email).matches();
+    }
+
     /**
      * 解析登录、创建或邀请所使用的账号。
      * @param input 用户输入
@@ -22,7 +41,7 @@ public record AccountIdentifier(String value, String email) {
         String value = input == null ? "" : input.trim();
         if (value.contains("@")) {
             String email = value.toLowerCase(Locale.ROOT);
-            if (email.length() > 100 || !email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
+            if (!isValidEmail(email)) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidEmailAddress"));
             }
             return new AccountIdentifier(email, email);

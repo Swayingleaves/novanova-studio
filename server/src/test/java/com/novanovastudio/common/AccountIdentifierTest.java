@@ -15,6 +15,11 @@ class AccountIdentifierTest {
     @Test
     void shouldNormalizeOnlyEmail() {
         assertEquals(new AccountIdentifier("member@example.com", "member@example.com"), AccountIdentifier.parse(" Member@Example.COM "));
+        assertEquals(new AccountIdentifier("user+tag@users.noreply.example.com", "user+tag@users.noreply.example.com"),
+                AccountIdentifier.parse("user+tag@users.noreply.example.com"));
+        assertEquals(new AccountIdentifier("creator_name@example.com", "creator_name@example.com"),
+                AccountIdentifier.parse("creator_name@example.com"));
+        assertEquals(new AccountIdentifier("1@example.org", "1@example.org"), AccountIdentifier.parse("1@example.org"));
         assertEquals(new AccountIdentifier("Creator_创作者", null), AccountIdentifier.parse(" Creator_创作者 "));
         assertEquals("Creator", AccountIdentifier.parse("Creator").defaultNickname());
         assertEquals("member", AccountIdentifier.parse("member@example.com").defaultNickname());
@@ -25,7 +30,9 @@ class AccountIdentifierTest {
      * @param value 待拒绝的账号输入
      */
     @ParameterizedTest
-    @ValueSource(strings = {"", "   ", "member name", "name\tword", "name　word", "name@", "name@example"})
+    @ValueSource(strings = {"", "   ", "member name", "name\tword", "name　word", "name@", "name@example",
+            "\"quoted\"@example.com", "user(comment)@example.com", "a..b@example.com", ".a@example.com", "a.@example.com",
+            "a@-example.com", "a@example..com", "a%b@example.com", "a<b>@example.com"})
     void shouldRejectInvalidIdentifiers(String value) {
         assertThrows(BusinessException.class, () -> AccountIdentifier.parse(value));
     }
