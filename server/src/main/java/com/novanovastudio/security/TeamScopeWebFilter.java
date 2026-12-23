@@ -46,7 +46,7 @@ public class TeamScopeWebFilter implements WebFilter {
      */
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
-        String path = exchange.getRequest().getPath().value();
+        String path = RequestPathNormalizer.normalizedPath(exchange);
         String teamValue = exchange.getRequest().getHeaders().getFirst("X-Team-Id");
         if (teamValue != null && !teamValue.isBlank() && !"0".equals(teamValue) && isPlatformOnlyPath(path))
             return reject(exchange, "团队空间不能访问平台积分购买和商品管理接口");

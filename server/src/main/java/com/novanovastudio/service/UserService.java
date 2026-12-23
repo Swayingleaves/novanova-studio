@@ -1126,7 +1126,7 @@ public class UserService {
     private String normalizeEmail(String value) {
         // 统一小写并校验基础邮箱格式。
         String email = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
-        if (!StringUtils.hasText(email) || !email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
+        if (!AccountIdentifier.isValidEmail(email)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidEmailAddress"));
         }
         return email;

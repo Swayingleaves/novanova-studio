@@ -20,6 +20,21 @@ import org.junit.jupiter.api.Test;
  */
 class AiHttpClientTest {
 
+    /** 验证 Pixel Router 的 data 数组和版本化模型地址。 */
+    @Test
+    void shouldFetchPixelRouterModels() throws IOException {
+        AtomicReference<String> path = new AtomicReference<>();
+        HttpServer server = startJsonServer(200, "{\"sandbox\":true,\"data\":[{\"id\":\"bytedance/seedream-5-5\",\"type\":\"image\"}]}",
+                exchange -> path.set(exchange.getRequestURI().getPath()));
+        try {
+            var result = new AiHttpClient().fetchChannelModelList(baseUrl(server) + "/v1", "pr_test_fixture", "pixelrouter").block();
+            Assertions.assertEquals(List.of("bytedance/seedream-5-5"), result.models());
+            Assertions.assertEquals("/v1/models", path.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     /**
      * OpenAI兼容格式应由服务端携带Bearer鉴权拉取模型并完成去重排序，同时解析模型分组标识。
      *
