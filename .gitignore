@@ -48,3 +48,4 @@ deploy.sh
 /scripts/deploy-production.sh
 /scripts/deployment-check.py
 /deploy_docs/production-private.md
+/.openidea/
