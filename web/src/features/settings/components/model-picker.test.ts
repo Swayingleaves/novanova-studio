@@ -3,6 +3,13 @@ import test from "node:test";
 
 import { configFromModelConfigs, createModelChannel, normalizeServerModelConfig } from "@/features/settings/stores/use-config-store";
 import {
+    favoriteModelsStorageKey,
+    filterVisibleFavoriteModels,
+    normalizeFavoriteModels,
+    reorderVisibleFavoriteModels,
+    toggleFavoriteModel,
+} from "@/features/settings/lib/favorite-models";
+import {
     groupModelOptionsByBillingUnit,
     groupModelOptionsByChannel,
     groupModelOptionsByModelFamily,
@@ -400,4 +407,28 @@ test("模型选项按计费方式聚合，并在仅有单一已知计费方式�
     // 纯文本仅按 Token 计费时不展示切换页签。
     const textGroups = groupModelOptionsByBillingUnit(["ch-a::text-1"], config, "text", "其他");
     assert.equal(hasMultipleBillingUnits(textGroups), false);
+});
+
+test("常用模型按用户隔离存储键，支持置顶收藏、取消、可用性过滤与局部拖拽重排", () => {
+    assert.equal(favoriteModelsStorageKey("42"), "user:42");
+    assert.equal(favoriteModelsStorageKey("  "), "anonymous");
+    assert.equal(favoriteModelsStorageKey(undefined), "anonymous");
+
+    assert.deepEqual(normalizeFavoriteModels([" a ", "", "b", "a", 123, null]), ["a", "b"]);
+
+    // 新收藏默认置顶，再次切换则取消。
+    let list = toggleFavoriteModel([], "ch-a::vid-1");
+    list = toggleFavoriteModel(list, "ch-a::img-1");
+    list = toggleFavoriteModel(list, "ch-a::vid-2");
+    assert.deepEqual(list, ["ch-a::vid-2", "ch-a::img-1", "ch-a::vid-1"]);
+
+    // 当前选择器仅包含视频模型时隐藏图片收藏，但不删除原存储顺序。
+    const visibleVideo = filterVisibleFavoriteModels(list, ["ch-a::vid-1", "ch-a::vid-2"]);
+    assert.deepEqual(visibleVideo, ["ch-a::vid-2", "ch-a::vid-1"]);
+
+    // 局部重排可见视频模型时，不打乱中间被隐藏的图片收藏项位置。
+    const reordered = reorderVisibleFavoriteModels(list, visibleVideo, "ch-a::vid-1", "ch-a::vid-2");
+    assert.deepEqual(reordered, ["ch-a::vid-1", "ch-a::img-1", "ch-a::vid-2"]);
+
+    assert.deepEqual(toggleFavoriteModel(reordered, "ch-a::img-1"), ["ch-a::vid-1", "ch-a::vid-2"]);
 });

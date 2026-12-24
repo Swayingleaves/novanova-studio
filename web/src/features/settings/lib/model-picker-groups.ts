@@ -63,7 +63,7 @@ export function resolveActiveChannelId(
     return matched?.channelId || groups[0].channelId;
 }
 
-export type ModelPickerGroupMode = "channel" | "model" | "billing";
+export type ModelPickerGroupMode = "favorites" | "channel" | "model" | "billing";
 
 export type ModelBillingGroupId = "second" | "generation" | "token" | "other";
 
