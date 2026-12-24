@@ -934,14 +934,12 @@ export function CanvasNodePromptPanel({
                                 <span className="inline-flex shrink-0">
                                     <Button
                                         type="text"
-                                        className="h-10! shrink-0 rounded-full! px-3!"
+                                        className="size-10! shrink-0 rounded-full! p-0!"
                                         icon={<Link2 className="size-3.5" />}
                                         disabled={isRunning || isPromptGenerating || !prompt.trim() || displayReferences.length === 0}
                                         onClick={handleAutoLink}
                                         aria-label="智能引用"
-                                    >
-                                        智能引用
-                                    </Button>
+                                    />
                                 </span>
                             </Tooltip>
                             <Tooltip title={translate("canvas.optimizePromptWithAI")}>
