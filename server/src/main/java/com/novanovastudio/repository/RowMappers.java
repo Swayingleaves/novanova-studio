@@ -58,6 +58,7 @@ public final class RowMappers {
         user.setOnboardingVersion(onboardingVersion == null ? 0 : onboardingVersion);
         Integer creationTourVersion = row.get("creation_tour_version", Integer.class);
         user.setCreationTourVersion(creationTourVersion == null ? 0 : creationTourVersion);
+        user.setMustChangePassword(Boolean.TRUE.equals(row.get("must_change_password", Boolean.class)));
         user.setRegisteredAt(row.get("registered_at", OffsetDateTime.class));
         user.setCreatedAt(row.get("created_at", OffsetDateTime.class));
         user.setUpdatedAt(row.get("updated_at", OffsetDateTime.class));
@@ -154,6 +155,7 @@ public final class RowMappers {
         record.setLastSyncedAt(optionalColumn(row, "last_synced_at", OffsetDateTime.class));
         record.setLastSyncStatus(optionalColumn(row, "last_sync_status", String.class));
         record.setLastSyncError(optionalColumn(row, "last_sync_error", String.class));
+        record.setEvolinkCostSettlementEnabled(optionalColumn(row, "evolink_cost_settlement_enabled", Boolean.class));
         record.setSortOrder(row.get("sort_order", Integer.class));
         record.setStatus(row.get("status", Integer.class));
         record.setCreatedAt(row.get("created_at", OffsetDateTime.class));
@@ -186,6 +188,7 @@ public final class RowMappers {
         record.setReasoningEffort(row.get("reasoning_effort", String.class));
         record.setRequestConcurrency(row.get("request_concurrency", Integer.class));
         record.setConvertImageSizeToPixels(row.get("convert_image_size_to_pixels", Boolean.class));
+        record.setEvolinkQualityAsResolution(optionalColumn(row, "evolink_quality_as_resolution", Boolean.class));
         record.setImageSizeMappings(row.get("image_size_mappings", String.class));
         record.setCustomBodyParameters(row.get("custom_body_parameters", String.class));
         record.setVideoBillingConfiguration(row.get("video_billing_configuration", String.class));
@@ -207,7 +210,7 @@ public final class RowMappers {
     private static <T> T optionalColumn(Row row, String column, Class<T> type) {
         try {
             return row.get(column, type);
-        } catch (IllegalArgumentException ignored) {
+        } catch (IllegalArgumentException | java.util.NoSuchElementException ignored) {
             return null;
         }
     }

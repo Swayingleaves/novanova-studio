@@ -312,24 +312,33 @@ public class CreditPurchaseService {
      * @param userId Long 用户ID，可为空表示全部用户
      * @param startDate LocalDate 筛选起始日期
      * @param endDate LocalDate 筛选结束日期
-     * @return Mono<RevenueOverviewResponse> 收入合计、支付方式分布和月度趋势
+     * @return Mono<RevenueOverviewResponse> 收入合计、已消耗金额、剩余金额、支付方式分布和月度趋势
      */
     public Mono<CreditDtos.RevenueOverviewResponse> getAdminRevenueOverview(Long userId, LocalDate startDate, LocalDate endDate) {
         return requirePlatform().then(Mono.defer(() -> {
             CreditPurchaseRepository.RevenueQuery query = createRevenueQuery(userId, startDate, endDate);
             return Mono.zip(
                             purchaseRepository.getRevenueSummary(query),
+                            purchaseRepository.getConsumedCredits(query),
                             purchaseRepository.listRevenueByPaymentMethod(query).collectList(),
                             purchaseRepository.listMonthlyRevenue(query).collectList())
-                    .map(result -> new CreditDtos.RevenueOverviewResponse(
-                            moneyText(result.getT1().totalRevenue()),
-                            result.getT1().orderCount(),
-                            result.getT1().baseCredits(),
-                            result.getT1().bonusCredits(),
-                            result.getT1().firstPurchaseBonusCredits(),
-                            result.getT1().totalCredits(),
-                            result.getT2(),
-                            completeMonthlyRevenue(query.startDate(), query.endDate(), result.getT3())));
+                    .map(result -> {
+                        BigDecimal totalRevenue = normalizeMoney(result.getT1().totalRevenue());
+                        // 已消耗金额按平台统一口径 1 元 = 10 积分折算，再与收入合计相减保证页面展示恒等。
+                        BigDecimal consumedAmount = creditsToMoney(result.getT2());
+                        BigDecimal remainingAmount = totalRevenue.subtract(consumedAmount);
+                        return new CreditDtos.RevenueOverviewResponse(
+                                totalRevenue.toPlainString(),
+                                consumedAmount.toPlainString(),
+                                remainingAmount.toPlainString(),
+                                result.getT1().orderCount(),
+                                result.getT1().baseCredits(),
+                                result.getT1().bonusCredits(),
+                                result.getT1().firstPurchaseBonusCredits(),
+                                result.getT1().totalCredits(),
+                                result.getT3(),
+                                completeMonthlyRevenue(query.startDate(), query.endDate(), result.getT4()));
+                    });
         })).contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true));
     }
 
@@ -396,13 +405,27 @@ public class CreditPurchaseService {
     }
 
     /**
-     * 将金额格式化为两位小数的普通文本。
+     * 将金额归一化为两位小数。
      *
      * @param amount BigDecimal 金额
-     * @return String 两位小数金额文本
+     * @return BigDecimal 两位小数金额，空值返回 0.00
      */
-    private static String moneyText(BigDecimal amount) {
-        return amount == null ? "0.00" : amount.setScale(2).toPlainString();
+    private static BigDecimal normalizeMoney(BigDecimal amount) {
+        return amount == null
+                ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
+                : amount.setScale(2, RoundingMode.HALF_UP);
+    }
+
+    /**
+     * 按平台口径（1 元等于 10 积分）将积分折算为金额。
+     *
+     * @param credits BigDecimal 积分数量
+     * @return BigDecimal 折算后的两位小数金额，空值返回 0.00
+     */
+    private static BigDecimal creditsToMoney(BigDecimal credits) {
+        return credits == null
+                ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
+                : credits.divide(CREDITS_PER_YUAN, 2, RoundingMode.HALF_UP);
     }
 
     /**

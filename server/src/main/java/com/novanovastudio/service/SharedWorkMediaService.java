@@ -12,7 +12,6 @@ import com.novanovastudio.repository.PersistenceRepository;
 import com.novanovastudio.repository.SharedWorkRepository;
 import com.novanovastudio.storage.MediaAccessService;
 import com.novanovastudio.storage.ObjectStorageService;
-import com.novanovastudio.storage.VideoCoverExtractor;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
@@ -82,72 +81,51 @@ public class SharedWorkMediaService {
                     StorageFileService.describe(source.fileName(), category(file.mimeType()), file.mimeType(), "generated"), () -> {
                         objectStorageService.putPrivateObject(config, key, path, file.mimeType());
                         return key;
-                    })).then(storeVideoCover(code, source.assetId(), file.mimeType(), path, config))
+                    })).then(copyExistingVideoCover(code, userId, source, file.mimeType(), config))
                     .then(repository.heartbeat(code));
         }));
     }
 
     /**
-     * 为视频副本截取一张首页卡片封面，失败时不影响分享本身。
+     * 复用源视频已上传的浏览器端封面副本（不再在服务端调用 FFmpeg 截帧）。
+     *
      * @param code 分享标识
-     * @param assetId 媒体标识
+     * @param userId 原作者用户ID
+     * @param source 源媒体
      * @param mimeType 实际媒体类型
-     * @param video 已下载的本地视频
      * @param config 目标存储
-     * @return 是否真的写入了封面
+     * @return 是否写入了封面
      */
-    private Mono<Boolean> storeVideoCover(String code, String assetId, String mimeType, Path video, PersistenceDtos.ObjectStorageConfig config) {
-        if (!mimeType.startsWith("video/")) return Mono.just(false);
-        String key = "shared-work/" + code + "/" + assetId + ".cover.jpg";
-        return Mono.fromCallable(() -> VideoCoverExtractor.extract(video,
-                        properties.getAi().getVideoComposition().getFfmpegExecutable(), VideoCoverExtractor.SHARE_EDGE))
-                .subscribeOn(Schedulers.boundedElastic())
-                .filter(bytes -> bytes != null && bytes.length > 0)
-                .flatMap(bytes -> storageBillingService.storeObject(config, key, bytes.length,
-                                StorageFileService.describe("cover.jpg", "image", "image/jpeg", "generated"), () -> {
-                                    Path cover = Files.createTempFile("novanova-share-cover-", ".jpg");
-                                    try {
-                                        Files.write(cover, bytes);
-                                        objectStorageService.putPrivateObject(config, key, cover, "image/jpeg");
-                                        return key;
-                                    } finally {
-                                        Files.deleteIfExists(cover);
-                                    }
-                                })
-                        .flatMap(coverKey -> repository.updateMediaCover(code, assetId, coverKey, "image/jpeg"))
-                        .thenReturn(true))
+    private Mono<Boolean> copyExistingVideoCover(String code, long userId, SharedWorkSnapshotFactory.MediaSource source,
+                                                 String mimeType, PersistenceDtos.ObjectStorageConfig config) {
+        if (!mimeType.startsWith("video/") || source.storageKey().isBlank()) return Mono.just(false);
+        return persistenceRepository.getMedia(userId, source.storageKey())
+                .flatMap(record -> {
+                    if (record.getMetadata() == null || record.getMetadata().isBlank() || record.getObjectStorageConfigId() == null) {
+                        return Mono.just(false);
+                    }
+                    JSONObject metadata = JSON.parseObject(record.getMetadata());
+                    String srcCoverKey = metadata == null ? "" : metadata.getString("coverObjectKey");
+                    if (srcCoverKey == null || srcCoverKey.isBlank()) return Mono.just(false);
+                    String targetKey = "shared-work/" + code + "/" + source.assetId() + ".cover.jpg";
+                    long maximumBytes = 10L * 1024 * 1024;
+                    return temporaryFile(coverPath -> mediaAccessService.signObject(
+                                    record.getObjectStorageConfigId(), srcCoverKey, "cover.jpg", "image/jpeg",
+                                    MediaAccessService.Purpose.THIRD_PARTY, false)
+                            .map(MediaAccessService.Access::url)
+                            .flatMap(url -> httpClient.downloadRemoteMediaToFile(url, "image/jpeg", coverPath, maximumBytes))
+                            .flatMap(downloaded -> storageBillingService.storeObject(config, targetKey, downloaded.bytes(),
+                                    StorageFileService.describe("cover.jpg", "image", "image/jpeg", "generated"), () -> {
+                                        objectStorageService.putPrivateObject(config, targetKey, coverPath, "image/jpeg");
+                                        return targetKey;
+                                    }))
+                            .flatMap(coverKey -> repository.updateMediaCover(code, source.assetId(), coverKey, "image/jpeg"))
+                            .thenReturn(true));
+                })
                 .onErrorResume(error -> {
-                    log.error("生成分享视频封面失败，保留无封面记录: code={}, assetId={}", code, assetId, error);
+                    log.warn("复制分享视频封面失败，保留无封面记录: code={}, assetId={}", code, source.assetId(), error);
                     return Mono.just(false);
                 })
-                .defaultIfEmpty(false);
-    }
-
-    /**
-     * 为已提交作品补生成缺失的视频封面，复用分享时的截帧、容量登记和对象键规则。
-     * <p>
-     * 下载走第三方读取用途的签名地址，只在服务端内部使用，不返回给前端。
-     *
-     * @param asset 分享媒体记录
-     * @return 是否已补齐封面
-     */
-    public Mono<Boolean> refreshCover(JSONObject asset) {
-        String shareCode = asset.getString("shareCode");
-        String assetId = asset.getString("assetId");
-        String storageId = asset.getString("storageId");
-        String objectKey = asset.getString("objectKey");
-        String mimeType = asset.getString("mimeType");
-        if (shareCode == null || assetId == null || storageId == null || objectKey == null || mimeType == null || !mimeType.startsWith("video/")) {
-            return Mono.just(false);
-        }
-        long maximumBytes = Math.max(1, properties.getAi().getVideoComposition().getMaximumInputBytes());
-        return persistenceService.getObjectStorageForCleanup(storageId)
-                .flatMap(config -> temporaryFile(path -> mediaAccessService.signObject(storageId, objectKey, asset.getString("fileName"),
-                                mimeType, MediaAccessService.Purpose.THIRD_PARTY, false)
-                        .map(MediaAccessService.Access::url)
-                        .flatMap(url -> httpClient.downloadRemoteMediaToFile(url, mimeType, path, maximumBytes))
-                        .flatMap(file -> storeVideoCover(shareCode, assetId, file.mimeType(), path, config))))
-                .contextWrite(context -> context.put(com.novanovastudio.security.TeamScope.SYSTEM_KEY, true))
                 .defaultIfEmpty(false);
     }
 

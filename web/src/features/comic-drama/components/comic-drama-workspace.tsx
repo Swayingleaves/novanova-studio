@@ -151,18 +151,21 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
         return () => document.removeEventListener("click", interceptLink, true);
     }, [activeStage, hasPendingTimelineChanges, requestRouteLeave, router]);
 
+    const resetWorkspace = useComicDramaStore((state) => state.reset);
+
     useEffect(() => {
         if (projectId) {
             void loadWorkspace(projectId);
             void useVideoExportSettingsStore.getState().refresh();
         }
-    }, [projectId, loadWorkspace]);
+        return () => resetWorkspace();
+    }, [projectId, loadWorkspace, resetWorkspace]);
 
     const effectiveEpisodeId = selectedEpisodeId || workspace?.scriptProject.episodes[0]?.id || "all";
 
     // 加载指定分集的一键出集流水线状态
     useEffect(() => {
-        if (!workspace?.projectId) return;
+        if (!workspace?.projectId || workspace.projectId !== projectId) return;
         let cancelled = false;
         getLatestComicDramaPipeline(workspace.projectId, effectiveEpisodeId)
             .then((res) => {
@@ -172,11 +175,11 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                 if (!cancelled) setPipeline(null);
             });
         return () => { cancelled = true; };
-    }, [workspace?.projectId, effectiveEpisodeId]);
+    }, [projectId, workspace?.projectId, effectiveEpisodeId]);
 
     // 流水线运行中时自动轮询状态并同步工作区镜头/媒体
     useEffect(() => {
-        if (!workspace?.projectId || !pipeline || pipeline.status !== "running") return;
+        if (!workspace?.projectId || workspace.projectId !== projectId || !pipeline || pipeline.status !== "running") return;
         const timer = window.setInterval(() => {
             void getLatestComicDramaPipeline(workspace.projectId, effectiveEpisodeId)
                 .then((res) => {
@@ -191,7 +194,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
             void reloadWorkspace();
         }, 3000);
         return () => window.clearInterval(timer);
-    }, [workspace?.projectId, effectiveEpisodeId, pipeline, reloadWorkspace]);
+    }, [projectId, workspace?.projectId, effectiveEpisodeId, pipeline, reloadWorkspace]);
 
     const episodeShots = useMemo(() => {
         const all = workspace?.shots || [];
@@ -233,7 +236,9 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
         };
     }, [workspace, episodeShots, pipeline]);
 
-    if (loading && !workspace) {
+    const matchesProject = workspace?.projectId === projectId;
+
+    if (loading && !matchesProject) {
         return (
             <main className="studio-page flex h-full items-center justify-center">
                 <Spin size="large" description={translate("comicDrama.loadingTheComicDramaWorkspace")} />
@@ -241,7 +246,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
         );
     }
 
-    if (error && !workspace) {
+    if (error && !matchesProject) {
         return (
             <main className="studio-page flex h-full items-center justify-center p-6">
                 <Alert
@@ -255,7 +260,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
         );
     }
 
-    if (!workspace) return null;
+    if (!workspace || !matchesProject) return null;
 
     const progress = workspace.productionProgress;
     const projectTitle = workspace.scriptProject?.overview?.title || translate("comicDrama.untitledProject");

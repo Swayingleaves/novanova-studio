@@ -74,6 +74,12 @@ public class CanvasAgenticTools {
     private final AgentEventEmitter eventEmitter;
     private final AgentExecutionRegistry executionRegistry;
     private final CanvasSnapshotCompactor canvasSnapshotCompactor;
+    private com.novanovastudio.service.CanvasScriptCreationService scriptCreationService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setScriptCreationService(com.novanovastudio.service.CanvasScriptCreationService scriptCreationService) {
+        this.scriptCreationService = scriptCreationService;
+    }
 
     /**
      * 构建画布主 Agent 专用并行工具包。
@@ -85,11 +91,108 @@ public class CanvasAgenticTools {
         Toolkit toolkit = new Toolkit(ToolkitConfig.builder().parallel(true).build());
         registerDocTools(toolkit, context);
         registerCanvasReadNodesTool(toolkit, context);
+        registerScriptCreationTools(toolkit, context);
         registerBridgedCanvasTools(toolkit, context);
         registerDispatchBatchTool(toolkit, context);
         registerAskUserQuestionsSchema(toolkit);
         registerSubtaskTool(toolkit, context);
         return toolkit;
+    }
+
+    private void registerScriptCreationTools(Toolkit toolkit, RunContext context) {
+        toolkit.registerAgentTool(tool(
+                "canvas_parse_script_structure",
+                "解析指定画布剧本节点（script）或文本节点（text）的分集、场次与角色/场景/道具资产清单。"
+                        + "收到「全能创作」请求时先调用此工具判断是否有多集（needsEpisodeSelection=true 时先让用户选集）。",
+                schema(Map.of("node_id", prop("string", "目标剧本节点或文本节点的 ID")), List.of("node_id")),
+                (callId, args) -> {
+                    if (scriptCreationService == null) {
+                        return Mono.just(errResult(callId, "canvas_parse_script_structure", "剧本创作服务不可用"));
+                    }
+                    String nodeId = str(args.get("node_id"));
+                    List<Map<String, Object>> matched = extractFullNodes(context.rawCanvasSnapshot(), List.of(nodeId));
+                    if (matched.isEmpty()) {
+                        return Mono.just(errResult(callId, "canvas_parse_script_structure", "未找到画布节点: " + nodeId));
+                    }
+                    String textModel = context.request() == null || context.request().creationSettings() == null
+                            ? null : context.request().creationSettings().textModel();
+                    return scriptCreationService.parseScriptNodeStructure(
+                                    context.userId(), context.requestId(), matched.getFirst(),
+                                    context.rawCanvasSnapshot(), textModel)
+                            .map(data -> okResult(callId, "canvas_parse_script_structure", data))
+                            .onErrorResume(err -> Mono.just(errResult(callId, "canvas_parse_script_structure", err.getMessage())));
+                }));
+
+        toolkit.registerAgentTool(tool(
+                "canvas_run_omnipotent_script_creation",
+                "执行画布剧本「全能创作」全流程：复用漫剧底层分镜与提示词合成引擎，"
+                        + "依次在画布创建「分集文本节点 → 场次文本节点 → 场次分镜规划文本节点 → 去重角色/场景/道具待生图节点 + 分镜视频节点（写入最终提示词）」，"
+                        + "并严格按 @图片1/@图片2 顺序完成连线。会自动识别并复用画布上已存在的分集、场次、分镜规划、视频与资产图节点，避免重复创建。资产图片和视频节点均保持待生成（idle）状态，绝不自动扣费生图或生视频。",
+                schema(Map.of(
+                        "node_id", prop("string", "源剧本或文本节点 ID"),
+                        "episode_numbers", arrayProp("目标集号列表（从 1 起），留空表示全部集数", prop("integer", "集号")),
+                        "aspect_ratio", prop("string", "画幅比例，如 9:16、16:9、1:1"),
+                        "visual_style", prop("string", "整体视觉风格描述，如 电影感写实风格 / 日系赛璐璐动漫风"),
+                        "shot_duration", prop("integer", "单镜目标时长秒数（2~15，默认 5）")),
+                        List.of("node_id")),
+                (callId, args) -> {
+                    if (scriptCreationService == null) {
+                        return Mono.just(errResult(callId, "canvas_run_omnipotent_script_creation", "剧本创作服务不可用"));
+                    }
+                    String nodeId = str(args.get("node_id"));
+                    List<Map<String, Object>> matched = extractFullNodes(context.rawCanvasSnapshot(), List.of(nodeId));
+                    if (matched.isEmpty()) {
+                        return Mono.just(errResult(callId, "canvas_run_omnipotent_script_creation", "未找到画布节点: " + nodeId));
+                    }
+                    List<Integer> epNums = new ArrayList<>();
+                    if (args.get("episode_numbers") instanceof List<?> rawList) {
+                        for (Object item : rawList) {
+                            if (item instanceof Number n) epNums.add(n.intValue());
+                            else {
+                                try { epNums.add(Integer.parseInt(String.valueOf(item).trim())); } catch (NumberFormatException ignored) {}
+                            }
+                        }
+                    }
+                    Integer shotDuration = args.get("shot_duration") instanceof Number n ? n.intValue() : null;
+                    String textModel = context.request() == null || context.request().creationSettings() == null
+                            ? null : context.request().creationSettings().textModel();
+                    return scriptCreationService.runOmnipotentCreation(
+                                    context.userId(), context.sessionId(), context.requestId(),
+                                    matched.getFirst(), context.rawCanvasSnapshot(), epNums, str(args.get("aspect_ratio")),
+                                    str(args.get("visual_style")), shotDuration, textModel,
+                                    context::updateCanvasSnapshot)
+                            .map(data -> okResult(callId, "canvas_run_omnipotent_script_creation", data))
+                            .onErrorResume(err -> Mono.just(errResult(callId, "canvas_run_omnipotent_script_creation", err.getMessage())));
+                }));
+
+        toolkit.registerAgentTool(tool(
+                "canvas_prepare_script_asset_nodes",
+                "从画布剧本节点或文本节点抽取指定类别的资产（角色/场景/道具），在画布创建预填设定提示词的待生图图片节点并连线（不立即扣费生图）。",
+                schema(Map.of(
+                        "node_id", prop("string", "源剧本或文本节点 ID"),
+                        "asset_kinds", arrayProp("资产类别列表：character / scene / prop", prop("string", "类别")),
+                        "visual_style", prop("string", "整体视觉风格描述，可选"),
+                        "size", prop("string", "资产图比例，默认 16:9，可选 16:9、9:16、3:4、1:1")),
+                        List.of("node_id", "asset_kinds")),
+                (callId, args) -> {
+                    if (scriptCreationService == null) {
+                        return Mono.just(errResult(callId, "canvas_prepare_script_asset_nodes", "剧本创作服务不可用"));
+                    }
+                    String nodeId = str(args.get("node_id"));
+                    List<Map<String, Object>> matched = extractFullNodes(context.rawCanvasSnapshot(), List.of(nodeId));
+                    if (matched.isEmpty()) {
+                        return Mono.just(errResult(callId, "canvas_prepare_script_asset_nodes", "未找到画布节点: " + nodeId));
+                    }
+                    String textModel = context.request() == null || context.request().creationSettings() == null
+                            ? null : context.request().creationSettings().textModel();
+                    return scriptCreationService.prepareScriptAssetNodes(
+                                    context.userId(), context.sessionId(), context.requestId(),
+                                    matched.getFirst(), context.rawCanvasSnapshot(), strList(args.get("asset_kinds")),
+                                    str(args.get("visual_style")), str(args.get("size")),
+                                    textModel, context::updateCanvasSnapshot)
+                            .map(data -> okResult(callId, "canvas_prepare_script_asset_nodes", data))
+                            .onErrorResume(err -> Mono.just(errResult(callId, "canvas_prepare_script_asset_nodes", err.getMessage())));
+                }));
     }
 
     /** 构建子 Agent 轻量工具包（只读画布 + 工作区文档读写）。 */
@@ -210,6 +313,7 @@ public class CanvasAgenticTools {
     private void registerDispatchBatchTool(Toolkit toolkit, RunContext context) {
         Map<String, Object> taskProps = new LinkedHashMap<>();
         taskProps.put("taskId", prop("string", "批内唯一任务ID，如 shot_1_img"));
+        taskProps.put("nodeId", prop("string", "可选，画布上已存在的待生成节点 ID；传入后直接原地触发该节点生成而不新建重复节点"));
         taskProps.put("taskType", enumProp("生成类型：image 或 video", List.of("image", "video")));
         taskProps.put("model", prop("string", "可选，必须填写【当前项目已配置的可选生成模型】中的完整 modelId（channelId::modelName）；留空时沿用当前页面默认模型"));
         taskProps.put("title", prop("string", "节点标题，如 分镜1 首帧图"));
@@ -356,12 +460,19 @@ public class CanvasAgenticTools {
             Map<String, Object> item = mapOf(rawTasks.get(i));
             String taskId = StringUtils.hasText(str(item.get("taskId"))) ? str(item.get("taskId")) : "batch-" + (i + 1);
             String taskType = "video".equalsIgnoreCase(str(item.get("taskType"))) ? "video" : "image";
-            String toolName = "video".equals(taskType) ? "canvas_generate_video" : "canvas_generate_image";
+            String existingNodeId = str(item.get("nodeId"));
+            String toolName = StringUtils.hasText(existingNodeId)
+                    ? "canvas_run_generation"
+                    : ("video".equals(taskType) ? "canvas_generate_video" : "canvas_generate_image");
             String prompt = str(item.get("prompt"));
             if (!StringUtils.hasText(prompt)) {
                 return Mono.just(errResult(callId, "dispatch_creation_batch", "任务 " + taskId + " 缺少 prompt"));
             }
             Map<String, Object> toolArgs = new LinkedHashMap<>();
+            if (StringUtils.hasText(existingNodeId)) {
+                toolArgs.put("nodeId", existingNodeId);
+                toolArgs.put("mode", taskType);
+            }
             toolArgs.put("prompt", prompt);
             if (StringUtils.hasText(str(item.get("title")))) toolArgs.put("title", str(item.get("title")));
             String requestedModel = str(item.get("model"));

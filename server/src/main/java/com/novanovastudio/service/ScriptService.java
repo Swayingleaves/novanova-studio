@@ -685,6 +685,9 @@ public class ScriptService {
                 .flatMap(snapshot -> requireProjectRevision(userId, projectId, expectedRevision).thenReturn(snapshot));
     }
 
+    /** 局部作用域AI草稿目标类型：仅修改自身实体，其他分集应用推进修订号后仍按目标快照判冲突。 */
+    private static final Set<String> SCOPED_AI_DRAFT_TARGET_TYPES = Set.of("episode", "scene", "block");
+
     /**
      * 确认应用用户编辑后的AI草稿，并在同一事务内创建修改前版本。
      *
@@ -697,7 +700,11 @@ public class ScriptService {
                         getPendingAiDraft(userId, request.projectId(), request.draftId()))
                 .flatMap(tuple -> {
                     ScriptDtos.AiDraft draft = tuple.getT2();
-                    if (draft.baseRevision() != request.expectedRevision()) {
+                    // 单集/场次/正文块草稿只影响各自目标，同批连续应用其他分集会递增项目修订号；
+                    // 此类草稿仅拦截异常未来修订号，真实冲突交给下方 targetSnapshot 与 sourceData 的精确比对。
+                    boolean scopedTarget = SCOPED_AI_DRAFT_TARGET_TYPES.contains(draft.targetType());
+                    if (scopedTarget ? draft.baseRevision() > request.expectedRevision()
+                            : draft.baseRevision() != request.expectedRevision()) {
                         return Mono.<ScriptDtos.MutationResult>error(new BusinessException(ErrorCode.DATA_CONFLICT,
                                 "AI草稿基于旧修订生成，请重新生成草稿"));
                     }

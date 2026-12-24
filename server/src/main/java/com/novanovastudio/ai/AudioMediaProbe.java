@@ -1,156 +1,194 @@
 package com.novanovastudio.ai;
 
-import com.novanovastudio.common.SystemMessage;
-
-import com.alibaba.fastjson2.JSONArray;
-import com.alibaba.fastjson2.JSONObject;
+import com.mpatric.mp3agic.Mp3File;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.config.NovanovaProperties;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
-import java.util.List;
-import java.util.Locale;
-import java.util.Set;
-import java.util.concurrent.TimeUnit;
-import org.springframework.util.StringUtils;
+import javax.sound.sampled.AudioFileFormat;
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioSystem;
 
 /**
- * 使用 FFprobe 校验上传音频的实际容器和时长。
+ * 使用纯 Java 解析上传音频的实际容器（MP3 / WAV）和时长，不依赖 FFprobe。
  *
- * @author zhenglin.cn.cq@gmail.com
- * @date 2026-09-12 00:00
+ * @author   zhenglin.cn.cq@gmail.com
+ * @date     2026-09-12 00:00
  */
 public final class AudioMediaProbe {
 
-    /** FFprobe 识别出的音频媒体信息。 */
+    /** 识别出的音频媒体信息。 */
     public record ProbeResult(int durationMs, String mimeType) {
     }
-
-    /** 音频探测最大等待时间。 */
-    private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(60);
-    /** 允许的 FFprobe 音频容器标识。 */
-    private static final Set<String> CONTAINER_NAMES = Set.of("mp3", "wav", "wave", "xwav");
 
     private AudioMediaProbe() {
     }
 
     /**
-     * 校验音频字节并返回实际时长。
+     * 校验音频字节并返回实际时长与可信 MIME 类型。
+     * <p>
+     * 优先根据文件头魔数识别真实容器，拒绝仅靠扩展名伪装的非 MP3/WAV 或视频文件。
      *
      * @param data byte[] 上传音频字节
      * @param fileName String 原始文件名
-     * @param properties NovanovaProperties 服务配置
-     * @return ProbeResult 实际时长和媒体类型
+     * @param properties NovanovaProperties 服务配置（保留签名兼容既有调用方，纯 Java 实现不使用）
+     * @return ProbeResult 实际时长（毫秒）和可信 MIME 类型
+     * @throws BusinessException 当音频为空、格式不支持或文件损坏时抛出参数错误
      */
     public static ProbeResult probe(byte[] data, String fileName, NovanovaProperties properties) {
         if (data == null || data.length == 0) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioIsRequired"));
         }
-        Path input = null;
         try {
-            String extension = extension(fileName);
-            input = Files.createTempFile("novanova-audio-probe-", extension);
-            Files.write(input, data);
-            String configuredExecutable = properties == null || properties.getAi() == null || properties.getAi().getVideoComposition() == null
-                    ? null : properties.getAi().getVideoComposition().getFfprobeExecutable();
-            String executable = StringUtils.hasText(configuredExecutable) ? configuredExecutable.trim() : "ffprobe";
-            List<String> command = List.of(executable, "-v", "error", "-show_entries",
-                    "stream=codec_type:format=format_name,duration", "-of", "json", input.toAbsolutePath().toString());
-            Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-            StringBuilder output = new StringBuilder();
-            Thread outputReader = Thread.ofVirtual().start(() -> readOutput(process, output));
-            if (!process.waitFor(PROBE_TIMEOUT.toSeconds(), TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                process.waitFor(5, TimeUnit.SECONDS);
-                outputReader.join(1000);
-                throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.audioMetadataReadTimedOut"));
+            if (isIsoBmffVideo(data)) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.onlyMP3AndWAVAudioSupported"));
             }
-            outputReader.join(1000);
-            if (process.exitValue() != 0) {
-                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.failedToParseAudioChooseAValidMP3OrWAV"));
+            if (isRiffWave(data)) {
+                long durationMs = parseWavDurationMs(data);
+                return toResult(durationMs, "audio/wav");
             }
-            JSONObject root = JSONObject.parseObject(output.toString());
-            JSONArray streams = root == null ? null : root.getJSONArray("streams");
-            boolean hasAudio = false;
-            if (streams != null) {
-                for (int index = 0; index < streams.size(); index++) {
-                    String codecType = streams.getJSONObject(index).getString("codec_type");
-                    if ("audio".equals(codecType)) hasAudio = true;
-                    if ("video".equals(codecType)) {
-                        throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.onlyMP3AndWAVAudioSupported"));
-                    }
-                }
-            }
-            JSONObject format = root == null ? null : root.getJSONObject("format");
-            String formatName = format == null ? "" : format.getString("format_name");
-            boolean supportedContainer = StringUtils.hasText(formatName)
-                    && java.util.Arrays.stream(formatName.toLowerCase(Locale.ROOT).split(","))
-                    .map(String::trim).anyMatch(CONTAINER_NAMES::contains);
-            double durationSeconds = format == null ? 0 : Double.parseDouble(format.getString("duration"));
-            long durationMilliseconds = Math.round(durationSeconds * 1000D);
-            if (!hasAudio || !supportedContainer || durationMilliseconds < 1 || durationMilliseconds > Integer.MAX_VALUE) {
-                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioMustBeValidMP3OrWAV"));
-            }
-            return new ProbeResult((int) durationMilliseconds, detectMimeType(formatName));
+            long mp3DurationMs = parseMp3DurationMs(data);
+            return toResult(mp3DurationMs, "audio/mpeg");
         } catch (BusinessException exception) {
             throw exception;
-        } catch (IOException exception) {
-            throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.fFprobeIsMissingOrMisconfigured"));
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.audioMetadataReadInterrupted"));
         } catch (Exception exception) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.failedToParseAudioChooseAValidMP3OrWAV"));
-        } finally {
-            if (input != null) {
-                try {
-                    Files.deleteIfExists(input);
-                } catch (IOException ignored) {
-                    // 临时文件清理失败不影响已完成的媒体校验。
-                }
-            }
         }
     }
 
-    /** 根据 FFprobe 容器名称确定可信 MIME 类型。 */
-    private static String detectMimeType(String formatName) {
-        String normalized = formatName == null ? "" : formatName.toLowerCase(Locale.ROOT);
-        boolean wav = java.util.Arrays.stream(normalized.split(","))
-                .map(String::trim)
-                .anyMatch(value -> Set.of("wav", "wave", "xwav").contains(value));
-        return wav ? "audio/wav" : "audio/mpeg";
+    /**
+     * 校验解析时长并封装结果。
+     *
+     * @param durationMs long 音频时长（毫秒）
+     * @param mimeType String 可信 MIME 类型
+     * @return ProbeResult 探测结果
+     */
+    private static ProbeResult toResult(long durationMs, String mimeType) {
+        if (durationMs < 1 || durationMs > Integer.MAX_VALUE) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioMustBeValidMP3OrWAV"));
+        }
+        return new ProbeResult((int) durationMs, mimeType);
     }
 
     /**
-     * 根据文件名选择探测文件扩展名。
+     * 判断是否为 MP4/MOV 等 ISO BMFF 容器（ftyp box），直接拒绝视频伪装成音频上传。
      *
-     * @param fileName String 原始文件名
-     * @return String 临时文件扩展名
+     * @param data byte[] 文件字节
+     * @return boolean 是否为 ISO BMFF 容器
      */
-    private static String extension(String fileName) {
-        if (fileName == null) return ".audio";
-        String lower = fileName.toLowerCase(Locale.ROOT);
-        return lower.endsWith(".wav") ? ".wav" : ".mp3";
+    private static boolean isIsoBmffVideo(byte[] data) {
+        return data.length >= 12
+                && data[4] == 'f' && data[5] == 't' && data[6] == 'y' && data[7] == 'p';
     }
 
     /**
-     * 读取 FFprobe 输出，限制日志缓冲区大小。
+     * 判断是否为 RIFF/WAVE 文件头。
      *
-     * @param process Process FFprobe进程
-     * @param output StringBuilder 输出缓冲区
+     * @param data byte[] 文件字节
+     * @return boolean 是否为 WAVE 容器
      */
-    private static void readOutput(Process process, StringBuilder output) {
-        try (var reader = process.inputReader(StandardCharsets.UTF_8)) {
-            String line;
-            while ((line = reader.readLine()) != null && output.length() < 20000) {
-                output.append(line);
+    private static boolean isRiffWave(byte[] data) {
+        return data.length >= 12
+                && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F'
+                && data[8] == 'W' && data[9] == 'A' && data[10] == 'V' && data[11] == 'E';
+    }
+
+    /**
+     * 解析 WAV 时长：优先使用 JDK AudioSystem；对于 AudioSystem 不支持的变种（如 IEEE Float WAV）读取 RIFF 块计算。
+     *
+     * @param data byte[] WAV 字节
+     * @return long 时长（毫秒）
+     * @throws Exception 文件损坏或缺少必要块时抛出
+     */
+    private static long parseWavDurationMs(byte[] data) throws Exception {
+        try {
+            AudioFileFormat format = AudioSystem.getAudioFileFormat(new ByteArrayInputStream(data));
+            if (!AudioFileFormat.Type.WAVE.equals(format.getType())) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioMustBeValidMP3OrWAV"));
             }
-        } catch (IOException ignored) {
-            // 主线程会根据进程状态返回统一的解析错误。
+            AudioFormat audioFormat = format.getFormat();
+            int frameLength = format.getFrameLength();
+            float frameRate = audioFormat.getFrameRate();
+            if (frameLength > 0 && frameRate > 0) {
+                return Math.round(frameLength * 1000.0D / frameRate);
+            }
+        } catch (BusinessException exception) {
+            throw exception;
+        } catch (Exception ignored) {
+            // AudioSystem 对部分 IEEE Float 或扩展 WAV 头不支持，回退到标准 RIFF/WAVE 块解析。
+        }
+        return parseWavRiffChunksDurationMs(data);
+    }
+
+    /**
+     * 按 RIFF/WAVE 规范扫描 fmt 与 data 块计算时长。
+     *
+     * @param data byte[] WAV 字节
+     * @return long 时长（毫秒）
+     */
+    private static long parseWavRiffChunksDurationMs(byte[] data) {
+        ByteBuffer buffer = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+        int byteRate = 0;
+        long dataSize = 0;
+        int offset = 12;
+        while (offset + 8 <= data.length) {
+            String chunkId = new String(data, offset, 4, StandardCharsets.US_ASCII);
+            long chunkSize = Integer.toUnsignedLong(buffer.getInt(offset + 4));
+            int bodyOffset = offset + 8;
+            if (bodyOffset + chunkSize > data.length) {
+                // 允许尾部截断场景下不再越界读取。
+                if ("data".equals(chunkId)) {
+                    dataSize = Math.max(0, data.length - bodyOffset);
+                }
+                break;
+            }
+            if ("fmt ".equals(chunkId) && chunkSize >= 16) {
+                byteRate = buffer.getInt(bodyOffset + 8);
+            } else if ("data".equals(chunkId)) {
+                dataSize = chunkSize;
+            }
+            // RIFF 块按 2 字节偶对齐。
+            long nextOffset = bodyOffset + chunkSize + (chunkSize & 1L);
+            if (nextOffset <= offset || nextOffset > Integer.MAX_VALUE) {
+                break;
+            }
+            offset = (int) nextOffset;
+        }
+        if (byteRate <= 0 || dataSize <= 0) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioMustBeValidMP3OrWAV"));
+        }
+        return Math.round(dataSize * 1000.0D / byteRate);
+    }
+
+    /**
+     * 使用 mp3agic 解析 MP3 MPEG 帧与时长。
+     *
+     * @param data byte[] MP3 字节
+     * @return long 时长（毫秒）
+     * @throws Exception 无有效 MPEG 音频帧或文件损坏时抛出
+     */
+    private static long parseMp3DurationMs(byte[] data) throws Exception {
+        Path temp = Files.createTempFile("novanova-mp3-probe-", ".mp3");
+        try {
+            Files.write(temp, data);
+            Mp3File mp3 = new Mp3File(temp);
+            if (mp3.getFrameCount() <= 0 || mp3.getLengthInMilliseconds() <= 0) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioMustBeValidMP3OrWAV"));
+            }
+            return mp3.getLengthInMilliseconds();
+        } finally {
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException ignored) {
+                // 临时文件清理失败不影响已完成的音频校验。
+            }
         }
     }
 }

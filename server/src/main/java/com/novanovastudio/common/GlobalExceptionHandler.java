@@ -45,7 +45,8 @@ public class GlobalExceptionHandler {
             case ErrorCode.PARAM_ERROR, ErrorCode.PARAM_INVALID, ErrorCode.PARAM_MISSING -> HttpStatus.BAD_REQUEST;
             default -> HttpStatus.INTERNAL_SERVER_ERROR;
         };
-        log.error("业务异常: code={}, message={}", exception.getCode(), exception.getMessage(), exception);
+        log.warn("业务异常: code={}, url={}, message={}", exception.getCode(),
+                exchange.getRequest().getURI().getRawPath(), exception.getMessage());
         return ResponseEntity.status(status)
                 .header("X-System-Message-Key", exception.getSystemMessage().key())
                 .body(ApiResponse.fail(exception.getCode(), exception.getSystemMessage().render(WebsiteLanguage.resolve(exchange))));

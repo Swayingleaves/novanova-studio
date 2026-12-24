@@ -59,7 +59,6 @@ class VideoExportSettingsServiceTest {
                     assertEquals(2, settings.videoClipMaxConcurrency());
                     assertEquals(1, settings.videoClipMaxUserConcurrency());
                     assertEquals(180, settings.videoClipMaxDurationSeconds());
-                    assertEquals(2, settings.videoClipFfmpegThreads());
                     assertEquals(120, settings.videoClipTimeoutSeconds());
                 })
                 .verifyComplete();
@@ -96,13 +95,12 @@ class VideoExportSettingsServiceTest {
         savedRecord.setVideoClipMaxConcurrency(4);
         savedRecord.setVideoClipMaxUserConcurrency(2);
         savedRecord.setVideoClipMaxDurationSeconds(90);
-        savedRecord.setVideoClipFfmpegThreads(4);
         savedRecord.setVideoClipTimeoutSeconds(150);
         savedRecord.setUpdatedAt(OffsetDateTime.parse("2026-11-19T14:00:00Z"));
         when(repository.upsert(any())).thenReturn(Mono.just(savedRecord));
 
         VideoExportSettingsDtos.SaveVideoExportSettingsRequest request =
-                new VideoExportSettingsDtos.SaveVideoExportSettingsRequest(false, true, 4, 2, 90, 4, 150);
+                new VideoExportSettingsDtos.SaveVideoExportSettingsRequest(false, true, 4, 2, 90, 150);
 
         StepVerifier.create(asPlatformAdmin(service.saveSettings(request)))
                 .assertNext(settings -> {
@@ -111,12 +109,11 @@ class VideoExportSettingsServiceTest {
                     assertEquals(4, settings.videoClipMaxConcurrency());
                     assertEquals(2, settings.videoClipMaxUserConcurrency());
                     assertEquals(90, settings.videoClipMaxDurationSeconds());
-                    assertEquals(4, settings.videoClipFfmpegThreads());
                     assertEquals(150, settings.videoClipTimeoutSeconds());
                 })
                 .verifyComplete();
 
-        verify(repository).upsert(new VideoExportSettingsDtos.VideoExportSettings(false, true, 4, 2, 90, 4, 150));
+        verify(repository).upsert(new VideoExportSettingsDtos.VideoExportSettings(false, true, 4, 2, 90, 150));
     }
 
     /**
@@ -125,7 +122,7 @@ class VideoExportSettingsServiceTest {
     @Test
     void shouldRejectUserConcurrencyExceedingGlobalConcurrency() {
         VideoExportSettingsDtos.SaveVideoExportSettingsRequest request =
-                new VideoExportSettingsDtos.SaveVideoExportSettingsRequest(true, true, 2, 3, 180, 2, 120);
+                new VideoExportSettingsDtos.SaveVideoExportSettingsRequest(true, true, 2, 3, 180, 120);
 
         StepVerifier.create(asPlatformAdmin(service.saveSettings(request)))
                 .expectErrorMatches(error -> error instanceof BusinessException business

@@ -454,7 +454,23 @@ public final class AiTaskDtos {
                                   Boolean autoSyncEnabled, Integer syncIntervalMinutes,
                                   String catalogVersion, String pendingCatalogVersion,
                                   String catalogSnapshot, String lastSyncedAt,
-                                  String lastSyncStatus, String lastSyncError) {
+                                  String lastSyncStatus, String lastSyncError,
+                                  Boolean evolinkCostSettlementEnabled) {
+
+        /** 保持旧调用方不携带 evolinkCostSettlementEnabled。 */
+        public AiChannelConfig(String id, String name, String baseUrl, String apiKey, String apiFormat,
+                               List<String> models, Map<String, List<String>> modelGroups,
+                               BigDecimal creditsPerYuan, BigDecimal priceMultiplier,
+                               String priceRoundingMode, Integer priceRoundingScale,
+                               Boolean autoSyncEnabled, Integer syncIntervalMinutes,
+                               String catalogVersion, String pendingCatalogVersion,
+                               String catalogSnapshot, String lastSyncedAt,
+                               String lastSyncStatus, String lastSyncError) {
+            this(id, name, baseUrl, apiKey, apiFormat, models, modelGroups,
+                    creditsPerYuan, priceMultiplier, priceRoundingMode, priceRoundingScale,
+                    autoSyncEnabled, syncIntervalMinutes, catalogVersion, pendingCatalogVersion,
+                    catalogSnapshot, lastSyncedAt, lastSyncStatus, lastSyncError, Boolean.FALSE);
+        }
 
         /** 保持旧调用方仅携带模型分组映射。 */
         public AiChannelConfig(String id, String name, String baseUrl, String apiKey, String apiFormat,

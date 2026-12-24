@@ -331,6 +331,82 @@ class ScriptServiceTest {
         verifyNoInteractions(transactionalOperator);
     }
 
+    /** 验证应用其他分集导致项目修订号递增后，目标内容未变的单集草稿仍可继续应用。 */
+    @Test
+    void shouldApplyEpisodeDraftWhenProjectRevisionAdvancedButTargetUnchanged() {
+        ScriptDtos.EpisodeSummary ep3 = new ScriptDtos.EpisodeSummary(
+                "ep-3", 3, "同一个位置", "", "", "", "", "", 90, "planning", 2);
+        ScriptDtos.EpisodeDetail currentDetail = new ScriptDtos.EpisodeDetail(ep3, List.of());
+        JSONObject source = JSON.parseObject(JSON.toJSONString(currentDetail));
+        JSONObject draftData = JSON.parseObject(JSON.toJSONString(new ScriptDtos.EpisodeDetail(
+                new ScriptDtos.EpisodeSummary("ep-3", 3, "同一个位置", "已补全", "", "", "", "", 90, "draft", 2),
+                List.of())));
+        ScriptDtos.ProjectOverview overview = new ScriptDtos.ProjectOverview("剧本", "comicDrama", "", "", "",
+                0, 3, "", "", "", "", "");
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(8L));
+        when(repository.getProject(8L, "project-a")).thenReturn(Mono.just(new ScriptRepository.ProjectRecord(
+                "project-a", 8L, overview, "writing", 0, 5L, null, OffsetDateTime.now(), OffsetDateTime.now(), "")));
+        stubEmptyProjectReads();
+        when(repository.listEpisodes("project-a")).thenReturn(Flux.just(ep3));
+        when(repository.getEpisode("project-a", "ep-3")).thenReturn(Mono.just(ep3));
+        when(repository.listScenes("ep-3")).thenReturn(Flux.empty());
+        when(repository.getPendingAiDraft("project-a", "draft-ep3")).thenReturn(Mono.just(new ScriptDtos.AiDraft(
+                "draft-ep3", "project-a", "episodeDraft", "episode", "ep-3", 4L, "", source, draftData,
+                "text-model", java.math.BigDecimal.valueOf(1), "pending", OffsetDateTime.now())));
+        when(transactionalOperator.transactional(org.mockito.ArgumentMatchers.<Mono<ScriptDtos.MutationResult>>any()))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        when(repository.createVersion(anyString(), eq("project-a"), eq(8L), anyString(), anyString(), anyString(), eq(5L), any()))
+                .thenReturn(Mono.empty());
+        when(novelAdaptationRepository.requireTargetSelectionForDraft("draft-ep3", "project-a", "episode", "ep-3", List.of()))
+                .thenReturn(Mono.empty());
+        when(repository.countIdsOwnedByAnotherProject(eq("project-a"), anyString(), anyList())).thenReturn(Mono.just(0L));
+        when(repository.countIdsOwnedByAnotherParent(anyString(), anyString(), anyList())).thenReturn(Mono.just(0L));
+        when(repository.advanceRevision(8L, "project-a", 5L)).thenReturn(Mono.just(1L));
+        when(repository.replaceEpisode(eq("project-a"), any())).thenReturn(Mono.empty());
+        when(novelAdaptationRepository.recordApplied(eq("draft-ep3"), eq("project-a"), eq("episode"), eq("ep-3"), any(), anyList()))
+                .thenReturn(Mono.empty());
+        when(repository.updateAiDraftStatus(eq("project-a"), eq("draft-ep3"), eq("applied"), any())).thenReturn(Mono.just(1L));
+        when(repository.updateProgress(eq("project-a"), anyString(), anyInt())).thenReturn(Mono.empty());
+
+        ScriptDtos.MutationResult result = service.applyAiDraft(
+                new ScriptDtos.ApplyAiDraftRequest("project-a", 5L, "draft-ep3", draftData)).block();
+
+        assertEquals(5L, result.revision());
+        verify(repository).replaceEpisode(eq("project-a"), any());
+    }
+
+    /** 验证单集草稿在自身目标内容已被修改时仍会拒绝应用，避免覆盖人工改动。 */
+    @Test
+    void shouldRejectEpisodeDraftWhenTargetEpisodeSnapshotChanged() {
+        ScriptDtos.EpisodeSummary ep3Before = new ScriptDtos.EpisodeSummary(
+                "ep-3", 3, "原标题", "", "", "", "", "", 90, "planning", 2);
+        ScriptDtos.EpisodeSummary ep3Now = new ScriptDtos.EpisodeSummary(
+                "ep-3", 3, "人工修改后标题", "", "", "", "", "", 90, "planning", 2);
+        JSONObject source = JSON.parseObject(JSON.toJSONString(new ScriptDtos.EpisodeDetail(ep3Before, List.of())));
+        JSONObject draftData = JSON.parseObject(JSON.toJSONString(new ScriptDtos.EpisodeDetail(ep3Before, List.of())));
+        ScriptDtos.ProjectOverview overview = new ScriptDtos.ProjectOverview("剧本", "comicDrama", "", "", "",
+                0, 3, "", "", "", "", "");
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(8L));
+        when(repository.getProject(8L, "project-a")).thenReturn(Mono.just(new ScriptRepository.ProjectRecord(
+                "project-a", 8L, overview, "writing", 0, 5L, null, OffsetDateTime.now(), OffsetDateTime.now(), "")));
+        stubEmptyProjectReads();
+        when(repository.listEpisodes("project-a")).thenReturn(Flux.just(ep3Now));
+        when(repository.getEpisode("project-a", "ep-3")).thenReturn(Mono.just(ep3Now));
+        when(repository.listScenes("ep-3")).thenReturn(Flux.empty());
+        when(repository.getPendingAiDraft("project-a", "draft-ep3")).thenReturn(Mono.just(new ScriptDtos.AiDraft(
+                "draft-ep3", "project-a", "episodeDraft", "episode", "ep-3", 4L, "", source, draftData,
+                "text-model", java.math.BigDecimal.valueOf(1), "pending", OffsetDateTime.now())));
+        when(transactionalOperator.transactional(org.mockito.ArgumentMatchers.<Mono<ScriptDtos.MutationResult>>any()))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        BusinessException exception = assertThrows(BusinessException.class, () -> service.applyAiDraft(
+                new ScriptDtos.ApplyAiDraftRequest("project-a", 5L, "draft-ep3", draftData)).block());
+
+        assertEquals(ErrorCode.DATA_CONFLICT, exception.getCode());
+        assertTrue(exception.getMessage().contains("目标内容已经变化"));
+        verify(repository, never()).advanceRevision(anyLong(), anyString(), anyLong());
+    }
+
     /** 验证已生成草稿中的通用短标识不会占用其他项目的主键，应用状态保存同步后的引用。 */
     @Test
     void shouldApplyOutlineDraftWithIdsAlreadyUsedByAnotherProject() {

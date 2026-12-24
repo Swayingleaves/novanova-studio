@@ -3,9 +3,9 @@ import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import { currentLanguageTag } from "@/features/locale/translate";
 
 import { translateMessage as translate } from "@/features/locale/translate";
-import { CalendarCheck, Coins, Gift, Image as ImageIcon, MessageSquareText, RotateCcw, ShoppingCart, Sparkles, TimerOff, UserCog, UserPlus, Video } from "lucide-react";
+import { AudioLines, CalendarCheck, Coins, Gift, Image as ImageIcon, MessageSquareText, RotateCcw, ShoppingCart, Sparkles, TimerOff, UserCog, UserPlus, Video } from "lucide-react";
 
-import type { ServerAiTaskType, ServerCreditDirection, ServerCreditDistributionItem, ServerCreditSource, ServerCreditTransactionType, ServerGenerationSource, ServerUserCreditTransaction } from "@/services/api/server";
+import type { ServerCreditDirection, ServerCreditDistributionItem, ServerCreditSource, ServerCreditTransactionType, ServerGenerationSource, ServerGenerationTaskType, ServerUserCreditTransaction } from "@/services/api/server";
 
 export const CREDIT_TRANSACTION_PAGE_SIZE = 20;
 
@@ -66,6 +66,12 @@ export const createCreditSourceOptions = (translator: typeof translate = transla
             return translator("credits.videoGeneration");
         },
         value: "video",
+    },
+    {
+        get label() {
+            return translator("credits.audioGeneration");
+        },
+        value: "audio",
     },
     {
         get label() {
@@ -139,11 +145,12 @@ type ChartDataItem = {
 /**
  * 将后端任务类型转换为中文文案。
  *
- * @param generationType 图片或视频任务类型
+ * @param generationType 图片、视频、音频或文本任务类型
  * @return 中文任务类型文案
  */
-export function generationTypeLabel(generationType: ServerAiTaskType) {
+export function generationTypeLabel(generationType: ServerGenerationTaskType) {
     if (generationType === "video") return translate("credits.videoGeneration");
+    if (generationType === "audio") return translate("credits.audioGeneration");
     if (generationType === "text") return translate("credits.textGeneration");
     return translate("credits.imageGeneration");
 }
@@ -158,6 +165,7 @@ export function creditTransactionIcon(transaction: Pick<ServerUserCreditTransact
     if (transaction.transactionType === "token_charge") return MessageSquareText;
     if (transaction.transactionType === "task_charge" || transaction.transactionType === "task_requery_charge") {
         if (transaction.generationType === "video") return Video;
+        if (transaction.generationType === "audio") return AudioLines;
         if (transaction.generationType === "text") return MessageSquareText;
         return ImageIcon;
     }
@@ -235,7 +243,7 @@ function operationReasonLabel(reason: string | null | undefined) {
  */
 export function creditTransactionDetail(
     transactionType: ServerCreditTransactionType,
-    generationType: ServerAiTaskType | null,
+    generationType: ServerGenerationTaskType | null,
     model: string | null,
     reason: string | null | undefined,
     tokenMeta?: Pick<ServerUserCreditTransaction, "inputTokens" | "outputTokens" | "cachedTokens" | "cacheWriteTokens" | "tokenEstimated" | "generationSource">,
@@ -302,6 +310,7 @@ export function normalizeGenerationDistribution(items: ServerCreditDistributionI
     return [
         { name: translate("credits.imageGeneration"), value: Number(consumedCreditsByType.get("image") || 0) },
         { name: translate("credits.videoGeneration"), value: Number(consumedCreditsByType.get("video") || 0) },
+        { name: translate("credits.audioGeneration"), value: Number(consumedCreditsByType.get("audio") || 0) },
         { name: translate("credits.textGeneration"), value: Number(consumedCreditsByType.get("text") || 0) },
     ].filter((item) => creditAmount(item.value).greaterThan(0));
 }

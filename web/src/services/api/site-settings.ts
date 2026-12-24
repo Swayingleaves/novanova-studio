@@ -13,6 +13,8 @@ export type FooterLinkGroup = {
     items: FooterLinkItem[];
 };
 
+export type ComposerEffectTheme = "snow" | "firecracker" | "flower" | "leaf" | "confetti" | "apple" | "christmas";
+
 export type SiteSettings = {
     creditStoreUrl: string | null;
     brandName: string;
@@ -26,6 +28,10 @@ export type SiteSettings = {
     homepageGreetingText: string | null;
     homepageGreetingShowLogo: boolean;
     homepageGreetingSpans: GreetingFontSpan[];
+    composerEffectEnabled: boolean;
+    composerEffectTheme: ComposerEffectTheme;
+    composerEffectDensity: number;
+    composerEffectPileHeight: number;
 };
 
 export type SaveHeaderFooterSettingsRequest = {
@@ -57,6 +63,17 @@ export type SaveHomepageGreetingSettingsRequest = {
 export const saveHeaderFooterSettings = (settings: SaveHeaderFooterSettingsRequest) =>
     serverPost<SiteSettings>("/admin/platform/saveHeaderFooterSettings", settings);
 
+export type SaveComposerEffectSettingsRequest = {
+    enabled: boolean;
+    theme: ComposerEffectTheme;
+    density: number;
+    pileHeight: number;
+};
+
 /** 平台管理员保存首页欢迎词配置。 */
 export const saveHomepageGreetingSettings = (payload: SaveHomepageGreetingSettingsRequest) =>
     serverPost<SiteSettings>("/admin/platform/saveHomepageGreetingSettings", payload);
+
+/** 平台管理员保存对话框上方动效配置。 */
+export const saveComposerEffectSettings = (payload: SaveComposerEffectSettingsRequest) =>
+    serverPost<SiteSettings>("/admin/platform/saveComposerEffectSettings", payload);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createAssetCardNode, createImageNode, createTextNode, createVideoCompositionNode, createVideoNode } from "../constants.ts";
-import { buildCanvasResourceReferences, buildNodeMentionReferences, buildNodeGenerationReferences } from "./canvas-resource-references.ts";
+import { buildCanvasResourceReferences, buildNodeMentionReferences, buildNodeGenerationReferences, buildPendingMediaReferences } from "./canvas-resource-references.ts";
 
 test("视频节点可从持久化生成配置恢复参考图", () => {
     const video = createVideoNode({ id: "video-1", position: { x: 0, y: 0 } });
@@ -262,6 +262,67 @@ test("物品与场景设定卡接入图片节点时正确展开三视图和多�
             { nodeId: itemCard.id, kind: "image", label: "图片2", previewUrl: "https://example.com/watch-3view.png" },
             { nodeId: sceneCard.id, kind: "image", label: "图片3", previewUrl: "https://example.com/station-pano.png" },
             { nodeId: sceneCard.id, kind: "image", label: "图片4", previewUrl: "https://example.com/station-front.png" },
+        ],
+    );
+});
+
+test("已连入空媒体节点或空资产卡时仅返回待就绪占位引用而不影响有效引用", () => {
+    const emptyImage = createImageNode({ id: "empty-img", position: { x: 0, y: 0 }, title: "空分镜图" });
+    const readyImage = createImageNode({ id: "ready-img", position: { x: 0, y: 120 }, title: "已完成图" });
+    readyImage.content.source = "https://example.com/ready.png";
+    const emptyVideo = createVideoNode({ id: "empty-video", position: { x: 0, y: 240 }, title: "空视频" });
+    const emptyText = createTextNode({ id: "empty-text", position: { x: 0, y: 360 }, title: "空文本" });
+    const emptyCard = createAssetCardNode({
+        id: "empty-card",
+        title: "空角色卡",
+        position: { x: 0, y: 480 },
+        assetCard: { assetId: "empty-char", library: "character", tags: [] },
+    });
+    const fourViewOnlyCard = createAssetCardNode({
+        id: "four-view-card",
+        title: "仅四视图角色卡",
+        position: { x: 0, y: 600 },
+        assetCard: {
+            assetId: "four-view-char",
+            library: "character",
+            tags: [],
+            characterProfile: {
+                stages: {
+                    default: {
+                        fourViewSheet: { dataUrl: "https://example.com/4view.png", width: 1024, height: 1024, bytes: 100, mimeType: "image/png" },
+                    },
+                },
+            },
+        },
+    });
+    const composition = createVideoCompositionNode({ id: "comp-1", position: { x: 200, y: 240 } });
+    composition.composition.inputVideoNodeIds = [emptyVideo.id];
+    const targetVideo = createVideoNode({ id: "target-video", position: { x: 400, y: 0 } });
+    const nodes = [emptyImage, readyImage, emptyVideo, emptyText, emptyCard, fourViewOnlyCard, composition, targetVideo];
+    const connections = [
+        { id: "c1", source: { nodeId: emptyImage.id }, target: { nodeId: targetVideo.id } },
+        { id: "c2", source: { nodeId: emptyImage.id }, target: { nodeId: targetVideo.id } },
+        { id: "c3", source: { nodeId: readyImage.id }, target: { nodeId: targetVideo.id } },
+        { id: "c4", source: { nodeId: emptyText.id }, target: { nodeId: targetVideo.id } },
+        { id: "c5", source: { nodeId: emptyCard.id }, target: { nodeId: targetVideo.id } },
+        { id: "c6", source: { nodeId: composition.id }, target: { nodeId: targetVideo.id } },
+        { id: "c7", source: { nodeId: fourViewOnlyCard.id }, target: { nodeId: targetVideo.id } },
+        { id: "c8", source: { nodeId: targetVideo.id }, target: { nodeId: targetVideo.id } },
+    ];
+
+    const mentionReferences = buildNodeMentionReferences(targetVideo, nodes, connections);
+    const pendingReferences = buildPendingMediaReferences(targetVideo, nodes, connections);
+
+    assert.deepEqual(
+        mentionReferences.map((item) => item.nodeId),
+        [readyImage.id],
+    );
+    assert.deepEqual(
+        pendingReferences.map((item) => ({ nodeId: item.nodeId, kind: item.kind, title: item.title, canRemove: item.canRemove })),
+        [
+            { nodeId: emptyImage.id, kind: "image", title: "空分镜图", canRemove: true },
+            { nodeId: emptyCard.id, kind: "image", title: "空角色卡", canRemove: true },
+            { nodeId: emptyVideo.id, kind: "video", title: "空视频", canRemove: false },
         ],
     );
 });

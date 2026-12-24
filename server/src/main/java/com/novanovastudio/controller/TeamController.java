@@ -190,13 +190,14 @@ public class TeamController {
     }
 
     /**
-     * 创建团队重置仍属于本团队的无邮箱普通成员密码。
-     * @param request 目标成员与新密码
-     * @return 重置完成响应
+     * 创建团队重置仍属于本团队的无邮箱普通成员密码并生成临时密码。
+     *
+     * @param request 目标成员标识
+     * @return 一次性临时密码响应
      */
     @PostMapping("/team/resetMemberPassword")
-    public Mono<ApiResponse<String>> resetMemberPassword(@Valid @RequestBody UserDtos.AdminResetPasswordRequest request) {
-        return service.resetMemberPassword(request).thenReturn(ApiResponse.ok("ok"));
+    public Mono<ApiResponse<UserDtos.TemporaryPasswordResetResponse>> resetMemberPassword(@Valid @RequestBody UserDtos.AdminResetPasswordRequest request) {
+        return service.resetMemberPassword(request).map(ApiResponse::ok);
     }
 
     /**

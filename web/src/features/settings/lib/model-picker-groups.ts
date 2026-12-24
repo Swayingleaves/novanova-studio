@@ -63,7 +63,24 @@ export function resolveActiveChannelId(
     return matched?.channelId || groups[0].channelId;
 }
 
-export type ModelPickerGroupMode = "channel" | "model";
+export type ModelPickerGroupMode = "favorites" | "channel" | "model" | "billing";
+
+export type ModelBillingGroupId = "second" | "generation" | "token" | "other";
+
+export type ModelBillingGroup = {
+    billingId: ModelBillingGroupId;
+    billingName: string;
+    models: string[];
+};
+
+const MODEL_BILLING_GROUP_ORDER: readonly ModelBillingGroupId[] = ["second", "generation", "token", "other"];
+
+const MODEL_BILLING_GROUP_LABELS: Record<ModelBillingGroupId, string> = {
+    second: "按秒",
+    generation: "按条",
+    token: "按 Token",
+    other: "其他",
+};
 
 export type ModelFamilyGroup = {
     familyId: string;
@@ -311,6 +328,120 @@ export function resolveActiveModelFamilyId(
     return matched?.familyId || groups[0].familyId;
 }
 
+/**
+ * 解析单个模型在选择器中的计费方式分组（与价格标签推导口径保持一致）。
+ */
+export function resolveModelBillingGroupId(
+    config: Partial<Pick<AiConfig, "modelCosts" | "videoModelBillingConfigurations">>,
+    model: string,
+    capability?: ModelCapability,
+): ModelBillingGroupId {
+    const trimmed = model.trim();
+    if (!trimmed) return "other";
+
+    const costEntry = findModelCostEntry(config, trimmed, capability);
+    const effectiveType = capability || costEntry?.taskType;
+
+    if (effectiveType === "video") {
+        const videoConfig = config.videoModelBillingConfigurations?.find((item) => item.model === trimmed)?.videoBillingConfiguration;
+        const unitKey = videoConfig?.billingUnit || costEntry?.unit;
+        if (unitKey === "second") return "second";
+        if (unitKey === "token") return "token";
+        if (unitKey === "generation") return "generation";
+        return "other";
+    }
+
+    if (effectiveType === "image") {
+        const imageBilling = costEntry?.imageBillingConfiguration;
+        if (imageBilling?.billingUnit === "token" || (costEntry?.unit === "token" && imageBilling)) {
+            return "token";
+        }
+        if (costEntry?.unit === "second") return "second";
+        if (costEntry?.unit === "token") return "token";
+        if (costEntry?.unit === "generation" || costEntry?.resolutionPrices || costEntry?.credits !== undefined) {
+            return "generation";
+        }
+        return "other";
+    }
+
+    if (effectiveType === "text") {
+        if (costEntry?.unit === "token" || costEntry?.textBillingConfiguration) return "token";
+        if (costEntry?.unit === "second") return "second";
+        if (costEntry?.unit === "generation") return "generation";
+        return "other";
+    }
+
+    if (costEntry?.unit === "second") return "second";
+    if (costEntry?.unit === "token") return "token";
+    if (costEntry?.unit === "generation") return "generation";
+    return "other";
+}
+
+/**
+ * 将模型选项按计费方式聚合，固定按「按秒 / 按条 / 按 Token / 其他」顺序输出非空分组。
+ */
+export function groupModelOptionsByBillingUnit(
+    options: string[],
+    config: Partial<Pick<AiConfig, "modelCosts" | "videoModelBillingConfigurations">>,
+    capability?: ModelCapability,
+    otherLabel = MODEL_BILLING_GROUP_LABELS.other,
+): ModelBillingGroup[] {
+    const buckets = new Map<ModelBillingGroupId, string[]>();
+    for (const model of options) {
+        const billingId = resolveModelBillingGroupId(config, model, capability);
+        const list = buckets.get(billingId);
+        if (list) list.push(model);
+        else buckets.set(billingId, [model]);
+    }
+    const groups: ModelBillingGroup[] = [];
+    for (const billingId of MODEL_BILLING_GROUP_ORDER) {
+        const models = buckets.get(billingId);
+        if (!models?.length) continue;
+        groups.push({
+            billingId,
+            billingName: billingId === "other" ? otherLabel : MODEL_BILLING_GROUP_LABELS[billingId],
+            models,
+        });
+    }
+    return groups;
+}
+
+/**
+ * 仅当列表中存在至少两种已知计费方式（不含「其他」）时，才需要展示「按计费」聚合切换。
+ */
+export function hasMultipleBillingUnits(groups: ModelBillingGroup[]): boolean {
+    return groups.filter((group) => group.billingId !== "other").length > 1;
+}
+
+/**
+ * 计算按计费聚合视图下的当前激活分组：优先悬停/点击，其次当前选中模型所属分组，最后回退首个分组。
+ */
+export function resolveActiveBillingGroupId(
+    groups: ModelBillingGroup[],
+    currentModel: string,
+    preferredBillingId?: string | null,
+): string {
+    if (!groups.length) return "";
+    if (preferredBillingId && groups.some((group) => group.billingId === preferredBillingId)) {
+        return preferredBillingId;
+    }
+    const matched = currentModel ? groups.find((group) => group.models.includes(currentModel)) : undefined;
+    return matched?.billingId || groups[0].billingId;
+}
+
+function findModelCostEntry(
+    config: Partial<Pick<AiConfig, "modelCosts">>,
+    trimmedModel: string,
+    capability?: ModelCapability,
+) {
+    return (
+        (capability
+            ? config.modelCosts?.find((item) => item.model === trimmedModel && item.taskType === capability)
+            : undefined)
+        || config.modelCosts?.find((item) => item.model === trimmedModel)
+    );
+}
+
 export type ModelSuccessRateTone = "green" | "yellow" | "red";
 
 /** 根据 0-100 成功率区间映射绿/黄/红三色指示灯（>=80 绿，50-79 黄，<50 红）。 */
@@ -350,11 +481,7 @@ export function resolveModelOptionPrice(
     const trimmed = model.trim();
     if (!trimmed) return null;
 
-    const costEntry =
-        (capability
-            ? config.modelCosts?.find((item) => item.model === trimmed && item.taskType === capability)
-            : undefined)
-        || config.modelCosts?.find((item) => item.model === trimmed);
+    const costEntry = findModelCostEntry(config, trimmed, capability);
 
     const effectiveType = capability || costEntry?.taskType;
 

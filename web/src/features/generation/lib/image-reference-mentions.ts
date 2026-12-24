@@ -1,10 +1,10 @@
-/** 提示词中可用 @ 引用的参考素材；图片与视频共用编号、装饰和落库为纯文本的引用写法。 */
+/** 提示词中可用 @ 引用的参考素材；图片、视频与音频共用编号、装饰和落库为纯文本的引用写法。 */
 export type PromptImageReference = {
     id: string;
     name: string;
     label: string;
     previewUrl: string;
-    kind: "image" | "video";
+    kind: "image" | "video" | "audio";
     disabled?: boolean;
 };
 

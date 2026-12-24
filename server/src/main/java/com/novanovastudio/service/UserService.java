@@ -649,6 +649,41 @@ public class UserService {
     }
 
     /**
+     * 完成登录后强制修改密码（仅允许当前处于强制改密状态的用户调用）。
+     * <p>
+     * 校验新密码不能与当前临时密码相同，更新成功后清除强制改密标记并保留当前登录会话。
+     *
+     * @param request CompleteForcedPasswordChangeRequest 强制改密请求
+     * @return Mono<UserProfile> 更新后的当前用户资料
+     */
+    public Mono<UserDtos.UserProfile> completeForcedPasswordChange(UserDtos.CompleteForcedPasswordChangeRequest request) {
+        return Mono.defer(() -> {
+            validatePassword(request.newPassword());
+            return currentUserProvider.currentUserId()
+                    .flatMap(userId -> userRepository.findById(userId)
+                            .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.AUTH_ERROR, SystemMessage.of("business.userNotFound"))))
+                            .flatMap(user -> {
+                                if (!Boolean.TRUE.equals(user.getMustChangePassword())) {
+                                    return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.passwordChangeNotRequired")));
+                                }
+                                return matchesPassword(request.newPassword(), user.getPassword())
+                                        .flatMap(sameAsTemp -> {
+                                            if (sameAsTemp) {
+                                                return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.newPasswordCannotMatchTemporaryPassword")));
+                                            }
+                                            return encodePassword(request.newPassword())
+                                                    .flatMap(encoded -> userRepository.completeForcedPasswordChange(userId, encoded))
+                                                    .then(Mono.defer(() -> {
+                                                        user.setMustChangePassword(false);
+                                                        log.info("用户完成强制修改密码: userId={}", userId);
+                                                        return userProfile(user);
+                                                    }));
+                                        });
+                            }));
+        });
+    }
+
+    /**
      * 标记当前用户已阅读欢迎引导。
      *
      * @return Mono<Void> 操作结果
@@ -702,12 +737,14 @@ public class UserService {
     public Mono<UserDtos.UserListResponse> listUsers(int page, int pageSize, String keyword, Long userId, String role, Integer status, String createdAfter, String createdBefore) {
         int normalizedPage = Math.max(1, page);
         int normalizedPageSize = Math.min(100, Math.max(1, pageSize <= 0 ? 20 : pageSize));
-        return userRepository.listUsers(normalizedPage, normalizedPageSize, keyword, userId, role, status, createdAfter, createdBefore)
-                .collectList()
-                .flatMap(users -> passwordLoginLockService.lockedUntilByUserIds(users.stream().map(User::getId).toList())
-                        .flatMap(passwordLockedUntilByUserId -> Flux.fromIterable(users)
-                                .concatMap(user -> userProfile(user, passwordLockedUntilByUserId.get(user.getId()), user.getEmail() == null, true))
-                                .collectList()))
+        return currentUserProvider.currentUserId()
+                .flatMap(operatorId -> userRepository.listUsers(normalizedPage, normalizedPageSize, keyword, userId, role, status, createdAfter, createdBefore)
+                        .collectList()
+                        .flatMap(users -> passwordLoginLockService.lockedUntilByUserIds(users.stream().map(User::getId).toList())
+                                .flatMap(passwordLockedUntilByUserId -> Flux.fromIterable(users)
+                                        // 平台管理员可重置除自己外的任意账号密码（含已绑定邮箱账号与其他管理员）。
+                                        .concatMap(user -> userProfile(user, passwordLockedUntilByUserId.get(user.getId()), !operatorId.equals(user.getId()), true))
+                                        .collectList())))
                 .zipWith(userRepository.countUsers(keyword, userId, role, status, createdAfter, createdBefore))
                 .map(tuple -> new UserDtos.UserListResponse(tuple.getT1(), tuple.getT2()));
     }
@@ -720,17 +757,18 @@ public class UserService {
      * @throws BusinessException 用户不存在时返回业务异常
      */
     public Mono<UserDtos.UserDetailResponse> getUserDetail(Long userId) {
-        return userRepository.findById(userId)
-                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.userNotFound"))))
-                .flatMap(user -> Mono.zip(
-                        passwordLoginLockService.lockedUntilByUserIds(List.of(userId))
-                                .flatMap(locks -> userProfile(user, locks.get(userId), user.getEmail() == null, true)),
-                        thirdPartyAuthenticationService.listLinkedIdentities(userId),
-                        // 仅统计查询跨空间，既包括团队任务，也包括在团队中使用个人钱包支付的流水。
-                        userRepository.getUserDetailStatistics(userId)
-                                .contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true)))
-                        .map(result -> new UserDtos.UserDetailResponse(result.getT1(), formatTime(user.getRegisteredAt()),
-                                result.getT2().identities(), result.getT3())))
+        return currentUserProvider.currentUserId()
+                .flatMap(operatorId -> userRepository.findById(userId)
+                        .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.userNotFound"))))
+                        .flatMap(user -> Mono.zip(
+                                passwordLoginLockService.lockedUntilByUserIds(List.of(userId))
+                                        .flatMap(locks -> userProfile(user, locks.get(userId), !operatorId.equals(user.getId()), true)),
+                                thirdPartyAuthenticationService.listLinkedIdentities(userId),
+                                // 仅统计查询跨空间，既包括团队任务，也包括在团队中使用个人钱包支付的流水。
+                                userRepository.getUserDetailStatistics(userId)
+                                        .contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true)))
+                                .map(result -> new UserDtos.UserDetailResponse(result.getT1(), formatTime(user.getRegisteredAt()),
+                                        result.getT2().identities(), result.getT3()))))
                 .doOnSuccess(ignored -> log.info("查询管理端用户详情成功，用户标识={}", userId))
                 .doOnError(error -> log.error("查询管理端用户详情失败，用户标识={}", userId, error));
     }
@@ -892,24 +930,32 @@ public class UserService {
     }
 
     /**
-     * 超级管理员在平台空间重置无邮箱账号密码，提交后清除错误锁定。
-     * @param request 目标账号及新密码
-     * @return 重置完成信号
+     * 平台管理员在平台空间为目标账号生成临时密码：踢出旧会话、清除错误锁定，并标记下次登录必须改密。
+     * <p>
+     * 允许重置除操作者本人外的任意账号（含已绑定邮箱账号与其他管理员）。
+     *
+     * @param request 目标账号标识
+     * @return 仅本次返回的一次性临时密码
      */
-    public Mono<Void> resetUserPassword(UserDtos.AdminResetPasswordRequest request) {
-        AccountIdentifier.validatePassword(request.newPassword());
+    public Mono<UserDtos.TemporaryPasswordResetResponse> resetUserPassword(UserDtos.AdminResetPasswordRequest request) {
         return currentUserProvider.currentUser().filter(operator -> ROLE_ADMIN.equals(operator.role()))
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED, SystemMessage.of("business.permissionDenied"))))
                 .flatMap(operator -> TeamScope.current().filter(scope -> scope.teamId() == 0)
                         .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED, SystemMessage.of("business.permissionDenied"))))
-                        .then(Mono.defer(() -> userRepository.lockUser(request.userId())
-                                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.userNotFound"))))))
-                        .flatMap(user -> user.getEmail() != null
-                                ? Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED, SystemMessage.of("business.onlyPasswordAccountsCanBeReset")))
-                                : encodePassword(request.newPassword()).flatMap(encoded -> userRepository.updatePasswordAfterReset(user.getId(), encoded)))
-                        .as(transactionalOperator::transactional)
-                        .then(Mono.defer(() -> passwordLoginLockService.clear(request.userId())))
-                        .doOnSuccess(ignored -> log.info("超级管理员重置无邮箱账号密码：operatorUserId={}, userId={}", operator.id(), request.userId())));
+                        .then(Mono.defer(() -> {
+                            if (operator.id().equals(request.userId())) {
+                                return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.cannotResetOwnPassword")));
+                            }
+                            String temporaryPassword = AccountIdentifier.generateTemporaryPassword();
+                            return userRepository.lockUser(request.userId())
+                                    .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.userNotFound"))))
+                                    .flatMap(user -> encodePassword(temporaryPassword)
+                                            .flatMap(encoded -> userRepository.updatePasswordAfterTemporaryReset(user.getId(), encoded)))
+                                    .as(transactionalOperator::transactional)
+                                    .then(Mono.defer(() -> passwordLoginLockService.clear(request.userId())))
+                                    .doOnSuccess(ignored -> log.info("平台管理员重置账号临时密码：operatorUserId={}, userId={}", operator.id(), request.userId()))
+                                    .thenReturn(new UserDtos.TemporaryPasswordResetResponse(temporaryPassword));
+                        })));
     }
 
     /**
@@ -1036,6 +1082,7 @@ public class UserService {
                         passwordLockedUntil == null ? null : formatTime(passwordLockedUntil),
                         canResetPassword,
                         requiresEmailBinding(user.getEmail()),
+                        Boolean.TRUE.equals(user.getMustChangePassword()),
                         includeRemark ? user.getRemark() : null
                 ));
     }

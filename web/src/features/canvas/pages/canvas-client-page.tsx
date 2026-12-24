@@ -27,8 +27,9 @@ import { requestEdit, requestGeneration, requestImageQuestion } from "@/features
 import { requestVideoGeneration, storeGeneratedVideo } from "@/features/generation/api/video";
 import { composeStoryboardPrompts, createStoryboardAssetImageTask, generateStoryboard, readStoryboardAssetImage } from "@/services/api/storyboard";
 import { cancelAiTasksWithRefundPolicy, isSubmittedMediaTask, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
-import { cancelAiTask, clipAudioMedia, clipVideoMedia, createAiTask, getAiTaskInfo, listSkills, markGenerationCancelForfeit, readAiTaskError, subscribeAiTaskDeltas, waitAiTask, type AiTaskErrorDetails, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server";
-import { cancelCompositionTask, composeVideo, waitVideoCompositionTask, type VideoCompositionTask } from "@/services/api/video-composition";
+import { cancelAiTask, createAiTask, downloadServerMedia, getAiTaskInfo, listSkills, markGenerationCancelForfeit, readAiTaskError, subscribeAiTaskDeltas, uploadServerMedia, waitAiTask, type AiTaskErrorDetails, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server";
+import { captureVideoFirstFrameJpeg, clipAudioBlobInBrowser, clipVideoBlobInBrowser, composeVideosInBrowser } from "@/features/media/browser-media";
+import { cancelCompositionTask, waitVideoCompositionTask, type VideoCompositionTask } from "@/services/api/video-composition";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
 import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
@@ -41,7 +42,7 @@ import { getImageBlob, resolveImageUrl, reuseOrUploadImage, uploadImage, type Up
 import { stopCanvasAudio } from "../services/canvas-audio-playback";
 import { captureCanvasVideoFrame } from "../services/canvas-video-frame";
 import { mergeAudioReferences } from "../utils/audio-references";
-import { downloadMedia } from "@/features/storage/services/media-download";
+import { downloadMedia, resolveMediaBlob } from "@/features/storage/services/media-download";
 import { createMediaDownloadFileName } from "@/features/storage/services/media-download-name";
 import { isAudioFile, readAudioMetadata, uploadAudioFile } from "@/features/storage/services/audio-storage";
 import { getMediaBlob, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/features/storage/services/file-storage";
@@ -65,7 +66,9 @@ import { cropDataUrl, splitDataUrl } from "../utils/canvas-image-data";
 import { fitNodeSize } from "../utils/canvas-node-size";
 import { App } from "antd";
 import type { OnConnectEnd, OnConnectStartParams } from "@xyflow/react";
-import { CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKGROUND_PADDING, createAssetCardNode, createAudioNode, createBackgroundNode, getCanvasNodeTemplate } from "../constants";
+import { CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKGROUND_PADDING, createAssetCardNode, createAudioNode, createBackgroundNode, createScriptNode, getCanvasNodeTemplate } from "../constants";
+import { parseCanvasScriptFile } from "../api/script";
+import { CanvasScriptEditorModal } from "../components/canvas-script-editor-modal";
 import {
     applyCanvasNodeAttributes,
     clampSpeechLanguage,
@@ -76,6 +79,7 @@ import {
     isBackgroundNode,
     isDirectorDeskNode,
     isImageNode,
+    isScriptNode,
     isStoryboardNode,
     isTextNode,
     isVideoCompositionNode,
@@ -86,6 +90,7 @@ import {
     updateCanvasNodeFrame,
     updateCanvasNodeTitle,
     updateDirectorDeskData,
+    updateScriptNodeContent,
     updateStoryboardNodeContent,
     updateStoryboardNodeData,
     type CanvasNodeAttributes,
@@ -115,11 +120,14 @@ import {
     updateCanvasNodeSelection,
 } from "../domain/canvas-page-node";
 import { canComposeVideo, readVideoCompositionConnectionError, synchronizeVideoCompositionInputs } from "../domain/video-composition";
+import { arrangeCanvasLayout } from "../domain/canvas-layout";
 import { canvasNodeContainsPoint, planBatchNodesToVideoConnections, readCanvasNodesBounds } from "../domain/canvas-batch-connection";
 import { createFirstLastFrameVideoTemplate } from "../domain/canvas-first-last-frame-template";
 import { ActiveConnectionPath, ConnectionPath } from "../components/canvas-connections";
 import { CanvasChatPanel } from "../components/canvas-chat-panel";
 import { getAgentSessionSkills, getCanvasAgentState, updateAgentSessionSkills, type AgentTimelineItem, type AgentWorkspaceDoc, type SuspendedQuestionPayload } from "../api/agent";
+import { buildAnsweredAskUserTimelineItem, readAskUserCallId } from "@/shared/lib/agent-question-echo";
+import { mergeTimelineItems, partitionTimelineByAssistantMessage } from "@/shared/lib/agent-timeline";
 import { resolveSelectedSkillsByIds } from "@/features/skill-market/components/agent-skill-selector";
 import { CreationSettingsModal } from "@/features/generation/components/creation-settings-modal";
 import { ModelPicker } from "@/features/settings/components/model-picker";
@@ -132,13 +140,15 @@ import type {
     CanvasAssistantTraceStep,
     CanvasAudioNode,
     CanvasDefaultModels,
+    CanvasScriptContent,
+    CanvasScriptNode,
 } from "../types";
 import type { CanvasImageCropRect } from "../components/canvas-node-crop-dialog";
 import { CanvasThemeProvider, useCanvasTheme } from "../components/canvas-theme-provider";
 import type { CanvasImageSplitParams } from "../components/canvas-node-split-dialog";
 import { isSingleVideoMode, readVideoGenerationConstraintIssue, readVideoModeDurationRange, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
 import { buildNodeGenerationContext, buildNodeResponseMessages, hasNodeGenerationInputs, hydrateNodeGenerationContext, resolveNodeGenerationPrompt } from "../components/canvas-node-generation";
-import { CanvasNodeHoverToolbar } from "../components/canvas-node-hover-toolbar";
+import { CanvasNodeHoverToolbar, type CanvasScriptQuickAction } from "../components/canvas-node-hover-toolbar";
 import { CanvasNavigationPanel, CanvasStoryboardAssetPreviewDialog, type CanvasNavigationAsset, type CanvasNavigationPanelState } from "../components/canvas-navigation-panel";
 import { CanvasFlow } from "../components/canvas-flow";
 import { StoryboardWorkspace } from "../components/storyboard-workspace";
@@ -152,7 +162,7 @@ import { CanvasImageRepaintEditor, type CanvasImageRepaintHandle } from "../comp
 import { CanvasToolbar } from "../components/canvas-toolbar";
 import { CanvasTopBar } from "../components/canvas-top-bar";
 import { CanvasWorkspaceOverlays } from "../components/canvas-workspace-overlays";
-import { audioNodeTrimRange, normalizeAudioTrimRange } from "../utils/audio-trim";
+import { audioNodeTrimRange, isAudioNodeTrimmed, normalizeAudioTrimRange } from "../utils/audio-trim";
 import type { InsertAssetPayload } from "@/features/assets/components/asset-picker-modal";
 import { useAgentSSE } from "../hooks/use-agent-sse";
 import { agentActiveRequest, agentReplayPendingTools } from "../api/agent";
@@ -186,7 +196,7 @@ import { clearInitialPromptFromLocation, readInitialPromptFromLocation } from "@
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { applyCanvasAgentOps, type CanvasAgentOp, type CanvasAgentSnapshot } from "../utils/canvas-agent-ops";
 import { positionCanvasAgentAddNodeOps, type CanvasAgentToolResult } from "../utils/canvas-agent-tools";
-import { buildCanvasResourceReferences, buildNodeMentionReferences, getGenerationResourceNodes } from "../utils/canvas-resource-references";
+import { buildCanvasResourceReferences, buildNodeMentionReferences, buildPendingMediaReferences, getGenerationResourceNodes } from "../utils/canvas-resource-references";
 import { resolveAssetCardSnapshot } from "../utils/asset-card-references";
 import { synchronizeVideoNodeGenerationModes, readCanvasVideoNodeReferenceCounts, resolveVideoGenerationMode, resolveVideoNodeGenerationMode } from "../utils/canvas-video-node-mode";
 import {
@@ -556,6 +566,7 @@ function CanvasWorkspacePage() {
     const repaintRef = useRef<CanvasImageRepaintHandle>(null);
     const [croppingNodeId, setCroppingNodeId] = useState<string | null>(null);
     const [audioTrimNodeId, setAudioTrimNodeId] = useState<string | null>(null);
+    const [audioTrimmingNodeId, setAudioTrimmingNodeId] = useState<string | null>(null);
     const [videoTrimNodeId, setVideoTrimNodeId] = useState<string | null>(null);
     const [videoTrimmingNodeId, setVideoTrimmingNodeId] = useState<string | null>(null);
     const [splitNodeId, setSplitNodeId] = useState<string | null>(null);
@@ -639,6 +650,9 @@ function CanvasWorkspacePage() {
     const [storyboardWorkspaceNodeId, setStoryboardWorkspaceNodeId] = useState<string | null>(null);
     const [directorDeskWorkspaceNodeId, setDirectorDeskWorkspaceNodeId] = useState<string | null>(null);
     const [openedAssetCardNodeId, setOpenedAssetCardNodeId] = useState<string | null>(null);
+    const [editingScriptNodeId, setEditingScriptNodeId] = useState<string | null>(null);
+    const scriptInputRef = useRef<HTMLInputElement | null>(null);
+    const scriptUploadPositionRef = useRef<CanvasPoint | null>(null);
     const [storyboardVideoGenerationNodeId, setStoryboardVideoGenerationNodeId] = useState<string | null>(null);
     const [generatingStoryboardVideoNodeId, setGeneratingStoryboardVideoNodeId] = useState<string | null>(null);
     const [composingStoryboardNodeId, setComposingStoryboardNodeId] = useState<string | null>(null);
@@ -658,10 +672,12 @@ function CanvasWorkspacePage() {
         setPreviewAsset(null);
         setOpenedAssetCardNodeId(null);
         agentTaskCreatedNodeIdsRef.current = [];
+        agentTaskPreservedNodeIdsRef.current = [];
     }, [projectId]);
     const { start: startGenerationRequest, finish: finishGenerationRequest, stopByRunningId: stopRegisteredGenerationRequests, listTargetNodeIds: listGenerationTargetNodeIds, isRunning: isGenerationRunning } = useCanvasGenerationRequests();
 
     const agentTaskCreatedNodeIdsRef = useRef<string[]>([]);
+    const agentTaskPreservedNodeIdsRef = useRef<string[]>([]);
     const nodesRef = useRef(nodes);
     const connectionsRef = useRef(connections);
     const selectedNodeIdsRef = useRef(selectedNodeIds);
@@ -850,11 +866,17 @@ function CanvasWorkspacePage() {
             message.open({ key: messageKey, type: "loading", content: translate("canvas.uploadingReferenceAudioClipsToCloudStoragePleaseWait", { value0: missing.length }), duration: 0 });
             try {
                 const nextReferenceAudios = await uploadMissingReferenceAudiosToObjectStorage(referenceAudios);
-                const objectStorageById = new Map(nextReferenceAudios.map((audio) => [audio.id, audio.objectStorage]));
+                const nextById = new Map(nextReferenceAudios.map((audio) => [audio.id, audio]));
+                const origById = new Map(referenceAudios.map((audio) => [audio.id, audio]));
                 setNodes((prev) =>
                     prev.map((node) => {
-                        const objectStorageFile = objectStorageById.get(node.id);
-                        return objectStorageFile?.url ? applyCanvasNodeAttributes(node, { objectStorage: objectStorageFile }) : node;
+                        const orig = origById.get(node.id);
+                        const next = nextById.get(node.id);
+                        // 裁剪后的参考音频会生成独立新文件，不能覆盖原节点的完整音频存储引用。
+                        if (!next?.objectStorage?.url || (orig && (orig.trimStartMs !== undefined || orig.trimEndMs !== undefined))) {
+                            return node;
+                        }
+                        return applyCanvasNodeAttributes(node, { objectStorage: next.objectStorage });
                     }),
                 );
                 message.success({ key: messageKey, content: translate("canvas.referenceAudioUploadedToCloudStorage"), duration: 3 });
@@ -1080,7 +1102,7 @@ function CanvasWorkspacePage() {
     selectionBoxRef.current = selectionBox;
 
     const focusCanvasNodes = useCallback(
-        (nodeIds: string[], zoomToNode = false) => {
+        (nodeIds: string[], zoomToNode = false, options?: { maxZoom?: number; immediate?: boolean }) => {
             if (!nodeIds.length) return false;
             const idSet = new Set(nodeIds);
             const targetNodes = nodesRef.current.filter((node) => idSet.has(node.id));
@@ -1114,7 +1136,8 @@ function CanvasWorkspacePage() {
             const nodeWidth = Math.max(1, bounds.right - bounds.left);
             const nodeHeight = Math.max(1, bounds.bottom - bounds.top);
             const fitZoom = Math.min((visibleWidth * 0.84) / nodeWidth, (visibleHeight * 0.84) / nodeHeight);
-            const scale = zoomToNode || editingVideo ? Math.min(zoomToNode ? 1.75 : viewportRef.current.k, Math.max(0.05, fitZoom)) : viewportRef.current.k;
+            const maxZoom = options?.maxZoom ?? 1.75;
+            const scale = zoomToNode || editingVideo ? Math.min(zoomToNode ? maxZoom : viewportRef.current.k, Math.max(0.05, fitZoom)) : viewportRef.current.k;
             const next = {
                 x: navigationRight + visibleWidth / 2 - centerX * scale,
                 y: topToolbarHeight + visibleHeight / 2 - centerY * scale,
@@ -1125,7 +1148,7 @@ function CanvasWorkspacePage() {
             focusFrameRef.current = null;
             const from = viewportRef.current;
             const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-            if (!zoomToNode || reducedMotion) {
+            if (!zoomToNode || reducedMotion || options?.immediate) {
                 viewportRef.current = next;
                 setViewport(next);
                 return true;
@@ -1149,6 +1172,30 @@ function CanvasWorkspacePage() {
             return true;
         },
         [dialogNodeId, size.height, size.width],
+    );
+
+    const arrangeCanvas = useCallback(
+        (overrideSelectedIds?: string[]) => {
+            const currentNodes = nodesRef.current;
+            if (currentNodes.length < 2) {
+                message.info(translate("canvas.notEnoughNodesToArrange"));
+                return;
+            }
+            const targetSelectedIds = overrideSelectedIds ?? [...selectedNodeIdsRef.current];
+            const result = arrangeCanvasLayout(currentNodes, connectionsRef.current, { selectedNodeIds: targetSelectedIds });
+            if (result.movedCount === 0) {
+                message.info(translate("canvas.canvasAlreadyArranged"));
+                return;
+            }
+            // 先同步 ref，保证紧接着调用 focusCanvasNodes 时读取到整理后的坐标。
+            nodesRef.current = result.nodes;
+            setNodes(result.nodes);
+            if (result.scope === "full") {
+                focusCanvasNodes(result.focusNodeIds, true, { maxZoom: 1, immediate: true });
+            }
+            message.success(translate("canvas.canvasArranged", { value0: result.movedCount }));
+        },
+        [focusCanvasNodes, message],
     );
 
     const requestFocusNodes = useCallback((nodeIds: string[]) => {
@@ -1431,6 +1478,8 @@ function CanvasWorkspacePage() {
     const openedDirectorDeskNode = directorDeskWorkspaceNode && isDirectorDeskNode(directorDeskWorkspaceNode) ? directorDeskWorkspaceNode : null;
     const assetCardDetailNode = openedAssetCardNodeId ? nodeById.get(openedAssetCardNodeId) : null;
     const openedAssetCardNode = assetCardDetailNode && isAssetCardNode(assetCardDetailNode) ? assetCardDetailNode : null;
+    const editingScriptNodeRaw = editingScriptNodeId ? nodeById.get(editingScriptNodeId) : null;
+    const editingScriptNode = editingScriptNodeRaw && isScriptNode(editingScriptNodeRaw) ? editingScriptNodeRaw : null;
     const openedAssetCard = useMemo(
         () => (openedAssetCardNode ? resolveAssetForCardNode(openedAssetCardNode, assets) : null),
         [assets, openedAssetCardNode],
@@ -1598,6 +1647,10 @@ function CanvasWorkspacePage() {
         nodes.forEach((node) => map.set(node.id, buildNodeMentionReferences(node, nodes, connections, { assets, supportsAudioInput: videoNodeSupportsAudio(node) })));
         return map;
     }, [assets, connections, nodes, translate.locale, videoNodeSupportsAudio]);
+    const promptPanelPendingReferences = useMemo(
+        () => (promptPanelNode ? buildPendingMediaReferences(promptPanelNode, nodes, connections, { assets }) : []),
+        [assets, connections, nodes, promptPanelNode, translate.locale],
+    );
     const cancelVideoCompositionTasksForDeletedNodes = useCallback(
         (nodeIds: Set<string>) => {
             const runningTasks = nodesRef.current
@@ -1609,6 +1662,9 @@ function CanvasWorkspacePage() {
             runningTasks.forEach(({ compositionNodeId, resultVideoNodeId, taskId }) => {
                 compositionPollControllersRef.current.get(taskId)?.abort();
                 setNodes((currentNodes) => markVideoCompositionTaskFailed(currentNodes, compositionNodeId, resultVideoNodeId, translate("canvas.taskCanceled"), taskId));
+                if (taskId.startsWith("browser-compose:")) {
+                    return;
+                }
                 void cancelCompositionTask(taskId)
                     .then((task) => applyVideoCompositionTask(compositionNodeId, resultVideoNodeId, task))
                     .catch((error) => {
@@ -1646,19 +1702,23 @@ function CanvasWorkspacePage() {
 
     const finalizeAgentTaskNodesLayout = useCallback(() => {
         const createdIds = agentTaskCreatedNodeIdsRef.current;
-        if (!createdIds.length) return;
+        const preservedIds = agentTaskPreservedNodeIdsRef.current;
+        if (!createdIds.length && !preservedIds.length) return;
         agentTaskCreatedNodeIdsRef.current = [];
+        agentTaskPreservedNodeIdsRef.current = [];
         const currentNodes = nodesRef.current;
         const existingIds = new Set(currentNodes.map((node) => node.id));
         const aliveCreatedIds = createdIds.filter((id) => existingIds.has(id));
-        if (!aliveCreatedIds.length) return;
-        const arranged = arrangeCanvasAgentTaskNodes(currentNodes, aliveCreatedIds);
+        const alivePreservedIds = preservedIds.filter((id) => existingIds.has(id));
+        const allFocusIds = Array.from(new Set([...aliveCreatedIds, ...alivePreservedIds]));
+        if (!allFocusIds.length) return;
+        const arranged = aliveCreatedIds.length ? arrangeCanvasAgentTaskNodes(currentNodes, aliveCreatedIds) : currentNodes;
         if (arranged !== currentNodes) {
-            requestFocusNodes(aliveCreatedIds);
+            requestFocusNodes(allFocusIds);
             nodesRef.current = arranged;
             setNodes(arranged);
         } else {
-            focusCanvasNodes(aliveCreatedIds);
+            focusCanvasNodes(allFocusIds);
         }
     }, [focusCanvasNodes, requestFocusNodes]);
 
@@ -1671,8 +1731,19 @@ function CanvasWorkspacePage() {
             safeOps.forEach((operation) => (operation.type === "run_generation" ? generationOps : stateOps).push(operation));
             const next = applyCanvasAgentOps(before, stateOps);
             const beforeNodeIds = new Set(before.nodes.map((node) => node.id));
+            const batchPreservesLayout = stateOps.some((op) => op.type === "add_node" && op.preserveLayout === true);
+            const preservedAddIds = new Set(
+                stateOps
+                    .filter((op) => op.type === "add_node" && (op.preserveLayout === true || op.nodeType === "background") && op.id)
+                    .map((op) => op.id as string),
+            );
             next.nodes.forEach((node) => {
-                if (!beforeNodeIds.has(node.id) && !agentTaskCreatedNodeIdsRef.current.includes(node.id)) {
+                if (beforeNodeIds.has(node.id)) return;
+                if (batchPreservesLayout || preservedAddIds.has(node.id) || isBackgroundNode(node)) {
+                    if (!agentTaskPreservedNodeIdsRef.current.includes(node.id)) {
+                        agentTaskPreservedNodeIdsRef.current.push(node.id);
+                    }
+                } else if (!agentTaskCreatedNodeIdsRef.current.includes(node.id)) {
                     agentTaskCreatedNodeIdsRef.current.push(node.id);
                 }
             });
@@ -2640,36 +2711,75 @@ function CanvasWorkspacePage() {
         return uploadedNodes;
     }, [message, requestFocusNodes, translate]);
 
-    /** 将音频裁剪为新节点，并保留原节点的完整媒体与波形。 */
+    /** 将音频按选定起止时间在浏览器端真实裁剪并上传为独立音频节点，保留原节点完整媒体与波形。 */
     const trimAudioNode = useCallback(
-        (node: CanvasDomainNode, startMs: number, endMs: number) => {
+        async (node: CanvasDomainNode, startMs: number, endMs: number) => {
             if (!isAudioNode(node) || !node.content.source) return;
             const range = normalizeAudioTrimRange(node.content.durationMilliseconds, startMs, endMs);
             if (range.durationMs < 100) {
                 message.error(translate("canvas.audioClipMustBeAtLeast01Seconds"));
                 return;
             }
-            const childId = nanoid();
-            const position = findNonOverlappingCanvasNodePosition(nodesRef.current, { x: node.frame.position.x + node.frame.width + CONNECTED_NODE_GAP, y: node.frame.position.y }, node.frame.width, node.frame.height);
-            const child: CanvasDomainNode = updateCanvasNodeFrame(
-                {
-                    ...createAudioNode({ id: childId, position, title: translate("canvas.clip", { value0: node.title || translate("canvas.audio") }) }),
-                    content: {
-                        ...node.content,
-                        trimStartMilliseconds: range.startMs,
-                        trimEndMilliseconds: range.endMs,
+            setAudioTrimmingNodeId(node.id);
+            try {
+                const sourceBlob = await resolveMediaBlob({ storageKey: node.content.storageKey, url: node.content.source });
+                if (!sourceBlob || sourceBlob.size === 0) {
+                    throw new Error(translate("canvas.audioTrimFailed"));
+                }
+                const clippedLocal = await clipAudioBlobInBrowser(sourceBlob, range.startMs, range.endMs);
+                const clipped = await uploadServerMedia(
+                    clippedLocal.blob,
+                    { kind: "audio", mimeType: clippedLocal.mimeType, durationMs: clippedLocal.durationMs },
+                    `audio-clip-${range.startMs}-${range.endMs}.wav`,
+                );
+                let waveformPeaks = sliceWaveformPeaks(node.content.waveformPeaks, range.startMs, range.endMs, range.originalDurationMs);
+                let actualDurationMs = clipped.durationMs || clippedLocal.durationMs || range.durationMs;
+                try {
+                    const metadata = await readAudioMetadata(clippedLocal.blob);
+                    if (metadata.waveformPeaks.length) waveformPeaks = metadata.waveformPeaks;
+                    if (metadata.durationMs > 0) actualDurationMs = metadata.durationMs;
+                } catch {
+                    // 浏览器解码失败时保留按裁剪区间切分出的波形预览。
+                }
+                const childId = nanoid();
+                const position = findNonOverlappingCanvasNodePosition(
+                    nodesRef.current,
+                    { x: node.frame.position.x + node.frame.width + CONNECTED_NODE_GAP, y: node.frame.position.y },
+                    node.frame.width,
+                    node.frame.height,
+                );
+                const child: CanvasDomainNode = updateCanvasNodeFrame(
+                    {
+                        ...createAudioNode({ id: childId, position, title: translate("canvas.clip", { value0: node.title || translate("canvas.audio") }) }),
+                        content: {
+                            ...node.content,
+                            source: clipped.url,
+                            storageKey: clipped.storageKey,
+                            mimeType: clipped.mimeType || clippedLocal.mimeType,
+                            bytes: clipped.bytes || clippedLocal.blob.size,
+                            durationMilliseconds: actualDurationMs,
+                            waveformPeaks,
+                            objectStorage: clipped.objectStorage,
+                            trimStartMilliseconds: undefined,
+                            trimEndMilliseconds: undefined,
+                        },
                     },
-                },
-                { position, width: node.frame.width, height: node.frame.height },
-            );
-            setNodes((previous) => [...previous, child]);
-            setConnections((previous) => [...previous, createRightToLeftConnection(node.id, childId)]);
-            setSelectedNodeIds(new Set([childId]));
-            setSelectedConnectionId(null);
-            setAudioTrimNodeId(null);
-            requestFocusNodes([childId]);
+                    { position, width: node.frame.width, height: node.frame.height },
+                );
+                setNodes((previous) => [...previous, child]);
+                setConnections((previous) => [...previous, createRightToLeftConnection(node.id, childId)]);
+                setSelectedNodeIds(new Set([childId]));
+                setSelectedConnectionId(null);
+                setAudioTrimNodeId(null);
+                requestFocusNodes([childId]);
+                message.success(translate("canvas.audioTrimmed"));
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : translate("canvas.audioTrimFailed"));
+            } finally {
+                setAudioTrimmingNodeId((current) => (current === node.id ? null : current));
+            }
         },
-        [message, requestFocusNodes],
+        [message, requestFocusNodes, translate],
     );
 
     /** 将视频按选定起止时间裁剪并在服务端生成新视频节点，原视频保持不变。 */
@@ -2689,20 +2799,42 @@ function CanvasWorkspacePage() {
             }
             setVideoTrimmingNodeId(node.id);
             try {
-                const clipped = await clipVideoMedia({
-                    storageKey,
-                    trimStartMs: roundedStartMs,
-                    trimEndMs: roundedEndMs,
-                });
+                const sourceBlob = await downloadServerMedia(storageKey);
+                if (!sourceBlob || sourceBlob.size === 0) {
+                    throw new Error(translate("canvas.videoTrimRequiresUploadedMedia"));
+                }
+                const clippedLocal = await clipVideoBlobInBrowser(sourceBlob, roundedStartMs, roundedEndMs);
+                const cover = await captureVideoFirstFrameJpeg(clippedLocal.blob);
+                let coverStorageKey: string | undefined;
+                if (cover) {
+                    const uploadedCover = await uploadServerMedia(
+                        cover.blob,
+                        { kind: "image", mimeType: "image/jpeg", width: cover.width, height: cover.height },
+                        `video-clip-cover-${Date.now()}.jpg`,
+                    ).catch(() => null);
+                    coverStorageKey = uploadedCover?.storageKey;
+                }
+                const clipped = await uploadServerMedia(
+                    clippedLocal.blob,
+                    {
+                        kind: "video",
+                        mimeType: "video/mp4",
+                        width: clippedLocal.width,
+                        height: clippedLocal.height,
+                        durationMs: clippedLocal.durationMs,
+                        ...(coverStorageKey ? { metadata: { coverStorageKey } } : {}),
+                    },
+                    `video-clip-${roundedStartMs}-${roundedEndMs}.mp4`,
+                );
                 const uploaded: UploadedFile = {
                     url: clipped.url,
                     sourceUrl: clipped.sourceUrl,
                     storageKey: clipped.storageKey,
-                    bytes: clipped.bytes || 0,
+                    bytes: clipped.bytes || clippedLocal.blob.size,
                     mimeType: clipped.mimeType || "video/mp4",
-                    width: clipped.width ?? node.frame.naturalWidth,
-                    height: clipped.height ?? node.frame.naturalHeight,
-                    durationMs: clipped.durationMs ?? (roundedEndMs - roundedStartMs),
+                    width: clipped.width ?? clippedLocal.width ?? node.frame.naturalWidth,
+                    height: clipped.height ?? clippedLocal.height ?? node.frame.naturalHeight,
+                    durationMs: clipped.durationMs ?? clippedLocal.durationMs,
                     objectStorage: clipped.objectStorage,
                 };
                 const size = fitNodeSize(
@@ -2785,6 +2917,7 @@ function CanvasWorkspacePage() {
                 setSelectionBox(null);
             },
             copy: copySelectedNodes,
+            arrange: () => arrangeCanvas(),
             paste: () => {
                 if (!pasteCopiedNodes()) void pasteSystemClipboard();
             },
@@ -2810,7 +2943,7 @@ function CanvasWorkspacePage() {
                 setPendingConnectionCreate(null);
             },
         }),
-        [copySelectedNodes, confirmDeleteConnection, confirmDeleteNodes, deselectCanvas, pasteCopiedNodes, pasteSystemClipboard, redoCanvas, selectedConnectionId, setConnecting, undoCanvas, translate.locale],
+        [arrangeCanvas, copySelectedNodes, confirmDeleteConnection, confirmDeleteNodes, deselectCanvas, pasteCopiedNodes, pasteSystemClipboard, redoCanvas, selectedConnectionId, setConnecting, undoCanvas, translate.locale],
     );
     useCanvasKeyboardShortcuts(keyboardHandlers);
 
@@ -2902,6 +3035,71 @@ function CanvasWorkspacePage() {
 
     const handleUpdateAssetCard = useCallback((nodeId: string, patch: Partial<CanvasAssetCardData>) => {
         setNodes((prev) => prev.map((node) => (node.id === nodeId && isAssetCardNode(node) ? updateAssetCardNodeData(node, patch) : node)));
+    }, []);
+
+    const handleUpdateScriptNode = useCallback((nodeId: string, patch: Partial<CanvasScriptContent>) => {
+        setNodes((prev) => prev.map((node) => (node.id === nodeId && isScriptNode(node) ? updateScriptNodeContent(node, patch) : node)));
+    }, []);
+
+    const handleUploadScriptRequest = useCallback((position: CanvasPoint) => {
+        scriptUploadPositionRef.current = position;
+        const input = scriptInputRef.current;
+        if (!input) return;
+        input.value = "";
+        input.click();
+    }, []);
+
+    const handleScriptInputChange = useCallback(async (event: ReactChangeEvent<HTMLInputElement>) => {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        if (!file) return;
+        const ext = file.name.includes(".") ? file.name.split(".").pop()?.toLowerCase() || "" : "";
+        if (!["doc", "docx", "txt", "md"].includes(ext)) {
+            message.warning(translate("canvas.scriptUnsupportedFormat"));
+            return;
+        }
+        const position = scriptUploadPositionRef.current || { x: -viewportRef.current.x / viewportRef.current.k + 120, y: -viewportRef.current.y / viewportRef.current.k + 120 };
+        const loadingKey = `script-upload-${Date.now()}`;
+        message.loading({ key: loadingKey, content: translate("canvas.parsingScript"), duration: 0 });
+        try {
+            const parsed = await parseCanvasScriptFile(file);
+            const nodeId = `script-${nanoid()}`;
+            const scriptNode = createScriptNode({
+                id: nodeId,
+                title: parsed.title || file.name.replace(/\.[^.]+$/, ""),
+                position,
+                content: {
+                    createdDate: parsed.createdDate,
+                    fileName: parsed.fileName,
+                    sourceFormat: parsed.sourceFormat,
+                    markdown: parsed.markdown,
+                    sections: parsed.sections,
+                    episodes: parsed.episodes,
+                    assets: parsed.assets,
+                    activeSectionId: parsed.sections[0]?.id,
+                },
+            });
+            setNodes((prev) => {
+                const safePosition = findNonOverlappingCanvasNodePosition(prev, position, scriptNode.frame.width, scriptNode.frame.height);
+                return [...prev, updateCanvasNodeFrame(scriptNode, { position: safePosition })];
+            });
+            setSelectedNodeIds(new Set([nodeId]));
+            message.success({ key: loadingKey, content: translate("canvas.scriptUploadSuccess", { value0: scriptNode.title }) });
+        } catch (error) {
+            message.error({ key: loadingKey, content: error instanceof Error ? error.message : translate("canvas.scriptParseFailed") });
+        }
+    }, [message, translate]);
+
+    const downloadScriptNode = useCallback((node: CanvasScriptNode) => {
+        const blob = new Blob([node.content.markdown || ""], { type: "text/markdown;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = `${(node.title || "script").replace(/[\\/:*?"<>|]/g, "_")}.md`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(url);
     }, []);
 
     const handleBackgroundColorChange = useCallback((node: CanvasBackgroundNode, color: string) => {
@@ -3608,7 +3806,17 @@ function CanvasWorkspacePage() {
     const downloadNodeImage = useCallback(
         (node: CanvasDomainNode) => {
             if (isAudioNode(node) && node.content.source) {
-                void downloadMedia({ storageKey: node.content.storageKey, url: node.content.source }, `${node.title.replace(/\.(mp3|wav)$/i, "")}.${node.content.mimeType?.includes("wav") ? "wav" : "mp3"}`).catch((error) =>
+                const baseName = (node.title || translate("canvas.audio")).replace(/\.(mp3|wav)$/i, "");
+                if (isAudioNodeTrimmed(node.content)) {
+                    const range = audioNodeTrimRange(node.content);
+                    void (async () => {
+                        const sourceBlob = await resolveMediaBlob({ storageKey: node.content.storageKey, url: node.content.source });
+                        const clipped = await clipAudioBlobInBrowser(sourceBlob, range.startMs, range.endMs);
+                        saveAs(clipped.blob, `${baseName}.wav`);
+                    })().catch((error) => message.error(error instanceof Error ? error.message : translate("canvas.failedToDownloadAudio")));
+                    return;
+                }
+                void downloadMedia({ storageKey: node.content.storageKey, url: node.content.source }, `${baseName}.${node.content.mimeType?.includes("wav") ? "wav" : "mp3"}`).catch((error) =>
                     message.error(error instanceof Error ? error.message : translate("canvas.failedToDownloadAudio")),
                 );
                 return;
@@ -3618,7 +3826,7 @@ function CanvasWorkspacePage() {
             const extension = isVideo ? node.content.mimeType?.split("/")[1] || "mp4" : node.content.mimeType?.split("/")[1] || imageExtension(node.content.source);
             saveAs(node.content.source, createMediaDownloadFileName(isVideo ? "video" : "img", extension));
         },
-        [message],
+        [message, translate],
     );
 
     const uploadNodeObjectStorage = useCallback(
@@ -3687,7 +3895,7 @@ function CanvasWorkspacePage() {
                 if (!node.content.source) return message.error(translate("canvas.noAudioToSave"));
                 const title = node.title.trim() || node.content.prompt?.trim().slice(0, 24) || translate("canvas.canvasAudio");
                 const range = audioNodeTrimRange(node.content);
-                const isTrimmed = range.originalDurationMs > 0 && range.durationMs > 0 && (range.startMs > 0 || range.endMs < range.originalDurationMs);
+                const isTrimmed = isAudioNodeTrimmed(node.content);
                 if (isTrimmed) {
                     if (!node.content.storageKey) {
                         message.error(translate("canvas.failedToSaveAudioAsset"));
@@ -3695,18 +3903,20 @@ function CanvasWorkspacePage() {
                     }
                     const hideLoading = message.loading(translate("canvas.clippingAudioForAsset"), 0);
                     try {
-                        const clipped = await clipAudioMedia({
-                            storageKey: node.content.storageKey,
-                            trimStartMs: range.startMs,
-                            trimEndMs: range.endMs,
-                        });
+                        const sourceBlob = await getMediaBlob(node.content.storageKey);
+                        if (!sourceBlob || sourceBlob.size === 0) {
+                            throw new Error(translate("canvas.failedToSaveAudioAsset"));
+                        }
+                        const clippedLocal = await clipAudioBlobInBrowser(sourceBlob, range.startMs, range.endMs);
+                        const clipped = await uploadServerMedia(
+                            clippedLocal.blob,
+                            { kind: "audio", mimeType: clippedLocal.mimeType, durationMs: clippedLocal.durationMs },
+                            `audio-clip-${range.startMs}-${range.endMs}.wav`,
+                        );
                         let waveformPeaks = sliceWaveformPeaks(node.content.waveformPeaks, range.startMs, range.endMs, range.originalDurationMs);
                         try {
-                            const clippedBlob = await getMediaBlob(clipped.storageKey);
-                            if (clippedBlob) {
-                                const metadata = await readAudioMetadata(clippedBlob);
-                                if (metadata.waveformPeaks.length) waveformPeaks = metadata.waveformPeaks;
-                            }
+                            const metadata = await readAudioMetadata(clippedLocal.blob);
+                            if (metadata.waveformPeaks.length) waveformPeaks = metadata.waveformPeaks;
                         } catch {
                             // 浏览器解码失败时保留按裁剪区间切分出的波形预览。
                         }
@@ -4556,7 +4766,7 @@ function CanvasWorkspacePage() {
                                 text: settledText,
                                 ...(capturedTrace ? { trace: capturedTrace } : {}),
                                 ...(capturedTimeline
-                                    ? { timeline: [...(item.timeline || []), ...capturedTimeline] }
+                                    ? { timeline: mergeTimelineItems(item.timeline, capturedTimeline) }
                                     : {}),
                                 ...(action?.type === "choice" && action.options?.length
                                     ? { action: { type: action.type, options: action.options } }
@@ -4587,7 +4797,7 @@ function CanvasWorkspacePage() {
                                       ...item,
                                       ...(capturedTrace ? { trace: capturedTrace } : {}),
                                       ...(capturedTimeline
-                                          ? { timeline: [...(item.timeline || []), ...capturedTimeline] }
+                                          ? { timeline: mergeTimelineItems(item.timeline, capturedTimeline) }
                                           : {}),
                                       ...(tokenUsage ? { tokenUsage } : {}),
                                   }
@@ -4599,6 +4809,9 @@ function CanvasWorkspacePage() {
             }
         },
         onCanceled: () => {
+            const preservedQuestions = liveTimelineRef.current.filter(
+                (item) => item.kind === "ask-user" && item.status !== "waiting_user",
+            );
             resetLiveTimeline();
             resetThinkings();
             activeAgentStepsRef.current = [];
@@ -4607,8 +4820,33 @@ function CanvasWorkspacePage() {
             setQuestionSubmitting(false);
             resetTextStream(false);
             agentTaskCreatedNodeIdsRef.current = [];
+            agentTaskPreservedNodeIdsRef.current = [];
             const sessionId = activeAgentSessionIdRef.current;
-            if (sessionId) terminateActivePlan(sessionId, "canceled");
+            if (sessionId) {
+                if (preservedQuestions.length > 0) {
+                    const targetId = activeAgentAssistantMessageIdRef.current || nanoid();
+                    updateAssistantSession(sessionId, (session) => {
+                        const exists = session.messages.some((item) => item.id === targetId);
+                        const nextMessages = exists
+                            ? session.messages.map((item) =>
+                                  item.id === targetId
+                                      ? { ...item, timeline: mergeTimelineItems(item.timeline, preservedQuestions) }
+                                      : item,
+                              )
+                            : [
+                                  ...session.messages,
+                                  {
+                                      id: targetId,
+                                      role: "assistant" as const,
+                                      text: "",
+                                      timeline: preservedQuestions,
+                                  },
+                              ];
+                        return { ...session, messages: nextMessages, updatedAt: new Date().toISOString() };
+                    });
+                }
+                terminateActivePlan(sessionId, "canceled");
+            }
             activePlanMessageIdRef.current = null;
             activeAgentAssistantMessageIdRef.current = null;
             setAgentRunning(false);
@@ -4701,6 +4939,7 @@ function CanvasWorkspacePage() {
             resetThinkings();
             setQuestionSubmitting(false);
             agentTaskCreatedNodeIdsRef.current = [];
+            agentTaskPreservedNodeIdsRef.current = [];
             const sessionId = activeAgentSessionIdRef.current;
             const messageId = activeAgentAssistantMessageIdRef.current;
             resetTextStream(false);
@@ -4877,6 +5116,10 @@ function CanvasWorkspacePage() {
                 if (serverTimeline.length > 0 && !hasLocalTimeline && liveTimelineRef.current.length === 0) {
                     const lastAssistantIdx = activeSession.messages.map((m) => m.role).lastIndexOf("assistant");
                     if (lastAssistantIdx >= 0) {
+                        const partitioned = partitionTimelineByAssistantMessage(serverTimeline);
+                        const matchedByMessageId = activeSession.messages.some(
+                            (msg) => msg.role === "assistant" && (partitioned.byMessageId.get(msg.id)?.length || 0) > 0,
+                        );
                         const restored = serverTimeline.filter((item) => item.kind !== "text");
                         const lastTextUsage = [...serverTimeline].reverse().find((item) => item.kind === "text")?.data?.tokenUsage as TokenUsageSummary | undefined;
                         if (restored.length > 0 || lastTextUsage) {
@@ -4885,15 +5128,28 @@ function CanvasWorkspacePage() {
                                     session.id === activeChatId
                                         ? {
                                               ...session,
-                                              messages: session.messages.map((msg, idx) =>
-                                                  idx === lastAssistantIdx
+                                              messages: session.messages.map((msg, idx) => {
+                                                  if (matchedByMessageId) {
+                                                      const bound = partitioned.byMessageId.get(msg.id) || [];
+                                                      const nextItems =
+                                                          idx === lastAssistantIdx && partitioned.trailing.length > 0
+                                                              ? mergeTimelineItems(bound, partitioned.trailing)
+                                                              : bound;
+                                                      if (!nextItems.length && idx !== lastAssistantIdx) return msg;
+                                                      return {
+                                                          ...msg,
+                                                          ...(nextItems.length > 0 ? { timeline: nextItems } : {}),
+                                                          ...(idx === lastAssistantIdx && lastTextUsage && !msg.tokenUsage ? { tokenUsage: lastTextUsage } : {}),
+                                                      };
+                                                  }
+                                                  return idx === lastAssistantIdx
                                                       ? {
                                                             ...msg,
                                                             ...(restored.length > 0 ? { timeline: restored } : {}),
                                                             ...(lastTextUsage && !msg.tokenUsage ? { tokenUsage: lastTextUsage } : {}),
                                                         }
-                                                      : msg,
-                                              ),
+                                                      : msg;
+                                              }),
                                           }
                                         : session,
                                 ),
@@ -4906,20 +5162,34 @@ function CanvasWorkspacePage() {
                     }
                 } else if (serverTimeline.length > 0 && hasLocalTimeline) {
                     const serverById = new Map(serverTimeline.map((item) => [item.id, item]));
+                    const serverAskByCallId = new Map(
+                        serverTimeline
+                            .filter((item) => item.kind === "ask-user")
+                            .map((item) => [readAskUserCallId(item), item]),
+                    );
                     const findServerCounterpart = (item: (typeof serverTimeline)[number]) =>
                         serverById.get(item.id)
-                        || (item.kind === "ask-user" && item.id.startsWith("ask-")
-                            ? serverById.get(item.id.slice(4))
-                            : undefined);
+                        || (item.kind === "ask-user" ? serverAskByCallId.get(readAskUserCallId(item)) : undefined);
+                    const askNeedsSync = (
+                        local: (typeof serverTimeline)[number],
+                        remote: (typeof serverTimeline)[number],
+                    ) =>
+                        local.kind === "ask-user"
+                        && ((
+                            !Array.isArray(local.data?.questions)
+                            && Array.isArray(remote.data?.questions)
+                        ) || (
+                            typeof local.data?.answeredAt !== "number"
+                            && typeof remote.data?.answeredAt === "number"
+                        ) || (
+                            local.status === "waiting_user" && remote.status !== "waiting_user"
+                        ));
                     const needsSync = activeSession.messages.some((msg) =>
                         (msg.timeline || []).some((t) => {
                             const remote = findServerCounterpart(t);
                             if (!remote) return false;
                             if (t.kind === "tool-batch" && t.status === "running" && remote.status !== "running") return true;
-                            if (t.kind === "ask-user" && !Array.isArray(t.data?.questions) && Array.isArray(remote.data?.questions)) {
-                                return true;
-                            }
-                            return false;
+                            return askNeedsSync(t, remote);
                         }),
                     );
                     if (needsSync) {
@@ -4935,13 +5205,15 @@ function CanvasWorkspacePage() {
                                                         timeline: msg.timeline.map((t) => {
                                                             const remote = findServerCounterpart(t);
                                                             if (!remote) return t;
-                                                            if (t.kind === "ask-user" && !Array.isArray(t.data?.questions) && Array.isArray(remote.data?.questions)) {
+                                                            if (askNeedsSync(t, remote)) {
                                                                 return {
                                                                     ...t,
+                                                                    status: remote.status !== "waiting_user" ? remote.status : t.status,
                                                                     data: {
                                                                         ...remote.data,
                                                                         ...(t.data || {}),
-                                                                        questions: remote.data.questions,
+                                                                        ...(Array.isArray(remote.data?.questions) ? { questions: remote.data.questions } : {}),
+                                                                        ...(typeof remote.data?.answeredAt === "number" ? { answeredAt: remote.data.answeredAt } : {}),
                                                                     },
                                                                 };
                                                             }
@@ -5131,6 +5403,7 @@ function CanvasWorkspacePage() {
 
             try {
                 agentTaskCreatedNodeIdsRef.current = [];
+                agentTaskPreservedNodeIdsRef.current = [];
                 const reconciledVideo = reconcileVideoSettingsForModel(canvasEffectiveConfig, resolvedCanvasVideoModel);
                 const effectiveVideoMode = reconciledVideo.videoGenerationMode || config.videoGenerationMode;
                 const effectiveVideoResolution = reconciledVideo.vquality || config.vquality || "720p";
@@ -5272,20 +5545,8 @@ function CanvasWorkspacePage() {
                     skillId: workflowSelected ? String(workflowSelected.id) : undefined,
                     skillIds: selectedAgentSkills.map((item) => String(item.id)),
                 });
-                upsertLiveTimelineItem(`ask-${currentQuestion.callId}`, (existing) => ({
-                    id: `ask-${currentQuestion.callId}`,
-                    kind: "ask-user",
-                    status: skipped ? "skipped" : "answered",
-                    title: "已确认决策",
-                    data: {
-                        ...(existing?.data || {}),
-                        callId: currentQuestion.callId,
-                        questions: currentQuestion.questions,
-                        skipped,
-                        answers,
-                    },
-                    createdAt: existing?.createdAt ?? Date.now(),
-                }));
+                const answeredItem = buildAnsweredAskUserTimelineItem(currentQuestion, answers, skipped, Date.now());
+                upsertLiveTimelineItem(answeredItem.id, () => answeredItem);
                 setPendingQuestion(null);
                 setAgentQueued(true);
             } catch (error) {
@@ -5362,6 +5623,7 @@ function CanvasWorkspacePage() {
             }
             try {
                 agentTaskCreatedNodeIdsRef.current = [];
+                agentTaskPreservedNodeIdsRef.current = [];
                 const submitted = await sendAgentMessage(
                     effectivePrompt,
                     [],
@@ -6558,15 +6820,14 @@ function CanvasWorkspacePage() {
                 return;
             }
             compositionSubmittingNodeIdsRef.current.add(node.id);
+            const taskId = `browser-compose:${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+            const controller = new AbortController();
+            compositionPollControllersRef.current.set(taskId, controller);
+            const resultId = `video-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
             try {
                 const sourceStorageKeys = currentNode.composition.inputVideoNodeIds.map((inputNodeId) => videoById.get(inputNodeId)?.content.storageKey || "");
-                const task = await composeVideo(sourceStorageKeys);
                 const latestNode = nodesRef.current.find((item): item is CanvasVideoCompositionNode => item.id === currentNode.id && isVideoCompositionNode(item));
-                if (!latestNode) {
-                    void cancelCompositionTask(task.id).catch(() => undefined);
-                    return;
-                }
-                const resultId = `video-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                if (!latestNode) return;
                 const resultTemplate = getCanvasNodeTemplate("video");
                 const resultPosition = findNonOverlappingCanvasNodePosition(
                     nodesRef.current,
@@ -6582,7 +6843,7 @@ function CanvasWorkspacePage() {
                     y: resultPosition.y + resultTemplate.height / 2,
                 };
                 const resultNode = {
-                    ...createCanvasNode("video", resultCenter, { status: NODE_STATUS_LOADING, taskId: task.id, progress: task.progress, size: "" }),
+                    ...createCanvasNode("video", resultCenter, { status: NODE_STATUS_LOADING, taskId, progress: 5, size: "" }),
                     id: resultId,
                     title: translate("canvas.composeVideo"),
                 };
@@ -6591,7 +6852,7 @@ function CanvasWorkspacePage() {
                         item.id === latestNode.id && isVideoCompositionNode(item)
                             ? {
                                   ...item,
-                                  execution: { phase: "running" as const, taskId: task.id, progress: task.progress, startedAt: task.startedAt },
+                                  execution: { phase: "running" as const, taskId, progress: 5, startedAt: new Date().toISOString() },
                                   composition: { ...item.composition, resultVideoNodeId: resultId },
                               }
                             : item,
@@ -6602,21 +6863,117 @@ function CanvasWorkspacePage() {
                 setSelectedNodeIds(new Set([resultId]));
                 setSelectedConnectionId(null);
                 requestFocusNodes([latestNode.id, resultId]);
-                monitorVideoCompositionTask(latestNode.id, resultId, task.id);
+
+                const sourceBlobs: Blob[] = [];
+                for (let i = 0; i < sourceStorageKeys.length; i += 1) {
+                    controller.signal.throwIfAborted();
+                    const blob = await downloadServerMedia(sourceStorageKeys[i]);
+                    if (!blob || blob.size === 0) throw new Error(`下载第 ${i + 1} 段视频失败`);
+                    sourceBlobs.push(blob);
+                }
+                const composed = await composeVideosInBrowser(sourceBlobs, {
+                    signal: controller.signal,
+                    onProgress: (p) => {
+                        const progress = Math.min(90, Math.max(10, p.percent));
+                        setNodes((currentNodes) =>
+                            applyVideoCompositionTaskToNodes(currentNodes, latestNode.id, resultId, {
+                                id: taskId,
+                                status: "running",
+                                progress,
+                                sourceStorageKeys,
+                                resultData: {},
+                            }),
+                        );
+                    },
+                });
+                controller.signal.throwIfAborted();
+                let coverStorageKey: string | undefined;
+                if (composed.cover) {
+                    const uploadedCover = await uploadServerMedia(
+                        composed.cover.blob,
+                        { kind: "image", mimeType: "image/jpeg", width: composed.cover.width, height: composed.cover.height },
+                        `compose-cover-${Date.now()}.jpg`,
+                    ).catch(() => null);
+                    coverStorageKey = uploadedCover?.storageKey;
+                }
+                const uploaded = await uploadServerMedia(
+                    composed.blob,
+                    {
+                        kind: "video",
+                        mimeType: "video/mp4",
+                        width: composed.width,
+                        height: composed.height,
+                        durationMs: composed.durationMs,
+                        ...(coverStorageKey ? { metadata: { coverStorageKey } } : {}),
+                    },
+                    `canvas-video-composition-${Date.now()}.mp4`,
+                );
+                setNodes((currentNodes) =>
+                    applyVideoCompositionTaskToNodes(currentNodes, latestNode.id, resultId, {
+                        id: taskId,
+                        status: "succeeded",
+                        progress: 100,
+                        sourceStorageKeys,
+                        resultData: {
+                            url: uploaded.url,
+                            sourceUrl: uploaded.sourceUrl,
+                            storageKey: uploaded.storageKey,
+                            bytes: uploaded.bytes || composed.blob.size,
+                            mimeType: uploaded.mimeType || "video/mp4",
+                            width: uploaded.width ?? composed.width,
+                            height: uploaded.height ?? composed.height,
+                            durationMs: uploaded.durationMs ?? composed.durationMs,
+                            objectStorage: uploaded.objectStorage,
+                        },
+                        completedAt: new Date().toISOString(),
+                    }),
+                );
             } catch (error) {
+                if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
                 const errorMessage = error instanceof Error ? error.message : translate("canvas.failedToCreateVideoComposition");
                 message.error(errorMessage);
-                setNodes((currentNodes) => currentNodes.map((item) => (item.id === node.id && isVideoCompositionNode(item) ? { ...item, execution: { phase: "failed", errorMessage } } : item)));
+                setNodes((currentNodes) => markVideoCompositionTaskFailed(currentNodes, node.id, resultId, errorMessage, taskId));
             } finally {
+                if (compositionPollControllersRef.current.get(taskId) === controller) {
+                    compositionPollControllersRef.current.delete(taskId);
+                }
                 compositionSubmittingNodeIdsRef.current.delete(node.id);
             }
         },
-        [message, monitorVideoCompositionTask, requestFocusNodes],
+        [message, requestFocusNodes],
     );
 
     const assistantOpen = assistantMounted;
     const openAgent = () => setAssistantMounted(true);
     const closeAgent = () => setAssistantMounted(false);
+
+    const handleScriptQuickAction = useCallback((node: CanvasDomainNode, action: CanvasScriptQuickAction) => {
+        const contentText = isScriptNode(node) ? node.content.markdown : isTextNode(node) ? node.content.text : "";
+        const ref: CanvasAssistantReference = {
+            id: node.id,
+            type: node.kind,
+            title: node.title || translate(isScriptNode(node) ? "canvas.scriptNode" : "canvas.text_dd8186"),
+            text: contentText,
+        };
+        const titleLabel = ref.title;
+        let displayText = "";
+        let agentText = "";
+        if (action === "omnipotent") {
+            displayText = `全能创作：${titleLabel}`;
+            agentText = `请对引用节点 [${node.id}]《${titleLabel}》执行「全能创作」流程：先调用 canvas_parse_script_structure 检查分集与资产结构；若有多集则先通过 ask_user_questions 请我选择目标集数/画幅/画风，否则直接调用 canvas_run_omnipotent_script_creation 在画布创建分集、场次、分镜规划、去重资产图片节点（待生成）与分镜视频节点（写入最终提示词、待生成）并完成连线，铺完后请我确认是否批量生成缺失资产图。`;
+        } else if (action === "character") {
+            displayText = `生成角色图：${titleLabel}`;
+            agentText = `请从引用节点 [${node.id}]《${titleLabel}》中抽取全部角色设定，先调用 canvas_prepare_script_asset_nodes（asset_kinds: ["character"]）在画布创建预填设定提示词的待生图角色图片节点并连线，然后通过 ask_user_questions 请我确认图片模型、画幅尺寸与是否立即批量生成。`;
+        } else if (action === "scene") {
+            displayText = `生成场景图：${titleLabel}`;
+            agentText = `请从引用节点 [${node.id}]《${titleLabel}》中抽取全部场景设定，先调用 canvas_prepare_script_asset_nodes（asset_kinds: ["scene"]）在画布创建预填设定提示词的待生图场景图片节点并连线，然后通过 ask_user_questions 请我确认图片模型、画幅尺寸与是否立即批量生成。`;
+        } else {
+            displayText = `生成道具图：${titleLabel}`;
+            agentText = `请从引用节点 [${node.id}]《${titleLabel}》中抽取全部关键道具设定，先调用 canvas_prepare_script_asset_nodes（asset_kinds: ["prop"]）在画布创建预填设定提示词的待生图道具图片节点并连线，然后通过 ask_user_questions 请我确认图片模型、画幅尺寸与是否立即批量生成。`;
+        }
+        setAssistantMounted(true);
+        void dispatchCanvasAgentPrompt(displayText, [ref], [], [], agentText);
+    }, [dispatchCanvasAgentPrompt, translate]);
     const openNavigationPanel = () => setNavigationPanelState("expanded");
 
     // Phase 2-3: 转换为 React Flow 格式
@@ -6962,6 +7319,8 @@ function CanvasWorkspacePage() {
             onOpenStoryboard: (node) => setStoryboardWorkspaceNodeId(node.id),
             onOpenDirectorDesk: (node) => setDirectorDeskWorkspaceNodeId(node.id),
             onOpenAssetCard: (node) => setOpenedAssetCardNodeId(node.id),
+            onOpenScriptEditor: (node) => setEditingScriptNodeId(node.id),
+            onUpdateScriptNode: handleUpdateScriptNode,
             onPickAssetForCard: openPickerForAssetCard,
             onUpdateAssetCard: handleUpdateAssetCard,
             onStoryboardInstructionChange: handleStoryboardInstructionChange,
@@ -7027,6 +7386,7 @@ function CanvasWorkspacePage() {
             handleNodeContentChange,
             handleNodeTitleChange,
             handleUpdateAssetCard,
+            handleUpdateScriptNode,
             openPickerForAssetCard,
             handleRetryNode,
             handleStoryboardInstructionChange,
@@ -7067,10 +7427,10 @@ function CanvasWorkspacePage() {
             focusAnimationRef.current = null;
             focusFrameRef.current = null;
         }
-        setViewport((current) => {
-            if (current.x === next.x && current.y === next.y && current.k === next.zoom) return current;
-            return { x: next.x, y: next.y, k: next.zoom };
-        });
+        const current = viewportRef.current;
+        if (current.x === next.x && current.y === next.y && current.k === next.zoom) return;
+        viewportRef.current = { x: next.x, y: next.y, k: next.zoom };
+        setViewport({ x: next.x, y: next.y, k: next.zoom });
         setContextMenu(null);
     }, []);
     const getReactFlowConnectionHandle = useCallback((params: OnConnectStartParams): ConnectionHandle | null => {
@@ -7130,6 +7490,15 @@ function CanvasWorkspacePage() {
         setDialogNodeId(null);
         setContextMenu(null);
     }, []);
+    const handleEdgeContextMenu = useCallback((event: ReactMouseEvent, edgeId: string) => {
+        setSelectedNodeIds(new Set());
+        setSelectedConnectionId(edgeId);
+        setEdgeDeletePopover(null);
+        setPendingConnectionCreate(null);
+        setDialogNodeId(null);
+        setContextMenu({ type: "connection", x: event.clientX, y: event.clientY, connectionId: edgeId });
+    }, []);
+    const handleCloseContextMenu = useCallback(() => setContextMenu(null), []);
     const handlePaneClick = useCallback(() => {
         setSelectedBackgroundLabel(null);
         setSelectedNodeIds(new Set());
@@ -7265,6 +7634,7 @@ function CanvasWorkspacePage() {
                         onNodeContextMenu={handleNodeContextMenu}
                         onSelectionContextMenu={handleSelectionContextMenu}
                         onEdgeClick={handleEdgeClick}
+                        onEdgeContextMenu={handleEdgeContextMenu}
                         onPaneClick={handlePaneClick}
                         onPaneContextMenu={handlePaneContextMenu}
                     />
@@ -7390,6 +7760,8 @@ function CanvasWorkspacePage() {
                             isRunning={runningNodeId === promptPanelNode.id || (repaintSubmitting && promptPanelNode.id === repaintImageNode?.id)}
                             isPromptGenerating={promptGeneratingNodeId === promptPanelNode.id}
                             mentionReferences={mentionReferencesByNodeId.get(promptPanelNode.id) || []}
+                            pendingReferences={promptPanelPendingReferences}
+                            onFocusReferenceNode={handleNavigationNodeLocate}
                             onPromptChange={handleNodePromptChange}
                             onConfigChange={handleConfigNodeChange}
                             onGenerate={(nodeId, mode, prompt, styleIds, styleSnapshots) => {
@@ -7500,6 +7872,9 @@ function CanvasWorkspacePage() {
                         setToolbarNodeId(null);
                     }}
                     onOpenAssetCard={(node) => setOpenedAssetCardNodeId(node.id)}
+                    onScriptQuickAction={handleScriptQuickAction}
+                    onOpenScriptEditor={(node) => setEditingScriptNodeId(node.id)}
+                    onDownloadScript={downloadScriptNode}
                     onUpscaleVideo={(node) => createVideoProcessingNode(node, "video-upscale")}
                     motionCapture={captureModel && capturePrice != null && captureBilling?.motionCaptureBillingUnit && toolbarNode ? {
                         title: captureBilling.motionCaptureBillingUnit === "second" && !captureSeconds
@@ -7515,6 +7890,8 @@ function CanvasWorkspacePage() {
                     selectedCount={selectedNodeIds.size}
                     canUndo={historyState.canUndo}
                     canRedo={historyState.canRedo}
+                    canArrange={nodes.length >= 2}
+                    onArrange={() => arrangeCanvas()}
                     onAddImage={() => createNode("image")}
                     onAddAudio={() => createNode("audio")}
                     onAddVideo={() => createNode("video")}
@@ -7554,10 +7931,12 @@ function CanvasWorkspacePage() {
                 <CanvasWorkspaceOverlays
                     contextMenu={contextMenu}
                     imageInputRef={imageInputRef}
+                    scriptInputRef={scriptInputRef}
                     infoNode={infoNode}
                     cropNode={cropNode}
                     cropLoading={Boolean(cropNodeId && croppingNodeId === cropNodeId)}
                     audioTrimNode={audioTrimNodeId ? nodes.find((node) => node.id === audioTrimNodeId) || null : null}
+                    audioTrimLoading={Boolean(audioTrimNodeId && audioTrimmingNodeId === audioTrimNodeId)}
                     videoTrimNode={videoTrimNodeId ? nodes.find((node) => node.id === videoTrimNodeId) || null : null}
                     videoTrimLoading={Boolean(videoTrimNodeId && videoTrimmingNodeId === videoTrimNodeId)}
                     splitNode={splitNode}
@@ -7568,7 +7947,7 @@ function CanvasWorkspacePage() {
                     assetPickerDefaultTab={assetPickerDefaultTab}
                     canvasAssetPickerOpen={canvasAssetPickerOpen}
                     canvasAssets={navigationAssets.filter((asset): asset is Extract<CanvasNavigationAsset, { source: "storyboard" }> => asset.source === "storyboard" && Boolean(asset.asset.image?.source))}
-                    onCloseContextMenu={() => setContextMenu(null)}
+                    onCloseContextMenu={handleCloseContextMenu}
                     onCreateNode={createNode}
                     onCreateAssetCard={createAssetCard}
                     onCreateFirstLastFrameVideoTemplate={createFirstLastFrameVideoTemplateNodes}
@@ -7583,14 +7962,19 @@ function CanvasWorkspacePage() {
                     onAddBackgroundLabel={addBackgroundLabel}
                     onDeleteConnection={confirmDeleteConnection}
                     onImageInputChange={handleImageInputChange}
+                    onScriptInputChange={(event) => void handleScriptInputChange(event)}
                     onUpload={(position) => handleUploadRequest(undefined, position)}
+                    onUploadScript={handleUploadScriptRequest}
+                    onArrange={arrangeCanvas}
                     onCloseInfo={() => setInfoNodeId(null)}
                     onCloseCrop={() => {
                         if (!croppingNodeId) setCropNodeId(null);
                     }}
                     onCrop={(node, crop) => void cropImageNode(node, crop)}
-                    onCloseAudioTrim={() => setAudioTrimNodeId(null)}
-                    onAudioTrim={(node, startMs, endMs) => trimAudioNode(node, startMs, endMs)}
+                    onCloseAudioTrim={() => {
+                        if (!audioTrimmingNodeId) setAudioTrimNodeId(null);
+                    }}
+                    onAudioTrim={(node, startMs, endMs) => void trimAudioNode(node, startMs, endMs)}
                     onCloseVideoTrim={() => {
                         if (!videoTrimmingNodeId) setVideoTrimNodeId(null);
                     }}
@@ -7686,6 +8070,13 @@ function CanvasWorkspacePage() {
                 onClose={() => setStoryboardVideoGenerationNodeId(null)}
                 onGenerate={(nodeId, shotIds, model, settings) => void handleGenerateStoryboardVideos(nodeId, shotIds, model, settings)}
                 onMissingVideoModelConfig={() => showMissingAiConfig("video")}
+            />
+            <CanvasScriptEditorModal
+                open={Boolean(editingScriptNode)}
+                node={editingScriptNode}
+                onClose={() => setEditingScriptNodeId(null)}
+                onUpdate={handleUpdateScriptNode}
+                onDownload={downloadScriptNode}
             />
             {assistantMounted ? (
                 <CanvasChatPanel
@@ -8210,7 +8601,7 @@ async function hydrateCanvasNode(node: CanvasDomainNode): Promise<CanvasDomainNo
         );
         return updateStoryboardNodeData(node, { assets });
     }
-    if (isVideoCompositionNode(node) || isDirectorDeskNode(node) || isBackgroundNode(node)) return node;
+    if (isVideoCompositionNode(node) || isDirectorDeskNode(node) || isBackgroundNode(node) || isScriptNode(node)) return node;
     if (isAssetCardNode(node)) {
         const cover = node.assetCard.cover;
         if (!cover?.storageKey) return node;

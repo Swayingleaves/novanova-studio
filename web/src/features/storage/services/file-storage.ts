@@ -2,6 +2,7 @@
 
 import { nanoid } from "nanoid";
 
+import { captureVideoFirstFrameJpeg } from "@/features/media/browser-media";
 import { downloadServerMedia, getServerMediaInfo, registerRemoteMedia, uploadServerMedia } from "@/services/api/server";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
 import { mergeMediaStorageInfo } from "./media-storage-info";
@@ -33,9 +34,22 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file", opt
         return { url: media.url || input, sourceUrl: media.sourceUrl || input, storageKey: media.storageKey, bytes: media.bytes || 0, mimeType: media.mimeType || options.mimeType || "application/octet-stream", width: media.width, height: media.height, durationMs: media.durationMs, objectStorage: media.objectStorage };
     }
     const blob = typeof input === "string" ? await (await fetch(input)).blob() : input;
+    const isVideo = blob.type.startsWith("video/") || prefix === "video";
     const localUrl = URL.createObjectURL(blob);
-    const meta: Partial<{ width: number; height: number; durationMs: number }> = blob.type.startsWith("video/") ? await readVideoMeta(localUrl) : {};
+    const meta: Partial<{ width: number; height: number; durationMs: number }> = isVideo ? await readVideoMeta(localUrl) : {};
     URL.revokeObjectURL(localUrl);
+    let coverStorageKey: string | undefined;
+    if (isVideo) {
+        const cover = await captureVideoFirstFrameJpeg(blob);
+        if (cover) {
+            const uploadedCover = await uploadServerMedia(
+                cover.blob,
+                { kind: "image", mimeType: "image/jpeg", width: cover.width, height: cover.height },
+                `video-cover-${nanoid(8)}.jpg`,
+            ).catch(() => null);
+            coverStorageKey = uploadedCover?.storageKey;
+        }
+    }
     const storageKey = `${prefix}:${nanoid()}`;
     const media = await uploadServerMedia(
         blob,
@@ -45,6 +59,7 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file", opt
             mimeType: options.mimeType || blob.type || "application/octet-stream",
             ...meta,
             ...(options.durationMs === undefined ? {} : { durationMs: options.durationMs }),
+            ...(coverStorageKey ? { metadata: { coverStorageKey } } : {}),
         },
         input instanceof File ? input.name : `${prefix}.bin`,
     );

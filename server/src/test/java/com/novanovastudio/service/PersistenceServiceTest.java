@@ -123,6 +123,24 @@ class PersistenceServiceTest {
         org.mockito.Mockito.lenient().when(modelTaskExecutionDispatcher.refresh(org.mockito.ArgumentMatchers.anyString())).thenReturn(Mono.empty());
     }
 
+    /** 视频已经关联封面时重复请求应复用旧封面，不能再上传对象。 */
+    @Test
+    void shouldKeepExistingVideoCoverWhenSavingAgain() {
+        PersistenceRecords.MediaFileRecord video = new PersistenceRecords.MediaFileRecord();
+        video.setStorageKey("video:1");
+        video.setKind("video");
+        video.setObjectStorageConfigId("storage-1");
+        video.setObjectStorageKey("object-video-1");
+        video.setMetadata("{\"coverObjectKey\":\"object-cover-existing\"}");
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(1L));
+        when(repository.getMedia(1L, "video:1")).thenReturn(Mono.just(video));
+
+        Boolean saved = service.saveVideoCover("video:1", null).block();
+
+        Assertions.assertFalse(saved);
+        verify(repository, org.mockito.Mockito.never()).getPlatformObjectStorage(org.mockito.ArgumentMatchers.anyString());
+    }
+
     /**
      * 团队默认模型保存后重新查询应保留选择，模拟页面切换和再次进入。
      * @param modelType 图片、视频或文本模型类型
@@ -1525,6 +1543,38 @@ class PersistenceServiceTest {
         Assertions.assertEquals(mappings, updated.imageSizeMappings());
         Assertions.assertFalse(enabled.getConvertImageSizeToPixels());
         Assertions.assertFalse(service.listModelConfigs().block().getFirst().convertImageSizeToPixels());
+    }
+
+    /** Evolink quality 直接作为分辨率开关默认关闭，可随创建和更新持久化。 */
+    @Test
+    void shouldRoundTripEvolinkQualityAsResolution() {
+        PersistenceRecords.UserAiChannelRecord channel = new PersistenceRecords.UserAiChannelRecord();
+        channel.setModels("[\"gemini-nano-banana-3\"]");
+        when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
+        when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
+
+        PersistenceDtos.ModelConfig defaultCreated = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+                "channel-1", "gemini-nano-banana-3", "image", List.of(), 0, java.math.BigDecimal.ZERO, false, "high")).block();
+        Assertions.assertFalse(defaultCreated.evolinkQualityAsResolution());
+
+        PersistenceDtos.CreateModelConfigRequest request = new PersistenceDtos.CreateModelConfigRequest(
+                "channel-1", "gemini-nano-banana-3", "image", List.of(), 0, java.math.BigDecimal.ZERO, false, "high",
+                "generation", 1, new JSONObject(), null, null, null, false, null, false, null, null, true, null, null, null, true);
+        PersistenceDtos.ModelConfig created = service.createModelConfig(
+                JSON.parseObject(JSON.toJSONString(request), PersistenceDtos.CreateModelConfigRequest.class)).block();
+        Assertions.assertTrue(created.evolinkQualityAsResolution());
+        ArgumentCaptor<PersistenceRecords.UserAiModelConfigRecord> records = ArgumentCaptor.forClass(PersistenceRecords.UserAiModelConfigRecord.class);
+        verify(repository, times(2)).createPlatformAiModelConfig(records.capture());
+        PersistenceRecords.UserAiModelConfigRecord enabled = records.getAllValues().getLast();
+        Assertions.assertTrue(enabled.getEvolinkQualityAsResolution());
+
+        when(repository.getPlatformAiModelConfig(created.id())).thenReturn(Mono.just(enabled));
+        when(repository.updatePlatformAiModelConfig(enabled)).thenReturn(Mono.just(1L));
+        PersistenceDtos.ModelConfig updated = service.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
+                created.id(), "image", List.of(), 0, java.math.BigDecimal.ZERO, false, "high", "generation", 1,
+                new JSONObject(), null, null, null, false, null, false, null, null, true, null, null, null, false)).block();
+        Assertions.assertFalse(updated.evolinkQualityAsResolution());
+        Assertions.assertFalse(enabled.getEvolinkQualityAsResolution());
     }
 
     /** 模型开启开关默认开启，可随创建和更新保存；默认模型不能被关闭。 */

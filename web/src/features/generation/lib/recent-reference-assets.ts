@@ -3,17 +3,17 @@ import localforage from "localforage";
 
 export const RECENT_REFERENCE_ASSET_LIMIT = 20;
 
-/** 「最近上传」里的参考素材：图片和视频共用一份列表，按上传先后置顶。 */
+/** 「最近上传」里的参考素材：图片、视频和音频共用一份列表，按上传先后置顶。 */
 export type RecentReferenceAsset = {
     /** 媒体地址，回填参考素材时直接使用。 */
     url: string;
     /** 媒体存储标识，用于换取当前可用的临时地址；旧记录只有 url。 */
     storageKey?: string;
     /** 素材类型，决定缩略图渲染方式和回填到哪一组参考素材。 */
-    kind: "image" | "video";
+    kind: "image" | "video" | "audio";
     /** 原始文件名，回填时作为展示名。 */
     name?: string;
-    /** 视频时长，回填后仍能参与参考视频时长校验。 */
+    /** 视频或音频时长，回填后仍能参与参考素材时长校验。 */
     durationMs?: number;
 };
 
@@ -76,7 +76,7 @@ function normalizeRecentReferenceAsset(value: unknown): RecentReferenceAsset | n
     return {
         url: normalizedUrl,
         ...(typeof storageKey === "string" && storageKey.trim() ? { storageKey: storageKey.trim() } : {}),
-        kind: kind === "video" ? "video" : "image",
+        kind: kind === "video" ? "video" : kind === "audio" ? "audio" : "image",
         ...(typeof name === "string" && name.trim() ? { name: name.trim() } : {}),
         ...(typeof durationMs === "number" && Number.isFinite(durationMs) ? { durationMs } : {}),
     };

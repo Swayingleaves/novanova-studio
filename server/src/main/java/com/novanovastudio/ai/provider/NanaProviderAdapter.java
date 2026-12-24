@@ -515,7 +515,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     }
 
     /**
-     * 读取 Wan 任务状态。
+     * 读取 Wan 任务状态，支持 output.video_url 与 output.results[0].url 两种返回结构。
      *
      * @param response JSONObject Wan 响应
      * @return VideoTaskState 任务状态
@@ -523,12 +523,14 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     static VideoTaskState readWanState(JSONObject response) {
         JSONObject output = response.getJSONObject("output");
         if (output == null) return new VideoTaskState("", readProgress(response, 0), "", "", null);
+        // 兼容 DashScope 直接返回 output.video_url 与 results[0].url 两种结构。
+        String resultUrl = "";
         JSONArray results = output.getJSONArray("results");
-        String videoUrl = "";
         if (results != null && !results.isEmpty()) {
             JSONObject result = results.getJSONObject(0);
-            videoUrl = result == null ? "" : AiTaskParameterReader.firstNonEmpty(result.getString("url"));
+            resultUrl = result == null ? "" : AiTaskParameterReader.firstNonEmpty(result.getString("url"));
         }
+        String videoUrl = AiTaskParameterReader.firstNonEmpty(output.getString("video_url"), resultUrl);
         return new VideoTaskState(normalizeText(output.getString("task_status")), readProgress(response, 0), videoUrl,
                 AiTaskParameterReader.firstNonEmpty(output.getString("message")), null);
     }

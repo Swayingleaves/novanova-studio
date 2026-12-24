@@ -203,6 +203,9 @@ public final class PersistenceRecords {
         /** 最近一次同步状态：idle、success、failed */
         private String lastSyncStatus;
 
+        /** Evolink 渠道是否按上游返回的 usage.cost.cny 执行多退少补结算，默认关闭 */
+        private Boolean evolinkCostSettlementEnabled;
+
         /** 最近一次同步失败错误信息 */
         private String lastSyncError;
 
@@ -276,6 +279,9 @@ public final class PersistenceRecords {
 
         /** 图像模型是否将size比例按分辨率转换为像素尺寸，默认关闭。 */
         private Boolean convertImageSizeToPixels;
+
+        /** Evolink图片模型是否将quality直接作为分辨率档位传递且不发送resolution，默认关闭。 */
+        private Boolean evolinkQualityAsResolution;
 
         /** 图像模型的比例与分辨率档位的像素尺寸映射JSON，空值使用默认表。 */
         private String imageSizeMappings;

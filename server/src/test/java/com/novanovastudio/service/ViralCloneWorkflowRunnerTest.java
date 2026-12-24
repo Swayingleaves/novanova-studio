@@ -6,7 +6,6 @@ import static org.mockito.Mockito.*;
 
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.ai.AiHttpClient;
-import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos.AiGenerationTaskResponse;
 import com.novanovastudio.dto.ViralCloneDtos.AnalysisSummary;
 import com.novanovastudio.dto.ViralCloneDtos.CloneInput;
@@ -19,7 +18,6 @@ import com.novanovastudio.repository.ViralCloneRepository;
 import com.novanovastudio.repository.ViralCloneRepository.JobRow;
 import com.novanovastudio.repository.ViralCloneRepository.ShotRow;
 import com.novanovastudio.service.AiTaskService.VideoCloneModelProfile;
-import com.novanovastudio.task.ViralCloneMediaProcessor;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -41,7 +39,6 @@ class ViralCloneWorkflowRunnerTest {
     private AiTaskService aiTaskService;
     private PersistenceService persistenceService;
     private AiHttpClient aiHttpClient;
-    private ViralCloneMediaProcessor mediaProcessor;
     private ViralCloneWorkflowRunner runner;
 
     private Tool defaultTool;
@@ -54,10 +51,9 @@ class ViralCloneWorkflowRunnerTest {
         aiTaskService = mock(AiTaskService.class);
         persistenceService = mock(PersistenceService.class);
         aiHttpClient = mock(AiHttpClient.class);
-        mediaProcessor = mock(ViralCloneMediaProcessor.class);
         runner = new ViralCloneWorkflowRunner(
                 teamTaskScopeService, repository, aiTaskService, persistenceService,
-                aiHttpClient, mediaProcessor, new NovanovaProperties());
+                aiHttpClient);
 
         when(teamTaskScopeService.execute(eq("viral_clone_jobs"), anyString(), any()))
                 .thenAnswer(invocation -> {
@@ -176,11 +172,97 @@ class ViralCloneWorkflowRunnerTest {
         when(repository.listShots("job-4")).thenReturn(Flux.just(shot));
         when(aiTaskService.getTaskForUser(42L, "frame-task-4")).thenReturn(Mono.just(running));
         when(aiTaskService.watchTask("frame-task-4")).thenReturn(Flux.just(done));
+        com.novanovastudio.dto.PersistenceDtos.ObjectStorageFile storedFile =
+                new com.novanovastudio.dto.PersistenceDtos.ObjectStorageFile(
+                        "tencent-cos", "https://cos.example.com/frame-4.png", "images/frame-4.png",
+                        "bucket", "ap-chongqing", 1024L, "image/png", "2026-12-22T00:00:00Z");
+        when(persistenceService.getMediaInfoForUser(42L, "image:frame-4",
+                com.novanovastudio.storage.MediaAccessService.Purpose.THIRD_PARTY))
+                .thenReturn(Mono.just(new com.novanovastudio.dto.PersistenceDtos.UploadedMediaResponse(
+                        "image:frame-4", "https://cos.example.com/frame-4.png", 1024L, "image/png",
+                        720, 1280, null, storedFile, null, null)));
 
         runner.process("job-4").block(java.time.Duration.ofSeconds(10));
 
         verify(aiTaskService, never()).createTaskForUser(anyLong(), any(), any());
         verify(repository).updateShotFrameResult("job-4", 1, "image:frame-4", "frameReady", "");
+    }
+
+    /** 视频生成前若首帧仅登记了上游外链，应自动补转存到对象存储后再把新地址传给视频模型。 */
+    @Test
+    void repersistsRemoteOnlyFrameBeforeVideoGeneration() {
+        JobRow job = buildJob("job-6", "generatingVideos", null, true);
+        ShotRow shot = buildShot("job-6", 1, "image:remote-6", "frame-task-6", null, null,
+                new ShotScriptData("镜头1", "固定", "动作", "", "首帧词", "视频词"));
+        String remoteUrl = "https://nx5.cc2api.xyz/media/images/evt-temp";
+        com.novanovastudio.dto.PersistenceDtos.UploadedMediaResponse remoteOnly =
+                new com.novanovastudio.dto.PersistenceDtos.UploadedMediaResponse(
+                        "image:remote-6", remoteUrl, 1024L, "image/png", 720, 1280, null, null, remoteUrl, null);
+        com.novanovastudio.dto.PersistenceDtos.ObjectStorageFile cosFile =
+                new com.novanovastudio.dto.PersistenceDtos.ObjectStorageFile(
+                        "tencent-cos", "https://cos.example.com/repersist-6.png", "images/repersist-6.png",
+                        "bucket", "ap-chongqing", 2048L, "image/png", "2026-12-22T00:00:00Z");
+        com.novanovastudio.dto.PersistenceDtos.UploadedMediaResponse persisted =
+                new com.novanovastudio.dto.PersistenceDtos.UploadedMediaResponse(
+                        "image:cos-6", "https://cos.example.com/repersist-6.png", 2048L, "image/png",
+                        720, 1280, null, cosFile, remoteUrl, "2026-12-22T02:00:00Z");
+
+        java.util.concurrent.atomic.AtomicReference<JobRow> currentJob = new java.util.concurrent.atomic.AtomicReference<>(job);
+        when(repository.findJob("job-6")).thenAnswer(inv -> Mono.just(currentJob.get()));
+        when(repository.updateJobState(eq("job-6"), eq("composing"), anyInt(), anyString(), anyBoolean()))
+                .thenAnswer(inv -> {
+                    currentJob.set(buildJob("job-6", "success", null, true));
+                    return Mono.just(1L);
+                });
+        when(repository.listShots("job-6")).thenReturn(Flux.just(shot));
+        when(repository.updateShotVideoTask(eq("job-6"), eq(1), anyString(), anyString(), anyString()))
+                .thenReturn(Mono.just(1L));
+        when(persistenceService.getMediaInfoForUser(42L, "image:remote-6",
+                com.novanovastudio.storage.MediaAccessService.Purpose.THIRD_PARTY)).thenReturn(Mono.just(remoteOnly));
+        when(aiHttpClient.downloadRemoteBinary(eq(remoteUrl), eq("image/png"), any()))
+                .thenReturn(Mono.just(new com.novanovastudio.ai.GeneratedBinary(new byte[] {1, 2, 3}, "image/png")));
+        when(persistenceService.storeGeneratedMediaForUser(
+                eq(42L), eq("image"), eq("shot-frame-repersist-1.png"), eq("image/png"),
+                any(byte[].class), eq(720), eq(1280), isNull(), eq(remoteUrl))).thenReturn(Mono.just(persisted));
+        when(persistenceService.getMediaInfoForUser(42L, "image:cos-6",
+                com.novanovastudio.storage.MediaAccessService.Purpose.THIRD_PARTY)).thenReturn(Mono.just(persisted));
+        AiGenerationTaskResponse created = taskResponse("vid-task-6", "video", "success",
+                JSONObject.of("storageKey", "video:done-6"), null);
+        when(aiTaskService.createTaskForUser(eq(42L), any(), any())).thenReturn(Mono.just(created));
+        when(aiTaskService.getTaskForUser(42L, "vid-task-6")).thenReturn(Mono.just(created));
+
+        runner.process("job-6").block(java.time.Duration.ofSeconds(10));
+
+        verify(repository).updateShotFrameResult("job-6", 1, "image:cos-6", "frameReady", "");
+        verify(aiTaskService).createTaskForUser(eq(42L), argThat(req ->
+                !req.references().isEmpty()
+                        && "image:cos-6".equals(req.references().getFirst().storageKey())
+                        && "https://cos.example.com/repersist-6.png".equals(req.references().getFirst().url())), any());
+    }
+
+    /** 若首帧外链未转存且补下载失败，应立即报错提示重抽首帧，不向视频模型发送坏链接。 */
+    @Test
+    void failsFastWhenRemoteOnlyFrameCannotBeRepersisted() {
+        JobRow job = buildJob("job-7", "generatingVideos", null, true);
+        ShotRow shot = buildShot("job-7", 6, "image:remote-7", "frame-task-7", null, null,
+                new ShotScriptData("镜头6", "固定", "动作", "", "首帧词", "视频词"));
+        String remoteUrl = "https://nx5.cc2api.xyz/media/images/evt-expired";
+        com.novanovastudio.dto.PersistenceDtos.UploadedMediaResponse remoteOnly =
+                new com.novanovastudio.dto.PersistenceDtos.UploadedMediaResponse(
+                        "image:remote-7", remoteUrl, 1024L, "image/png", 720, 1280, null, null, remoteUrl, null);
+
+        when(repository.findJob("job-7")).thenReturn(Mono.just(job));
+        when(repository.listShots("job-7")).thenReturn(Flux.just(shot));
+        when(persistenceService.getMediaInfoForUser(42L, "image:remote-7",
+                com.novanovastudio.storage.MediaAccessService.Purpose.THIRD_PARTY)).thenReturn(Mono.just(remoteOnly));
+        when(aiHttpClient.downloadRemoteBinary(eq(remoteUrl), eq("image/png"), any()))
+                .thenReturn(Mono.error(new RuntimeException("HTTP 404")));
+
+        runner.process("job-7").block(java.time.Duration.ofSeconds(10));
+
+        verify(aiTaskService, never()).createTaskForUser(anyLong(), any(), any());
+        verify(repository).updateJobState(eq("job-7"), eq("failed"), eq(0),
+                contains("镜头 6 的首帧实景图未转存到对象存储"), eq(true));
     }
 
     /** 拆解阶段已有 analysisTaskId 且初始分镜已落库时，直接复用分析结果，不重下视频且不重复提交。 */
@@ -215,7 +297,7 @@ class ViralCloneWorkflowRunnerTest {
 
         runner.process("job-5").block(java.time.Duration.ofSeconds(10));
 
-        verifyNoInteractions(aiHttpClient, mediaProcessor);
+        verifyNoInteractions(aiHttpClient);
         verify(aiTaskService, never()).createTaskForUser(anyLong(), any(), any());
         verify(repository).updateShotScript(eq("job-5"), eq(1), argThat(script ->
                 "高清首帧提示词".equals(script.imagePrompt()) && "自然流畅视频提示词".equals(script.videoPrompt())));

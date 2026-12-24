@@ -74,6 +74,18 @@ public class ComicDramaController {
     }
 
     /**
+     * 接收浏览器端合成完成的分镜成片并回写导出任务。
+     * @param request 导出结果回传请求
+     * @param httpRequest 当前HTTP请求
+     * @return 更新后的导出任务
+     */
+    @PostMapping("/completeExportVideo")
+    public Mono<ApiResponse<VideoCompositionDtos.VideoCompositionTaskResponse>> completeExportVideo(
+            @Valid @RequestBody VideoCompositionDtos.CompleteStoryboardExportRequest request, ServerHttpRequest httpRequest) {
+        return execute("回传分镜导出结果", httpRequest, request, videoCompositionTaskService.completeStoryboardExport(request));
+    }
+
+    /**
      * 查询项目最近一次成片导出任务。
      * @param request 项目标识
      * @param httpRequest 当前HTTP请求
@@ -247,6 +259,21 @@ public class ComicDramaController {
             @Valid @RequestBody ComicDramaDtos.ShotDeleteImpactRequest request, ServerHttpRequest httpRequest) {
         return execute("查询镜头删除影响", httpRequest, request,
                 service.getShotDeleteImpact(request.projectId(), request.shotId()));
+    }
+
+    /** 查询删除单个或多个视觉资产的全局影响范围，供用户二次确认。 */
+    @PostMapping("/getAssetDeleteImpact")
+    public Mono<ApiResponse<ComicDramaDtos.AssetDeleteImpact>> getAssetDeleteImpact(
+            @Valid @RequestBody ComicDramaDtos.AssetDeleteImpactRequest request, ServerHttpRequest httpRequest) {
+        return execute("查询视觉资产删除影响", httpRequest, request,
+                service.getAssetDeleteImpact(request.projectId(), request.assetIds()));
+    }
+
+    /** 确认后物理删除单个或多个视觉资产并清理关联数据。 */
+    @PostMapping("/deleteAssets")
+    public Mono<ApiResponse<ComicDramaDtos.MutationResult>> deleteAssets(
+            @Valid @RequestBody ComicDramaDtos.DeleteAssetsRequest request, ServerHttpRequest httpRequest) {
+        return execute("删除漫剧视觉资产", httpRequest, request, service.deleteAssets(request));
     }
 
     /** 合成待确认镜头提示词。 */
@@ -505,8 +532,7 @@ public class ComicDramaController {
     private <T> Mono<ApiResponse<T>> execute(String action, ServerHttpRequest request, Object body, Mono<T> operation) {
         log.debug("{}请求: url={}, headers={}, request={}", action, request.getURI(), sanitizedHeaders(request), body);
         return operation.map(ApiResponse::ok)
-                .doOnNext(response -> log.debug("{}响应: response={}", action, response))
-                .doOnError(error -> log.error("{}失败: url={}, message={}", action, request.getURI(), error.getMessage(), error));
+                .doOnNext(response -> log.debug("{}响应: response={}", action, response));
     }
 
     /**

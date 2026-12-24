@@ -5,7 +5,7 @@ description: Run dependencies, the Spring Boot server, and the Next.js web app l
 
 # Local development
 
-Local development has three parts: **dependencies** (PostgreSQL and Redis, plus FFmpeg for canvas video composition), the **server** (Spring Boot on `8080`), and the **web app** (Next.js on `5555`). In development the web app proxies `/api/v1/**` to the server, so the two ports must line up.
+Local development has three parts: **dependencies** (PostgreSQL and Redis), the **server** (Spring Boot on `8080`), and the **web app** (Next.js on `5555`). In development the web app proxies `/api/v1/**` to the server, so the two ports must line up.
 
 ## 1. Prepare dependencies
 
@@ -17,7 +17,6 @@ Local development has three parts: **dependencies** (PostgreSQL and Redis, plus 
 | Maven | 3.9 or later | Server build |
 | Node.js | 22 | Web app |
 | pnpm | 11 (the repository declares `pnpm@11.7.0`) | Web dependencies and scripts |
-| FFmpeg | Stable | Only needed for canvas video composition; without it that feature reports 服务端未安装FFmpeg或FFmpeg路径配置错误 |
 
 ## 2. Configure environment variables
 
@@ -93,5 +92,4 @@ Server logs are written to `logs/current.log`. AI calls leave three lines — `A
 - **Port mismatch**: without an explicit `SERVER_PORT=8080` the server falls back to `9080`, and every request from the web app fails.
 - **Dependencies not ready**: check with `pg_isready -h 127.0.0.1 -p 5432` and `redis-cli -h 127.0.0.1 -p 6379 ping`. If you configured Redis authentication separately, add `--askpass` and enter its password at the prompt. Redis should return `PONG`.
 - **Agent prompt files not found**: start the server from the repository root, or override the matching `AI_SYSTEM_PROMPT_*_FILE` variable.
-- **FFmpeg error from video composition**: install FFmpeg and point `AI_VIDEO_COMPOSITION_FFMPEG_EXECUTABLE` and `AI_VIDEO_COMPOSITION_FFPROBE_EXECUTABLE` at the binaries.
 - To run everything in containers instead, see [Start with Docker](./docker-start); for error messages after startup, see the [FAQ](../troubleshooting/faq).

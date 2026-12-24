@@ -5,7 +5,7 @@ import dayjs, { type Dayjs } from "dayjs";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "@/features/locale/use-translation";
 import { Button, Empty, Input, Modal, Pagination, Segmented, Skeleton, Table, Tag, DatePicker, type TableProps } from "antd";
-import { Copy, Image as ImageIcon, Play, Search, Video } from "lucide-react";
+import { AudioLines, Copy, Image as ImageIcon, Play, Search, Video } from "lucide-react";
 
 import { listAdminTaskRecords, listTaskRecords, type ServerAdminTaskRecord, type ServerTaskRecord } from "@/services/api/server";
 import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-button";
@@ -17,8 +17,8 @@ import { AdminUserLabel } from "@/app/(user)/admin/system/components/admin-user-
 import { formatCreditTime, generationSourceLabel, generationTypeLabel } from "../credit-page-utils";
 import { formatConsumedCredits, formatTaskElapsedTime, TASK_RECORD_PAGE_SIZE, taskRecordStatusLabel, taskRecordStatusTone, taskRecordUserLabel } from "../task-record-utils";
 
-type TaskTypeFilter = "all" | "image" | "video";
-type MediaPreview = { taskId: string; index: number; taskType: "image" | "video"; url: string; source?: "result" | "reference" };
+type TaskTypeFilter = "all" | "image" | "video" | "audio";
+type MediaPreview = { taskId: string; index: number; taskType: "image" | "video" | "audio"; url: string; source?: "result" | "reference" };
 type TaskRecordView = ServerTaskRecord & Partial<Pick<ServerAdminTaskRecord, "userId" | "username" | "nickname" | "email" | "channelName" | "referenceImageUrls" | "referenceVideoUrls" | "referenceAudioUrls" | "generationSource">>;
 
 /**
@@ -126,7 +126,7 @@ export function TaskRecordPanel({ admin = false }: { admin?: boolean } = {}) {
             dataIndex: "taskType",
             width: 120,
             render: (taskTypeValue: ServerTaskRecord["taskType"]) => {
-                const Icon = taskTypeValue === "video" ? Video : ImageIcon;
+                const Icon = taskTypeValue === "video" ? Video : taskTypeValue === "audio" ? AudioLines : ImageIcon;
                 return <span className="inline-flex items-center gap-2 text-[var(--studio-text)]"><Icon className="size-4 text-[var(--studio-primary)]" />{generationTypeLabel(taskTypeValue)}</span>;
             },
         },
@@ -191,6 +191,7 @@ export function TaskRecordPanel({ admin = false }: { admin?: boolean } = {}) {
                         { label: translate("credits.all"), value: "all" },
                         { label: translate("credits.generateImage"), value: "image" },
                         { label: translate("credits.generateVideo"), value: "video" },
+                        { label: translate("credits.generateAudio"), value: "audio" },
                     ]}
                     onChange={(value) => {
                         setTaskType(value as TaskTypeFilter);
@@ -341,6 +342,10 @@ function TaskRecordThumbnails({ record, onPreview, onExpired, compact }: { recor
                                 )}
                                 <span className="absolute inset-0 grid place-items-center bg-black/25"><Play className="size-4 fill-white text-white" /></span>
                             </>
+                        ) : record.taskType === "audio" ? (
+                            <span className="grid size-full place-items-center text-[var(--studio-primary)]">
+                                <AudioLines className="size-5" />
+                            </span>
                         ) : thumbnailUrl ? (
                             <ImageListThumbnail storageKey={storageKey} url={thumbnailUrl} className="size-full object-cover" />
                         ) : (
@@ -506,6 +511,15 @@ function TaskRecordResult({ record, onPreview, onExpired }: { record: ServerTask
     if (record.taskType === "video") {
         return <video key={record.resultUrls[0]} src={record.resultUrls[0]} controls playsInline className="mx-auto max-h-[420px] w-full rounded-lg bg-black" onError={() => onExpired(record.taskId)} />;
     }
+    if (record.taskType === "audio") {
+        return (
+            <div className="space-y-2 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] p-4">
+                {record.resultUrls.map((url) => (
+                    <audio key={url} src={url} controls preload="metadata" className="w-full" onError={() => onExpired(record.taskId)} />
+                ))}
+            </div>
+        );
+    }
     return (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             {record.resultUrls.map((url, index) => (
@@ -544,6 +558,10 @@ function MediaPreviewDialog({ preview, url, onClose, onExpired }: { preview: Med
         >
             {preview?.taskType === "video" ? (
                 <video key={url} src={url} controls autoPlay playsInline className="max-h-[76vh] w-full rounded-lg bg-black" onError={() => preview && onExpired(preview.taskId)} />
+            ) : preview?.taskType === "audio" ? (
+                <div className="p-6">
+                    <audio key={url} src={url} controls autoPlay preload="metadata" className="w-full" onError={() => preview && onExpired(preview.taskId)} />
+                </div>
             ) : preview && url ? (
                 <img key={url} src={url} alt={translate("credits.generationResult")} className="max-h-[76vh] w-full object-contain" onError={() => onExpired(preview.taskId)} />
             ) : null}

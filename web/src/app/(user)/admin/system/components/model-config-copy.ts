@@ -63,6 +63,7 @@ export function copyModelConfig(target: ServerModelConfig, source: ServerModelCo
             imageBillingConfiguration: source.imageBillingConfiguration,
             textBillingConfiguration: source.textBillingConfiguration,
             convertImageSizeToPixels: source.convertImageSizeToPixels,
+            evolinkQualityAsResolution: source.evolinkQualityAsResolution,
             imageSizeMappings: source.imageSizeMappings,
             isCustomModel: source.isCustomModel,
             customModelConfig: source.customModelConfig,

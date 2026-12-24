@@ -12,8 +12,8 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { cloneElement, forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { ArrowUp, BookOpenText, ChevronDown, Copy, FileText, Globe, Image as ImageIcon, Info, LoaderCircle, Maximize2, Plus, Search, SlidersHorizontal, Sparkles, Square, AudioLines, Video, X } from "lucide-react";
+import { cloneElement, forwardRef, useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { ArrowUp, BookOpenText, ChevronDown, Copy, FileText, Globe, Image as ImageIcon, Info, Link2, LoaderCircle, Maximize2, Plus, Search, SlidersHorizontal, Sparkles, Square, AudioLines, Video, X } from "lucide-react";
 import { App, Button, Modal, Select, Slider, Tooltip } from "antd";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
@@ -41,7 +41,8 @@ import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import type { CanvasGenerationMode, CanvasNode, CanvasNodeKind } from "../types";
 import type { CanvasSettingGraphSkillSnapshot } from "../types";
 import { clampSpeechLanguage, clampSpeechPitch, clampSpeechSpeed, clampSpeechVolume, SPEECH_LANGUAGES, SPEECH_PITCH_MAX, SPEECH_PITCH_MIN, SPEECH_SPEED_MAX, SPEECH_SPEED_MIN, SPEECH_VOLUME_MAX, SPEECH_VOLUME_MIN, isAudioNode, isImageNode, isTextNode, isVideoNode, type CanvasNodeAttributes } from "../domain/canvas-node";
-import { buildNodeGenerationReferences, labelForKind, type CanvasResourceReference } from "../utils/canvas-resource-references";
+import { buildNodeGenerationReferences, labelForKind, type CanvasPendingMediaReference, type CanvasResourceReference } from "../utils/canvas-resource-references";
+import { autoLinkPromptReferences } from "../utils/canvas-auto-link";
 import { audioReferenceIdentityKeys, mergeAudioReferences } from "../utils/audio-references";
 import { useCanvasTheme } from "./canvas-theme-provider";
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
@@ -71,6 +72,8 @@ type CanvasNodePromptPanelProps = {
     onMentionSelect?: (reference: CanvasResourceReference) => boolean;
     isPromptGenerating?: boolean;
     mentionReferences?: CanvasResourceReference[];
+    pendingReferences?: CanvasPendingMediaReference[];
+    onFocusReferenceNode?: (nodeId: string) => void;
     onImageSettingsOpenChange?: (open: boolean) => void;
     onAudioSettingsOpenChange?: (open: boolean) => void;
     canGenerateWithoutPrompt?: boolean;
@@ -92,6 +95,8 @@ export function CanvasNodePromptPanel({
     onMentionSelect,
     isPromptGenerating = false,
     mentionReferences = [],
+    pendingReferences = [],
+    onFocusReferenceNode,
     onImageSettingsOpenChange,
     onAudioSettingsOpenChange,
     canGenerateWithoutPrompt = false,
@@ -162,6 +167,8 @@ export function CanvasNodePromptPanel({
         const source = mode === "image" || mode === "video" ? displayReferences.map((item) => item.reference) : mentionCandidates.filter((reference) => reference.nodeId !== node.id);
         return source.filter((reference) => !query || `${reference.title} ${reference.label} ${reference.kind}`.toLowerCase().includes(query));
     }, [displayReferences, mentionCandidates, mentionQuery, mode, node.id, translate.locale]);
+    const orderedMentionCandidates = useMemo(() => groupMentionCandidates(filteredMentionCandidates).flatItems, [filteredMentionCandidates, translate.locale]);
+    const activeMentionIndex = Math.min(mentionHighlightedIndex, Math.max(0, orderedMentionCandidates.length - 1));
     const videoReferenceCounts = displayReferences.reduce(
         (counts, item) => {
             if (item.reference.kind === "image") counts.images += 1;
@@ -227,6 +234,7 @@ export function CanvasNodePromptPanel({
         () => (mode === "video" ? audioSupportedModesForVideoModel(config, config.model) : []),
         [config, mode],
     );
+    const visiblePendingReferences = mode === "image" || mode === "video" ? pendingReferences : [];
     const canAddReference = mode === "video" && (singleVideoMode ? videoReferenceCounts.videos === 0 : modelSupportsAudio || config.videoGenerationMode === "image-to-video" || config.videoGenerationMode === "reference-to-video");
     const audioModeAllowed = !singleVideoMode && audioSupportedModes.includes(config.videoGenerationMode);
     const preferredAudioMode = audioSupportedModes.includes("reference-to-video") ? "reference-to-video" : audioSupportedModes[0];
@@ -397,6 +405,29 @@ export function CanvasNodePromptPanel({
         if (!isolatedPrompt && !isTextNode(node) && !isEditingExistingContent) onPromptChange(node.id, value);
     };
 
+    const handleAutoLink = () => {
+        if (!prompt.trim()) {
+            message.info("请先输入提示词");
+            return;
+        }
+        const candidates = displayReferences.map((item) => item.reference);
+        if (candidates.length === 0) {
+            message.info("请先将参考素材连线到当前节点");
+            return;
+        }
+        const result = autoLinkPromptReferences(prompt, candidates);
+        if (result.insertedCount > 0) {
+            updatePrompt(result.prompt);
+            message.success(`已自动标注 ${result.matchedAssetCount} 个参考素材（共 ${result.insertedCount} 处）`);
+            return;
+        }
+        if (result.alreadyAnnotatedCount > 0) {
+            message.info("提示词中的素材名称已全部标注");
+            return;
+        }
+        message.info("未在提示词中匹配到已关联素材的名称");
+    };
+
     const submit = () => {
         const text = prompt.trim();
         if (!canSubmit || isRunning || isPromptGenerating) return;
@@ -518,7 +549,7 @@ export function CanvasNodePromptPanel({
         <MentionAssetMenu
             query={mentionQuery}
             candidates={filteredMentionCandidates}
-            highlightedIndex={mentionHighlightedIndex}
+            highlightedIndex={activeMentionIndex}
             theme={theme}
             onSelect={chooseMention}
             onHighlight={setMentionHighlightedIndex}
@@ -527,7 +558,7 @@ export function CanvasNodePromptPanel({
                 setMentionHighlightedIndex(0);
             }}
             onConfirm={() => {
-                const reference = filteredMentionCandidates[mentionHighlightedIndex];
+                const reference = orderedMentionCandidates[activeMentionIndex];
                 if (reference) chooseMention(reference);
             }}
             onClose={closeMentionMenu}
@@ -558,7 +589,7 @@ export function CanvasNodePromptPanel({
                 }}
             />
 
-            {displayReferences.length > 0 || canAddReference ? (
+            {displayReferences.length > 0 || visiblePendingReferences.length > 0 || canAddReference ? (
                 <div className="mb-3 min-w-0 border-b pb-3" style={{ borderColor: theme.node.stroke }}>
                     <p className="mb-2 text-xs font-medium" style={{ color: theme.node.muted }}>
                         {translate("canvas.referenceContent")}</p>
@@ -578,6 +609,24 @@ export function CanvasNodePromptPanel({
                                     if (canInsert) onRemoveReference(reference);
                                     else if (reference.kind !== "audio") removePersistedReference(reference);
                                 }}
+                            />
+                        ))}
+                        {visiblePendingReferences.map((reference) => (
+                            <PendingReferenceContentItem
+                                key={`pending:${reference.id}`}
+                                reference={reference}
+                                theme={theme}
+                                onFocus={() => onFocusReferenceNode?.(reference.nodeId)}
+                                onRemove={() =>
+                                    onRemoveReference({
+                                        id: reference.id,
+                                        nodeId: reference.nodeId,
+                                        kind: reference.kind,
+                                        label: reference.title,
+                                        title: reference.title,
+                                        active: false,
+                                    })
+                                }
                             />
                         ))}
                         {canAddReference ? (
@@ -649,20 +698,20 @@ export function CanvasNodePromptPanel({
                     setMentionMenuOpen(true);
                 }}
                 onMentionMenuKeyDown={(event) => {
-                    if (!mentionMenuOpen) return false;
+                    if (!mentionMenuOpen || event.nativeEvent.isComposing) return false;
                     if (event.key === "ArrowDown") {
                         event.preventDefault();
-                        setMentionHighlightedIndex((value) => Math.min(value + 1, Math.max(0, filteredMentionCandidates.length - 1)));
+                        setMentionHighlightedIndex(Math.min(activeMentionIndex + 1, Math.max(0, orderedMentionCandidates.length - 1)));
                         return true;
                     }
                     if (event.key === "ArrowUp") {
                         event.preventDefault();
-                        setMentionHighlightedIndex((value) => Math.max(value - 1, 0));
+                        setMentionHighlightedIndex(Math.max(activeMentionIndex - 1, 0));
                         return true;
                     }
                     if (event.key === "Enter" && !event.shiftKey) {
                         event.preventDefault();
-                        const reference = filteredMentionCandidates[mentionHighlightedIndex];
+                        const reference = orderedMentionCandidates[activeMentionIndex];
                         if (reference) chooseMention(reference);
                         return true;
                     }
@@ -740,7 +789,11 @@ export function CanvasNodePromptPanel({
                     <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />
                     <p>
                         {videoQuote.reason}
-                        {config.videoGenerationMode !== "text-to-video" && videoReferenceCounts.images + videoReferenceCounts.videos + videoReferenceCounts.audios === 0 ? translate("canvas.uploadReferencesUsingThePlusCardOrConnectImage") : ""}
+                        {config.videoGenerationMode !== "text-to-video" && videoReferenceCounts.images + videoReferenceCounts.videos + videoReferenceCounts.audios === 0
+                            ? visiblePendingReferences.length > 0
+                                ? translate("canvas.connectedUpstreamNodesPending", { value0: visiblePendingReferences.length })
+                                : translate("canvas.uploadReferencesUsingThePlusCardOrConnectImage")
+                            : ""}
                     </p>
                 </div>
             ) : null}
@@ -868,25 +921,47 @@ export function CanvasNodePromptPanel({
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                     {mode === "image" || mode === "video" ? (
-                        <Tooltip title={translate("canvas.optimizePromptWithAI")}>
-                            <Button
-                                type="text"
-                                className="!size-10 shrink-0 !rounded-full !p-0"
-                                icon={<Sparkles className="size-3.5" />}
-                                loading={isPromptGenerating}
-                                disabled={isRunning || isPromptGenerating || !prompt.trim()}
-                                onClick={() =>
-                                    onGeneratePrompt(
-                                        node.id,
-                                        mode,
-                                        prompt.trim(),
-                                        updatePrompt,
-                                        selectedStyles.slice(0, MAX_GENERATION_STYLE_SELECTION_COUNT).map((style) => style.id),
-                                    )
+                        <>
+                            <Tooltip
+                                title={
+                                    displayReferences.length === 0
+                                        ? "请先将参考素材连线到当前节点"
+                                        : !prompt.trim()
+                                            ? "输入提示词后，一键自动匹配已关联素材名称并标注 @引用"
+                                            : "自动匹配已关联参考素材名称，在原位置标注 @引用（不改动原文）"
                                 }
-                                aria-label={translate("canvas.optimizePromptWithAI")}
-                            />
-                        </Tooltip>
+                            >
+                                <span className="inline-flex shrink-0">
+                                    <Button
+                                        type="text"
+                                        className="size-10! shrink-0 rounded-full! p-0!"
+                                        icon={<Link2 className="size-3.5" />}
+                                        disabled={isRunning || isPromptGenerating || !prompt.trim() || displayReferences.length === 0}
+                                        onClick={handleAutoLink}
+                                        aria-label="智能引用"
+                                    />
+                                </span>
+                            </Tooltip>
+                            <Tooltip title={translate("canvas.optimizePromptWithAI")}>
+                                <Button
+                                    type="text"
+                                    className="!size-10 shrink-0 !rounded-full !p-0"
+                                    icon={<Sparkles className="size-3.5" />}
+                                    loading={isPromptGenerating}
+                                    disabled={isRunning || isPromptGenerating || !prompt.trim()}
+                                    onClick={() =>
+                                        onGeneratePrompt(
+                                            node.id,
+                                            mode,
+                                            prompt.trim(),
+                                            updatePrompt,
+                                            selectedStyles.slice(0, MAX_GENERATION_STYLE_SELECTION_COUNT).map((style) => style.id),
+                                        )
+                                    }
+                                    aria-label={translate("canvas.optimizePromptWithAI")}
+                                />
+                            </Tooltip>
+                        </>
                     ) : null}
                     <Tooltip title={!isRunning && mode === "text" ? textBillingTooltip : !isRunning && creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : !isRunning ? imagePassTooltip : undefined}>
                         <span className="inline-flex shrink-0">
@@ -1105,6 +1180,25 @@ function formatPromptReferenceLabels(prompt: string, labels: string[]) {
     return prompt.replace(new RegExp("`*(" + labelPattern + ")(?!\\d)`*", "g"), "`$1`");
 }
 
+// 统一按面板展示顺序排列 @ 引用候选项，保证键盘上下导航与回车确认一一对应
+function groupMentionCandidates(candidates: CanvasResourceReference[]) {
+    const referenced = candidates.filter((reference) => reference.active);
+    const available = candidates.filter((reference) => !reference.active);
+    const availableGroups = [
+        { title: translate("canvas.image"), kind: "image" as const },
+        { title: translate("canvas.video"), kind: "video" as const },
+        { title: translate("canvas.audio"), kind: "audio" as const },
+        { title: translate("canvas.text_dd8186"), kind: "text" as const },
+    ]
+        .map((group) => ({ ...group, items: available.filter((reference) => reference.kind === group.kind) }))
+        .filter((group) => group.items.length);
+    return {
+        referenced,
+        availableGroups,
+        flatItems: [...referenced, ...availableGroups.flatMap((group) => group.items)],
+    };
+}
+
 // 画布资产引用面板
 // @Description        展示已引用和可引用的画布资产，并维护键盘高亮顺序
 // @Param              query string 当前@查询关键词
@@ -1140,18 +1234,13 @@ function MentionAssetMenu({
     placement?: "above" | "below";
 }) {
     const translate = useTranslation();
-    const referenced = candidates.filter((reference) => reference.active);
-    const available = candidates.filter((reference) => !reference.active);
-    const availableGroups = [
-        { title: translate("canvas.image"), kind: "image" as const },
-        { title: translate("canvas.video"), kind: "video" as const },
-        { title: translate("canvas.audio"), kind: "audio" as const },
-        { title: translate("canvas.text_dd8186"), kind: "text" as const },
-    ]
-        .map((group) => ({ ...group, items: available.filter((reference) => reference.kind === group.kind) }))
-        .filter((group) => group.items.length);
-    const flatItems = [...referenced, ...availableGroups.flatMap((group) => group.items)];
+    const listId = useId();
+    const { referenced, availableGroups, flatItems } = groupMentionCandidates(candidates);
     const activeIndex = Math.min(highlightedIndex, Math.max(0, flatItems.length - 1));
+
+    useEffect(() => {
+        if (flatItems.length) document.getElementById(`${listId}-${activeIndex}`)?.scrollIntoView({ block: "nearest" });
+    }, [activeIndex, flatItems.length, listId, query]);
 
     return (
         <div
@@ -1167,6 +1256,7 @@ function MentionAssetMenu({
                     value={query}
                     onChange={(event) => onQueryChange(event.target.value)}
                     onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing) return;
                         if (event.key === "Enter") {
                             event.preventDefault();
                             onConfirm();
@@ -1176,7 +1266,7 @@ function MentionAssetMenu({
                         } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                             event.preventDefault();
                             const offset = event.key === "ArrowDown" ? 1 : -1;
-                            onHighlight(Math.max(0, Math.min(highlightedIndex + offset, Math.max(0, flatItems.length - 1))));
+                            onHighlight(Math.max(0, Math.min(activeIndex + offset, Math.max(0, flatItems.length - 1))));
                         }
                     }}
                     onMouseDown={(event) => event.stopPropagation()}
@@ -1189,13 +1279,13 @@ function MentionAssetMenu({
             <div className="thin-scrollbar max-h-64 overflow-y-auto pt-1">
                 {referenced.length || availableGroups.length ? (
                     <>
-                        {referenced.length ? <MentionAssetGroup title={translate("canvas.referenced")} items={referenced} flatItems={flatItems} activeIndex={activeIndex} theme={theme} onSelect={onSelect} onHighlight={onHighlight} /> : null}
+                        {referenced.length ? <MentionAssetGroup listId={listId} title={translate("canvas.referenced")} items={referenced} flatItems={flatItems} activeIndex={activeIndex} theme={theme} onSelect={onSelect} onHighlight={onHighlight} /> : null}
                         {availableGroups.length ? (
                             <div className="pt-1">
                                 <p className="px-2 py-1 text-[11px] font-medium" style={{ color: theme.node.muted }}>
                                     {translate("canvas.assetReferences")}</p>
                                 {availableGroups.map((group) => (
-                                    <MentionAssetGroup key={group.title} title={group.title} items={group.items} flatItems={flatItems} activeIndex={activeIndex} theme={theme} onSelect={onSelect} onHighlight={onHighlight} />
+                                    <MentionAssetGroup listId={listId} key={group.title} title={group.title} items={group.items} flatItems={flatItems} activeIndex={activeIndex} theme={theme} onSelect={onSelect} onHighlight={onHighlight} />
                                 ))}
                             </div>
                         ) : null}
@@ -1220,6 +1310,7 @@ function MentionAssetMenu({
 // @Param              onHighlight Function 更新高亮索引
 // @Return             JSX.Element 资产分组
 function MentionAssetGroup({
+    listId,
     title,
     items,
     flatItems,
@@ -1228,6 +1319,7 @@ function MentionAssetGroup({
     onSelect,
     onHighlight,
 }: {
+    listId: string;
     title: string;
     items: CanvasResourceReference[];
     flatItems: CanvasResourceReference[];
@@ -1243,7 +1335,7 @@ function MentionAssetGroup({
             </p>
             {items.map((reference) => {
                 const index = flatItems.indexOf(reference);
-                return <MentionAssetOption key={reference.id} reference={reference} selected={reference.active} highlighted={index === activeIndex} theme={theme} onSelect={() => onSelect(reference)} onHighlight={() => onHighlight(index)} />;
+                return <MentionAssetOption id={`${listId}-${index}`} key={reference.id} reference={reference} highlighted={index === activeIndex} theme={theme} onSelect={() => onSelect(reference)} onHighlight={() => onHighlight(index)} />;
             })}
         </div>
     );
@@ -1251,21 +1343,22 @@ function MentionAssetGroup({
 
 // 画布资产引用选项
 // @Description        展示单个资产缩略图、名称和引用状态
+// @Param              id string 选项 DOM 标识，用于键盘导航滚动定位
 // @Param              reference CanvasResourceReference 资产引用
-// @Param              selected boolean 是否已引用
 // @Param              highlighted boolean 是否键盘高亮
 // @Param              theme CanvasTheme 画布主题
 // @Param              onSelect Function 选择资产回调
 // @Param              onHighlight Function 更新高亮索引
 // @Return             JSX.Element 资产选项
-function MentionAssetOption({ reference, selected, highlighted, theme, onSelect, onHighlight }: { reference: CanvasResourceReference; selected: boolean; highlighted: boolean; theme: CanvasTheme; onSelect: () => void; onHighlight: () => void }) {
+function MentionAssetOption({ id, reference, highlighted, theme, onSelect, onHighlight }: { id: string; reference: CanvasResourceReference; highlighted: boolean; theme: CanvasTheme; onSelect: () => void; onHighlight: () => void }) {
     return (
         <button
+            id={id}
             type="button"
             role="option"
-            aria-selected={selected}
+            aria-selected={highlighted}
             className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm transition"
-            style={{ background: highlighted ? theme.node.fill : "transparent", color: theme.node.text }}
+            style={{ background: highlighted ? theme.toolbar.itemHover : "transparent", color: theme.node.text }}
             onMouseEnter={onHighlight}
             onMouseDown={(event) => {
                 event.preventDefault();
@@ -1372,6 +1465,56 @@ function ReferenceContentItem({ reference, index, canInsert, canRemove, theme, o
                     type="button"
                     title={translate("canvas.removeReference")}
                     aria-label={translate("canvas.remove_74d258", { value0: reference.label })}
+                    className="absolute right-1 top-1 grid size-4 place-items-center rounded-sm opacity-0 transition group-hover:opacity-100 focus:opacity-100"
+                    style={{ background: theme.node.panel, color: theme.node.muted, border: `1px solid ${theme.node.stroke}` }}
+                    onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        onRemove();
+                    }}
+                >
+                    <X className="size-2.5" />
+                </button>
+            ) : null}
+        </div>
+    );
+}
+
+type PendingReferenceContentItemProps = {
+    reference: CanvasPendingMediaReference;
+    theme: CanvasTheme;
+    onFocus: () => void;
+    onRemove: () => void;
+};
+
+function PendingReferenceContentItem({ reference, theme, onFocus, onRemove }: PendingReferenceContentItemProps) {
+    const translate = useTranslation();
+    const Icon = reference.kind === "audio" ? AudioLines : reference.kind === "video" ? Video : ImageIcon;
+    const displayName = reference.title || translate("canvas.referencePendingShort");
+    const tooltip = translate("canvas.pendingUpstreamReferenceTooltip", { value0: displayName });
+
+    return (
+        <div className="group relative size-14 shrink-0">
+            <button
+                type="button"
+                title={tooltip}
+                aria-label={tooltip}
+                className="flex size-full flex-col items-center justify-center gap-0.5 rounded-xl border border-dashed px-1 transition hover:brightness-110 active:scale-95"
+                style={{ borderColor: theme.node.stroke, background: theme.node.fill, color: theme.node.muted }}
+                onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onFocus();
+                }}
+            >
+                <Icon className="size-3.5 shrink-0 opacity-80" />
+                <span className="max-w-full truncate text-[10px]! leading-3">{translate("canvas.referencePendingShort")}</span>
+            </button>
+            {reference.canRemove ? (
+                <button
+                    type="button"
+                    title={translate("canvas.removePendingReference", { value0: displayName })}
+                    aria-label={translate("canvas.removePendingReference", { value0: displayName })}
                     className="absolute right-1 top-1 grid size-4 place-items-center rounded-sm opacity-0 transition group-hover:opacity-100 focus:opacity-100"
                     style={{ background: theme.node.panel, color: theme.node.muted, border: `1px solid ${theme.node.stroke}` }}
                     onClick={(event) => {

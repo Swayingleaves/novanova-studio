@@ -94,11 +94,12 @@ public final class UserDtos {
      * @param onboardingVersion int 已完成的产品引导版本
      * @param creationTourVersion int 已完成创作页产品导览的版本
      * @param passwordLockedUntil String 密码锁定截止时间，仅管理端使用
-     * @param canResetPassword 当前管理入口是否可重置无邮箱账号密码
+     * @param canResetPassword 当前管理入口是否可重置账号密码
      * @param emailBindingRequired boolean 当前账号是否使用不可收信的隐私中转邮箱并需要强制绑定真实邮箱
+     * @param passwordChangeRequired boolean 当前账号是否需要在登录后强制修改密码
      * @param remark String 管理员备注（仅管理端返回，普通用户接口为空）
      */
-    public record UserProfile(Long id, String email, String username, String nickname, String avatar, String role, Integer status, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal creditBalance, String createdAt, String lastLoginAt, boolean welcomeRead, int onboardingVersion, int creationTourVersion, String passwordLockedUntil, boolean canResetPassword, boolean emailBindingRequired, String remark) {
+    public record UserProfile(Long id, String email, String username, String nickname, String avatar, String role, Integer status, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal creditBalance, String createdAt, String lastLoginAt, boolean welcomeRead, int onboardingVersion, int creationTourVersion, String passwordLockedUntil, boolean canResetPassword, boolean emailBindingRequired, boolean passwordChangeRequired, String remark) {
     }
 
     /**
@@ -131,6 +132,14 @@ public final class UserDtos {
      */
     public record ChangeCurrentUserPasswordRequest(@NotBlank(message = "business.enterCurrentPassword") String currentPassword,
                                                    @NotBlank(message = "business.enterANewPassword") @Size(min = 8, message = "business.newPasswordNeedsAtLeast8Characters") String newPassword) {
+    }
+
+    /**
+     * 登录后强制修改密码请求（刚使用临时密码登录，无需重复输入临时密码）。
+     *
+     * @param newPassword String 新密码
+     */
+    public record CompleteForcedPasswordChangeRequest(@NotBlank(message = "business.enterANewPassword") @Size(min = 8, message = "business.newPasswordNeedsAtLeast8Characters") String newPassword) {
     }
 
     /**
@@ -260,8 +269,14 @@ public final class UserDtos {
      * @param userId 目标账号标识
      * @param newPassword 新密码，至少八位
      */
-    public record AdminResetPasswordRequest(@NotNull Long userId,
-                                            @NotBlank @Size(min = 8) String newPassword) { }
+    public record AdminResetPasswordRequest(@NotNull Long userId) { }
+
+    /**
+     * 管理员/团队重置密码响应，临时密码仅在本次响应中返回一次。
+     *
+     * @param temporaryPassword String 系统生成的随机临时密码
+     */
+    public record TemporaryPasswordResetResponse(String temporaryPassword) { }
 
     /**
      * 管理员新增用户请求

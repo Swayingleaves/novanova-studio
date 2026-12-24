@@ -39,6 +39,7 @@ export type CustomModelTransferPayload = {
     videoBillingConfiguration?: VideoBillingConfiguration | null;
     imageBillingConfiguration?: ImageBillingConfiguration | null;
     convertImageSizeToPixels?: boolean;
+    evolinkQualityAsResolution?: boolean;
     imageSizeMappings?: ImageSizeMappings | null;
 };
 
@@ -81,6 +82,7 @@ export function buildCustomModelTransferJson(config: ServerModelConfig): string 
     };
     if (config.modelType === "image") {
         payload.convertImageSizeToPixels = Boolean(config.convertImageSizeToPixels);
+        payload.evolinkQualityAsResolution = Boolean(config.evolinkQualityAsResolution);
         payload.imageSizeMappings = config.imageSizeMappings ? structuredClone(config.imageSizeMappings) : null;
         payload.imageBillingConfiguration = normalizeImageBilling(config.imageBillingConfiguration);
     } else {
@@ -153,6 +155,7 @@ export function parseCustomModelTransfer(text: string, targetModelType: ServerMo
         if (imageSizeMappings === undefined) return { ok: false, issue: "invalid-payload" };
         patch.creditUnit = imageBilling?.billingUnit === "token" ? "token" : "generation";
         patch.convertImageSizeToPixels = raw.convertImageSizeToPixels === true;
+        patch.evolinkQualityAsResolution = raw.evolinkQualityAsResolution === true;
         patch.imageSizeMappings = imageSizeMappings;
         patch.imageBillingConfiguration = imageBilling;
         patch.videoBillingConfiguration = null;
@@ -164,6 +167,7 @@ export function parseCustomModelTransfer(text: string, targetModelType: ServerMo
         patch.videoBillingConfiguration = videoBilling;
         patch.imageBillingConfiguration = null;
         patch.convertImageSizeToPixels = false;
+        patch.evolinkQualityAsResolution = false;
         patch.imageSizeMappings = null;
         priceCount =
             Object.values(videoBilling.modePrices || {}).reduce((total, prices) => total + Object.keys(prices || {}).length, 0) +

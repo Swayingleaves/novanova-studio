@@ -1,4 +1,4 @@
-import type { AgentAction } from "@/features/canvas/api/agent";
+import type { AgentAction, AgentTimelineItem } from "@/features/canvas/api/agent";
 
 export type ChatRole = "user" | "assistant" | "system" | "tool" | "error";
 
@@ -14,6 +14,8 @@ export type ChatMessageItem = {
   /** 该用户消息发送时选中的技能快照（当前会话聊天区展示用，与历史区 round.skill 一致） */
   skill?: { id: number; name: string; targetType: string } | null;
   action?: AgentAction;
+  /** 本轮用户提交 ask_user_questions 后生成的问答回显时间线项。 */
+  questionEcho?: AgentTimelineItem;
 };
 
 export type ChatGenerationStyle = {

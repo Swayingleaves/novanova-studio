@@ -1,5 +1,22 @@
 # 后端数据库说明（已实现）
 
+## IP 黑名单封禁（migration V174 / migration-community V175）
+
+管理后台「IP 封禁」用于维护应用层 IP/CIDR 黑名单规则。服务端 `IpBlacklistWebFilter`（`@Order(Ordered.HIGHEST_PRECEDENCE + 5)`）在 CORS 之后、Token 认证之前拦截命中规则的请求，返回 `403` 标准 JSON；放行 `OPTIONS` 预检和 `/api/v1/health`。内存快照在启动时加载，规则变更后立即刷新本机，并每 30 秒从数据库兜底刷新。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | `BIGSERIAL` | 主键 ID |
+| `ip_rule` | `VARCHAR(64)` | 封禁规则（单个 IPv4/IPv6 或 CIDR 网段），唯一索引 `uk_ip_blacklist_ip_rule` |
+| `enabled` | `BOOLEAN` | 是否启用封禁规则，默认 `true` |
+| `expires_at` | `TIMESTAMPTZ` | 过期时间，为空表示永久封禁 |
+| `remark` | `VARCHAR(255)` | 封禁备注 |
+| `created_by` | `BIGINT` | 创建管理员用户 ID |
+| `created_at` | `TIMESTAMPTZ` | 创建时间 |
+| `updated_at` | `TIMESTAMPTZ` | 更新时间 |
+
+管理接口为 `/api/v1/admin/ipBlacklist/listRules`、`createRule`、`updateRule`、`deleteRule`；创建/启用/修改时禁止封禁操作管理员当前 IP 与回环地址（`127.0.0.1`、`::1`）。
+
 ## 电商工具箱（migration V151 / migration-community V152）
 
 - `ecommerce_image_sets` 以 `set_id` 为主键，按 `team_id, user_id, created_at, set_id` 读取个人套图。只读快照 `plan` 保存商品、方案、模型、顺序、比例与主视觉位置。`selected_attempt` 表示已确认的主视觉版本，`stopped` 阻止后续提交。
@@ -368,6 +385,7 @@ flowchart TB
 | --- | --- | --- |
 | `request_concurrency` | `INTEGER` | 模型同时执行请求数量，最小值为 `1`，默认值为 `1`。 |
 | `convert_image_size_to_pixels` | `BOOLEAN` | 图像模型是否将 `size` 比例转换为像素尺寸，默认 `false`，普通模型和自定义模型共用。开启后按模型的 `image_size_mappings` 精确查表，未指定档位默认2K；不再按长边或公式计算。已给定像素尺寸原样使用，模板及自定义JSON中手写的size保持优先。接口字段为 `convertImageSizeToPixels`。 |
+| `evolink_quality_as_resolution` | `BOOLEAN` | Evolink 图片模型是否将 `quality` 字段直接作为分辨率档位传递（`1K`/`2K`/`4K`/`8K`）且不发送 `resolution` 字段，默认 `false`。关闭时 `quality` 作为渲染质量（缺省或 `auto` 时默认 `"high"`）并正常发送 `resolution`（适用于 gpt-image、minimax-h3-image 等系列）；开启时直接发送 `"quality": "2K"` 等分辨率档位且不发送 `resolution`（适用于 Nano Banana 等系列）。接口字段为 `evolinkQualityAsResolution`。 |
 | `image_size_mappings` | `JSONB` | 图像模型的尺寸映射，形如 `{"1:1":{"1K":"1024x1024","2K":"2048x2048","4K":"2880x2880"}}`，接口字段为 `imageSizeMappings`。SQL空值或JSON null使用系统默认表；自定义表独立保存，不与默认表逐项合并，未填档位明确报错。文本、视频模型不使用。 |
 | `custom_body_parameters` | `JSONB` | 模型 JSON POST 请求的自定义请求体参数，顶层必须为 JSON 对象，默认 `{}`。 |
 | `video_billing_configuration` | `JSONB` | 视频模型分档计费配置，包含唯一计费方式、最短生成秒数，以及文生视频、图生视频、全能参考三个模式各自的 `Auto/480p/720p/768p/1080p/2k/4k` 单价；空价格表示该模式和分辨率不可用。 |
@@ -784,7 +802,7 @@ CREATE INDEX idx_api_logs_status_code ON api_logs (status_code);
 - 发布时由 Flyway 执行至 `V20__Add_Skills.sql`。
 - 服务新增每日 03:00 清理 30 天前 `api_logs` 记录的定时任务（依赖 `@EnableScheduling`）。
 - Redis 必须可用；模型队列、视频合成队列和统一主 Agent 队列均使用各自的 Redis 活动租约配置。
-- 服务端镜像已安装 `ffmpeg` 与 `ffprobe`；可通过 `AI_VIDEO_COMPOSITION_FFMPEG_EXECUTABLE`、`AI_VIDEO_COMPOSITION_FFPROBE_EXECUTABLE` 覆盖二进制路径。
+- 服务端已全面移除 `ffmpeg` 与 `ffprobe` 依赖，视频合成、裁剪、分镜导出与爆款复刻拆解均在浏览器端（WebCodecs + `mediabunny`）完成；音频上传校验使用纯 Java 实现。
 
 ## 8、附录说明
 
@@ -1183,13 +1201,13 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 
 保存时在事务内使用咨询锁 `pg_advisory_xact_lock(hashtext('platform-navigation-menu-configs'))` 串行化后整表重建，任何校验或写入失败整批回滚。团队作用域一律拒绝写入，仅平台空间的全局管理员可修改。
 
-## 平台导出视频配置（企业版 V103/V147、社区版 V104/V148）
+## 平台导出视频配置（V103/V147/V175、社区版 V104/V148/V176）
 
 | 表 | 关键字段及约束 |
 | --- | --- |
-| `platform_video_export_settings` | 单行表，`id` 固定为 1；`enabled`（布尔值，默认 `TRUE`，控制漫剧创作视觉分镜板中是否显示「导出视频」按钮并允许合成下载）、`video_clip_enabled`（布尔值，默认 `TRUE`，是否启用画布视频裁剪）、`video_clip_max_concurrency`（整数，默认 `2`，全站最大同时视频裁剪任务数）、`video_clip_max_user_concurrency`（整数，默认 `1`，单用户最大同时视频裁剪任务数）、`video_clip_max_duration_seconds`（整数，默认 `180`，单次视频裁剪最大允许时长秒数）、`video_clip_ffmpeg_threads`（整数，默认 `2`，单次视频裁剪 FFmpeg 线程数）、`video_clip_timeout_seconds`（整数，默认 `120`，单次视频裁剪超时秒数）、`created_at`/`updated_at` |
+| `platform_video_export_settings` | 单行表，`id` 固定为 1；`enabled`（布尔值，默认 `TRUE`，控制漫剧创作视觉分镜板中是否显示「导出视频」按钮并允许浏览器端合成导出下载）、`video_clip_enabled`（布尔值，默认 `TRUE`，是否启用画布视频裁剪）、`video_clip_max_concurrency`（整数，默认 `2`）、`video_clip_max_user_concurrency`（整数，默认 `1`）、`video_clip_max_duration_seconds`（整数，默认 `180`，单次视频裁剪最大允许时长秒数）、`video_clip_timeout_seconds`（整数，默认 `120`，单次视频裁剪超时秒数）、`created_at`/`updated_at`（注：`V175` / 社区版 `V176` 已移除 `video_clip_ffmpeg_threads` 列） |
 
-后台入口为「配置与用户偏好 · 导出视频」。公开读取走 `GET /api/v1/platform/getVideoExportSettings`，未登录及全部团队空间均可读取，无记录时默认返回 `enabled = true` 与画布视频裁剪默认限制；平台管理员保存走 `POST /api/v1/admin/platform/saveVideoExportSettings`，仅平台空间的全局管理员可修改。开启 `enabled` 时漫剧创作视觉分镜板页面顶部展示「导出视频」按钮，支持后台合成视频并下载；关闭时页面隐藏该按钮，且服务端拒绝创建分镜导出任务与下载分镜导出视频。`video_clip_*` 字段在画布视频裁剪服务中实时生效，用于限制全站与单用户并发数、单次最大裁剪时长、FFmpeg 线程数和单次执行超时。
+后台入口为「配置与用户偏好 · 导出视频」。公开读取走 `GET /api/v1/platform/getVideoExportSettings`，未登录及全部团队空间均可读取，无记录时默认返回 `enabled = true` 与画布视频裁剪默认限制；平台管理员保存走 `POST /api/v1/admin/platform/saveVideoExportSettings`，仅平台空间的全局管理员可修改。开启 `enabled` 时漫剧创作视觉分镜板页面顶部展示「导出视频」按钮，支持浏览器端合成视频并回传下载；关闭时页面隐藏该按钮，且服务端拒绝创建分镜导出快照与下载分镜导出视频。
 
 ## 平台客户端下载链接配置（V105 / 社区版 V106）
 
@@ -1224,6 +1242,7 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | `platform_ai_channels` | `last_synced_at` | `TIMESTAMPTZ` | 最近一次成功同步或探测时间 |
 | `platform_ai_channels` | `last_sync_status` | `VARCHAR(32)` | 最近一次同步状态：`idle` / `success` / `failed` |
 | `platform_ai_channels` | `last_sync_error` | `TEXT` | 最近一次同步失败错误信息 |
+| `platform_ai_channels` | `evolink_cost_settlement_enabled` | `BOOLEAN` | Evolink 渠道是否按上游返回的 `usage.cost.cny` 对图片与视频任务执行多退少补结算，复用渠道的 `credits_per_yuan`、`price_multiplier`、`price_rounding_mode`、`price_rounding_scale` 换算规则，默认 `FALSE` |
 | `platform_ai_model_configs` | `follow_official_sync` | `BOOLEAN` | 是否跟随官方远程更新，存量模型默认 `FALSE` |
 | `platform_ai_model_configs` | `official_sync_status` | `VARCHAR(32)` | 官方同步状态：`synced` / `unavailable` / `removed` / `manual` |
 | `platform_ai_model_configs` | `official_synced_at` | `TIMESTAMPTZ` | 最近一次跟随官方同步时间 |
@@ -1371,3 +1390,20 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | `platform_site_settings` | `homepage_greeting_spans` | `JSONB NOT NULL DEFAULT '[]'::jsonb` | 首页欢迎词分段字体配置数组，元素含 `start`、`end`、`fontKey` |
 
 后台入口为「界面管理 · 首页欢迎词」。读取沿用公开接口 `GET /api/v1/platform/getSiteSettings`，平台管理员保存走 `POST /api/v1/admin/platform/saveHomepageGreetingSettings`（仅平台空间的全局管理员可修改）。
+
+## 平台对话框上方动效扩展字段（企业版 V170 / 社区版 V171）
+
+| 表 | 新增字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `platform_site_settings` | `composer_effect_enabled` | `BOOLEAN NOT NULL DEFAULT FALSE` | 对话框上方动效总开关：true 开启、false 关闭（默认关闭） |
+| `platform_site_settings` | `composer_effect_theme` | `VARCHAR(32) NOT NULL DEFAULT 'snow'` | 预设主题：`snow`（雪花）、`firecracker`（爆竹礼炮）、`flower`（鲜花花瓣）、`leaf`（秋日落叶）、`confetti`（彩纸屑庆典）、`apple`（平安果/下苹果）、`christmas`（圣诞欢庆） |
+| `platform_site_settings` | `composer_effect_density` | `INTEGER NOT NULL DEFAULT 60` | 飘落密度（`20`–`100`，默认 `60`） |
+| `platform_site_settings` | `composer_effect_pile_height` | `INTEGER NOT NULL DEFAULT 16` | 底部堆积高度像素（`0`–`28`，`0` 表示不堆积，默认 `16`） |
+
+后台入口为「界面管理 · 对话框上方动效」。读取沿用公开接口 `GET /api/v1/platform/getSiteSettings`，平台管理员保存走 `POST /api/v1/admin/platform/saveComposerEffectSettings`（仅平台空间的全局管理员可修改）。
+
+## 管理员重置临时密码与强制改密标记（V171 / 社区版 V172）
+
+| 表 | 新增字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `users` | `must_change_password` | `BOOLEAN NOT NULL DEFAULT FALSE` | 是否需要在下次登录后强制修改密码；管理员/团队重置为临时密码后置为 `TRUE` 并递增 `token_version`，用户完成强制改密或通过邮件重置链接改密后置为 `FALSE` |

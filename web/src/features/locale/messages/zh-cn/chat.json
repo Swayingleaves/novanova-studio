@@ -6,5 +6,22 @@
     "unknownError": "未知错误",
     "generationConnectionClosedGenerateAgain": "生成连接已关闭，请重新生成",
     "failedToSend": "发送失败",
-    "generationFailed": "生成失败"
+    "generationFailed": "生成失败",
+    "questionAskedLabel": "已提问：",
+    "questionCount": "{count} 个问题",
+    "questionResolved": "已解决",
+    "questionSkippedStatus": "已跳过",
+    "questionSkippedAnswer": "已跳过，由助手按默认方案推进",
+    "questionDefaultAnswer": "按默认方案",
+    "questionRecommendedPrefix": "（推荐）",
+    "questionAnswerSeparator": "、",
+    "questionFallbackTitle": "问题 {index}",
+    "questionPrevious": "上一题",
+    "questionNext": "下一题",
+    "questionSkip": "跳过",
+    "questionContinue": "继续",
+    "questionSubmitting": "提交中...",
+    "questionCustomPlaceholder": "或输入补充说明…",
+    "choiceSelectedTag": "已选择",
+    "choiceCustomReplyLabel": "自定义回答"
 }

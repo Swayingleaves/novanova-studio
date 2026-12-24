@@ -1083,12 +1083,6 @@ public class NovanovaProperties {
             /** Redis活动任务租约续期间隔秒数 */
             private int leaseRenewSeconds = 60;
 
-            /** FFmpeg可执行文件路径 */
-            private String ffmpegExecutable = "ffmpeg";
-
-            /** FFprobe可执行文件路径 */
-            private String ffprobeExecutable = "ffprobe";
-
             /**
              * 获取全站同时执行的合成任务数量。
              *
@@ -1177,42 +1171,6 @@ public class NovanovaProperties {
              */
             public void setLeaseRenewSeconds(int leaseRenewSeconds) {
                 this.leaseRenewSeconds = leaseRenewSeconds;
-            }
-
-            /**
-             * 获取FFmpeg可执行文件路径。
-             *
-             * @return String FFmpeg路径
-             */
-            public String getFfmpegExecutable() {
-                return ffmpegExecutable;
-            }
-
-            /**
-             * 设置FFmpeg可执行文件路径。
-             *
-             * @param ffmpegExecutable String FFmpeg路径
-             */
-            public void setFfmpegExecutable(String ffmpegExecutable) {
-                this.ffmpegExecutable = ffmpegExecutable;
-            }
-
-            /**
-             * 获取FFprobe可执行文件路径。
-             *
-             * @return String FFprobe路径
-             */
-            public String getFfprobeExecutable() {
-                return ffprobeExecutable;
-            }
-
-            /**
-             * 设置FFprobe可执行文件路径。
-             *
-             * @param ffprobeExecutable String FFprobe路径
-             */
-            public void setFfprobeExecutable(String ffprobeExecutable) {
-                this.ffprobeExecutable = ffprobeExecutable;
             }
         }
 

@@ -192,14 +192,7 @@ public class NanaCatalogSyncService {
                     .distinct()
                     .toList());
             if ("video".equals(record.getModelType())) {
-                int effectiveRefVideos = resolveEffectiveMaxRefVideos(item.video());
-                int effectiveRefAudios = resolveEffectiveMaxRefAudios(item.video());
-                if (effectiveRefVideos > 0 && !caps.contains(VideoGenerationMode.REFERENCE_TO_VIDEO)) {
-                    caps.add(VideoGenerationMode.REFERENCE_TO_VIDEO);
-                }
-                if (effectiveRefAudios > 0 && !caps.contains(AudioInputSupport.CAPABILITY)) {
-                    caps.add(AudioInputSupport.CAPABILITY);
-                }
+                appendInferredVideoCapabilities(caps, item.video());
             }
             record.setCapabilities(JSON.toJSONString(caps));
         } else if ("video".equals(record.getModelType())) {
@@ -217,14 +210,7 @@ public class NanaCatalogSyncService {
                 } catch (Exception ignored) {
                 }
             }
-            int effectiveRefVideos = resolveEffectiveMaxRefVideos(item.video());
-            int effectiveRefAudios = resolveEffectiveMaxRefAudios(item.video());
-            if (effectiveRefVideos > 0 && !caps.contains(VideoGenerationMode.REFERENCE_TO_VIDEO)) {
-                caps.add(VideoGenerationMode.REFERENCE_TO_VIDEO);
-            }
-            if (effectiveRefAudios > 0 && !caps.contains(AudioInputSupport.CAPABILITY)) {
-                caps.add(AudioInputSupport.CAPABILITY);
-            }
+            appendInferredVideoCapabilities(caps, item.video());
             if (!caps.isEmpty()) {
                 record.setCapabilities(JSON.toJSONString(caps));
             }
@@ -318,11 +304,17 @@ public class NanaCatalogSyncService {
         } else if (maxDur > 0 && maxDur < minDur) {
             maxDur = minDur;
         }
-        Integer maxRefImages = video.maxReferenceImageCount() == null
-                ? VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_IMAGE_COUNT
-                : Math.max(0, video.maxReferenceImageCount());
+        Integer maxRefImages = resolveEffectiveMaxRefImages(video);
         Integer maxRefVideos = resolveEffectiveMaxRefVideos(video);
         Integer maxRefAudios = resolveEffectiveMaxRefAudios(video);
+        if (maxRefImages > 0 && !modePrices.containsKey(VideoGenerationMode.IMAGE_TO_VIDEO)) {
+            Map<String, BigDecimal> fallback = modePrices.getOrDefault(
+                    VideoGenerationMode.TEXT_TO_VIDEO,
+                    modePrices.get(VideoGenerationMode.REFERENCE_TO_VIDEO));
+            if (fallback != null && !fallback.isEmpty()) {
+                modePrices.put(VideoGenerationMode.IMAGE_TO_VIDEO, new LinkedHashMap<>(fallback));
+            }
+        }
         if (maxRefVideos > 0 && !modePrices.containsKey(VideoGenerationMode.REFERENCE_TO_VIDEO)) {
             Map<String, BigDecimal> fallback = modePrices.getOrDefault(
                     VideoGenerationMode.IMAGE_TO_VIDEO,
@@ -496,6 +488,26 @@ public class NanaCatalogSyncService {
             case "token" -> "token";
             default -> "generation";
         };
+    }
+
+    private static void appendInferredVideoCapabilities(
+            List<String> caps, NanaCatalogDtos.CatalogVideoPricing video) {
+        if (resolveEffectiveMaxRefImages(video) > 0 && !caps.contains(VideoGenerationMode.IMAGE_TO_VIDEO)) {
+            caps.add(VideoGenerationMode.IMAGE_TO_VIDEO);
+        }
+        if (resolveEffectiveMaxRefVideos(video) > 0 && !caps.contains(VideoGenerationMode.REFERENCE_TO_VIDEO)) {
+            caps.add(VideoGenerationMode.REFERENCE_TO_VIDEO);
+        }
+        if (resolveEffectiveMaxRefAudios(video) > 0 && !caps.contains(AudioInputSupport.CAPABILITY)) {
+            caps.add(AudioInputSupport.CAPABILITY);
+        }
+    }
+
+    private static int resolveEffectiveMaxRefImages(NanaCatalogDtos.CatalogVideoPricing video) {
+        if (video == null || video.maxReferenceImageCount() == null) {
+            return VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_IMAGE_COUNT;
+        }
+        return Math.max(0, video.maxReferenceImageCount());
     }
 
     private static int resolveEffectiveMaxRefVideos(NanaCatalogDtos.CatalogVideoPricing video) {

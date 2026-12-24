@@ -31,6 +31,7 @@ import reactor.core.publisher.Mono;
  * @param imageSizeMappings Map<String, Map<String, String>> 模型独立的图片尺寸映射，null使用系统默认表
  * @param providerTaskIdRecorder Function<String, Mono<Void>> 供应商异步任务ID记录器，用于服务重启后恢复轮询
  * @param videoProtocol String NANA-API 视频请求协议（openai / seedance / dashscope / kling），为空时按模型默认路由
+ * @param evolinkQualityAsResolution boolean Evolink图片模型是否将quality直接作为分辨率档位传递且不发送resolution
  */
 public record AiTaskExecutionContext(AiGenerationTask task,
                                      AiTaskDtos.AiChannelConfig channel,
@@ -47,7 +48,21 @@ public record AiTaskExecutionContext(AiGenerationTask task,
                                      boolean convertImageSizeToPixels,
                                      Map<String, Map<String, String>> imageSizeMappings,
                                      Function<String, Mono<Void>> providerTaskIdRecorder,
-                                     String videoProtocol) {
+                                     String videoProtocol,
+                                     boolean evolinkQualityAsResolution) {
+
+    /** 保持未传入 evolinkQualityAsResolution 的旧调用方兼容。 */
+    public AiTaskExecutionContext(AiGenerationTask task, AiTaskDtos.AiChannelConfig channel, String model,
+                                  boolean thinkingEnabled, String reasoningEffort, JSONObject customBodyParameters,
+                                  AiTaskDtos.CreateAiTaskRequest request, Supplier<Mono<Boolean>> cancelChecker,
+                                  IntFunction<Mono<Void>> progressReporter, Function<String, Mono<Void>> deltaEmitter,
+                                  boolean isCustomModel, Map<String, PersistenceDtos.CustomModelGroupConfig> customModelConfig,
+                                  boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                                  Function<String, Mono<Void>> providerTaskIdRecorder, String videoProtocol) {
+        this(task, channel, model, thinkingEnabled, reasoningEffort, customBodyParameters, request, cancelChecker,
+                progressReporter, deltaEmitter, isCustomModel, customModelConfig, convertImageSizeToPixels, imageSizeMappings,
+                providerTaskIdRecorder, videoProtocol, false);
+    }
 
     /** 保持未传入视频请求协议的旧调用方兼容。 */
     public AiTaskExecutionContext(AiGenerationTask task, AiTaskDtos.AiChannelConfig channel, String model,

@@ -3,7 +3,7 @@
 import { useTranslation } from "@/features/locale/use-translation";
 import type { RecentReferenceAsset } from "@/features/generation/lib/recent-reference-assets";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
-import { Check, Play } from "lucide-react";
+import { AudioLines, Check, Play } from "lucide-react";
 
 type RecentReferenceAssetPickerProps = {
     assets: RecentReferenceAsset[];
@@ -67,17 +67,26 @@ function RecentReferenceAssetButton({
         selectedUrlSet.has(asset.url) ||
         Boolean(asset.storageKey && selectedStorageKeySet.has(asset.storageKey));
     const isVideo = asset.kind === "video";
-    const actionLabel = selected ? translate(isVideo ? "generation.addedAsReferenceVideo" : "generation.addedAsReference") : translate(isVideo ? "generation.addReferenceVideo" : "generation.addReferenceImage");
+    const isAudio = asset.kind === "audio";
+    const actionLabel = selected
+        ? translate(isAudio ? "generation.addedAsReferenceAudio" : isVideo ? "generation.addedAsReferenceVideo" : "generation.addedAsReference")
+        : translate(isAudio ? "generation.addReferenceAudio" : isVideo ? "generation.addReferenceVideo" : "generation.addReferenceImage");
+    const buttonTitle = isAudio && asset.name ? `${actionLabel} · ${asset.name}` : actionLabel;
     return (
         <button
             type="button"
             className="relative aspect-square overflow-hidden rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface)] transition hover:border-[var(--studio-action)] disabled:cursor-not-allowed disabled:opacity-50"
             disabled={disabled || selected}
-            title={actionLabel}
-            aria-label={actionLabel}
+            title={buttonTitle}
+            aria-label={buttonTitle}
             onClick={() => onSelect({ ...asset, url })}
         >
-            {isVideo ? (
+            {isAudio ? (
+                <span className="flex size-full flex-col items-center justify-center gap-1 bg-[var(--studio-surface-hover)] px-1 text-[var(--studio-ink)]">
+                    <AudioLines className="size-4 shrink-0 text-[var(--studio-action)]" aria-hidden="true" />
+                    <span className="max-w-full truncate text-[10px] leading-tight text-[var(--studio-muted)]">{asset.name || translate("generation.audio")}</span>
+                </span>
+            ) : isVideo ? (
                 <>
                     {/* 加 #t=0.1 让浏览器直接取首帧当封面，否则只加载元数据时是黑块。 */}
                     <video src={url.includes("#") ? url : `${url}#t=0.1`} className="size-full object-cover" muted playsInline preload="metadata" onError={onError} />

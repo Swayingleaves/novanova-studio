@@ -267,6 +267,157 @@ class ComicDramaAgenticRunnerTest {
         Assertions.assertNull(h.runner.getActiveTurn(1L, "sess-cd-active"));
     }
 
+    @Test
+    void shouldEmitCanceledEventWithRequestIdWhenCancelTurnCalled() throws Exception {
+        CountDownLatch streamStarted = new CountDownLatch(1);
+        Model hangingModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                return Flux.never();
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-comic-hanging-model";
+            }
+        };
+
+        Harness h = newHarness(hangingModel);
+        AgentSession session = defaultSession("sess-cd-cancel");
+        Mockito.when(h.sessionService.findSession(1L, "sess-cd-cancel")).thenReturn(Mono.just(session));
+        Mockito.when(h.comicDramaService.getWorkspace("proj-1")).thenAnswer(inv -> {
+            streamStarted.countDown();
+            return Mono.just(sampleWorkspace(true));
+        });
+
+        ComicDramaDtos.AgentChatRequest req = new ComicDramaDtos.AgentChatRequest(
+                "proj-1", "ep1", "shot1", List.of(), "帮我分析一下分镜节奏", "ch-1::deepseek");
+        ComicDramaDtos.AgentStreamStartResponse started = h.runner.startTurn(1L, "sess-cd-cancel", req).block();
+        Assertions.assertNotNull(started);
+        Assertions.assertTrue(streamStarted.await(5, TimeUnit.SECONDS));
+
+        // 非归属用户取消不应误停回合或发射 canceled 事件
+        h.runner.cancelTurn(2L, "sess-cd-cancel").block();
+        Assertions.assertTrue(h.events.stream().noneMatch(e -> "canceled".equals(e.type())));
+        Assertions.assertNotNull(h.runner.getActiveTurn(1L, "sess-cd-cancel"));
+
+        // 归属用户取消应终止流式订阅并发射带 requestId 的 canceled 事件
+        h.runner.cancelTurn(1L, "sess-cd-cancel").block();
+        long deadline = System.currentTimeMillis() + 5000;
+        while (h.runner.getActiveTurn(1L, "sess-cd-cancel") != null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        Assertions.assertNull(h.runner.getActiveTurn(1L, "sess-cd-cancel"));
+        Assertions.assertTrue(h.events.stream().anyMatch(e ->
+                "canceled".equals(e.type())
+                        && "sess-cd-cancel".equals(e.sessionId())
+                        && started.requestId().equals(e.requestId())));
+    }
+
+    @Test
+    void shouldFilterAssetGenerationByRefTypeAndNameWithoutSubmittingUnmatchedAssets() {
+        AtomicInteger turn = new AtomicInteger(0);
+        Model fakeModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                int step = turn.incrementAndGet();
+                if (step == 1) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("cd-flt-1")
+                            .content(List.of(toolUse("call-flt-ref", "comic_generate_asset_images", Map.of(
+                                    "shotRefs", List.of("s1"),
+                                    "assetRefs", List.of("a1")))))
+                            .build());
+                }
+                if (step == 2) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("cd-flt-2")
+                            .content(List.of(toolUse("call-flt-type", "comic_generate_asset_images", Map.of(
+                                    "shotRefs", List.of("s1"),
+                                    "assetTypes", List.of("scene")))))
+                            .build());
+                }
+                if (step == 3) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("cd-flt-3")
+                            .content(List.of(toolUse("call-flt-name", "comic_generate_asset_images", Map.of(
+                                    "shotRefs", List.of("s1"),
+                                    "assetNames", List.of("陆辰")))))
+                            .build());
+                }
+                if (step == 4) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("cd-flt-4")
+                            .content(List.of(toolUse("call-flt-miss", "comic_generate_asset_images", Map.of(
+                                    "shotRefs", List.of("s1"),
+                                    "assetNames", List.of("不存在角色")))))
+                            .build());
+                }
+                return Flux.just(ChatResponse.builder()
+                        .id("cd-flt-5")
+                        .content(List.of(TextBlock.builder().text("已按条件筛选处理。").build()))
+                        .build());
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-comic-filter-model";
+            }
+        };
+
+        Harness h = newHarness(fakeModel);
+
+        ScriptDtos.ProjectOverview overview = new ScriptDtos.ProjectOverview(
+                "测试漫剧", "comicDrama", "末世", "梗概", "简介", 60, 1, "", "", "", "", "");
+        ScriptDtos.ProjectDetail scriptProject = new ScriptDtos.ProjectDetail(
+                "proj-1", null, overview, List.of(), List.of(), List.of(), List.of(),
+                null, List.of(), List.of(), List.of(), "draft", 50, true, 1L, null, null, "");
+        ComicDramaDtos.ProductionSettings settings = new ComicDramaDtos.ProductionSettings(
+                "comicDrama", 1, 60, 60, "portrait", "9:16", "国漫3D", "现代", "抖音", "短剧");
+        ComicDramaDtos.ProductionProgress progress = new ComicDramaDtos.ProductionProgress(1, 0, 2, 0, 0, 0);
+        ComicDramaDtos.Readiness readiness = new ComicDramaDtos.Readiness("proj-1", false, List.of());
+        ComicDramaDtos.Asset charAsset = new ComicDramaDtos.Asset(
+                "asset-char", "character", null, "陆辰", "主角", new JSONObject(), "active", 1L, null, null);
+        ComicDramaDtos.Asset sceneAsset = new ComicDramaDtos.Asset(
+                "asset-scene", "scene", null, "血色废墟", "场景", new JSONObject(), "active", 1L, null, null);
+        ComicDramaDtos.Shot s1 = new ComicDramaDtos.Shot(
+                "shot1", "ep1", null, "", 1, 0, BigDecimal.valueOf(5), "中景", "", "画面", "动作",
+                "固定", "暖光", "台词", "", "", false, "ready", List.of("av-char", "av-scene"), 1L, null, null);
+        ComicDramaDtos.Workspace ws = new ComicDramaDtos.Workspace(
+                "proj-1", "proj-1", scriptProject, settings, 1L, 50, progress, readiness,
+                List.of(charAsset, sceneAsset), List.of(s1), List.of(), List.of(), List.of(), List.of(),
+                List.of(), List.of(), 0, List.of(), List.of());
+
+        ComicDramaDtos.AssetVersion vChar = new ComicDramaDtos.AssetVersion(
+                "av-char", "asset-char", "默认", "base", "", List.of(), new JSONObject(), "active", 1L, null, null);
+        ComicDramaDtos.AssetVersion vScene = new ComicDramaDtos.AssetVersion(
+                "av-scene", "asset-scene", "默认", "base", "", List.of(), new JSONObject(), "active", 1L, null, null);
+
+        Mockito.when(h.comicDramaService.getWorkspace("proj-1")).thenReturn(Mono.just(ws));
+        Mockito.when(h.repo.listAssetVersionsByIds(Mockito.eq("proj-1"), Mockito.anyList()))
+                .thenReturn(Flux.just(vChar, vScene));
+        Mockito.when(h.comicDramaService.createGenerationTask(Mockito.any()))
+                .thenReturn(Mono.just(new ComicDramaDtos.GenerationTaskResult(
+                        List.of(), 1, BigDecimal.ONE)));
+
+        ComicDramaDtos.AgentChatRequest req = new ComicDramaDtos.AgentChatRequest(
+                "proj-1", "ep1", "shot1", List.of(), "只生成陆辰和血色废墟，分别测试筛选", "ch-1::deepseek");
+        AgenticLoopRunner.TurnOutcome outcome = h.runner
+                .executeTurn(1L, defaultSession("sess-cd-flt"), req, "req-cd-flt")
+                .block();
+
+        Assertions.assertNotNull(outcome);
+        Assertions.assertEquals("success", outcome.status());
+
+        ArgumentCaptor<ComicDramaDtos.CreateGenerationTaskRequest> captor =
+                ArgumentCaptor.forClass(ComicDramaDtos.CreateGenerationTaskRequest.class);
+        Mockito.verify(h.comicDramaService, Mockito.times(3)).createGenerationTask(captor.capture());
+        List<ComicDramaDtos.CreateGenerationTaskRequest> calls = captor.getAllValues();
+        Assertions.assertEquals(List.of("av-char"), calls.get(0).targetIds());
+        Assertions.assertEquals(List.of("av-scene"), calls.get(1).targetIds());
+        Assertions.assertEquals(List.of("av-char"), calls.get(2).targetIds());
+    }
+
     private Harness newHarness(Model fakeModel) {
         AgentScopeModelFactory modelFactory = Mockito.mock(AgentScopeModelFactory.class);
         SkillPromptAssembler skillAssembler = Mockito.mock(SkillPromptAssembler.class);
@@ -321,7 +472,7 @@ class ComicDramaAgenticRunnerTest {
         ComicDramaAgenticRunner runner = new ComicDramaAgenticRunner(
                 modelFactory, skillAssembler, sessionService, eventEmitter, execRegistry,
                 loopRunner, repo, cdService);
-        return new Harness(runner, sessionService, cdService, events, suspendedRef, timelineRef);
+        return new Harness(runner, sessionService, repo, cdService, events, suspendedRef, timelineRef);
     }
 
     private ComicDramaDtos.Workspace sampleWorkspace(boolean readyAsset) {
@@ -363,6 +514,7 @@ class ComicDramaAgenticRunnerTest {
     private record Harness(
             ComicDramaAgenticRunner runner,
             AgentSessionService sessionService,
+            ComicDramaRepository repo,
             ComicDramaService comicDramaService,
             List<AgentEvent> events,
             AtomicReference<String> suspendedRef,

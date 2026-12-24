@@ -64,7 +64,46 @@ public final class MediaTokenBillingSupport {
     }
 
     /**
-     * 若原始响应中包含有效 usage，则提取并挂载到任务结果对象的 {@code usage} 字段上。
+     * 解析后的上游扣费明细（如 EvoLink 返回的 {@code usage.cost}）。
+     *
+     * @param cny BigDecimal 人民币实扣费用
+     * @param usd BigDecimal 美元实扣费用（可选）
+     * @param credits BigDecimal 上游平台积分费用（可选）
+     */
+    public record MediaCostUsage(BigDecimal cny, BigDecimal usd, BigDecimal credits) {
+        /** 空费用常量。 */
+        public static final MediaCostUsage EMPTY = new MediaCostUsage(null, null, null);
+
+        /** 是否包含有效人民币费用（大于 0）。 */
+        public boolean hasCny() {
+            return cny != null && cny.compareTo(BigDecimal.ZERO) > 0;
+        }
+
+        /** 是否包含任一有效费用字段。 */
+        public boolean hasCost() {
+            return hasCny()
+                    || (usd != null && usd.compareTo(BigDecimal.ZERO) > 0)
+                    || (credits != null && credits.compareTo(BigDecimal.ZERO) > 0);
+        }
+
+        /** 转换为可落库在任务结果中的 Map。 */
+        public Map<String, Object> toMap() {
+            Map<String, Object> map = new LinkedHashMap<>();
+            if (cny != null) {
+                map.put("cny", cny);
+            }
+            if (usd != null) {
+                map.put("usd", usd);
+            }
+            if (credits != null) {
+                map.put("credits", credits);
+            }
+            return map;
+        }
+    }
+
+    /**
+     * 若原始响应中包含有效 usage 或 cost，则提取并挂载到任务结果对象的 {@code usage} 字段上。
      *
      * @param result JSONObject 适配器返回给任务服务的结果对象
      * @param rawResponse JSONObject 上游渠道原始响应
@@ -74,8 +113,84 @@ public final class MediaTokenBillingSupport {
             return;
         }
         MediaTokenUsage usage = extractUsage(rawResponse);
+        MediaCostUsage cost = extractCost(rawResponse);
         if (usage.hasUsage()) {
-            result.put("usage", usage.toMap());
+            Map<String, Object> usageMap = usage.toMap();
+            if (cost.hasCost()) {
+                usageMap.put("cost", cost.toMap());
+            }
+            result.put("usage", usageMap);
+        } else if (cost.hasCost()) {
+            result.put("usage", Map.of("cost", cost.toMap()));
+        }
+    }
+
+    /**
+     * 从任务结果对象的 {@code usage.cost} 字段反序列化实扣费用。
+     *
+     * @param result JSONObject 任务结果对象
+     * @return MediaCostUsage 实扣费用，缺失时返回 {@link MediaCostUsage#EMPTY}
+     */
+    public static MediaCostUsage readAttachedCost(JSONObject result) {
+        if (result == null) {
+            return MediaCostUsage.EMPTY;
+        }
+        JSONObject usageObj = result.getJSONObject("usage");
+        return usageObj == null ? MediaCostUsage.EMPTY : extractCostFromUsageObject(usageObj);
+    }
+
+    /**
+     * 从上游原始响应中提取 {@code usage.cost} 费用明细。
+     *
+     * @param rawResponse Object 上游原始响应对象
+     * @return MediaCostUsage 实扣费用，缺失时返回 {@link MediaCostUsage#EMPTY}
+     */
+    public static MediaCostUsage extractCost(Object rawResponse) {
+        JSONObject root = rawResponse instanceof JSONObject obj
+                ? obj
+                : (rawResponse instanceof Map<?, ?> map ? new JSONObject(map) : null);
+        if (root == null) {
+            return MediaCostUsage.EMPTY;
+        }
+        JSONObject usageObj = root.getJSONObject("usage");
+        MediaCostUsage direct = extractCostFromUsageObject(usageObj);
+        if (direct.hasCost()) {
+            return direct;
+        }
+        JSONObject data = root.getJSONObject("data");
+        if (data != null) {
+            MediaCostUsage nested = extractCostFromUsageObject(data.getJSONObject("usage"));
+            if (nested.hasCost()) {
+                return nested;
+            }
+        }
+        return MediaCostUsage.EMPTY;
+    }
+
+    private static MediaCostUsage extractCostFromUsageObject(JSONObject usageObj) {
+        if (usageObj == null) {
+            return MediaCostUsage.EMPTY;
+        }
+        JSONObject costObj = usageObj.getJSONObject("cost");
+        if (costObj == null) {
+            return MediaCostUsage.EMPTY;
+        }
+        return new MediaCostUsage(
+                nonNegativeDecimal(costObj.get("cny")),
+                nonNegativeDecimal(costObj.get("usd")),
+                nonNegativeDecimal(costObj.get("credits"))
+        );
+    }
+
+    private static BigDecimal nonNegativeDecimal(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            BigDecimal decimal = value instanceof BigDecimal bd ? bd : new BigDecimal(String.valueOf(value).trim());
+            return decimal.compareTo(BigDecimal.ZERO) < 0 ? null : decimal;
+        } catch (NumberFormatException ignored) {
+            return null;
         }
     }
 

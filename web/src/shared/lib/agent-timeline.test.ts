@@ -59,3 +59,17 @@ test("合并挂起恢复前后时间线时过滤waiting_user并按id覆盖去重
     assert.deepEqual(merged.map((x) => x.id), ["t1", "tb1", "t2"]);
     assert.equal(merged[1].title, "已执行 2 个工具（最新）");
 });
+
+test("合并时间线时将 ask- 前缀与原始 callId 视为同一问答项并覆盖旧态", () => {
+    const prefix: AgentTimelineItem[] = [
+        item({ id: "ask-call-1", kind: "ask-user", status: "answered", data: { callId: "call-1", answers: [] } }),
+    ];
+    const next: AgentTimelineItem[] = [
+        item({ id: "call-1", kind: "ask-user", status: "answered", data: { callId: "call-1", answeredAt: 123456 } }),
+    ];
+
+    const merged = mergeTimelineItems(prefix, next);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].id, "call-1");
+    assert.equal(merged[0].data?.answeredAt, 123456);
+});

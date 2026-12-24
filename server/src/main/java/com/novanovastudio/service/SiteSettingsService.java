@@ -82,6 +82,32 @@ public class SiteSettingsService {
             "bricolage", "syne", "fredoka", "serif", "mono"
     );
 
+    /** 默认对话框上方动效预设主题。 */
+    static final String DEFAULT_COMPOSER_EFFECT_THEME = "snow";
+
+    /** 默认对话框上方动效飘落密度。 */
+    static final int DEFAULT_COMPOSER_EFFECT_DENSITY = 60;
+
+    /** 对话框上方动效最小飘落密度。 */
+    static final int MIN_COMPOSER_EFFECT_DENSITY = 20;
+
+    /** 对话框上方动效最大飘落密度。 */
+    static final int MAX_COMPOSER_EFFECT_DENSITY = 100;
+
+    /** 默认对话框上方动效堆积高度（像素）。 */
+    static final int DEFAULT_COMPOSER_EFFECT_PILE_HEIGHT = 16;
+
+    /** 对话框上方动效最小堆积高度（像素）。 */
+    static final int MIN_COMPOSER_EFFECT_PILE_HEIGHT = 0;
+
+    /** 对话框上方动效最大堆积高度（像素）。 */
+    static final int MAX_COMPOSER_EFFECT_PILE_HEIGHT = 28;
+
+    /** 允许的对话框上方动效预设主题集合。 */
+    static final Set<String> ALLOWED_COMPOSER_EFFECT_THEMES = Set.of(
+            "snow", "firecracker", "flower", "leaf", "confetti", "apple", "christmas"
+    );
+
     /** 默认页脚右侧版权文案。 */
     static final String DEFAULT_FOOTER_COPYRIGHT_TEXT = "© 2026 All rights reserved";
 
@@ -303,6 +329,84 @@ public class SiteSettingsService {
                     .map(SiteSettingsService::toDto)
                     .flatMap(settings -> signSettings(settings, MediaAccessService.Purpose.PREVIEW));
         }));
+    }
+
+    /**
+     * 平台管理员保存对话框上方动效配置。
+     *
+     * @param request SaveComposerEffectSettingsRequest 保存请求
+     * @return Mono<SiteSettings> 保存后的站点配置
+     */
+    public Mono<SiteSettingsDtos.SiteSettings> saveComposerEffectSettings(
+            SiteSettingsDtos.SaveComposerEffectSettingsRequest request) {
+        return requirePlatformAdministrator().then(Mono.defer(() -> {
+            boolean enabled = request != null && Boolean.TRUE.equals(request.enabled());
+            String theme = normalizeComposerEffectTheme(request == null ? null : request.theme());
+            int density = normalizeComposerEffectDensity(request == null ? null : request.density());
+            int pileHeight = normalizeComposerEffectPileHeight(request == null ? null : request.pileHeight());
+            return repository.upsertComposerEffectSettings(enabled, theme, density, pileHeight)
+                    .doOnNext(record -> log.info(
+                            "保存对话框上方动效配置成功: enabled={}, theme={}, density={}, pileHeight={}",
+                            enabled,
+                            theme,
+                            density,
+                            pileHeight))
+                    .map(SiteSettingsService::toDto)
+                    .flatMap(settings -> signSettings(settings, MediaAccessService.Purpose.PREVIEW));
+        }));
+    }
+
+    /**
+     * 规范化并校验对话框上方动效预设主题，为空时默认 snow，非法值抛参数错误。
+     *
+     * @param rawTheme String 原始主题标识
+     * @return String 合法的主题标识
+     */
+    static String normalizeComposerEffectTheme(String rawTheme) {
+        if (rawTheme == null || rawTheme.isBlank()) {
+            return DEFAULT_COMPOSER_EFFECT_THEME;
+        }
+        String normalized = rawTheme.trim().toLowerCase();
+        if (!ALLOWED_COMPOSER_EFFECT_THEMES.contains(normalized)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "不支持的对话框上方动效主题");
+        }
+        return normalized;
+    }
+
+    /**
+     * 规范化并校验对话框上方动效飘落密度（20-100），为空时取默认值。
+     *
+     * @param rawDensity Integer 原始密度值
+     * @return int 合法的密度值
+     */
+    static int normalizeComposerEffectDensity(Integer rawDensity) {
+        if (rawDensity == null) {
+            return DEFAULT_COMPOSER_EFFECT_DENSITY;
+        }
+        if (rawDensity < MIN_COMPOSER_EFFECT_DENSITY || rawDensity > MAX_COMPOSER_EFFECT_DENSITY) {
+            throw new BusinessException(
+                    ErrorCode.PARAM_INVALID,
+                    "飘落密度必须在 " + MIN_COMPOSER_EFFECT_DENSITY + " 到 " + MAX_COMPOSER_EFFECT_DENSITY + " 之间");
+        }
+        return rawDensity;
+    }
+
+    /**
+     * 规范化并校验对话框上方动效堆积高度像素（0-28），为空时取默认值。
+     *
+     * @param rawPileHeight Integer 原始堆积高度值
+     * @return int 合法的堆积高度值
+     */
+    static int normalizeComposerEffectPileHeight(Integer rawPileHeight) {
+        if (rawPileHeight == null) {
+            return DEFAULT_COMPOSER_EFFECT_PILE_HEIGHT;
+        }
+        if (rawPileHeight < MIN_COMPOSER_EFFECT_PILE_HEIGHT || rawPileHeight > MAX_COMPOSER_EFFECT_PILE_HEIGHT) {
+            throw new BusinessException(
+                    ErrorCode.PARAM_INVALID,
+                    "堆积高度必须在 " + MIN_COMPOSER_EFFECT_PILE_HEIGHT + " 到 " + MAX_COMPOSER_EFFECT_PILE_HEIGHT + " 之间");
+        }
+        return rawPileHeight;
     }
 
     /**
@@ -656,6 +760,19 @@ public class SiteSettingsService {
                 ? null
                 : record.getHomepageGreetingText().trim();
         boolean showLogo = record.getHomepageGreetingShowLogo() == null || record.getHomepageGreetingShowLogo();
+        boolean effectEnabled = Boolean.TRUE.equals(record.getComposerEffectEnabled());
+        String rawTheme = record.getComposerEffectTheme();
+        String effectTheme = rawTheme != null && ALLOWED_COMPOSER_EFFECT_THEMES.contains(rawTheme.trim().toLowerCase())
+                ? rawTheme.trim().toLowerCase()
+                : DEFAULT_COMPOSER_EFFECT_THEME;
+        Integer rawDensity = record.getComposerEffectDensity();
+        int effectDensity = rawDensity == null
+                ? DEFAULT_COMPOSER_EFFECT_DENSITY
+                : Math.max(MIN_COMPOSER_EFFECT_DENSITY, Math.min(MAX_COMPOSER_EFFECT_DENSITY, rawDensity));
+        Integer rawPileHeight = record.getComposerEffectPileHeight();
+        int effectPileHeight = rawPileHeight == null
+                ? DEFAULT_COMPOSER_EFFECT_PILE_HEIGHT
+                : Math.max(MIN_COMPOSER_EFFECT_PILE_HEIGHT, Math.min(MAX_COMPOSER_EFFECT_PILE_HEIGHT, rawPileHeight));
         return new SiteSettingsDtos.SiteSettings(
                 record.getCreditStoreUrl(),
                 brandName,
@@ -668,7 +785,11 @@ public class SiteSettingsService {
                 parseFooterLinkGroups(record.getFooterLinkGroupsJson()),
                 greetingText,
                 showLogo,
-                parseGreetingFontSpans(record.getHomepageGreetingSpansJson(), greetingText));
+                parseGreetingFontSpans(record.getHomepageGreetingSpansJson(), greetingText),
+                effectEnabled,
+                effectTheme,
+                effectDensity,
+                effectPileHeight);
     }
 
     /**
@@ -827,7 +948,11 @@ public class SiteSettingsService {
                             signedGroups,
                             settings.homepageGreetingText(),
                             settings.homepageGreetingShowLogo(),
-                            settings.homepageGreetingSpans());
+                            settings.homepageGreetingSpans(),
+                            settings.composerEffectEnabled(),
+                            settings.composerEffectTheme(),
+                            settings.composerEffectDensity(),
+                            settings.composerEffectPileHeight());
                 });
     }
 

@@ -7,6 +7,7 @@ import { createCanvasDocument, replaceCanvasScene } from "./canvas-document.ts";
 import { buildNodeGenerationContext } from "../components/canvas-node-generation.ts";
 import { buildNodeMentionReferences, buildNodeGenerationReferences } from "../utils/canvas-resource-references.ts";
 import { mergeAudioReferences } from "../utils/audio-references.ts";
+import { isAudioNodeTrimmed } from "../utils/audio-trim.ts";
 import { activateCanvasAudio, releaseCanvasAudio, stopCanvasAudio } from "../services/canvas-audio-playback.ts";
 
 test("音频节点保存恢复后保留媒体信息和真实波形，不包含播放状态", () => {
@@ -59,4 +60,12 @@ test("同一画布只播放一段音频，释放非当前节点不会停止其�
     assert.equal(secondPauses, 1);
     stopCanvasAudio();
     assert.equal(secondPauses, 1);
+});
+
+test("isAudioNodeTrimmed 准确区分未裁剪、全区间与已裁剪音频节点", () => {
+    assert.equal(isAudioNodeTrimmed({ durationMilliseconds: 15000 }), false);
+    assert.equal(isAudioNodeTrimmed({ durationMilliseconds: 15000, trimStartMilliseconds: 0, trimEndMilliseconds: 15000 }), false);
+    assert.equal(isAudioNodeTrimmed({ durationMilliseconds: 15000, trimStartMilliseconds: 0, trimEndMilliseconds: 13000 }), true);
+    assert.equal(isAudioNodeTrimmed({ durationMilliseconds: 15000, trimStartMilliseconds: 1200, trimEndMilliseconds: 15000 }), true);
+    assert.equal(isAudioNodeTrimmed({ durationMilliseconds: 0, trimStartMilliseconds: 0, trimEndMilliseconds: 1000 }), false);
 });

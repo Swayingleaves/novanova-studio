@@ -3,8 +3,18 @@ import test from "node:test";
 
 import { configFromModelConfigs, createModelChannel, normalizeServerModelConfig } from "@/features/settings/stores/use-config-store";
 import {
+    favoriteModelsStorageKey,
+    filterVisibleFavoriteModels,
+    normalizeFavoriteModels,
+    reorderVisibleFavoriteModels,
+    toggleFavoriteModel,
+} from "@/features/settings/lib/favorite-models";
+import {
+    groupModelOptionsByBillingUnit,
     groupModelOptionsByChannel,
     groupModelOptionsByModelFamily,
+    hasMultipleBillingUnits,
+    resolveActiveBillingGroupId,
     resolveActiveChannelId,
     resolveActiveModelFamilyId,
     resolveModelOptionPrice,
@@ -328,4 +338,97 @@ test("模型选项按模型系列/品牌自动聚合，并将自定义图标归�
     assert.equal(resolveActiveModelFamilyId(groups, "ch-sponsor::wan2.2-t2v"), "wan");
     assert.equal(resolveActiveModelFamilyId(groups, "ch-sponsor::wan2.2-t2v", "minimax"), "minimax");
     assert.equal(resolveActiveModelFamilyId(groups, ""), "wan");
+});
+
+test("模型选项按计费方式聚合，并在仅有单一已知计费方式时隐藏切换页签", () => {
+    const config = {
+        modelCosts: [
+            { model: "ch-a::vid-sec-1", taskType: "video" as const, credits: "10", unit: "generation" as const },
+            { model: "ch-a::vid-gen-1", taskType: "video" as const, credits: "45", unit: "generation" as const },
+            { model: "ch-a::vid-token-1", taskType: "video" as const, credits: "3", unit: "token" as const },
+            { model: "ch-a::img-gen-1", taskType: "image" as const, credits: "5", unit: "generation" as const },
+            { model: "ch-a::img-token-1", taskType: "image" as const, credits: "0", unit: "token" as const, imageBillingConfiguration: { resolutionPrices: {}, billingUnit: "token" as const, inputCreditsPerMillion: "2", outputCreditsPerMillion: "8" } },
+            { model: "ch-a::text-1", taskType: "text" as const, credits: "0", unit: "token" as const },
+        ],
+        videoModelBillingConfigurations: [
+            {
+                model: "ch-a::vid-sec-1",
+                capabilities: ["text-to-video"],
+                videoBillingConfiguration: {
+                    billingUnit: "second" as const,
+                    minimumDurationSeconds: 5,
+                    modePrices: { "text-to-video": { "720p": "8" } },
+                },
+            },
+            {
+                model: "ch-a::vid-gen-1",
+                capabilities: ["text-to-video"],
+                videoBillingConfiguration: {
+                    billingUnit: "generation" as const,
+                    minimumDurationSeconds: 5,
+                    modePrices: { "text-to-video": { "720p": "45" } },
+                },
+            },
+        ],
+    };
+
+    const videoGroups = groupModelOptionsByBillingUnit(
+        ["ch-a::vid-gen-1", "ch-a::vid-unknown", "ch-a::vid-token-1", "ch-a::vid-sec-1"],
+        config,
+        "video",
+        "其他",
+    );
+    assert.deepEqual(videoGroups, [
+        { billingId: "second", billingName: "按秒", models: ["ch-a::vid-sec-1"] },
+        { billingId: "generation", billingName: "按条", models: ["ch-a::vid-gen-1"] },
+        { billingId: "token", billingName: "按 Token", models: ["ch-a::vid-token-1"] },
+        { billingId: "other", billingName: "其他", models: ["ch-a::vid-unknown"] },
+    ]);
+    assert.equal(hasMultipleBillingUnits(videoGroups), true);
+    assert.equal(resolveActiveBillingGroupId(videoGroups, "ch-a::vid-gen-1"), "generation");
+    assert.equal(resolveActiveBillingGroupId(videoGroups, "ch-a::vid-gen-1", "token"), "token");
+    assert.equal(resolveActiveBillingGroupId(videoGroups, ""), "second");
+
+    // 单一已知计费方式（即使存在未配置的「其他」模型）不展示切换页签。
+    const singleVideoGroups = groupModelOptionsByBillingUnit(["ch-a::vid-sec-1", "ch-a::vid-unknown"], config, "video", "其他");
+    assert.equal(hasMultipleBillingUnits(singleVideoGroups), false);
+
+    // 图片同时包含按条与按 Token 时允许展示切换页签。
+    const mixedImageGroups = groupModelOptionsByBillingUnit(["ch-a::img-gen-1", "ch-a::img-token-1"], config, "image", "其他");
+    assert.deepEqual(
+        mixedImageGroups.map((group) => ({ id: group.billingId, name: group.billingName })),
+        [
+            { id: "generation", name: "按条" },
+            { id: "token", name: "按 Token" },
+        ],
+    );
+    assert.equal(hasMultipleBillingUnits(mixedImageGroups), true);
+
+    // 纯文本仅按 Token 计费时不展示切换页签。
+    const textGroups = groupModelOptionsByBillingUnit(["ch-a::text-1"], config, "text", "其他");
+    assert.equal(hasMultipleBillingUnits(textGroups), false);
+});
+
+test("常用模型按用户隔离存储键，支持置顶收藏、取消、可用性过滤与局部拖拽重排", () => {
+    assert.equal(favoriteModelsStorageKey("42"), "user:42");
+    assert.equal(favoriteModelsStorageKey("  "), "anonymous");
+    assert.equal(favoriteModelsStorageKey(undefined), "anonymous");
+
+    assert.deepEqual(normalizeFavoriteModels([" a ", "", "b", "a", 123, null]), ["a", "b"]);
+
+    // 新收藏默认置顶，再次切换则取消。
+    let list = toggleFavoriteModel([], "ch-a::vid-1");
+    list = toggleFavoriteModel(list, "ch-a::img-1");
+    list = toggleFavoriteModel(list, "ch-a::vid-2");
+    assert.deepEqual(list, ["ch-a::vid-2", "ch-a::img-1", "ch-a::vid-1"]);
+
+    // 当前选择器仅包含视频模型时隐藏图片收藏，但不删除原存储顺序。
+    const visibleVideo = filterVisibleFavoriteModels(list, ["ch-a::vid-1", "ch-a::vid-2"]);
+    assert.deepEqual(visibleVideo, ["ch-a::vid-2", "ch-a::vid-1"]);
+
+    // 局部重排可见视频模型时，不打乱中间被隐藏的图片收藏项位置。
+    const reordered = reorderVisibleFavoriteModels(list, visibleVideo, "ch-a::vid-1", "ch-a::vid-2");
+    assert.deepEqual(reordered, ["ch-a::vid-1", "ch-a::img-1", "ch-a::vid-2"]);
+
+    assert.deepEqual(toggleFavoriteModel(reordered, "ch-a::img-1"), ["ch-a::vid-1", "ch-a::vid-2"]);
 });

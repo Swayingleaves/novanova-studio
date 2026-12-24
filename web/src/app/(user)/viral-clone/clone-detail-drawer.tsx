@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Drawer } from "antd";
+import { App, Drawer } from "antd";
 import { PromptExpandButton } from "@/features/generation/components/prompt-expand-button";
 import {
     BookmarkPlus,
@@ -27,13 +27,18 @@ import {
     confirmViralCloneFrames,
     confirmViralCloneScript,
     getViralCloneJob,
-    recomposeViralCloneJob,
     regenerateViralCloneShotFrame,
     regenerateViralCloneShotVideo,
+    retryViralCloneStage,
     type ShotScriptData,
     type ViralCloneInput,
     type ViralCloneJobDetail,
+    type ViralCloneRetryStage,
 } from "@/services/api/viral-clone";
+import {
+    composeViralCloneInBrowser,
+    type BrowserComposeProgress,
+} from "@/features/viral-clone/browser-compose";
 import { useAssetStore } from "@/features/assets/stores/use-asset-store";
 import { downloadMedia } from "@/features/storage/services/media-download";
 import { teamStorageKey } from "@/features/team/stores/use-team-store";
@@ -45,38 +50,74 @@ const ACTIVE_STATUSES = new Set([
     "analyzing",
     "generatingFrames",
     "generatingVideos",
-    "composing",
 ]);
 
-function StageBar({ status, progress }: { status: string; progress: number }) {
-    const stages = [
-        { key: "analyze", label: "1. 拆解分析", min: 5 },
-        { key: "frame", label: "2. 首帧实景图", min: 35 },
-        { key: "video", label: "3. 视频生成", min: 65 },
-        { key: "compose", label: "4. 合片成片", min: 90 },
-    ];
+type StageKey = ViralCloneRetryStage | "compose";
+
+function StageBar({
+    status,
+    progress,
+    busy,
+    isDirect,
+    keepSourceAudio,
+    canRetry,
+    onRetry,
+}: {
+    status: string;
+    progress: number;
+    busy: boolean;
+    isDirect: boolean;
+    keepSourceAudio: boolean;
+    canRetry: Record<StageKey, boolean>;
+    onRetry: (stage: StageKey) => void;
+}) {
+    const stages: Array<{ key: StageKey; label: string; min: number }> = isDirect
+        ? [
+              { key: "video", label: "1. 视频直出", min: 10 },
+              ...(keepSourceAudio ? [{ key: "compose" as StageKey, label: "2. 贴回原音轨", min: 90 }] : []),
+          ]
+        : [
+              { key: "analyze", label: "1. 拆解分析", min: 5 },
+              { key: "frame", label: "2. 首帧实景图", min: 35 },
+              { key: "video", label: "3. 视频生成", min: 65 },
+              { key: "compose", label: "4. 合片成片", min: 90 },
+          ];
     return (
-        <div className="space-y-2 rounded-xl border border-[var(--studio-line)] bg-[var(--studio-surface)] p-3">
-            <div className="flex items-center justify-between text-xs">
+        <div className="min-w-0 space-y-2 rounded-xl border border-[var(--studio-line)] bg-[var(--studio-surface)] p-3">
+            <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-[var(--studio-title)]">
                     当前状态：{JOB_STATUS_LABELS[status] || status}
+                    {isDirect ? " · 直出复刻" : ""}
                 </span>
-                <span className="text-[var(--studio-muted)]">{progress}%</span>
+                <span className="shrink-0 text-[var(--studio-muted)]">{progress}%</span>
             </div>
             <progress className="h-1.5 w-full accent-[var(--studio-action)]" value={progress} max={100} />
-            <div className="grid grid-cols-4 gap-1.5 text-[11px]">
+            <div className={`grid gap-1.5 text-[11px] ${isDirect ? (keepSourceAudio ? "grid-cols-2" : "grid-cols-1") : "grid-cols-2 sm:grid-cols-4"}`}>
                 {stages.map((stage) => {
                     const reached = status === "success" || progress >= stage.min;
+                    const retryable = canRetry[stage.key];
                     return (
                         <div
                             key={stage.key}
-                            className={`rounded-md px-2 py-1 text-center ${
+                            className={`flex min-w-0 items-center justify-between gap-1 rounded-md px-2 py-1.5 ${
                                 reached
                                     ? "bg-[var(--studio-primary-soft)] font-medium text-[var(--studio-action)]"
                                     : "bg-[var(--studio-surface-raised)] text-[var(--studio-muted)]"
                             }`}
                         >
-                            {stage.label}
+                            <span className="truncate">{stage.label}</span>
+                            {retryable && (
+                                <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => onRetry(stage.key)}
+                                    title={`重试${stage.label}`}
+                                    className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded px-1 py-0.5 text-[10px]! font-medium text-[var(--studio-title)]! transition hover:bg-[var(--studio-panel)] disabled:cursor-not-allowed disabled:opacity-45"
+                                >
+                                    <RefreshCw size={10} aria-hidden="true" />
+                                    重试
+                                </button>
+                            )}
                         </div>
                     );
                 })}
@@ -95,16 +136,19 @@ export function CloneDetailDrawer({
     onReuse?: (input: ViralCloneInput) => void;
 }) {
     const client = useQueryClient();
+    const { modal } = App.useApp();
     const addAsset = useAssetStore((state) => state.addAsset);
     const assets = useAssetStore((state) => state.assets);
     const sourceVideoRef = useRef<HTMLVideoElement>(null);
     const resultVideoRef = useRef<HTMLVideoElement>(null);
+    const composeAbortRef = useRef<AbortController | null>(null);
     const [syncPlaying, setSyncPlaying] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
     const [scriptEdits, setScriptEdits] = useState<Record<number, ShotScriptData>>({});
     const [recomposeAudio, setRecomposeAudio] = useState<AudioStrategy>("native");
+    const [composeProgress, setComposeProgress] = useState<BrowserComposeProgress | null>(null);
 
     const { data: job, isPending, error: loadError } = useQuery({
         queryKey: [...viralCloneHistoryKey(), "detail", jobId],
@@ -144,6 +188,77 @@ export function CloneDetailDrawer({
         }
     }
 
+    async function runBrowserCompose(targetJob: ViralCloneJobDetail, strategy: AudioStrategy) {
+        composeAbortRef.current?.abort();
+        const controller = new AbortController();
+        composeAbortRef.current = controller;
+        setBusy(true);
+        setError("");
+        setNotice("");
+        setComposeProgress({ phase: "downloading", percent: 0, message: "准备在浏览器中合成成片…" });
+        try {
+            await composeViralCloneInBrowser(
+                targetJob,
+                strategy,
+                (progress) => setComposeProgress(progress),
+                controller.signal,
+            );
+            await refreshAll();
+            setNotice("浏览器合片完成，成片与封面已保存回服务端");
+        } catch (reason) {
+            if (reason instanceof DOMException && reason.name === "AbortError") {
+                setNotice("已停止浏览器合片");
+            } else {
+                setError((reason as Error).message);
+            }
+        } finally {
+            if (composeAbortRef.current === controller) {
+                composeAbortRef.current = null;
+            }
+            setComposeProgress(null);
+            setBusy(false);
+        }
+    }
+
+    useEffect(() => {
+        return () => {
+            composeAbortRef.current?.abort();
+        };
+    }, []);
+
+    function handleRetryStage(targetJob: ViralCloneJobDetail, stage: StageKey) {
+        if (stage === "compose") {
+            void runBrowserCompose(targetJob, recomposeAudio);
+            return;
+        }
+        const tipMap: Record<ViralCloneRetryStage, { title: string; confirm: string; success: string }> = {
+            analyze: {
+                title: "重试「1. 拆解分析」",
+                confirm: "将清空现有分镜脚本、首帧图、视频和成片并重新拆解。",
+                success: "已重新发起拆解分析",
+            },
+            frame: {
+                title: "重试「2. 首帧实景图」",
+                confirm: "将保留分镜脚本，清空并重新生成全部首帧图与后续视频。",
+                success: "已重新发起首帧实景图生成",
+            },
+            video: {
+                title: "重试「3. 视频生成」",
+                confirm: "将保留首帧实景图，清空并重新生成全部单镜视频。",
+                success: "已重新发起视频生成",
+            },
+        };
+        const tip = tipMap[stage];
+        modal.confirm({
+            title: tip.title,
+            centered: true,
+            content: tip.confirm,
+            okText: "确认重试",
+            cancelText: "取消",
+            onOk: () => runAction(() => retryViralCloneStage(targetJob.jobId, stage), tip.success),
+        });
+    }
+
     function toggleSyncCompare() {
         const src = sourceVideoRef.current;
         const dst = resultVideoRef.current;
@@ -162,6 +277,8 @@ export function CloneDetailDrawer({
     }
 
     const modeName = viralCloneModes.find((m) => m.key === job?.toolKey)?.name || "爆款复刻";
+    const isDirect = job?.inputs?.cloneMode === "direct";
+    const keepSourceAudio = job?.audioStrategy === "keepSource";
     const resultUrl = job?.resultData?.url;
     const resultStorageKey = job?.resultData?.storageKey;
     const allShotsHaveVideo = Boolean(job?.shots.length && job.shots.every((s) => Boolean(s.videoStorageKey)));
@@ -191,8 +308,23 @@ export function CloneDetailDrawer({
             {loadError && <p role="alert" className="text-sm">{loadError.message}</p>}
 
             {job && (
-                <div className="space-y-5 text-sm">
-                    <StageBar status={job.status} progress={job.progress} />
+                <div className="min-w-0 space-y-5 overflow-x-hidden text-sm">
+                    <StageBar
+                        status={job.status}
+                        progress={job.progress}
+                        busy={busy}
+                        isDirect={isDirect}
+                        keepSourceAudio={keepSourceAudio}
+                        canRetry={{
+                            analyze: !isDirect && job.status !== "canceled",
+                            frame: !isDirect && job.status !== "canceled" && job.shots.length > 0,
+                            video:
+                                job.status !== "canceled" &&
+                                (isDirect ? job.shots.length > 0 : allShotsHaveFrame),
+                            compose: job.status !== "canceled" && allShotsHaveVideo,
+                        }}
+                        onRetry={(stage) => handleRetryStage(job, stage)}
+                    />
 
                     {job.errorMessage && (
                         <div role="alert" className="rounded-xl border border-[var(--studio-line-strong)] bg-[var(--studio-surface)] p-3 text-xs">
@@ -201,6 +333,39 @@ export function CloneDetailDrawer({
                     )}
                     {error && <p role="alert" className="text-xs">{error}</p>}
                     {notice && <p role="status" className="text-xs text-[var(--studio-action)]">{notice}</p>}
+                    {composeProgress && (
+                        <div className="space-y-1.5 rounded-xl border border-[var(--studio-line)] bg-[var(--studio-surface)] p-3 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="font-medium text-[var(--studio-title)]">{composeProgress.message}</span>
+                                <div className="flex shrink-0 items-center gap-2">
+                                    <span className="text-[var(--studio-muted)]">{composeProgress.percent}%</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => composeAbortRef.current?.abort()}
+                                        className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--studio-line)] px-2 py-0.5 text-[11px]! text-[var(--studio-title)]! hover:bg-[var(--studio-surface-raised)]"
+                                    >
+                                        <XCircle size={12} />停止合片
+                                    </button>
+                                </div>
+                            </div>
+                            <progress className="h-1.5 w-full accent-[var(--studio-action)]" value={composeProgress.percent} max={100} />
+                        </div>
+                    )}
+                    {job.status === "composing" && allShotsHaveVideo && !composeProgress && (
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--studio-line-strong)] bg-[var(--studio-primary-soft)] p-3 text-xs">
+                            <span className="text-[var(--studio-title)]">
+                                全部分镜视频已就绪，点击右侧按钮即可在当前浏览器完成合片并上传成片与封面。
+                            </span>
+                            <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void runBrowserCompose(job, recomposeAudio)}
+                                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--studio-action)] px-3 py-1.5 text-xs! font-medium text-[var(--studio-action-foreground)]! disabled:opacity-50"
+                            >
+                                <Sparkles size={13} />立即合成成片
+                            </button>
+                        </div>
+                    )}
 
                     {/* 原视频与成片双屏对比播放器 */}
                     <section className="space-y-2.5 rounded-xl border border-[var(--studio-line)] bg-[var(--studio-panel)] p-4">
@@ -217,7 +382,7 @@ export function CloneDetailDrawer({
                                 </button>
                             )}
                         </div>
-                        <div className="grid gap-4 md:grid-cols-2">
+                        <div className="grid min-w-0 gap-4 md:grid-cols-2">
                             <div className="space-y-1.5">
                                 <span className="block text-xs text-[var(--studio-muted)]">原参考视频</span>
                                 {job.sourceVideoUrl ? (
@@ -255,7 +420,9 @@ export function CloneDetailDrawer({
                                                 ? "等待您确认下方分镜脚本"
                                                 : job.status === "waitingFrames"
                                                     ? "等待您确认下方首帧实景图"
-                                                    : "暂未生成成片"}
+                                                    : job.status === "composing"
+                                                        ? "分镜已就绪，请在浏览器合成成片"
+                                                        : "暂未生成成片"}
                                     </div>
                                 )}
                             </div>
@@ -322,26 +489,41 @@ export function CloneDetailDrawer({
                                 )}
                                 {(ACTIVE_STATUSES.has(job.status) ||
                                     job.status === "waitingScript" ||
-                                    job.status === "waitingFrames") && (
+                                    job.status === "waitingFrames" ||
+                                    job.status === "composing") && (
                                     <button
                                         type="button"
-                                        disabled={busy}
+                                        disabled={busy && !composeProgress}
                                         onClick={() => {
-                                            if (!window.confirm("确认取消任务？已完成子步骤不退费，未开始步骤不再扣费。")) return;
-                                            void runAction(() => cancelViralCloneJob(job.jobId), "任务已取消");
+                                            modal.confirm({
+                                                title: "停止爆款复刻任务",
+                                                centered: true,
+                                                content: "将取消进行中的子任务，已完成子步骤不退费，未开始步骤不再扣费。",
+                                                okText: "确认停止",
+                                                cancelText: "继续执行",
+                                                okButtonProps: { danger: true },
+                                                onOk: async () => {
+                                                    composeAbortRef.current?.abort();
+                                                    await runAction(
+                                                        () => cancelViralCloneJob(job.jobId),
+                                                        "已停止任务并取消进行中的子任务",
+                                                    );
+                                                },
+                                            });
                                         }}
                                         className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--studio-line)] px-3 py-1.5 text-xs! hover:bg-[var(--studio-surface)]"
                                     >
-                                        <XCircle size={14} />取消任务
+                                        <XCircle size={14} />停止任务
                                     </button>
                                 )}
                             </div>
 
-                            {allShotsHaveVideo && (job.status === "success" || job.status === "failed") && (
+                            {allShotsHaveVideo && (job.status === "composing" || job.status === "success" || job.status === "failed") && (
                                 <div className="flex flex-wrap items-center gap-2">
                                     <select
                                         aria-label="合片音频策略"
                                         value={recomposeAudio}
+                                        disabled={busy}
                                         onChange={(e) => setRecomposeAudio(e.target.value as AudioStrategy)}
                                         className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2.5 py-1.5 text-xs"
                                     >
@@ -354,15 +536,11 @@ export function CloneDetailDrawer({
                                     <button
                                         type="button"
                                         disabled={busy}
-                                        onClick={() =>
-                                            void runAction(
-                                                () => recomposeViralCloneJob(job.jobId, recomposeAudio),
-                                                "已提交重新合片，请稍候查看成片",
-                                            )
-                                        }
-                                        className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--studio-surface-raised)] px-3 py-1.5 text-xs! hover:bg-[var(--studio-primary-soft)]"
+                                        onClick={() => void runBrowserCompose(job, recomposeAudio)}
+                                        className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--studio-surface-raised)] px-3 py-1.5 text-xs! hover:bg-[var(--studio-primary-soft)] disabled:opacity-50"
                                     >
-                                        <RefreshCw size={13} />重新合片
+                                        <RefreshCw size={13} />
+                                        {job.status === "composing" ? "合成成片" : "浏览器重新合片"}
                                     </button>
                                 </div>
                             )}
@@ -436,10 +614,11 @@ export function CloneDetailDrawer({
 
                             {job.shots.map((shot) => {
                                 const draft = scriptEdits[shot.shotIndex] || shot.scriptData;
-                                const canEditScript = job.status === "waitingScript";
-                                const canRedoFrame = ["waitingFrames", "success", "failed"].includes(job.status);
+                                const canEditScript = !isDirect && job.status === "waitingScript";
+                                const canRedoFrame = !isDirect && ["waitingFrames", "composing", "success", "failed"].includes(job.status);
                                 const canRedoVideo =
-                                    Boolean(shot.frameStorageKey) && ["success", "failed"].includes(job.status);
+                                    (isDirect || Boolean(shot.frameStorageKey)) &&
+                                    ["composing", "success", "failed"].includes(job.status);
                                 return (
                                     <article
                                         key={shot.shotIndex}
@@ -464,7 +643,9 @@ export function CloneDetailDrawer({
                                             </span>
                                         </div>
 
-                                        <div className="grid gap-3 md:grid-cols-3">
+                                        <div className={`grid gap-3 ${isDirect ? "grid-cols-1" : "md:grid-cols-3"}`}>
+                                            {!isDirect && (
+                                                <>
                                             <div>
                                                 <span className="mb-1 block text-xs text-[var(--studio-muted)]">原视频抽帧</span>
                                                 {shot.sourceFrameUrl ? (
@@ -518,11 +699,13 @@ export function CloneDetailDrawer({
                                                     </div>
                                                 )}
                                             </div>
+                                                </>
+                                            )}
 
                                             <div>
                                                 <div className="mb-1 flex items-center justify-between">
                                                     <span className="text-xs text-[var(--studio-muted)]">
-                                                        单镜视频 {shot.videoAttempt > 0 ? `(第${shot.videoAttempt}版)` : ""}
+                                                        {isDirect ? "直出成片" : "单镜视频"} {shot.videoAttempt > 0 ? `(第${shot.videoAttempt}版)` : ""}
                                                     </span>
                                                     {canRedoVideo && (
                                                         <button

@@ -50,32 +50,22 @@ public class AiMediaSupport {
     /** 服务配置 */
     private final NovanovaProperties properties;
 
-    /** 音频裁剪派生服务 */
-    private final AudioClipService audioClipService;
-
     /** 私有存储桶读地址签发，测试环境下允许为空 */
     private final ObjectProvider<MediaAccessService> mediaAccessServiceProvider;
 
-    /** 注入媒体解析和音频派生依赖。 */
+    /** 注入媒体解析依赖。 */
     @Autowired
     public AiMediaSupport(AiHttpClient aiHttpClient, PersistenceService persistenceService, NovanovaProperties properties,
-                          AudioClipService audioClipService, ObjectProvider<MediaAccessService> mediaAccessServiceProvider) {
+                          ObjectProvider<MediaAccessService> mediaAccessServiceProvider) {
         this.aiHttpClient = aiHttpClient;
         this.persistenceService = persistenceService;
         this.properties = properties;
-        this.audioClipService = audioClipService;
         this.mediaAccessServiceProvider = mediaAccessServiceProvider;
-    }
-
-    /** 保留不依赖私有存储的构造方式，供单元测试直接使用。 */
-    public AiMediaSupport(AiHttpClient aiHttpClient, PersistenceService persistenceService, NovanovaProperties properties,
-                          AudioClipService audioClipService) {
-        this(aiHttpClient, persistenceService, properties, audioClipService, null);
     }
 
     /** 保留原有测试和内部调用方的三参数构造方式。 */
     public AiMediaSupport(AiHttpClient aiHttpClient, PersistenceService persistenceService, NovanovaProperties properties) {
-        this(aiHttpClient, persistenceService, properties, new AudioClipService(aiHttpClient, persistenceService, properties), null);
+        this(aiHttpClient, persistenceService, properties, null);
     }
 
     /**
@@ -137,17 +127,17 @@ public class AiMediaSupport {
         if (reference == null) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.referenceMediaIsRequired")));
         }
+        if (reference.trimStartMs() != null || reference.trimEndMs() != null) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "服务端已移除音频裁剪，请在浏览器端裁剪后重新上传再提交"));
+        }
         if (StringUtils.hasText(reference.storageKey())) {
             return persistenceService.getMediaInfoForUser(userId, reference.storageKey().trim(), MediaAccessService.Purpose.THIRD_PARTY)
                     .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.referenceMediaNotFoundOrOwnedByAnotherUser"))))
-                    .flatMap(media -> audioClipService.resolveReferenceUrl(userId, reference, media))
+                    .map(PersistenceDtos.UploadedMediaResponse::url)
                     .flatMap(this::signOwnedUrl)
                     .flatMap(this::validateReferenceUrl);
         }
         if (StringUtils.hasText(reference.url())) {
-            if (reference.trimStartMs() != null || reference.trimEndMs() != null) {
-                return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.trimmedAudioReferencesRequireStorageKey")));
-            }
             return signOwnedUrl(reference.url().trim()).flatMap(this::validateReferenceUrl);
         }
         return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.referenceMediaNeedsStorageKeyOrUrl")));

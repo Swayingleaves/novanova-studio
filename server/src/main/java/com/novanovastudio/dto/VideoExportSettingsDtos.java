@@ -23,7 +23,6 @@ public final class VideoExportSettingsDtos {
      * @param videoClipMaxConcurrency 全站最大同时视频裁剪任务数
      * @param videoClipMaxUserConcurrency 单用户最大同时视频裁剪任务数
      * @param videoClipMaxDurationSeconds 单次视频裁剪最大允许时长（秒）
-     * @param videoClipFfmpegThreads 单次视频裁剪 FFmpeg 线程数
      * @param videoClipTimeoutSeconds 单次视频裁剪超时时间（秒）
      */
     public record VideoExportSettings(
@@ -32,12 +31,11 @@ public final class VideoExportSettingsDtos {
             int videoClipMaxConcurrency,
             int videoClipMaxUserConcurrency,
             int videoClipMaxDurationSeconds,
-            int videoClipFfmpegThreads,
             int videoClipTimeoutSeconds) {
 
         /** 返回平台默认配置。 */
         public static VideoExportSettings defaults() {
-            return new VideoExportSettings(true, true, 2, 1, 180, 2, 120);
+            return new VideoExportSettings(true, true, 2, 1, 180, 120);
         }
     }
 
@@ -49,7 +47,6 @@ public final class VideoExportSettingsDtos {
      * @param videoClipMaxConcurrency 全站最大同时视频裁剪任务数
      * @param videoClipMaxUserConcurrency 单用户最大同时视频裁剪任务数
      * @param videoClipMaxDurationSeconds 单次视频裁剪最大允许时长（秒）
-     * @param videoClipFfmpegThreads 单次视频裁剪 FFmpeg 线程数
      * @param videoClipTimeoutSeconds 单次视频裁剪超时时间（秒）
      */
     public record SaveVideoExportSettingsRequest(
@@ -65,16 +62,13 @@ public final class VideoExportSettingsDtos {
             @Min(value = 1, message = "business.videoClipSettingsInvalid")
             @Max(value = 3600, message = "business.videoClipSettingsInvalid")
             Integer videoClipMaxDurationSeconds,
-            @Min(value = 1, message = "business.videoClipSettingsInvalid")
-            @Max(value = 32, message = "business.videoClipSettingsInvalid")
-            Integer videoClipFfmpegThreads,
             @Min(value = 10, message = "business.videoClipSettingsInvalid")
             @Max(value = 1800, message = "business.videoClipSettingsInvalid")
             Integer videoClipTimeoutSeconds) {
 
         /** 兼容仅传开关的单参数构造。 */
         public SaveVideoExportSettingsRequest(Boolean enabled) {
-            this(enabled, null, null, null, null, null, null);
+            this(enabled, null, null, null, null, null);
         }
     }
 }

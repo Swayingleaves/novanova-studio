@@ -14,6 +14,7 @@ import { activateCanvasAudio, releaseCanvasAudio } from "../services/canvas-audi
 type CanvasNodeAudioTrimDialogProps = {
     node: CanvasAudioNode | null;
     open: boolean;
+    loading?: boolean;
     onClose: () => void;
     onConfirm: (startMs: number, endMs: number) => void;
 };
@@ -22,7 +23,7 @@ const MINIMUM_CLIP_MILLISECONDS = 100;
 type TrimDragTarget = "start" | "end" | "range";
 
 /** 音频节点裁剪对话框，裁剪结果以新节点保存。 */
-export function CanvasNodeAudioTrimDialog({ node, open, onClose, onConfirm }: CanvasNodeAudioTrimDialogProps) {
+export function CanvasNodeAudioTrimDialog({ node, open, loading = false, onClose, onConfirm }: CanvasNodeAudioTrimDialogProps) {
     const translate = useTranslation();
     const theme = useCanvasTheme();
     const range = useMemo(() => (node ? audioNodeTrimRange(node.content) : { startMs: 0, endMs: 0, durationMs: 0, originalDurationMs: 0 }), [node, translate.locale]);
@@ -151,13 +152,17 @@ export function CanvasNodeAudioTrimDialog({ node, open, onClose, onConfirm }: Ca
             open={open && Boolean(node)}
             centered
             destroyOnHidden
-            onCancel={onClose}
+            closable={!loading}
+            mask={{ closable: !loading }}
+            onCancel={() => {
+                if (!loading) onClose();
+            }}
             footer={[
-                <Button key="reset" onClick={reset}>
+                <Button key="reset" disabled={loading} onClick={reset}>
                     {translate("canvas.resetRange")}</Button>,
-                <Button key="cancel" onClick={onClose}>
+                <Button key="cancel" disabled={loading} onClick={onClose}>
                     {translate("canvas.cancel")}</Button>,
-                <Button key="confirm" type="primary" disabled={!node?.content.source || selectedDuration < MINIMUM_CLIP_MILLISECONDS} onClick={() => onConfirm(startMs, endMs)}>
+                <Button key="confirm" type="primary" loading={loading} disabled={loading || !node?.content.source || selectedDuration < MINIMUM_CLIP_MILLISECONDS} onClick={() => onConfirm(startMs, endMs)}>
                     {translate("canvas.createAudioNode")}</Button>,
             ]}
             width={680}

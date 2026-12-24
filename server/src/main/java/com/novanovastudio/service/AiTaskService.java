@@ -1325,7 +1325,8 @@ public class AiTaskService {
                                                                 providerTaskId -> repository.saveProviderTaskId(taskId, providerTaskId),
                                                                 resolvedModel.videoBillingConfiguration() == null
                                                                         ? null
-                                                                        : resolvedModel.videoBillingConfiguration().effectiveVideoProtocol()
+                                                                        : resolvedModel.videoBillingConfiguration().effectiveVideoProtocol(),
+                                                                resolvedModel.evolinkQualityAsResolution()
                                                         );
                                                         return teamTaskScopeService.requireActive(task.getUserId()).then(Mono.defer(() -> adapter.execute(context))
                                                                 .flatMap(result -> settleMediaTokenBillingIfNeeded(task, request, resolvedModel, result))
@@ -1636,7 +1637,8 @@ public class AiTaskService {
                             reasoningEffort(selectedConfig.reasoningEffort()), selectedConfig.customBodyParameters(),
                             Boolean.TRUE.equals(selectedConfig.isCustomModel()), selectedConfig.customModelConfig(),
                             TYPE_IMAGE.equals(capability) && Boolean.TRUE.equals(selectedConfig.convertImageSizeToPixels()), selectedConfig.imageSizeMappings(),
-                            selectedConfig.imageBillingConfiguration(), selectedConfig.textBillingConfiguration());
+                            selectedConfig.imageBillingConfiguration(), selectedConfig.textBillingConfiguration(),
+                            TYPE_IMAGE.equals(capability) && Boolean.TRUE.equals(selectedConfig.evolinkQualityAsResolution()));
                 });
     }
 
@@ -1675,7 +1677,8 @@ public class AiTaskService {
                             thinkingEnabled(modelConfig.thinkingEnabled()), reasoningEffort(modelConfig.reasoningEffort()), modelConfig.customBodyParameters(),
                             Boolean.TRUE.equals(modelConfig.isCustomModel()), modelConfig.customModelConfig(),
                             TYPE_IMAGE.equals(task.getTaskType()) && Boolean.TRUE.equals(modelConfig.convertImageSizeToPixels()), modelConfig.imageSizeMappings(),
-                            modelConfig.imageBillingConfiguration(), modelConfig.textBillingConfiguration());
+                            modelConfig.imageBillingConfiguration(), modelConfig.textBillingConfiguration(),
+                            TYPE_IMAGE.equals(task.getTaskType()) && Boolean.TRUE.equals(modelConfig.evolinkQualityAsResolution()));
                 });
     }
 
@@ -2208,14 +2211,72 @@ public class AiTaskService {
     }
 
     /**
-     * 对启用按 Token 计费的图片/视频任务执行完成后多退少补结算，并在结果中写入 {@code tokenSettlement} 明细。
+     * 对启用 Evolink 实扣结算（按 {@code usage.cost.cny}）或按 Token 计费的图片/视频任务执行完成后多退少补结算。
+     * <p>
+     * 当 Evolink 渠道开启实扣结算且返回了有效的 {@code usage.cost.cny} 时优先按人民币实扣结算；
+     * 若缺失有效 {@code cost.cny}，仅当模型开启按 Token 计费时回退按 Token 结算，否则保留预扣积分不变。
      */
     private Mono<JSONObject> settleMediaTokenBillingIfNeeded(AiGenerationTask task,
                                                              AiTaskDtos.CreateAiTaskRequest request,
                                                              ResolvedModel resolvedModel,
                                                              JSONObject result) {
-        if (task == null || result == null || VideoGenerationMode.DEEP_MOTION_CAPTURE.equals(request.videoGenerationMode())
-                || !isMediaTokenBilling(task.getTaskType(), resolvedModel)) {
+        if (task == null || result == null || VideoGenerationMode.DEEP_MOTION_CAPTURE.equals(request.videoGenerationMode())) {
+            return Mono.just(result);
+        }
+        AiTaskDtos.AiChannelConfig channel = resolvedModel == null ? null : resolvedModel.channel();
+        boolean evolinkCostEnabled = channel != null
+                && "evolink".equalsIgnoreCase(channel.apiFormat())
+                && Boolean.TRUE.equals(channel.evolinkCostSettlementEnabled());
+        if (evolinkCostEnabled) {
+            MediaTokenBillingSupport.MediaCostUsage cost = MediaTokenBillingSupport.readAttachedCost(result);
+            if (cost.hasCny()) {
+                BigDecimal creditsPerYuan = channel.creditsPerYuan() == null
+                        ? NanaCatalogSyncService.DEFAULT_CREDITS_PER_YUAN : channel.creditsPerYuan();
+                BigDecimal multiplier = channel.priceMultiplier() == null
+                        ? NanaCatalogSyncService.DEFAULT_PRICE_MULTIPLIER : channel.priceMultiplier();
+                if (creditsPerYuan.compareTo(BigDecimal.ZERO) > 0 && multiplier.compareTo(BigDecimal.ZERO) > 0) {
+                    String roundingMode = StringUtils.hasText(channel.priceRoundingMode())
+                            ? channel.priceRoundingMode() : NanaCatalogSyncService.DEFAULT_ROUNDING_MODE;
+                    int roundingScale = channel.priceRoundingScale() == null
+                            ? NanaCatalogSyncService.DEFAULT_ROUNDING_SCALE : channel.priceRoundingScale();
+                    com.novanovastudio.dto.NanaCatalogDtos.PricingRule rule = new com.novanovastudio.dto.NanaCatalogDtos.PricingRule(
+                            creditsPerYuan, multiplier, roundingMode, roundingScale);
+                    BigDecimal preChargedCredits = readPreChargedCredits(task, request, resolvedModel);
+                    BigDecimal actualCredits = NanaCatalogSyncService.convertCnyToCredits(cost.cny(), rule);
+                    return creditService.settleMediaTaskCostUsage(
+                                    task.getUserId(), task.getId(), task.getTaskType(),
+                                    request.generationSource(), resolvedModel.model(),
+                                    preChargedCredits, actualCredits)
+                            .map(settledCredits -> {
+                                Map<String, Object> settlement = new LinkedHashMap<>();
+                                settlement.put("preChargedCredits", CreditAmounts.text(preChargedCredits));
+                                settlement.put("actualCredits", CreditAmounts.text(settledCredits));
+                                settlement.put("deltaCredits", CreditAmounts.text(CreditAmounts.of(settledCredits.subtract(preChargedCredits))));
+                                settlement.put("costCny", cost.cny().stripTrailingZeros().toPlainString());
+                                if (cost.usd() != null) {
+                                    settlement.put("costUsd", cost.usd().stripTrailingZeros().toPlainString());
+                                }
+                                if (cost.credits() != null) {
+                                    settlement.put("costCredits", cost.credits().stripTrailingZeros().toPlainString());
+                                }
+                                settlement.put("creditsPerYuan", creditsPerYuan.stripTrailingZeros().toPlainString());
+                                settlement.put("priceMultiplier", multiplier.stripTrailingZeros().toPlainString());
+                                settlement.put("roundingMode", roundingMode);
+                                settlement.put("roundingScale", roundingScale);
+                                result.put("costSettlement", settlement);
+                                log.info("Evolink实扣结算完成: taskId={}, model={}, costCny={}, preCharged={}, settled={}",
+                                        task.getId(), resolvedModel.model(), cost.cny(), preChargedCredits, settledCredits);
+                                return result;
+                            });
+                }
+                log.warn("Evolink实扣结算跳过：渠道换算比例或倍率非正数, taskId={}, channelId={}, creditsPerYuan={}, priceMultiplier={}",
+                        task.getId(), channel.id(), creditsPerYuan, multiplier);
+            } else {
+                log.info("Evolink响应未包含有效usage.cost.cny，保留预扣或按原规则处理: taskId={}, model={}",
+                        task.getId(), resolvedModel.model());
+            }
+        }
+        if (!isMediaTokenBilling(task.getTaskType(), resolvedModel)) {
             return Mono.just(result);
         }
         BigDecimal preChargedCredits = readPreChargedCredits(task, request, resolvedModel);
@@ -2695,7 +2756,20 @@ public class AiTaskService {
                                  boolean isCustomModel, Map<String, PersistenceDtos.CustomModelGroupConfig> customModelConfig,
                                  boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
                                  ImageBillingConfiguration imageBillingConfiguration,
-                                 TextBillingConfiguration textBillingConfiguration) {
+                                 TextBillingConfiguration textBillingConfiguration,
+                                 boolean evolinkQualityAsResolution) {
+        /** 兼容既有多参数反射调用（未携带 evolinkQualityAsResolution）。 */
+        ResolvedModel(AiTaskDtos.AiChannelConfig channel, String model, String modelConfigId, BigDecimal creditCost,
+                      String creditUnit, List<String> capabilities, VideoBillingConfiguration videoBillingConfiguration,
+                      boolean thinkingEnabled, String reasoningEffort, JSONObject customBodyParameters,
+                      boolean isCustomModel, Map<String, PersistenceDtos.CustomModelGroupConfig> customModelConfig,
+                      boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                      ImageBillingConfiguration imageBillingConfiguration,
+                      TextBillingConfiguration textBillingConfiguration) {
+            this(channel, model, modelConfigId, creditCost, creditUnit, capabilities, videoBillingConfiguration,
+                    thinkingEnabled, reasoningEffort, customBodyParameters, isCustomModel, customModelConfig,
+                    convertImageSizeToPixels, imageSizeMappings, imageBillingConfiguration, textBillingConfiguration, false);
+        }
         /** 兼容既有多参数反射调用（未携带文本按 Token 计费配置）。 */
         ResolvedModel(AiTaskDtos.AiChannelConfig channel, String model, String modelConfigId, BigDecimal creditCost,
                       String creditUnit, List<String> capabilities, VideoBillingConfiguration videoBillingConfiguration,

@@ -86,7 +86,7 @@ docker compose build        # 构建 web 与 server 镜像
 docker compose build server # 只重建服务端
 ```
 
-- The `server` image uses a Maven 3.9 + JDK 21 multi-stage build (tests skipped) and runs on `eclipse-temurin:21-jre` with FFmpeg bundled for canvas video composition.
+- The `server` image uses a Maven 3.9 + JDK 21 multi-stage build (tests skipped) and runs on `eclipse-temurin:21-jre` (FFmpeg has been removed; media clipping and composition run in the browser).
 - The `web` image builds the Next.js standalone output on Node.js 22 and validates the documentation first.
 - The first build downloads npm and Maven dependencies, so it takes a while depending on network and machine; later builds reuse the cache.
 - Tag the images with `IMAGE_TAG`: `IMAGE_TAG=v1.0.0 docker compose build`.

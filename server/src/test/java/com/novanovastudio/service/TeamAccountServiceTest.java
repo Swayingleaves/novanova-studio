@@ -73,8 +73,8 @@ class TeamAccountServiceTest {
         when(teams.findMembership(101L, 8L)).thenReturn(Mono.just(JSONObject.of("memberRole", "member", "memberStatus", "active")));
         target = new User(); target.setId(8L); target.setUsername("Creator"); target.setRole("user"); target.setCreatedByTeamId(101L);
         when(accounts.lockUser(8L)).thenReturn(Mono.just(target));
-        when(passwords.encode("new-password")).thenReturn("new-hash");
-        when(accounts.updatePasswordAfterReset(8L, "new-hash")).thenReturn(Mono.empty());
+        when(passwords.encode(anyString())).thenReturn("new-hash");
+        when(accounts.updatePasswordAfterTemporaryReset(8L, "new-hash")).thenReturn(Mono.empty());
         when(locks.clear(8L)).thenReturn(Mono.empty());
         when(invitationService.generateInvitationCode()).thenReturn("INVITATION01");
         // 有邮箱的邀请会查操作人昵称并发信，测试环境按无昵称、无真实邮件处理。
@@ -189,14 +189,19 @@ class TeamAccountServiceTest {
     @Test
     void shouldResetDisabledMemberCreatedByTeam() {
         when(teams.findMembership(101L, 8L)).thenReturn(Mono.just(JSONObject.of("memberRole", "member", "memberStatus", "disabled")));
-        StepVerifier.create(service.resetMemberPassword(new UserDtos.AdminResetPasswordRequest(8L, "new-password"))
-                .contextWrite(new TeamScope(101, "administrator")::apply)).verifyComplete();
+        StepVerifier.create(service.resetMemberPassword(new UserDtos.AdminResetPasswordRequest(8L))
+                .contextWrite(new TeamScope(101, "administrator")::apply))
+                .assertNext(response -> {
+                    assertNotNull(response.temporaryPassword());
+                    assertEquals(12, response.temporaryPassword().length());
+                })
+                .verifyComplete();
         var order = inOrder(teams, accounts, locks);
         order.verify(teams).lockTeam(101L);
         order.verify(teams).findMembership(101L, 1L);
         order.verify(teams).findMembership(101L, 8L);
         order.verify(accounts).lockUser(8L);
-        order.verify(accounts).updatePasswordAfterReset(8L, "new-hash");
+        order.verify(accounts).updatePasswordAfterTemporaryReset(8L, "new-hash");
         order.verify(locks).clear(8L);
         verify(teams, never()).updateMemberStatus(anyLong(), anyLong(), anyString());
     }
@@ -215,9 +220,9 @@ class TeamAccountServiceTest {
             case "globalAdministrator" -> target.setRole("admin");
             default -> throw new IllegalArgumentException("未知测试场景");
         }
-        StepVerifier.create(service.resetMemberPassword(new UserDtos.AdminResetPasswordRequest(8L, "new-password"))
+        StepVerifier.create(service.resetMemberPassword(new UserDtos.AdminResetPasswordRequest(8L))
                 .contextWrite(new TeamScope(101, "administrator")::apply)).expectError(BusinessException.class).verify();
-        verify(accounts, never()).updatePasswordAfterReset(any(), any());
+        verify(accounts, never()).updatePasswordAfterTemporaryReset(any(), any());
         verify(locks, never()).clear(any());
     }
 
@@ -232,9 +237,9 @@ class TeamAccountServiceTest {
         if ("administrator".equals(scenario)) when(teams.findMembership(101L, 8L)).thenReturn(Mono.just(JSONObject.of("memberRole", "administrator", "memberStatus", "active")));
         if ("operatorDisabled".equals(scenario)) when(teams.findMembership(101L, 1L)).thenReturn(Mono.just(JSONObject.of("memberRole", "administrator", "memberStatus", "disabled")));
         if ("teamDisabled".equals(scenario)) team.put("enabled", false);
-        StepVerifier.create(service.resetMemberPassword(new UserDtos.AdminResetPasswordRequest(8L, "new-password"))
+        StepVerifier.create(service.resetMemberPassword(new UserDtos.AdminResetPasswordRequest(8L))
                 .contextWrite(new TeamScope(101, "administrator")::apply)).expectError(BusinessException.class).verify();
-        verify(accounts, never()).updatePasswordAfterReset(any(), any());
+        verify(accounts, never()).updatePasswordAfterTemporaryReset(any(), any());
         verify(locks, never()).clear(any());
     }
 }

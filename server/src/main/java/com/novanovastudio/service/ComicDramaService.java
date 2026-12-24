@@ -541,6 +541,61 @@ public class ComicDramaService {
                 .switchIfEmpty(notFound("镜头不存在")));
     }
 
+    /** 查询单个或批量删除视觉资产的全局影响范围，供二次确认弹窗展示。 */
+    public Mono<ComicDramaDtos.AssetDeleteImpact> getAssetDeleteImpact(String projectId, List<String> assetIds) {
+        List<String> normalizedIds = assetIds == null ? List.of() : assetIds.stream().distinct().toList();
+        return withProject(projectId, () -> repository.getAssetDeleteImpact(projectId, normalizedIds)
+                .switchIfEmpty(notFound("视觉资产不存在")));
+    }
+
+    /** 物理删除用户已二次确认的视觉资产（阻止删除存在排队/生成中生图任务的资产）。 */
+    public Mono<ComicDramaDtos.MutationResult> deleteAssets(ComicDramaDtos.DeleteAssetsRequest request) {
+        if (!request.confirm()) {
+            return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "删除视觉资产前必须先查询影响范围并明确确认"));
+        }
+        List<String> normalizedIds = request.assetIds().stream().distinct().toList();
+        return currentUserProvider.currentUserId().flatMap(userId -> requireProject(userId, request.projectId())
+                .then(repository.getAssetDeleteImpact(request.projectId(), normalizedIds)
+                        .switchIfEmpty(notFound("视觉资产不存在")))
+                .flatMap(impact -> {
+                    if (impact.runningTaskCount() > 0) {
+                        return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
+                                "所选资产存在排队中或生成中的生图任务，请先停止或等待完成后再删除"));
+                    }
+                    List<String> targetIds = impact.assetIds();
+                    return Mono.zip(
+                                    repository.listAssetVersionIdsByAssetIds(request.projectId(), targetIds).collectList(),
+                                    repository.listAssetNamesByIds(request.projectId(), targetIds).collectList())
+                            .flatMap(tuple -> {
+                                List<String> versionIds = tuple.getT1();
+                                List<String> names = tuple.getT2();
+                                String summary = buildAssetDeletedSummary(names);
+                                return repository.listAssetMediaPayloads(request.projectId(), versionIds).collectList()
+                                        .flatMap(payloads -> mutate(request.projectId(), request.expectedRevision(),
+                                                repository.deleteAssetsWithCleanup(request.projectId(), targetIds, versionIds,
+                                                        impact.affectedShots(), summary))
+                                                .flatMap(result -> persistenceService.deleteMediaForUser(userId,
+                                                        MediaStorageKeys.fromPayloads(payloads)).thenReturn(result)));
+                            });
+                }));
+    }
+
+    /** 构造资产删除影响说明。 */
+    private String buildAssetDeletedSummary(List<String> names) {
+        List<String> clean = names == null ? List.of()
+                : names.stream().filter(name -> name != null && !name.isBlank()).map(String::trim).toList();
+        if (clean.isEmpty()) {
+            return "引用的视觉资产已删除，请确认或重写提示词";
+        }
+        if (clean.size() == 1) {
+            return "引用的视觉资产「" + clean.get(0) + "」已删除，请确认或重写提示词";
+        }
+        if (clean.size() <= 3) {
+            return "引用的视觉资产「" + String.join("、", clean) + "」已删除，请确认或重写提示词";
+        }
+        return "引用的视觉资产「" + clean.get(0) + "、" + clean.get(1) + "」等 " + clean.size() + " 项已删除，请确认或重写提示词";
+    }
+
     /**
      * 复用分镜Agent生成新的待确认提示词版本（按Token实时计费）。
      *

@@ -82,9 +82,11 @@ import { clearResumedSkillConversation, skillOptionFromSnapshot, writeResumedSki
 import { clearInitialPromptFromLocation, readInitialPromptFromLocation } from "@/shared/lib/initial-prompt";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
-import { getAgentSessionSkills, getAgentSessionState, updateAgentSessionSkills, type SuspendedQuestionPayload } from "@/features/canvas/api/agent";
+import { getAgentSessionSkills, getAgentSessionState, updateAgentSessionSkills, type AgentTimelineItem, type SuspendedQuestionPayload } from "@/features/canvas/api/agent";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { AgentQuestionCard } from "@/shared/components/agent-question-card";
+import { attachAskUserEchoesToRounds, buildAnsweredAskUserTimelineItem, injectAskUserEchoesIntoHistoryMessages, readAskUserCallId } from "@/shared/lib/agent-question-echo";
+import { mergeTimelineItems } from "@/shared/lib/agent-timeline";
 import { deleteGenerationLogs, getAgentSessionHistory, getAiTaskPollingIntervalMilliseconds, listGenerationStyles, listSkills, markGenerationLogViewed, renameGenerationLogTitle, waitAiTask, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server";
 import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-button";
 
@@ -418,6 +420,7 @@ export default function ImagePage() {
     const [toolCalls, setToolCalls] = useState<ToolCallState[]>([]);
     const [streamingText, setStreamingText] = useState<{ messageId: string; text: string } | null>(null);
     const [pendingQuestion, setPendingQuestion] = useState<SuspendedQuestionPayload | null>(null);
+    const [sessionTimeline, setSessionTimeline] = useState<AgentTimelineItem[]>([]);
     const [submittingQuestion, setSubmittingQuestion] = useState(false);
     const model = effectiveConfig.imageModel || effectiveConfig.model;
     const agentCreationSettings = {
@@ -757,6 +760,13 @@ export default function ImagePage() {
             activeIdRef.current = pendingConversation.id;
             setActiveId(pendingConversation.id);
             restoreSession(pendingConversation.id);
+            void getAgentSessionState(pendingConversation.id)
+                .then((state) => {
+                    if (activeIdRef.current !== pendingConversation.id) return;
+                    setPendingQuestion(state.suspendedQuestion?.questions?.length ? state.suspendedQuestion : null);
+                    setSessionTimeline(state.timeline || []);
+                })
+                .catch(() => undefined);
         });
         return () => {
             cancelled = true;
@@ -950,15 +960,26 @@ export default function ImagePage() {
     ) => {
         const targetSessionId = sessionId || activeIdRef.current;
         if (!pendingQuestion || !targetSessionId || submittingQuestion) return;
+        const currentQuestion = pendingQuestion;
         setSubmittingQuestion(true);
         try {
             await submitQuestionAnswers({
                 sessionId: targetSessionId,
-                callId: pendingQuestion.callId,
+                callId: currentQuestion.callId,
                 skipped,
                 answers,
                 creationSettings: agentCreationSettings,
             });
+            const answeredItem = buildAnsweredAskUserTimelineItem(currentQuestion, answers, skipped, Date.now());
+            const echoMsgId = `ask-user-${answeredItem.id}`;
+            setChatMessages((prev) => {
+                const next = prev.some((item) => item.id === echoMsgId)
+                    ? prev.map((item) => (item.id === echoMsgId ? { ...item, questionEcho: answeredItem } : item))
+                    : [...prev, { id: echoMsgId, role: "system" as const, text: "", questionEcho: answeredItem }];
+                chatMessagesRef.current = next;
+                return next;
+            });
+            setSessionTimeline((prev) => mergeTimelineItems(prev, [answeredItem]));
             setPendingQuestion(null);
         } finally {
             setSubmittingQuestion(false);
@@ -1053,6 +1074,7 @@ export default function ImagePage() {
         setStreamingText(null);
         streamingTextRef.current = null;
         setPendingQuestion(null);
+        setSessionTimeline([]);
         setSubmittingQuestion(false);
         resetSession();
     };
@@ -1106,6 +1128,7 @@ export default function ImagePage() {
         else clearResumedSkillConversation("image");
         setMobileSidebarOpen(false);
         setPendingQuestion(null);
+        setSessionTimeline([]);
         setSubmittingQuestion(false);
         restoreSession(conversation.id);
         void loadConversationHistory(conversation);
@@ -1120,6 +1143,7 @@ export default function ImagePage() {
             .then((state) => {
                 if (activeIdRef.current !== conversation.id) return;
                 setPendingQuestion(state.suspendedQuestion?.questions?.length ? state.suspendedQuestion : null);
+                setSessionTimeline(state.timeline || []);
             })
             .catch(() => undefined);
     };
@@ -1150,6 +1174,7 @@ export default function ImagePage() {
             setSkillMarketTaskActive(false);
             clearResumedSkillConversation("image");
             setPendingQuestion(null);
+            setSessionTimeline([]);
             setSubmittingQuestion(false);
             resetSession();
         }
@@ -1402,6 +1427,11 @@ export default function ImagePage() {
     const interactiveChoiceRoundId = chatMessages.length
         ? undefined
         : [...(activeConversation?.rounds ?? [])].reverse().find((round) => round.choices?.length && !round.results.some((result) => result.status === "success" || result.status === "pending" || Boolean(result.image)))?.id;
+    const liveEchoCallIds = new Set(
+        chatMessages
+            .map((item) => (item.questionEcho ? readAskUserCallId(item.questionEcho) : ""))
+            .filter(Boolean),
+    );
     const threadSections = displayedConversation
         ? buildImageThreadSections(displayedConversation, {
               uploadingObjectStorageId,
@@ -1419,6 +1449,8 @@ export default function ImagePage() {
               modelConfigContinueRoundId: modelConfigContinueReady ? modelConfigRoundId : "",
               onUploadChoice: () => uploadChoiceInputRef.current?.click(),
               onUploadVideoChoice: () => message.warning(translate("image.imageWorkspaceAcceptsTextOrImageReferences")),
+              sessionTimeline,
+              excludedEchoCallIds: liveEchoCallIds,
           })
         : [];
 
@@ -1473,8 +1505,13 @@ export default function ImagePage() {
     );
     // 历史记录与当前生成中消息同时展示；当前待生成轮次仅在聊天区渲染。
     const activeHistory = conversationHistory?.id === activeId ? conversationHistory : null;
-    const historyThreadSection = activeHistory?.messages.length
-        ? buildChatThreadSection(activeHistory.messages, [], null, null, [], () => null, undefined, undefined, undefined, renderImageUserContent)
+    const historyMessagesWithEchoes: ChatMessageItem[] = activeHistory?.messages.length
+        ? injectAskUserEchoesIntoHistoryMessages(activeHistory.messages, sessionTimeline, liveEchoCallIds)
+        : !displayedConversation?.rounds.length
+          ? injectAskUserEchoesIntoHistoryMessages([], sessionTimeline, liveEchoCallIds)
+          : [];
+    const historyThreadSection = historyMessagesWithEchoes.length
+        ? buildChatThreadSection(historyMessagesWithEchoes, [], null, null, [], () => null, undefined, undefined, undefined, renderImageUserContent)
         : null;
     const allThreadSections = [
         ...(historyThreadSection ? [{ ...historyThreadSection, id: `history-${activeId}` }] : []),
@@ -1805,11 +1842,20 @@ function buildImageThreadSections(
         onUploadChoice: () => void;
         onUploadVideoChoice: () => void;
         onPromptEdit?: (value: string, assistantText?: string, draftedPrompts?: Record<string, string>) => void;
+        sessionTimeline?: AgentTimelineItem[];
+        excludedEchoCallIds?: ReadonlySet<string>;
     },
 ): CreationThreadSection[] {
     const sectionMap = new Map<string, CreationThreadSection["rounds"]>();
+    const { byRoundId: questionEchoesByRoundId, trailing: trailingQuestionEchoes } = attachAskUserEchoesToRounds(
+        activeConversation.rounds,
+        handlers.sessionTimeline,
+        handlers.excludedEchoCallIds,
+    );
 
-    for (const round of activeConversation.rounds) {
+    for (let roundIndex = 0; roundIndex < activeConversation.rounds.length; roundIndex += 1) {
+        const round = activeConversation.rounds[roundIndex];
+        const nextRound = activeConversation.rounds[roundIndex + 1];
         const label = formatThreadSectionLabel(round.createdAt);
         const rounds = sectionMap.get(label) || [];
         const mentionReferences: PromptImageReference[] = round.references.map((reference, index) => ({
@@ -1819,6 +1865,7 @@ function buildImageThreadSections(
             previewUrl: reference.dataUrl,
             kind: "image",
         }));
+        const roundEchoes = questionEchoesByRoundId.get(round.id);
         rounds.push({
             id: round.id,
             userText: round.prompt,
@@ -1843,6 +1890,7 @@ function buildImageThreadSections(
             statusText: buildImageStatusText(round),
             assistantText: buildImageAssistantText(round),
             activities: round.activities,
+            ...(roundEchoes?.length ? { questionEchoes: roundEchoes } : {}),
             actionBar: round.choices?.some((choice) => choice.action === ASK_USER_MODEL_CONFIG) && handlers.modelConfigContinueRoundId === round.id
                 ? (
                     <div className="pt-2">
@@ -1863,7 +1911,7 @@ function buildImageThreadSections(
                         onOpenModelSettings={() => handlers.onOpenModelSettings(round.id)}
                     />
                 )
-                : round.choices?.length ? <ChoiceHistoryBar choices={round.choices} /> : undefined,
+                : round.choices?.length ? <ChoiceHistoryBar choices={round.choices} selectedAnswer={nextRound?.prompt} /> : undefined,
             resultContent: (
                 <div className="flex flex-wrap items-start gap-3">
                     {round.results.map((result, index) =>
@@ -1891,6 +1939,20 @@ function buildImageThreadSections(
                     )}
                 </div>
             ),
+        });
+        sectionMap.set(label, rounds);
+    }
+
+    if (trailingQuestionEchoes.length > 0 && activeConversation.rounds.length > 0) {
+        const lastTimestamp = trailingQuestionEchoes[trailingQuestionEchoes.length - 1]?.createdAt || activeConversation.updatedAt || Date.now();
+        const label = formatThreadSectionLabel(lastTimestamp);
+        const rounds = sectionMap.get(label) || [];
+        rounds.push({
+            id: `ask-echo-trailing-${activeConversation.id}`,
+            userText: "",
+            statusText: "",
+            questionEchoes: trailingQuestionEchoes,
+            resultContent: null,
         });
         sectionMap.set(label, rounds);
     }

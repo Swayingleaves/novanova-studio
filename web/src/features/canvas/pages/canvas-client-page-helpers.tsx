@@ -9,6 +9,7 @@ import { listSkills, type SkillOption } from "@/services/api/server";
 
 import type { CanvasTheme, CanvasBackgroundMode } from "@/shared/lib/canvas-theme";
 import { useCanvasTheme } from "../components/canvas-theme-provider";
+import { BrandLoader } from "@/shared/components/brand-loader";
 import { readCanvasLastUsedGenerationSettings } from "../services/canvas-last-used-generation-settings";
 import { formatGroupedGenerationStyleMessage } from "@/features/generation/lib/style-command";
 import { createAssetCardNode, createAudioNode, createBackgroundNode, createDirectorDeskNode, createImageNode, createStoryboardNode, createTextNode, createVideoCompositionNode, createVideoNode, getCanvasNodeTemplate } from "../constants";
@@ -109,6 +110,7 @@ export function buildAgentChatHistory(messages: CanvasAssistantMessage[]) {
 }
 
 export function CanvasLoadingShell() {
+    const translate = useTranslation();
     const theme = useCanvasTheme();
 
     return (
@@ -120,6 +122,10 @@ export function CanvasLoadingShell() {
                     backgroundSize: "28px 28px",
                 }}
             />
+
+            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center px-6">
+                <BrandLoader size="lg" label={translate("canvas.loadingCanvas")} />
+            </div>
 
             <div className="absolute bottom-5 left-1/2 z-50 flex h-11 -translate-x-1/2 items-center gap-0.5 rounded-lg px-1" style={{ background: theme.toolbar.panel }} aria-hidden="true">
                 {Array.from({ length: 9 }).map((_, index) => (

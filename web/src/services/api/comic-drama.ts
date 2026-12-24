@@ -31,9 +31,20 @@ import type {
 
 const COMIC_DRAMA_PATH = "/comicDrama";
 
-/** 创建分镜板视频导出任务。 */
+/** 创建分镜板视频导出任务（返回待浏览器合成的时间轴快照）。 */
 export function exportComicDramaVideo(projectId: string, episodeId: string | null) {
     return serverPost<VideoCompositionTask>(`${COMIC_DRAMA_PATH}/exportVideo`, { projectId, episodeId });
+}
+
+/** 回传浏览器端合成完成的分镜成片信息。 */
+export function completeComicDramaExportVideo(payload: {
+    taskId: string;
+    storageKey: string;
+    width: number;
+    height: number;
+    durationMs: number;
+}) {
+    return serverPost<VideoCompositionTask>(`${COMIC_DRAMA_PATH}/completeExportVideo`, payload);
 }
 
 /** 查询项目最近一次视频导出任务。 */
@@ -125,6 +136,29 @@ export function deleteComicDramaShot(projectId: string, expectedRevision: number
 
 export function getComicDramaShotDeleteImpact(projectId: string, shotId: string) {
     return serverPost<{ shotId: string; affectedMediaCount: number; mediaIds: string[]; requiresConfirmation: boolean }>(`${COMIC_DRAMA_PATH}/getShotDeleteImpact`, { projectId, shotId });
+}
+
+export type ComicDramaAssetDeleteAffectedShot = {
+    shotId: string;
+    shotNumber: number;
+};
+
+export type ComicDramaAssetDeleteImpact = {
+    assetIds: string[];
+    versionCount: number;
+    affectedMediaCount: number;
+    affectedShots: ComicDramaAssetDeleteAffectedShot[];
+    affectedPromptCount: number;
+    runningTaskCount: number;
+    hasScriptSource: boolean;
+};
+
+export function getComicDramaAssetDeleteImpact(projectId: string, assetIds: string[]) {
+    return serverPost<ComicDramaAssetDeleteImpact>(`${COMIC_DRAMA_PATH}/getAssetDeleteImpact`, { projectId, assetIds });
+}
+
+export function deleteComicDramaAssets(projectId: string, expectedRevision: number, assetIds: string[], confirm = false) {
+    return serverPost<ComicDramaMutationResult>(`${COMIC_DRAMA_PATH}/deleteAssets`, { projectId, expectedRevision, assetIds, confirm });
 }
 
 export function composeComicDramaPrompt(projectId: string, shotId: string, model: string, expectedPricingRevision?: number, confirmed: true = true) {

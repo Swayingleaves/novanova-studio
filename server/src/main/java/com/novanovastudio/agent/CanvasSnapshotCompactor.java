@@ -78,6 +78,7 @@ public class CanvasSnapshotCompactor {
         String kind = node.get("kind") instanceof String value ? value : "";
         switch (kind) {
             case "text" -> compactTextContent(node, result);
+            case "script" -> compactScriptContent(node, result);
             case "image", "video" -> compactMediaContent(node, result);
             case "storyboard" -> compactStoryboardContent(node, result);
             case "videoComposition" -> putIfPresent(node, result, "composition");
@@ -85,6 +86,53 @@ public class CanvasSnapshotCompactor {
             default -> { }
         }
         return result;
+    }
+
+    /**
+     * 裁剪剧本节点内容，仅保留元信息、章节目录、集/场数量与截断后的 Markdown 摘要。
+     *
+     * @param node Map<String, Object> 原始剧本节点
+     * @param result Map<String, Object> 裁剪结果承载对象
+     */
+    private void compactScriptContent(Map<String, Object> node, Map<String, Object> result) {
+        Object content = node.get("content");
+        if (!(content instanceof Map<?, ?> contentMap)) return;
+        Map<String, Object> src = asStringKeyMap(contentMap);
+        Map<String, Object> compact = new LinkedHashMap<>();
+        putIfPresent(src, compact, "createdDate");
+        putIfPresent(src, compact, "fileName");
+        putIfPresent(src, compact, "sourceFormat");
+        if (src.get("sections") instanceof List<?> sections) {
+            List<Map<String, Object>> sectionSummaries = new ArrayList<>();
+            for (Object item : sections) {
+                if (item instanceof Map<?, ?> secMap) {
+                    Map<String, Object> sec = asStringKeyMap(secMap);
+                    Map<String, Object> summary = new LinkedHashMap<>();
+                    putIfPresent(sec, summary, "id");
+                    putIfPresent(sec, summary, "key");
+                    putIfPresent(sec, summary, "title");
+                    sectionSummaries.add(summary);
+                }
+            }
+            compact.put("sections", sectionSummaries);
+        }
+        if (src.get("episodes") instanceof List<?> episodes) {
+            compact.put("episodeCount", episodes.size());
+            int sceneCount = 0;
+            for (Object ep : episodes) {
+                if (ep instanceof Map<?, ?> epMap && epMap.get("scenes") instanceof List<?> scenes) {
+                    sceneCount += scenes.size();
+                }
+            }
+            compact.put("sceneCount", sceneCount);
+        }
+        if (src.get("assets") instanceof List<?> assets) {
+            compact.put("assetCount", assets.size());
+        }
+        if (src.get("markdown") instanceof String md) {
+            compact.put("markdown", truncate(md, TEXT_MAX));
+        }
+        if (!compact.isEmpty()) result.put("content", compact);
     }
 
     /**

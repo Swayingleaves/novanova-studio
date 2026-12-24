@@ -64,6 +64,7 @@ test("节点分类与关键词取交集", () => {
     const expectedByCategory: Record<CanvasNavigationNodeCategory, string[]> = {
         all: ["node-text", "node-image", "node-video", "node-composition", "node-audio", "node-card"],
         text: ["node-text"],
+        script: [],
         image: ["node-image"],
         video: ["node-video"],
         audio: ["node-audio"],

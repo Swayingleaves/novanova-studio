@@ -441,6 +441,31 @@ public class CreditPurchaseRepository {
     }
 
     /**
+     * 查询范围内的个人钱包净消耗积分合计（含生成、Token 与存储支出，已扣除退款）。
+     *
+     * @param query RevenueQuery 收入统计条件（复用用户与时间范围）
+     * @return Mono<BigDecimal> 净消耗积分合计，无记录时为零
+     */
+    public Mono<BigDecimal> getConsumedCredits(RevenueQuery query) {
+        // 复用 CreditRepository.CONSUMPTION_TYPES，与用户详情累计消耗口径保持一致。
+        String sql = """
+                SELECT COALESCE(-SUM(credit_transactions.change_amount), 0) AS consumed_credits
+                FROM user_credit_transactions credit_transactions
+                WHERE credit_transactions.wallet_team_id = 0
+                  AND credit_transactions.transaction_type IN (%s)
+                  AND credit_transactions.created_at >= :startAt
+                  AND credit_transactions.created_at < :endAt
+                """.formatted(CreditRepository.CONSUMPTION_TYPES);
+        if (query.userId() != null) {
+            sql += " AND credit_transactions.user_id = :userId\n";
+        }
+        return bindRevenueQuery(databaseClient.sql(sql), query)
+                .map((row, metadata) -> row.get("consumed_credits", BigDecimal.class))
+                .one()
+                .defaultIfEmpty(BigDecimal.ZERO);
+    }
+
+    /**
      * 按支付方式汇总收入。
      *
      * @param query RevenueQuery 收入统计条件

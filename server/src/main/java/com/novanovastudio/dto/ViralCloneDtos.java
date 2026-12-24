@@ -35,6 +35,9 @@ public final class ViralCloneDtos {
     /** 目标视频画面比例正则。 */
     public static final String ASPECT_RATIOS = "auto|9:16|16:9|1:1|3:4|4:3|21:9";
 
+    /** 复刻生成模式正则：direct（原视频+替换图直发视频模型）/ storyboard（拆解→首帧→视频精控）。 */
+    public static final String CLONE_MODES = "direct|storyboard";
+
     /**
      * 复刻效果模板，内部指令仅平台管理员编辑时返回。
      *
@@ -161,9 +164,30 @@ public final class ViralCloneDtos {
      * @param notes              用户补充要求或口播台词改写
      * @param audioStrategy      音频处理策略（native/keepSource/mute）
      * @param pauseAtCheckpoints 是否在分镜脚本和首帧图节点暂停确认
-     * @param imageQuality       可选首帧生图画质（low/medium/high）
-     * @param imageResolution    可选首帧生图清晰度（1K/2K/4K/8K）
+     * @param imageQuality           可选首帧生图画质（low/medium/high）
+     * @param imageResolution        可选首帧生图清晰度（1K/2K/4K/8K）
+     * @param maxShotDurationSeconds 可选单镜拆解时长上限（秒，支持 5/10/15/30/45，默认 15）
+     * @param cloneMode              可选复刻生成模式（direct 直出复刻 / storyboard 首帧精控，历史记录为空按 storyboard 处理）
      */
+    /**
+     * 浏览器端预拆解出的分镜媒体信息（无 FFmpeg 模式提交）。
+     *
+     * @param shotIndex       分镜序号（从 1 开始）
+     * @param startMs         起始毫秒
+     * @param endMs           结束毫秒
+     * @param durationSeconds 目标时长（秒）
+     * @param frameStorageKey 首帧抽帧图存储键
+     * @param clipStorageKey  可选参考片段视频存储键（R2V 模式）
+     */
+    public record PreparedShot(
+            @Positive int shotIndex,
+            @Min(0) int startMs,
+            @Positive int endMs,
+            @Positive int durationSeconds,
+            @NotBlank @Size(max = 500) String frameStorageKey,
+            @Size(max = 500) String clipStorageKey
+    ) {}
+
     public record CloneInput(
             @NotNull @Pattern(regexp = TOOL_KEYS) String toolKey,
             @Positive long version,
@@ -183,8 +207,99 @@ public final class ViralCloneDtos {
             @NotNull @Pattern(regexp = AUDIO_STRATEGIES) String audioStrategy,
             boolean pauseAtCheckpoints,
             @Pattern(regexp = "low|medium|high") String imageQuality,
-            @Pattern(regexp = "1K|2K|4K|8K") String imageResolution
-    ) {}
+            @Pattern(regexp = "1K|2K|4K|8K") String imageResolution,
+            @Min(5) @Max(45) Integer maxShotDurationSeconds,
+            @Pattern(regexp = CLONE_MODES) String cloneMode,
+            @Positive Integer sourceWidth,
+            @Positive Integer sourceHeight,
+            @Positive Long sourceDurationMs,
+            @Size(max = 20) List<@Valid PreparedShot> preparedShots
+    ) {
+
+        /** 兼容未传前端预拆解结果的既有构造调用。 */
+        public CloneInput(
+                String toolKey,
+                long version,
+                String templateKey,
+                String sourceVideoKey,
+                List<String> characterKeys,
+                UUID personaId,
+                PersonaProfile personaSnapshot,
+                List<String> productKeys,
+                UUID productId,
+                EcommerceDtos.Details productDetails,
+                String aspectRatio,
+                String resolution,
+                String imageModel,
+                String videoModel,
+                String notes,
+                String audioStrategy,
+                boolean pauseAtCheckpoints,
+                String imageQuality,
+                String imageResolution,
+                Integer maxShotDurationSeconds,
+                String cloneMode) {
+            this(toolKey, version, templateKey, sourceVideoKey, characterKeys, personaId, personaSnapshot,
+                    productKeys, productId, productDetails, aspectRatio, resolution, imageModel, videoModel,
+                    notes, audioStrategy, pauseAtCheckpoints, imageQuality, imageResolution, maxShotDurationSeconds,
+                    cloneMode, null, null, null, null);
+        }
+
+        /** 兼容未传单镜拆解时长上限和复刻生成模式的既有构造调用。 */
+        public CloneInput(
+                String toolKey,
+                long version,
+                String templateKey,
+                String sourceVideoKey,
+                List<String> characterKeys,
+                UUID personaId,
+                PersonaProfile personaSnapshot,
+                List<String> productKeys,
+                UUID productId,
+                EcommerceDtos.Details productDetails,
+                String aspectRatio,
+                String resolution,
+                String imageModel,
+                String videoModel,
+                String notes,
+                String audioStrategy,
+                boolean pauseAtCheckpoints,
+                String imageQuality,
+                String imageResolution) {
+            this(toolKey, version, templateKey, sourceVideoKey, characterKeys, personaId, personaSnapshot,
+                    productKeys, productId, productDetails, aspectRatio, resolution, imageModel, videoModel,
+                    notes, audioStrategy, pauseAtCheckpoints, imageQuality, imageResolution, null, null,
+                    null, null, null, null);
+        }
+
+        /** 兼容未传复刻生成模式的既有构造调用。 */
+        public CloneInput(
+                String toolKey,
+                long version,
+                String templateKey,
+                String sourceVideoKey,
+                List<String> characterKeys,
+                UUID personaId,
+                PersonaProfile personaSnapshot,
+                List<String> productKeys,
+                UUID productId,
+                EcommerceDtos.Details productDetails,
+                String aspectRatio,
+                String resolution,
+                String imageModel,
+                String videoModel,
+                String notes,
+                String audioStrategy,
+                boolean pauseAtCheckpoints,
+                String imageQuality,
+                String imageResolution,
+                Integer maxShotDurationSeconds) {
+            this(toolKey, version, templateKey, sourceVideoKey, characterKeys, personaId, personaSnapshot,
+                    productKeys, productId, productDetails, aspectRatio, resolution, imageModel, videoModel,
+                    notes, audioStrategy, pauseAtCheckpoints, imageQuality, imageResolution, maxShotDurationSeconds,
+                    null, null, null, null, null);
+        }
+    }
 
     /**
      * 提交前参考积分报价响应。
@@ -320,14 +435,24 @@ public final class ViralCloneDtos {
     ) {}
 
     /**
-     * 仅重新合成最终成片（支持切换音频策略）请求。
+     * 浏览器端完成合片后回传成片与封面的请求。
      *
-     * @param jobId         任务标识
-     * @param audioStrategy 目标音频策略
+     * @param jobId           任务标识
+     * @param audioStrategy   生效的音频处理策略
+     * @param videoStorageKey 成片视频存储键
+     * @param coverStorageKey 成片封面存储键（可选）
+     * @param width           成片宽度（像素）
+     * @param height          成片高度（像素）
+     * @param durationMs      成片时长（毫秒）
      */
-    public record RecomposeJobRequest(
+    public record CompleteCompositionRequest(
             @NotBlank String jobId,
-            @NotNull @Pattern(regexp = AUDIO_STRATEGIES) String audioStrategy
+            @NotNull @Pattern(regexp = AUDIO_STRATEGIES) String audioStrategy,
+            @NotBlank @Size(max = 500) String videoStorageKey,
+            @Size(max = 500) String coverStorageKey,
+            @Positive int width,
+            @Positive int height,
+            @Positive long durationMs
     ) {}
 
     /**
@@ -336,6 +461,18 @@ public final class ViralCloneDtos {
      * @param jobId 任务标识
      */
     public record CancelJobRequest(@NotBlank String jobId) {}
+
+    /**
+     * 按阶段重试爆款复刻任务请求（analyze / frame / video）。
+     * 合片阶段（compose）在浏览器端直接重试，不经过此接口。
+     *
+     * @param jobId 任务标识
+     * @param stage 目标重试阶段（analyze / frame / video）
+     */
+    public record RetryStageRequest(
+            @NotBlank String jobId,
+            @NotNull @Pattern(regexp = "analyze|frame|video") String stage
+    ) {}
 
     /**
      * 最终成片结果元数据。

@@ -452,6 +452,10 @@ export function createTaskCompletionCoordinator(deps: CoordinatorDeps) {
         if (!task?.id || task.status !== "success" || previousStatus === "success") return;
         if (task.taskType !== "image" && task.taskType !== "video") return;
 
+        const generationSource = extractGenerationSource(task.requestData);
+        // 爆款复刻的图片和视频属于工作流中间子任务，不代表最终成片完成，避免逐镜刷屏提醒。
+        if (generationSource === "viralClone") return;
+
         const userId = deps.getUserId();
         const storage = deps.getStorage();
         const settings = readTaskNotificationSettings(userId, storage);
@@ -464,7 +468,7 @@ export function createTaskCompletionCoordinator(deps: CoordinatorDeps) {
         const entry: CompletedMediaTaskEntry = {
             id: task.id,
             taskType: task.taskType,
-            generationSource: extractGenerationSource(task.requestData),
+            generationSource,
         };
 
         if (!storage) {

@@ -12,8 +12,11 @@ test("生成状态按媒体类型展示骨架屏与右上角进度", () => {
     assert.match(imageMarkup, /data-pending-generation-variant="image"/);
     assert.match(imageMarkup, /studio-skeleton studio-skeleton-media/);
     assert.match(imageMarkup, /42%/);
+    assert.match(imageMarkup, /data-pending-generation-progress-bar="true"/);
+    assert.match(imageMarkup, /scaleX\(0\.42\)/);
     assert.doesNotMatch(imageMarkup, /animate-spin/);
     assert.match(videoMarkup, /data-pending-generation-variant="video"/);
     assert.match(videoMarkup, /studio-skeleton studio-skeleton-media/);
+    assert.doesNotMatch(videoMarkup, /data-pending-generation-progress-bar="true"/);
     assert.doesNotMatch(videoMarkup, /%/);
 });

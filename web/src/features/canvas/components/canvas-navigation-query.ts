@@ -23,6 +23,7 @@ export type CanvasNavigationNodeResult =
 export const createCanvasNavigationNodeCategoryOptions = (translator: typeof translate = translate): ReadonlyArray<CanvasNavigationCategoryOption<CanvasNavigationNodeCategory>> => ([
     { value: "all", get label() { return translator("canvas.all"); } },
     { value: "text", get label() { return translator("canvas.text_dd8186"); } },
+    { value: "script", get label() { return translator("canvas.scriptNode"); } },
     { value: "image", get label() { return translator("canvas.image"); } },
     { value: "video", get label() { return translator("canvas.video"); } },
     { value: "audio", get label() { return translator("canvas.audio"); } },
@@ -53,6 +54,7 @@ const CANVAS_NODE_KIND_LABELS: Record<CanvasNode["kind"], string> = {
     get audio() { return translate("canvas.audio"); },
     get image() { return translate("canvas.image"); },
     get text() { return translate("canvas.text_dd8186"); },
+    get script() { return translate("canvas.scriptNode"); },
     get video() { return translate("canvas.video"); },
     get storyboard() { return translate("canvas.storyboard"); },
     get videoComposition() { return translate("canvas.videoComposition"); },
@@ -164,6 +166,7 @@ function matchesCanvasNavigationNode(node: CanvasNode, normalizedKeyword: string
 function createCanvasNavigationNodeSearchText(node: CanvasNode): string {
     const commonValues = [node.title, canvasNavigationNodeKindLabel(node)];
     if (node.kind === "text") return normalizeSearchValues([...commonValues, node.content.text]);
+    if (node.kind === "script") return normalizeSearchValues([...commonValues, node.content.fileName || "", node.content.markdown]);
     if (node.kind === "image" || node.kind === "video") return normalizeSearchValues([...commonValues, node.generation.prompt]);
     if (isAssetCardNode(node)) {
         return normalizeSearchValues([

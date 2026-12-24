@@ -87,6 +87,20 @@ public class NotificationController {
     }
 
     /**
+     * 管理员：删除公告或横幅通知
+     *
+     * @param id Long 通知ID
+     * @return Mono<ApiResponse<String>> 响应
+     */
+    @PostMapping("/admin/notification/delete")
+    @RequireRole("admin")
+    public Mono<ApiResponse<String>> deleteNotification(@RequestParam Long id) {
+        return adminGuard.requireAdmin()
+                .then(notificationService.deleteNotification(id))
+                .thenReturn(ApiResponse.ok("ok"));
+    }
+
+    /**
      * 用户：查询我的公告
      *
      * @return Mono<ApiResponse<NotificationListResponse>> 公告列表

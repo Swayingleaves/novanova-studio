@@ -90,10 +90,10 @@ public class VideoExportSettingsService {
                     .map(this::toDto)
                     .doOnNext(saved -> {
                         cachedSettings = new CachedSettings(saved, Instant.now().plus(CACHE_TTL));
-                        log.info("保存平台导出视频与视频裁剪配置成功: enabled={}, clipEnabled={}, maxConcurrency={}, maxUserConcurrency={}, maxDurationSeconds={}, ffmpegThreads={}, timeoutSeconds={}",
+                        log.info("保存平台导出视频与视频裁剪配置成功: enabled={}, clipEnabled={}, maxConcurrency={}, maxUserConcurrency={}, maxDurationSeconds={}, timeoutSeconds={}",
                                 saved.enabled(), saved.videoClipEnabled(), saved.videoClipMaxConcurrency(),
                                 saved.videoClipMaxUserConcurrency(), saved.videoClipMaxDurationSeconds(),
-                                saved.videoClipFfmpegThreads(), saved.videoClipTimeoutSeconds());
+                                saved.videoClipTimeoutSeconds());
                     });
         }));
     }
@@ -111,8 +111,6 @@ public class VideoExportSettingsService {
                 request.videoClipMaxUserConcurrency(), defaults.videoClipMaxUserConcurrency(), 1, 10);
         int maxDurationSeconds = validateRange(
                 request.videoClipMaxDurationSeconds(), defaults.videoClipMaxDurationSeconds(), 1, 3600);
-        int ffmpegThreads = validateRange(
-                request.videoClipFfmpegThreads(), defaults.videoClipFfmpegThreads(), 1, 32);
         int timeoutSeconds = validateRange(
                 request.videoClipTimeoutSeconds(), defaults.videoClipTimeoutSeconds(), 10, 1800);
         if (maxUserConcurrency > maxConcurrency) {
@@ -126,7 +124,6 @@ public class VideoExportSettingsService {
                 maxConcurrency,
                 maxUserConcurrency,
                 maxDurationSeconds,
-                ffmpegThreads,
                 timeoutSeconds);
     }
 
@@ -148,7 +145,6 @@ public class VideoExportSettingsService {
                 positiveOrDefault(record.getVideoClipMaxConcurrency(), defaults.videoClipMaxConcurrency()),
                 positiveOrDefault(record.getVideoClipMaxUserConcurrency(), defaults.videoClipMaxUserConcurrency()),
                 positiveOrDefault(record.getVideoClipMaxDurationSeconds(), defaults.videoClipMaxDurationSeconds()),
-                positiveOrDefault(record.getVideoClipFfmpegThreads(), defaults.videoClipFfmpegThreads()),
                 positiveOrDefault(record.getVideoClipTimeoutSeconds(), defaults.videoClipTimeoutSeconds()));
     }
 

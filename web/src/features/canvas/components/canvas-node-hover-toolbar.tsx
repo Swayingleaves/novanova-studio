@@ -5,14 +5,16 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Dropdown, Modal, Segmented, Tooltip } from "antd";
-import { ChevronDown, ChevronRight, Ellipsis, Eye, Maximize2, SkipBack, SkipForward, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Orbit, ScanLine, Paintbrush, Plus, RefreshCw, Scissors, Sparkles, Trash2, Upload, Video } from "lucide-react";
+import { ChevronDown, ChevronRight, Ellipsis, Eye, Maximize2, SkipBack, SkipForward, Box, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Mountain, Orbit, ScanLine, Paintbrush, Plus, RefreshCw, Scissors, Smile, Sparkles, Trash2, Upload, Video } from "lucide-react";
 
 import { canvasAssetCardLabelKey } from "@/features/assets/lib/asset-library";
 import { formatAudioTime } from "@/features/storage/utils/audio-waveform";
 import { formatBytes, getDataUrlByteSize } from "@/features/generation/lib/image-utils";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
-import type { CanvasAssetCardNode, CanvasNode, CanvasVideoNode, CanvasViewTransform } from "../types";
-import { isAssetCardNode, isAudioNode, isDirectorDeskNode, isImageNode, isStoryboardNode, isTextNode, isVideoCompositionNode, isVideoNode } from "../domain/canvas-node";
+import type { CanvasAssetCardNode, CanvasNode, CanvasScriptNode, CanvasVideoNode, CanvasViewTransform } from "../types";
+import { isAssetCardNode, isAudioNode, isDirectorDeskNode, isImageNode, isScriptNode, isStoryboardNode, isTextNode, isVideoCompositionNode, isVideoNode } from "../domain/canvas-node";
+
+export type CanvasScriptQuickAction = "omnipotent" | "character" | "scene" | "prop";
 import { buildImageToolbarTools } from "./canvas-image-toolbar-tools";
 import { useCanvasTheme } from "./canvas-theme-provider";
 import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
@@ -80,6 +82,9 @@ type CanvasNodeHoverToolbarProps = {
     onOpenAngle: (node: CanvasNode) => void;
     onOpenRepaint: (node: CanvasNode) => void;
     onOpenAssetCard?: (node: CanvasAssetCardNode) => void;
+    onScriptQuickAction?: (node: CanvasNode, action: CanvasScriptQuickAction) => void;
+    onOpenScriptEditor?: (node: CanvasScriptNode) => void;
+    onDownloadScript?: (node: CanvasScriptNode) => void;
     motionCapture?: { title: string; disabled: boolean; run: (node: CanvasVideoNode) => void };
     onUpscaleVideo?: (node: CanvasVideoNode) => void;
 };
@@ -95,6 +100,7 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
     const toolbarRef = useRef<HTMLDivElement>(null);
     const [splitMenuOpen, setSplitMenuOpen] = useState(false);
     const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+    const [scriptActionOpen, setScriptActionOpen] = useState(false);
 
     const captureFrame = async (node: CanvasVideoNode, frame: "first" | "last", captureKey: string) => {
         setPendingCaptures((current) => new Set(current).add(captureKey));
@@ -116,7 +122,8 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
     const hasVideo = isVideoNode(node) && Boolean(node.content.source);
     const hasAudio = isAudioNode(node) && Boolean(node.content.source);
     const isText = isTextNode(node);
-    const canRetry = node.execution.phase === "failed" && !isAudioNode(node) && !isVideoCompositionNode(node) && !isDirectorDeskNode(node) && !isAssetCardNode(node);
+    const isScript = isScriptNode(node);
+    const canRetry = node.execution.phase === "failed" && !isAudioNode(node) && !isVideoCompositionNode(node) && !isDirectorDeskNode(node) && !isAssetCardNode(node) && !isScript;
 
     const copyImagePrompt = (targetNode: CanvasNode) => {
         const prompt = isImageNode(targetNode) || isVideoNode(targetNode) ? targetNode.generation.prompt.trim() : "";
@@ -178,6 +185,24 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
         });
     }
     const allActions: ToolbarAction[] = hasImage ? [...baseActions, ...imageActions.filter((action) => action.id !== "resize" && action.id !== "crop")] : baseActions;
+    if (isScript && props.onOpenScriptEditor) {
+        allActions.unshift({
+            id: "editScript",
+            title: translate("canvas.editScript"),
+            label: translate("canvas.editScript"),
+            icon: <Maximize2 className="size-4" />,
+            onClick: () => props.onOpenScriptEditor?.(node),
+        });
+    }
+    if (isScript && props.onDownloadScript) {
+        allActions.push({
+            id: "downloadScript",
+            title: translate("canvas.downloadScript"),
+            label: translate("canvas.downloadScript"),
+            icon: <Download className="size-4" />,
+            onClick: () => props.onDownloadScript?.(node),
+        });
+    }
     if (hasImage) {
         allActions.push({
             id: "angle",
@@ -234,14 +259,26 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
     return (
         <div
             ref={toolbarRef}
-            className="absolute z-[70] flex w-max flex-wrap gap-0.5 overflow-hidden rounded-[18px] border p-1 text-[15px] shadow-[0_8px_28px_rgba(15,23,42,.18)]"
+            className="absolute z-[70] flex w-max flex-wrap items-center gap-0.5 overflow-hidden rounded-[18px] border p-1 text-[15px] shadow-[0_8px_28px_rgba(15,23,42,.18)]"
             data-canvas-no-zoom
-            style={{ left, top, maxWidth: "min(410px, calc(100vw - 32px))", transform: "translate(-50%, -100%)", background: theme.node.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+            style={{ left, top, maxWidth: "min(540px, calc(100vw - 32px))", transform: "translate(-50%, -100%)", background: theme.node.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
             onMouseEnter={() => props.onKeep(node.id)}
-            onMouseLeave={() => { if (!splitMenuOpen && !moreMenuOpen) props.onLeave(); }}
+            onMouseLeave={() => { if (!splitMenuOpen && !moreMenuOpen && !scriptActionOpen) props.onLeave(); }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
         >
+            {(isText || isScript) && props.onScriptQuickAction ? (
+                <ScriptQuickActionMenu
+                    disabled={uploading}
+                    open={scriptActionOpen}
+                    onOpenChange={(next) => {
+                        setScriptActionOpen(next);
+                        if (next) props.onKeep(node.id);
+                        else if (!toolbarRef.current?.matches(":hover")) props.onLeave();
+                    }}
+                    onSelect={(action) => props.onScriptQuickAction?.(node, action)}
+                />
+            ) : null}
             {allActions.map((action) => action.id === "split" ? (
                 <SplitGridMenu
                     key={action.id}
@@ -532,6 +569,7 @@ function readNodeTypeLabel(node: CanvasNode) {
     const type = node.kind;
     if (type === "audio") return translate("canvas.audio");
     if (type === "text") return translate("canvas.text_dd8186");
+    if (type === "script") return translate("canvas.scriptNode");
     if (type === "image") return translate("canvas.image");
     if (type === "storyboard") return translate("canvas.storyboardScript");
     if (type === "videoComposition") return translate("canvas.composeVideo");
@@ -585,6 +623,77 @@ function SplitGridMenu({ label, title, icon, disabled, open, onOpenChange, onPre
                 <span className="flex h-9 items-center gap-1.5 rounded-lg px-1.5 transition" style={open ? { background: theme.toolbar.itemHover } : undefined} onMouseEnter={(event) => { if (!open && !disabled) event.currentTarget.style.background = theme.toolbar.itemHover; }} onMouseLeave={(event) => { if (!open) event.currentTarget.style.background = ""; }}>
                     {icon}
                     <span>{label}</span>
+                    <ChevronDown className={`size-3.5 transition-transform ${open ? "rotate-180" : ""}`} style={{ color: theme.node.muted }} />
+                </span>
+            </button>
+        </Dropdown>
+    );
+}
+
+const SCRIPT_QUICK_ACTIONS: ReadonlyArray<{ key: CanvasScriptQuickAction; labelKey: string; Icon: typeof Sparkles }> = [
+    { key: "omnipotent", labelKey: "canvas.omnipotentCreation", Icon: Sparkles },
+    { key: "character", labelKey: "canvas.generateCharacterImages", Icon: Smile },
+    { key: "scene", labelKey: "canvas.generateSceneImages", Icon: Mountain },
+    { key: "prop", labelKey: "canvas.generatePropImages", Icon: Box },
+];
+
+function ScriptQuickActionMenu({ disabled, open, onOpenChange, onSelect }: {
+    disabled: boolean;
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    onSelect: (action: CanvasScriptQuickAction) => void;
+}) {
+    const translate = useTranslation();
+    const theme = useCanvasTheme();
+    return (
+        <Dropdown
+            open={open}
+            disabled={disabled}
+            trigger={["click"]}
+            placement="bottomLeft"
+            onOpenChange={onOpenChange}
+            styles={{ root: { padding: 0 } }}
+            popupRender={() => (
+                <div
+                    data-canvas-no-zoom
+                    className="min-w-40 rounded-xl border p-1 shadow-lg"
+                    style={{ background: theme.node.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                >
+                    {SCRIPT_QUICK_ACTIONS.map(({ key, labelKey, Icon }) => (
+                        <button
+                            key={key}
+                            type="button"
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm! transition"
+                            style={{ color: theme.node.text, background: "transparent" }}
+                            onMouseEnter={(event) => { event.currentTarget.style.background = theme.toolbar.itemHover; }}
+                            onMouseLeave={(event) => { event.currentTarget.style.background = "transparent"; }}
+                            onClick={() => { onOpenChange(false); onSelect(key); }}
+                        >
+                            <Icon className="size-4 shrink-0" style={key === "omnipotent" ? { color: theme.node.activeStroke } : undefined} />
+                            <span className="whitespace-nowrap">{translate(labelKey)}</span>
+                        </button>
+                    ))}
+                </div>
+            )}
+        >
+            <button
+                type="button"
+                disabled={disabled}
+                aria-label={translate("canvas.aiCreateMenu")}
+                aria-haspopup="menu"
+                aria-expanded={open}
+                className="relative flex h-12 min-w-[78px] shrink-0 items-center justify-center whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-40"
+            >
+                <span
+                    className="flex h-9 items-center gap-1.5 rounded-lg px-2 transition"
+                    style={open ? { background: theme.toolbar.itemHover } : undefined}
+                    onMouseEnter={(event) => { if (!open && !disabled) event.currentTarget.style.background = theme.toolbar.itemHover; }}
+                    onMouseLeave={(event) => { if (!open) event.currentTarget.style.background = ""; }}
+                >
+                    <Sparkles className="size-4" style={{ color: theme.node.activeStroke }} />
+                    <span>{translate("canvas.aiCreateMenu")}</span>
                     <ChevronDown className={`size-3.5 transition-transform ${open ? "rotate-180" : ""}`} style={{ color: theme.node.muted }} />
                 </span>
             </button>

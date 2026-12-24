@@ -9,6 +9,7 @@ import { App, Button } from "antd";
 import { Download, FileUp, Plus } from "lucide-react";
 
 import { CanvasDeleteProjectsDialog } from "@/features/canvas/components/canvas-delete-projects-dialog";
+import { BrandLoader } from "@/shared/components/brand-loader";
 import { CanvasProjectCard } from "@/features/canvas/components/canvas-project-card";
 import { CANVAS_EXPORT_APP_ID, CANVAS_EXPORT_MANIFEST_NAME, CANVAS_EXPORT_VERSION, type CanvasExportFile } from "@/features/canvas/export-types";
 import { useCanvasStore } from "@/features/canvas/stores/use-canvas-store";
@@ -129,7 +130,9 @@ export default function CanvasPage() {
                 </header>
 
                 {!hydrated ? (
-                    <section className="studio-empty flex min-h-[360px] items-center justify-center text-sm">{translate("canvas.loadingCanvas")}</section>
+                    <section className="studio-empty flex min-h-[360px] items-center justify-center">
+                        <BrandLoader size="md" variant="mono" label={translate("canvas.loadingCanvas")} />
+                    </section>
                 ) : documents.length ? (
                     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                         {documents.map((document) => (

@@ -74,4 +74,17 @@ public class PlatformSiteSettingsController {
             @RequestBody SiteSettingsDtos.SaveHomepageGreetingSettingsRequest request) {
         return service.saveHomepageGreetingSettings(request).map(ApiResponse::ok);
     }
+
+    /**
+     * 平台管理员保存对话框上方动效配置。
+     *
+     * @param request SaveComposerEffectSettingsRequest 对话框上方动效配置请求
+     * @return Mono<ApiResponse<SiteSettings>> 保存后的站点配置
+     */
+    @PostMapping("/admin/platform/saveComposerEffectSettings")
+    @RequireRole("admin")
+    public Mono<ApiResponse<SiteSettingsDtos.SiteSettings>> saveComposerEffectSettings(
+            @RequestBody SiteSettingsDtos.SaveComposerEffectSettingsRequest request) {
+        return service.saveComposerEffectSettings(request).map(ApiResponse::ok);
+    }
 }

@@ -220,6 +220,17 @@ public class AuthController {
     }
 
     /**
+     * 完成登录后强制修改密码（无需重复输入临时密码）。
+     *
+     * @param request CompleteForcedPasswordChangeRequest 强制改密请求
+     * @return Mono<ApiResponse<UserProfile>> 更新后的用户资料
+     */
+    @PostMapping("/completeForcedPasswordChange")
+    public Mono<ApiResponse<UserDtos.UserProfile>> completeForcedPasswordChange(@Valid @RequestBody UserDtos.CompleteForcedPasswordChangeRequest request) {
+        return userService.completeForcedPasswordChange(request).map(ApiResponse::ok);
+    }
+
+    /**
      * 发送绑定真实邮箱验证码。
      *
      * @param request SendEmailCodeRequest 邮箱请求

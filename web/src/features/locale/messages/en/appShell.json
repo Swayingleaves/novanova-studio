@@ -360,6 +360,8 @@
     "leavingDiscardsConfigurationChanges": "Leaving administration will discard unsaved configuration changes. Discard changes?",
     "convertImageSizeToPixels": "Convert size ratios to pixels",
     "convertImageSizeToPixelsDescription": "By default, size is sent as an aspect ratio, such as 1:1 or 9:16. Enable this to convert it into pixel dimensions using the selected 1K, 2K, 4K, or 8K resolution, using the exact dimensions in the table below, for example 1:1 + 4K → 2880x2880 and 9:16 + 1K → 720x1280.",
+    "evolinkQualityAsResolution": "Send quality as resolution",
+    "evolinkQualityAsResolutionDescription": "Off (default): quality is sent as render quality (defaults to \"quality\": \"high\" when unset or auto) together with the resolution field (for gpt-image, minimax-h3-image series, etc.). On: quality is sent directly as the resolution tier (e.g. \"quality\": \"2K\") and the resolution field is omitted (for Nano Banana series, etc.). Same-named fields in custom JSON still take precedence.",
     "imageSizeMappings": "Pixel size mappings",
     "restoreDefaultImageSizes": "Restore defaults",
     "imageSizeMappingsDescription": "Enter width x height, such as 1024x1024. Changes apply to this model only. Blank sizes are unconfigured and cause an error during generation instead of being estimated.",

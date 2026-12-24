@@ -10,6 +10,7 @@ import {
     type SuspendedQuestionPayload,
 } from "@/features/canvas/api/agent";
 import { notifyInsufficientCredits, useInsufficientCreditsStore } from "@/features/credits/insufficient-credits";
+import { mergeTimelineItems } from "@/shared/lib/agent-timeline";
 import type { TokenUsageSummary } from "@/shared/lib/token-billing";
 
 const EVENT_TYPES = [
@@ -62,6 +63,7 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
     const activeSessionIdRef = useRef<string>("");
     const activeRequestIdRef = useRef<string>("");
     const isRunningRef = useRef(false);
+    const endedRequestIdsRef = useRef<string[]>([]);
     const pendingEventsRef = useRef<AgentEvent[]>([]);
     const liveTimelineRef = useRef<AgentTimelineItem[]>([]);
     const streamingTextRef = useRef("");
@@ -85,7 +87,11 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
         setStreamingText(next);
     }, []);
 
-    const finishRunningState = useCallback(() => {
+    const finishRunningState = useCallback((endedRequestId?: string) => {
+        const endedRid = endedRequestId || activeRequestIdRef.current;
+        if (endedRid) {
+            endedRequestIdsRef.current = [...endedRequestIdsRef.current.filter((id) => id !== endedRid), endedRid].slice(-20);
+        }
         isRunningRef.current = false;
         activeRequestIdRef.current = "";
         setIsRunning(false);
@@ -101,6 +107,8 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
     const handleEvent = useCallback((data: AgentEvent) => {
         const activeSid = activeSessionIdRef.current;
         if (!activeSid || data.sessionId !== activeSid) return;
+        // 忽略已终结（完成/取消/失败）回合的迟到事件，防止界面重新跳回运行中
+        if (data.requestId && endedRequestIdsRef.current.includes(data.requestId)) return;
         const activeRid = activeRequestIdRef.current;
         if (activeRid && data.requestId && data.requestId !== activeRid) return;
 
@@ -207,7 +215,7 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
             case "task-complete": {
                 const finalText = (data.text || streamingTextRef.current || "").trim();
                 const capturedTimeline = liveTimelineRef.current;
-                finishRunningState();
+                finishRunningState(data.requestId);
                 clearRoundBuffer();
                 setPendingQuestion(null);
                 callbacksRef.current.onTaskComplete?.({
@@ -221,7 +229,7 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
             }
             case "canceled": {
                 const capturedTimeline = liveTimelineRef.current;
-                finishRunningState();
+                finishRunningState(data.requestId);
                 clearRoundBuffer();
                 callbacksRef.current.onCanceled?.(data.text || "已停止生成", capturedTimeline);
                 return;
@@ -234,7 +242,7 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
                     useInsufficientCreditsStore.getState().scope,
                 );
                 const capturedTimeline = liveTimelineRef.current;
-                finishRunningState();
+                finishRunningState(data.requestId);
                 clearRoundBuffer();
                 callbacksRef.current.onError?.(data.errorMessage || "请求执行失败", capturedTimeline);
                 return;
@@ -434,11 +442,33 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
     );
 
     const resumeQuestion = useCallback(
-        async (resumer: () => Promise<ProjectStreamStart>) => {
+        async (
+            resumer: () => Promise<ProjectStreamStart>,
+            options?: { answeredItem?: AgentTimelineItem; prefixTimeline?: AgentTimelineItem[] },
+        ) => {
+            const previousTimeline = liveTimelineRef.current;
+            const previousPending = pendingQuestion;
             setPendingQuestion(null);
-            return executeStart(resumer, true);
+            if (options?.answeredItem || options?.prefixTimeline?.length) {
+                const base = options?.prefixTimeline?.length
+                    ? mergeTimelineItems(options.prefixTimeline, previousTimeline)
+                    : previousTimeline;
+                const next = options?.answeredItem
+                    ? mergeTimelineItems(base, [options.answeredItem])
+                    : base;
+                liveTimelineRef.current = next;
+                setLiveTimeline(next);
+            }
+            try {
+                return await executeStart(resumer, true);
+            } catch (error) {
+                liveTimelineRef.current = previousTimeline;
+                setLiveTimeline(previousTimeline);
+                setPendingQuestion(previousPending);
+                throw error;
+            }
         },
-        [executeStart],
+        [executeStart, pendingQuestion],
     );
 
     const cancelTurn = useCallback(async (canceler: (sessionId: string) => Promise<void>) => {

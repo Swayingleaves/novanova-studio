@@ -5,7 +5,7 @@ description: 在本机跑起 PostgreSQL、Redis、Spring Boot 服务端和 Next.
 
 # 本地启动调试
 
-本地开发由三部分组成：**依赖服务**（PostgreSQL、Redis，画布合成视频还需要 FFmpeg）、**服务端**（Spring Boot，默认端口 `8080`）、**前端**（Next.js，默认端口 `5555`）。开发模式下前端会把 `/api/v1/**` 请求转发给服务端，所以两个端口必须对齐。
+本地开发由三部分组成：**依赖服务**（PostgreSQL、Redis）、**服务端**（Spring Boot，默认端口 `8080`）、**前端**（Next.js，默认端口 `5555`）。开发模式下前端会把 `/api/v1/**` 请求转发给服务端，所以两个端口必须对齐。
 
 ## 1. 准备依赖
 
@@ -17,7 +17,6 @@ description: 在本机跑起 PostgreSQL、Redis、Spring Boot 服务端和 Next.
 | Maven | 3.9 或更高 | 服务端构建 |
 | Node.js | 22 | 前端 |
 | pnpm | 11（仓库声明 `pnpm@11.7.0`） | 前端依赖与脚本 |
-| FFmpeg | 稳定版 | 只有画布「合成视频」需要，缺失时该功能会报「服务端未安装FFmpeg或FFmpeg路径配置错误」 |
 
 ## 2. 配置环境变量
 
@@ -93,5 +92,4 @@ pnpm dev
 - **端口对不上**：没有显式设置 `SERVER_PORT=8080` 时服务端会用配置里的兜底值 `9080`，表现是前端所有接口请求失败。
 - **依赖没起来**：先用 `pg_isready -h 127.0.0.1 -p 5432` 和 `redis-cli -h 127.0.0.1 -p 6379 ping` 确认连接正常；自行启用 Redis 认证时，加上 `--askpass` 并按提示输入密码，正常返回 `PONG`。
 - **找不到 Agent 提示词文件**：必须从项目根目录启动服务端；也可以显式覆盖对应的 `AI_SYSTEM_PROMPT_*_FILE` 环境变量。
-- **合成视频报 FFmpeg 错误**：安装 FFmpeg 后，用 `AI_VIDEO_COMPOSITION_FFMPEG_EXECUTABLE` 与 `AI_VIDEO_COMPOSITION_FFPROBE_EXECUTABLE` 指定可执行文件路径。
 - 想在容器里跑整套（而不是前后端各跑一半），见[使用 Docker 启动](./docker-start)；跑起来之后的报错排查见[常见问题](../troubleshooting/faq)。

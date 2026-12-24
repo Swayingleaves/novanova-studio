@@ -1,18 +1,13 @@
 package com.novanovastudio.repository;
 
-import com.alibaba.fastjson2.JSON;
-
-import com.novanovastudio.common.SystemMessage;
-
 import com.novanovastudio.entity.VideoCompositionTask;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
-import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
- * 画布视频合成任务数据访问仓储。
+ * 分镜导出与历史视频合成任务数据访问仓储。
  *
  * @author   zhenglin.cn.cq@gmail.com
  * @date     2026-08-11 00:00
@@ -25,7 +20,7 @@ public class VideoCompositionTaskRepository {
     private final DatabaseClient databaseClient;
 
     /**
-     * 创建视频合成任务。
+     * 创建任务记录。
      *
      * @param task VideoCompositionTask 待保存任务
      * @return Mono<Void> 保存结果
@@ -66,20 +61,8 @@ public class VideoCompositionTaskRepository {
     }
 
     /**
-     * 按任务ID查询任务。
-     *
-     * @param taskId String 任务ID
-     * @return Mono<VideoCompositionTask> 任务数据
-     */
-    public Mono<VideoCompositionTask> getTaskById(String taskId) {
-        return queryTask("WHERE id = :taskId")
-                .bind("taskId", taskId)
-                .map((row, metadata) -> RowMappers.videoCompositionTask(row))
-                .one();
-    }
-
-    /**
      * 查询当前用户在项目下最近的分镜导出任务。
+     *
      * @param userId 当前用户标识
      * @param projectId 漫剧项目标识
      * @return 最近导出任务
@@ -91,65 +74,25 @@ public class VideoCompositionTaskRepository {
     }
 
     /**
-     * 将等待中的任务原子标记为执行中。
+     * 将待浏览器端合成的分镜导出任务更新为已完成。
      *
+     * @param userId Long 用户ID
      * @param taskId String 任务ID
-     * @return Mono<Boolean> 是否成功领取任务
+     * @param resultData String 成片元数据JSON
+     * @return Mono<Boolean> 是否更新成功
      */
-    public Mono<Boolean> markTaskRunning(String taskId) {
+    public Mono<Boolean> completeStoryboardExport(Long userId, String taskId, String resultData) {
         return databaseClient.sql("""
                 UPDATE video_composition_tasks
-                SET status = 'running', progress = 0, error_message = '', error_message_key = '', error_message_arguments = '[]'::jsonb, started_at = CURRENT_TIMESTAMP, completed_at = NULL, updated_at = CURRENT_TIMESTAMP
-                WHERE id = :taskId AND status = 'pending'
-                """)
-                .bind("taskId", taskId)
-                .fetch()
-                .rowsUpdated()
-                .map(count -> count != null && count > 0);
-    }
-
-    /**
-     * 更新运行中任务进度。
-     *
-     * @param taskId String 任务ID
-     * @param progress int 任务进度
-     * @return Mono<Void> 更新结果
-     */
-    public Mono<Void> updateProgress(String taskId, int progress) {
-        return databaseClient.sql("""
-                UPDATE video_composition_tasks
-                SET progress = GREATEST(progress, :progress), updated_at = CURRENT_TIMESTAMP
-                WHERE id = :taskId AND status = 'running'
-                """)
-                .bind("taskId", taskId)
-                .bind("progress", Math.max(0, Math.min(99, progress)))
-                .fetch()
-                .rowsUpdated()
-                .then();
-    }
-
-    /**
-     * 完成运行中任务。
-     *
-     * @param taskId String 任务ID
-     * @param status String 终态
-     * @param resultData String 合成结果JSON
-     * @param errorMessage String 错误信息
-     * @return Mono<Boolean> 是否成功更新任务
-     */
-    public Mono<Boolean> finishRunningTask(String taskId, String status, String resultData, SystemMessage errorMessage) {
-        return databaseClient.sql("""
-                UPDATE video_composition_tasks
-                SET status = :status, progress = 100, result_data = CAST(:resultData AS jsonb), error_message = :errorMessage, error_message_key = :errorMessageKey, error_message_arguments = CAST(:errorMessageArguments AS jsonb),
+                SET status = 'succeeded', progress = 100, result_data = CAST(:resultData AS jsonb),
+                    error_message = '', error_message_key = '', error_message_arguments = '[]'::jsonb,
                     completed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-                WHERE id = :taskId AND status = 'running'
+                WHERE user_id = :userId AND id = :taskId AND task_type = 'storyboardExport'
+                  AND status IN ('pending', 'pendingBrowserExport', 'running')
                 """)
+                .bind("userId", userId)
                 .bind("taskId", taskId)
-                .bind("status", status)
                 .bind("resultData", resultData == null ? "{}" : resultData)
-                .bind("errorMessage", errorMessage == null ? "" : errorMessage.diagnostic())
-                .bind("errorMessageKey", errorMessage == null ? "" : errorMessage.key())
-                .bind("errorMessageArguments", JSON.toJSONString(errorMessage == null ? new Object[0] : errorMessage.arguments()))
                 .fetch()
                 .rowsUpdated()
                 .map(count -> count != null && count > 0);
@@ -166,50 +109,9 @@ public class VideoCompositionTaskRepository {
         return databaseClient.sql("""
                 UPDATE video_composition_tasks
                 SET status = 'canceled', progress = 100, error_message = '任务已取消', error_message_key = 'system.taskCanceled', error_message_arguments = '[]'::jsonb, completed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-                WHERE user_id = :userId AND id = :taskId AND status IN ('pending', 'running')
+                WHERE user_id = :userId AND id = :taskId AND status IN ('pending', 'pendingBrowserExport', 'running')
                 """)
                 .bind("userId", userId)
-                .bind("taskId", taskId)
-                .fetch()
-                .rowsUpdated()
-                .map(count -> count != null && count > 0);
-    }
-
-    /**
-     * 查询可恢复的等待任务。
-     *
-     * @return Flux<VideoCompositionTask> 等待任务列表
-     */
-    public Flux<VideoCompositionTask> listPendingTasks() {
-        return queryTask("WHERE status = 'pending' ORDER BY created_at ASC, id ASC")
-                .map((row, metadata) -> RowMappers.videoCompositionTask(row))
-                .all();
-    }
-
-    /**
-     * 查询运行中的任务，用于根据Redis活动租约恢复已失去执行实例的任务。
-     *
-     * @return Flux<VideoCompositionTask> 运行中任务列表
-     */
-    public Flux<VideoCompositionTask> listRunningTasks() {
-        return queryTask("WHERE status = 'running' ORDER BY created_at ASC, id ASC")
-                .map((row, metadata) -> RowMappers.videoCompositionTask(row))
-                .all();
-    }
-
-    /**
-     * 将没有活动执行租约的运行中任务原子重新排队。
-     *
-     * @param taskId String 任务ID
-     * @return Mono<Boolean> 是否成功重新排队
-     */
-    public Mono<Boolean> requeueInactiveRunningTask(String taskId) {
-        return databaseClient.sql("""
-                UPDATE video_composition_tasks
-                SET status = 'pending', progress = 0, error_message = '执行实例已断开，任务已重新排队', error_message_key = 'system.taskRequeued', error_message_arguments = '[]'::jsonb,
-                    started_at = NULL, completed_at = NULL, updated_at = CURRENT_TIMESTAMP
-                WHERE id = :taskId AND status = 'running'
-                """)
                 .bind("taskId", taskId)
                 .fetch()
                 .rowsUpdated()

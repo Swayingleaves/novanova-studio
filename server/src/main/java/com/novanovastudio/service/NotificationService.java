@@ -230,6 +230,22 @@ public class NotificationService {
     }
 
     /**
+     * 删除公告或横幅通知，删除后管理员和用户均不再可见。
+     *
+     * @param id Long 通知ID
+     * @return Mono<Void>
+     */
+    public Mono<Void> deleteNotification(Long id) {
+        if (id == null || id <= 0) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "通知标识无效"));
+        }
+        return repository.deleteNotification(id)
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "公告或横幅通知不存在或无权删除")))
+                .doOnSuccess(deletedId -> log.info("删除通知成功: id={}", deletedId))
+                .then();
+    }
+
+    /**
      * 标记公告为已读
      *
      * @param request ReadNotificationRequest 请求

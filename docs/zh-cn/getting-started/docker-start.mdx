@@ -86,7 +86,7 @@ docker compose build        # 构建 web 与 server 镜像
 docker compose build server # 只重建服务端
 ```
 
-- `server` 镜像：Maven 3.9 + JDK 21 多阶段构建（跳过单元测试），运行镜像基于 `eclipse-temurin:21-jre` 并内置 FFmpeg，供画布视频合成使用。
+- `server` 镜像：Maven 3.9 + JDK 21 多阶段构建（跳过单元测试），运行镜像基于 `eclipse-temurin:21-jre`（已移除 FFmpeg，音视频处理均在浏览器端完成）。
 - `web` 镜像：Node.js 22 构建 Next.js standalone 产物，构建前会先执行文档校验。
 - 首次构建要下载 npm / Maven 依赖，耗时取决于网络与机器性能；之后命中缓存会快很多。
 - 需要给镜像打版本号时用 `IMAGE_TAG`：`IMAGE_TAG=v1.0.0 docker compose build`。

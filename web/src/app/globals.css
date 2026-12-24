@@ -2302,3 +2302,128 @@ body[data-onboarding="active"] [data-tour="user-menu"] {
         animation: none;
     }
 }
+
+/* 品牌「成笔点星」加载动画：周期 1.8s，结尾保留静止停顿避免视觉噪声。 */
+@keyframes novanova-loader-left-bar {
+    0% {
+        transform: scaleY(0.18);
+        opacity: 0;
+    }
+    22% {
+        transform: scaleY(1);
+        opacity: 1;
+    }
+    82% {
+        transform: scaleY(1);
+        opacity: 1;
+    }
+    96%,
+    100% {
+        transform: scaleY(0.92);
+        opacity: 0;
+    }
+}
+
+@keyframes novanova-loader-diag-stroke {
+    0%,
+    14% {
+        stroke-dashoffset: 100;
+        opacity: 0;
+    }
+    18% {
+        stroke-dashoffset: 100;
+        opacity: 1;
+    }
+    44% {
+        stroke-dashoffset: 0;
+        opacity: 1;
+    }
+    82% {
+        stroke-dashoffset: 0;
+        opacity: 1;
+    }
+    96%,
+    100% {
+        stroke-dashoffset: 0;
+        opacity: 0;
+    }
+}
+
+@keyframes novanova-loader-right-bar {
+    0%,
+    34% {
+        transform: scaleY(0.18);
+        opacity: 0;
+    }
+    58% {
+        transform: scaleY(1);
+        opacity: 1;
+    }
+    82% {
+        transform: scaleY(1);
+        opacity: 1;
+    }
+    96%,
+    100% {
+        transform: scaleY(0.92);
+        opacity: 0;
+    }
+}
+
+@keyframes novanova-loader-star-ignite {
+    0%,
+    50% {
+        transform: scale(0.45) rotate(-18deg);
+        opacity: 0;
+    }
+    63% {
+        transform: scale(1.16) rotate(0deg);
+        opacity: 1;
+    }
+    72%,
+    84% {
+        transform: scale(1) rotate(0deg);
+        opacity: 1;
+    }
+    96%,
+    100% {
+        transform: scale(0.8) rotate(0deg);
+        opacity: 0;
+    }
+}
+
+.novanova-loader-left {
+    transform-box: fill-box;
+    transform-origin: 50% 100%;
+    animation: novanova-loader-left-bar 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.novanova-loader-diag {
+    stroke-dasharray: 100;
+    stroke-dashoffset: 100;
+    animation: novanova-loader-diag-stroke 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.novanova-loader-right {
+    transform-box: fill-box;
+    transform-origin: 50% 0%;
+    animation: novanova-loader-right-bar 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.novanova-loader-star {
+    transform-box: fill-box;
+    transform-origin: 50% 50%;
+    animation: novanova-loader-star-ignite 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .novanova-loader-left,
+    .novanova-loader-diag,
+    .novanova-loader-right,
+    .novanova-loader-star {
+        animation: none;
+        opacity: 1;
+        transform: none;
+        stroke-dashoffset: 0;
+    }
+}

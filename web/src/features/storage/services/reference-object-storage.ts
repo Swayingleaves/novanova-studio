@@ -2,6 +2,8 @@
 import { translateMessage as translate } from "@/features/locale/translate";
 
 
+import { clipAudioBlobInBrowser } from "@/features/media/browser-media";
+import { downloadServerMedia, uploadServerMedia } from "@/services/api/server";
 import { getImageBlob } from "@/features/storage/services/image-storage";
 import { uploadObjectToStorage, uploadRemoteObjectToStorage } from "@/features/storage/services/object-storage";
 import type { ReferenceImage } from "@/features/generation/types/image";
@@ -40,17 +42,52 @@ export async function uploadMissingReferenceImagesToObjectStorage(references: Re
     return references.map((image) => uploadedById.get(image.id) || image);
 }
 
-/** 查找未上传到对象存储的参考音频。 */
+/** 查找未上传到对象存储或带有待裁剪区间的参考音频。 */
 export function findMissingReferenceObjectStorageAudios(references: ReferenceAudio[]) {
-    return references.filter((audio) => !/^https?:\/\//i.test(audio.objectStorage?.url || ""));
+    return references.filter(
+        (audio) =>
+            !/^https?:\/\//i.test(audio.objectStorage?.url || "") ||
+            audio.trimStartMs !== undefined ||
+            audio.trimEndMs !== undefined,
+    );
 }
 
-/** 将缺少对象存储地址的参考音频转存，并保留裁剪区间。 */
+/** 将缺少对象存储地址或需要区间裁剪的参考音频在浏览器端处理后上传。 */
 export async function uploadMissingReferenceAudiosToObjectStorage(references: ReferenceAudio[]) {
     const missing = findMissingReferenceObjectStorageAudios(references);
     const uploadedById = new Map<string, ReferenceAudio>();
     await Promise.all(
         missing.map(async (audio, index) => {
+            const hasTrim = audio.trimStartMs !== undefined || audio.trimEndMs !== undefined;
+            if (hasTrim) {
+                const sourceBlob = audio.storageKey
+                    ? await downloadServerMedia(audio.storageKey)
+                    : audio.url
+                      ? await (await fetch(audio.url)).blob()
+                      : null;
+                if (!sourceBlob || sourceBlob.size === 0) {
+                    throw new Error(translate("storage.hasNoUploadedMediaForCloudStorage", { value0: audio.name || `参考音频${index + 1}` }));
+                }
+                const startMs = Math.max(0, audio.trimStartMs ?? 0);
+                const endMs = audio.trimEndMs ?? audio.durationMs ?? 0;
+                const clipped = await clipAudioBlobInBrowser(sourceBlob, startMs, endMs > startMs ? endMs : startMs + 600_000);
+                const uploaded = await uploadServerMedia(
+                    clipped.blob,
+                    { kind: "audio", mimeType: clipped.mimeType, durationMs: clipped.durationMs },
+                    `audio-ref-${startMs}-${endMs}.wav`,
+                );
+                uploadedById.set(audio.id, {
+                    ...audio,
+                    storageKey: uploaded.storageKey,
+                    url: uploaded.url,
+                    type: clipped.mimeType,
+                    durationMs: uploaded.durationMs || clipped.durationMs,
+                    objectStorage: uploaded.objectStorage,
+                    trimStartMs: undefined,
+                    trimEndMs: undefined,
+                });
+                return;
+            }
             if (!audio.storageKey || !audio.url) {
                 throw new Error(translate("storage.hasNoUploadedMediaForCloudStorage", { value0: audio.name || `参考音频${index + 1}` }));
             }

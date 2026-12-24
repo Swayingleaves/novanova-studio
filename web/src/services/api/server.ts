@@ -398,6 +398,7 @@ export type ServerChannel = {
     lastSyncedAt?: string | null;
     lastSyncStatus?: "idle" | "success" | "failed" | null;
     lastSyncError?: string | null;
+    evolinkCostSettlementEnabled?: boolean | null;
 };
 
 /** 渠道列表响应 */
@@ -563,6 +564,7 @@ export type ServerModelConfig = {
     reasoningEffort: ReasoningEffort;
     requestConcurrency: number;
     convertImageSizeToPixels: boolean;
+    evolinkQualityAsResolution?: boolean;
     imageSizeMappings: ImageSizeMappings | null;
     customBodyParameters: Record<string, unknown>;
     videoBillingConfiguration: VideoBillingConfiguration | null;
@@ -636,7 +638,7 @@ export type ServerCreditTransactionType = "task_charge" | "task_requery_charge" 
 
 export type ServerCreditDirection = "add" | "spend";
 
-export type ServerCreditSource = "image" | "video" | "text" | "token_charge" | "task_refund" | "card_redeem" | "admin_adjustment" | "initial_grant" | "invitation_reward" | "daily_check_in" | "credit_expired" | "storage_purchase" | "storage_charge" | "credit_purchase" | "first_purchase_bonus";
+export type ServerCreditSource = "image" | "video" | "audio" | "text" | "token_charge" | "task_refund" | "card_redeem" | "admin_adjustment" | "initial_grant" | "invitation_reward" | "daily_check_in" | "credit_expired" | "storage_purchase" | "storage_charge" | "credit_purchase" | "first_purchase_bonus";
 
 export type ServerGiftImagePassSummary = {
     id: number;
@@ -768,7 +770,7 @@ export type ServerUserCreditTransaction = {
     id: number;
     transactionType: ServerCreditTransactionType;
     direction: ServerCreditDirection;
-    generationType: ServerAiTaskType | null;
+    generationType: ServerGenerationTaskType | null;
     model: string | null;
     generationSource: ServerGenerationSource | null;
     changeAmount: CreditAmount;
@@ -790,7 +792,7 @@ export type ServerUserCreditTransactionList = {
 
 export type ServerTaskRecord = {
     taskId: string;
-    taskType: "image" | "video";
+    taskType: "image" | "video" | "audio";
     model: string;
     status: ServerAiTaskStatus;
     prompt: string;
@@ -856,6 +858,10 @@ export type ServerRevenueTrendItem = {
 export type ServerRevenueOverview = {
     /** 本期收入合计，单位元。 */
     totalRevenue: string;
+    /** 本期已消耗金额，单位元（按个人钱包净消耗积分 ÷ 10 折算）。 */
+    consumedAmount: string;
+    /** 本期剩余金额，单位元（收入合计 - 已消耗金额）。 */
+    remainingAmount: string;
     /** 本期已支付订单数。 */
     orderCount: number;
     /** 本期购买积分合计。 */
@@ -1081,6 +1087,11 @@ export function changeCurrentUserPassword(input: { currentPassword: string; newP
     return serverPost("/auth/changePassword", input);
 }
 
+/** 完成登录后强制修改密码（无需重复输入临时密码）。 */
+export function completeForcedPasswordChange(input: { newPassword: string }) {
+    return serverPost<ServerUserProfile>("/auth/completeForcedPasswordChange", input);
+}
+
 export function sendBindEmailCode(email: string) {
     return serverPost("/auth/sendBindEmailCode", { email });
 }
@@ -1159,12 +1170,50 @@ export function listAdminApiLogs(params: { page: number; pageSize: number; keywo
     return serverGet<ServerApiLogList>(`/admin/apiLog/listApiLogs?${query}`);
 }
 
+/** 单条 IP 黑名单规则 */
+export type ServerIpBlacklistRule = {
+    id: number;
+    ipRule: string;
+    enabled: boolean;
+    expiresAt: string | null;
+    remark: string;
+    createdBy: number | null;
+    createdAt: string;
+    updatedAt: string;
+};
+
+/** IP 黑名单分页响应 */
+export type ServerIpBlacklistList = { rules: ServerIpBlacklistRule[]; total: number };
+
+export function listAdminIpBlacklist(params: { page: number; pageSize: number; keyword?: string; enabled?: boolean }) {
+    const query = new URLSearchParams({ page: String(params.page), pageSize: String(params.pageSize) });
+    if (params.keyword?.trim()) query.set("keyword", params.keyword.trim());
+    if (typeof params.enabled === "boolean") query.set("enabled", String(params.enabled));
+    return serverGet<ServerIpBlacklistList>(`/admin/ipBlacklist/listRules?${query}`);
+}
+
+export function createAdminIpBlacklistRule(input: { ipRule: string; enabled?: boolean; expiresAt?: string | null; remark?: string }) {
+    return serverPost<ServerIpBlacklistRule>("/admin/ipBlacklist/createRule", input);
+}
+
+export function updateAdminIpBlacklistRule(input: { id: number; ipRule: string; enabled: boolean; expiresAt?: string | null; remark?: string }) {
+    return serverPost<ServerIpBlacklistRule>("/admin/ipBlacklist/updateRule", input);
+}
+
+export function deleteAdminIpBlacklistRule(id: number) {
+    return serverPost<void>("/admin/ipBlacklist/deleteRule", { id });
+}
+
 export function adjustServerUserCredits(input: { userId: number; changeAmount: CreditAmount; reason: string }) {
     return serverPost<CreditBalance>("/admin/user/adjustUserCredits", input);
 }
 
-export function resetServerUserPassword(input: { userId: number; newPassword: string }) {
-    return serverPost("/admin/user/resetUserPassword", input);
+export type TemporaryPasswordResetResult = {
+    temporaryPassword: string;
+};
+
+export function resetServerUserPassword(input: { userId: number }) {
+    return serverPost<TemporaryPasswordResetResult>("/admin/user/resetUserPassword", input);
 }
 
 export function unlockServerUserPassword(userId: number) {
@@ -1656,6 +1705,10 @@ export function publishAdminNotification(id: number) {
     return serverPost(`/admin/notification/publish?id=${id}`, {});
 }
 
+export function deleteAdminNotification(id: number) {
+    return serverPost(`/admin/notification/delete?id=${id}`, {});
+}
+
 export function updateAdminNotification(input: {
     id: number;
     title?: string;
@@ -1786,6 +1839,14 @@ export function batchGetServerVideoCoverAccess(storageKeys: string[]) {
     return serverPost<{ items: ServerMediaAccessItem[] }>("/media/batchVideoCoverAccess", { storageKeys });
 }
 
+/** 关联浏览器截取并上传的视频封面。 */
+export function saveServerVideoCover(videoStorageKey: string, file: Blob) {
+    const formData = new FormData();
+    formData.set("storageKey", videoStorageKey);
+    formData.set("file", file, "video-cover.jpg");
+    return serverFetch<boolean>("/media/saveVideoCover", { method: "POST", body: formData });
+}
+
 export async function downloadServerMedia(storageKey: string) {
     const response = await requestServer("/media/downloadMedia", {
         method: "POST",
@@ -1818,16 +1879,6 @@ export async function downloadComicDramaExportVideo(taskId: string): Promise<Blo
 
 export function uploadRemoteMediaToObjectStorage(storageKey: string) {
     return serverPost<ServerMediaInfo>("/media/uploadRemoteMediaToObjectStorage", { storageKey });
-}
-
-/** 按起止毫秒裁剪已有音频媒体，生成独立的音频存储记录。 */
-export function clipAudioMedia(payload: { storageKey: string; trimStartMs: number; trimEndMs: number }) {
-    return serverPost<ServerMediaInfo>("/media/clipAudio", payload);
-}
-
-/** 按起止毫秒裁剪已有视频媒体，生成独立的视频存储记录。 */
-export function clipVideoMedia(payload: { storageKey: string; trimStartMs: number; trimEndMs: number }) {
-    return serverPost<ServerMediaInfo>("/media/clipVideo", payload);
 }
 
 export function deleteServerMedia(storageKeys: string[]) {
@@ -2055,6 +2106,7 @@ export function updateModelConfig(
         | "reasoningEffort"
         | "requestConcurrency"
         | "convertImageSizeToPixels"
+        | "evolinkQualityAsResolution"
         | "imageSizeMappings"
         | "customBodyParameters"
         | "videoBillingConfiguration"
@@ -2261,7 +2313,7 @@ export function submitCheckIn() {
     return serverPost<ServerCheckInResult>("/checkIn/checkIn", {});
 }
 
-export function getCreditOverview(params: { startDate: string; endDate: string; generationType?: "image" | "video" | "text"; trendUnit: "day" | "month" }) {
+export function getCreditOverview(params: { startDate: string; endDate: string; generationType?: ServerGenerationTaskType; trendUnit: "day" | "month" }) {
     const query = new URLSearchParams({ startDate: params.startDate, endDate: params.endDate, trendUnit: params.trendUnit });
     if (params.generationType) query.set("generationType", params.generationType);
     return serverGet<ServerCreditOverview>(`/credit/getCreditOverview?${query}`);
@@ -2280,7 +2332,7 @@ export function listCreditTransactions(params: { startDate: string; endDate: str
     return serverGet<ServerUserCreditTransactionList>(`/credit/listCreditTransactions?${query}`);
 }
 
-export function listTaskRecords(params: { startDate: string; endDate: string; taskType?: "image" | "video"; keyword?: string; page: number; pageSize: number }) {
+export function listTaskRecords(params: { startDate: string; endDate: string; taskType?: "image" | "video" | "audio"; keyword?: string; page: number; pageSize: number }) {
     const query = new URLSearchParams({
         startDate: params.startDate,
         endDate: params.endDate,
@@ -2293,7 +2345,7 @@ export function listTaskRecords(params: { startDate: string; endDate: string; ta
 }
 
 /** 查询管理员可见的全站图片与视频任务记录。 */
-export function listAdminTaskRecords(params: { startDate: string; endDate: string; taskType?: "image" | "video"; keyword?: string; page: number; pageSize: number }) {
+export function listAdminTaskRecords(params: { startDate: string; endDate: string; taskType?: "image" | "video" | "audio"; keyword?: string; page: number; pageSize: number }) {
     const query = new URLSearchParams({
         startDate: params.startDate,
         endDate: params.endDate,
@@ -2317,7 +2369,7 @@ export function listRedemptionRecords(params: { startDate?: string; endDate?: st
     return serverGet<ServerRedemptionRecordList>(`/credit/listRedemptionRecords?${query}`);
 }
 
-export function getAdminCreditOverview(params: { filterTeamId?: number; userId?: number; startDate: string; endDate: string; generationType?: "image" | "video" | "text"; trendUnit: "day" | "month" }) {
+export function getAdminCreditOverview(params: { filterTeamId?: number; userId?: number; startDate: string; endDate: string; generationType?: ServerGenerationTaskType; trendUnit: "day" | "month" }) {
     const query = new URLSearchParams({ startDate: params.startDate, endDate: params.endDate, trendUnit: params.trendUnit });
     if (params.filterTeamId !== undefined) query.set("filterTeamId", String(params.filterTeamId));
     if (params.userId !== undefined) query.set("userId", String(params.userId));

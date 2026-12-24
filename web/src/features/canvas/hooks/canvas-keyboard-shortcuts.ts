@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 
-export type CanvasKeyboardCommand = "undo" | "redo" | "selectAll" | "copy" | "paste" | "delete" | "cancel";
+export type CanvasKeyboardCommand = "undo" | "redo" | "selectAll" | "copy" | "paste" | "delete" | "cancel" | "arrange";
 
 export type CanvasKeyboardInput = {
     key: string;
@@ -30,6 +30,7 @@ export function resolveCanvasKeyboardCommand(input: CanvasKeyboardInput): Canvas
         if (key === "z") return input.shift ? "redo" : "undo";
         return MODIFIER_COMMANDS[key] || null;
     }
+    if (!hasPrimaryModifier && !input.alt && input.shift && key === "l") return "arrange";
     if (input.key === "Delete" || input.key === "Backspace") return "delete";
     if (input.key === "Escape") return "cancel";
     return null;

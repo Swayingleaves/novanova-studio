@@ -210,7 +210,28 @@ class ScriptAgentServiceTest {
                 new ScriptDtos.GenerateDraftRequest("project-a", 0L, "storyDirections", "overview", null, "", "text-model")).block());
 
         assertTrue(exception.getMessage().contains("120,000"));
+        assertTrue(exception.getMessage().contains("请精简当前项目设定或相关条目内容后重试"));
         verifyNoInteractions(creditService, modelFactory);
+    }
+
+    /**
+     * 验证项目级草稿上下文会剔除全部分集正文及与当前目标无关的大型集合。
+     */
+    @Test
+    void shouldCompactProjectContextForProjectLevelTargets() {
+        ScriptDtos.ProjectSnapshot snapshot = adaptationSnapshot();
+
+        ScriptDtos.ProjectSnapshot overviewContext = ReflectionTestUtils.invokeMethod(service, "buildContext", snapshot, "overview", null);
+        ScriptDtos.ProjectSnapshot episodesContext = ReflectionTestUtils.invokeMethod(service, "buildContext", snapshot, "episodes", null);
+
+        assertTrue(overviewContext.episodeDetails().isEmpty());
+        assertTrue(overviewContext.project().characters().isEmpty());
+        assertTrue(overviewContext.project().locations().isEmpty());
+        assertTrue(episodesContext.episodeDetails().isEmpty());
+        assertTrue(episodesContext.project().characterRelations().isEmpty());
+        assertTrue(episodesContext.project().worldItems().isEmpty());
+        assertEquals(526, episodesContext.project().characters().size());
+        assertEquals(261, episodesContext.project().locations().size());
     }
 
     /**

@@ -13,8 +13,6 @@ import com.novanovastudio.dto.InvitationDtos;
 import com.novanovastudio.dto.PersistenceDtos;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.TimeoutDtos;
-import com.novanovastudio.ai.AudioClipService;
-import com.novanovastudio.ai.VideoClipService;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.security.RequireRole;
 import com.novanovastudio.service.CheckInService;
@@ -58,12 +56,6 @@ public class PersistenceController {
 
     /** 超时设置服务 */
     private final TimeoutSettingsService timeoutSettingsService;
-
-    /** 音频裁剪服务 */
-    private final AudioClipService audioClipService;
-
-    /** 视频裁剪服务 */
-    private final VideoClipService videoClipService;
 
     /** 当前用户解析器 */
     private final CurrentUserProvider currentUserProvider;
@@ -501,6 +493,19 @@ public class PersistenceController {
     }
 
     /**
+     * 保存浏览器截取的视频封面。
+     *
+     * @param storageKey String 视频媒体存储键
+     * @param file Mono<FilePart> 浏览器截取的封面 JPEG
+     * @return Mono<ApiResponse<Boolean>> 本次是否写入新封面
+     */
+    @PostMapping(value = "/media/saveVideoCover", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Mono<ApiResponse<Boolean>> saveVideoCover(@RequestPart("storageKey") String storageKey,
+                                                     @RequestPart("file") Mono<FilePart> file) {
+        return file.flatMap(part -> persistenceService.saveVideoCover(storageKey, part)).map(ApiResponse::ok);
+    }
+
+    /**
      * 下载当前用户的媒体文件。
      *
      * @param request MediaInfoRequest 媒体存储键请求
@@ -526,34 +531,6 @@ public class PersistenceController {
     public Mono<ApiResponse<PersistenceDtos.UploadedMediaResponse>> uploadRemoteMediaToObjectStorage(
             @Valid @RequestBody PersistenceDtos.TransferRemoteMediaRequest request) {
         return persistenceService.uploadRemoteMediaToObjectStorage(request.storageKey()).map(ApiResponse::ok);
-    }
-
-    /**
-     * 按起止区间裁剪当前用户的音频媒体，并生成独立的可保存音频文件。
-     *
-     * @param request ClipAudioRequest 音频裁剪请求
-     * @return Mono<ApiResponse<UploadedMediaResponse>> 裁剪后的独立音频媒体信息
-     */
-    @PostMapping("/media/clipAudio")
-    public Mono<ApiResponse<PersistenceDtos.UploadedMediaResponse>> clipAudio(
-            @Valid @RequestBody PersistenceDtos.ClipAudioRequest request) {
-        return currentUserProvider.currentUserId()
-                .flatMap(userId -> audioClipService.clipAudio(userId, request.storageKey(), request.trimStartMs(), request.trimEndMs()))
-                .map(ApiResponse::ok);
-    }
-
-    /**
-     * 按起止区间裁剪当前用户的视频媒体，并生成独立的可保存视频文件。
-     *
-     * @param request ClipVideoRequest 视频裁剪请求
-     * @return Mono<ApiResponse<UploadedMediaResponse>> 裁剪后的独立视频媒体信息
-     */
-    @PostMapping("/media/clipVideo")
-    public Mono<ApiResponse<PersistenceDtos.UploadedMediaResponse>> clipVideo(
-            @Valid @RequestBody PersistenceDtos.ClipVideoRequest request) {
-        return currentUserProvider.currentUserId()
-                .flatMap(userId -> videoClipService.clipVideo(userId, request.storageKey(), request.trimStartMs(), request.trimEndMs()))
-                .map(ApiResponse::ok);
     }
 
     /**

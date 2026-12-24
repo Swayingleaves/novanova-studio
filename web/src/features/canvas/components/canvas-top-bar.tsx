@@ -44,6 +44,7 @@ const SHORTCUT_GROUPS = () => ([
             [translate("canvas.shiftCtrlCmdClick"), translate("canvas.extendSelection")],
             ["Ctrl / Cmd + A", translate("canvas.selectAllNodes")],
             ["Ctrl / Cmd + C / V", translate("canvas.copyOrPasteNodesTextAndImages")],
+            ["Shift + L", translate("canvas.arrangeNodesShortcut")],
             ["Delete / Backspace", translate("canvas.deleteSelectedContent")],
             ["Esc", translate("canvas.deselectAndCloseOverlay")],
         ],

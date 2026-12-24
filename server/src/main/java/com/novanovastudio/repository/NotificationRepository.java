@@ -213,6 +213,26 @@ public class NotificationRepository {
     }
 
     /**
+     * 删除公告或横幅通知，并仅在主记录实际被删除后清理对应已读记录。
+     *
+     * @param id Long 通知ID
+     * @return Mono<Long> 实际删除的通知ID，不存在或受行级权限限制时为空
+     */
+    public Mono<Long> deleteNotification(Long id) {
+        return databaseClient.sql("""
+                WITH deleted AS (
+                    DELETE FROM system_notifications
+                    WHERE id = :id
+                    RETURNING id
+                ), deleted_reads AS (
+                    DELETE FROM user_notification_reads
+                    WHERE notification_id IN (SELECT id FROM deleted)
+                )
+                SELECT id FROM deleted
+                """).bind("id", id).map((row, metadata) -> row.get("id", Long.class)).one();
+    }
+
+    /**
      * 标记公告为已读
      *
      * @param userId Long 用户ID

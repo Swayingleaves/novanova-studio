@@ -492,4 +492,94 @@ class CreditServiceTest {
 
         verify(creditRepository, never()).getTaskChargeAmount(anyString());
     }
+
+    /**
+     * Evolink 实扣结算多退少补应复用幂等事务类型并写入「实扣结算退款/补扣」原因。
+     */
+    @Test
+    void shouldRefundAndSupplementForEvolinkCostSettlement() {
+        java.math.BigDecimal preCharged = new java.math.BigDecimal("4.000000");
+        java.math.BigDecimal actualRefund = new java.math.BigDecimal("2.780000");
+        java.math.BigDecimal expectedRefund = new java.math.BigDecimal("1.220000");
+
+        when(creditRepository.getTaskChargeAmount("task-cost-1")).thenReturn(Mono.just(preCharged));
+        when(creditRepository.originalWallet("task-cost-1", 8L, "")).thenReturn(Mono.just(0L));
+        when(creditRepository.claimTaskTokenSettlementTransaction(
+                org.mockito.ArgumentMatchers.eq(8L),
+                org.mockito.ArgumentMatchers.eq("task-cost-1"),
+                org.mockito.ArgumentMatchers.eq(CreditService.TRANSACTION_TASK_TOKEN_REFUND),
+                org.mockito.ArgumentMatchers.eq(expectedRefund),
+                org.mockito.ArgumentMatchers.eq("图片生成任务实扣结算退款"),
+                org.mockito.ArgumentMatchers.eq("imagePage"),
+                org.mockito.ArgumentMatchers.eq("doubao-seedream-5.5"),
+                org.mockito.ArgumentMatchers.eq(0L),
+                org.mockito.ArgumentMatchers.eq(0L),
+                org.mockito.ArgumentMatchers.eq(false)))
+                .thenReturn(Mono.just(201L));
+        when(creditRepository.changeBalance(8L, expectedRefund)).thenReturn(Mono.just(new java.math.BigDecimal("11.220000")));
+        when(creditRepository.updateTransactionBalance(201L, new java.math.BigDecimal("11.220000"))).thenReturn(Mono.empty());
+
+        StepVerifier.create(creditService.settleMediaTaskCostUsage(
+                        8L, "task-cost-1", "image", "imagePage", "doubao-seedream-5.5",
+                        preCharged, actualRefund))
+                .assertNext(settled -> Assertions.assertEquals(0, actualRefund.compareTo(settled)))
+                .verifyComplete();
+
+        verify(creditRepository).changeBalance(8L, expectedRefund);
+    }
+
+    /**
+     * 音频任务记录筛选应被允许，且不能将音频地址送入图片缩略图签名。
+     */
+    @Test
+    void shouldListAudioTaskRecordsWithoutImageThumbnailSigning() {
+        LocalDate startDate = LocalDate.of(2026, 12, 1);
+        LocalDate endDate = LocalDate.of(2026, 12, 31);
+        String audioUrl = "https://bucket.example.com/files/speech.mp3";
+        CreditDtos.TaskRecordItem audioTask = new CreditDtos.TaskRecordItem(
+                "audio-task-1", "audio", "fish-audio/s3-pro:free", "success", "朗读文本",
+                null, null, null, java.math.BigDecimal.ZERO, List.of(audioUrl),
+                List.of("files/speech.mp3"), List.of(), null,
+                "2026-12-23T22:46:15+08:00", "2026-12-23T22:46:21+08:00");
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(1691L));
+        when(creditRepository.listTaskRecords(org.mockito.ArgumentMatchers.any(CreditRepository.TaskRecordQuery.class), anyInt(), anyInt()))
+                .thenReturn(Flux.just(audioTask));
+        when(creditRepository.countTaskRecords(org.mockito.ArgumentMatchers.any(CreditRepository.TaskRecordQuery.class)))
+                .thenReturn(Mono.just(1L));
+
+        StepVerifier.create(creditService.listTaskRecords(startDate, endDate, "audio", null, 1, 20))
+                .assertNext(response -> {
+                    Assertions.assertEquals(1L, response.total());
+                    Assertions.assertEquals("audio", response.records().getFirst().taskType());
+                    Assertions.assertEquals(List.of(audioUrl), response.records().getFirst().resultUrls());
+                    Assertions.assertEquals(List.of(""), response.records().getFirst().thumbnailUrls());
+                })
+                .verifyComplete();
+
+        verify(mediaAccessService).signUrls(List.of(), MediaAccessService.Purpose.LIST_THUMBNAIL);
+    }
+
+    /**
+     * 积分明细与消耗概览应支持按 audio 类型和来源筛选。
+     */
+    @Test
+    void shouldAcceptAudioFilterForCreditOverviewAndTransactions() {
+        LocalDate startDate = LocalDate.of(2026, 12, 1);
+        LocalDate endDate = LocalDate.of(2026, 12, 31);
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(1691L));
+        when(creditRepository.listGenerationTypeDistribution(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(Flux.just(new CreditDtos.CreditDistributionItem("audio", java.math.BigDecimal.TEN)));
+        when(creditRepository.listModelDistribution(org.mockito.ArgumentMatchers.any())).thenReturn(Flux.empty());
+        when(creditRepository.listTrend(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq("day"))).thenReturn(Flux.empty());
+        when(creditRepository.listUserTransactions(org.mockito.ArgumentMatchers.any(), anyInt(), anyInt())).thenReturn(Flux.empty());
+        when(creditRepository.countUserTransactions(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.just(0L));
+
+        StepVerifier.create(creditService.getCreditOverview(startDate, endDate, "audio", "day"))
+                .assertNext(overview -> Assertions.assertEquals("audio", overview.generationTypeDistribution().getFirst().name()))
+                .verifyComplete();
+
+        StepVerifier.create(creditService.listCreditTransactions(startDate, endDate, "spend", "audio", 1, 20))
+                .assertNext(list -> Assertions.assertEquals(0L, list.total()))
+                .verifyComplete();
+    }
 }

@@ -243,6 +243,14 @@ class CanvasAgenticRunnerTest {
         Assertions.assertTrue(resumeOutcome.message().contains("Wan 3.0"));
         Assertions.assertEquals(1, assistantReplies.size());
         Assertions.assertTrue(emittedEvents.stream().anyMatch(e -> "task-complete".equals(e.type())));
+        AgentTimelineItem answeredItem = persistedTimeline.get().stream()
+                .filter(item -> "ask-user".equals(item.kind()) && "call-ask-1".equals(item.id()))
+                .findFirst()
+                .orElseThrow();
+        Assertions.assertEquals("answered", answeredItem.status());
+        Assertions.assertNotNull(answeredItem.data().get("answeredAt"), "已回答的 ask-user 时间线项必须持久化 answeredAt 时间戳");
+        Assertions.assertNotNull(answeredItem.data().get("questions"), "已回答的 ask-user 时间线项必须保留原始提问列表");
+        Assertions.assertNotNull(answeredItem.data().get("answers"), "已回答的 ask-user 时间线项必须保留用户回答");
     }
 
     @Test

@@ -33,6 +33,8 @@ public class SiteSettingsRepository {
                                footer_link_groups::text AS footer_link_groups,
                                homepage_greeting_text, homepage_greeting_show_logo,
                                homepage_greeting_spans::text AS homepage_greeting_spans,
+                               composer_effect_enabled, composer_effect_theme,
+                               composer_effect_density, composer_effect_pile_height,
                                created_at, updated_at
                         FROM platform_site_settings
                         WHERE id = 1
@@ -60,6 +62,8 @@ public class SiteSettingsRepository {
                                   footer_link_groups::text AS footer_link_groups,
                                   homepage_greeting_text, homepage_greeting_show_logo,
                                   homepage_greeting_spans::text AS homepage_greeting_spans,
+                                  composer_effect_enabled, composer_effect_theme,
+                                  composer_effect_density, composer_effect_pile_height,
                                   created_at, updated_at
                         """);
         spec = R2dbcBindings.bindNullable(spec, "creditStoreUrl", creditStoreUrl, String.class);
@@ -113,6 +117,8 @@ public class SiteSettingsRepository {
                                   footer_link_groups::text AS footer_link_groups,
                                   homepage_greeting_text, homepage_greeting_show_logo,
                                   homepage_greeting_spans::text AS homepage_greeting_spans,
+                                  composer_effect_enabled, composer_effect_theme,
+                                  composer_effect_density, composer_effect_pile_height,
                                   created_at, updated_at
                         """);
         spec = spec.bind("brandName", brandName);
@@ -154,11 +160,57 @@ public class SiteSettingsRepository {
                                   footer_link_groups::text AS footer_link_groups,
                                   homepage_greeting_text, homepage_greeting_show_logo,
                                   homepage_greeting_spans::text AS homepage_greeting_spans,
+                                  composer_effect_enabled, composer_effect_theme,
+                                  composer_effect_density, composer_effect_pile_height,
                                   created_at, updated_at
                         """);
         spec = R2dbcBindings.bindNullable(spec, "greetingText", text, String.class);
         spec = spec.bind("showLogo", showLogo);
         spec = spec.bind("greetingSpans", spansJson);
+        return spec.map((row, metadata) -> mapRecord(row)).one();
+    }
+
+    /**
+     * 更新对话框上方动效配置并返回最新落库记录。
+     *
+     * @param enabled boolean 是否开启
+     * @param theme String 预设主题
+     * @param density int 飘落密度（20-100）
+     * @param pileHeight int 底部堆积高度像素（0-28）
+     * @return Mono<SiteSettingsRecord> 更新后的配置记录
+     */
+    public Mono<PlatformSiteSettingsRecords.SiteSettingsRecord> upsertComposerEffectSettings(
+            boolean enabled,
+            String theme,
+            int density,
+            int pileHeight) {
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                        INSERT INTO platform_site_settings(
+                            id, composer_effect_enabled, composer_effect_theme,
+                            composer_effect_density, composer_effect_pile_height
+                        )
+                        VALUES (1, :composerEffectEnabled, :composerEffectTheme,
+                                :composerEffectDensity, :composerEffectPileHeight)
+                        ON CONFLICT (id) DO UPDATE SET
+                            composer_effect_enabled = EXCLUDED.composer_effect_enabled,
+                            composer_effect_theme = EXCLUDED.composer_effect_theme,
+                            composer_effect_density = EXCLUDED.composer_effect_density,
+                            composer_effect_pile_height = EXCLUDED.composer_effect_pile_height,
+                            updated_at = CURRENT_TIMESTAMP
+                        RETURNING credit_store_url, brand_name, brand_logo_url, brand_introduction,
+                                  github_url, icp_record_number,
+                                  footer_brand_text, footer_copyright_text,
+                                  footer_link_groups::text AS footer_link_groups,
+                                  homepage_greeting_text, homepage_greeting_show_logo,
+                                  homepage_greeting_spans::text AS homepage_greeting_spans,
+                                  composer_effect_enabled, composer_effect_theme,
+                                  composer_effect_density, composer_effect_pile_height,
+                                  created_at, updated_at
+                        """);
+        spec = spec.bind("composerEffectEnabled", enabled);
+        spec = spec.bind("composerEffectTheme", theme);
+        spec = spec.bind("composerEffectDensity", density);
+        spec = spec.bind("composerEffectPileHeight", pileHeight);
         return spec.map((row, metadata) -> mapRecord(row)).one();
     }
 
@@ -183,6 +235,10 @@ public class SiteSettingsRepository {
         record.setHomepageGreetingText(row.get("homepage_greeting_text", String.class));
         record.setHomepageGreetingShowLogo(row.get("homepage_greeting_show_logo", Boolean.class));
         record.setHomepageGreetingSpansJson(row.get("homepage_greeting_spans", String.class));
+        record.setComposerEffectEnabled(row.get("composer_effect_enabled", Boolean.class));
+        record.setComposerEffectTheme(row.get("composer_effect_theme", String.class));
+        record.setComposerEffectDensity(row.get("composer_effect_density", Integer.class));
+        record.setComposerEffectPileHeight(row.get("composer_effect_pile_height", Integer.class));
         record.setCreatedAt(row.get("created_at", OffsetDateTime.class));
         record.setUpdatedAt(row.get("updated_at", OffsetDateTime.class));
         return record;

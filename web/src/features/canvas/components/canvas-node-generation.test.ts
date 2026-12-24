@@ -15,6 +15,23 @@ test("节点没有自身输入时使用上游文本作为最终提示词", () =>
     assert.equal(hasNodeGenerationInputs(target.id, [source, target], connections), true);
 });
 
+test("视频节点设置 ignoreUpstreamText 时不拼接上游分镜规划文本但保留资产图片引用", () => {
+    const planText = createTextNode({ id: "text-plan", position: { x: 0, y: 0 }, text: "整场分镜规划表：包含镜1、镜2、镜3" });
+    const assetImg = createImageNode({ id: "img-asset", position: { x: 0, y: 300 } });
+    assetImg.content.source = "https://example.com/character.png";
+    const video = createVideoNode({ id: "video-shot", position: { x: 600, y: 0 } });
+    video.generation.ignoreUpstreamText = true;
+    const connections = [
+        createCanvasConnection("c-img", assetImg.id, video.id),
+        createCanvasConnection("c-plan", planText.id, video.id),
+    ];
+
+    const context = buildNodeGenerationContext(video.id, [assetImg, planText, video], connections, "镜1最终视频提示词 @图片1");
+    assert.equal(context.prompt, "镜1最终视频提示词 @图片1");
+    assert.equal(context.referenceImages.length, 1);
+    assert.equal(context.referenceImages[0]?.dataUrl, "https://example.com/character.png");
+});
+
 test("节点自身输入与上游文本同时保留且不重复上游内容", () => {
     const source = createTextNode({ id: "text-source", position: { x: 0, y: 0 }, text: "夜晚的古镇街道" });
     const target = createImageNode({ id: "image-target", position: { x: 800, y: 0 } });

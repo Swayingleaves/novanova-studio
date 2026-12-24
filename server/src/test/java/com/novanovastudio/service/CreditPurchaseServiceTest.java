@@ -769,4 +769,40 @@ class CreditPurchaseServiceTest {
         verify(creditRepository, never()).changeBalance(42L, new BigDecimal("20"));
         verify(imagePassService).activatePassFromOrder(42L, 15L, "order-gift-1", "购买积分商品附赠");
     }
+
+    /** 收入概览应按 1 元 = 10 积分折算已消耗金额，并按收入合计减去已消耗金额计算剩余金额。 */
+    @Test
+    void shouldCalculateConsumedAndRemainingAmountsInRevenueOverview() {
+        java.time.LocalDate startDate = java.time.LocalDate.of(2026, 12, 1);
+        java.time.LocalDate endDate = java.time.LocalDate.of(2026, 12, 22);
+        when(purchaseRepository.getRevenueSummary(any())).thenReturn(Mono.just(new CreditPurchaseRepository.RevenueSummary(
+                new BigDecimal("100.00"), 3L, new BigDecimal("1000"), new BigDecimal("50"),
+                new BigDecimal("100"), new BigDecimal("1150"))));
+        when(purchaseRepository.getConsumedCredits(any())).thenReturn(Mono.just(new BigDecimal("250.56")));
+        when(purchaseRepository.listRevenueByPaymentMethod(any())).thenReturn(reactor.core.publisher.Flux.empty());
+        when(purchaseRepository.listMonthlyRevenue(any())).thenReturn(reactor.core.publisher.Flux.empty());
+
+        StepVerifier.create(purchaseService.getAdminRevenueOverview(null, startDate, endDate)
+                        .contextWrite(TeamScope.PLATFORM::apply))
+                .assertNext(response -> {
+                    assertEquals("100.00", response.totalRevenue());
+                    assertEquals("25.06", response.consumedAmount());
+                    assertEquals("74.94", response.remainingAmount());
+                })
+                .verifyComplete();
+
+        when(purchaseRepository.getRevenueSummary(any())).thenReturn(Mono.just(new CreditPurchaseRepository.RevenueSummary(
+                new BigDecimal("10.00"), 1L, new BigDecimal("100"), BigDecimal.ZERO,
+                BigDecimal.ZERO, new BigDecimal("100"))));
+        when(purchaseRepository.getConsumedCredits(any())).thenReturn(Mono.just(new BigDecimal("150")));
+
+        StepVerifier.create(purchaseService.getAdminRevenueOverview(42L, startDate, endDate)
+                        .contextWrite(TeamScope.PLATFORM::apply))
+                .assertNext(response -> {
+                    assertEquals("10.00", response.totalRevenue());
+                    assertEquals("15.00", response.consumedAmount());
+                    assertEquals("-5.00", response.remainingAmount());
+                })
+                .verifyComplete();
+    }
 }

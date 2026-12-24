@@ -36,7 +36,7 @@ const CreditChart = dynamic(() => import("./components/credit-chart").then((modu
     loading: () => <Skeleton active className="px-5 py-6" paragraph={{ rows: 7 }} />,
 });
 
-type GenerationTypeFilter = "all" | "image" | "video" | "text";
+type GenerationTypeFilter = "all" | "image" | "video" | "audio" | "text";
 type TrendUnit = "day" | "month";
 type CreditDetailTab = "transactions" | "tasks";
 
@@ -191,6 +191,7 @@ export default function CreditsPage() {
                             { label: translate("credits.all"), value: "all" },
                             { label: translate("credits.generateImage"), value: "image" },
                             { label: translate("credits.generateVideo"), value: "video" },
+                            { label: translate("credits.generateAudio"), value: "audio" },
                             { label: translate("credits.generateText"), value: "text" },
                         ]}
                         onChange={(value) => {

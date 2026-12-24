@@ -1,12 +1,13 @@
 "use client";
 
 import type { ReactElement } from "react";
+import { AudioLines } from "lucide-react";
 
 import type { ChatAttachment } from "@/features/chat/types";
 import { imageMentionPattern, type PromptImageReference } from "@/features/generation/lib/image-reference-mentions";
 
 /**
- * 把对话历史里的 @图片1 / @视频1 渲染成与输入框一致的缩略图芯片。
+ * 把对话历史里的 @图片1 / @视频1 / @音频1 渲染成与输入框一致的缩略图芯片。
  *
  * 纯文本仍用于复制与提交，这里只改变展示。
  *
@@ -35,7 +36,11 @@ function ReferenceMentionChip({ reference }: { reference: PromptImageReference }
     return (
         // 让编号文字与正文共用基线，缩略图只在行内居中，不参与决定文字基线。
         <span className="inline-block rounded-sm bg-[var(--studio-surface-hover)] px-1 text-[var(--studio-action)] align-baseline whitespace-nowrap" title={reference.name}>
-            {!reference.previewUrl ? (
+            {reference.kind === "audio" ? (
+                <span className="mr-1 inline-grid size-5 place-items-center rounded-xs bg-[var(--studio-primary-soft)] text-[var(--studio-action)] align-middle">
+                    <AudioLines className="size-3.5" aria-hidden="true" />
+                </span>
+            ) : !reference.previewUrl ? (
                 <span className="mr-1 inline-block size-5 rounded-xs bg-[var(--studio-media)] align-middle" />
             ) : reference.kind === "video" ? (
                 <span className="relative mr-1 inline-block size-5 overflow-hidden rounded-xs bg-black/70 align-middle">
@@ -51,18 +56,20 @@ function ReferenceMentionChip({ reference }: { reference: PromptImageReference }
 }
 
 /**
- * 从聊天消息附件还原引用编号：图片在前、视频在后，与发送时的附件顺序一致。
+ * 从聊天消息附件还原引用编号：图片在前、视频居中、音频在后，与发送时的附件顺序一致。
  *
  * @param attachments 聊天消息携带的素材附件
  * @param labelFor 按类型和序号生成编号（图片页与视频页编号规则不同）
  * @return 可用于渲染引用的 PromptImageReference 列表
  */
-export function chatAttachmentsToMentionReferences(attachments: ChatAttachment[] | undefined, labelFor: (kind: "image" | "video", index: number) => string): PromptImageReference[] {
+export function chatAttachmentsToMentionReferences(attachments: ChatAttachment[] | undefined, labelFor: (kind: "image" | "video" | "audio", index: number) => string): PromptImageReference[] {
     const list = attachments || [];
     const images = list.filter((attachment) => !attachment.type || attachment.type.startsWith("image/"));
     const videos = list.filter((attachment) => attachment.type?.startsWith("video/"));
+    const audios = list.filter((attachment) => attachment.type?.startsWith("audio/"));
     return [
         ...images.map((attachment, index) => ({ id: attachment.id, name: attachment.name, label: labelFor("image", index), previewUrl: attachment.url, kind: "image" as const })),
         ...videos.map((attachment, index) => ({ id: attachment.id, name: attachment.name, label: labelFor("video", index), previewUrl: attachment.url, kind: "video" as const })),
+        ...audios.map((attachment, index) => ({ id: attachment.id, name: attachment.name, label: labelFor("audio", index), previewUrl: attachment.url, kind: "audio" as const })),
     ];
 }

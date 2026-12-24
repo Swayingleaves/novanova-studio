@@ -17,7 +17,7 @@ import dayjs, { type Dayjs } from "dayjs";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, App, Button, Checkbox, DatePicker, Drawer, Dropdown, Empty, Form, Grid, Image as AntdImage, Input, InputNumber, Modal, Pagination, Segmented, Select, Skeleton, Space, Table, Tabs, Tag, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { Activity, Bell, BookText, Check, ChevronDown, ClipboardCheck, Coins, Edit, Flame, HardDrive, Image as ImageIcon, LayoutTemplate, Mail, Menu as MenuIcon, Palette, PanelLeft, Plus, Power, Search, Send, Settings2, ShieldCheck, Sparkles, Tags, Ticket, Trash2, Upload, UserRound, UsersRound, Video, Wallet, X } from "lucide-react";
+import { Activity, Bell, BookText, Check, ChevronDown, ClipboardCheck, Coins, Edit, Flame, HardDrive, Image as ImageIcon, LayoutTemplate, Mail, Menu as MenuIcon, Palette, PanelLeft, Plus, Power, Search, Send, Settings2, ShieldBan, ShieldCheck, Sparkles, Tags, Ticket, Trash2, Upload, UserRound, UsersRound, Video, Wallet, X } from "lucide-react";
 
 import {
     adjustServerUserCredits,
@@ -32,6 +32,7 @@ import {
     listAdminNotifications,
     createAdminNotification,
     publishAdminNotification,
+    deleteAdminNotification,
     updateAdminNotification,
     listAdminPrompts,
     createAdminPrompt,
@@ -102,6 +103,7 @@ import { ViralCloneManagement } from "./components/viral-clone-management";
 import { NavigationMenuManagement } from "./components/navigation-menu-management";
 import { CreationComposerManagement } from "./components/creation-composer-management";
 import { HomepageGreetingManagement } from "./components/homepage-greeting-management";
+import { ComposerEffectManagement } from "./components/composer-effect-management";
 import { CommunityConfigTab, ExternalLinkConfigTab, HeaderFooterConfigTab } from "./components/interface-settings-tabs";
 import { OAuthClientManagement } from "./components/oauth-client-management";
 import { OAuthIntegrationManagement } from "./components/oauth-integration-management";
@@ -110,6 +112,7 @@ import { ResetAccountPasswordModal } from "./components/reset-account-password-m
 import { StorageBillingManagement } from "./components/storage-billing-management";
 import { CreditCardManagement } from "./components/credit-card-management";
 import { ApiLogsManagement } from "./components/api-logs-management";
+import { IpBlacklistManagement } from "./components/ip-blacklist-management";
 import { RevenueStatistics } from "./components/revenue-statistics";
 import { EmailCampaignManagement } from "./components/email-campaign-management";
 import { PaymentSettingsManagement } from "./components/payment-settings-management";
@@ -134,7 +137,7 @@ const UserTrendChart = dynamic(() => import("./components/user-trend-chart").the
     loading: () => <Skeleton active className="px-5 py-6" paragraph={{ rows: 7 }} />,
 });
 
-type GenerationTypeFilter = "all" | "image" | "video" | "text";
+type GenerationTypeFilter = "all" | "image" | "video" | "audio" | "text";
 type TrendUnit = "day" | "month";
 /** 积分统计页签：消耗统计与收入统计。 */
 type CreditStatisticsTab = "usage" | "revenue";
@@ -218,6 +221,7 @@ export default function AdminSystemPage() {
         { key: "sharedWorks", label: "投稿审核", icon: <ClipboardCheck className="size-4" />, tab: "sharedWorks" },
         { key: "storageBilling", label: translate("storage.capacityManagement"), icon: <HardDrive className="size-4" />, tab: "storageBilling" },
         ...(!team ? [{ key: "apiLogs", label: translate("administration.aPIRecords"), icon: <Activity className="size-4" />, tab: "apiLogs" }] : []),
+        ...(!team ? [{ key: "ipBlacklist", label: "IP 封禁", icon: <ShieldBan className="size-4" />, tab: "ipBlacklist" }] : []),
     ];
 
     // 内容区仍交给 antd Tabs 管理，保留首次访问才挂载、切回不丢表单草稿的行为，左侧菜单只负责切换。
@@ -232,6 +236,7 @@ export default function AdminSystemPage() {
                 { key: "menus", label: translate("administration.menuManagement"), children: <NavigationMenuManagement /> },
                 { key: "aiComposer", label: translate("administration.aiComposerTab"), children: <CreationComposerManagement /> },
                 { key: "homepageGreeting", label: translate("administration.homepageGreetingTab"), children: <HomepageGreetingManagement /> },
+                { key: "composerEffect", label: translate("administration.composerEffectTab"), children: <ComposerEffectManagement /> },
                 { key: "community", label: translate("administration.communityConfig"), children: <CommunityConfigTab /> },
                 { key: "externalLink", label: translate("administration.externalLinkConfig"), children: <ExternalLinkConfigTab /> },
                 { key: "headerFooter", label: translate("administration.headerFooterConfig"), children: <HeaderFooterConfigTab /> },
@@ -262,6 +267,7 @@ export default function AdminSystemPage() {
         { key: "sharedWorks", label: "投稿审核", children: <SharedWorkList review /> },
         { key: "storageBilling", label: translate("storage.capacityManagement"), children: <StorageBillingManagement /> },
         ...(!team ? [{ key: "apiLogs", label: translate("administration.aPIRecords"), children: <ApiLogsManagement /> }] : []),
+        ...(!team ? [{ key: "ipBlacklist", label: "IP 封禁", children: <IpBlacklistManagement /> }] : []),
     ];
     const currentTabKey = tabItems.some((item) => item.key === activeTabKey) ? activeTabKey : tabItems[0].key;
     const activeMenuLeafKey = currentTabKey === "configuration" ? `configuration:${configurationTabKey}` : currentTabKey === "identityAuth" ? `identityAuth:${identityAuthTabKey}` : currentTabKey;
@@ -624,6 +630,7 @@ function CreditConsumptionManagement() {
                         { label: translate("administration.all"), value: "all" },
                         { label: translate("administration.generateImage"), value: "image" },
                         { label: translate("administration.generateVideo"), value: "video" },
+                        { label: translate("administration.generateAudio"), value: "audio" },
                         { label: translate("administration.generateText"), value: "text" },
                     ]}
                     onChange={(value) => {
@@ -1590,6 +1597,28 @@ function NotificationManagement() {
         });
     };
 
+    const handleDelete = (record: SystemNotification) => {
+        const label = record.notificationType === "banner" ? "横幅通知" : "公告";
+        modal.confirm({
+            title: `确认删除该${label}？`,
+            content: `删除后用户将不再看到该${label}，且无法恢复。`,
+            okText: translate("administration.delete"),
+            okType: "danger",
+            cancelText: translate("administration.cancel"),
+            onOk: async () => {
+                try {
+                    await deleteAdminNotification(record.id);
+                    message.success(`${label}已删除`);
+                    await loadNotifications();
+                    void useNotificationStore.getState().loadBanners({ force: true });
+                    void useNotificationStore.getState().loadNotifications({ force: true });
+                } catch (error) {
+                    message.error(error instanceof Error ? error.message : `删除${label}失败`);
+                }
+            },
+        });
+    };
+
     const columns: ColumnsType<SystemNotification> = [
         {
             title: "类型",
@@ -1688,7 +1717,7 @@ function NotificationManagement() {
         },
         {
             title: translate("administration.actions"),
-            width: 220,
+            width: 260,
             render: (_, record) => (
                 <span className="inline-flex gap-1">
                     <Button
@@ -1706,6 +1735,9 @@ function NotificationManagement() {
                         <Button size="small" icon={<Send className="size-3.5" />} onClick={() => handlePublish(record.id)}>
                             {translate("administration.publish")}</Button>
                     ) : null}
+                    <Button size="small" danger onClick={() => handleDelete(record)}>
+                        {translate("administration.delete")}
+                    </Button>
                 </span>
             ),
         },

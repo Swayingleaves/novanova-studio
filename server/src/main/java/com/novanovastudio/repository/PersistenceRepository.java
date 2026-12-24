@@ -130,7 +130,7 @@ public class PersistenceRepository {
         return databaseClient.sql("""
                 SELECT id, team_id, user_id, model_config_id, channel_id, model_name, model_type,
                        capabilities::text AS capabilities, is_default, sort_order, 0 AS credit_cost, 'generation' AS credit_unit,
-                       thinking_enabled, reasoning_effort, 1 AS request_concurrency, FALSE AS convert_image_size_to_pixels, NULL::text AS image_size_mappings, '{}'::jsonb AS custom_body_parameters,
+                       thinking_enabled, reasoning_effort, 1 AS request_concurrency, FALSE AS convert_image_size_to_pixels, FALSE AS evolink_quality_as_resolution, NULL::text AS image_size_mappings, '{}'::jsonb AS custom_body_parameters,
                        NULL::text AS video_billing_configuration, NULL::text AS image_billing_configuration, created_at, updated_at
                 FROM user_ai_model_configs WHERE user_id=:userId ORDER BY model_type, sort_order, id
                 """).bind("userId", userId).map((row, metadata) -> RowMappers.userAiModelConfig(row)).all();
@@ -141,7 +141,7 @@ public class PersistenceRepository {
         return databaseClient.sql("""
                 SELECT id, team_id, user_id, model_config_id, channel_id, model_name, model_type,
                        capabilities::text AS capabilities, is_default, sort_order, 0 AS credit_cost, 'generation' AS credit_unit,
-                       thinking_enabled, reasoning_effort, 1 AS request_concurrency, FALSE AS convert_image_size_to_pixels, NULL::text AS image_size_mappings, '{}'::jsonb AS custom_body_parameters,
+                       thinking_enabled, reasoning_effort, 1 AS request_concurrency, FALSE AS convert_image_size_to_pixels, FALSE AS evolink_quality_as_resolution, NULL::text AS image_size_mappings, '{}'::jsonb AS custom_body_parameters,
                        NULL::text AS video_billing_configuration, NULL::text AS image_billing_configuration, created_at, updated_at
                 FROM user_ai_model_configs WHERE user_id=:userId AND model_config_id=:modelConfigId
                 """).bind("userId", userId).bind("modelConfigId", modelConfigId)
@@ -326,6 +326,7 @@ public class PersistenceRepository {
                        credits_per_yuan, price_multiplier, price_rounding_mode, price_rounding_scale,
                        auto_sync_enabled, sync_interval_minutes, catalog_version, pending_catalog_version,
                        catalog_snapshot, last_synced_at, last_sync_status, last_sync_error,
+                       evolink_cost_settlement_enabled,
                        sort_order, status, created_at, updated_at
                 FROM platform_ai_channels
                 WHERE status = 1
@@ -345,6 +346,7 @@ public class PersistenceRepository {
                        credits_per_yuan, price_multiplier, price_rounding_mode, price_rounding_scale,
                        auto_sync_enabled, sync_interval_minutes, catalog_version, pending_catalog_version,
                        catalog_snapshot, last_synced_at, last_sync_status, last_sync_error,
+                       evolink_cost_settlement_enabled,
                        sort_order, status, created_at, updated_at
                 FROM platform_ai_channels
                 WHERE status = 1 AND LOWER(api_format) = 'nana'
@@ -365,6 +367,7 @@ public class PersistenceRepository {
                        credits_per_yuan, price_multiplier, price_rounding_mode, price_rounding_scale,
                        auto_sync_enabled, sync_interval_minutes, catalog_version, pending_catalog_version,
                        catalog_snapshot, last_synced_at, last_sync_status, last_sync_error,
+                       evolink_cost_settlement_enabled,
                        sort_order, status, created_at, updated_at
                 FROM platform_ai_channels
                 WHERE channel_id = :channelId AND status = 1
@@ -383,11 +386,13 @@ public class PersistenceRepository {
                                                  credits_per_yuan, price_multiplier, price_rounding_mode, price_rounding_scale,
                                                  auto_sync_enabled, sync_interval_minutes, catalog_version, pending_catalog_version,
                                                  catalog_snapshot, last_synced_at, last_sync_status, last_sync_error,
+                                                 evolink_cost_settlement_enabled,
                                                  sort_order, status)
                 VALUES (:channelId, :name, :baseUrl, :apiKeyEncrypted, :apiFormat, CAST(:models AS jsonb), CAST(:modelGroups AS jsonb),
                         :creditsPerYuan, :priceMultiplier, :priceRoundingMode, :priceRoundingScale,
                         :autoSyncEnabled, :syncIntervalMinutes, :catalogVersion, :pendingCatalogVersion,
                         :catalogSnapshot, :lastSyncedAt, :lastSyncStatus, :lastSyncError,
+                        :evolinkCostSettlementEnabled,
                         :sortOrder, 1)
                 """).bind("channelId", record.getChannelId()).bind("name", record.getName())
                 .bind("baseUrl", record.getBaseUrl()).bind("apiKeyEncrypted", record.getApiKeyEncrypted())
@@ -400,6 +405,7 @@ public class PersistenceRepository {
                 .bind("autoSyncEnabled", record.getAutoSyncEnabled() == null || Boolean.TRUE.equals(record.getAutoSyncEnabled()))
                 .bind("syncIntervalMinutes", record.getSyncIntervalMinutes() == null ? 5 : record.getSyncIntervalMinutes())
                 .bind("lastSyncStatus", record.getLastSyncStatus() == null ? "idle" : record.getLastSyncStatus())
+                .bind("evolinkCostSettlementEnabled", Boolean.TRUE.equals(record.getEvolinkCostSettlementEnabled()))
                 .bind("sortOrder", record.getSortOrder());
         spec = R2dbcBindings.bindNullable(spec, "catalogVersion", record.getCatalogVersion(), String.class);
         spec = R2dbcBindings.bindNullable(spec, "pendingCatalogVersion", record.getPendingCatalogVersion(), String.class);
@@ -426,6 +432,7 @@ public class PersistenceRepository {
                     catalog_version = :catalogVersion, pending_catalog_version = :pendingCatalogVersion,
                     catalog_snapshot = :catalogSnapshot, last_synced_at = :lastSyncedAt,
                     last_sync_status = :lastSyncStatus, last_sync_error = :lastSyncError,
+                    evolink_cost_settlement_enabled = :evolinkCostSettlementEnabled,
                     sort_order = :sortOrder, updated_at = CURRENT_TIMESTAMP
                 WHERE channel_id = :channelId AND status = 1
                 """).bind("name", record.getName()).bind("baseUrl", record.getBaseUrl())
@@ -439,6 +446,7 @@ public class PersistenceRepository {
                 .bind("autoSyncEnabled", record.getAutoSyncEnabled() == null || Boolean.TRUE.equals(record.getAutoSyncEnabled()))
                 .bind("syncIntervalMinutes", record.getSyncIntervalMinutes() == null ? 5 : record.getSyncIntervalMinutes())
                 .bind("lastSyncStatus", record.getLastSyncStatus() == null ? "idle" : record.getLastSyncStatus())
+                .bind("evolinkCostSettlementEnabled", Boolean.TRUE.equals(record.getEvolinkCostSettlementEnabled()))
                 .bind("sortOrder", record.getSortOrder())
                 .bind("channelId", record.getChannelId());
         spec = R2dbcBindings.bindNullable(spec, "catalogVersion", record.getCatalogVersion(), String.class);
@@ -508,7 +516,7 @@ public class PersistenceRepository {
         return databaseClient.sql("""
                 SELECT id, team_id, NULL::BIGINT AS user_id, model_config_id, channel_id, model_name, model_type,
                        capabilities::text AS capabilities, is_default, is_enabled, sort_order, credit_cost, credit_unit,
-                       thinking_enabled, reasoning_effort, request_concurrency, convert_image_size_to_pixels, image_size_mappings::text AS image_size_mappings, custom_body_parameters::text AS custom_body_parameters,
+                       thinking_enabled, reasoning_effort, request_concurrency, convert_image_size_to_pixels, evolink_quality_as_resolution, image_size_mappings::text AS image_size_mappings, custom_body_parameters::text AS custom_body_parameters,
                        video_billing_configuration::text AS video_billing_configuration, image_billing_configuration::text AS image_billing_configuration, text_billing_configuration::text AS text_billing_configuration, display_name, model_icon, description,
                        is_custom_model, custom_model_config::text AS custom_model_config,
                        follow_official_sync, official_sync_status, official_synced_at,
@@ -528,7 +536,7 @@ public class PersistenceRepository {
         return databaseClient.sql("""
                 SELECT id, team_id, NULL::BIGINT AS user_id, model_config_id, channel_id, model_name, model_type,
                        capabilities::text AS capabilities, is_default, is_enabled, sort_order, credit_cost, credit_unit,
-                       thinking_enabled, reasoning_effort, request_concurrency, convert_image_size_to_pixels, image_size_mappings::text AS image_size_mappings, custom_body_parameters::text AS custom_body_parameters,
+                       thinking_enabled, reasoning_effort, request_concurrency, convert_image_size_to_pixels, evolink_quality_as_resolution, image_size_mappings::text AS image_size_mappings, custom_body_parameters::text AS custom_body_parameters,
                        video_billing_configuration::text AS video_billing_configuration, image_billing_configuration::text AS image_billing_configuration, text_billing_configuration::text AS text_billing_configuration, display_name, model_icon, description,
                        is_custom_model, custom_model_config::text AS custom_model_config,
                        follow_official_sync, official_sync_status, official_synced_at,
@@ -549,7 +557,7 @@ public class PersistenceRepository {
         return databaseClient.sql("""
                 SELECT id, team_id, NULL::BIGINT AS user_id, model_config_id, channel_id, model_name, model_type,
                        capabilities::text AS capabilities, is_default, is_enabled, sort_order, credit_cost, credit_unit,
-                       thinking_enabled, reasoning_effort, request_concurrency, convert_image_size_to_pixels, image_size_mappings::text AS image_size_mappings, custom_body_parameters::text AS custom_body_parameters,
+                       thinking_enabled, reasoning_effort, request_concurrency, convert_image_size_to_pixels, evolink_quality_as_resolution, image_size_mappings::text AS image_size_mappings, custom_body_parameters::text AS custom_body_parameters,
                        video_billing_configuration::text AS video_billing_configuration, image_billing_configuration::text AS image_billing_configuration, text_billing_configuration::text AS text_billing_configuration, display_name, model_icon, description,
                        is_custom_model, custom_model_config::text AS custom_model_config,
                        follow_official_sync, official_sync_status, official_synced_at,
@@ -601,11 +609,11 @@ public class PersistenceRepository {
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                 INSERT INTO platform_ai_model_configs(model_config_id, channel_id, model_name, model_type, capabilities, is_default, is_enabled, sort_order,
                                                       credit_cost, credit_unit, thinking_enabled, reasoning_effort, request_concurrency, custom_body_parameters,
-                                                      video_billing_configuration, image_billing_configuration, text_billing_configuration, display_name, model_icon, description, is_custom_model, custom_model_config, convert_image_size_to_pixels, image_size_mappings,
+                                                      video_billing_configuration, image_billing_configuration, text_billing_configuration, display_name, model_icon, description, is_custom_model, custom_model_config, convert_image_size_to_pixels, evolink_quality_as_resolution, image_size_mappings,
                                                       follow_official_sync, official_sync_status, official_synced_at)
                 VALUES (:modelConfigId, :channelId, :modelName, :modelType, CAST(:capabilities AS jsonb), :isDefault, :isEnabled, :sortOrder,
                         :creditCost, :creditUnit, :thinkingEnabled, :reasoningEffort, :requestConcurrency, CAST(:customBodyParameters AS jsonb),
-                        CAST(:videoBillingConfiguration AS jsonb), CAST(:imageBillingConfiguration AS jsonb), CAST(:textBillingConfiguration AS jsonb), :displayName, :modelIcon, :description, :isCustomModel, CAST(:customModelConfig AS jsonb), :convertImageSizeToPixels, CAST(:imageSizeMappings AS jsonb),
+                        CAST(:videoBillingConfiguration AS jsonb), CAST(:imageBillingConfiguration AS jsonb), CAST(:textBillingConfiguration AS jsonb), :displayName, :modelIcon, :description, :isCustomModel, CAST(:customModelConfig AS jsonb), :convertImageSizeToPixels, :evolinkQualityAsResolution, CAST(:imageSizeMappings AS jsonb),
                         :followOfficialSync, :officialSyncStatus, :officialSyncedAt)
                 """).bind("modelConfigId", record.getModelConfigId()).bind("channelId", record.getChannelId())
                 .bind("modelName", record.getModelName()).bind("modelType", record.getModelType())
@@ -621,6 +629,7 @@ public class PersistenceRepository {
                 .bind("textBillingConfiguration", record.getTextBillingConfiguration() == null ? "null" : record.getTextBillingConfiguration())
                 .bind("isCustomModel", Boolean.TRUE.equals(record.getIsCustomModel()))
                 .bind("convertImageSizeToPixels", Boolean.TRUE.equals(record.getConvertImageSizeToPixels()))
+                .bind("evolinkQualityAsResolution", Boolean.TRUE.equals(record.getEvolinkQualityAsResolution()))
                 .bind("imageSizeMappings", record.getImageSizeMappings() == null ? "null" : record.getImageSizeMappings())
                 .bind("customModelConfig", record.getCustomModelConfig() == null ? "null" : record.getCustomModelConfig())
                 .bind("followOfficialSync", Boolean.TRUE.equals(record.getFollowOfficialSync()))
@@ -648,6 +657,7 @@ public class PersistenceRepository {
                     video_billing_configuration = CAST(:videoBillingConfiguration AS jsonb), image_billing_configuration = CAST(:imageBillingConfiguration AS jsonb), text_billing_configuration = CAST(:textBillingConfiguration AS jsonb), display_name = :displayName, model_icon = :modelIcon, description = :description,
                     thinking_enabled = :thinkingEnabled, reasoning_effort = :reasoningEffort,
                     is_custom_model = :isCustomModel, custom_model_config = CAST(:customModelConfig AS jsonb), convert_image_size_to_pixels = :convertImageSizeToPixels,
+                    evolink_quality_as_resolution = :evolinkQualityAsResolution,
                     image_size_mappings = CAST(:imageSizeMappings AS jsonb),
                     follow_official_sync = :followOfficialSync, official_sync_status = :officialSyncStatus, official_synced_at = :officialSyncedAt,
                     updated_at = CURRENT_TIMESTAMP
@@ -664,6 +674,7 @@ public class PersistenceRepository {
                 .bind("reasoningEffort", record.getReasoningEffort() == null ? "high" : record.getReasoningEffort())
                 .bind("isCustomModel", Boolean.TRUE.equals(record.getIsCustomModel()))
                 .bind("convertImageSizeToPixels", Boolean.TRUE.equals(record.getConvertImageSizeToPixels()))
+                .bind("evolinkQualityAsResolution", Boolean.TRUE.equals(record.getEvolinkQualityAsResolution()))
                 .bind("imageSizeMappings", record.getImageSizeMappings() == null ? "null" : record.getImageSizeMappings())
                 .bind("customModelConfig", record.getCustomModelConfig() == null ? "null" : record.getCustomModelConfig())
                 .bind("followOfficialSync", Boolean.TRUE.equals(record.getFollowOfficialSync()))
@@ -1308,6 +1319,35 @@ public class PersistenceRepository {
                 .bind("storageKey", storageKey)
                 .map((row, metadata) -> RowMappers.media(row))
                 .one();
+    }
+
+    /**
+     * 为原对象未变更且尚无封面的视频写入封面对象键。
+     *
+     * @param userId Long 视频所属用户
+     * @param storageKey String 视频媒体存储键
+     * @param storageId String 视频和封面使用的对象存储配置标识
+     * @param videoObjectKey String 取帧所用视频的对象键
+     * @param coverObjectKey String 封面对象存储键
+     * @return Mono<Long> 更新的媒体记录数
+     */
+    public Mono<Long> saveVideoCoverObjectKey(Long userId, String storageKey, String storageId, String videoObjectKey, String coverObjectKey) {
+        return databaseClient.sql("""
+                UPDATE media_files
+                SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{coverObjectKey}', to_jsonb(CAST(:coverObjectKey AS text)), true),
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE team_id = current_team_id() AND user_id = :userId AND storage_key = :storageKey
+                  AND kind = 'video' AND status = 1
+                  AND object_storage_config_id = :storageId AND object_storage_key = :videoObjectKey
+                  AND COALESCE(BTRIM(metadata->>'coverObjectKey'), '') = ''
+                """)
+                .bind("userId", userId)
+                .bind("storageKey", storageKey)
+                .bind("storageId", storageId)
+                .bind("videoObjectKey", videoObjectKey)
+                .bind("coverObjectKey", coverObjectKey)
+                .fetch()
+                .rowsUpdated();
     }
 
     /**

@@ -21,3 +21,18 @@ test("最近上传素材存储键按用户隔离", () => {
     assert.equal(recentReferenceAssetStorageKey("1"), "user:1");
     assert.equal(recentReferenceAssetStorageKey("2"), "user:2");
 });
+
+test("最近上传素材支持音频并保留名称、存储标识与时长", () => {
+    const assets = prependRecentReferenceAsset(
+        [{ url: "https://cdn.example.com/a.png", kind: "image" }],
+        { url: "https://cdn.example.com/voice.mp3", storageKey: "audio:voice-1", kind: "audio", name: "旁白录音.mp3", durationMs: 8200 },
+    );
+    assert.deepEqual(assets[0], {
+        url: "https://cdn.example.com/voice.mp3",
+        storageKey: "audio:voice-1",
+        kind: "audio",
+        name: "旁白录音.mp3",
+        durationMs: 8200,
+    });
+    assert.equal(normalizeRecentReferenceAssets(assets)[0]?.kind, "audio");
+});

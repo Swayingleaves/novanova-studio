@@ -14,7 +14,7 @@ import { CanvasAgentTimeline } from "./canvas-agent-timeline";
 import type { ThinkingBlockState } from "@/features/chat/types";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { CreationSettingsModal } from "@/features/generation/components/creation-settings-modal";
-import { ChoiceGroup } from "@/features/generation/components/creation-message-thread";
+import { ChoiceGroup, ChoiceHistoryBar } from "@/features/generation/components/creation-message-thread";
 import { ASK_USER_MODEL_CONFIG, CONTINUE_AFTER_MODEL_CONFIG, MODEL_CONFIG_CONFIRMED_MESSAGE, choicesFromAgentActionTokens, stripAgentActionTokens } from "@/features/skill-market/lib/skill-prompt-actions";
 import type { AiConfig } from "@/features/settings/stores/use-config-store";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
@@ -451,12 +451,17 @@ export function CanvasChatPanel({
                         <div className="py-12 text-center text-sm" style={{ color: theme.node.placeholder }}>
                             {translate("canvas.sendAMessageToStartChatting")}</div>
                     ) : (
-                        staticMessages.map((msg) => {
+                        staticMessages.map((msg, msgIndex) => {
                             const baseText = msg.role === "assistant" ? stripAgentActionTokens(msg.text) : msg.text;
                             const visibleText = msg.role === "system" && msg.meta && !baseText.includes(msg.meta)
                                 ? `${baseText}\n${msg.meta}`
                                 : baseText;
-                            const choices = msg.id === actionableMessageId ? messageActionChoices(msg, modelConfigContinueMessageId) : [];
+                            const allChoices = msg.role === "assistant" ? messageActionChoices(msg, modelConfigContinueMessageId) : [];
+                            const isActionable = msg.id === actionableMessageId;
+                            const choices = isActionable ? allChoices : [];
+                            const nextUserMessage = !isActionable && allChoices.length > 0
+                                ? staticMessages.slice(msgIndex + 1).find((candidate) => candidate.role === "user")
+                                : undefined;
                             return (
                                 <div key={msg.id} className="space-y-1.5">
                                     {msg.role === "assistant" && msg.timeline?.length ? (
@@ -506,6 +511,8 @@ export function CanvasChatPanel({
                                             onUpload={onUploadImage}
                                             onUploadVideo={onUploadVideo}
                                         />
+                                    ) : allChoices.length > 0 && nextUserMessage ? (
+                                        <ChoiceHistoryBar choices={allChoices} selectedAnswer={nextUserMessage.text} />
                                     ) : null}
                                     {msg.generationStyles?.length ? <GenerationStyleChips styles={msg.generationStyles.map((style) => ({ ...style, coverUrl: "", category: "" }))} /> : null}
                                     {msg.references?.length ? <MessageReferences references={msg.references} theme={theme} /> : null}

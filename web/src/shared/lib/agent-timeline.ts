@@ -37,13 +37,26 @@ export function stripTrailingTimeline(
     return lastTextIndex < 0 ? [] : timeline.slice(0, lastTextIndex + 1);
 }
 
+function timelineMergeKey(item: AgentTimelineItem): string {
+    if (!item.id) return "";
+    if (item.kind === "ask-user") {
+        const callId = typeof item.data?.callId === "string" && item.data.callId.trim()
+            ? item.data.callId.trim()
+            : item.id.startsWith("ask-")
+              ? item.id.slice(4)
+              : item.id;
+        return `ask-user:${callId}`;
+    }
+    return item.id;
+}
+
 /** 合并断点恢复前后的时间线，过滤挂起态的 waiting_user 卡片并按 id 去重（后者覆盖前者）。 */
 export function mergeTimelineItems(
     prefix: AgentTimelineItem[] | undefined,
     next: AgentTimelineItem[] | undefined,
 ): AgentTimelineItem[] {
     const merged: AgentTimelineItem[] = [];
-    const indexById = new Map<string, number>();
+    const indexByKey = new Map<string, number>();
 
     const append = (items: AgentTimelineItem[] | undefined, skipWaitingQuestion: boolean) => {
         if (!items?.length) return;
@@ -52,13 +65,14 @@ export function mergeTimelineItems(
             if (skipWaitingQuestion && item.kind === "ask-user" && item.status === "waiting_user") {
                 continue;
             }
-            if (item.id) {
-                const existingIndex = indexById.get(item.id);
+            const mergeKey = timelineMergeKey(item);
+            if (mergeKey) {
+                const existingIndex = indexByKey.get(mergeKey);
                 if (existingIndex !== undefined) {
                     merged[existingIndex] = item;
                     continue;
                 }
-                indexById.set(item.id, merged.length);
+                indexByKey.set(mergeKey, merged.length);
             }
             merged.push(item);
         }

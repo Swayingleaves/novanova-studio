@@ -590,15 +590,30 @@ public class ScriptAgentService {
      * @return Object Agent上下文
      */
     private Object buildContext(ScriptDtos.ProjectSnapshot snapshot, String targetType, String targetId) {
-        if (Set.of("overview", "outline", "characters", "world", "episodes").contains(targetType)) return snapshot;
+        ScriptDtos.ProjectDetail full = snapshot.project();
+        if (Set.of("overview", "outline", "characters", "world", "episodes").contains(targetType)) {
+            // 项目级草稿生成不携带全部分集正文，并按动作裁剪无关大集合，避免长篇改编项目撑爆上下文。
+            ScriptDtos.ProjectDetail compact = new ScriptDtos.ProjectDetail(
+                    full.id(), full.sourceType(), full.overview(),
+                    "overview".equals(targetType) ? List.of() : full.outlineSections(),
+                    Set.of("outline", "characters", "episodes").contains(targetType) ? full.storyEvents() : List.of(),
+                    "overview".equals(targetType) || "world".equals(targetType) ? List.of() : full.characters(),
+                    "characters".equals(targetType) ? full.characterRelations() : List.of(),
+                    full.worldSetting(),
+                    "world".equals(targetType) ? full.worldItems() : List.of(),
+                    Set.of("outline", "world", "episodes").contains(targetType) ? full.locations() : List.of(),
+                    "overview".equals(targetType) ? List.of() : full.episodes(),
+                    full.stage(), full.completionRate(), full.productionStarted(),
+                    full.revision(), full.createdAt(), full.updatedAt(), full.coverUrl(), full.importMode());
+            return new ScriptDtos.ProjectSnapshot(compact, List.of());
+        }
         ScriptDtos.EpisodeDetail episode = findTargetEpisode(snapshot, targetType, targetId);
         Map<String, Object> context = new LinkedHashMap<>();
         // 局部目标只带项目骨架：小说改编项目的事件、关系、世界观条目动辄数百条，会把上下文撑爆。
         // 地点必须保留，场次的 locationId 需要靠它建立短序号映射。
-        ScriptDtos.ProjectDetail full = snapshot.project();
         context.put("project", new ScriptDtos.ProjectDetail(full.id(), full.sourceType(), full.overview(), full.outlineSections(),
                 List.of(), full.characters(), List.of(), full.worldSetting(), List.of(), full.locations(), full.episodes(), full.stage(),
-                full.completionRate(), full.productionStarted(), full.revision(), full.createdAt(), full.updatedAt(), full.coverUrl()));
+                full.completionRate(), full.productionStarted(), full.revision(), full.createdAt(), full.updatedAt(), full.coverUrl(), full.importMode()));
         context.put("episode", episode);
         context.put("target", scriptService.targetSnapshot(snapshot, targetType, targetId));
         return context;
@@ -632,8 +647,14 @@ public class ScriptAgentService {
     private void validateContextSize(Object context, String scopeType) {
         int length = JSON.toJSONString(context).length();
         if (length <= MAXIMUM_CONTEXT_CHARACTERS) return;
-        String suggestion = Set.of("episode", "scene", "block").contains(scopeType)
-                ? "请缩小目标正文内容后重试" : "请改为选择单集执行AI操作";
+        String suggestion;
+        if (Set.of("episode", "scene", "block").contains(scopeType)) {
+            suggestion = "请缩小目标正文内容后重试";
+        } else if (Set.of("overview", "outline", "characters", "world", "episodes").contains(scopeType)) {
+            suggestion = "请精简当前项目设定或相关条目内容后重试";
+        } else {
+            suggestion = "请改为选择单集执行AI操作";
+        }
         throw new BusinessException(ErrorCode.PARAM_INVALID,
                 "当前剧本上下文已超过120,000字符，系统不会静默截断，" + suggestion);
     }

@@ -310,6 +310,27 @@ public final class ComicDramaDtos {
                                           @NotBlank @Size(max = 64) String shotId) {
     }
 
+    /** 视觉资产删除影响预检请求（支持单条或批量）。 */
+    public record AssetDeleteImpactRequest(@NotBlank @Size(max = 64) String projectId,
+                                           @NotEmpty @Size(max = 200) List<@NotBlank @Size(max = 64) String> assetIds) {
+    }
+
+    /** 受资产删除影响的镜头摘要。 */
+    public record AssetDeleteAffectedShot(String shotId, int shotNumber) {
+    }
+
+    /** 视觉资产删除影响预检结果。 */
+    public record AssetDeleteImpact(List<String> assetIds, int versionCount, int affectedMediaCount,
+                                    List<AssetDeleteAffectedShot> affectedShots, int affectedPromptCount,
+                                    int runningTaskCount, boolean hasScriptSource) {
+    }
+
+    /** 确认删除视觉资产请求（支持单条或批量）。 */
+    public record DeleteAssetsRequest(@NotBlank @Size(max = 64) String projectId, @Min(0) long expectedRevision,
+                                      @NotEmpty @Size(max = 200) List<@NotBlank @Size(max = 64) String> assetIds,
+                                      @AssertTrue boolean confirm) {
+    }
+
     /** AI合成镜头提示词请求。 */
     public record ComposePromptRequest(@NotBlank @Size(max = 64) String projectId,
                                        @NotBlank @Size(max = 64) String shotId,

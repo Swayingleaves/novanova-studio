@@ -349,11 +349,11 @@ class NanaCatalogSyncServiceTest {
     }
 
     @Test
-    void autoEnablesReferenceToVideoAndAudioInputBasedOnReferenceCounts() {
+    void autoEnablesImageReferenceAndAudioCapabilitiesBasedOnReferenceCounts() {
         NanaCatalogDtos.PricingRule rule = new NanaCatalogDtos.PricingRule(
                 new BigDecimal("10"), BigDecimal.ONE, "round", 2);
 
-        // 1. 默认 9/3/3 -> 自动开启 reference-to-video（补齐价格）和 audio-input（不进 modePrices）
+        // 1. 默认 9/3/3 -> 自动开启 image-to-video / reference-to-video（补齐价格）和 audio-input（不进 modePrices）
         PersistenceRecords.UserAiModelConfigRecord bothRecord = new PersistenceRecords.UserAiModelConfigRecord();
         bothRecord.setModelName("auto-both");
         bothRecord.setModelType("video");
@@ -367,32 +367,57 @@ class NanaCatalogSyncServiceTest {
                 null, null);
         NanaCatalogSyncService.applyCatalogItemToRecord(bothRecord, bothItem, rule, true);
         List<String> bothCaps = JSON.parseArray(bothRecord.getCapabilities(), String.class);
+        assertTrue(bothCaps.contains("image-to-video"));
         assertTrue(bothCaps.contains("reference-to-video"));
         assertTrue(bothCaps.contains("audio-input"));
         VideoBillingConfiguration bothBilling = JSON.parseObject(
                 bothRecord.getVideoBillingConfiguration(), VideoBillingConfiguration.class);
+        assertNotNull(bothBilling.modePrices().get("image-to-video"));
+        assertEquals(0, new BigDecimal("12").compareTo(bothBilling.resolveUnitPrice("image-to-video", "720p", false)));
         assertNotNull(bothBilling.modePrices().get("reference-to-video"));
         assertEquals(0, new BigDecimal("12").compareTo(bothBilling.resolveUnitPrice("reference-to-video", "720p", false)));
         assertNull(bothBilling.modePrices().get("audio-input"));
 
-        // 2. video=0, audio=0 -> 不自动开启
-        PersistenceRecords.UserAiModelConfigRecord noneRecord = new PersistenceRecords.UserAiModelConfigRecord();
-        noneRecord.setModelName("auto-none");
-        noneRecord.setModelType("video");
-        NanaCatalogDtos.CatalogModelItem noneItem = new NanaCatalogDtos.CatalogModelItem(
-                "auto-none", null, null, null, "video", "normal",
+        // 2. image=0, video=0, audio=0 -> 均不自动开启
+        PersistenceRecords.UserAiModelConfigRecord allZeroRecord = new PersistenceRecords.UserAiModelConfigRecord();
+        allZeroRecord.setModelName("auto-all-zero");
+        allZeroRecord.setModelType("video");
+        NanaCatalogDtos.CatalogModelItem allZeroItem = new NanaCatalogDtos.CatalogModelItem(
+                "auto-all-zero", null, null, null, "video", "normal",
+                List.of("default"), "default", "1",
+                List.of("text-to-video"), "openai", null, false,
+                new NanaCatalogDtos.CatalogVideoPricing(
+                        "generation", 3, 15, 0, 0, 0, null, null,
+                        Map.of("text-to-video", Map.of("720p", "1.2")), null),
+                null, null);
+        NanaCatalogSyncService.applyCatalogItemToRecord(allZeroRecord, allZeroItem, rule, true);
+        List<String> allZeroCaps = JSON.parseArray(allZeroRecord.getCapabilities(), String.class);
+        assertFalse(allZeroCaps.contains("image-to-video"));
+        assertFalse(allZeroCaps.contains("reference-to-video"));
+        assertFalse(allZeroCaps.contains("audio-input"));
+        VideoBillingConfiguration allZeroBilling = JSON.parseObject(
+                allZeroRecord.getVideoBillingConfiguration(), VideoBillingConfiguration.class);
+        assertNull(allZeroBilling.modePrices().get("image-to-video"));
+
+        // 3. image=9, video=0, audio=0 -> 仅开启 image-to-video
+        PersistenceRecords.UserAiModelConfigRecord imgOnlyRecord = new PersistenceRecords.UserAiModelConfigRecord();
+        imgOnlyRecord.setModelName("auto-img-only");
+        imgOnlyRecord.setModelType("video");
+        NanaCatalogDtos.CatalogModelItem imgOnlyItem = new NanaCatalogDtos.CatalogModelItem(
+                "auto-img-only", null, null, null, "video", "normal",
                 List.of("default"), "default", "1",
                 List.of("text-to-video"), "openai", null, false,
                 new NanaCatalogDtos.CatalogVideoPricing(
                         "generation", 3, 15, 9, 0, 0, null, null,
                         Map.of("text-to-video", Map.of("720p", "1.2")), null),
                 null, null);
-        NanaCatalogSyncService.applyCatalogItemToRecord(noneRecord, noneItem, rule, true);
-        List<String> noneCaps = JSON.parseArray(noneRecord.getCapabilities(), String.class);
-        assertFalse(noneCaps.contains("reference-to-video"));
-        assertFalse(noneCaps.contains("audio-input"));
+        NanaCatalogSyncService.applyCatalogItemToRecord(imgOnlyRecord, imgOnlyItem, rule, true);
+        List<String> imgOnlyCaps = JSON.parseArray(imgOnlyRecord.getCapabilities(), String.class);
+        assertTrue(imgOnlyCaps.contains("image-to-video"));
+        assertFalse(imgOnlyCaps.contains("reference-to-video"));
+        assertFalse(imgOnlyCaps.contains("audio-input"));
 
-        // 3. 仅 video>0 -> 仅开启 reference-to-video
+        // 4. 仅 video>0（image=0）-> 仅开启 reference-to-video
         PersistenceRecords.UserAiModelConfigRecord vidOnlyRecord = new PersistenceRecords.UserAiModelConfigRecord();
         vidOnlyRecord.setModelName("auto-vid-only");
         vidOnlyRecord.setModelType("video");
@@ -401,29 +426,34 @@ class NanaCatalogSyncServiceTest {
                 List.of("default"), "default", "1",
                 List.of("text-to-video"), "openai", null, false,
                 new NanaCatalogDtos.CatalogVideoPricing(
-                        "generation", 3, 15, 9, 2, 0, null, null,
+                        "generation", 3, 15, 0, 2, 0, null, null,
                         Map.of("text-to-video", Map.of("720p", "1.2")), null),
                 null, null);
         NanaCatalogSyncService.applyCatalogItemToRecord(vidOnlyRecord, vidOnlyItem, rule, true);
         List<String> vidOnlyCaps = JSON.parseArray(vidOnlyRecord.getCapabilities(), String.class);
+        assertFalse(vidOnlyCaps.contains("image-to-video"));
         assertTrue(vidOnlyCaps.contains("reference-to-video"));
         assertFalse(vidOnlyCaps.contains("audio-input"));
 
-        // 4. 仅 audio>0 -> 仅开启 audio-input
-        PersistenceRecords.UserAiModelConfigRecord audOnlyRecord = new PersistenceRecords.UserAiModelConfigRecord();
-        audOnlyRecord.setModelName("auto-aud-only");
-        audOnlyRecord.setModelType("video");
-        NanaCatalogDtos.CatalogModelItem audOnlyItem = new NanaCatalogDtos.CatalogModelItem(
-                "auto-aud-only", null, null, null, "video", "normal",
+        // 5. image=6, video=0, audio=3 且仅定价 reference-to-video -> 开启 image-to-video 和 audio-input，价格回退自 reference-to-video
+        PersistenceRecords.UserAiModelConfigRecord imgAudRecord = new PersistenceRecords.UserAiModelConfigRecord();
+        imgAudRecord.setModelName("auto-img-aud");
+        imgAudRecord.setModelType("video");
+        NanaCatalogDtos.CatalogModelItem imgAudItem = new NanaCatalogDtos.CatalogModelItem(
+                "auto-img-aud", null, null, null, "video", "normal",
                 List.of("default"), "default", "1",
                 List.of("text-to-video"), "openai", null, false,
                 new NanaCatalogDtos.CatalogVideoPricing(
-                        "generation", 3, 15, 9, 0, 1, null, null,
-                        Map.of("text-to-video", Map.of("720p", "1.2")), null),
+                        "generation", 3, 15, 6, 0, 3, null, null,
+                        Map.of("reference-to-video", Map.of("768p", "1.5")), null),
                 null, null);
-        NanaCatalogSyncService.applyCatalogItemToRecord(audOnlyRecord, audOnlyItem, rule, true);
-        List<String> audOnlyCaps = JSON.parseArray(audOnlyRecord.getCapabilities(), String.class);
-        assertFalse(audOnlyCaps.contains("reference-to-video"));
-        assertTrue(audOnlyCaps.contains("audio-input"));
+        NanaCatalogSyncService.applyCatalogItemToRecord(imgAudRecord, imgAudItem, rule, true);
+        List<String> imgAudCaps = JSON.parseArray(imgAudRecord.getCapabilities(), String.class);
+        assertTrue(imgAudCaps.contains("image-to-video"));
+        assertFalse(imgAudCaps.contains("reference-to-video"));
+        assertTrue(imgAudCaps.contains("audio-input"));
+        VideoBillingConfiguration imgAudBilling = JSON.parseObject(
+                imgAudRecord.getVideoBillingConfiguration(), VideoBillingConfiguration.class);
+        assertEquals(0, new BigDecimal("15").compareTo(imgAudBilling.resolveUnitPrice("image-to-video", "768p", false)));
     }
 }

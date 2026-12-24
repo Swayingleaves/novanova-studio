@@ -11,6 +11,12 @@ export function audioNodeTrimRange(content: { durationMilliseconds?: number; tri
     return normalizeAudioTrimRange(content.durationMilliseconds, content.trimStartMilliseconds, content.trimEndMilliseconds);
 }
 
+/** 判断音频节点是否携带未烘焙进文件的有效裁剪区间。 */
+export function isAudioNodeTrimmed(content: { durationMilliseconds?: number; trimStartMilliseconds?: number; trimEndMilliseconds?: number }): boolean {
+    const range = audioNodeTrimRange(content);
+    return range.originalDurationMs > 0 && range.durationMs > 0 && (range.startMs > 0 || range.endMs < range.originalDurationMs);
+}
+
 function clamp(value: number, minimum: number, maximum: number) {
     return Math.min(maximum, Math.max(minimum, value));
 }

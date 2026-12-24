@@ -38,6 +38,8 @@ function mentionKindLabel(node: CanvasNode) {
             return translate("canvas.videoComposition");
         case "directorDesk":
             return translate("canvas.3DDirectorDesk");
+        case "script":
+            return translate("canvas.scriptNode");
         case "background":
             return translate("canvas.background");
         default:

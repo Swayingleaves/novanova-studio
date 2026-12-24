@@ -138,4 +138,30 @@ class NotificationServiceTest {
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("跳转页面");
     }
+
+    @Test
+    void deleteNotificationCompletesWhenDeleted() {
+        when(repository.deleteNotification(10L)).thenReturn(Mono.just(10L));
+
+        StepVerifier.create(service.deleteNotification(10L))
+                .verifyComplete();
+
+        verify(repository).deleteNotification(10L);
+    }
+
+    @Test
+    void deleteNotificationRejectsInvalidId() {
+        StepVerifier.create(service.deleteNotification(0L))
+                .expectErrorMatches(error -> error instanceof BusinessException && error.getMessage().contains("标识无效"))
+                .verify();
+    }
+
+    @Test
+    void deleteNotificationReportsNotFoundWhenMissingOrDenied() {
+        when(repository.deleteNotification(99L)).thenReturn(Mono.empty());
+
+        StepVerifier.create(service.deleteNotification(99L))
+                .expectErrorMatches(error -> error instanceof BusinessException && error.getMessage().contains("不存在或无权删除"))
+                .verify();
+    }
 }

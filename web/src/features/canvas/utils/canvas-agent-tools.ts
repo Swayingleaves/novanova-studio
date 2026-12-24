@@ -133,7 +133,7 @@ export function resolveCanvasAgentTool(name: string, args: Record<string, unknow
         case "canvas_set_viewport":
             return successExecution(name, [{ type: "set_viewport", viewport: args.viewport as CanvasAgentOp["viewport"] }]);
         case "canvas_apply_ops":
-            return createApplyOpsExecution(normalizeAgentOps(args.ops));
+            return createApplyOpsExecution(normalizeAgentOps(args.ops, args.preserveLayout === true || args.internalSync === true));
         default:
             return null;
     }
@@ -147,7 +147,7 @@ export function positionCanvasAgentAddNodeOps(ops: CanvasAgentOp[], canvasCenter
             positionedOperations.push(operation);
             continue;
         }
-        const kind = operation.nodeType === undefined ? "text" : readOptionalCanvasNodeType(operation.nodeType);
+        const kind = operation.nodeType === undefined ? "text" : readOptionalApplyOpNodeType(operation.nodeType);
         if (!kind) continue;
         if (operation.position) {
             positionedOperations.push(operation);
@@ -221,11 +221,16 @@ function createRunGenerationExecution(args: Record<string, unknown>): CanvasAgen
     const prompt = settingGraphPrompt && userPrompt
         ? `${settingGraphPrompt}\n\n${userPrompt}`
         : userPrompt;
-    const videoAttributes = mode === "video" ? videoGenerationAttributes(args) : {};
+    const nodeAttributes: NonNullable<CanvasAgentOp["attributes"]> =
+        mode === "video"
+            ? videoGenerationAttributes(args)
+            : mode === "image"
+              ? imageGenerationUpdateAttributes(args, prompt)
+              : {};
     const generationStyleSnapshots = readStyleSnapshots(args.generationStyleSnapshots);
     return {
         ops: [
-            ...(Object.keys(videoAttributes).length ? [{ type: "update_node" as const, id: nodeId, attributes: videoAttributes }] : []),
+            ...(Object.keys(nodeAttributes).length ? [{ type: "update_node" as const, id: nodeId, attributes: nodeAttributes }] : []),
             { type: "run_generation", nodeId, mode, prompt, ...(generationStyleSnapshots.length ? { generationStyleSnapshots } : {}) },
         ],
         result: {
@@ -233,6 +238,18 @@ function createRunGenerationExecution(args: Record<string, unknown>): CanvasAgen
             message: translate("canvas.canvasGenerationStarted"),
             data: { nodeId, status: "running" },
         },
+    };
+}
+
+function imageGenerationUpdateAttributes(args: Record<string, unknown>, prompt: string): NonNullable<CanvasAgentOp["attributes"]> {
+    const hasMeta = Boolean(readString(args.model) || readString(args.size) || readString(args.quality) || readImageResolution(args.imageResolution));
+    if (!hasMeta) return {};
+    return {
+        ...(prompt ? { prompt } : {}),
+        ...(readString(args.model) ? { model: readString(args.model) } : {}),
+        ...(readString(args.size) ? { size: readString(args.size) } : {}),
+        ...(readString(args.quality) ? { quality: readString(args.quality) } : {}),
+        ...(readImageResolution(args.imageResolution) ? { imageResolution: readImageResolution(args.imageResolution) } : {}),
     };
 }
 
@@ -325,6 +342,7 @@ function videoGenerationAttributes(args: Record<string, unknown>): NonNullable<C
         ...(readString(args.vquality) ? { vquality: readString(args.vquality) } : {}),
         ...(videoGenerationMode ? { videoGenerationMode } : {}),
         ...(watermark ? { watermark } : {}),
+        ...(typeof args.ignoreUpstreamText === "boolean" ? { ignoreUpstreamText: args.ignoreUpstreamText } : {}),
     };
 }
 
@@ -400,12 +418,16 @@ function readNodePatch(value: unknown): CanvasAgentOp["patch"] {
     };
 }
 
-function normalizeAgentOps(value: unknown): CanvasAgentOp[] {
+function normalizeAgentOps(value: unknown, defaultPreserveLayout = false): CanvasAgentOp[] {
     if (!Array.isArray(value)) return [];
     return value.map((item) => {
         const raw = item as Record<string, unknown>;
+        const preserveLayout = raw.preserveLayout !== undefined
+            ? raw.preserveLayout === true
+            : (defaultPreserveLayout ? true : undefined);
         return {
             ...raw,
+            ...(preserveLayout !== undefined ? { preserveLayout } : {}),
             patch: readNodePatch(raw.patch),
             attributes: raw.attributes || (raw.patch as Record<string, unknown> | undefined)?.attributes,
         } as CanvasAgentOp;
@@ -418,6 +440,10 @@ function readOptionalGenerationMode(value: unknown): CanvasGenerationMode | unde
 
 function readOptionalCanvasNodeType(value: unknown): CanvasGenerationMode | "audio" | undefined {
     return value === "audio" ? value : readOptionalGenerationMode(value);
+}
+
+function readOptionalApplyOpNodeType(value: unknown): CanvasGenerationMode | "audio" | "background" | undefined {
+    return value === "background" ? value : readOptionalCanvasNodeType(value);
 }
 
 function generationLabel(mode: "text" | "image" | "video") {

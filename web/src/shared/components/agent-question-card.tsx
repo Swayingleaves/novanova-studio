@@ -3,6 +3,7 @@
 import { Check, ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { SuspendedQuestionPayload } from "@/features/canvas/api/agent";
+import { useTranslation } from "@/features/locale/use-translation";
 
 type QuestionAnswerEntry = {
     questionId: string;
@@ -18,6 +19,7 @@ type AgentQuestionCardProps = {
 
 /** 通用创作页的多步交互提问卡片（由 ask_user_questions 工具触发，回答后断点恢复）。 */
 export function AgentQuestionCard({ payload, submitting = false, onSubmit }: AgentQuestionCardProps) {
+    const translate = useTranslation();
     const questions = payload.questions || [];
     const [currentIndex, setCurrentIndex] = useState(0);
     const [answers, setAnswers] = useState<Record<string, { selectedValues: string[]; customText: string }>>({});
@@ -95,7 +97,7 @@ export function AgentQuestionCard({ payload, submitting = false, onSubmit }: Age
                             disabled={submitting || currentIndex === 0}
                             onClick={() => setCurrentIndex((index) => Math.max(0, index - 1))}
                             className="grid size-5 place-items-center rounded text-xs! text-[var(--studio-muted)]! transition-opacity hover:opacity-80 disabled:opacity-30"
-                            aria-label="上一题"
+                            aria-label={translate("chat.questionPrevious")}
                         >
                             <ChevronLeft className="size-3.5" />
                         </button>
@@ -107,7 +109,7 @@ export function AgentQuestionCard({ payload, submitting = false, onSubmit }: Age
                             disabled={submitting || currentIndex >= questions.length - 1}
                             onClick={() => setCurrentIndex((index) => Math.min(questions.length - 1, index + 1))}
                             className="grid size-5 place-items-center rounded text-xs! text-[var(--studio-muted)]! transition-opacity hover:opacity-80 disabled:opacity-30"
-                            aria-label="下一题"
+                            aria-label={translate("chat.questionNext")}
                         >
                             <ChevronRight className="size-3.5" />
                         </button>
@@ -158,7 +160,7 @@ export function AgentQuestionCard({ payload, submitting = false, onSubmit }: Age
                     disabled={submitting}
                     value={currentAnswer.customText}
                     onChange={(event) => updateCustomText(event.target.value)}
-                    placeholder="或输入补充说明…"
+                    placeholder={translate("chat.questionCustomPlaceholder")}
                     className="mt-2 w-full rounded-xl border border-[var(--studio-line)] bg-transparent px-2.5 py-1.5 text-xs text-[var(--studio-ink)] outline-none placeholder:text-[var(--studio-muted)] focus:border-[var(--studio-ink)]/40"
                 />
             ) : null}
@@ -170,7 +172,7 @@ export function AgentQuestionCard({ payload, submitting = false, onSubmit }: Age
                     onClick={() => onSubmit([], true)}
                     className="rounded-lg px-2.5 py-1 text-xs! text-[var(--studio-muted)]! transition-opacity hover:opacity-80 disabled:opacity-40"
                 >
-                    跳过
+                    {translate("chat.questionSkip")}
                 </button>
                 <button
                     type="button"
@@ -179,10 +181,10 @@ export function AgentQuestionCard({ payload, submitting = false, onSubmit }: Age
                     className="rounded-lg bg-[var(--studio-action)] px-3 py-1 text-xs! font-medium! text-[var(--studio-action-foreground)]! transition-opacity hover:opacity-90 disabled:opacity-45"
                 >
                     {submitting
-                        ? "提交中..."
+                        ? translate("chat.questionSubmitting")
                         : currentIndex < questions.length - 1
-                          ? "下一题"
-                          : "继续"}
+                          ? translate("chat.questionNext")
+                          : translate("chat.questionContinue")}
                 </button>
             </div>
         </section>

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, HelpCircle } from "lucide-react";
+import { useTranslation } from "@/features/locale/use-translation";
 import type { SuspendedQuestionPayload } from "../api/agent";
 import { useCanvasTheme } from "./canvas-theme-provider";
 
@@ -18,6 +19,7 @@ type CanvasAgentQuestionCardProps = {
  * 支持 1~5 题分页切换、单/多选方案与自定义补充，提交后从断点恢复 Agent 循环。
  */
 export function CanvasAgentQuestionCard({ payload, submitting = false, onSubmit }: CanvasAgentQuestionCardProps) {
+    const translate = useTranslation();
     const theme = useCanvasTheme();
     const questions = payload.questions || [];
     const [index, setIndex] = useState(0);
@@ -97,7 +99,7 @@ export function CanvasAgentQuestionCard({ payload, submitting = false, onSubmit 
                             disabled={currentIndex === 0 || submitting}
                             onClick={() => setIndex((i) => Math.max(0, i - 1))}
                             className="grid size-5 place-items-center rounded disabled:opacity-35"
-                            aria-label="上一题"
+                            aria-label={translate("chat.questionPrevious")}
                         >
                             <ChevronLeft className="size-3.5" />
                         </button>
@@ -109,7 +111,7 @@ export function CanvasAgentQuestionCard({ payload, submitting = false, onSubmit 
                             disabled={currentIndex >= questions.length - 1 || submitting}
                             onClick={() => setIndex((i) => Math.min(questions.length - 1, i + 1))}
                             className="grid size-5 place-items-center rounded disabled:opacity-35"
-                            aria-label="下一题"
+                            aria-label={translate("chat.questionNext")}
                         >
                             <ChevronRight className="size-3.5" />
                         </button>
@@ -164,7 +166,7 @@ export function CanvasAgentQuestionCard({ payload, submitting = false, onSubmit 
                     disabled={submitting}
                     value={currentAnswer.customText}
                     onChange={(e) => updateCustomText(e.target.value)}
-                    placeholder="或输入补充说明…"
+                    placeholder={translate("chat.questionCustomPlaceholder")}
                     className="mt-2 w-full rounded-lg border bg-transparent px-2.5 py-1.5 text-xs outline-none"
                     style={{
                         borderColor: theme.toolbar.border,
@@ -181,7 +183,7 @@ export function CanvasAgentQuestionCard({ payload, submitting = false, onSubmit 
                     className="rounded-lg px-2.5 py-1 text-xs! transition-opacity hover:opacity-80 disabled:opacity-40"
                     style={{ color: theme.node.muted }}
                 >
-                    跳过
+                    {translate("chat.questionSkip")}
                 </button>
                 <button
                     type="button"
@@ -194,10 +196,10 @@ export function CanvasAgentQuestionCard({ payload, submitting = false, onSubmit 
                     }}
                 >
                     {submitting
-                        ? "提交中..."
+                        ? translate("chat.questionSubmitting")
                         : currentIndex < questions.length - 1
-                          ? "下一题"
-                          : "继续"}
+                          ? translate("chat.questionNext")
+                          : translate("chat.questionContinue")}
                 </button>
             </div>
         </section>
