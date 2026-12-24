@@ -12,7 +12,7 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { cloneElement, forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { cloneElement, forwardRef, useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { ArrowUp, BookOpenText, ChevronDown, Copy, FileText, Globe, Image as ImageIcon, Info, LoaderCircle, Maximize2, Plus, Search, SlidersHorizontal, Sparkles, Square, AudioLines, Video, X } from "lucide-react";
 import { App, Button, Modal, Select, Slider, Tooltip } from "antd";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
@@ -166,6 +166,8 @@ export function CanvasNodePromptPanel({
         const source = mode === "image" || mode === "video" ? displayReferences.map((item) => item.reference) : mentionCandidates.filter((reference) => reference.nodeId !== node.id);
         return source.filter((reference) => !query || `${reference.title} ${reference.label} ${reference.kind}`.toLowerCase().includes(query));
     }, [displayReferences, mentionCandidates, mentionQuery, mode, node.id, translate.locale]);
+    const orderedMentionCandidates = useMemo(() => groupMentionCandidates(filteredMentionCandidates).flatItems, [filteredMentionCandidates, translate.locale]);
+    const activeMentionIndex = Math.min(mentionHighlightedIndex, Math.max(0, orderedMentionCandidates.length - 1));
     const videoReferenceCounts = displayReferences.reduce(
         (counts, item) => {
             if (item.reference.kind === "image") counts.images += 1;
@@ -523,7 +525,7 @@ export function CanvasNodePromptPanel({
         <MentionAssetMenu
             query={mentionQuery}
             candidates={filteredMentionCandidates}
-            highlightedIndex={mentionHighlightedIndex}
+            highlightedIndex={activeMentionIndex}
             theme={theme}
             onSelect={chooseMention}
             onHighlight={setMentionHighlightedIndex}
@@ -532,7 +534,7 @@ export function CanvasNodePromptPanel({
                 setMentionHighlightedIndex(0);
             }}
             onConfirm={() => {
-                const reference = filteredMentionCandidates[mentionHighlightedIndex];
+                const reference = orderedMentionCandidates[activeMentionIndex];
                 if (reference) chooseMention(reference);
             }}
             onClose={closeMentionMenu}
@@ -672,20 +674,20 @@ export function CanvasNodePromptPanel({
                     setMentionMenuOpen(true);
                 }}
                 onMentionMenuKeyDown={(event) => {
-                    if (!mentionMenuOpen) return false;
+                    if (!mentionMenuOpen || event.nativeEvent.isComposing) return false;
                     if (event.key === "ArrowDown") {
                         event.preventDefault();
-                        setMentionHighlightedIndex((value) => Math.min(value + 1, Math.max(0, filteredMentionCandidates.length - 1)));
+                        setMentionHighlightedIndex(Math.min(activeMentionIndex + 1, Math.max(0, orderedMentionCandidates.length - 1)));
                         return true;
                     }
                     if (event.key === "ArrowUp") {
                         event.preventDefault();
-                        setMentionHighlightedIndex((value) => Math.max(value - 1, 0));
+                        setMentionHighlightedIndex(Math.max(activeMentionIndex - 1, 0));
                         return true;
                     }
                     if (event.key === "Enter" && !event.shiftKey) {
                         event.preventDefault();
-                        const reference = filteredMentionCandidates[mentionHighlightedIndex];
+                        const reference = orderedMentionCandidates[activeMentionIndex];
                         if (reference) chooseMention(reference);
                         return true;
                     }
@@ -1132,6 +1134,25 @@ function formatPromptReferenceLabels(prompt: string, labels: string[]) {
     return prompt.replace(new RegExp("`*(" + labelPattern + ")(?!\\d)`*", "g"), "`$1`");
 }
 
+// 统一按面板展示顺序排列 @ 引用候选项，保证键盘上下导航与回车确认一一对应
+function groupMentionCandidates(candidates: CanvasResourceReference[]) {
+    const referenced = candidates.filter((reference) => reference.active);
+    const available = candidates.filter((reference) => !reference.active);
+    const availableGroups = [
+        { title: translate("canvas.image"), kind: "image" as const },
+        { title: translate("canvas.video"), kind: "video" as const },
+        { title: translate("canvas.audio"), kind: "audio" as const },
+        { title: translate("canvas.text_dd8186"), kind: "text" as const },
+    ]
+        .map((group) => ({ ...group, items: available.filter((reference) => reference.kind === group.kind) }))
+        .filter((group) => group.items.length);
+    return {
+        referenced,
+        availableGroups,
+        flatItems: [...referenced, ...availableGroups.flatMap((group) => group.items)],
+    };
+}
+
 // 画布资产引用面板
 // @Description        展示已引用和可引用的画布资产，并维护键盘高亮顺序
 // @Param              query string 当前@查询关键词
@@ -1167,18 +1188,13 @@ function MentionAssetMenu({
     placement?: "above" | "below";
 }) {
     const translate = useTranslation();
-    const referenced = candidates.filter((reference) => reference.active);
-    const available = candidates.filter((reference) => !reference.active);
-    const availableGroups = [
-        { title: translate("canvas.image"), kind: "image" as const },
-        { title: translate("canvas.video"), kind: "video" as const },
-        { title: translate("canvas.audio"), kind: "audio" as const },
-        { title: translate("canvas.text_dd8186"), kind: "text" as const },
-    ]
-        .map((group) => ({ ...group, items: available.filter((reference) => reference.kind === group.kind) }))
-        .filter((group) => group.items.length);
-    const flatItems = [...referenced, ...availableGroups.flatMap((group) => group.items)];
+    const listId = useId();
+    const { referenced, availableGroups, flatItems } = groupMentionCandidates(candidates);
     const activeIndex = Math.min(highlightedIndex, Math.max(0, flatItems.length - 1));
+
+    useEffect(() => {
+        if (flatItems.length) document.getElementById(`${listId}-${activeIndex}`)?.scrollIntoView({ block: "nearest" });
+    }, [activeIndex, flatItems.length, listId, query]);
 
     return (
         <div
@@ -1194,6 +1210,7 @@ function MentionAssetMenu({
                     value={query}
                     onChange={(event) => onQueryChange(event.target.value)}
                     onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing) return;
                         if (event.key === "Enter") {
                             event.preventDefault();
                             onConfirm();
@@ -1203,7 +1220,7 @@ function MentionAssetMenu({
                         } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                             event.preventDefault();
                             const offset = event.key === "ArrowDown" ? 1 : -1;
-                            onHighlight(Math.max(0, Math.min(highlightedIndex + offset, Math.max(0, flatItems.length - 1))));
+                            onHighlight(Math.max(0, Math.min(activeIndex + offset, Math.max(0, flatItems.length - 1))));
                         }
                     }}
                     onMouseDown={(event) => event.stopPropagation()}
@@ -1216,13 +1233,13 @@ function MentionAssetMenu({
             <div className="thin-scrollbar max-h-64 overflow-y-auto pt-1">
                 {referenced.length || availableGroups.length ? (
                     <>
-                        {referenced.length ? <MentionAssetGroup title={translate("canvas.referenced")} items={referenced} flatItems={flatItems} activeIndex={activeIndex} theme={theme} onSelect={onSelect} onHighlight={onHighlight} /> : null}
+                        {referenced.length ? <MentionAssetGroup listId={listId} title={translate("canvas.referenced")} items={referenced} flatItems={flatItems} activeIndex={activeIndex} theme={theme} onSelect={onSelect} onHighlight={onHighlight} /> : null}
                         {availableGroups.length ? (
                             <div className="pt-1">
                                 <p className="px-2 py-1 text-[11px] font-medium" style={{ color: theme.node.muted }}>
                                     {translate("canvas.assetReferences")}</p>
                                 {availableGroups.map((group) => (
-                                    <MentionAssetGroup key={group.title} title={group.title} items={group.items} flatItems={flatItems} activeIndex={activeIndex} theme={theme} onSelect={onSelect} onHighlight={onHighlight} />
+                                    <MentionAssetGroup listId={listId} key={group.title} title={group.title} items={group.items} flatItems={flatItems} activeIndex={activeIndex} theme={theme} onSelect={onSelect} onHighlight={onHighlight} />
                                 ))}
                             </div>
                         ) : null}
@@ -1247,6 +1264,7 @@ function MentionAssetMenu({
 // @Param              onHighlight Function 更新高亮索引
 // @Return             JSX.Element 资产分组
 function MentionAssetGroup({
+    listId,
     title,
     items,
     flatItems,
@@ -1255,6 +1273,7 @@ function MentionAssetGroup({
     onSelect,
     onHighlight,
 }: {
+    listId: string;
     title: string;
     items: CanvasResourceReference[];
     flatItems: CanvasResourceReference[];
@@ -1270,7 +1289,7 @@ function MentionAssetGroup({
             </p>
             {items.map((reference) => {
                 const index = flatItems.indexOf(reference);
-                return <MentionAssetOption key={reference.id} reference={reference} selected={reference.active} highlighted={index === activeIndex} theme={theme} onSelect={() => onSelect(reference)} onHighlight={() => onHighlight(index)} />;
+                return <MentionAssetOption id={`${listId}-${index}`} key={reference.id} reference={reference} highlighted={index === activeIndex} theme={theme} onSelect={() => onSelect(reference)} onHighlight={() => onHighlight(index)} />;
             })}
         </div>
     );
@@ -1278,21 +1297,22 @@ function MentionAssetGroup({
 
 // 画布资产引用选项
 // @Description        展示单个资产缩略图、名称和引用状态
+// @Param              id string 选项 DOM 标识，用于键盘导航滚动定位
 // @Param              reference CanvasResourceReference 资产引用
-// @Param              selected boolean 是否已引用
 // @Param              highlighted boolean 是否键盘高亮
 // @Param              theme CanvasTheme 画布主题
 // @Param              onSelect Function 选择资产回调
 // @Param              onHighlight Function 更新高亮索引
 // @Return             JSX.Element 资产选项
-function MentionAssetOption({ reference, selected, highlighted, theme, onSelect, onHighlight }: { reference: CanvasResourceReference; selected: boolean; highlighted: boolean; theme: CanvasTheme; onSelect: () => void; onHighlight: () => void }) {
+function MentionAssetOption({ id, reference, highlighted, theme, onSelect, onHighlight }: { id: string; reference: CanvasResourceReference; highlighted: boolean; theme: CanvasTheme; onSelect: () => void; onHighlight: () => void }) {
     return (
         <button
+            id={id}
             type="button"
             role="option"
-            aria-selected={selected}
+            aria-selected={highlighted}
             className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm transition"
-            style={{ background: highlighted ? theme.node.fill : "transparent", color: theme.node.text }}
+            style={{ background: highlighted ? theme.toolbar.itemHover : "transparent", color: theme.node.text }}
             onMouseEnter={onHighlight}
             onMouseDown={(event) => {
                 event.preventDefault();

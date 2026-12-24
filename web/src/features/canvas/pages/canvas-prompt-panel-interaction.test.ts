@@ -46,6 +46,16 @@ test("@引用面板定位在光标右上侧", () => {
     assert.ok(promptPanelSource.includes("onQueryChange={(value) =>"), "@引用面板搜索关键词未同步");
 });
 
+test("@引用面板默认高亮首项并支持键盘上下导航与滚动定位", () => {
+    assert.ok(promptPanelSource.includes("const orderedMentionCandidates = useMemo(() => groupMentionCandidates(filteredMentionCandidates).flatItems"), "未按展示分组顺序对齐键盘导航候选项");
+    assert.ok(promptPanelSource.includes("const activeMentionIndex = Math.min(mentionHighlightedIndex, Math.max(0, orderedMentionCandidates.length - 1))"), "未钳制当前高亮索引");
+    assert.ok(promptPanelSource.includes("const reference = orderedMentionCandidates[activeMentionIndex]"), "回车确认未按当前展示顺序和钳制索引选择资产");
+    assert.ok(promptPanelSource.includes("style={{ background: highlighted ? theme.toolbar.itemHover : \"transparent\", color: theme.node.text }}"), "高亮项背景与面板同色（theme.node.fill === theme.node.panel），导致视觉上看不到默认选中");
+    assert.ok(promptPanelSource.includes("aria-selected={highlighted}"), "选项 aria-selected 未反映当前高亮状态");
+    assert.ok(promptPanelSource.includes("scrollIntoView({ block: \"nearest\" })"), "键盘上下切换时未自动滚动到高亮项");
+    assert.ok(promptPanelSource.includes("if (!mentionMenuOpen || event.nativeEvent.isComposing) return false;"), "输入法组合态下未跳过@菜单按键拦截");
+});
+
 test("节点@引用选择建立画布连线且避免重复连接", () => {
     assert.ok(canvasPageSource.includes("connectMentionReference"), "画布未提供@引用连线处理");
     assert.ok(canvasPageSource.includes("normalizeCanvasConnection(sourceNodeId, targetNodeId"), "@引用未复用画布连线规范化逻辑");
