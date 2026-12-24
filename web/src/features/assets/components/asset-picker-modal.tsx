@@ -2,7 +2,7 @@
 import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { App, Button, Empty, Input, Modal, Pagination, Segmented, Select, Spin, Tag } from "antd";
 import { BookImage, Box, Flame, FolderHeart, LoaderCircle, Mountain, PersonStanding, Search, Shirt, Sparkles, Users, type LucideIcon } from "lucide-react";
@@ -48,6 +48,8 @@ type AssetPickerModalProps = {
     onInsert: (payload: InsertAssetPayload) => void;
     onClose: () => void;
     defaultTab?: string;
+    /** 仅允许选择图片类资产（隐藏我的资产中的非图片筛选并过滤掉文本/视频/音频）。 */
+    imageOnly?: boolean;
 };
 
 type MyAssetLibrarySource = `library:${AssetLibrary}`;
@@ -79,14 +81,14 @@ const createKindOptions = (translator: typeof translate = translate): Array<{ la
     { get label() { return translator("assets.audio"); }, value: "audio" },
 ];
 
-export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetPickerModalProps) {
+export function AssetPickerModal({ open, onInsert, onClose, defaultTab, imageOnly = false }: AssetPickerModalProps) {
     const translate = useTranslation();
     const { message } = App.useApp();
     const assets = useAssetStore((state) => state.assets);
 
     const [source, setSource] = useState<PickerSource>(() => readInitialSource(defaultTab));
     const [keyword, setKeyword] = useState("");
-    const [kind, setKind] = useState<AssetKind | "all">(readInitialKind(defaultTab));
+    const [kind, setKind] = useState<AssetKind | "all">(() => (imageOnly ? "image" : readInitialKind(defaultTab)));
     const [page, setPage] = useState(1);
 
     const [refKeyword, setRefKeyword] = useState("");
@@ -99,16 +101,19 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
     const [hotOnly, setHotOnly] = useState(false);
     const [refPage, setRefPage] = useState(1);
     const [preparingId, setPreparingId] = useState<string | null>(null);
+    const sessionTokenRef = useRef(0);
 
-    /* 打开选择器时确保用户资产与设定分组已水合，并在指定默认页签时切换过去。 */
+    /* 打开选择器时确保用户资产与设定分组已水合，并在指定默认页签时切换过去；关闭时使在途异步请求失效。 */
     useEffect(() => {
+        sessionTokenRef.current += 1;
+        setPreparingId(null);
         if (!open) return;
         void useAssetStore.getState().hydrateAssets();
+        setKind(imageOnly ? "image" : readInitialKind(defaultTab));
         if (!defaultTab) return;
         setSource(readInitialSource(defaultTab));
-        setKind(readInitialKind(defaultTab));
         setPage(1);
-    }, [defaultTab, open]);
+    }, [defaultTab, imageOnly, open]);
 
     /* 参考图库关键词防抖 */
     useEffect(() => {
@@ -124,9 +129,10 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
         : undefined;
     const isMyAssetSource = source === "my-assets" || Boolean(activeMyAssetLibrary);
 
+    const effectiveKind: AssetKind | "all" = imageOnly ? "image" : activeMyAssetLibrary ? "all" : kind;
     const filteredAssets = useMemo(
-        () => queryAssets(assets, { keyword, kind: activeMyAssetLibrary ? "all" : kind, library: activeMyAssetLibrary }),
-        [activeMyAssetLibrary, assets, keyword, kind, translate.locale],
+        () => queryAssets(assets, { keyword, kind: effectiveKind, library: activeMyAssetLibrary }),
+        [activeMyAssetLibrary, assets, effectiveKind, keyword, translate.locale],
     );
     const result = useMemo(() => paginateAssets(filteredAssets, page, MY_ASSET_PAGE_SIZE), [filteredAssets, page, translate.locale]);
 
@@ -167,6 +173,8 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
     };
 
     const switchSource = (nextSource: PickerSource) => {
+        sessionTokenRef.current += 1;
+        setPreparingId(null);
         setSource(nextSource);
         setPage(1);
         setRefKeyword("");
@@ -182,9 +190,11 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
 
     const chooseReferenceItem = async (item: ReferenceGalleryItem) => {
         if (preparingId) return;
+        const requestToken = sessionTokenRef.current;
         setPreparingId(item.id);
         try {
             const uploaded = await resolveReferenceImageForInsert(item, { useDepth });
+            if (sessionTokenRef.current !== requestToken) return;
             onInsert({
                 kind: "image",
                 dataUrl: uploaded.url,
@@ -194,9 +204,12 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
                 objectStorage: uploaded.objectStorage,
             });
         } catch {
+            if (sessionTokenRef.current !== requestToken) return;
             message.error(translate("assets.failedToPrepareReferenceImage"));
         } finally {
-            setPreparingId(null);
+            if (sessionTokenRef.current === requestToken) {
+                setPreparingId(null);
+            }
         }
     };
 
@@ -296,7 +309,7 @@ export function AssetPickerModal({ open, onInsert, onClose, defaultTab }: AssetP
                                     className="sm:max-w-sm"
                                     onChange={(event) => changeMyAssetsQuery({ keyword: event.target.value })}
                                 />
-                                {!activeMyAssetLibrary ? (
+                                {!activeMyAssetLibrary && !imageOnly ? (
                                     <Segmented
                                         options={createKindOptions(translate)}
                                         value={kind}

@@ -2,13 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import { App, Button, Checkbox, Input, InputNumber, Select, Tag, Tooltip } from "antd";
-import { AtSign, Loader2, Maximize2, Play, Plus, Save, Sparkles, Square, Trash2, Video } from "lucide-react";
+import { AtSign, Loader2, Maximize2, Play, Save, Sparkles, Square, Trash2, Video } from "lucide-react";
 
 import { readComicDramaMediaUrl } from "@/services/api/comic-drama";
 import { readPromptBody, syncSubtitleInPromptBody } from "../lib/prompt-references";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaAssetType, ComicDramaMediaResult, ComicDramaPromptVersion, ComicDramaShot } from "../types";
 import { FinalPromptPreviewModal } from "./final-prompt-preview-modal";
+import { ShotAssetAddButton } from "./shot-asset-add-button";
 
 export type ShotAssetVersionMeta = {
     assetId: string;
@@ -48,6 +49,8 @@ type UnifiedShotInspectorProps = {
     onStopVideo?: (media: ComicDramaMediaResult) => void;
     onGenerateShotAssets: (shot: ComicDramaShot, assetType?: ComicDramaAssetType, onlyMissing?: boolean) => void;
     onAddShotAsset: (shot: ComicDramaShot, assetType: ComicDramaAssetType) => void;
+    onPickShotAssetFromLibrary: (shot: ComicDramaShot, assetType: ComicDramaAssetType) => void;
+    linkingAssetKey?: string | null;
     onDeleteShot: (shot: ComicDramaShot) => void;
 };
 
@@ -67,6 +70,8 @@ export function UnifiedShotInspector({
     onStopVideo,
     onGenerateShotAssets,
     onAddShotAsset,
+    onPickShotAssetFromLibrary,
+    linkingAssetKey = null,
     onDeleteShot,
 }: UnifiedShotInspectorProps) {
     const { message } = App.useApp();
@@ -410,16 +415,14 @@ export function UnifiedShotInspector({
                                                 </button>
                                             );
                                         })}
-                                        <Tooltip title={`添加${group.label}资产并上传图片`}>
-                                            <button
-                                                type="button"
-                                                onClick={() => onAddShotAsset(shot, group.type)}
-                                                aria-label={`添加${group.label}资产`}
-                                                className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-md border border-dashed border-[var(--studio-line-strong)] bg-[var(--studio-surface-raised)] text-[var(--studio-muted)]! transition-colors hover:border-[var(--studio-action)] hover:text-[var(--studio-ink)]!"
-                                            >
-                                                <Plus className="size-4" />
-                                            </button>
-                                        </Tooltip>
+                                        <ShotAssetAddButton
+                                            assetType={group.type}
+                                            size="md"
+                                            loading={linkingAssetKey === `${shot.id}:${group.type}`}
+                                            disabled={Boolean(linkingAssetKey)}
+                                            onPickFromLibrary={() => onPickShotAssetFromLibrary(shot, group.type)}
+                                            onCreateAndUpload={() => onAddShotAsset(shot, group.type)}
+                                        />
                                     </div>
                                 </div>
                             );

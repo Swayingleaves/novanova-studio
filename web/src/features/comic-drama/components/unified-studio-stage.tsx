@@ -73,12 +73,19 @@ import {
     type AssetImageLastUsedSettings,
     type ShotGenerationLastUsedSettings,
 } from "../lib/shot-generation-last-used-settings";
+import { AssetPickerModal, type InsertAssetPayload } from "@/features/assets/components/asset-picker-modal";
 import { countShotReferenceImages, readAssetVersionReferenceImageUrl } from "../lib/shot-reference-images";
+import {
+    COMIC_DRAMA_ASSET_TYPE_LABELS,
+    defaultPickerTabForAssetType,
+    linkLibraryAssetToShot,
+} from "../lib/link-library-asset";
 import { readPromptBody } from "../lib/prompt-references";
 import { AssetFormDrawer } from "./asset-form-drawer";
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
 import { ComicDramaAgentPanel } from "./comic-drama-agent-panel";
 import { FinalPromptPreviewModal } from "./final-prompt-preview-modal";
+import { ShotAssetAddButton } from "./shot-asset-add-button";
 import { ShotDeleteImpactModal } from "./shot-delete-impact-modal";
 import { ShotDraftModal } from "./shot-draft-modal";
 import { ShotGenerationModal } from "./shot-generation-modal";
@@ -301,7 +308,39 @@ export function UnifiedStudioStage({
     }, [workspace?.promptVersions]);
 
     const [createAssetTarget, setCreateAssetTarget] = useState<{ shot: ComicDramaShot; assetType: ComicDramaAssetType } | null>(null);
+    const [assetPickerTarget, setAssetPickerTarget] = useState<{ shot: ComicDramaShot; assetType: ComicDramaAssetType } | null>(null);
+    const [linkingAssetKey, setLinkingAssetKey] = useState<string | null>(null);
+    const linkingAssetRef = useRef(false);
     const [uploadedAssetImageMap, setUploadedAssetImageMap] = useState<Map<string, string>>(() => new Map());
+
+    const handlePickLibraryAsset = async (payload: InsertAssetPayload) => {
+        const target = assetPickerTarget;
+        if (!target || linkingAssetRef.current || linkingAssetKey) return;
+        linkingAssetRef.current = true;
+        setAssetPickerTarget(null);
+        const key = `${target.shot.id}:${target.assetType}`;
+        setLinkingAssetKey(key);
+        const typeLabel = COMIC_DRAMA_ASSET_TYPE_LABELS[target.assetType];
+        try {
+            const result = await linkLibraryAssetToShot({
+                shot: target.shot,
+                assetType: target.assetType,
+                payload,
+            });
+            if (result.status === "alreadyLinked") {
+                message.info(`${typeLabel}资产「${result.asset.name}」已关联到镜头 #${result.shotNumber}`);
+            } else if (result.status === "reused") {
+                message.success(`已复用项目中的${typeLabel}资产「${result.asset.name}」并关联到镜头 #${result.shotNumber}`);
+            } else {
+                message.success(`已从资产库添加${typeLabel}资产「${result.asset.name}」并关联到镜头 #${result.shotNumber}`);
+            }
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "关联资产库资产失败");
+        } finally {
+            linkingAssetRef.current = false;
+            setLinkingAssetKey(null);
+        }
+    };
 
     const assetImageByVersionId = useMemo(() => {
         const map = new Map<string, string>();
@@ -1354,19 +1393,14 @@ export function UnifiedStudioStage({
                                         </button>
                                     );
                                 })}
-                                <Tooltip title={`添加${group.label}资产并上传图片`}>
-                                    <button
-                                        type="button"
-                                        onClick={(e) => {
-                                            e.stopPropagation();
-                                            setCreateAssetTarget({ shot, assetType: group.type });
-                                        }}
-                                        aria-label={`添加${group.label}资产`}
-                                        className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded border border-dashed border-[var(--studio-line-strong)] bg-[var(--studio-surface-raised)] text-[var(--studio-muted)]! transition-colors hover:border-[var(--studio-action)] hover:text-[var(--studio-ink)]!"
-                                    >
-                                        <Plus className="size-3.5" />
-                                    </button>
-                                </Tooltip>
+                                <ShotAssetAddButton
+                                    assetType={group.type}
+                                    size="sm"
+                                    loading={linkingAssetKey === loadingKey}
+                                    disabled={Boolean(linkingAssetKey)}
+                                    onPickFromLibrary={() => setAssetPickerTarget({ shot, assetType: group.type })}
+                                    onCreateAndUpload={() => setCreateAssetTarget({ shot, assetType: group.type })}
+                                />
                                 {groupIds.length > 0 ? (
                                     <button
                                         type="button"
@@ -1993,6 +2027,8 @@ export function UnifiedStudioStage({
                                 onStopVideo={(item) => void handleStopMedia(item)}
                                 onGenerateShotAssets={(shot, assetType, onlyMissing = true) => void openAssetBatchForShots([shot], onlyMissing, assetType)}
                                 onAddShotAsset={(shot, assetType) => setCreateAssetTarget({ shot, assetType })}
+                                onPickShotAssetFromLibrary={(shot, assetType) => setAssetPickerTarget({ shot, assetType })}
+                                linkingAssetKey={linkingAssetKey}
                                 onDeleteShot={setDeleteTargetShot}
                             />
                         </div>
@@ -2097,6 +2133,8 @@ export function UnifiedStudioStage({
                                     onStopVideo={(item) => void handleStopMedia(item)}
                                     onGenerateShotAssets={(shot, assetType, onlyMissing = true) => void openAssetBatchForShots([shot], onlyMissing, assetType)}
                                     onAddShotAsset={(shot, assetType) => setCreateAssetTarget({ shot, assetType })}
+                                    onPickShotAssetFromLibrary={(shot, assetType) => setAssetPickerTarget({ shot, assetType })}
+                                    linkingAssetKey={linkingAssetKey}
                                     onDeleteShot={setDeleteTargetShot}
                                 />
                             </div>
@@ -2212,6 +2250,13 @@ export function UnifiedStudioStage({
                 defaultAssetType={createAssetTarget?.assetType || "character"}
                 targetShot={createAssetTarget?.shot || null}
                 onClose={() => setCreateAssetTarget(null)}
+            />
+            <AssetPickerModal
+                open={Boolean(assetPickerTarget)}
+                defaultTab={defaultPickerTabForAssetType(assetPickerTarget?.assetType || "character")}
+                imageOnly
+                onInsert={(payload) => void handlePickLibraryAsset(payload)}
+                onClose={() => setAssetPickerTarget(null)}
             />
             <Modal
                 title={

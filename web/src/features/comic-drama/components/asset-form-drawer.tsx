@@ -2,11 +2,17 @@
 
 import { useEffect, useRef, useState } from "react";
 import { App, Button, Drawer, Form, Input, Select, Spin } from "antd";
-import { ImagePlus, Trash2, Upload } from "lucide-react";
+import { FolderOpen, ImagePlus, Trash2, Upload } from "lucide-react";
 
+import { AssetPickerModal, type InsertAssetPayload } from "@/features/assets/components/asset-picker-modal";
 import { useTranslation } from "@/features/locale/use-translation";
 import { listComicDramaAssetVersions } from "@/services/api/comic-drama";
 import { uploadServerMedia } from "@/services/api/server";
+import {
+    buildLibraryAssetDescription,
+    COMIC_DRAMA_ASSET_TYPE_LABELS,
+    defaultPickerTabForAssetType,
+} from "../lib/link-library-asset";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type {
     ComicDramaAsset,
@@ -38,11 +44,7 @@ type AssetFormDrawerProps = {
     onSaved?: () => void;
 };
 
-const ASSET_TYPE_LABELS: Record<ComicDramaAssetType, string> = {
-    character: "人物",
-    scene: "场景",
-    prop: "道具",
-};
+const ASSET_TYPE_LABELS = COMIC_DRAMA_ASSET_TYPE_LABELS;
 
 function newVersionId(): string {
     return `ver_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -91,12 +93,14 @@ export function AssetFormDrawer({
     const [imageTouched, setImageTouched] = useState(false);
     const [uploading, setUploading] = useState(false);
     const [saving, setSaving] = useState(false);
+    const [assetPickerOpen, setAssetPickerOpen] = useState(false);
 
     useEffect(() => {
         if (!open) return;
         setImageTouched(false);
         setUploadedImage(null);
         setInitialVersion(null);
+        setAssetPickerOpen(false);
         if (editingAsset) {
             const voiceDesc = typeof editingAsset.voicePreference?.voiceDescription === "string"
                 ? editingAsset.voicePreference.voiceDescription
@@ -175,6 +179,32 @@ export function AssetFormDrawer({
         } finally {
             setUploading(false);
         }
+    };
+
+    const handlePickFromLibrary = (payload: InsertAssetPayload) => {
+        setAssetPickerOpen(false);
+        if (payload.kind !== "image") {
+            message.warning("仅支持选择图片类资产");
+            return;
+        }
+        setUploadedImage({
+            id: `ref_${Date.now()}`,
+            storageKey: payload.storageKey || "",
+            url: payload.dataUrl,
+            mimeType: payload.mimeType || "image/png",
+            name: payload.title || "",
+        });
+        setImageTouched(true);
+        const currentName = String(form.getFieldValue("name") || "").trim();
+        if (!currentName && payload.title?.trim()) {
+            form.setFieldValue("name", payload.title.trim().slice(0, 40));
+        }
+        const currentDescription = String(form.getFieldValue("description") || "").trim();
+        if (!currentDescription) {
+            const desc = buildLibraryAssetDescription(payload);
+            if (desc) form.setFieldValue("description", desc);
+        }
+        message.success("已从资产库选取图片");
     };
 
     const handleSave = async () => {
@@ -343,10 +373,10 @@ export function AssetFormDrawer({
                     <Input placeholder={translate("comicDrama.forExampleAWanderingSwordsmanAnInnLobbyAWooden")} />
                 </Form.Item>
 
-                {/* 上传资产参考图 */}
+                {/* 上传或从资产库选择参考图 */}
                 <div className="mb-5">
                     <label className="mb-1.5 block text-sm text-[var(--studio-ink)]">
-                        资产图片（可选，支持本地上传）
+                        资产图片（可选，支持本地上传或从资产库选择）
                     </label>
                     <input
                         ref={fileInputRef}
@@ -373,14 +403,22 @@ export function AssetFormDrawer({
                                 <div className="text-[11px] text-[var(--studio-muted)]">
                                     保存后将自动作为该资产的默认参考图，用于镜头关联展示与视频生成参考。
                                 </div>
-                                <div className="flex items-center gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <Button
+                                        size="small"
+                                        icon={<FolderOpen className="size-3.5" />}
+                                        disabled={uploading}
+                                        onClick={() => setAssetPickerOpen(true)}
+                                    >
+                                        从资产库选择
+                                    </Button>
                                     <Button
                                         size="small"
                                         icon={<Upload className="size-3.5" />}
                                         loading={uploading}
                                         onClick={() => fileInputRef.current?.click()}
                                     >
-                                        更换图片
+                                        本地替换
                                     </Button>
                                     <Button
                                         size="small"
@@ -397,24 +435,40 @@ export function AssetFormDrawer({
                             </div>
                         </div>
                     ) : (
-                        <button
-                            type="button"
-                            disabled={uploading}
-                            onClick={() => fileInputRef.current?.click()}
-                            className="flex w-full cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--studio-line-strong)] bg-[var(--studio-page)] px-4 py-6 text-center transition-colors hover:border-[var(--studio-action)] hover:bg-[var(--studio-surface-hover)]"
-                        >
-                            {uploading ? (
-                                <Spin size="small" />
-                            ) : (
-                                <ImagePlus className="size-6 text-[var(--studio-muted)]" />
-                            )}
-                            <span className="text-xs! font-medium text-[var(--studio-ink)]!">
-                                {uploading ? "正在上传图片…" : "点击上传本地资产图"}
-                            </span>
-                            <span className="text-[11px]! text-[var(--studio-muted)]!">
-                                支持 PNG / JPG / WebP，单张不超过 20MB；上传后可直接作为该资产的参考图
-                            </span>
-                        </button>
+                        <div className="flex flex-col gap-2 rounded-xl border border-dashed border-[var(--studio-line-strong)] bg-[var(--studio-page)] px-4 py-5 text-center">
+                            <div className="flex flex-col items-center gap-1.5">
+                                {uploading ? (
+                                    <Spin size="small" />
+                                ) : (
+                                    <ImagePlus className="size-6 text-[var(--studio-muted)]" />
+                                )}
+                                <span className="text-xs font-medium text-[var(--studio-ink)]">
+                                    {uploading ? "正在上传图片…" : "添加资产参考图"}
+                                </span>
+                                <span className="text-[11px] text-[var(--studio-muted)]">
+                                    支持从全局资产库选取，或上传本地 PNG / JPG / WebP（单张不超过 20MB）
+                                </span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                                <Button
+                                    size="small"
+                                    type="primary"
+                                    icon={<FolderOpen className="size-3.5" />}
+                                    disabled={uploading}
+                                    onClick={() => setAssetPickerOpen(true)}
+                                >
+                                    从资产库选择
+                                </Button>
+                                <Button
+                                    size="small"
+                                    icon={<Upload className="size-3.5" />}
+                                    loading={uploading}
+                                    onClick={() => fileInputRef.current?.click()}
+                                >
+                                    上传本地图片
+                                </Button>
+                            </div>
+                        </div>
                     )}
                 </div>
 
@@ -450,6 +504,13 @@ export function AssetFormDrawer({
                     />
                 </Form.Item>
             </Form>
+            <AssetPickerModal
+                open={assetPickerOpen}
+                defaultTab={defaultPickerTabForAssetType(assetType || defaultAssetType)}
+                imageOnly
+                onInsert={handlePickFromLibrary}
+                onClose={() => setAssetPickerOpen(false)}
+            />
         </Drawer>
     );
 }
