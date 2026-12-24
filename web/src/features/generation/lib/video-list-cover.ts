@@ -1,8 +1,9 @@
 import localforage from "localforage";
 
+import { captureVideoFirstFrameJpeg } from "@/features/media/browser-media";
 import { fitThumbnailSize } from "@/features/generation/lib/image-list-thumbnail";
+import { batchGetServerVideoCoverAccess, downloadServerMedia, saveServerVideoCover } from "@/services/api/server";
 import { teamStorageKey } from "@/features/team/stores/use-team-store";
-import { batchGetServerVideoCoverAccess } from "@/services/api/server";
 
 const coverStore = localforage.createInstance({
     name: "novanova-studio",
@@ -16,7 +17,9 @@ type PendingCover = { storageKey: string; resolve: (source: VideoCoverSource | n
 
 const pending: PendingCover[] = [];
 const inflight = new Map<string, Promise<VideoCoverSource | null>>();
+const coverCreationInflight = new Map<string, Promise<VideoCoverSource | null>>();
 let scheduled = false;
+export const VIDEO_LIST_COVER_READY_EVENT = "novanova-video-list-cover-ready";
 
 /**
  * 读取视频封面。本地已有时不再访问对象存储；没有封面的历史视频返回空。
@@ -73,6 +76,61 @@ export function loadRemoteVideoCover(cacheKey: string, url: string): Promise<Vid
     inflight.set(key, task);
     void task.finally(() => {
         if (inflight.get(key) === task) inflight.delete(key);
+    });
+    return task;
+}
+
+/**
+ * 在浏览器中截取已生成视频的首帧并保存为可复用封面。
+ *
+ * @param storageKey 已保存视频的媒体存储键
+ * @return Promise<VideoCoverSource | null> 已保存的封面来源，无法解码时为空
+ */
+export function createAndSaveVideoListCover(storageKey: string): Promise<VideoCoverSource | null> {
+    const key = storageKey.trim();
+    if (!key) return Promise.resolve(null);
+    const current = coverCreationInflight.get(key);
+    if (current) return current;
+    const task = (async () => {
+        const serverCovers = await batchGetServerVideoCoverAccess([key]);
+        const existingCoverUrl = serverCovers.items.find((item) => item.storageKey === key)?.url.trim();
+        if (existingCoverUrl) {
+            const response = await fetch(existingCoverUrl);
+            if (!response.ok) throw new Error("读取视频封面失败");
+            const blob = await shrinkCover(await response.blob());
+            if (!blob?.size) throw new Error("视频封面内容为空");
+            await coverStore.setItem(teamStorageKey(key), blob).catch(() => undefined);
+            return { blob, url: existingCoverUrl };
+        }
+        const video = await downloadServerMedia(key);
+        if (!video?.size) return null;
+        const cover = await captureVideoFirstFrameJpeg(video);
+        if (!cover) return null;
+        let savedBlob = cover.blob;
+        let savedUrl: string | undefined;
+        const saved = await saveServerVideoCover(key, cover.blob);
+        if (!saved) {
+            const latestCovers = await batchGetServerVideoCoverAccess([key]);
+            const latestCoverUrl = latestCovers.items.find((item) => item.storageKey === key)?.url.trim();
+            if (!latestCoverUrl) throw new Error("视频封面已由其他请求保存，但服务端没有返回封面地址");
+            const response = await fetch(latestCoverUrl);
+            if (!response.ok) throw new Error("读取已保存的视频封面失败");
+            const blob = await shrinkCover(await response.blob());
+            if (!blob?.size) throw new Error("已保存的视频封面内容为空");
+            savedBlob = blob;
+            savedUrl = latestCoverUrl;
+        }
+        await coverStore.setItem(teamStorageKey(key), savedBlob).catch(() => undefined);
+        const source = { blob: savedBlob, url: savedUrl };
+        window.dispatchEvent(new CustomEvent(VIDEO_LIST_COVER_READY_EVENT, { detail: { storageKey: key } }));
+        return source;
+    })().catch((error) => {
+        console.error("浏览器生成视频封面失败", error);
+        return null;
+    });
+    coverCreationInflight.set(key, task);
+    void task.finally(() => {
+        if (coverCreationInflight.get(key) === task) coverCreationInflight.delete(key);
     });
     return task;
 }

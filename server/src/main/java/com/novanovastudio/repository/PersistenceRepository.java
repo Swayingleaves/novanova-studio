@@ -1322,6 +1322,35 @@ public class PersistenceRepository {
     }
 
     /**
+     * 为原对象未变更且尚无封面的视频写入封面对象键。
+     *
+     * @param userId Long 视频所属用户
+     * @param storageKey String 视频媒体存储键
+     * @param storageId String 视频和封面使用的对象存储配置标识
+     * @param videoObjectKey String 取帧所用视频的对象键
+     * @param coverObjectKey String 封面对象存储键
+     * @return Mono<Long> 更新的媒体记录数
+     */
+    public Mono<Long> saveVideoCoverObjectKey(Long userId, String storageKey, String storageId, String videoObjectKey, String coverObjectKey) {
+        return databaseClient.sql("""
+                UPDATE media_files
+                SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{coverObjectKey}', to_jsonb(CAST(:coverObjectKey AS text)), true),
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE team_id = current_team_id() AND user_id = :userId AND storage_key = :storageKey
+                  AND kind = 'video' AND status = 1
+                  AND object_storage_config_id = :storageId AND object_storage_key = :videoObjectKey
+                  AND COALESCE(BTRIM(metadata->>'coverObjectKey'), '') = ''
+                """)
+                .bind("userId", userId)
+                .bind("storageKey", storageKey)
+                .bind("storageId", storageId)
+                .bind("videoObjectKey", videoObjectKey)
+                .bind("coverObjectKey", coverObjectKey)
+                .fetch()
+                .rowsUpdated();
+    }
+
+    /**
      * 批量查询当前用户的媒体元数据。
      *
      * @param userId Long 用户ID

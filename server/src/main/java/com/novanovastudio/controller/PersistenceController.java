@@ -493,6 +493,19 @@ public class PersistenceController {
     }
 
     /**
+     * 保存浏览器截取的视频封面。
+     *
+     * @param storageKey String 视频媒体存储键
+     * @param file Mono<FilePart> 浏览器截取的封面 JPEG
+     * @return Mono<ApiResponse<Boolean>> 本次是否写入新封面
+     */
+    @PostMapping(value = "/media/saveVideoCover", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Mono<ApiResponse<Boolean>> saveVideoCover(@RequestPart("storageKey") String storageKey,
+                                                     @RequestPart("file") Mono<FilePart> file) {
+        return file.flatMap(part -> persistenceService.saveVideoCover(storageKey, part)).map(ApiResponse::ok);
+    }
+
+    /**
      * 下载当前用户的媒体文件。
      *
      * @param request MediaInfoRequest 媒体存储键请求

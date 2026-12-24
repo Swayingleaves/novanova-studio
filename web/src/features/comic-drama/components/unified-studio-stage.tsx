@@ -77,7 +77,6 @@ import { AssetPickerModal, type InsertAssetPayload } from "@/features/assets/com
 import { countShotReferenceImages, readAssetVersionReferenceImageUrl } from "../lib/shot-reference-images";
 import {
     COMIC_DRAMA_ASSET_TYPE_LABELS,
-    defaultPickerTabForAssetType,
     linkLibraryAssetToShot,
 } from "../lib/link-library-asset";
 import { readPromptBody } from "../lib/prompt-references";
@@ -2253,7 +2252,7 @@ export function UnifiedStudioStage({
             />
             <AssetPickerModal
                 open={Boolean(assetPickerTarget)}
-                defaultTab={defaultPickerTabForAssetType(assetPickerTarget?.assetType || "character")}
+                defaultTab="my-assets"
                 imageOnly
                 onInsert={(payload) => void handlePickLibraryAsset(payload)}
                 onClose={() => setAssetPickerTarget(null)}

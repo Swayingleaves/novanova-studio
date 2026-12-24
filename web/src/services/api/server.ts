@@ -1835,6 +1835,14 @@ export function batchGetServerVideoCoverAccess(storageKeys: string[]) {
     return serverPost<{ items: ServerMediaAccessItem[] }>("/media/batchVideoCoverAccess", { storageKeys });
 }
 
+/** 关联浏览器截取并上传的视频封面。 */
+export function saveServerVideoCover(videoStorageKey: string, file: Blob) {
+    const formData = new FormData();
+    formData.set("storageKey", videoStorageKey);
+    formData.set("file", file, "video-cover.jpg");
+    return serverFetch<boolean>("/media/saveVideoCover", { method: "POST", body: formData });
+}
+
 export async function downloadServerMedia(storageKey: string) {
     const response = await requestServer("/media/downloadMedia", {
         method: "POST",

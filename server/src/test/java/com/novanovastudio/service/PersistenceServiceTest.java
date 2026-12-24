@@ -123,6 +123,24 @@ class PersistenceServiceTest {
         org.mockito.Mockito.lenient().when(modelTaskExecutionDispatcher.refresh(org.mockito.ArgumentMatchers.anyString())).thenReturn(Mono.empty());
     }
 
+    /** 视频已经关联封面时重复请求应复用旧封面，不能再上传对象。 */
+    @Test
+    void shouldKeepExistingVideoCoverWhenSavingAgain() {
+        PersistenceRecords.MediaFileRecord video = new PersistenceRecords.MediaFileRecord();
+        video.setStorageKey("video:1");
+        video.setKind("video");
+        video.setObjectStorageConfigId("storage-1");
+        video.setObjectStorageKey("object-video-1");
+        video.setMetadata("{\"coverObjectKey\":\"object-cover-existing\"}");
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(1L));
+        when(repository.getMedia(1L, "video:1")).thenReturn(Mono.just(video));
+
+        Boolean saved = service.saveVideoCover("video:1", null).block();
+
+        Assertions.assertFalse(saved);
+        verify(repository, org.mockito.Mockito.never()).getPlatformObjectStorage(org.mockito.ArgumentMatchers.anyString());
+    }
+
     /**
      * 团队默认模型保存后重新查询应保留选择，模拟页面切换和再次进入。
      * @param modelType 图片、视频或文本模型类型

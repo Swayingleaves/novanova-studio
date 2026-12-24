@@ -14,13 +14,6 @@ export const COMIC_DRAMA_ASSET_TYPE_LABELS: Record<ComicDramaAssetType, string> 
     prop: "道具",
 };
 
-/** 漫剧资产类别对应的全局资产库默认页签。 */
-export function defaultPickerTabForAssetType(assetType: ComicDramaAssetType): string {
-    if (assetType === "scene") return "library:scene";
-    if (assetType === "prop") return "library:item";
-    return "library:character";
-}
-
 /** 计算短指纹，避免将整段 base64 data URL 写入 JSONB 去重键。 */
 function fingerprintDataUrl(dataUrl: string): string {
     let hash = 2166136261;

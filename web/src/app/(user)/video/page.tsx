@@ -31,6 +31,7 @@ import { RecentReferenceAssetPicker } from "@/features/generation/components/rec
 import { ImageSettingsPanel } from "@/features/generation/components/image-settings-panel";
 import { MEDIA_FALLBACK_IMAGE, MediaPreview, useMediaFallback } from "@/features/generation/components/media-fallback";
 import { useVideoListCover, VideoListCover } from "@/features/generation/components/video-list-cover";
+import { createAndSaveVideoListCover } from "@/features/generation/lib/video-list-cover";
 import { sizeFromAspectRatio, VideoSettingsPanel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@/features/generation/components/video-settings-panel";
 import { videoAudioParameter } from "@/features/generation/lib/video-audio";
 import type { CreationComposerAction, CreationConversationItem, CreationReferenceChip, CreationStyleOption, CreationThreadRound, CreationThreadSection } from "@/features/generation/components/creation-workspace-types";
@@ -3805,10 +3806,17 @@ function ResultCard({
     const [isDownloading, setIsDownloading] = useState(false);
     const copyText = useCopyText();
     const cover = useVideoListCover(video.storageKey);
+    const coverCreationAttempted = useRef("");
     // 有存储键时通过接口换取当前临时地址，视频加载失败会再续签一次。
     const media = useMediaUrl({ storageKey: video.storageKey, url: video.url, objectStorage: video.objectStorage, kind: "media" });
     const displaySrc = media.url || video.url;
     const preview = useMediaFallback(displaySrc);
+    useEffect(() => {
+        const storageKey = video.storageKey.trim();
+        if (!storageKey || !cover.ready || cover.src || coverCreationAttempted.current === storageKey) return;
+        coverCreationAttempted.current = storageKey;
+        void createAndSaveVideoListCover(storageKey);
+    }, [cover.ready, cover.src, video.storageKey]);
     /** 地址失效时先续签一次，续签后仍未恢复则展示占位图。 */
     const handlePreviewError = () => {
         media.onError();

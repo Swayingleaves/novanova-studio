@@ -11,7 +11,6 @@ import { uploadServerMedia } from "@/services/api/server";
 import {
     buildLibraryAssetDescription,
     COMIC_DRAMA_ASSET_TYPE_LABELS,
-    defaultPickerTabForAssetType,
 } from "../lib/link-library-asset";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type {
@@ -506,7 +505,7 @@ export function AssetFormDrawer({
             </Form>
             <AssetPickerModal
                 open={assetPickerOpen}
-                defaultTab={defaultPickerTabForAssetType(assetType || defaultAssetType)}
+                defaultTab="my-assets"
                 imageOnly
                 onInsert={handlePickFromLibrary}
                 onClose={() => setAssetPickerOpen(false)}

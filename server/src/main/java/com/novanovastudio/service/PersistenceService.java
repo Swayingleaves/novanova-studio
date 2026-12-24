@@ -2797,6 +2797,49 @@ public class PersistenceService {
     }
 
     /**
+     * 保存浏览器截取的首帧封面，并将对象键写入原视频元数据。
+     *
+     * @param storageKey 视频媒体存储键
+     * @param file 浏览器生成的 JPEG 封面
+     * @return Mono<Boolean> 是否成功关联封面
+     */
+    public Mono<Boolean> saveVideoCover(String storageKey, FilePart file) {
+        String normalizedStorageKey = firstNonEmpty(storageKey);
+        if (!StringUtils.hasText(normalizedStorageKey)) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.mediaStorageKeyIsRequired")));
+        }
+        return currentUserProvider.currentUserId().flatMap(userId -> repository.getMedia(userId, normalizedStorageKey)
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "视频媒体不存在或无权访问")))
+                .flatMap(video -> {
+                    if (!"video".equals(normalizeMediaKind(video.getKind()))) {
+                        return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "待设置封面的媒体不是视频"));
+                    }
+                    if (!StringUtils.hasText(video.getObjectStorageConfigId()) || !StringUtils.hasText(video.getObjectStorageKey())) {
+                        return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "视频尚未转存对象存储，无法保存首帧封面"));
+                    }
+                    if (StringUtils.hasText(videoCoverObjectKey(video))) {
+                        return Mono.just(false);
+                    }
+                    return readFilePart(file).flatMap(bytes -> {
+                        if (bytes.length == 0 || bytes.length > 10L * 1024 * 1024) {
+                            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "视频封面大小必须在10MB以内"));
+                        }
+                        return getPlatformObjectStorageConfig(video.getObjectStorageConfigId()).flatMap(config -> {
+                            String coverObjectKey = buildObjectKey(config, "image", "video-cover-" + newId() + ".jpg", "image/jpeg");
+                            return putObject(config, coverObjectKey, bytes, "image/jpeg",
+                                            StorageFileService.describe(coverObjectKey, "image", "image/jpeg", "generated"))
+                                    .then(repository.saveVideoCoverObjectKey(userId, video.getStorageKey(), video.getObjectStorageConfigId(),
+                                            video.getObjectStorageKey(), coverObjectKey))
+                                    .flatMap(updated -> updated == 1
+                                            ? Mono.just(true)
+                                            : storageBillingService.requestObjectDeletion(config.id(), coverObjectKey).thenReturn(false));
+                        });
+                    });
+                })
+                .doOnSuccess(saved -> log.info("浏览器视频封面保存完成: userId={}, storageKey={}, saved={}", userId, normalizedStorageKey, saved)));
+    }
+
+    /**
      * 按存储键批量签发视频封面的临时读地址，不限定用户。
      * <p>
      * 供已经完成数据权限校验的服务端流程使用，例如积分任务记录按生成结果反查视频封面。
