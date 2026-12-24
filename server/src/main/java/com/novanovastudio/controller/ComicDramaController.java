@@ -517,8 +517,7 @@ public class ComicDramaController {
     private <T> Mono<ApiResponse<T>> execute(String action, ServerHttpRequest request, Object body, Mono<T> operation) {
         log.debug("{}请求: url={}, headers={}, request={}", action, request.getURI(), sanitizedHeaders(request), body);
         return operation.map(ApiResponse::ok)
-                .doOnNext(response -> log.debug("{}响应: response={}", action, response))
-                .doOnError(error -> log.error("{}失败: url={}, message={}", action, request.getURI(), error.getMessage(), error));
+                .doOnNext(response -> log.debug("{}响应: response={}", action, response));
     }
 
     /**

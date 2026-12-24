@@ -99,24 +99,30 @@ public class AiTaskEventPublisher {
      * @return 隔离事件流
      */
     private Flux<AiTaskDtos.AiTaskEvent> subscribeInTeam(String userId) {
-        // 为当前用户创建或复用本地事件流，并在订阅建立时先发一个ping事件。
-        UserEventSink sink = userSinks.computeIfAbsent(userId, ignored -> new UserEventSink(Sinks.many().multicast().directBestEffort(), new AtomicInteger()));
-        return Flux.concat(
-                Mono.just(new AiTaskDtos.AiTaskEvent("ping", null)),
-                sink.sink().asFlux()
-        )
-                .doOnSubscribe(subscription -> {
-                    int subscribers = sink.subscriberCount().incrementAndGet();
-                    log.info("订阅AI任务事件: userId={}, subscribers={}", userId, subscribers);
-                })
-                .doFinally(signalType -> {
-                    // 仅在最后一个订阅结束时回收当前用户的本地事件流，避免并发订阅互相影响。
-                    int subscribers = sink.subscriberCount().decrementAndGet();
-                    if (subscribers <= 0) {
-                        userSinks.computeIfPresent(userId, (ignored, currentSink) -> currentSink == sink ? null : currentSink);
+        // 原子完成事件流创建/复用与订阅计数，避免与最后一个订阅的回收逻辑竞态导致挂到孤立sink。
+        return Flux.defer(() -> {
+            UserEventSink sink = userSinks.compute(userId, (ignored, current) -> {
+                UserEventSink target = current != null ? current
+                        : new UserEventSink(Sinks.many().multicast().directBestEffort(), new AtomicInteger());
+                target.subscriberCount().incrementAndGet();
+                return target;
+            });
+            log.info("订阅AI任务事件: userId={}, subscribers={}", userId, sink.subscriberCount().get());
+            return Flux.concat(
+                    Mono.just(new AiTaskDtos.AiTaskEvent("ping", null)),
+                    sink.sink().asFlux()
+            ).doFinally(signalType -> {
+                // 在同一原子回调内递减并回收，仅当计数归零时移除当前实例。
+                userSinks.computeIfPresent(userId, (ignored, current) -> {
+                    if (current != sink) {
+                        return current;
                     }
+                    int subscribers = current.subscriberCount().decrementAndGet();
                     log.info("结束订阅AI任务事件: userId={}, signal={}, subscribers={}", userId, signalType, Math.max(subscribers, 0));
+                    return subscribers <= 0 ? null : current;
                 });
+            });
+        });
     }
 
     /**
@@ -147,19 +153,23 @@ public class AiTaskEventPublisher {
             return Flux.empty();
         }
         return Flux.defer(() -> {
-            UserEventSink sink = taskSinks.computeIfAbsent(taskId,
-                    ignored -> new UserEventSink(Sinks.many().multicast().directBestEffort(), new AtomicInteger()));
+            UserEventSink sink = taskSinks.compute(taskId, (ignored, current) -> {
+                UserEventSink target = current != null ? current
+                        : new UserEventSink(Sinks.many().multicast().directBestEffort(), new AtomicInteger());
+                target.subscriberCount().incrementAndGet();
+                return target;
+            });
             return Flux.concat(
                             Mono.just(new AiTaskDtos.AiTaskEvent("ping", null)),
                             sink.sink().asFlux())
-                    .doOnSubscribe(subscription -> sink.subscriberCount().incrementAndGet())
-                    .doFinally(signal -> {
-                        int subscribers = sink.subscriberCount().decrementAndGet();
-                        if (subscribers <= 0) {
-                            taskSinks.computeIfPresent(taskId, (ignored, currentSink) -> currentSink == sink ? null : currentSink);
+                    .doFinally(signal -> taskSinks.computeIfPresent(taskId, (ignored, current) -> {
+                        if (current != sink) {
+                            return current;
                         }
+                        int subscribers = current.subscriberCount().decrementAndGet();
                         log.debug("结束订阅AI任务事件: taskId={}, signal={}", taskId, signal);
-                    });
+                        return subscribers <= 0 ? null : current;
+                    }));
         });
     }
 

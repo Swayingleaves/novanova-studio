@@ -243,6 +243,7 @@ function withRefreshedMediaProgress(workspace: ComicDramaWorkspace, media: Comic
 }
 
 let timelineSavePromise: Promise<boolean> | null = null;
+let latestLoadProjectId: string | null = null;
 
 export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
     workspace: null,
@@ -268,27 +269,43 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
     timelineSaveError: "",
 
     loadWorkspace: async (projectId: string) => {
-        set({ loading: true, refreshing: false, error: "" });
+        const switchingProject = get().workspace?.projectId !== projectId;
+        latestLoadProjectId = projectId;
+        set({
+            ...(switchingProject ? {
+                workspace: null,
+                pendingTimelineTexts: {},
+                pendingTimelineTextReorderIds: [],
+                pendingTimelineVoices: {},
+                timelineSaveError: "",
+                pendingStage: null,
+                selectedEpisodeId: null,
+                selectedSceneId: null,
+                selectedShotId: null,
+                selectedAssetId: null,
+                focusAssetVersionId: null,
+                pendingGeneration: null,
+                agentEvents: [],
+            } : {}),
+            loading: true,
+            refreshing: false,
+            error: "",
+        });
         try {
             const workspace = await getComicDramaWorkspace(projectId);
-            const projectChanged = get().workspace?.projectId !== workspace.projectId;
+            if (latestLoadProjectId !== projectId) return;
             set({
                 workspace,
                 loading: false,
                 // 只有切换项目（含首次加载）才重新决定默认阶段。同一项目重复加载时无条件重置，
                 // 会把用户在加载期间选好的阶段顶掉 —— 表现为刚点开「待更新项」过一会儿又跳回镜头清单。
-                ...(projectChanged ? {
-                    pendingTimelineTexts: {},
-                    pendingTimelineTextReorderIds: [],
-                    pendingTimelineVoices: {},
-                    timelineSaveError: "",
+                ...(switchingProject ? {
                     activeStage: workspace.shots.length > 0 ? "shots" : workspace.readiness.ready ? "settings" : "readiness",
-                    pendingStage: null,
                     selectedEpisodeId: workspace.scriptProject.episodes[0]?.id || null,
-                    agentEvents: [],
                 } : {}),
             });
         } catch (requestError) {
+            if (latestLoadProjectId !== projectId) return;
             set({
                 loading: false,
                 error: requestError instanceof Error ? requestError.message : translate("comicDrama.couldNotLoadTheComicDramaWorkspace"),
@@ -703,27 +720,30 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
         set((state) => state.workspace ? { workspace: withRefreshedMediaProgress(state.workspace, media) } : state);
     },
 
-    reset: () => set({
-        workspace: null,
-        loading: false,
-        error: "",
-        refreshing: false,
-        activeStage: "readiness",
-        pendingStage: null,
-        activeDrawer: null,
-        fieldHighlight: null,
-        agentEvents: [],
-        agentFocusNonce: 0,
-        selectedShotId: null,
-        selectedAssetId: null,
-        focusAssetVersionId: null,
-        selectedEpisodeId: null,
-        selectedSceneId: null,
-        pendingGeneration: null,
-        pendingTimelineTexts: {},
-        pendingTimelineTextReorderIds: [],
-        pendingTimelineVoices: {},
-        timelineSaving: false,
-        timelineSaveError: "",
-    }),
+    reset: () => {
+        latestLoadProjectId = null;
+        set({
+            workspace: null,
+            loading: false,
+            error: "",
+            refreshing: false,
+            activeStage: "readiness",
+            pendingStage: null,
+            activeDrawer: null,
+            fieldHighlight: null,
+            agentEvents: [],
+            agentFocusNonce: 0,
+            selectedShotId: null,
+            selectedAssetId: null,
+            focusAssetVersionId: null,
+            selectedEpisodeId: null,
+            selectedSceneId: null,
+            pendingGeneration: null,
+            pendingTimelineTexts: {},
+            pendingTimelineTextReorderIds: [],
+            pendingTimelineVoices: {},
+            timelineSaving: false,
+            timelineSaveError: "",
+        });
+    },
 }));
