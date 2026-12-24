@@ -1705,6 +1705,10 @@ export function publishAdminNotification(id: number) {
     return serverPost(`/admin/notification/publish?id=${id}`, {});
 }
 
+export function deleteAdminNotification(id: number) {
+    return serverPost(`/admin/notification/delete?id=${id}`, {});
+}
+
 export function updateAdminNotification(input: {
     id: number;
     title?: string;

@@ -13,7 +13,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { cloneElement, forwardRef, useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { ArrowUp, BookOpenText, ChevronDown, Copy, FileText, Globe, Image as ImageIcon, Info, LoaderCircle, Maximize2, Plus, Search, SlidersHorizontal, Sparkles, Square, AudioLines, Video, X } from "lucide-react";
+import { ArrowUp, BookOpenText, ChevronDown, Copy, FileText, Globe, Image as ImageIcon, Info, Link2, LoaderCircle, Maximize2, Plus, Search, SlidersHorizontal, Sparkles, Square, AudioLines, Video, X } from "lucide-react";
 import { App, Button, Modal, Select, Slider, Tooltip } from "antd";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
@@ -42,6 +42,7 @@ import type { CanvasGenerationMode, CanvasNode, CanvasNodeKind } from "../types"
 import type { CanvasSettingGraphSkillSnapshot } from "../types";
 import { clampSpeechLanguage, clampSpeechPitch, clampSpeechSpeed, clampSpeechVolume, SPEECH_LANGUAGES, SPEECH_PITCH_MAX, SPEECH_PITCH_MIN, SPEECH_SPEED_MAX, SPEECH_SPEED_MIN, SPEECH_VOLUME_MAX, SPEECH_VOLUME_MIN, isAudioNode, isImageNode, isTextNode, isVideoNode, type CanvasNodeAttributes } from "../domain/canvas-node";
 import { buildNodeGenerationReferences, labelForKind, type CanvasPendingMediaReference, type CanvasResourceReference } from "../utils/canvas-resource-references";
+import { autoLinkPromptReferences } from "../utils/canvas-auto-link";
 import { audioReferenceIdentityKeys, mergeAudioReferences } from "../utils/audio-references";
 import { useCanvasTheme } from "./canvas-theme-provider";
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
@@ -402,6 +403,29 @@ export function CanvasNodePromptPanel({
         libraryPromptRef.current = value;
         setPrompt(value);
         if (!isolatedPrompt && !isTextNode(node) && !isEditingExistingContent) onPromptChange(node.id, value);
+    };
+
+    const handleAutoLink = () => {
+        if (!prompt.trim()) {
+            message.info("请先输入提示词");
+            return;
+        }
+        const candidates = displayReferences.map((item) => item.reference);
+        if (candidates.length === 0) {
+            message.info("请先将参考素材连线到当前节点");
+            return;
+        }
+        const result = autoLinkPromptReferences(prompt, candidates);
+        if (result.insertedCount > 0) {
+            updatePrompt(result.prompt);
+            message.success(`已自动标注 ${result.matchedAssetCount} 个参考素材（共 ${result.insertedCount} 处）`);
+            return;
+        }
+        if (result.alreadyAnnotatedCount > 0) {
+            message.info("提示词中的素材名称已全部标注");
+            return;
+        }
+        message.info("未在提示词中匹配到已关联素材的名称");
     };
 
     const submit = () => {
@@ -897,25 +921,49 @@ export function CanvasNodePromptPanel({
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                     {mode === "image" || mode === "video" ? (
-                        <Tooltip title={translate("canvas.optimizePromptWithAI")}>
-                            <Button
-                                type="text"
-                                className="!size-10 shrink-0 !rounded-full !p-0"
-                                icon={<Sparkles className="size-3.5" />}
-                                loading={isPromptGenerating}
-                                disabled={isRunning || isPromptGenerating || !prompt.trim()}
-                                onClick={() =>
-                                    onGeneratePrompt(
-                                        node.id,
-                                        mode,
-                                        prompt.trim(),
-                                        updatePrompt,
-                                        selectedStyles.slice(0, MAX_GENERATION_STYLE_SELECTION_COUNT).map((style) => style.id),
-                                    )
+                        <>
+                            <Tooltip
+                                title={
+                                    displayReferences.length === 0
+                                        ? "请先将参考素材连线到当前节点"
+                                        : !prompt.trim()
+                                            ? "输入提示词后，一键自动匹配已关联素材名称并标注 @引用"
+                                            : "自动匹配已关联参考素材名称，在原位置标注 @引用（不改动原文）"
                                 }
-                                aria-label={translate("canvas.optimizePromptWithAI")}
-                            />
-                        </Tooltip>
+                            >
+                                <span className="inline-flex shrink-0">
+                                    <Button
+                                        type="text"
+                                        className="h-10! shrink-0 rounded-full! px-3!"
+                                        icon={<Link2 className="size-3.5" />}
+                                        disabled={isRunning || isPromptGenerating || !prompt.trim() || displayReferences.length === 0}
+                                        onClick={handleAutoLink}
+                                        aria-label="智能引用"
+                                    >
+                                        智能引用
+                                    </Button>
+                                </span>
+                            </Tooltip>
+                            <Tooltip title={translate("canvas.optimizePromptWithAI")}>
+                                <Button
+                                    type="text"
+                                    className="!size-10 shrink-0 !rounded-full !p-0"
+                                    icon={<Sparkles className="size-3.5" />}
+                                    loading={isPromptGenerating}
+                                    disabled={isRunning || isPromptGenerating || !prompt.trim()}
+                                    onClick={() =>
+                                        onGeneratePrompt(
+                                            node.id,
+                                            mode,
+                                            prompt.trim(),
+                                            updatePrompt,
+                                            selectedStyles.slice(0, MAX_GENERATION_STYLE_SELECTION_COUNT).map((style) => style.id),
+                                        )
+                                    }
+                                    aria-label={translate("canvas.optimizePromptWithAI")}
+                                />
+                            </Tooltip>
+                        </>
                     ) : null}
                     <Tooltip title={!isRunning && mode === "text" ? textBillingTooltip : !isRunning && creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : !isRunning ? imagePassTooltip : undefined}>
                         <span className="inline-flex shrink-0">

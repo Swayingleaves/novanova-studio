@@ -32,6 +32,7 @@ import {
     listAdminNotifications,
     createAdminNotification,
     publishAdminNotification,
+    deleteAdminNotification,
     updateAdminNotification,
     listAdminPrompts,
     createAdminPrompt,
@@ -1596,6 +1597,28 @@ function NotificationManagement() {
         });
     };
 
+    const handleDelete = (record: SystemNotification) => {
+        const label = record.notificationType === "banner" ? "横幅通知" : "公告";
+        modal.confirm({
+            title: `确认删除该${label}？`,
+            content: `删除后用户将不再看到该${label}，且无法恢复。`,
+            okText: translate("administration.delete"),
+            okType: "danger",
+            cancelText: translate("administration.cancel"),
+            onOk: async () => {
+                try {
+                    await deleteAdminNotification(record.id);
+                    message.success(`${label}已删除`);
+                    await loadNotifications();
+                    void useNotificationStore.getState().loadBanners({ force: true });
+                    void useNotificationStore.getState().loadNotifications({ force: true });
+                } catch (error) {
+                    message.error(error instanceof Error ? error.message : `删除${label}失败`);
+                }
+            },
+        });
+    };
+
     const columns: ColumnsType<SystemNotification> = [
         {
             title: "类型",
@@ -1694,7 +1717,7 @@ function NotificationManagement() {
         },
         {
             title: translate("administration.actions"),
-            width: 220,
+            width: 260,
             render: (_, record) => (
                 <span className="inline-flex gap-1">
                     <Button
@@ -1712,6 +1735,9 @@ function NotificationManagement() {
                         <Button size="small" icon={<Send className="size-3.5" />} onClick={() => handlePublish(record.id)}>
                             {translate("administration.publish")}</Button>
                     ) : null}
+                    <Button size="small" danger onClick={() => handleDelete(record)}>
+                        {translate("administration.delete")}
+                    </Button>
                 </span>
             ),
         },
