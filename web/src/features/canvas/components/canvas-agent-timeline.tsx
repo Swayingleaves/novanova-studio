@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { Check, CheckCircle2, ChevronRight, FileText, LoaderCircle, MapPin, Sparkles, Wrench, XCircle } from "lucide-react";
-import type { AgentQuestionItem, AgentTimelineItem, AgentWorkspaceDoc } from "../api/agent";
+import { CheckCircle2, ChevronRight, FileText, LoaderCircle, MapPin, Sparkles, Wrench, XCircle } from "lucide-react";
+import { AgentQuestionEcho } from "@/shared/components/agent-question-echo";
+import type { AgentTimelineItem, AgentWorkspaceDoc } from "../api/agent";
 import { useCanvasTheme } from "./canvas-theme-provider";
 
 type CanvasAgentTimelineProps = {
@@ -46,7 +47,7 @@ export function CanvasAgentTimeline({
                     );
                 }
                 if (item.kind === "ask-user" && item.status !== "waiting_user") {
-                    return <TimelineAskUserSummary key={item.id} item={item} />;
+                    return <AgentQuestionEcho key={item.id} item={item} />;
                 }
                 return null;
             })}
@@ -224,118 +225,6 @@ function TimelineDocArtifactCard({
                     </button>
                 ) : null}
             </div>
-        </div>
-    );
-}
-
-type AskUserAnswerEntry = {
-    questionId?: string;
-    selectedValues?: string[];
-    customText?: string;
-};
-
-function TimelineAskUserSummary({ item }: { item: AgentTimelineItem }) {
-    const theme = useCanvasTheme();
-    const [expanded, setExpanded] = useState(false);
-    const skipped = item.status === "skipped" || Boolean(item.data?.skipped);
-    const questions = Array.isArray(item.data?.questions) ? (item.data.questions as AgentQuestionItem[]) : [];
-    const answers = Array.isArray(item.data?.answers) ? (item.data.answers as AskUserAnswerEntry[]) : [];
-    const summary = skipped
-        ? questions.length > 0
-            ? `已跳过 ${questions.length} 项待确认问题，交由 Agent 默认推进`
-            : "已跳过待确认问题，交由 Agent 默认推进"
-        : `已确认 ${answers.length} 项决策`;
-
-    const rows = questions.length > 0
-        ? questions.map((q, idx) => {
-            const answer = answers.find((entry) => entry.questionId === q.id);
-            const selectedLabels = (answer?.selectedValues || []).map(
-                (val) => q.options?.find((opt) => opt.value === val)?.label || val,
-            );
-            return {
-                id: q.id || `q-${idx}`,
-                question: q.question,
-                selectedLabels,
-                customText: answer?.customText?.trim() || "",
-            };
-        })
-        : answers.map((answer, idx) => ({
-            id: answer.questionId || `ans-${idx}`,
-            question: answer.questionId || `问题 ${idx + 1}`,
-            selectedLabels: answer.selectedValues || [],
-            customText: answer.customText?.trim() || "",
-        }));
-    const hasDetails = rows.length > 0;
-
-    return (
-        <div>
-            <button
-                type="button"
-                aria-expanded={hasDetails ? expanded : undefined}
-                onClick={() => hasDetails && setExpanded((prev) => !prev)}
-                className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-[11px]! transition-colors ${hasDetails ? "cursor-pointer hover:opacity-90" : "cursor-default"}`}
-                style={{
-                    borderColor: theme.toolbar.border,
-                    background: expanded
-                        ? `color-mix(in srgb, ${theme.node.text} 6%, ${theme.node.panel})`
-                        : `color-mix(in srgb, ${theme.node.text} 3%, ${theme.node.panel})`,
-                    color: theme.node.muted,
-                }}
-            >
-                <CheckCircle2 className="size-3.5 shrink-0 text-emerald-500" />
-                <span className="min-w-0 flex-1 truncate">{summary}</span>
-                {hasDetails ? (
-                    <ChevronRight className={`size-3.5 shrink-0 opacity-65 transition-transform ${expanded ? "rotate-90" : ""}`} />
-                ) : null}
-            </button>
-            {expanded && hasDetails ? (
-                <div
-                    className="mt-1 space-y-2.5 rounded-xl border px-3 py-2.5 text-xs"
-                    style={{
-                        borderColor: theme.toolbar.border,
-                        background: `color-mix(in srgb, ${theme.node.text} 3%, ${theme.node.panel})`,
-                    }}
-                >
-                    {rows.map((row, idx) => (
-                        <div key={row.id} className="space-y-1">
-                            <div className="flex items-start gap-1.5 leading-4" style={{ color: theme.node.muted }}>
-                                <span className="shrink-0 tabular-nums opacity-70">{idx + 1}.</span>
-                                <span className="min-w-0 flex-1 break-words">{row.question}</span>
-                            </div>
-                            <div className="space-y-1 pl-4">
-                                {skipped ? (
-                                    <div className="text-[11px] opacity-75" style={{ color: theme.node.muted }}>
-                                        已跳过（由 Agent 按默认方案推进）
-                                    </div>
-                                ) : (
-                                    <>
-                                        {row.selectedLabels.map((label, optIdx) => (
-                                            <div
-                                                key={`${row.id}-sel-${optIdx}`}
-                                                className="flex items-start gap-1.5 text-[11px] font-medium leading-4"
-                                                style={{ color: theme.node.text }}
-                                            >
-                                                <Check className="mt-0.5 size-3 shrink-0 text-emerald-500" />
-                                                <span className="min-w-0 flex-1 break-words">{label}</span>
-                                            </div>
-                                        ))}
-                                        {row.customText ? (
-                                            <div className="text-[11px] leading-4 break-words" style={{ color: theme.node.text }}>
-                                                补充说明：{row.customText}
-                                            </div>
-                                        ) : null}
-                                        {row.selectedLabels.length === 0 && !row.customText ? (
-                                            <div className="text-[11px] opacity-70" style={{ color: theme.node.muted }}>
-                                                未选择
-                                            </div>
-                                        ) : null}
-                                    </>
-                                )}
-                            </div>
-                        </div>
-                    ))}
-                </div>
-            ) : null}
         </div>
     );
 }

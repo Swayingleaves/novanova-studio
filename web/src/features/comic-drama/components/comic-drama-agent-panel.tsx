@@ -19,6 +19,7 @@ import {
 } from "@/services/api/comic-drama";
 import { listSkills, type SkillOption } from "@/services/api/server";
 import { AgentQuestionCard } from "@/shared/components/agent-question-card";
+import { buildAnsweredAskUserTimelineItem } from "@/shared/lib/agent-question-echo";
 import {
     mergeTimelineItems,
     partitionTimelineByAssistantMessage,
@@ -214,9 +215,16 @@ export function ComicDramaAgentPanel({
                 },
             ]);
         },
-        onError: (err) => {
+        onError: (err, timeline) => {
             isActiveTurnAttachedRef.current = false;
+            const mergedTimeline = resumingHistoryTurnRef.current
+                ? mergeTimelineItems(trailingHistoryTimelineRef.current, timeline)
+                : timeline;
+            const preservedQuestions = mergedTimeline.filter((item) => item.kind === "ask-user" && item.status !== "waiting_user");
             resumingHistoryTurnRef.current = false;
+            if (preservedQuestions.length > 0) {
+                setHistoryTimeline((prev) => mergeTimelineItems(prev, preservedQuestions));
+            }
             message.error(err || `${assistantName}执行失败`);
         },
     });
@@ -495,22 +503,27 @@ export function ComicDramaAgentPanel({
         skipped: boolean,
     ) => {
         if (!projectId || !sessionId || !pendingQuestion || submittingQuestion) return;
-        resumingHistoryTurnRef.current = trailingHistoryTimelineRef.current.length > 0;
+        const currentQuestion = pendingQuestion;
+        const answeredItem = buildAnsweredAskUserTimelineItem(currentQuestion, answers, skipped, Date.now());
+        const prefixTimeline = trailingHistoryTimelineRef.current;
+        resumingHistoryTurnRef.current = prefixTimeline.length > 0;
         setSubmittingQuestion(true);
         try {
-            await resumeQuestion(() =>
-                submitComicDramaQuestionAnswers({
-                    projectId,
-                    sessionId,
-                    callId: pendingQuestion.callId,
-                    skipped,
-                    answers,
-                    episodeId: episodeId === "all" ? undefined : episodeId,
-                    selectedShotId: selectedShotId || undefined,
-                    mentionedShotIds: mentionedShotIds.length > 0 ? mentionedShotIds : undefined,
-                    model: model || config.textModel || undefined,
-                    skillIds: selectedSkills.map((item) => item.id),
-                }),
+            await resumeQuestion(
+                () =>
+                    submitComicDramaQuestionAnswers({
+                        projectId,
+                        sessionId,
+                        callId: currentQuestion.callId,
+                        skipped,
+                        answers,
+                        episodeId: episodeId === "all" ? undefined : episodeId,
+                        selectedShotId: selectedShotId || undefined,
+                        mentionedShotIds: mentionedShotIds.length > 0 ? mentionedShotIds : undefined,
+                        model: model || config.textModel || undefined,
+                        skillIds: selectedSkills.map((item) => item.id),
+                    }),
+                { answeredItem, prefixTimeline },
             );
         } catch (error) {
             resumingHistoryTurnRef.current = false;

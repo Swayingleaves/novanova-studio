@@ -107,11 +107,14 @@ import { resolveSupportedImageResolution } from "@/features/generation/lib/image
 import { availableVideoModelsForMode, quoteVideoGeneration, readVideoModelBillingConfiguration, reconcileVideoSettingsForModel, resolveBuiltinVideoReferenceLimits, resolveVideoModeForInput, videoGenerationReferenceIssue } from "@/features/generation/lib/video-billing";
 import { requestCreditCost } from "@/features/generation/constants/credits";
 import { cancelAiTasksWithRefundPolicy, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
-import { getAgentSessionSkills, getAgentSessionState, updateAgentSessionSkills, type SuspendedQuestionPayload } from "@/features/canvas/api/agent";
+import { getAgentSessionSkills, getAgentSessionState, updateAgentSessionSkills, type AgentTimelineItem, type SuspendedQuestionPayload } from "@/features/canvas/api/agent";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { AgentQuestionCard } from "@/shared/components/agent-question-card";
+import { attachAskUserEchoesToRounds, buildAnsweredAskUserTimelineItem, injectAskUserEchoesIntoHistoryMessages, readAskUserCallId } from "@/shared/lib/agent-question-echo";
+import { mergeTimelineItems } from "@/shared/lib/agent-timeline";
 import {
     deleteGenerationLogs,
+    getAgentSessionHistory,
     getAiTaskPollingIntervalMilliseconds,
     listGenerationStyles,
     listSkills,
@@ -275,6 +278,8 @@ export default function VideoPage() {
     const activeIdRef = useRef(activeId);
     const { conversations, setConversations, conversationsRef, refreshConversations, loadMoreConversations, conversationsLoading, hasMoreConversations, conversationsError, retryConversations } = useGenerationConversations("video", userId, activeIdRef, normalizeConversation);
     useGenerationShareSources(conversations, "video");
+    const [conversationHistory, setConversationHistory] = useState<{ id: string; messages: ChatMessageItem[]; loading: boolean; error: string } | null>(null);
+    const historyRequestVersion = useRef(0);
     const [prompt, setPrompt] = useState("");
     const [styleOptions, setStyleOptions] = useState<CreationStyleOption[]>([]);
     const [selectedStyles, setSelectedStyles] = useState<CreationStyleOption[]>([]);
@@ -657,6 +662,7 @@ export default function VideoPage() {
     const [toolCalls, setToolCalls] = useState<ToolCallState[]>([]);
     const [streamingText, setStreamingText] = useState<{ messageId: string; text: string } | null>(null);
     const [pendingQuestion, setPendingQuestion] = useState<SuspendedQuestionPayload | null>(null);
+    const [sessionTimeline, setSessionTimeline] = useState<AgentTimelineItem[]>([]);
     const [submittingQuestion, setSubmittingQuestion] = useState(false);
     const activeConversation = conversations.find((item) => item.id === activeId) || null;
     useEffect(() => {
@@ -1774,15 +1780,26 @@ export default function VideoPage() {
     ) => {
         const targetSessionId = sessionId || activeIdRef.current;
         if (!pendingQuestion || !targetSessionId || submittingQuestion) return;
+        const currentQuestion = pendingQuestion;
         setSubmittingQuestion(true);
         try {
             await submitQuestionAnswers({
                 sessionId: targetSessionId,
-                callId: pendingQuestion.callId,
+                callId: currentQuestion.callId,
                 skipped,
                 answers,
                 creationSettings: agentCreationSettings,
             });
+            const answeredItem = buildAnsweredAskUserTimelineItem(currentQuestion, answers, skipped, Date.now());
+            const echoMsgId = `ask-user-${answeredItem.id}`;
+            setChatMessages((prev) => {
+                const next = prev.some((item) => item.id === echoMsgId)
+                    ? prev.map((item) => (item.id === echoMsgId ? { ...item, questionEcho: answeredItem } : item))
+                    : [...prev, { id: echoMsgId, role: "system" as const, text: "", questionEcho: answeredItem }];
+                chatMessagesRef.current = next;
+                return next;
+            });
+            setSessionTimeline((prev) => mergeTimelineItems(prev, [answeredItem]));
             setPendingQuestion(null);
         } finally {
             setSubmittingQuestion(false);
@@ -2050,6 +2067,8 @@ export default function VideoPage() {
         initialDefaultsAppliedRef.current = true;
         setActiveId(null);
         activeIdRef.current = null;
+        historyRequestVersion.current += 1;
+        setConversationHistory(null);
         const savedDraft = peekNewConversationDraft("video", userId);
         prevReferenceTotalRef.current = (savedDraft?.references?.length || 0) + (savedDraft?.videoReferences?.length || 0) + (savedDraft?.audioReferences?.length || 0);
         applyVideoConversationSettings(resolveDefaultVideoConversationSettings(effectiveConfig));
@@ -2075,8 +2094,25 @@ export default function VideoPage() {
         setStreamingText(null);
         streamingTextRef.current = null;
         setPendingQuestion(null);
+        setSessionTimeline([]);
         setSubmittingQuestion(false);
         resetSession();
+    };
+
+    const loadConversationHistory = async (conversation: Conversation) => {
+        const requestVersion = ++historyRequestVersion.current;
+        setConversationHistory(null);
+        if (conversation.rounds.length) return;
+        setConversationHistory({ id: conversation.id, messages: [], loading: true, error: "" });
+        try {
+            const historyMessages = await getAgentSessionHistory(conversation.id);
+            if (requestVersion !== historyRequestVersion.current || activeIdRef.current !== conversation.id) return;
+            const messages: ChatMessageItem[] = historyMessages.map(({ id, role, text }) => ({ id, role, text }));
+            setConversationHistory({ id: conversation.id, messages, loading: false, error: "" });
+        } catch (error) {
+            if (requestVersion !== historyRequestVersion.current || activeIdRef.current !== conversation.id) return;
+            setConversationHistory({ id: conversation.id, messages: [], loading: false, error: error instanceof Error ? error.message : translate("image.failedToLoadConversationHistory") });
+        }
     };
 
     const selectConversation = (conversation: Conversation) => {
@@ -2116,8 +2152,10 @@ export default function VideoPage() {
         else clearResumedSkillConversation("video");
         setMobileSidebarOpen(false);
         setPendingQuestion(null);
+        setSessionTimeline([]);
         setSubmittingQuestion(false);
         restoreSession(conversation.id);
+        void loadConversationHistory(conversation);
         void getAgentSessionSkills(conversation.id)
             .then((sessionSkills) => {
                 if (activeIdRef.current !== conversation.id || !sessionSkills?.length) return;
@@ -2129,6 +2167,7 @@ export default function VideoPage() {
             .then((state) => {
                 if (activeIdRef.current !== conversation.id) return;
                 setPendingQuestion(state.suspendedQuestion?.questions?.length ? state.suspendedQuestion : null);
+                setSessionTimeline(state.timeline || []);
             })
             .catch(() => undefined);
     };
@@ -2161,6 +2200,8 @@ export default function VideoPage() {
             setSkillMarketTaskActive(false);
             clearResumedSkillConversation("video");
             setPendingQuestion(null);
+            setSessionTimeline([]);
+            setConversationHistory(null);
             setSubmittingQuestion(false);
             resetSession();
         }
@@ -2684,6 +2725,11 @@ export default function VideoPage() {
     const interactiveChoiceRoundId = chatMessages.length
         ? undefined
         : [...(activeConversation?.rounds ?? [])].reverse().find((round) => round.choices?.length && round.result?.status !== "success" && round.result?.status !== "pending" && !round.result?.video?.url)?.id;
+    const liveEchoCallIds = new Set(
+        chatMessages
+            .map((item) => (item.questionEcho ? readAskUserCallId(item.questionEcho) : ""))
+            .filter(Boolean),
+    );
     const threadSections = displayedConversation
         ? buildVideoThreadSections(displayedConversation, liveRoundIds, {
               uploadingObjectStorageId,
@@ -2705,10 +2751,25 @@ export default function VideoPage() {
               onUploadVideoChoice: () => openReferenceUpload("video"),
               onPromptEdit: handlePromptEdit,
               choiceDisabledReasons: workflowConfirmDisabledReasons,
+              sessionTimeline,
+              excludedEchoCallIds: liveEchoCallIds,
           })
         : [];
     // 历史记录与当前生成中消息同时展示，避免续写时把已保存历史临时隐藏。
-    const allThreadSections = chatThreadSection ? [...threadSections, chatThreadSection] : threadSections;
+    const activeHistory = conversationHistory?.id === activeId ? conversationHistory : null;
+    const historyMessagesWithEchoes: ChatMessageItem[] = activeHistory?.messages.length
+        ? injectAskUserEchoesIntoHistoryMessages(activeHistory.messages, sessionTimeline, liveEchoCallIds)
+        : !displayedConversation?.rounds.length
+          ? injectAskUserEchoesIntoHistoryMessages([], sessionTimeline, liveEchoCallIds)
+          : [];
+    const historyThreadSection = historyMessagesWithEchoes.length
+        ? buildChatThreadSection(historyMessagesWithEchoes, [], null, null, [], () => null, undefined, undefined, undefined, renderVideoUserContent)
+        : null;
+    const allThreadSections = [
+        ...(historyThreadSection ? [{ ...historyThreadSection, id: `history-${activeId}` }] : []),
+        ...threadSections,
+        ...(chatThreadSection ? [chatThreadSection] : []),
+    ];
 
     return (
         <>
@@ -3227,14 +3288,21 @@ function buildVideoThreadSections(
         onUploadVideoChoice: () => void;
         onPromptEdit: (value: string, assistantText?: string, draftedPrompts?: Record<string, string>) => void;
         choiceDisabledReasons?: Record<string, string>;
+        sessionTimeline?: AgentTimelineItem[];
+        excludedEchoCallIds?: ReadonlySet<string>;
     },
 ): CreationThreadSection[] {
     const sectionMap = new Map<string, CreationThreadSection["rounds"]>();
+    const visibleRounds = activeConversation.rounds.filter((round) => !liveRoundIds.has(round.id));
+    const { byRoundId: questionEchoesByRoundId, trailing: trailingQuestionEchoes } = attachAskUserEchoesToRounds(
+        visibleRounds,
+        handlers.sessionTimeline,
+        handlers.excludedEchoCallIds,
+    );
 
-    for (const round of activeConversation.rounds) {
-        if (liveRoundIds.has(round.id)) {
-            continue;
-        }
+    for (let roundIndex = 0; roundIndex < visibleRounds.length; roundIndex += 1) {
+        const round = visibleRounds[roundIndex];
+        const nextRound = visibleRounds[roundIndex + 1];
         const label = formatThreadSectionLabel(round.createdAt);
         const rounds = sectionMap.get(label) || [];
         const mentionReferences: PromptImageReference[] = [
@@ -3253,6 +3321,7 @@ function buildVideoThreadSections(
                 kind: "video" as const,
             })),
         ];
+        const roundEchoes = questionEchoesByRoundId.get(round.id);
         rounds.push({
             id: round.id,
             userText: round.prompt,
@@ -3280,6 +3349,7 @@ function buildVideoThreadSections(
             assistantText: buildVideoAssistantText(round),
             draftedPrompts: round.draftedPrompts,
             activities: round.activities,
+            ...(roundEchoes?.length ? { questionEchoes: roundEchoes } : {}),
             actionBar: round.choices?.length && handlers.durationContinuePrompt && handlers.durationContinuePrompt === round.prompt
                 ? (
                     <div className="pt-2">
@@ -3312,8 +3382,8 @@ function buildVideoThreadSections(
                         />
                     )
                     : round.choices?.some((choice) => choice.action === "adjust_video_duration")
-                        ? <ChoiceHistoryBar choices={round.choices} onSelect={(choice) => handlers.onAdjustDuration(choice.value, round.prompt)} />
-                        : round.choices?.length ? <ChoiceHistoryBar choices={round.choices} /> : undefined,
+                        ? <ChoiceHistoryBar choices={round.choices} selectedAnswer={nextRound?.prompt} onSelect={(choice) => handlers.onAdjustDuration(choice.value, round.prompt)} />
+                        : round.choices?.length ? <ChoiceHistoryBar choices={round.choices} selectedAnswer={nextRound?.prompt} /> : undefined,
             resultContent: (
                 <div className="space-y-3">
                     {round.stages?.length ? (
@@ -3342,6 +3412,20 @@ function buildVideoThreadSections(
                     ) : null}
                 </div>
             ),
+        });
+        sectionMap.set(label, rounds);
+    }
+
+    if (trailingQuestionEchoes.length > 0 && visibleRounds.length > 0) {
+        const lastTimestamp = trailingQuestionEchoes[trailingQuestionEchoes.length - 1]?.createdAt || activeConversation.updatedAt || Date.now();
+        const label = formatThreadSectionLabel(lastTimestamp);
+        const rounds = sectionMap.get(label) || [];
+        rounds.push({
+            id: `ask-echo-trailing-${activeConversation.id}`,
+            userText: "",
+            statusText: "",
+            questionEchoes: trailingQuestionEchoes,
+            resultContent: null,
         });
         sectionMap.set(label, rounds);
     }

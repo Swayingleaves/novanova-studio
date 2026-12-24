@@ -835,6 +835,9 @@ public class AgenticLoopRunner {
                     if (StringUtils.hasText(str(om.get("description")))) {
                         opt.put("description", str(om.get("description")));
                     }
+                    if (Boolean.TRUE.equals(om.get("recommended"))) {
+                        opt.put("recommended", true);
+                    }
                     opts.add(opt);
                 }
             }
@@ -891,6 +894,9 @@ public class AgenticLoopRunner {
                 Map<String, Object> opt = new LinkedHashMap<>();
                 opt.put("label", option.isDefault() ? option.label() + "（当前默认）" : option.label());
                 opt.put("value", option.modelId());
+                if (option.isDefault()) {
+                    opt.put("recommended", true);
+                }
                 String desc = buildModelOptionDescription(option);
                 if (StringUtils.hasText(desc)) opt.put("description", desc);
                 normalized.add(opt);
@@ -994,6 +1000,7 @@ public class AgenticLoopRunner {
                 Map<String, Object> data = item.data() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(item.data());
                 data.put("skipped", skipped);
                 data.put("answers", answers == null ? List.of() : answers);
+                data.put("answeredAt", System.currentTimeMillis());
                 next.add(new AgentTimelineItem(
                         item.id(), item.roundId(), item.kind(), skipped ? "skipped" : "answered",
                         item.title(), item.text(), item.durationMs(), data, item.tools(), item.createdAt()));

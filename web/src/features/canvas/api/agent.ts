@@ -163,6 +163,7 @@ export type AgentQuestionOption = {
     label: string;
     value: string;
     description?: string;
+    recommended?: boolean;
 };
 
 export type AgentQuestionItem = {

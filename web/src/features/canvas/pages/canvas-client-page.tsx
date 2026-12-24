@@ -126,6 +126,8 @@ import { createFirstLastFrameVideoTemplate } from "../domain/canvas-first-last-f
 import { ActiveConnectionPath, ConnectionPath } from "../components/canvas-connections";
 import { CanvasChatPanel } from "../components/canvas-chat-panel";
 import { getAgentSessionSkills, getCanvasAgentState, updateAgentSessionSkills, type AgentTimelineItem, type AgentWorkspaceDoc, type SuspendedQuestionPayload } from "../api/agent";
+import { buildAnsweredAskUserTimelineItem, readAskUserCallId } from "@/shared/lib/agent-question-echo";
+import { mergeTimelineItems, partitionTimelineByAssistantMessage } from "@/shared/lib/agent-timeline";
 import { resolveSelectedSkillsByIds } from "@/features/skill-market/components/agent-skill-selector";
 import { CreationSettingsModal } from "@/features/generation/components/creation-settings-modal";
 import { ModelPicker } from "@/features/settings/components/model-picker";
@@ -4714,7 +4716,7 @@ function CanvasWorkspacePage() {
                                 text: settledText,
                                 ...(capturedTrace ? { trace: capturedTrace } : {}),
                                 ...(capturedTimeline
-                                    ? { timeline: [...(item.timeline || []), ...capturedTimeline] }
+                                    ? { timeline: mergeTimelineItems(item.timeline, capturedTimeline) }
                                     : {}),
                                 ...(action?.type === "choice" && action.options?.length
                                     ? { action: { type: action.type, options: action.options } }
@@ -4745,7 +4747,7 @@ function CanvasWorkspacePage() {
                                       ...item,
                                       ...(capturedTrace ? { trace: capturedTrace } : {}),
                                       ...(capturedTimeline
-                                          ? { timeline: [...(item.timeline || []), ...capturedTimeline] }
+                                          ? { timeline: mergeTimelineItems(item.timeline, capturedTimeline) }
                                           : {}),
                                       ...(tokenUsage ? { tokenUsage } : {}),
                                   }
@@ -4757,6 +4759,9 @@ function CanvasWorkspacePage() {
             }
         },
         onCanceled: () => {
+            const preservedQuestions = liveTimelineRef.current.filter(
+                (item) => item.kind === "ask-user" && item.status !== "waiting_user",
+            );
             resetLiveTimeline();
             resetThinkings();
             activeAgentStepsRef.current = [];
@@ -4767,7 +4772,31 @@ function CanvasWorkspacePage() {
             agentTaskCreatedNodeIdsRef.current = [];
             agentTaskPreservedNodeIdsRef.current = [];
             const sessionId = activeAgentSessionIdRef.current;
-            if (sessionId) terminateActivePlan(sessionId, "canceled");
+            if (sessionId) {
+                if (preservedQuestions.length > 0) {
+                    const targetId = activeAgentAssistantMessageIdRef.current || nanoid();
+                    updateAssistantSession(sessionId, (session) => {
+                        const exists = session.messages.some((item) => item.id === targetId);
+                        const nextMessages = exists
+                            ? session.messages.map((item) =>
+                                  item.id === targetId
+                                      ? { ...item, timeline: mergeTimelineItems(item.timeline, preservedQuestions) }
+                                      : item,
+                              )
+                            : [
+                                  ...session.messages,
+                                  {
+                                      id: targetId,
+                                      role: "assistant" as const,
+                                      text: "",
+                                      timeline: preservedQuestions,
+                                  },
+                              ];
+                        return { ...session, messages: nextMessages, updatedAt: new Date().toISOString() };
+                    });
+                }
+                terminateActivePlan(sessionId, "canceled");
+            }
             activePlanMessageIdRef.current = null;
             activeAgentAssistantMessageIdRef.current = null;
             setAgentRunning(false);
@@ -5037,6 +5066,10 @@ function CanvasWorkspacePage() {
                 if (serverTimeline.length > 0 && !hasLocalTimeline && liveTimelineRef.current.length === 0) {
                     const lastAssistantIdx = activeSession.messages.map((m) => m.role).lastIndexOf("assistant");
                     if (lastAssistantIdx >= 0) {
+                        const partitioned = partitionTimelineByAssistantMessage(serverTimeline);
+                        const matchedByMessageId = activeSession.messages.some(
+                            (msg) => msg.role === "assistant" && (partitioned.byMessageId.get(msg.id)?.length || 0) > 0,
+                        );
                         const restored = serverTimeline.filter((item) => item.kind !== "text");
                         const lastTextUsage = [...serverTimeline].reverse().find((item) => item.kind === "text")?.data?.tokenUsage as TokenUsageSummary | undefined;
                         if (restored.length > 0 || lastTextUsage) {
@@ -5045,15 +5078,28 @@ function CanvasWorkspacePage() {
                                     session.id === activeChatId
                                         ? {
                                               ...session,
-                                              messages: session.messages.map((msg, idx) =>
-                                                  idx === lastAssistantIdx
+                                              messages: session.messages.map((msg, idx) => {
+                                                  if (matchedByMessageId) {
+                                                      const bound = partitioned.byMessageId.get(msg.id) || [];
+                                                      const nextItems =
+                                                          idx === lastAssistantIdx && partitioned.trailing.length > 0
+                                                              ? mergeTimelineItems(bound, partitioned.trailing)
+                                                              : bound;
+                                                      if (!nextItems.length && idx !== lastAssistantIdx) return msg;
+                                                      return {
+                                                          ...msg,
+                                                          ...(nextItems.length > 0 ? { timeline: nextItems } : {}),
+                                                          ...(idx === lastAssistantIdx && lastTextUsage && !msg.tokenUsage ? { tokenUsage: lastTextUsage } : {}),
+                                                      };
+                                                  }
+                                                  return idx === lastAssistantIdx
                                                       ? {
                                                             ...msg,
                                                             ...(restored.length > 0 ? { timeline: restored } : {}),
                                                             ...(lastTextUsage && !msg.tokenUsage ? { tokenUsage: lastTextUsage } : {}),
                                                         }
-                                                      : msg,
-                                              ),
+                                                      : msg;
+                                              }),
                                           }
                                         : session,
                                 ),
@@ -5066,20 +5112,34 @@ function CanvasWorkspacePage() {
                     }
                 } else if (serverTimeline.length > 0 && hasLocalTimeline) {
                     const serverById = new Map(serverTimeline.map((item) => [item.id, item]));
+                    const serverAskByCallId = new Map(
+                        serverTimeline
+                            .filter((item) => item.kind === "ask-user")
+                            .map((item) => [readAskUserCallId(item), item]),
+                    );
                     const findServerCounterpart = (item: (typeof serverTimeline)[number]) =>
                         serverById.get(item.id)
-                        || (item.kind === "ask-user" && item.id.startsWith("ask-")
-                            ? serverById.get(item.id.slice(4))
-                            : undefined);
+                        || (item.kind === "ask-user" ? serverAskByCallId.get(readAskUserCallId(item)) : undefined);
+                    const askNeedsSync = (
+                        local: (typeof serverTimeline)[number],
+                        remote: (typeof serverTimeline)[number],
+                    ) =>
+                        local.kind === "ask-user"
+                        && ((
+                            !Array.isArray(local.data?.questions)
+                            && Array.isArray(remote.data?.questions)
+                        ) || (
+                            typeof local.data?.answeredAt !== "number"
+                            && typeof remote.data?.answeredAt === "number"
+                        ) || (
+                            local.status === "waiting_user" && remote.status !== "waiting_user"
+                        ));
                     const needsSync = activeSession.messages.some((msg) =>
                         (msg.timeline || []).some((t) => {
                             const remote = findServerCounterpart(t);
                             if (!remote) return false;
                             if (t.kind === "tool-batch" && t.status === "running" && remote.status !== "running") return true;
-                            if (t.kind === "ask-user" && !Array.isArray(t.data?.questions) && Array.isArray(remote.data?.questions)) {
-                                return true;
-                            }
-                            return false;
+                            return askNeedsSync(t, remote);
                         }),
                     );
                     if (needsSync) {
@@ -5095,13 +5155,15 @@ function CanvasWorkspacePage() {
                                                         timeline: msg.timeline.map((t) => {
                                                             const remote = findServerCounterpart(t);
                                                             if (!remote) return t;
-                                                            if (t.kind === "ask-user" && !Array.isArray(t.data?.questions) && Array.isArray(remote.data?.questions)) {
+                                                            if (askNeedsSync(t, remote)) {
                                                                 return {
                                                                     ...t,
+                                                                    status: remote.status !== "waiting_user" ? remote.status : t.status,
                                                                     data: {
                                                                         ...remote.data,
                                                                         ...(t.data || {}),
-                                                                        questions: remote.data.questions,
+                                                                        ...(Array.isArray(remote.data?.questions) ? { questions: remote.data.questions } : {}),
+                                                                        ...(typeof remote.data?.answeredAt === "number" ? { answeredAt: remote.data.answeredAt } : {}),
                                                                     },
                                                                 };
                                                             }
@@ -5433,20 +5495,8 @@ function CanvasWorkspacePage() {
                     skillId: workflowSelected ? String(workflowSelected.id) : undefined,
                     skillIds: selectedAgentSkills.map((item) => String(item.id)),
                 });
-                upsertLiveTimelineItem(`ask-${currentQuestion.callId}`, (existing) => ({
-                    id: `ask-${currentQuestion.callId}`,
-                    kind: "ask-user",
-                    status: skipped ? "skipped" : "answered",
-                    title: "已确认决策",
-                    data: {
-                        ...(existing?.data || {}),
-                        callId: currentQuestion.callId,
-                        questions: currentQuestion.questions,
-                        skipped,
-                        answers,
-                    },
-                    createdAt: existing?.createdAt ?? Date.now(),
-                }));
+                const answeredItem = buildAnsweredAskUserTimelineItem(currentQuestion, answers, skipped, Date.now());
+                upsertLiveTimelineItem(answeredItem.id, () => answeredItem);
                 setPendingQuestion(null);
                 setAgentQueued(true);
             } catch (error) {

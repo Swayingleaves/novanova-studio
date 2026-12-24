@@ -7,7 +7,7 @@ import { Image } from "antd";
 import { BookOpenText, LoaderCircle, Palette } from "lucide-react";
 import { nanoid } from "nanoid";
 
-import type { AgentAction } from "@/features/canvas/api/agent";
+import type { AgentAction, AgentTimelineItem } from "@/features/canvas/api/agent";
 import type { AgentActivityState, ChatAttachment, ChatGenerationStyle, ChatMessageItem, ThinkingBlockState, ToolCallState } from "../../chat/types.ts";
 import { isAgentActivityState } from "./agent-activity.ts";
 import type { CreationThreadRound, CreationThreadSection } from "./creation-workspace-types.ts";
@@ -57,7 +57,17 @@ export function buildChatThreadSection(
     let currentAssistantText = "";
     let currentStatusText = "";
     let currentActivities: AgentActivityState[] = [];
+    let currentQuestionEchoes: AgentTimelineItem[] = [];
     let currentAction: AgentAction | undefined;
+
+    const hasPendingRoundContent = () =>
+        Boolean(
+            currentUserText
+            || currentActivities.length
+            || currentQuestionEchoes.length
+            || currentAssistantText
+            || currentResultByCallId.size,
+        );
 
     /** 当前 round 是否为待用户确认的 choice 轮：草案确认轮（含"确认生成"选项）或图片确认轮（含"用这些图片生成视频"选项）。
      *  两类轮次都可能在选项上方内联渲染设置卡片（图片参数 / 视频参数）。 */
@@ -75,8 +85,8 @@ export function buildChatThreadSection(
 
     for (const msg of messages) {
         if (msg.role === "user") {
-            if (currentUserText || currentActivities.length) {
-                rounds.push(makeRound(currentRoundId, currentUserText, currentUserStyles, currentUserAttachments, currentActivities, currentStatusText, currentAssistantText, buildResultContent(), currentAction, choiceDisabledReasons, renderChoiceSettings?.(currentRoundId) ?? null, renderUserContent?.({ id: currentRoundId, userText: currentUserText, attachments: currentRawAttachments })));
+            if (hasPendingRoundContent()) {
+                rounds.push(makeRound(currentRoundId, currentUserText, currentUserStyles, currentUserAttachments, currentActivities, currentQuestionEchoes, currentStatusText, currentAssistantText, buildResultContent(), currentAction, choiceDisabledReasons, renderChoiceSettings?.(currentRoundId) ?? null, renderUserContent?.({ id: currentRoundId, userText: currentUserText, attachments: currentRawAttachments })));
             }
             currentRoundId = msg.id;
             currentUserText = msg.text;
@@ -87,10 +97,16 @@ export function buildChatThreadSection(
             currentAssistantText = "";
             currentStatusText = "";
             currentActivities = [];
+            currentQuestionEchoes = [];
             currentAction = undefined;
         } else if (msg.role === "assistant") {
             currentAssistantText = msg.text;
             currentAction = msg.action;
+        } else if (msg.role === "system" && msg.questionEcho) {
+            const echo = msg.questionEcho;
+            if (!currentQuestionEchoes.some((existing) => existing.id === echo.id)) {
+                currentQuestionEchoes = [...currentQuestionEchoes, echo];
+            }
         } else if (msg.role === "system" && isAgentActivityState(msg.detail)) {
             const activityDetail = msg.detail;
             currentActivities = [...currentActivities.filter((activity) => activity.id !== activityDetail.id), activityDetail];
@@ -117,8 +133,8 @@ export function buildChatThreadSection(
             currentStatusText = `❌ ${msg.text}`;
         }
     }
-    if (currentUserText || currentActivities.length) {
-        rounds.push(makeRound(currentRoundId, currentUserText, currentUserStyles, currentUserAttachments, currentActivities, currentStatusText, currentAssistantText, buildResultContent(), currentAction, choiceDisabledReasons, renderChoiceSettings?.(currentRoundId) ?? null, renderUserContent?.({ id: currentRoundId, userText: currentUserText, attachments: currentRawAttachments })));
+    if (hasPendingRoundContent()) {
+        rounds.push(makeRound(currentRoundId, currentUserText, currentUserStyles, currentUserAttachments, currentActivities, currentQuestionEchoes, currentStatusText, currentAssistantText, buildResultContent(), currentAction, choiceDisabledReasons, renderChoiceSettings?.(currentRoundId) ?? null, renderUserContent?.({ id: currentRoundId, userText: currentUserText, attachments: currentRawAttachments })));
     }
 
     const latestConversationRound = rounds.findLast((round) => Boolean(round.userText || round.userAttachments));
@@ -182,6 +198,7 @@ function makeRound(
     userStyles: ChatGenerationStyle[] | undefined,
     userAttachments: React.ReactNode,
     activities: AgentActivityState[],
+    questionEchoes: AgentTimelineItem[],
     statusText: string,
     assistantText: string,
     resultContent: React.ReactNode,
@@ -196,6 +213,7 @@ function makeRound(
         userContent,
         userCopyText: formatGenerationStyleMessage(userText, userStyles),
         activities,
+        ...(questionEchoes.length ? { questionEchoes } : {}),
         statusText,
         assistantText,
         resultContent,

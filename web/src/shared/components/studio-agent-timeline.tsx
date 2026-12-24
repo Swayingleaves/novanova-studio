@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { CheckCircle2, ChevronRight, LoaderCircle, Sparkles, Wrench, XCircle } from "lucide-react";
-import type { AgentQuestionItem, AgentTimelineItem } from "@/features/canvas/api/agent";
+import type { AgentTimelineItem } from "@/features/canvas/api/agent";
+import { AgentQuestionEcho } from "@/shared/components/agent-question-echo";
 export { mergeTimelineItems, partitionTimelineByAssistantMessage, stripTrailingTimeline } from "@/shared/lib/agent-timeline";
 
 const TOOL_LABELS: Record<string, string> = {
@@ -41,7 +42,7 @@ export function StudioAgentTimeline({ items, active = false }: StudioAgentTimeli
                     return <TimelineToolBatchItem key={item.id} item={item} />;
                 }
                 if (item.kind === "ask-user" && item.status !== "waiting_user") {
-                    return <TimelineAskUserSummary key={item.id} item={item} />;
+                    return <AgentQuestionEcho key={item.id} item={item} />;
                 }
                 return null;
             })}
@@ -121,73 +122,6 @@ function TimelineToolBatchItem({ item }: { item: AgentTimelineItem }) {
                             </span>
                         </div>
                     ))}
-                </div>
-            ) : null}
-        </div>
-    );
-}
-
-type AskUserAnswerEntry = {
-    questionId?: string;
-    selectedValues?: string[];
-    customText?: string;
-};
-
-function TimelineAskUserSummary({ item }: { item: AgentTimelineItem }) {
-    const [expanded, setExpanded] = useState(false);
-    const skipped = item.status === "skipped" || Boolean(item.data?.skipped);
-    const questions = Array.isArray(item.data?.questions) ? (item.data.questions as AgentQuestionItem[]) : [];
-    const answers = Array.isArray(item.data?.answers) ? (item.data.answers as AskUserAnswerEntry[]) : [];
-    const summary = skipped
-        ? questions.length > 0
-            ? `已跳过 ${questions.length} 项待确认问题，交由助手默认推进`
-            : "已跳过待确认问题，交由助手默认推进"
-        : `已确认 ${answers.length} 项决策`;
-
-    const rows = questions.length > 0
-        ? questions.map((question, idx) => {
-              const answer = answers.find((entry) => entry.questionId === question.id);
-              const selectedLabels = (answer?.selectedValues || []).map(
-                  (val) => question.options?.find((opt) => opt.value === val)?.label || val,
-              );
-              return {
-                  id: question.id || `q-${idx}`,
-                  question: question.question,
-                  selectedLabels,
-                  customText: answer?.customText?.trim() || "",
-              };
-          })
-        : [];
-
-    return (
-        <div>
-            <button
-                type="button"
-                onClick={() => rows.length > 0 && setExpanded((prev) => !prev)}
-                className={`flex w-full cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-left text-xs! text-[var(--studio-muted)]! transition-colors hover:opacity-90 ${
-                    expanded ? "bg-[color-mix(in_srgb,var(--studio-ink)_5%,transparent)]" : ""
-                }`}
-            >
-                <CheckCircle2 className="size-3.5 shrink-0 text-emerald-500" />
-                <span className="min-w-0 flex-1 truncate">{summary}</span>
-                {rows.length > 0 ? (
-                    <ChevronRight className={`size-3.5 shrink-0 opacity-65 transition-transform ${expanded ? "rotate-90" : ""}`} />
-                ) : null}
-            </button>
-            {expanded && rows.length > 0 ? (
-                <div className="mt-1 space-y-1.5 rounded-xl border border-[var(--studio-line)] bg-[color-mix(in_srgb,var(--studio-ink)_3%,var(--studio-panel-solid))] px-3 py-2 text-xs">
-                    {rows.map((row) => {
-                        const answerParts = [...row.selectedLabels];
-                        if (row.customText) answerParts.push(row.customText);
-                        return (
-                            <div key={row.id} className="space-y-0.5">
-                                <div className="text-[11px] text-[var(--studio-muted)]">{row.question}</div>
-                                <div className="text-xs font-medium text-[var(--studio-ink)]">
-                                    {answerParts.length > 0 ? answerParts.join("、") : "默认"}
-                                </div>
-                            </div>
-                        );
-                    })}
                 </div>
             ) : null}
         </div>

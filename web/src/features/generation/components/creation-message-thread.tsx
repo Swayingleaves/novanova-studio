@@ -14,7 +14,9 @@ import { useRouter } from "@/shared/lib/team-navigation";
 import { composeDialogueText } from "@/features/generation/components/agent-activity";
 import { StreamingReplyBubble } from "@/features/generation/components/streaming-reply-bubble";
 import type { CreationMessageThreadProps } from "@/features/generation/components/creation-workspace-types";
+import { AgentQuestionEcho } from "@/shared/components/agent-question-echo";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
+import { matchChoiceReply } from "@/shared/lib/agent-question-echo";
 import { storeInitialPromptForNavigation } from "@/shared/lib/initial-prompt";
 
 // 底部判定阈值需覆盖输入框紧凑/展开的高度差：输入框展开时滚动视口变矮，
@@ -88,7 +90,10 @@ export function CreationMessageThread({ sections, emptyState, onAtBottomChange, 
                                 <div className="h-px flex-1 bg-[var(--studio-line)]" />
                             </div>
                             <div className="space-y-8">
-                                {section.rounds.map((round) => (
+                                {section.rounds.map((round, roundIndex) => {
+                                    const nextRound = section.rounds[roundIndex + 1];
+                                    const choiceAnswered = Boolean(nextRound?.userText?.trim());
+                                    return (
                                     <article key={round.id} className="space-y-4">
                                         {round.userText || round.userAttachments ? (
                                             <div className="flex justify-end">
@@ -104,6 +109,13 @@ export function CreationMessageThread({ sections, emptyState, onAtBottomChange, 
                                             </div>
                                         ) : null}
                                         <div className="space-y-3">
+                                            {round.questionEchoes?.length ? (
+                                                <div className="max-w-3xl space-y-2.5">
+                                                    {round.questionEchoes.map((echo) => (
+                                                        <AgentQuestionEcho key={echo.id} item={echo} />
+                                                    ))}
+                                                </div>
+                                            ) : null}
                                             {(() => {
                                                 const rawDialogueText = composeDialogueText(round.assistantText, round.activities);
                                                 const whitemodelScene = extractWhitemodelScene(rawDialogueText, round.draftedPrompts);
@@ -163,23 +175,31 @@ export function CreationMessageThread({ sections, emptyState, onAtBottomChange, 
                                                 </div>
                                             ) : null}
                                             {round.action?.type === "choice" && round.action.options?.length ? (
-                                                <ChoiceGroup
-                                                    options={round.action.options}
-                                                    assistantText={round.assistantText}
-                                                    draftedPrompts={round.draftedPrompts}
-                                                    onReply={(value) => onActionReply?.(value)}
-                                                    onPromptEdit={onPromptEdit}
-                                                    onUpload={onUploadImage}
-                                                    onUploadVideo={onUploadVideo}
-                                                    onAdjustDuration={onAdjustDuration}
-                                                    onOpenModelSettings={onOpenModelSettings}
-                                                    disabledReasons={round.choiceDisabledReasons}
-                                                />
+                                                choiceAnswered ? (
+                                                    <ChoiceHistoryBar
+                                                        choices={round.action.options}
+                                                        selectedAnswer={nextRound?.userText}
+                                                    />
+                                                ) : (
+                                                    <ChoiceGroup
+                                                        options={round.action.options}
+                                                        assistantText={round.assistantText}
+                                                        draftedPrompts={round.draftedPrompts}
+                                                        onReply={(value) => onActionReply?.(value)}
+                                                        onPromptEdit={onPromptEdit}
+                                                        onUpload={onUploadImage}
+                                                        onUploadVideo={onUploadVideo}
+                                                        onAdjustDuration={onAdjustDuration}
+                                                        onOpenModelSettings={onOpenModelSettings}
+                                                        disabledReasons={round.choiceDisabledReasons}
+                                                    />
+                                                )
                                             ) : null}
                                             {round.actionBar ? <div className="pt-1">{round.actionBar}</div> : null}
                                         </div>
                                     </article>
-                                ))}
+                                    );
+                                })}
                             </div>
                         </section>
                     ))}
@@ -430,45 +450,99 @@ export function ChoiceGroup({
     );
 }
 
-/** 历史记录中的选项条：普通选项只读；时长不一致的确认项在提供回调时仍可点击。 */
-export function ChoiceHistoryBar({ choices, onSelect }: { choices: { label: string; value: string; multiple?: boolean; action?: string }[]; onSelect?: (choice: { label: string; value: string; multiple?: boolean; action?: string }) => void }) {
+/** 历史记录中的选项条：高亮回显用户实际选择的项或自定义回答；时长不一致的确认项在提供回调时仍可点击。 */
+export function ChoiceHistoryBar({
+    choices,
+    selectedAnswer,
+    onSelect,
+}: {
+    choices: { label: string; value: string; multiple?: boolean; action?: string }[];
+    selectedAnswer?: string;
+    onSelect?: (choice: { label: string; value: string; multiple?: boolean; action?: string }) => void;
+}) {
+    const translate = useTranslation();
     const actionLabel = useActionLabel();
+    const { matchedValues, customReply } = matchChoiceReply(choices, selectedAnswer);
+    const hasMatch = matchedValues.length > 0;
     const isVerticalList = choices.length > 1;
     if (isVerticalList) {
         return (
             <div className="flex flex-col gap-1.5 pt-2">
                 {choices.map((choice, index) => {
                     const interactive = Boolean(onSelect) && choice.action === "adjust_video_duration";
+                    const selected = matchedValues.includes(choice.value);
                     return (
                         <button
                             key={`${choice.action || "choice"}-${choice.value}`}
                             type="button"
                             disabled={!interactive}
                             onClick={interactive ? () => onSelect?.(choice) : undefined}
-                            className={`flex w-full items-center gap-2.5 rounded-xl border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] px-3 py-2 text-left text-xs! leading-5 text-[var(--studio-muted)]! ${
-                                interactive ? "cursor-pointer hover:border-[var(--studio-action)] hover:text-[var(--studio-ink)]!" : "cursor-default opacity-75"
+                            className={`flex w-full items-center gap-2.5 rounded-xl border px-3 py-2 text-left text-xs! leading-5 ${
+                                selected
+                                    ? "border-[var(--studio-action)] bg-[var(--studio-primary-soft)] font-medium text-[var(--studio-ink)]!"
+                                    : interactive
+                                      ? "cursor-pointer border-[var(--studio-line)] bg-[var(--studio-surface-raised)] text-[var(--studio-muted)]! hover:border-[var(--studio-action)] hover:text-[var(--studio-ink)]!"
+                                      : `cursor-default border-[var(--studio-line)] bg-[var(--studio-surface-raised)] text-[var(--studio-muted)]! ${hasMatch ? "opacity-55" : "opacity-75"}`
                             }`}
                         >
-                            <span className="grid size-4 shrink-0 place-items-center rounded bg-[var(--studio-primary-soft)] text-[11px]! font-medium">
-                                {index + 1}
+                            <span
+                                className={`grid size-4 shrink-0 place-items-center rounded text-[11px]! font-medium ${
+                                    selected
+                                        ? "bg-[var(--studio-action)] text-[var(--studio-action-foreground)]!"
+                                        : "bg-[var(--studio-primary-soft)]"
+                                }`}
+                            >
+                                {selected ? <Check className="size-3" strokeWidth={2.5} /> : index + 1}
                             </span>
                             <span className="min-w-0 flex-1 break-words">{actionLabel(choice)}</span>
+                            {selected ? (
+                                <span className="shrink-0 text-[11px] font-normal text-[var(--studio-muted)]">
+                                    {translate("chat.choiceSelectedTag")}
+                                </span>
+                            ) : null}
                         </button>
                     );
                 })}
+                {customReply ? (
+                    <div className="border-l border-[var(--studio-line)] pl-3 text-xs leading-5 text-[var(--studio-muted)]">
+                        <span className="text-[var(--studio-faint)]">{translate("chat.choiceCustomReplyLabel")}：</span>
+                        <span className="break-words text-[var(--studio-ink)]">{customReply}</span>
+                    </div>
+                ) : null}
             </div>
         );
     }
     return (
-        <div className="flex flex-wrap items-center gap-2.5 pt-2">
-            {choices.map((choice) => {
-                const interactive = Boolean(onSelect) && choice.action === "adjust_video_duration";
-                return (
-                    <Button key={`${choice.action || "choice"}-${choice.value}`} className={interactive ? "creation-choice-button" : "creation-choice-button creation-choice-readonly"} disabled={!interactive} onClick={interactive ? () => onSelect?.(choice) : undefined}>
-                        {actionLabel(choice)}
-                    </Button>
-                );
-            })}
+        <div className="space-y-1.5 pt-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+                {choices.map((choice) => {
+                    const interactive = Boolean(onSelect) && choice.action === "adjust_video_duration";
+                    const selected = matchedValues.includes(choice.value);
+                    return (
+                        <Button
+                            key={`${choice.action || "choice"}-${choice.value}`}
+                            className={
+                                selected
+                                    ? "creation-choice-button creation-choice-selected"
+                                    : interactive
+                                      ? "creation-choice-button"
+                                      : "creation-choice-button creation-choice-readonly"
+                            }
+                            disabled={!interactive}
+                            onClick={interactive ? () => onSelect?.(choice) : undefined}
+                        >
+                            {selected ? <Check className="mr-1 inline size-3.5" /> : null}
+                            {actionLabel(choice)}
+                        </Button>
+                    );
+                })}
+            </div>
+            {customReply ? (
+                <div className="border-l border-[var(--studio-line)] pl-3 text-xs leading-5 text-[var(--studio-muted)]">
+                    <span className="text-[var(--studio-faint)]">{translate("chat.choiceCustomReplyLabel")}：</span>
+                    <span className="break-words text-[var(--studio-ink)]">{customReply}</span>
+                </div>
+            ) : null}
         </div>
     );
 }

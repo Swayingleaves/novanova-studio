@@ -10,6 +10,7 @@ import {
     type SuspendedQuestionPayload,
 } from "@/features/canvas/api/agent";
 import { notifyInsufficientCredits, useInsufficientCreditsStore } from "@/features/credits/insufficient-credits";
+import { mergeTimelineItems } from "@/shared/lib/agent-timeline";
 import type { TokenUsageSummary } from "@/shared/lib/token-billing";
 
 const EVENT_TYPES = [
@@ -441,11 +442,33 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
     );
 
     const resumeQuestion = useCallback(
-        async (resumer: () => Promise<ProjectStreamStart>) => {
+        async (
+            resumer: () => Promise<ProjectStreamStart>,
+            options?: { answeredItem?: AgentTimelineItem; prefixTimeline?: AgentTimelineItem[] },
+        ) => {
+            const previousTimeline = liveTimelineRef.current;
+            const previousPending = pendingQuestion;
             setPendingQuestion(null);
-            return executeStart(resumer, true);
+            if (options?.answeredItem || options?.prefixTimeline?.length) {
+                const base = options?.prefixTimeline?.length
+                    ? mergeTimelineItems(options.prefixTimeline, previousTimeline)
+                    : previousTimeline;
+                const next = options?.answeredItem
+                    ? mergeTimelineItems(base, [options.answeredItem])
+                    : base;
+                liveTimelineRef.current = next;
+                setLiveTimeline(next);
+            }
+            try {
+                return await executeStart(resumer, true);
+            } catch (error) {
+                liveTimelineRef.current = previousTimeline;
+                setLiveTimeline(previousTimeline);
+                setPendingQuestion(previousPending);
+                throw error;
+            }
         },
-        [executeStart],
+        [executeStart, pendingQuestion],
     );
 
     const cancelTurn = useCallback(async (canceler: (sessionId: string) => Promise<void>) => {

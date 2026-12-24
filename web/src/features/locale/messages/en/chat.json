@@ -6,5 +6,22 @@
     "unknownError": "Unknown error",
     "generationConnectionClosedGenerateAgain": "Generation connection closed; generate again",
     "failedToSend": "Failed to send",
-    "generationFailed": "Generation failed"
+    "generationFailed": "Generation failed",
+    "questionAskedLabel": "Asked:",
+    "questionCount": "{count, plural, =1 {1 question} other {# questions}}",
+    "questionResolved": "Resolved",
+    "questionSkippedStatus": "Skipped",
+    "questionSkippedAnswer": "Skipped, proceeding with assistant defaults",
+    "questionDefaultAnswer": "Default",
+    "questionRecommendedPrefix": "(Recommended)",
+    "questionAnswerSeparator": ", ",
+    "questionFallbackTitle": "Question {index}",
+    "questionPrevious": "Previous",
+    "questionNext": "Next",
+    "questionSkip": "Skip",
+    "questionContinue": "Continue",
+    "questionSubmitting": "Submitting...",
+    "questionCustomPlaceholder": "Or add custom notes...",
+    "choiceSelectedTag": "Selected",
+    "choiceCustomReplyLabel": "Custom reply"
 }

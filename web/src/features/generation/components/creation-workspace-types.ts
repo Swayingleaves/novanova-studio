@@ -1,7 +1,7 @@
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import type { ReactNode } from "react";
 
-import type { AgentAction } from "@/features/canvas/api/agent";
+import type { AgentAction, AgentTimelineItem } from "@/features/canvas/api/agent";
 import type { AgentActivityState, ThinkingBlockState } from "@/features/chat/types";
 import type { GenerationStyleOption, SkillOption, SkillType } from "@/services/api/server";
 import type { PromptImageReference } from "@/features/generation/lib/image-reference-mentions";
@@ -45,6 +45,8 @@ export type CreationThreadRound = {
     /** 当前轮次是否处于扫光“思考中”胶囊阶段。 */
     thinkingReply?: boolean;
     activities?: AgentActivityState[];
+    /** 本轮已回答/已跳过的 ask_user_questions 提问回显列表。 */
+    questionEchoes?: AgentTimelineItem[];
     statusText: string;
     assistantText?: string;
     /** 工作流待确认阶段的结构化提示词草案。 */

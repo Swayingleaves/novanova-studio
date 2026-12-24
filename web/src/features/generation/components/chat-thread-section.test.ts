@@ -185,3 +185,49 @@ test("buildChatThreadSection 将流式文本归入最新用户轮次并标记流
     assert.equal(streamingSection?.rounds[0]?.streamingReply, true);
     assert.equal(streamingSection?.rounds[0]?.thinkingReply, undefined);
 });
+
+test("buildChatThreadSection 将已提交的 ask_user 问答回显挂入当前轮次并支持无用户消息的续跑轮次", () => {
+    const echo = {
+        id: "call-q-1",
+        kind: "ask-user" as const,
+        status: "answered",
+        data: {
+            callId: "call-q-1",
+            questions: [{ id: "style", question: "选择风格？", options: [{ label: "电影写实", value: "realistic" }] }],
+            answers: [{ questionId: "style", selectedValues: ["realistic"] }],
+            answeredAt: 1700000000000,
+        },
+        createdAt: 1700000000000,
+    };
+
+    const withUser = buildChatThreadSection(
+        [
+            { id: "u1", role: "user", text: "画一张海报" },
+            { id: "ask-user-call-q-1", role: "system", text: "", questionEcho: echo },
+            { id: "a1", role: "assistant", text: "已按电影写实风格继续生成。" },
+        ],
+        [],
+        null,
+        null,
+        [],
+        () => null,
+    );
+    assert.equal(withUser?.rounds.length, 1);
+    assert.deepEqual(withUser?.rounds[0]?.questionEchoes, [echo]);
+    assert.equal(withUser?.rounds[0]?.assistantText, "已按电影写实风格继续生成。");
+
+    const resumedAfterRefresh = buildChatThreadSection(
+        [
+            { id: "ask-user-call-q-1", role: "system", text: "", questionEcho: echo },
+            { id: "a2", role: "assistant", text: "刷新后恢复继续生成。" },
+        ],
+        [],
+        null,
+        null,
+        [],
+        () => null,
+    );
+    assert.equal(resumedAfterRefresh?.rounds.length, 1);
+    assert.deepEqual(resumedAfterRefresh?.rounds[0]?.questionEchoes, [echo]);
+    assert.equal(resumedAfterRefresh?.rounds[0]?.assistantText, "刷新后恢复继续生成。");
+});
