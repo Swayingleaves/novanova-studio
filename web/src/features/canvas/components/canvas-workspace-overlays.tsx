@@ -32,6 +32,7 @@ type CanvasWorkspaceOverlaysProps = {
     splitNode: CanvasNode | null;
     splitLoading: boolean;
     audioTrimNode: CanvasNode | null;
+    audioTrimLoading: boolean;
     videoTrimNode: CanvasNode | null;
     videoTrimLoading: boolean;
     previewNode: CanvasNode | null;
@@ -183,7 +184,7 @@ export function CanvasWorkspaceOverlays(props: CanvasWorkspaceOverlaysProps) {
             {splitSource && props.splitNode ? (
                 <CanvasNodeSplitDialog dataUrl={splitSource} open loading={props.splitLoading} onClose={props.onCloseSplit} onConfirm={(params) => props.onSplit(props.splitNode!, params)} onImageError={splitImageNode?.content.storageKey ? splitMedia.onError : undefined} />
             ) : null}
-            <CanvasNodeAudioTrimDialog node={audioTrimNode} open={Boolean(audioTrimNode)} onClose={props.onCloseAudioTrim} onConfirm={(startMs, endMs) => audioTrimNode && props.onAudioTrim(audioTrimNode, startMs, endMs)} />
+            <CanvasNodeAudioTrimDialog node={audioTrimNode} open={Boolean(audioTrimNode)} loading={props.audioTrimLoading} onClose={props.onCloseAudioTrim} onConfirm={(startMs, endMs) => audioTrimNode && props.onAudioTrim(audioTrimNode, startMs, endMs)} />
             <CanvasNodeVideoTrimDialog node={videoTrimNode} open={Boolean(videoTrimNode)} loading={props.videoTrimLoading} onClose={props.onCloseVideoTrim} onConfirm={(startMs, endMs) => videoTrimNode && props.onVideoTrim(videoTrimNode, startMs, endMs)} />
 
             <Modal

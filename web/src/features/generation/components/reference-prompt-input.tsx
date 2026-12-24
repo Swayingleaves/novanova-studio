@@ -2,6 +2,7 @@
 
 import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ComponentRef, type KeyboardEvent } from "react";
 import { Popover } from "antd";
+import { AudioLines } from "lucide-react";
 import CodeMirror, { Compartment, Decoration, EditorState, EditorView, ExternalChange, StateField, Transaction, WidgetType, minimalSetup, type DecorationSet, type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 
 import { useTranslation } from "@/features/locale/use-translation";
@@ -24,9 +25,32 @@ type ReferencePromptInputProps = {
     onPaste: (event: ClipboardEvent) => void;
 };
 
-/** 创建引用缩略图：图片直接裁切显示，视频显示首帧并叠加播放标记。 */
+/** 创建引用缩略图：图片直接裁切显示，视频显示首帧并叠加播放标记，音频显示波形图标。 */
 function createReferenceThumbnail(reference: PromptImageReference, size: number) {
     const style = `width:${size}px;height:${size}px`;
+    if (reference.kind === "audio") {
+        const wrapper = document.createElement("span");
+        wrapper.className = "mr-1 inline-grid place-items-center rounded-xs bg-[var(--studio-primary-soft)] text-[var(--studio-action)] align-middle";
+        wrapper.style.cssText = style;
+        const iconSize = Math.max(12, Math.round(size * 0.65));
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("width", String(iconSize));
+        svg.setAttribute("height", String(iconSize));
+        svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("fill", "none");
+        svg.setAttribute("stroke", "currentColor");
+        svg.setAttribute("stroke-width", "2");
+        svg.setAttribute("stroke-linecap", "round");
+        svg.setAttribute("stroke-linejoin", "round");
+        svg.setAttribute("aria-hidden", "true");
+        for (const d of ["M2 10v3", "M6 6v11", "M10 3v18", "M14 8v7", "M18 5v13", "M22 10v3"]) {
+            const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+            path.setAttribute("d", d);
+            svg.appendChild(path);
+        }
+        wrapper.appendChild(svg);
+        return wrapper;
+    }
     if (reference.kind === "video") {
         const wrapper = document.createElement("span");
         wrapper.className = "relative mr-1 inline-block overflow-hidden rounded-xs bg-black/70 align-middle";
@@ -60,7 +84,7 @@ class ReferenceWidget extends WidgetType {
     }
 
     eq(other: ReferenceWidget) {
-        return this.reference.id === other.reference.id && this.reference.label === other.reference.label && this.reference.previewUrl === other.reference.previewUrl;
+        return this.reference.id === other.reference.id && this.reference.label === other.reference.label && this.reference.previewUrl === other.reference.previewUrl && this.reference.kind === other.reference.kind;
     }
 
     toDOM() {
@@ -107,7 +131,7 @@ const promptTheme = EditorView.theme({
 const editingExtensions = minimalSetup({ highlightSpecialChars: false, syntaxHighlighting: false });
 const externalPromptChanges = EditorState.transactionExtender.of((transaction) => (transaction.annotation(ExternalChange) ? { annotations: Transaction.addToHistory.of(false) } : null));
 
-/** 支持 @ 引用图片与视频的提示词输入框，复用 CodeMirror 的编辑和历史记录能力。 */
+/** 支持 @ 引用图片、视频与音频的提示词输入框，复用 CodeMirror 的编辑和历史记录能力。 */
 export const ReferencePromptInput = forwardRef<ReferencePromptInputHandle, ReferencePromptInputProps>(function ReferencePromptInput({ value, placeholder, images, compact, expanded, onChange, onKeyDown, onPaste }, ref) {
     const translate = useTranslation();
     const editorRef = useRef<ReactCodeMirrorRef>(null);
@@ -216,7 +240,11 @@ export const ReferencePromptInput = forwardRef<ReferencePromptInputHandle, Refer
                                 onMouseEnter={() => setHighlightedIndex(index)}
                                 onClick={() => chooseReference(reference)}
                             >
-                                {reference.kind === "video" ? (
+                                {reference.kind === "audio" ? (
+                                    <span className="grid size-9 shrink-0 place-items-center rounded-sm bg-[var(--studio-primary-soft)] text-[var(--studio-action)]">
+                                        <AudioLines className="size-4" aria-hidden="true" />
+                                    </span>
+                                ) : reference.kind === "video" ? (
                                     <span className="relative block size-9 shrink-0 overflow-hidden rounded-sm bg-black/70">
                                         <video src={reference.previewUrl} muted playsInline preload="metadata" className="size-full object-cover" />
                                         <span className="pointer-events-none absolute inset-0 grid place-items-center text-xs text-white">▶</span>

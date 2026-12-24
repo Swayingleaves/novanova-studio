@@ -92,3 +92,18 @@ test("优化期间删除图片或切换语言时，回填引用仍然按原素�
     assert.equal(reconcileImageMentions(normalized!, previous, current), "@Image1保持的动作");
     assert.equal(normalizeOptimizedImageMentions("Use Image1 as the subject", "@Image1", current), "Use @Image1 as the subject");
 });
+
+test("音频引用支持 @ 命令识别、删除重编号、语言切换与优化回填", () => {
+    const value = "跟着@音频的节奏剪辑";
+    assert.deepEqual(readImageMentionCommand(value, value.indexOf("的节奏")), { start: value.indexOf("@"), end: value.indexOf("的节奏"), query: "音频" });
+    assert.equal(readImageMentionCommand("跟着@音频1的节奏", 9, ["音频1"]), null);
+
+    const previous = [
+        { id: "audio-1", label: "音频1" },
+        { id: "audio-2", label: "音频2" },
+    ];
+    const current = [{ id: "audio-2", label: "Audio1" }];
+    const optimized = normalizeOptimizedImageMentions("让画面卡点音频2并淡出音频1", "卡点@音频2，参考@音频1", previous);
+    assert.equal(optimized, "让画面卡点@音频2并淡出@音频1");
+    assert.equal(reconcileImageMentions(optimized!, previous, current), "让画面卡点@Audio1并淡出");
+});

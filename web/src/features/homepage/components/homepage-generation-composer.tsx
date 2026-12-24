@@ -572,7 +572,7 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
                       icon: <Upload className="size-3.5" />,
                       popoverContent: (
                           <RecentReferenceAssetPicker
-                              assets={recentReferenceAssets.filter((asset) => target === "video" || asset.kind === "image")}
+                              assets={recentReferenceAssets.filter((asset) => (target === "video" ? asset.kind !== "audio" : asset.kind === "image"))}
                               selectedUrls={[...images.map((reference) => reference.dataUrl), ...videos.map((reference) => reference.url)]}
                               onSelect={addRecentReference}
                           />

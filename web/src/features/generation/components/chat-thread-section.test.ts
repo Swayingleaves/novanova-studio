@@ -231,3 +231,17 @@ test("buildChatThreadSection 将已提交的 ask_user 问答回显挂入当前�
     assert.deepEqual(resumedAfterRefresh?.rounds[0]?.questionEchoes, [echo]);
     assert.equal(resumedAfterRefresh?.rounds[0]?.assistantText, "刷新后恢复继续生成。");
 });
+
+test("buildChatThreadSection 将音频附件渲染为用户消息附件胶囊", () => {
+    const attachments = [
+        { id: "audio-1", name: "旁白录音.mp3", url: "https://example.com/voice.mp3", type: "audio/mpeg" },
+    ];
+    const messages: ChatMessageItem[] = [{ id: "user-audio-1", role: "user", text: "跟着@音频1剪辑", attachments }];
+
+    const section = buildChatThreadSection(messages, [], null, null, [], () => null);
+    const userAttachments = section?.rounds[0]?.userAttachments as React.ReactElement<{ children: React.ReactNode }> | null;
+
+    assert.ok(userAttachments);
+    const serialized = JSON.stringify(userAttachments);
+    assert.match(serialized, /旁白录音\.mp3/);
+});

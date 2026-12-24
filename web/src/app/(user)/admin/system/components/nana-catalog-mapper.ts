@@ -260,6 +260,9 @@ export function applyNanaCatalogToDraftModelConfig(
         const maxRefVideos = item.video.max_reference_video_count ?? 3;
         const maxRefAudios = item.video.max_reference_audio_count ?? 3;
         const nextCaps = [...next.capabilities];
+        if (maxRefImages > 0 && !nextCaps.includes("image-to-video")) {
+            nextCaps.push("image-to-video");
+        }
         if (maxRefVideos > 0 && !nextCaps.includes("reference-to-video")) {
             nextCaps.push("reference-to-video");
         }
@@ -280,6 +283,12 @@ export function applyNanaCatalogToDraftModelConfig(
                 if (Object.keys(target).length) {
                     modePrices[modeKey as VideoGenerationMode] = target;
                 }
+            }
+        }
+        if (maxRefImages > 0 && !modePrices["image-to-video"]) {
+            const fallback = modePrices["text-to-video"] ?? modePrices["reference-to-video"];
+            if (fallback) {
+                modePrices["image-to-video"] = { ...fallback };
             }
         }
         if (maxRefVideos > 0 && !modePrices["reference-to-video"]) {

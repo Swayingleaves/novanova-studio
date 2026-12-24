@@ -7,7 +7,7 @@ import type { ReferenceVideo } from "@/features/generation/types/media";
 
 type SeedanceRatio = "16:9" | "4:3" | "1:1" | "3:4" | "9:16" | "21:9";
 type SeedanceResolution = "480p" | "720p" | "1080p";
-type ReferenceKind = "image" | "video";
+type ReferenceKind = "image" | "video" | "audio";
 
 export const SEEDANCE_REFERENCE_LIMITS = {
     images: 9,
@@ -151,7 +151,11 @@ export function boolConfig(value: string | undefined, fallback: boolean) {
 }
 
 export function seedanceReferenceLabel(kind: ReferenceKind, index: number) {
-    const prefix: Record<ReferenceKind, string> = { image: translate("generation.image_d24c10"), video: translate("generation.video") };
+    const prefix: Record<ReferenceKind, string> = {
+        image: translate("generation.image_d24c10"),
+        video: translate("generation.video"),
+        audio: translate("generation.audio"),
+    };
     return `${prefix[kind]}${index + 1}`;
 }
 
@@ -179,7 +183,8 @@ export function seedanceVideoReferenceError(videos: ReferenceVideo[]) {
 export const seedanceVideoReferenceHint = "参考视频需为 mp4/mov，H.264/H.265，FPS 24-60；含真人人脸素材请使用火山授权 asset:// 素材。";
 
 function labelsForKind(kind: ReferenceKind, count: number) {
-    return Array.from({ length: count }, (_, index) => `${kind === "image" ? "图片" : "视频"}${index + 1}`);
+    const prefix = kind === "image" ? "图片" : kind === "video" ? "视频" : "音频";
+    return Array.from({ length: count }, (_, index) => `${prefix}${index + 1}`);
 }
 
 function nearestRatio(value: number) {

@@ -4,7 +4,7 @@ import { translateMessage as translate } from "@/features/locale/translate";
 
 import React from "react";
 import { Image } from "antd";
-import { BookOpenText, LoaderCircle, Palette } from "lucide-react";
+import { AudioLines, BookOpenText, LoaderCircle, Palette } from "lucide-react";
 import { nanoid } from "nanoid";
 
 import type { AgentAction, AgentTimelineItem } from "@/features/canvas/api/agent";
@@ -231,6 +231,7 @@ function renderUserAttachments(attachments?: ChatAttachment[], styles?: ChatGene
     }
     const imageAttachments = visibleAttachments.filter((attachment) => !attachment.type || attachment.type.startsWith("image/"));
     const videoAttachments = visibleAttachments.filter((attachment) => attachment.type?.startsWith("video/"));
+    const audioAttachments = visibleAttachments.filter((attachment) => attachment.type?.startsWith("audio/"));
 
     const skillAndStyles = React.createElement(
         "div",
@@ -281,6 +282,16 @@ function renderUserAttachments(attachments?: ChatAttachment[], styles?: ChatGene
             muted: true,
             controls: true,
         })),
+        audioAttachments.map((attachment) => React.createElement(
+            "span",
+            {
+                key: attachment.id,
+                className: "inline-flex max-w-52 items-center gap-1.5 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-hover)] px-2.5 py-1.5 text-xs font-medium text-[var(--studio-ink)]",
+                title: attachment.name,
+            },
+            React.createElement(AudioLines, { className: "size-4 shrink-0 text-[var(--studio-action)]", "aria-hidden": true }),
+            React.createElement("span", { className: "truncate" }, attachment.name),
+        )),
     ) : null;
     return React.createElement(
         "div",

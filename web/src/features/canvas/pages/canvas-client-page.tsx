@@ -42,7 +42,7 @@ import { getImageBlob, resolveImageUrl, reuseOrUploadImage, uploadImage, type Up
 import { stopCanvasAudio } from "../services/canvas-audio-playback";
 import { captureCanvasVideoFrame } from "../services/canvas-video-frame";
 import { mergeAudioReferences } from "../utils/audio-references";
-import { downloadMedia } from "@/features/storage/services/media-download";
+import { downloadMedia, resolveMediaBlob } from "@/features/storage/services/media-download";
 import { createMediaDownloadFileName } from "@/features/storage/services/media-download-name";
 import { isAudioFile, readAudioMetadata, uploadAudioFile } from "@/features/storage/services/audio-storage";
 import { getMediaBlob, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/features/storage/services/file-storage";
@@ -162,7 +162,7 @@ import { CanvasImageRepaintEditor, type CanvasImageRepaintHandle } from "../comp
 import { CanvasToolbar } from "../components/canvas-toolbar";
 import { CanvasTopBar } from "../components/canvas-top-bar";
 import { CanvasWorkspaceOverlays } from "../components/canvas-workspace-overlays";
-import { audioNodeTrimRange, normalizeAudioTrimRange } from "../utils/audio-trim";
+import { audioNodeTrimRange, isAudioNodeTrimmed, normalizeAudioTrimRange } from "../utils/audio-trim";
 import type { InsertAssetPayload } from "@/features/assets/components/asset-picker-modal";
 import { useAgentSSE } from "../hooks/use-agent-sse";
 import { agentActiveRequest, agentReplayPendingTools } from "../api/agent";
@@ -566,6 +566,7 @@ function CanvasWorkspacePage() {
     const repaintRef = useRef<CanvasImageRepaintHandle>(null);
     const [croppingNodeId, setCroppingNodeId] = useState<string | null>(null);
     const [audioTrimNodeId, setAudioTrimNodeId] = useState<string | null>(null);
+    const [audioTrimmingNodeId, setAudioTrimmingNodeId] = useState<string | null>(null);
     const [videoTrimNodeId, setVideoTrimNodeId] = useState<string | null>(null);
     const [videoTrimmingNodeId, setVideoTrimmingNodeId] = useState<string | null>(null);
     const [splitNodeId, setSplitNodeId] = useState<string | null>(null);
@@ -2710,36 +2711,75 @@ function CanvasWorkspacePage() {
         return uploadedNodes;
     }, [message, requestFocusNodes, translate]);
 
-    /** 将音频裁剪为新节点，并保留原节点的完整媒体与波形。 */
+    /** 将音频按选定起止时间在浏览器端真实裁剪并上传为独立音频节点，保留原节点完整媒体与波形。 */
     const trimAudioNode = useCallback(
-        (node: CanvasDomainNode, startMs: number, endMs: number) => {
+        async (node: CanvasDomainNode, startMs: number, endMs: number) => {
             if (!isAudioNode(node) || !node.content.source) return;
             const range = normalizeAudioTrimRange(node.content.durationMilliseconds, startMs, endMs);
             if (range.durationMs < 100) {
                 message.error(translate("canvas.audioClipMustBeAtLeast01Seconds"));
                 return;
             }
-            const childId = nanoid();
-            const position = findNonOverlappingCanvasNodePosition(nodesRef.current, { x: node.frame.position.x + node.frame.width + CONNECTED_NODE_GAP, y: node.frame.position.y }, node.frame.width, node.frame.height);
-            const child: CanvasDomainNode = updateCanvasNodeFrame(
-                {
-                    ...createAudioNode({ id: childId, position, title: translate("canvas.clip", { value0: node.title || translate("canvas.audio") }) }),
-                    content: {
-                        ...node.content,
-                        trimStartMilliseconds: range.startMs,
-                        trimEndMilliseconds: range.endMs,
+            setAudioTrimmingNodeId(node.id);
+            try {
+                const sourceBlob = await resolveMediaBlob({ storageKey: node.content.storageKey, url: node.content.source });
+                if (!sourceBlob || sourceBlob.size === 0) {
+                    throw new Error(translate("canvas.audioTrimFailed"));
+                }
+                const clippedLocal = await clipAudioBlobInBrowser(sourceBlob, range.startMs, range.endMs);
+                const clipped = await uploadServerMedia(
+                    clippedLocal.blob,
+                    { kind: "audio", mimeType: clippedLocal.mimeType, durationMs: clippedLocal.durationMs },
+                    `audio-clip-${range.startMs}-${range.endMs}.wav`,
+                );
+                let waveformPeaks = sliceWaveformPeaks(node.content.waveformPeaks, range.startMs, range.endMs, range.originalDurationMs);
+                let actualDurationMs = clipped.durationMs || clippedLocal.durationMs || range.durationMs;
+                try {
+                    const metadata = await readAudioMetadata(clippedLocal.blob);
+                    if (metadata.waveformPeaks.length) waveformPeaks = metadata.waveformPeaks;
+                    if (metadata.durationMs > 0) actualDurationMs = metadata.durationMs;
+                } catch {
+                    // 浏览器解码失败时保留按裁剪区间切分出的波形预览。
+                }
+                const childId = nanoid();
+                const position = findNonOverlappingCanvasNodePosition(
+                    nodesRef.current,
+                    { x: node.frame.position.x + node.frame.width + CONNECTED_NODE_GAP, y: node.frame.position.y },
+                    node.frame.width,
+                    node.frame.height,
+                );
+                const child: CanvasDomainNode = updateCanvasNodeFrame(
+                    {
+                        ...createAudioNode({ id: childId, position, title: translate("canvas.clip", { value0: node.title || translate("canvas.audio") }) }),
+                        content: {
+                            ...node.content,
+                            source: clipped.url,
+                            storageKey: clipped.storageKey,
+                            mimeType: clipped.mimeType || clippedLocal.mimeType,
+                            bytes: clipped.bytes || clippedLocal.blob.size,
+                            durationMilliseconds: actualDurationMs,
+                            waveformPeaks,
+                            objectStorage: clipped.objectStorage,
+                            trimStartMilliseconds: undefined,
+                            trimEndMilliseconds: undefined,
+                        },
                     },
-                },
-                { position, width: node.frame.width, height: node.frame.height },
-            );
-            setNodes((previous) => [...previous, child]);
-            setConnections((previous) => [...previous, createRightToLeftConnection(node.id, childId)]);
-            setSelectedNodeIds(new Set([childId]));
-            setSelectedConnectionId(null);
-            setAudioTrimNodeId(null);
-            requestFocusNodes([childId]);
+                    { position, width: node.frame.width, height: node.frame.height },
+                );
+                setNodes((previous) => [...previous, child]);
+                setConnections((previous) => [...previous, createRightToLeftConnection(node.id, childId)]);
+                setSelectedNodeIds(new Set([childId]));
+                setSelectedConnectionId(null);
+                setAudioTrimNodeId(null);
+                requestFocusNodes([childId]);
+                message.success(translate("canvas.audioTrimmed"));
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : translate("canvas.audioTrimFailed"));
+            } finally {
+                setAudioTrimmingNodeId((current) => (current === node.id ? null : current));
+            }
         },
-        [message, requestFocusNodes],
+        [message, requestFocusNodes, translate],
     );
 
     /** 将视频按选定起止时间裁剪并在服务端生成新视频节点，原视频保持不变。 */
@@ -3766,7 +3806,17 @@ function CanvasWorkspacePage() {
     const downloadNodeImage = useCallback(
         (node: CanvasDomainNode) => {
             if (isAudioNode(node) && node.content.source) {
-                void downloadMedia({ storageKey: node.content.storageKey, url: node.content.source }, `${node.title.replace(/\.(mp3|wav)$/i, "")}.${node.content.mimeType?.includes("wav") ? "wav" : "mp3"}`).catch((error) =>
+                const baseName = (node.title || translate("canvas.audio")).replace(/\.(mp3|wav)$/i, "");
+                if (isAudioNodeTrimmed(node.content)) {
+                    const range = audioNodeTrimRange(node.content);
+                    void (async () => {
+                        const sourceBlob = await resolveMediaBlob({ storageKey: node.content.storageKey, url: node.content.source });
+                        const clipped = await clipAudioBlobInBrowser(sourceBlob, range.startMs, range.endMs);
+                        saveAs(clipped.blob, `${baseName}.wav`);
+                    })().catch((error) => message.error(error instanceof Error ? error.message : translate("canvas.failedToDownloadAudio")));
+                    return;
+                }
+                void downloadMedia({ storageKey: node.content.storageKey, url: node.content.source }, `${baseName}.${node.content.mimeType?.includes("wav") ? "wav" : "mp3"}`).catch((error) =>
                     message.error(error instanceof Error ? error.message : translate("canvas.failedToDownloadAudio")),
                 );
                 return;
@@ -3776,7 +3826,7 @@ function CanvasWorkspacePage() {
             const extension = isVideo ? node.content.mimeType?.split("/")[1] || "mp4" : node.content.mimeType?.split("/")[1] || imageExtension(node.content.source);
             saveAs(node.content.source, createMediaDownloadFileName(isVideo ? "video" : "img", extension));
         },
-        [message],
+        [message, translate],
     );
 
     const uploadNodeObjectStorage = useCallback(
@@ -3845,7 +3895,7 @@ function CanvasWorkspacePage() {
                 if (!node.content.source) return message.error(translate("canvas.noAudioToSave"));
                 const title = node.title.trim() || node.content.prompt?.trim().slice(0, 24) || translate("canvas.canvasAudio");
                 const range = audioNodeTrimRange(node.content);
-                const isTrimmed = range.originalDurationMs > 0 && range.durationMs > 0 && (range.startMs > 0 || range.endMs < range.originalDurationMs);
+                const isTrimmed = isAudioNodeTrimmed(node.content);
                 if (isTrimmed) {
                     if (!node.content.storageKey) {
                         message.error(translate("canvas.failedToSaveAudioAsset"));
@@ -7886,6 +7936,7 @@ function CanvasWorkspacePage() {
                     cropNode={cropNode}
                     cropLoading={Boolean(cropNodeId && croppingNodeId === cropNodeId)}
                     audioTrimNode={audioTrimNodeId ? nodes.find((node) => node.id === audioTrimNodeId) || null : null}
+                    audioTrimLoading={Boolean(audioTrimNodeId && audioTrimmingNodeId === audioTrimNodeId)}
                     videoTrimNode={videoTrimNodeId ? nodes.find((node) => node.id === videoTrimNodeId) || null : null}
                     videoTrimLoading={Boolean(videoTrimNodeId && videoTrimmingNodeId === videoTrimNodeId)}
                     splitNode={splitNode}
@@ -7920,8 +7971,10 @@ function CanvasWorkspacePage() {
                         if (!croppingNodeId) setCropNodeId(null);
                     }}
                     onCrop={(node, crop) => void cropImageNode(node, crop)}
-                    onCloseAudioTrim={() => setAudioTrimNodeId(null)}
-                    onAudioTrim={(node, startMs, endMs) => trimAudioNode(node, startMs, endMs)}
+                    onCloseAudioTrim={() => {
+                        if (!audioTrimmingNodeId) setAudioTrimNodeId(null);
+                    }}
+                    onAudioTrim={(node, startMs, endMs) => void trimAudioNode(node, startMs, endMs)}
                     onCloseVideoTrim={() => {
                         if (!videoTrimmingNodeId) setVideoTrimNodeId(null);
                     }}
