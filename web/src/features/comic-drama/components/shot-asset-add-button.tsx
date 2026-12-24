@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Popover } from "antd";
-import { FolderOpen, Loader2, Plus, Upload } from "lucide-react";
+import { FolderOpen, Layers, Loader2, Plus, Upload } from "lucide-react";
 
 import { COMIC_DRAMA_ASSET_TYPE_LABELS } from "../lib/link-library-asset";
 import type { ComicDramaAssetType } from "../types";
@@ -12,16 +12,18 @@ type ShotAssetAddButtonProps = {
     size?: "sm" | "md";
     loading?: boolean;
     disabled?: boolean;
+    onPickFromProject: () => void;
     onPickFromLibrary: () => void;
     onCreateAndUpload: () => void;
 };
 
-/** 镜头关联资产区域的「+」按钮：鼠标悬停（或点击）弹出「从资产库选择 / 新建并上传」双入口。 */
+/** 镜头关联资产区域的「+」按钮：鼠标悬停（或点击）弹出「从当前项目资产库选择 / 从全局资产库选择 / 新建并上传」三入口。 */
 export function ShotAssetAddButton({
     assetType,
     size = "sm",
     loading = false,
     disabled = false,
+    onPickFromProject,
     onPickFromLibrary,
     onCreateAndUpload,
 }: ShotAssetAddButtonProps) {
@@ -32,9 +34,22 @@ export function ShotAssetAddButton({
 
     const content = (
         <div
-            className="flex min-w-[148px] flex-col gap-0.5 p-0.5"
+            className="flex min-w-[176px] flex-col gap-0.5 p-0.5"
             onClick={(e) => e.stopPropagation()}
         >
+            <button
+                type="button"
+                disabled={disabled || loading}
+                onClick={(e) => {
+                    e.stopPropagation();
+                    setOpen(false);
+                    onPickFromProject();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs! font-medium text-[var(--studio-ink)]! transition-colors hover:bg-[var(--studio-surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+                <Layers className="size-3.5 shrink-0 text-[var(--studio-action)]" />
+                <span>从当前项目资产库选择</span>
+            </button>
             <button
                 type="button"
                 disabled={disabled || loading}
@@ -45,8 +60,8 @@ export function ShotAssetAddButton({
                 }}
                 className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs! font-medium text-[var(--studio-ink)]! transition-colors hover:bg-[var(--studio-surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
-                <FolderOpen className="size-3.5 shrink-0 text-[var(--studio-action)]" />
-                <span>从资产库选择</span>
+                <FolderOpen className="size-3.5 shrink-0 text-[var(--studio-muted)]" />
+                <span>从全局资产库选择</span>
             </button>
             <button
                 type="button"

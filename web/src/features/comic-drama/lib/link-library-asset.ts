@@ -198,3 +198,36 @@ export async function linkLibraryAssetToShot(params: {
 
     return { status, asset, version, shotNumber: latestShot.shotNumber };
 }
+
+/** 仅解除指定资产版本与当前镜头的关联，不会删除资产库中的资产。 */
+export async function unlinkShotAssetVersion(shot: ComicDramaShot, versionId: string): Promise<number> {
+    const store = useComicDramaStore.getState();
+    const latestShot = store.workspace?.shots.find((item) => item.id === shot.id) || shot;
+    const nextIds = (latestShot.assetVersionIds || []).filter((id) => id !== versionId);
+    if (nextIds.length === (latestShot.assetVersionIds || []).length) {
+        return latestShot.shotNumber;
+    }
+    await store.saveShot({
+        id: latestShot.id,
+        sourceEpisodeId: latestShot.sourceEpisodeId,
+        sourceSceneId: latestShot.sourceSceneId,
+        sourceScriptExcerpt: latestShot.sourceScriptExcerpt,
+        shotNumber: latestShot.shotNumber,
+        sortOrder: latestShot.sortOrder,
+        durationSeconds: latestShot.durationSeconds,
+        shotSize: latestShot.shotSize,
+        composition: latestShot.composition,
+        visualDescription: latestShot.visualDescription,
+        actionDescription: latestShot.actionDescription,
+        cameraMovement: latestShot.cameraMovement,
+        lightingAtmosphere: latestShot.lightingAtmosphere,
+        dialogueVoiceover: latestShot.dialogueVoiceover,
+        soundDescription: latestShot.soundDescription,
+        styleOverride: latestShot.styleOverride,
+        includeSubtitles: Boolean(latestShot.includeSubtitles),
+        productionStatus: latestShot.productionStatus,
+        assetVersionIds: nextIds,
+        revision: latestShot.revision,
+    });
+    return latestShot.shotNumber;
+}

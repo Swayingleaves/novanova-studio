@@ -17,6 +17,7 @@ import {
     createComicDramaBatchTask,
     createComicDramaGenerationTask,
     deleteComicDramaShot,
+    deleteComicDramaAssets,
     deleteComicDramaTextTrack,
     deleteComicDramaTimelineText,
     discardComicDramaShotDraft,
@@ -176,6 +177,7 @@ type ComicDramaState = {
     saveShot: (shot: ComicDramaShotInput) => Promise<ComicDramaShot>;
     reorderShots: (shotIds: string[]) => Promise<void>;
     deleteShot: (shotId: string, confirm: boolean) => Promise<ComicDramaMutationResult>;
+    deleteAssets: (assetIds: string[], confirm: boolean) => Promise<ComicDramaMutationResult>;
     composePrompt: (projectId: string, shotId: string, model: string) => Promise<ComicDramaPromptVersion>;
     savePrompt: (shotId: string, prompt: string, expectedPromptVersion?: number, sourcePromptVersionId?: string, syncReferences?: boolean) => Promise<ComicDramaPromptVersion>;
     /** AI 合成并立即采用为后续视频生成所使用的最终提示词。 */
@@ -466,6 +468,13 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
         const workspace = get().workspace;
         if (!workspace) throw new Error(translate("comicDrama.workspaceNotInitialized"));
         const result = await deleteComicDramaShot(workspace.projectId, workspace.revision, shotId, confirm);
+        await get().reloadWorkspace();
+        return result;
+    },
+    deleteAssets: async (assetIds, confirm) => {
+        const workspace = get().workspace;
+        if (!workspace) throw new Error(translate("comicDrama.workspaceNotInitialized"));
+        const result = await deleteComicDramaAssets(workspace.projectId, workspace.revision, assetIds, confirm);
         await get().reloadWorkspace();
         return result;
     },

@@ -19,6 +19,7 @@ import { downloadMedia, resolveMediaBlob } from "@/features/storage/services/med
 import { applyAiWatermark } from "@/features/watermark/lib/apply-watermark";
 import { useWatermarkStore } from "@/features/watermark/stores/use-watermark-store";
 import { createZip } from "@/shared/lib/zip";
+import { AssetDeleteImpactModal } from "./asset-delete-impact-modal";
 import { AssetFormDrawer } from "./asset-form-drawer";
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
 import {
@@ -166,6 +167,7 @@ export function StageAssets() {
     const [editingAsset, setEditingAsset] = useState<ComicDramaAsset | null>(null);
     const [createAssetType, setCreateAssetType] = useState<ComicDramaAssetType>("character");
     const [versionsReloadNonce, setVersionsReloadNonce] = useState(0);
+    const [deleteTargets, setDeleteTargets] = useState<ComicDramaAsset[]>([]);
 
     // Version management drawer
     const [versionDrawerOpen, setVersionDrawerOpen] = useState(false);
@@ -726,6 +728,14 @@ export function StageAssets() {
                             onClick={openBatchGen}
                         >
                             {translate("comicDrama.generateAssetImagesInBatch")}</Button>
+                        <Button
+                            danger
+                            disabled={selectedAssets.length === 0}
+                            icon={<Trash2 className="size-3.5" />}
+                            onClick={() => setDeleteTargets(selectedAssets)}
+                        >
+                            批量删除{selectedAssets.length > 0 ? ` (${selectedAssets.length})` : ""}
+                        </Button>
                     </div>
                 </div>
             )}
@@ -818,25 +828,38 @@ export function StageAssets() {
                                     )}
                                 </div>
 
-                                <div className="mt-4 flex items-center justify-between border-t border-[var(--studio-line)] pt-3">
-                                    <Button
-                                        size="small"
-                                        icon={<Layers className="size-3.5" />}
-                                        onClick={() => openVersions(asset)}
-                                    >{translate("comicDrama.versionsCount_f46fd3", { value0: versions.length > 0 ? `(${versions.length})` : "" })}</Button>
-                                    <div className="flex items-center gap-2">
+                                <div className="mt-4 flex flex-col gap-2 border-t border-[var(--studio-line)] pt-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
                                         <Button
                                             size="small"
-                                            type="primary"
-                                            ghost
-                                            icon={<Sparkles className="size-3.5" />}
-                                            loading={imageGenerating}
-                                            onClick={() => handleCardImageGen(asset)}
-                                        >
-                                            {translate("comicDrama.generateAssetImage")}</Button>
-                                        <Button size="small" onClick={() => openEditAsset(asset)}>
-                                            {translate("comicDrama.edit")}</Button>
+                                            icon={<Layers className="size-3.5" />}
+                                            onClick={() => openVersions(asset)}
+                                        >{translate("comicDrama.versionsCount_f46fd3", { value0: versions.length > 0 ? `(${versions.length})` : "" })}</Button>
+                                        <div className="flex items-center gap-1.5">
+                                            <Button size="small" onClick={() => openEditAsset(asset)}>
+                                                {translate("comicDrama.edit")}</Button>
+                                            <Tooltip title="删除资产">
+                                                <Button
+                                                    size="small"
+                                                    danger
+                                                    type="text"
+                                                    icon={<Trash2 className="size-3.5" />}
+                                                    aria-label={`删除 ${asset.name}`}
+                                                    onClick={() => setDeleteTargets([asset])}
+                                                />
+                                            </Tooltip>
+                                        </div>
                                     </div>
+                                    <Button
+                                        size="small"
+                                        type="primary"
+                                        ghost
+                                        className="w-full!"
+                                        icon={<Sparkles className="size-3.5" />}
+                                        loading={imageGenerating}
+                                        onClick={() => handleCardImageGen(asset)}
+                                    >
+                                        {translate("comicDrama.generateAssetImage")}</Button>
                                 </div>
                             </div>
                         );
@@ -1216,6 +1239,21 @@ export function StageAssets() {
                 )}
                 onClose={() => { setBatchModalOpen(false); setQuickBatchType(null); }}
                 onSubmitted={() => { setSelectedAssetIds([]); setQuickBatchType(null); }}
+            />
+
+            <AssetDeleteImpactModal
+                open={deleteTargets.length > 0}
+                assets={deleteTargets}
+                onClose={() => setDeleteTargets([])}
+                onDeleted={(deletedIds) => {
+                    const deletedSet = new Set(deletedIds);
+                    setSelectedAssetIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+                    if (activeAssetForVersions && deletedSet.has(activeAssetForVersions.id)) {
+                        setVersionDrawerOpen(false);
+                        setActiveAssetForVersions(null);
+                    }
+                    setVersionsReloadNonce((value) => value + 1);
+                }}
             />
         </div>
     );

@@ -261,6 +261,21 @@ public class ComicDramaController {
                 service.getShotDeleteImpact(request.projectId(), request.shotId()));
     }
 
+    /** 查询删除单个或多个视觉资产的全局影响范围，供用户二次确认。 */
+    @PostMapping("/getAssetDeleteImpact")
+    public Mono<ApiResponse<ComicDramaDtos.AssetDeleteImpact>> getAssetDeleteImpact(
+            @Valid @RequestBody ComicDramaDtos.AssetDeleteImpactRequest request, ServerHttpRequest httpRequest) {
+        return execute("查询视觉资产删除影响", httpRequest, request,
+                service.getAssetDeleteImpact(request.projectId(), request.assetIds()));
+    }
+
+    /** 确认后物理删除单个或多个视觉资产并清理关联数据。 */
+    @PostMapping("/deleteAssets")
+    public Mono<ApiResponse<ComicDramaDtos.MutationResult>> deleteAssets(
+            @Valid @RequestBody ComicDramaDtos.DeleteAssetsRequest request, ServerHttpRequest httpRequest) {
+        return execute("删除漫剧视觉资产", httpRequest, request, service.deleteAssets(request));
+    }
+
     /** 合成待确认镜头提示词。 */
     @PostMapping("/composePrompt")
     public Mono<ApiResponse<ComicDramaDtos.PromptVersion>> composePrompt(

@@ -31,6 +31,7 @@ import {
     Square,
     Trash2,
     Video,
+    X,
 } from "lucide-react";
 
 import { useTranslation } from "@/features/locale/use-translation";
@@ -78,12 +79,14 @@ import { countShotReferenceImages, readAssetVersionReferenceImageUrl } from "../
 import {
     COMIC_DRAMA_ASSET_TYPE_LABELS,
     linkLibraryAssetToShot,
+    unlinkShotAssetVersion,
 } from "../lib/link-library-asset";
 import { readPromptBody } from "../lib/prompt-references";
 import { AssetFormDrawer } from "./asset-form-drawer";
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
 import { ComicDramaAgentPanel } from "./comic-drama-agent-panel";
 import { FinalPromptPreviewModal } from "./final-prompt-preview-modal";
+import { ProjectAssetPickerModal } from "./project-asset-picker-modal";
 import { ShotAssetAddButton } from "./shot-asset-add-button";
 import { ShotDeleteImpactModal } from "./shot-delete-impact-modal";
 import { ShotDraftModal } from "./shot-draft-modal";
@@ -307,6 +310,7 @@ export function UnifiedStudioStage({
     }, [workspace?.promptVersions]);
 
     const [createAssetTarget, setCreateAssetTarget] = useState<{ shot: ComicDramaShot; assetType: ComicDramaAssetType } | null>(null);
+    const [projectAssetPickerTarget, setProjectAssetPickerTarget] = useState<{ shot: ComicDramaShot; assetType: ComicDramaAssetType } | null>(null);
     const [assetPickerTarget, setAssetPickerTarget] = useState<{ shot: ComicDramaShot; assetType: ComicDramaAssetType } | null>(null);
     const [linkingAssetKey, setLinkingAssetKey] = useState<string | null>(null);
     const linkingAssetRef = useRef(false);
@@ -1337,6 +1341,24 @@ export function UnifiedStudioStage({
         );
     };
 
+    const confirmUnlinkShotAsset = (shot: ComicDramaShot, versionId: string, displayName: string) => {
+        modal.confirm({
+            title: `解除「${displayName}」与镜头 #${String(shot.shotNumber).padStart(2, "0")} 的关联？`,
+            content: "仅移除本镜的关联关系，不会删除视觉资产库中的该资产。",
+            okText: "确认解除",
+            okButtonProps: { danger: true },
+            cancelText: "取消",
+            onOk: async () => {
+                try {
+                    const shotNumber = await unlinkShotAssetVersion(shot, versionId);
+                    message.success(`已解除「${displayName}」与镜头 #${shotNumber} 的关联`);
+                } catch (error) {
+                    message.error(error instanceof Error ? error.message : "解除关联失败");
+                }
+            },
+        });
+    };
+
     const renderInlineAssets = (shot: ComicDramaShot, showAllGroups = true) => {
         const assetVersionIds = shot.assetVersionIds || [];
         if (!showAllGroups && assetVersionIds.length === 0) return null;
@@ -1365,31 +1387,44 @@ export function UnifiedStudioStage({
                                     const meta = assetVersionMetaMap.get(versionId);
                                     const name = meta?.assetName || group.label;
                                     return (
-                                        <button
-                                            key={versionId}
-                                            type="button"
-                                            onClick={(e) => {
-                                                e.stopPropagation();
-                                                focusAssetVersion(versionId);
-                                            }}
-                                            title={img ? `${name}（点击查看资产详情）` : `${name} · 缺少资产图，点击前往资产库或右侧批量生成`}
-                                            className={`flex h-7 cursor-pointer items-center gap-1 overflow-hidden rounded border pr-1.5 text-[11px]! ${
-                                                img
-                                                    ? "border-[var(--studio-line)] bg-[var(--studio-surface-raised)] text-[var(--studio-ink)]!"
-                                                    : "border-dashed border-[var(--studio-warning)] bg-[var(--studio-surface-raised)] text-[var(--studio-warning)]!"
-                                            }`}
-                                        >
-                                            <span className="flex size-7 shrink-0 items-center justify-center overflow-hidden">
-                                                {loading ? (
-                                                    <Loader2 className="size-3.5 animate-spin" />
-                                                ) : img ? (
-                                                    <img src={img} alt={name} className="h-full w-full object-cover" />
-                                                ) : (
-                                                    <ImageIcon className="size-3.5" />
-                                                )}
-                                            </span>
-                                            <span className="max-w-16 truncate">{name}</span>
-                                        </button>
+                                        <div key={versionId} className="group relative inline-flex">
+                                            <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    focusAssetVersion(versionId);
+                                                }}
+                                                title={img ? `${name}（点击查看资产详情）` : `${name} · 缺少资产图，点击前往资产库或右侧批量生成`}
+                                                className={`flex h-7 cursor-pointer items-center gap-1 overflow-hidden rounded border pr-1.5 text-[11px]! ${
+                                                    img
+                                                        ? "border-[var(--studio-line)] bg-[var(--studio-surface-raised)] text-[var(--studio-ink)]!"
+                                                        : "border-dashed border-[var(--studio-warning)] bg-[var(--studio-surface-raised)] text-[var(--studio-warning)]!"
+                                                }`}
+                                            >
+                                                <span className="flex size-7 shrink-0 items-center justify-center overflow-hidden">
+                                                    {loading ? (
+                                                        <Loader2 className="size-3.5 animate-spin" />
+                                                    ) : img ? (
+                                                        <img src={img} alt={name} className="h-full w-full object-cover" />
+                                                    ) : (
+                                                        <ImageIcon className="size-3.5" />
+                                                    )}
+                                                </span>
+                                                <span className="max-w-16 truncate">{name}</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    confirmUnlinkShotAsset(shot, versionId, name);
+                                                }}
+                                                title={`解除「${name}」关联`}
+                                                aria-label={`解除「${name}」与镜头 #${shot.shotNumber} 的关联`}
+                                                className="absolute -right-1.5 -top-1.5 z-10 flex size-4 cursor-pointer items-center justify-center rounded-full border border-[var(--studio-line-strong)] bg-[var(--studio-surface-raised)] text-[var(--studio-muted)]! opacity-0 shadow-xs transition-all hover:border-[var(--studio-danger)] hover:bg-[var(--studio-danger)] hover:text-white! group-hover:opacity-100 focus-visible:opacity-100"
+                                            >
+                                                <X className="size-2.5" />
+                                            </button>
+                                        </div>
                                     );
                                 })}
                                 <ShotAssetAddButton
@@ -1397,6 +1432,7 @@ export function UnifiedStudioStage({
                                     size="sm"
                                     loading={linkingAssetKey === loadingKey}
                                     disabled={Boolean(linkingAssetKey)}
+                                    onPickFromProject={() => setProjectAssetPickerTarget({ shot, assetType: group.type })}
                                     onPickFromLibrary={() => setAssetPickerTarget({ shot, assetType: group.type })}
                                     onCreateAndUpload={() => setCreateAssetTarget({ shot, assetType: group.type })}
                                 />
@@ -2026,6 +2062,7 @@ export function UnifiedStudioStage({
                                 onStopVideo={(item) => void handleStopMedia(item)}
                                 onGenerateShotAssets={(shot, assetType, onlyMissing = true) => void openAssetBatchForShots([shot], onlyMissing, assetType)}
                                 onAddShotAsset={(shot, assetType) => setCreateAssetTarget({ shot, assetType })}
+                                onPickShotAssetFromProject={(shot, assetType) => setProjectAssetPickerTarget({ shot, assetType })}
                                 onPickShotAssetFromLibrary={(shot, assetType) => setAssetPickerTarget({ shot, assetType })}
                                 linkingAssetKey={linkingAssetKey}
                                 onDeleteShot={setDeleteTargetShot}
@@ -2132,6 +2169,7 @@ export function UnifiedStudioStage({
                                     onStopVideo={(item) => void handleStopMedia(item)}
                                     onGenerateShotAssets={(shot, assetType, onlyMissing = true) => void openAssetBatchForShots([shot], onlyMissing, assetType)}
                                     onAddShotAsset={(shot, assetType) => setCreateAssetTarget({ shot, assetType })}
+                                    onPickShotAssetFromProject={(shot, assetType) => setProjectAssetPickerTarget({ shot, assetType })}
                                     onPickShotAssetFromLibrary={(shot, assetType) => setAssetPickerTarget({ shot, assetType })}
                                     linkingAssetKey={linkingAssetKey}
                                     onDeleteShot={setDeleteTargetShot}
@@ -2249,6 +2287,12 @@ export function UnifiedStudioStage({
                 defaultAssetType={createAssetTarget?.assetType || "character"}
                 targetShot={createAssetTarget?.shot || null}
                 onClose={() => setCreateAssetTarget(null)}
+            />
+            <ProjectAssetPickerModal
+                open={Boolean(projectAssetPickerTarget)}
+                targetShot={projectAssetPickerTarget?.shot || null}
+                defaultAssetType={projectAssetPickerTarget?.assetType || "character"}
+                onClose={() => setProjectAssetPickerTarget(null)}
             />
             <AssetPickerModal
                 open={Boolean(assetPickerTarget)}

@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { App, Button, Checkbox, Input, InputNumber, Select, Tag, Tooltip } from "antd";
-import { AtSign, Loader2, Maximize2, Play, Save, Sparkles, Square, Trash2, Video } from "lucide-react";
+import { AtSign, Loader2, Maximize2, Play, Save, Sparkles, Square, Trash2, Video, X } from "lucide-react";
 
 import { readComicDramaMediaUrl } from "@/services/api/comic-drama";
+import { unlinkShotAssetVersion } from "../lib/link-library-asset";
 import { readPromptBody, syncSubtitleInPromptBody } from "../lib/prompt-references";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaAssetType, ComicDramaMediaResult, ComicDramaPromptVersion, ComicDramaShot } from "../types";
@@ -49,6 +50,7 @@ type UnifiedShotInspectorProps = {
     onStopVideo?: (media: ComicDramaMediaResult) => void;
     onGenerateShotAssets: (shot: ComicDramaShot, assetType?: ComicDramaAssetType, onlyMissing?: boolean) => void;
     onAddShotAsset: (shot: ComicDramaShot, assetType: ComicDramaAssetType) => void;
+    onPickShotAssetFromProject: (shot: ComicDramaShot, assetType: ComicDramaAssetType) => void;
     onPickShotAssetFromLibrary: (shot: ComicDramaShot, assetType: ComicDramaAssetType) => void;
     linkingAssetKey?: string | null;
     onDeleteShot: (shot: ComicDramaShot) => void;
@@ -70,11 +72,12 @@ export function UnifiedShotInspector({
     onStopVideo,
     onGenerateShotAssets,
     onAddShotAsset,
+    onPickShotAssetFromProject,
     onPickShotAssetFromLibrary,
     linkingAssetKey = null,
     onDeleteShot,
 }: UnifiedShotInspectorProps) {
-    const { message } = App.useApp();
+    const { message, modal } = App.useApp();
     const saveShot = useComicDramaStore((state) => state.saveShot);
     const savePrompt = useComicDramaStore((state) => state.savePrompt);
     const focusAssetVersion = useComicDramaStore((state) => state.focusAssetVersion);
@@ -397,22 +400,49 @@ export function UnifiedShotInspector({
                                             const meta = assetVersionMetaMap.get(versionId);
                                             const displayName = meta?.assetName || versionId.split("_")[1] || versionId;
                                             return (
-                                                <button
-                                                    key={versionId}
-                                                    type="button"
-                                                    onClick={() => focusAssetVersion(versionId)}
-                                                    className="flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] p-1 pr-2 text-xs! text-[var(--studio-ink)]! hover:border-[var(--studio-action)]"
-                                                    title={meta ? `${meta.assetName} · ${meta.versionName}（点击在资产库查看）` : "点击在资产库中查看"}
-                                                >
-                                                    {imgUrl ? (
-                                                        <img src={imgUrl} alt={displayName} className="size-7 rounded object-cover" />
-                                                    ) : (
-                                                        <span className="flex size-7 items-center justify-center rounded border border-dashed border-[var(--studio-warning)] text-[10px] text-[var(--studio-warning)]">
-                                                            缺图
-                                                        </span>
-                                                    )}
-                                                    <span className="max-w-24 truncate">{displayName}</span>
-                                                </button>
+                                                <div key={versionId} className="group relative inline-flex">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => focusAssetVersion(versionId)}
+                                                        className="flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] p-1 pr-2 text-xs! text-[var(--studio-ink)]! hover:border-[var(--studio-action)]"
+                                                        title={meta ? `${meta.assetName} · ${meta.versionName}（点击在资产库查看）` : "点击在资产库中查看"}
+                                                    >
+                                                        {imgUrl ? (
+                                                            <img src={imgUrl} alt={displayName} className="size-7 rounded object-cover" />
+                                                        ) : (
+                                                            <span className="flex size-7 items-center justify-center rounded border border-dashed border-[var(--studio-warning)] text-[10px] text-[var(--studio-warning)]">
+                                                                缺图
+                                                            </span>
+                                                        )}
+                                                        <span className="max-w-24 truncate">{displayName}</span>
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            modal.confirm({
+                                                                title: `解除「${displayName}」与镜头 #${String(shot.shotNumber).padStart(2, "0")} 的关联？`,
+                                                                content: "仅移除本镜的关联关系，不会删除视觉资产库中的该资产。",
+                                                                okText: "确认解除",
+                                                                okButtonProps: { danger: true },
+                                                                cancelText: "取消",
+                                                                onOk: async () => {
+                                                                    try {
+                                                                        const shotNumber = await unlinkShotAssetVersion(shot, versionId);
+                                                                        message.success(`已解除「${displayName}」与镜头 #${shotNumber} 的关联`);
+                                                                    } catch (error) {
+                                                                        message.error(error instanceof Error ? error.message : "解除关联失败");
+                                                                    }
+                                                                },
+                                                            });
+                                                        }}
+                                                        title={`解除「${displayName}」关联`}
+                                                        aria-label={`解除「${displayName}」与镜头 #${shot.shotNumber} 的关联`}
+                                                        className="absolute -right-1.5 -top-1.5 z-10 flex size-4 cursor-pointer items-center justify-center rounded-full border border-[var(--studio-line-strong)] bg-[var(--studio-surface-raised)] text-[var(--studio-muted)]! opacity-0 shadow-xs transition-all hover:border-[var(--studio-danger)] hover:bg-[var(--studio-danger)] hover:text-white! group-hover:opacity-100 focus-visible:opacity-100"
+                                                    >
+                                                        <X className="size-2.5" />
+                                                    </button>
+                                                </div>
                                             );
                                         })}
                                         <ShotAssetAddButton
@@ -420,6 +450,7 @@ export function UnifiedShotInspector({
                                             size="md"
                                             loading={linkingAssetKey === `${shot.id}:${group.type}`}
                                             disabled={Boolean(linkingAssetKey)}
+                                            onPickFromProject={() => onPickShotAssetFromProject(shot, group.type)}
                                             onPickFromLibrary={() => onPickShotAssetFromLibrary(shot, group.type)}
                                             onCreateAndUpload={() => onAddShotAsset(shot, group.type)}
                                         />

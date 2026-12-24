@@ -138,6 +138,29 @@ export function getComicDramaShotDeleteImpact(projectId: string, shotId: string)
     return serverPost<{ shotId: string; affectedMediaCount: number; mediaIds: string[]; requiresConfirmation: boolean }>(`${COMIC_DRAMA_PATH}/getShotDeleteImpact`, { projectId, shotId });
 }
 
+export type ComicDramaAssetDeleteAffectedShot = {
+    shotId: string;
+    shotNumber: number;
+};
+
+export type ComicDramaAssetDeleteImpact = {
+    assetIds: string[];
+    versionCount: number;
+    affectedMediaCount: number;
+    affectedShots: ComicDramaAssetDeleteAffectedShot[];
+    affectedPromptCount: number;
+    runningTaskCount: number;
+    hasScriptSource: boolean;
+};
+
+export function getComicDramaAssetDeleteImpact(projectId: string, assetIds: string[]) {
+    return serverPost<ComicDramaAssetDeleteImpact>(`${COMIC_DRAMA_PATH}/getAssetDeleteImpact`, { projectId, assetIds });
+}
+
+export function deleteComicDramaAssets(projectId: string, expectedRevision: number, assetIds: string[], confirm = false) {
+    return serverPost<ComicDramaMutationResult>(`${COMIC_DRAMA_PATH}/deleteAssets`, { projectId, expectedRevision, assetIds, confirm });
+}
+
 export function composeComicDramaPrompt(projectId: string, shotId: string, model: string, expectedPricingRevision?: number, confirmed: true = true) {
     return serverPost<ComicDramaPromptVersion>(`${COMIC_DRAMA_PATH}/composePrompt`, { projectId, shotId, model, expectedPricingRevision, confirmed });
 }

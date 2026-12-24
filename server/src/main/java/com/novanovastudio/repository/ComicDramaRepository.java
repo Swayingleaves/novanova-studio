@@ -862,6 +862,222 @@ public class ComicDramaRepository {
                 }).one();
     }
 
+    /** 查询待删除视觉资产的版本标识列表。 */
+    public Flux<String> listAssetVersionIdsByAssetIds(String projectId, List<String> assetIds) {
+        if (assetIds == null || assetIds.isEmpty()) {
+            return Flux.empty();
+        }
+        return databaseClient.sql("""
+                SELECT v.id FROM comic_drama_asset_versions v
+                JOIN comic_drama_assets a ON a.id=v.asset_id
+                WHERE a.script_project_id=:projectId AND a.id IN (:assetIds)
+                """).bind("projectId", projectId).bind("assetIds", assetIds)
+                .map((row, metadata) -> row.get("id", String.class)).all();
+    }
+
+    /** 查询待删除视觉资产名称列表（用于生成影响说明）。 */
+    public Flux<String> listAssetNamesByIds(String projectId, List<String> assetIds) {
+        if (assetIds == null || assetIds.isEmpty()) {
+            return Flux.empty();
+        }
+        return databaseClient.sql("""
+                SELECT name FROM comic_drama_assets
+                WHERE script_project_id=:projectId AND id IN (:assetIds)
+                ORDER BY updated_at DESC, id
+                """).bind("projectId", projectId).bind("assetIds", assetIds)
+                .map((row, metadata) -> text(row.get("name", String.class))).all();
+    }
+
+    /** 收集待删除资产版本涉及的媒体载荷（生成图结果与手动上传/引用图）。 */
+    public Flux<String> listAssetMediaPayloads(String projectId, List<String> versionIds) {
+        if (versionIds == null || versionIds.isEmpty()) {
+            return Flux.empty();
+        }
+        return databaseClient.sql("""
+                SELECT result_data::text AS payload FROM comic_drama_media_results
+                WHERE script_project_id=:projectId AND target_type='assetVersion' AND target_id IN (:versionIds)
+                UNION ALL
+                SELECT v.reference_media::text AS payload FROM comic_drama_asset_versions v
+                JOIN comic_drama_assets a ON a.id=v.asset_id
+                WHERE a.script_project_id=:projectId AND v.id IN (:versionIds)
+                """).bind("projectId", projectId).bind("versionIds", versionIds)
+                .map((row, metadata) -> row.get("payload", String.class)).all();
+    }
+
+    /** 查询批量删除视觉资产的全局影响范围（版本、生成图、进行中任务、关联镜头与已采用提示词）。 */
+    public Mono<ComicDramaDtos.AssetDeleteImpact> getAssetDeleteImpact(String projectId, List<String> assetIds) {
+        if (assetIds == null || assetIds.isEmpty()) {
+            return Mono.empty();
+        }
+        Mono<List<String>> existingIdsMono = databaseClient.sql("""
+                SELECT id, COALESCE(source_entity_id, '') AS source_entity_id
+                FROM comic_drama_assets
+                WHERE script_project_id=:projectId AND id IN (:assetIds)
+                """).bind("projectId", projectId).bind("assetIds", assetIds)
+                .map((row, metadata) -> new String[]{row.get("id", String.class), text(row.get("source_entity_id", String.class))})
+                .all().collectList()
+                .flatMap(rows -> {
+                    if (rows.isEmpty()) {
+                        return Mono.empty();
+                    }
+                    return Mono.just(rows.stream().map(r -> r[0]).toList());
+                });
+
+        return existingIdsMono.flatMap(existingIds -> {
+            Mono<Boolean> hasScriptSourceMono = databaseClient.sql("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM comic_drama_assets
+                        WHERE script_project_id=:projectId AND id IN (:assetIds)
+                          AND COALESCE(source_entity_id, '') <> ''
+                    ) AS has_source
+                    """).bind("projectId", projectId).bind("assetIds", existingIds)
+                    .map((row, metadata) -> Boolean.TRUE.equals(row.get("has_source", Boolean.class))).one();
+
+            Mono<Integer> versionCountMono = databaseClient.sql("""
+                    SELECT COUNT(*)::INTEGER AS cnt FROM comic_drama_asset_versions v
+                    JOIN comic_drama_assets a ON a.id=v.asset_id
+                    WHERE a.script_project_id=:projectId AND a.id IN (:assetIds)
+                    """).bind("projectId", projectId).bind("assetIds", existingIds)
+                    .map((row, metadata) -> value(row, "cnt", Integer.class, 0)).one();
+
+            Mono<int[]> mediaStatsMono = databaseClient.sql("""
+                    SELECT COUNT(m.id)::INTEGER AS total_cnt,
+                           COUNT(m.id) FILTER (WHERE m.status IN ('queued', 'processing'))::INTEGER AS running_cnt
+                    FROM comic_drama_media_results m
+                    JOIN comic_drama_asset_versions v ON v.id=m.target_id
+                    JOIN comic_drama_assets a ON a.id=v.asset_id
+                    WHERE m.script_project_id=:projectId AND m.target_type='assetVersion'
+                      AND a.script_project_id=:projectId AND a.id IN (:assetIds)
+                    """).bind("projectId", projectId).bind("assetIds", existingIds)
+                    .map((row, metadata) -> new int[]{
+                            value(row, "total_cnt", Integer.class, 0),
+                            value(row, "running_cnt", Integer.class, 0)
+                    }).one().defaultIfEmpty(new int[]{0, 0});
+
+            Mono<List<ComicDramaDtos.AssetDeleteAffectedShot>> shotsMono = databaseClient.sql("""
+                    SELECT DISTINCT sh.id AS shot_id, sh.shot_number
+                    FROM comic_drama_shots sh
+                    JOIN comic_drama_shot_asset_versions sav ON sav.shot_id=sh.id
+                    JOIN comic_drama_asset_versions v ON v.id=sav.asset_version_id
+                    JOIN comic_drama_assets a ON a.id=v.asset_id
+                    WHERE sh.script_project_id=:projectId AND a.script_project_id=:projectId
+                      AND a.id IN (:assetIds)
+                    ORDER BY sh.shot_number, sh.id
+                    """).bind("projectId", projectId).bind("assetIds", existingIds)
+                    .map((row, metadata) -> new ComicDramaDtos.AssetDeleteAffectedShot(
+                            row.get("shot_id", String.class),
+                            value(row, "shot_number", Integer.class, 0)))
+                    .all().collectList();
+
+            Mono<Integer> promptCountMono = databaseClient.sql("""
+                    SELECT COUNT(DISTINCT p.shot_id)::INTEGER AS cnt
+                    FROM comic_drama_prompt_versions p
+                    JOIN comic_drama_shot_asset_versions sav ON sav.shot_id=p.shot_id
+                    JOIN comic_drama_asset_versions v ON v.id=sav.asset_version_id
+                    JOIN comic_drama_assets a ON a.id=v.asset_id
+                    WHERE p.script_project_id=:projectId AND p.status='adopted'
+                      AND a.script_project_id=:projectId AND a.id IN (:assetIds)
+                    """).bind("projectId", projectId).bind("assetIds", existingIds)
+                    .map((row, metadata) -> value(row, "cnt", Integer.class, 0)).one();
+
+            return Mono.zip(versionCountMono, mediaStatsMono, shotsMono, promptCountMono, hasScriptSourceMono)
+                    .map(tuple -> new ComicDramaDtos.AssetDeleteImpact(
+                            existingIds,
+                            tuple.getT1(),
+                            tuple.getT2()[0],
+                            tuple.getT3(),
+                            tuple.getT4(),
+                            tuple.getT2()[1],
+                            tuple.getT5()));
+        });
+    }
+
+    /**
+     * 物理删除视觉资产及其级联版本、镜头绑定、生成图结果、旧影响项与画布绑定；
+     * 对仍持有已采用提示词的受影响镜头登记待确认变更影响（保持提示词 status='adopted' 可见）。
+     */
+    public Mono<Void> deleteAssetsWithCleanup(String projectId, List<String> assetIds, List<String> versionIds,
+                                              List<ComicDramaDtos.AssetDeleteAffectedShot> affectedShots,
+                                              String impactSummary) {
+        if (assetIds == null || assetIds.isEmpty()) {
+            return Mono.empty();
+        }
+        List<String> allIds = new ArrayList<>(assetIds);
+        if (versionIds != null) {
+            allIds.addAll(versionIds);
+        }
+
+        Mono<Void> deleteMedia = (versionIds == null || versionIds.isEmpty()) ? Mono.empty()
+                : databaseClient.sql("""
+                        DELETE FROM comic_drama_media_results
+                        WHERE script_project_id=:projectId AND target_type='assetVersion' AND target_id IN (:versionIds)
+                        """).bind("projectId", projectId).bind("versionIds", versionIds)
+                .fetch().rowsUpdated().then();
+
+        Mono<Void> deleteAssetTargetImpacts = databaseClient.sql("""
+                DELETE FROM comic_drama_change_impacts
+                WHERE script_project_id=:projectId
+                  AND ((target_type='asset' AND target_id IN (:assetIds))
+                       OR (source_type='asset' AND source_id IN (:assetIds)))
+                """).bind("projectId", projectId).bind("assetIds", assetIds)
+                .fetch().rowsUpdated().then();
+
+        Mono<Void> deleteVersionImpacts = (versionIds == null || versionIds.isEmpty()) ? Mono.empty()
+                : databaseClient.sql("""
+                        DELETE FROM comic_drama_change_impacts
+                        WHERE script_project_id=:projectId
+                          AND ((target_type='assetVersion' AND target_id IN (:versionIds))
+                               OR (source_type='assetVersion' AND source_id IN (:versionIds)))
+                        """).bind("projectId", projectId).bind("versionIds", versionIds)
+                .fetch().rowsUpdated().then();
+
+        Mono<Void> deleteBindings = databaseClient.sql("""
+                DELETE FROM comic_drama_canvas_bindings
+                WHERE script_project_id=:projectId
+                  AND target_type IN ('asset', 'assetVersion') AND target_id IN (:allIds)
+                """).bind("projectId", projectId).bind("allIds", allIds)
+                .fetch().rowsUpdated().then();
+
+        List<String> affectedShotIds = affectedShots == null ? List.of()
+                : affectedShots.stream().map(ComicDramaDtos.AssetDeleteAffectedShot::shotId).distinct().toList();
+        JSONObject snapshot = new JSONObject();
+        snapshot.put("deletedAssetIds", assetIds);
+        String sourceId = assetIds.size() == 1 ? assetIds.get(0) : projectId;
+
+        Mono<Void> markAffectedShots = affectedShotIds.isEmpty() ? Mono.empty()
+                : databaseClient.sql("""
+                        INSERT INTO comic_drama_change_impacts(id,script_project_id,source_type,source_id,
+                            target_type,target_id,change_summary,impact_snapshot,status)
+                        SELECT md5(random()::text || clock_timestamp()::text || p.shot_id),:projectId,'asset',
+                            :sourceId,'shot',p.shot_id,:summary,CAST(:snapshot AS jsonb),'pending'
+                        FROM (
+                            SELECT DISTINCT shot_id FROM comic_drama_prompt_versions
+                            WHERE script_project_id=:projectId AND status='adopted' AND shot_id IN (:shotIds)
+                        ) p
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM comic_drama_change_impacts i
+                            WHERE i.script_project_id=:projectId AND i.source_type='asset' AND i.source_id=:sourceId
+                              AND i.target_type='shot' AND i.target_id=p.shot_id AND i.status='pending'
+                              AND i.change_summary=:summary
+                        )
+                        """).bind("projectId", projectId).bind("sourceId", sourceId)
+                .bind("summary", text(impactSummary)).bind("snapshot", snapshot.toJSONString())
+                .bind("shotIds", affectedShotIds)
+                .fetch().rowsUpdated().then();
+
+        Mono<Void> deleteAssets = databaseClient.sql("""
+                DELETE FROM comic_drama_assets WHERE script_project_id=:projectId AND id IN (:assetIds)
+                """).bind("projectId", projectId).bind("assetIds", assetIds)
+                .fetch().rowsUpdated().then();
+
+        return deleteMedia
+                .then(deleteAssetTargetImpacts)
+                .then(deleteVersionImpacts)
+                .then(deleteBindings)
+                .then(markAffectedShots)
+                .then(deleteAssets);
+    }
+
     /** 查询镜头下一个提示词版本号。 */
     public Mono<Integer> nextPromptVersion(String projectId, String shotId) {
         return databaseClient.sql("""
