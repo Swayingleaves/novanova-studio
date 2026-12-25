@@ -394,7 +394,6 @@ export function ModelPicker({
             destroyOnHidden
             styles={{ container: { padding: 0, background: "transparent", boxShadow: "none" } }}
             content={
-                open ? (
                     <div
                         data-canvas-no-zoom
                         data-model-picker-content
@@ -527,7 +526,6 @@ export function ModelPicker({
                             <div className="px-3 py-4 text-center text-sm text-muted-foreground">{translate("settings.contactAdministratorForModel")}</div>
                         )}
                     </div>
-                ) : null
             }
         >
             <button
