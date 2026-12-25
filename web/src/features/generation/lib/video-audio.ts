@@ -33,6 +33,11 @@ export function videoAudioOutput(apiFormat: string, model: string): VideoAudioOu
             // Only seedance-2.0-references declares generate_audio in the
             // ImagineArt catalog; no switch is offered, model default applies.
             return "unknown";
+        case "martllm":
+            // MartLLM serves hundreds of video models whose sound support
+            // differs (some take an audio switch, some always or never have
+            // sound), so the name alone can't tell: no switch, model default.
+            return "unknown";
         case "openai":
             return alwaysAudible(name) ? "always" : "unknown";
         default:

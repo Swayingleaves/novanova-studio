@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.ai.AiErrorSupport;
 import com.novanovastudio.ai.AiHttpClient;
+import com.novanovastudio.ai.AiImageSizeSupport;
 import com.novanovastudio.ai.AiMediaSupport;
 import com.novanovastudio.ai.AiProviderAdapter;
 import com.novanovastudio.ai.AiProviderException;
@@ -20,7 +21,9 @@ import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos.AiChannelConfig;
 import com.novanovastudio.dto.AiTaskDtos.AiTaskMediaReference;
+import java.math.BigInteger;
 import java.net.URI;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,6 +54,9 @@ public class MartLLMProviderAdapter implements AiProviderAdapter {
     private static final String API_HOST = "api.martllm.com";
     private static final Set<String> RUNNING = Set.of("queued", "running");
     private static final Set<String> FAILED = Set.of("failed", "canceled", "expired");
+    /** 比例与像素尺寸，各边必须是正整数（不透传 0:0、0x0）。 */
+    private static final String RATIO = "[1-9]\\d*:[1-9]\\d*";
+    private static final String PIXELS = "[1-9]\\d*x[1-9]\\d*";
     private final AiHttpClient client;
     private final AiMediaSupport media;
     private final NovanovaProperties properties;
@@ -94,8 +100,11 @@ public class MartLLMProviderAdapter implements AiProviderAdapter {
                     .flatMap(urls -> AiTaskTypes.IMAGE.equals(type)
                             ? image(context, channel, urls.getT1())
                             : video(context, channel, images, urls.getT1(), urls.getT2(), urls.getT3()));
-        }).doOnError(e -> log.error("MartLLM 任务失败，任务编号={}，异常类型={}",
-                context.task().getId(), e.getClass().getSimpleName()));
+        }).doOnError(e -> {
+            // 用户主动取消是正常结束，只记 INFO，不打成 ERROR。
+            if (isCancelled(e)) log.info("MartLLM 任务已取消，任务编号={}", context.task().getId());
+            else log.error("MartLLM 任务失败，任务编号={}，异常类型={}", context.task().getId(), e.getClass().getSimpleName());
+        });
     }
 
     /** 规范化渠道配置：只接受官方地址和非空密钥。 */
@@ -114,7 +123,10 @@ public class MartLLMProviderAdapter implements AiProviderAdapter {
 
     /** 图片：一次请求，结果按返回顺序转存。 */
     private Mono<JSONObject> image(AiTaskExecutionContext context, AiChannelConfig channel, List<String> refs) {
-        var body = imageBody(context.model(), context.request().prompt(), context.request().parameters(), refs,
+        // 复用后台「比例转像素」开关与模型尺寸表，结果可能是比例或宽x高。
+        String size = AiImageSizeSupport.resolveSize(context.request().parameters(), context.convertImageSizeToPixels(),
+                context.imageSizeMappings());
+        var body = imageBody(context.model(), context.request().prompt(), context.request().parameters(), size, refs,
                 context.customBodyParameters());
         String path = refs.isEmpty() ? "/images/generations" : "/images/edits";
         return context.isCancelRequested().flatMap(cancel -> {
@@ -129,26 +141,27 @@ public class MartLLMProviderAdapter implements AiProviderAdapter {
             Long user = context.task().getUserId();
             return Flux.fromIterable(data).concatMap(entry -> {
                 JSONObject item = entry instanceof JSONObject json ? json : new JSONObject();
-                String url = item.getString("url");
-                if (!StringUtils.hasText(url)) return media.storeGeneratedImageItem(user, item, null, null, 0);
+                String url = AiTaskParameterReader.firstNonEmpty(item.getString("url")).trim();
+                // 没有链接或是 data: 地址时按 b64_json / data URL 转存，只有 http(s) 链接才下载。
+                if (!media.isHttpUrl(url)) return media.storeGeneratedImageItem(user, item, null, null, 0);
                 return media.storeGeneratedMediaUrl(user, AiTaskTypes.IMAGE, url,
-                        AiTaskParameterReader.firstNonEmpty(item.getString("mime_type"), "image/png"),
+                        AiTaskParameterReader.firstNonEmpty(item.getString("mime_type"), item.getString("mimeType"), "image/png"),
                         null, null, null, keyFor(channel, url));
             }).collectList().map(items -> JSONObject.of("items", items));
         });
     }
 
-    /** 构建图片请求体，模型自定义参数最后合并（覆盖同名字段）。 */
-    static Map<String, Object> imageBody(String model, String prompt, Map<String, Object> parameters, List<String> refs,
-                                         JSONObject custom) {
+    /** 构建图片请求体，size 为已解析的比例或宽x高，模型自定义参数最后合并（覆盖同名字段）。 */
+    static Map<String, Object> imageBody(String model, String prompt, Map<String, Object> parameters, String resolvedSize,
+                                         List<String> refs, JSONObject custom) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
         body.put("prompt", prompt);
         int count = AiTaskParameterReader.intParameter(parameters, "count", 1, 1, 10);
         if (count > 1) body.put("n", count);
-        String size = AiTaskParameterReader.parameterText(parameters, "size", "").trim().toLowerCase(Locale.ROOT);
-        if (size.matches("\\d+:\\d+")) body.put("aspect_ratio", size);
-        else if (size.matches("\\d+x\\d+")) body.put("size", size);
+        String size = resolvedSize == null ? "" : resolvedSize.trim().toLowerCase(Locale.ROOT).replace(" ", "");
+        if (size.matches(RATIO)) body.put("aspect_ratio", size);
+        else if (size.matches(PIXELS)) body.put("size", size);
         AiTaskParameterReader.putNonAuto(body, parameters, "resolution");
         if (!refs.isEmpty()) body.put("input_images", refs);
         return AiRequestBodySupport.mergeCustomBodyParameters(body, custom);
@@ -174,20 +187,24 @@ public class MartLLMProviderAdapter implements AiProviderAdapter {
     }
 
     /**
-     * 构建视频请求体。首帧/尾帧按参考角色取，图生视频模式缺角色时用第一张图作首帧，
-     * 其余图片作为参考图（input_images）。模型自定义参数最后合并。
+     * 构建视频请求体。首帧/尾帧按参考角色（忽略大小写和空白）取下标，图生视频模式缺角色时用第一张未被占用的图作首帧，
+     * 其余图片按下标作为参考图（input_images），同一张图既是首帧又是参考图时两处都保留。
+     * 一个参考音频发字符串，多个发数组（MartLLM 对只收一个音频的模型把单元素数组当作一个，多个会被拒）。
+     * 模型自定义参数最后合并。
      */
     static Map<String, Object> videoBody(String model, String prompt, Map<String, Object> parameters, String mode,
                                          List<AiTaskMediaReference> imageRefs, List<String> imageUrls,
                                          List<String> videoUrls, List<String> audioUrls, JSONObject custom) {
         if (VideoGenerationMode.isSingleVideoOperation(mode)) throw invalid("unsupported");
-        String first = frame(imageRefs, imageUrls, "first_frame");
-        String last = frame(imageRefs, imageUrls, "last_frame");
+        int firstIndex = frameIndex(imageRefs, imageUrls, "first_frame");
+        int lastIndex = frameIndex(imageRefs, imageUrls, "last_frame");
         boolean frameMode = VideoGenerationMode.IMAGE_TO_VIDEO.equals(mode) || VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO.equals(mode);
-        if (frameMode && first.isEmpty() && !imageUrls.isEmpty()) first = imageUrls.get(0);
-        if (VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO.equals(mode) && last.isEmpty() && imageUrls.size() > 1) last = imageUrls.get(1);
+        if (frameMode && firstIndex < 0) firstIndex = unused(imageUrls.size(), lastIndex, -1);
+        if (VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO.equals(mode) && lastIndex < 0) lastIndex = unused(imageUrls.size(), firstIndex, firstIndex);
         List<String> refs = new ArrayList<>();
-        for (String url : imageUrls) if (!url.equals(first) && !url.equals(last)) refs.add(url);
+        for (int i = 0; i < imageUrls.size(); i++) if (i != firstIndex && i != lastIndex) refs.add(imageUrls.get(i));
+        String first = firstIndex < 0 ? "" : imageUrls.get(firstIndex);
+        String last = lastIndex < 0 ? "" : imageUrls.get(lastIndex);
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
@@ -200,7 +217,10 @@ public class MartLLMProviderAdapter implements AiProviderAdapter {
         if (!last.isEmpty()) body.put("end_image_url", last);
         if (!refs.isEmpty()) body.put("input_images", refs);
         if (!videoUrls.isEmpty()) body.put("reference_video_urls", videoUrls);
-        if (!audioUrls.isEmpty()) body.put("audio_url", audioUrls);
+        if (audioUrls.size() == 1) body.put("audio_url", audioUrls.get(0));
+        else if (!audioUrls.isEmpty()) body.put("audio_url", audioUrls);
+        // 内置模型的声音能力按模型默认（VideoAudioSupport 中 martllm 为 unknown，前端不发开关）；
+        // 只有自定义模型在约束里声明可开关时才会带 generateAudio。
         Boolean audio = VideoAudioSupport.requested(parameters);
         if (audio != null) body.put("audio", audio);
         return AiRequestBodySupport.mergeCustomBodyParameters(body, custom);
@@ -216,6 +236,7 @@ public class MartLLMProviderAdapter implements AiProviderAdapter {
                             if (cancel) {
                                 // 尽力停止，已生成的任务仍可能完成并计费。
                                 return client.sendBearerJsonUrlRequest(channel, "DELETE", url, null)
+                                        .timeout(Duration.ofSeconds(10))
                                         .onErrorResume(e -> Mono.empty())
                                         .then(Mono.<JSONObject>error(cancelled()));
                             }
@@ -272,24 +293,37 @@ public class MartLLMProviderAdapter implements AiProviderAdapter {
         }
     }
 
-    /** 像素尺寸约分成比例，比例原样，其余不传。 */
+    /** 像素尺寸约分成比例，比例原样，其余（含 0 和非数字）不传；BigInteger 解析，超长数字不会抛异常。 */
     static String ratio(String size) {
         String value = size == null ? "" : size.trim().toLowerCase(Locale.ROOT).replace(" ", "");
-        if (value.matches("\\d+:\\d+")) return value;
-        if (!value.matches("\\d+x\\d+")) return "";
+        if (value.matches(RATIO)) return value;
+        if (!value.matches(PIXELS)) return "";
         String[] parts = value.split("x");
-        int width = Integer.parseInt(parts[0]);
-        int height = Integer.parseInt(parts[1]);
-        if (width <= 0 || height <= 0) return "";
-        int divisor = java.math.BigInteger.valueOf(width).gcd(java.math.BigInteger.valueOf(height)).intValue();
-        return (width / divisor) + ":" + (height / divisor);
+        BigInteger width = new BigInteger(parts[0]);
+        BigInteger height = new BigInteger(parts[1]);
+        BigInteger divisor = width.gcd(height);
+        return width.divide(divisor) + ":" + height.divide(divisor);
     }
 
-    private static String frame(List<AiTaskMediaReference> refs, List<String> urls, String role) {
+    /** 按角色找参考图下标，角色忽略大小写和首尾空白，没有返回 -1。 */
+    static int frameIndex(List<AiTaskMediaReference> refs, List<String> urls, String role) {
         for (int i = 0; i < refs.size() && i < urls.size(); i++) {
-            if (role.equals(refs.get(i).role())) return urls.get(i);
+            String value = refs.get(i).role();
+            if (value != null && role.equals(value.trim().toLowerCase(Locale.ROOT))) return i;
         }
-        return "";
+        return -1;
+    }
+
+    /** 第一个未被占用的下标（跳过 a、b），没有返回 -1。 */
+    private static int unused(int size, int a, int b) {
+        for (int i = 0; i < size; i++) if (i != a && i != b) return i;
+        return -1;
+    }
+
+    /** 是否为用户主动取消。 */
+    static boolean isCancelled(Throwable error) {
+        return error instanceof BusinessException business && business.getSystemMessage() != null
+                && "business.taskCanceled".equals(business.getSystemMessage().key());
     }
 
     /** 任务编号写入路径前校验，禁止路径注入。 */

@@ -49,6 +49,10 @@ class MartLLMProviderAdapterTest {
                 () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty());
     }
 
+    private void httpUrlsAreLinks() {
+        when(media.isHttpUrl(anyString())).thenAnswer(call -> call.<String>getArgument(0).matches("https?://.+"));
+    }
+
     private void resolveReferencesAsIs() {
         when(media.resolveReferenceUrl(eq(7L), any())).thenAnswer(call ->
                 Mono.just(call.<AiTaskDtos.AiTaskMediaReference>getArgument(1).url()));
@@ -56,6 +60,7 @@ class MartLLMProviderAdapterTest {
 
     @Test
     void imageWithReferencesUsesEditsAndDownloadsWithKeyOnlyFromApiHost() {
+        httpUrlsAreLinks();
         resolveReferencesAsIs();
         var context = context("image", " https://api.martllm.com/v1/ ", Map.of("size", "16:9", "count", 2),
                 List.of(ref("https://cdn.example/a.png", null), ref("https://cdn.example/b.png", null)), null, List.of());
@@ -81,6 +86,7 @@ class MartLLMProviderAdapterTest {
 
     @Test
     void textImageUsesGenerationsAndCustomParametersOverride() {
+        httpUrlsAreLinks();
         var context = context("image", BASE, Map.of("size", "1024x1024", "resolution", "auto"), List.of(), null, List.of());
         context.customBodyParameters().putAll(Map.of("resolution", "2K", "max_cost", 0.05));
         when(client.sendBearerJsonUrlRequest(any(), eq("POST"), eq(BASE + "/images/generations"), any())).thenAnswer(call -> {
@@ -114,7 +120,7 @@ class MartLLMProviderAdapterTest {
             assertEquals("https://cdn.example/start.png", body.get("image_url"));
             assertEquals("https://cdn.example/end.png", body.get("end_image_url"));
             assertFalse(body.containsKey("input_images"));
-            assertEquals(List.of("https://cdn.example/v.mp3"), body.get("audio_url"));
+            assertEquals("https://cdn.example/v.mp3", body.get("audio_url"));
             assertEquals(true, body.get("audio"));
             return Mono.just(JSONObject.of("id", "job_1", "status", "queued"));
         });
@@ -174,5 +180,64 @@ class MartLLMProviderAdapterTest {
         assertEquals("16:9", MartLLMProviderAdapter.ratio("1920x1080"));
         assertEquals("9:16", MartLLMProviderAdapter.ratio("9:16"));
         assertEquals("", MartLLMProviderAdapter.ratio("auto"));
+        assertEquals("", MartLLMProviderAdapter.ratio("0x0"));
+        assertEquals("", MartLLMProviderAdapter.ratio("0:0"));
+        assertEquals("1:2", MartLLMProviderAdapter.ratio("99999999999999999999x199999999999999999998"));
+    }
+
+    @Test
+    void imageBodyDropsZeroSizes() {
+        var body = MartLLMProviderAdapter.imageBody("m", "p", Map.of(), "0x0", List.of(), new JSONObject());
+        assertFalse(body.containsKey("size"));
+        assertFalse(body.containsKey("aspect_ratio"));
+        assertEquals("2048x1152", MartLLMProviderAdapter.imageBody("m", "p", Map.of(), "2048x1152", List.of(), new JSONObject()).get("size"));
+    }
+
+    @Test
+    void dataUrlImageResultIsStoredInlineNotDownloaded() {
+        var context = context("image", BASE, Map.of(), List.of(), null, List.of());
+        when(client.sendBearerJsonUrlRequest(any(), eq("POST"), eq(BASE + "/images/generations"), any())).thenReturn(Mono.just(
+                JSONObject.parseObject("{\"data\":[{\"url\":\"data:image/png;base64,iVBORw0KGgo=\",\"mimeType\":\"image/png\"}]}")));
+        when(media.isHttpUrl(anyString())).thenReturn(false);
+        when(media.storeGeneratedImageItem(eq(7L), any(), isNull(), isNull(), eq(0)))
+                .thenReturn(Mono.just(mock(PersistenceDtos.UploadedMediaResponse.class)));
+        assertEquals(1, adapter.execute(context).block().getJSONArray("items").size());
+        verify(media, never()).storeGeneratedMediaUrl(anyLong(), anyString(), anyString(), anyString(), any(), any(), any(), any());
+    }
+
+    @Test
+    void framesAreChosenByIndexSoTheSameImageCanAlsoBeAReference() {
+        var refs = List.of(ref("https://cdn.example/a.png", " First_Frame "), ref("https://cdn.example/a.png", "reference"),
+                ref("https://cdn.example/b.png", null));
+        var urls = refs.stream().map(AiTaskDtos.AiTaskMediaReference::url).toList();
+        var body = MartLLMProviderAdapter.videoBody("m", "p", Map.of(), "reference-to-video", refs, urls, List.of(), List.of(),
+                new JSONObject());
+        assertEquals("https://cdn.example/a.png", body.get("image_url"));
+        assertEquals(List.of("https://cdn.example/a.png", "https://cdn.example/b.png"), body.get("input_images"));
+    }
+
+    @Test
+    void lastFrameAtIndexZeroDoesNotAlsoBecomeTheFirstFrame() {
+        var refs = List.of(ref("https://cdn.example/end.png", "last_frame"), ref("https://cdn.example/x.png", null));
+        var urls = refs.stream().map(AiTaskDtos.AiTaskMediaReference::url).toList();
+        var body = MartLLMProviderAdapter.videoBody("m", "p", Map.of(), "image-to-video", refs, urls, List.of(), List.of(),
+                new JSONObject());
+        assertEquals("https://cdn.example/x.png", body.get("image_url"));
+        assertEquals("https://cdn.example/end.png", body.get("end_image_url"));
+        assertFalse(body.containsKey("input_images"));
+    }
+
+    @Test
+    void severalAudioReferencesGoAsAList() {
+        var body = MartLLMProviderAdapter.videoBody("m", "p", Map.of(), "reference-to-video", List.of(), List.of(), List.of(),
+                List.of("https://cdn.example/1.mp3", "https://cdn.example/2.mp3"), new JSONObject());
+        assertEquals(List.of("https://cdn.example/1.mp3", "https://cdn.example/2.mp3"), body.get("audio_url"));
+    }
+
+    @Test
+    void cancellationIsRecognised() {
+        assertTrue(MartLLMProviderAdapter.isCancelled(new BusinessException(com.novanovastudio.common.ErrorCode.BUSINESS_ERROR,
+                com.novanovastudio.common.SystemMessage.of("business.taskCanceled"))));
+        assertFalse(MartLLMProviderAdapter.isCancelled(new IllegalStateException("x")));
     }
 }

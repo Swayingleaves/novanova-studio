@@ -60,3 +60,8 @@ test("固定有声与不能出声不给请求字段，内置渠道仍按模型�
     assert.equal(videoAudioOutput("dashscope", "wan2.6-t2v"), "switchable");
     assert.equal(videoAudioOutput("dashscope", "wan2.1-t2v-turbo"), "none");
 });
+
+test("MartLLM 内置模型声音按模型默认，不提供开关", () => {
+    assert.equal(videoAudioOutput("martllm", "bytedance/seedance-v2-0-text-to-video"), "unknown");
+    assert.equal(videoAudioOutput(" MartLLM ", "alibaba/happy-wan/image-to-video"), "unknown");
+});

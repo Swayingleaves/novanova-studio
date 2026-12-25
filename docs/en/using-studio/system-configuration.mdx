@@ -53,8 +53,6 @@ Default base URLs per call format:
 
 NANA-API is the dedicated format for the project's official relay: text uses the OpenAI-compatible protocol, images use the OpenAI image endpoints, and video picks the Seedance, Wan, or MiniMax protocol from the model name. After filling in the address and key, fetching models and saving, you only need to enable the model and set credits in "My models" — no request paths or templates to configure.
 
-MartLLM is an image and video format: one key ([create one](https://martllm.com/signup?ref=agent:novanova-studio&next=/dashboard/keys)) reaches its image models (text to image, and image editing with reference images) and video models (text to video, first and last frame, reference images, reference videos and reference audio). "拉取模型" lists only its image and video models. Videos are submitted once with an idempotency key and polled; after a restart only the saved task is polled again. Finished files are downloaded with the same key, which is only ever sent to `api.martllm.com`, so the base URL must stay `https://api.martllm.com/v1`. To cap what one video can cost, add `max_cost` (US dollars) to the model's custom request body parameters.
-
 **Fetching models**: after filling in the base URL and API key, click "拉取模型". The result is written into the model list with the hint "<channel> 模型列表已更新，请点击保存"; missing inputs report "请先填写该渠道的 Base URL 和 API Key". For MiniMax and 自定义 the button is disabled ("MiniMax 请手动配置 MiniMax-H3", "自定义格式请手动配置模型列表"), so you maintain the model names yourself.
 
 **Deleting a channel**: the confirmation reads "该渠道会在点击保存后从服务端删除。". If models still reference it you get "请先在“我的模型”中删除关联模型并保存，再删除渠道".
