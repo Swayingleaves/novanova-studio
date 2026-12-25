@@ -86,16 +86,28 @@ public class ComicDramaController {
     }
 
     /**
-     * 查询项目最近一次成片导出任务。
-     * @param request 项目标识
+     * 直接保存浏览器端本地合成并预览确认后上传的分镜成片。
+     * @param request 已上传成片元数据保存请求
      * @param httpRequest 当前HTTP请求
-     * @return 最近的导出任务
+     * @return 已保存的成片任务记录
+     */
+    @PostMapping("/saveExportVideo")
+    public Mono<ApiResponse<VideoCompositionDtos.VideoCompositionTaskResponse>> saveExportVideo(
+            @Valid @RequestBody VideoCompositionDtos.SaveStoryboardExportRequest request, ServerHttpRequest httpRequest) {
+        return execute("保存分镜成片", httpRequest, request, videoCompositionTaskService.saveStoryboardExport(request));
+    }
+
+    /**
+     * 查询项目或指定分集最近一次已保存的成片导出记录。
+     * @param request 项目与可选分集标识
+     * @param httpRequest 当前HTTP请求
+     * @return 最近的已保存成片记录
      */
     @PostMapping("/getLatestExportVideoTask")
     public Mono<ApiResponse<VideoCompositionDtos.LatestStoryboardExportResponse>> getLatestExportVideoTask(
             @Valid @RequestBody VideoCompositionDtos.LatestStoryboardExportRequest request, ServerHttpRequest httpRequest) {
         return execute("查询最近分镜导出任务", httpRequest, request,
-                videoCompositionTaskService.getLatestStoryboardExport(request.projectId())
+                videoCompositionTaskService.getLatestStoryboardExport(request.projectId(), request.episodeId())
                         .map(VideoCompositionDtos.LatestStoryboardExportResponse::new)
                         .defaultIfEmpty(new VideoCompositionDtos.LatestStoryboardExportResponse(null)));
     }

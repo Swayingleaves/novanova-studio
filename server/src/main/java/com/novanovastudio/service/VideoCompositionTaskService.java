@@ -152,16 +152,80 @@ public class VideoCompositionTaskService {
     }
 
     /**
-     * 查询项目最近的导出任务。
+     * 直接保存浏览器端本地合成并经用户预览确认后上传的分镜成片。
+     *
+     * @param request 已上传成片元数据保存请求
+     * @return 已完成的成片记录响应
+     */
+    public Mono<VideoCompositionDtos.VideoCompositionTaskResponse> saveStoryboardExport(
+            VideoCompositionDtos.SaveStoryboardExportRequest request) {
+        String normalizedEpisodeId = normalizeEpisodeId(request.episodeId());
+        return videoExportSettingsService.requireVideoExportEnabled().then(currentUserProvider.currentUserId().flatMap(userId ->
+                persistenceService.requireStorageWritable(userId)
+                        .then(comicDramaRepository.getProject(userId, request.projectId())
+                                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "漫剧项目不存在"))))
+                        .then(Mono.defer(() -> normalizedEpisodeId == null ? Mono.empty() : scriptService.getProject(request.projectId())
+                                .flatMap(script -> script.episodes().stream().anyMatch(ep -> normalizedEpisodeId.equals(ep.id()))
+                                        ? Mono.empty()
+                                        : Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "所选分集不存在")))))
+                        .then(Mono.defer(() -> persistenceService.getMediaInfoForUser(userId, request.storageKey(), MediaAccessService.Purpose.PREVIEW)
+                                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "成片视频不存在或无权访问")))))
+                        .flatMap(media -> {
+                            JSONObject inputSnapshot = new JSONObject();
+                            inputSnapshot.put("projectId", request.projectId());
+                            if (normalizedEpisodeId != null) {
+                                inputSnapshot.put("episodeId", normalizedEpisodeId);
+                            }
+                            JSONObject result = new JSONObject();
+                            result.put("storageKey", media.storageKey());
+                            result.put("url", media.url());
+                            result.put("bytes", media.bytes());
+                            result.put("mimeType", media.mimeType());
+                            result.put("width", request.width());
+                            result.put("height", request.height());
+                            result.put("durationMs", request.durationMs());
+                            result.put("objectStorage", JSON.toJSON(media.objectStorage()));
+                            VideoCompositionTask task = new VideoCompositionTask();
+                            task.setId(UUID.randomUUID().toString());
+                            task.setUserId(userId);
+                            task.setStatus(STATUS_SUCCEEDED);
+                            task.setProgress(100);
+                            task.setTaskType("storyboardExport");
+                            task.setProjectId(request.projectId());
+                            task.setSourceStorageKeys("[]");
+                            task.setInputSnapshot(inputSnapshot.toJSONString());
+                            task.setResultData(result.toJSONString());
+                            task.setErrorMessage("");
+                            log.info("保存浏览器端上传的分镜成片: taskId={}, projectId={}, episodeId={}, storageKey={}",
+                                    task.getId(), request.projectId(), normalizedEpisodeId, media.storageKey());
+                            return repository.createCompletedStoryboardExport(task)
+                                    .then(repository.getTask(userId, task.getId()))
+                                    .flatMap(this::taskResponse);
+                        })));
+    }
+
+    /**
+     * 查询项目或指定分集最近已保存的导出成片。
      *
      * @param projectId 项目标识
-     * @return 最近任务
+     * @param episodeId 分集标识，为空或 "all" 时查询全集成片
+     * @return 最近已保存成片记录
      */
-    public Mono<VideoCompositionDtos.VideoCompositionTaskResponse> getLatestStoryboardExport(String projectId) {
+    public Mono<VideoCompositionDtos.VideoCompositionTaskResponse> getLatestStoryboardExport(String projectId, String episodeId) {
+        String normalizedEpisodeId = normalizeEpisodeId(episodeId);
         return currentUserProvider.currentUserId().flatMap(userId -> comicDramaRepository.getProject(userId, projectId)
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "漫剧项目不存在")))
-                .then(repository.getLatestStoryboardExport(userId, projectId))
+                .then(repository.getLatestStoryboardExport(userId, projectId, normalizedEpisodeId))
                 .flatMap(this::taskResponse));
+    }
+
+    /** 规范化分集标识：空白或 "all" 统一转为 null，表示全部分集。 */
+    private String normalizeEpisodeId(String episodeId) {
+        if (!StringUtils.hasText(episodeId)) {
+            return null;
+        }
+        String trimmed = episodeId.trim();
+        return "all".equals(trimmed) ? null : trimmed;
     }
 
     /**

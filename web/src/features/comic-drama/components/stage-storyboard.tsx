@@ -45,9 +45,9 @@ import {
     ZoomOut,
 } from "lucide-react";
 
-import { exportComicDramaVideo, getLatestComicDramaVideoExport, listComicDramaAssetVersions, readComicDramaMediaSource, readComicDramaMediaUrl } from "@/services/api/comic-drama";
-import { downloadComicDramaExportVideo, getServerMediaInfo } from "@/services/api/server";
-import { cancelCompositionTask, waitVideoCompositionTask, type VideoCompositionTask } from "@/services/api/video-composition";
+import { listComicDramaAssetVersions, readComicDramaMediaSource, readComicDramaMediaUrl } from "@/services/api/comic-drama";
+import { getServerMediaInfo } from "@/services/api/server";
+import { EpisodeMergedVideoPanel } from "./episode-merged-video-panel";
 import { readAudioMetadata, uploadAudioFile } from "@/features/storage/services/audio-storage";
 import { downloadMedia } from "@/features/storage/services/media-download";
 import { createMediaDownloadFileName } from "@/features/storage/services/media-download-name";
@@ -330,9 +330,6 @@ export function StageStoryboard({
     const [audioFile, setAudioFile] = useState<File | null>(null);
     const [savingTrack, setSavingTrack] = useState(false);
     const [exportDialogOpen, setExportDialogOpen] = useState(false);
-    const [exportTask, setExportTask] = useState<VideoCompositionTask | null>(null);
-    const [exportSubmitting, setExportSubmitting] = useState(false);
-    const [exportDownloading, setExportDownloading] = useState(false);
     const [shotDownloadingIds, setShotDownloadingIds] = useState<string[]>([]);
     const [audioUrls, setAudioUrls] = useState<Record<string, string>>({});
     const [audioErrors, setAudioErrors] = useState<Record<string, string>>({});
@@ -371,76 +368,6 @@ export function StageStoryboard({
         setAudioTrackEnabled(true);
     }, [projectId]);
 
-    useEffect(() => {
-        if (!projectId || !videoExportLoaded || !videoExportEnabled) return;
-        let canceled = false;
-        setExportTask(null);
-        void getLatestComicDramaVideoExport(projectId)
-            .then((result) => { if (!canceled) setExportTask(result.task); })
-            .catch((error) => { if (!canceled) message.error(error instanceof Error ? error.message : translate("comicDrama.couldNotLoadTheExportTask")); });
-        return () => { canceled = true; };
-    }, [projectId, videoExportLoaded, videoExportEnabled, message]);
-
-    useEffect(() => {
-        if (!exportTask || !["pending", "running"].includes(exportTask.status)) return;
-        const controller = new AbortController();
-        void waitVideoCompositionTask(exportTask.id, {
-            signal: controller.signal,
-            onProgress: setExportTask,
-        }).then((task) => setExportTask(task)).catch((error) => {
-            if (!controller.signal.aborted) message.error(error instanceof Error ? error.message : translate("comicDrama.couldNotCheckExportProgress"));
-        });
-        return () => controller.abort();
-    }, [exportTask?.id, exportTask?.status, message]);
-
-    const startVideoExport = async () => {
-        if (!projectId || exportSubmitting) return;
-        setExportSubmitting(true);
-        try {
-            const pending = useComicDramaStore.getState();
-            if ((Object.keys(pending.pendingTimelineTexts).length || Object.keys(pending.pendingTimelineVoices).length)
-                && !await savePendingTimelineChanges()) {
-                throw new Error(useComicDramaStore.getState().timelineSaveError || translate("comicDrama.timelineSaveFailedCannotExport"));
-            }
-            const task = await exportComicDramaVideo(projectId, selectedEpisodeId === "all" ? null : selectedEpisodeId);
-            setExportTask(task);
-            if (task.status === "pendingBrowserExport" && task.inputSnapshot) {
-                const { exportStoryboardInBrowser } = await import("@/features/comic-drama/lib/browser-storyboard-export");
-                const completed = await exportStoryboardInBrowser(task, (p) => {
-                    setExportTask((prev) => prev && prev.id === task.id ? { ...prev, status: "running", progress: p.percent } : prev);
-                });
-                setExportTask(completed);
-                message.success("分镜成片已在浏览器端合成并上传完成");
-            } else {
-                message.success(translate("comicDrama.videoExportTaskCreated"));
-            }
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : translate("comicDrama.videoExportFailed"));
-        } finally {
-            setExportSubmitting(false);
-        }
-    };
-
-    const downloadExport = async () => {
-        if (!exportTask || exportDownloading) return;
-        setExportDownloading(true);
-        try {
-            const blob = await downloadComicDramaExportVideo(exportTask.id);
-            const url = URL.createObjectURL(blob);
-            const anchor = document.createElement("a");
-            anchor.href = url;
-            anchor.download = createMediaDownloadFileName("video", "mp4");
-            document.body.append(anchor);
-            anchor.click();
-            anchor.remove();
-            window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : translate("comicDrama.videoDownloadFailed"));
-        } finally {
-            setExportDownloading(false);
-        }
-    };
-
     // 下载单个镜头已生成的视频：优先用存储键走后端代理，直链只作为兜底
     const downloadShotVideo = async (media: ComicDramaMediaResult | undefined) => {
         if (!media) return;
@@ -461,11 +388,6 @@ export function StageStoryboard({
         }
     };
 
-    const cancelVideoExport = async () => {
-        if (!exportTask) return;
-        try { setExportTask(await cancelCompositionTask(exportTask.id)); }
-        catch (error) { message.error(error instanceof Error ? error.message : translate("comicDrama.couldNotCancelExport")); }
-    };
     const episodes = workspace?.scriptProject.episodes || [];
     const shots = workspace?.shots || [];
     const mediaList = workspace?.media || [];
@@ -1566,35 +1488,32 @@ export function StageStoryboard({
                 </div>
             </header>
 
-            <Modal title={translate("comicDrama.exportStoryboardVideo")} open={exportDialogOpen} onCancel={() => setExportDialogOpen(false)} footer={null} mask={{ closable: true }}>
-                <div className="space-y-4 py-2">
-                    <p className="text-sm text-[var(--studio-muted)]">{translate("comicDrama.currentRangeCountIncludesVideoTextAndAudioTracks_02d85b", { value0: selectedEpisodeId === "all" ? translate("comicDrama.allEpisodes") : episodes.find((item) => item.id === selectedEpisodeId)?.title || translate("comicDrama.currentEpisode") })}</p>
-                    {exportTask && <div className="space-y-2 rounded border border-[var(--studio-line)] p-3">
-                        <div className="text-sm">{translate("comicDrama.latestTaskCount_29e8be", { value0: exportTask.status === "succeeded" ? translate("comicDrama.exportComplete") : exportTask.status === "pendingBrowserExport" ? "待浏览器端合成" : exportTask.status === "failed" ? translate("comicDrama.exportFailed") : exportTask.status === "canceled" ? translate("comicDrama.canceled") : translate("comicDrama.exporting") })}</div>
-                        <Progress percent={exportTask.progress} status={exportTask.status === "failed" ? "exception" : exportTask.status === "succeeded" ? "success" : "active"} strokeColor={exportTask.status === "failed" ? undefined : "var(--studio-primary)"} />
-                        {exportTask.status === "failed" && <p className="text-sm text-red-500">{exportTask.errorMessage || translate("comicDrama.exportFailed")}</p>}
-                    </div>}
-                    <Space>
-                        {exportTask?.status === "pendingBrowserExport" && exportTask.inputSnapshot ? (
-                            <Button type="primary" loading={exportSubmitting} onClick={() => {
-                                if (!exportTask || exportSubmitting) return;
-                                setExportSubmitting(true);
-                                void import("@/features/comic-drama/lib/browser-storyboard-export")
-                                    .then(({ exportStoryboardInBrowser }) => exportStoryboardInBrowser(exportTask, (p) => {
-                                        setExportTask((prev) => prev && prev.id === exportTask.id ? { ...prev, status: "running", progress: p.percent } : prev);
-                                    }))
-                                    .then((completed) => {
-                                        setExportTask(completed);
-                                        message.success("分镜成片已在浏览器端合成并上传完成");
-                                    })
-                                    .catch((error) => message.error(error instanceof Error ? error.message : translate("comicDrama.videoExportFailed")))
-                                    .finally(() => setExportSubmitting(false));
-                            }}>在浏览器端合成导出</Button>
-                        ) : null}
-                        <Button type={exportTask?.status === "pendingBrowserExport" ? "default" : "primary"} loading={exportSubmitting} disabled={exportTask?.status === "pending" || exportTask?.status === "running"} onClick={() => void startVideoExport()}>{exportTask ? translate("comicDrama.exportAgain") : translate("comicDrama.startExport")}</Button>
-                        {exportTask?.status === "succeeded" && <Button icon={<Download className="size-4" />} loading={exportDownloading} onClick={() => void downloadExport()}>{translate("comicDrama.downloadMp4")}</Button>}
-                        {(exportTask?.status === "pending" || exportTask?.status === "pendingBrowserExport" || exportTask?.status === "running") && <Button danger onClick={() => void cancelVideoExport()}>{translate("comicDrama.cancelExport")}</Button>}
-                    </Space>
+            <Modal
+                title={translate("comicDrama.exportStoryboardVideo")}
+                open={exportDialogOpen}
+                onCancel={() => setExportDialogOpen(false)}
+                footer={null}
+                width={760}
+                mask={{ closable: true }}
+                destroyOnHidden
+            >
+                <div className="pt-2">
+                    <EpisodeMergedVideoPanel
+                        episodeId={selectedEpisodeId}
+                        realVideoDurations={realVideoDurations}
+                        compact
+                        onBeforeUpload={async () => {
+                            const pending = useComicDramaStore.getState();
+                            if (Object.keys(pending.pendingTimelineTexts).length || Object.keys(pending.pendingTimelineVoices).length) {
+                                const saved = await savePendingTimelineChanges();
+                                if (!saved) {
+                                    message.error(useComicDramaStore.getState().timelineSaveError || translate("comicDrama.timelineSaveFailedCannotExport"));
+                                    return false;
+                                }
+                            }
+                            return true;
+                        }}
+                    />
                 </div>
             </Modal>
 

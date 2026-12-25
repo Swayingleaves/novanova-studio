@@ -4,7 +4,6 @@ import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.ComicDramaDtos;
-import com.novanovastudio.dto.VideoCompositionDtos;
 import com.novanovastudio.repository.ComicDramaRepository;
 import com.novanovastudio.security.CurrentUser;
 import com.novanovastudio.security.CurrentUserProvider;
@@ -30,7 +29,8 @@ import reactor.core.scheduler.Schedulers;
 import reactor.util.context.Context;
 
 /**
- * 漫剧单集一键出集流水线编排服务：串联拆镜头、补资产图、批量提示词、批量生视频与成片导出，并支持断点停顿确认与页面刷新恢复。
+ * 漫剧单集一键出集流水线编排服务：串联拆镜头、补资产图、批量提示词与批量生视频，并支持断点停顿确认与页面刷新恢复。
+ * 浏览器端合成成片由前端「成片预览」页独立发起与保存，服务端不再生成空导出任务。
  *
  * @author   zhenglin.cn.cq@gmail.com
  * @date     2026-11-27 19:28
@@ -54,9 +54,6 @@ public class ComicDramaPipelineService {
 
     /** 漫剧生产业务服务。 */
     private final ComicDramaService comicDramaService;
-
-    /** 分镜视频合成导出服务。 */
-    private final VideoCompositionTaskService videoCompositionTaskService;
 
     /** 正在本机运行的流水线订阅句柄，供取消或停机清理。 */
     private final Map<String, Disposable> runningPipelines = new ConcurrentHashMap<>();
@@ -192,14 +189,13 @@ public class ComicDramaPipelineService {
         return chain
                 .flatMap(p -> "running".equals(p.status()) ? runPromptStage(userId, p) : Mono.just(p))
                 .flatMap(p -> "running".equals(p.status()) ? runVideoStage(userId, p) : Mono.just(p))
-                .flatMap(p -> "running".equals(p.status()) ? runExportStage(userId, p) : Mono.just(p))
                 .flatMap(p -> {
                     if (!"running".equals(p.status())) {
                         return Mono.just(p);
                     }
                     JSONObject progress = new JSONObject(p.progress());
                     progress.put("percent", 100);
-                    progress.put("message", "本集一键出集已完成");
+                    progress.put("message", "本集镜头视频已全部就绪，可前往「成片预览」在浏览器本地合成 MP4");
                     ComicDramaDtos.EpisodePipeline done = withState(p, "completed", "completed", progress, "");
                     return repository.saveEpisodePipeline(userId, done).thenReturn(done);
                 })
@@ -395,27 +391,10 @@ public class ComicDramaPipelineService {
                                     pipeline.projectId(), workspace.revision(), "shot", targetShotIds, videoModel, settings, true))
                             .flatMap(result -> awaitMediaResults(userId, running, result.mediaResults())
                                     .then(Mono.defer(() -> {
-                                        JSONObject done = updateProgress(running, "videos", "completed", 88, "镜头视频批量生成完成");
+                                        JSONObject done = updateProgress(running, "videos", "completed", 100, "镜头视频批量生成完成");
                                         return persistStep(userId, running, "videos", "running", done);
                                     }))));
         });
-    }
-
-    /** 阶段5：生成待浏览器端合成的分镜导出快照任务。 */
-    private Mono<ComicDramaDtos.EpisodePipeline> runExportStage(Long userId, ComicDramaDtos.EpisodePipeline pipeline) {
-        if (!pipeline.config().getBooleanValue("includeExport")) {
-            return Mono.just(pipeline);
-        }
-        JSONObject progress = updateProgress(pipeline, "export", "running", 92, "正在准备本集导出时间轴快照...");
-        return persistStep(userId, pipeline, "export", "running", progress)
-                .flatMap(running -> videoCompositionTaskService.exportStoryboardVideo(
-                                new VideoCompositionDtos.ExportStoryboardVideoRequest(pipeline.projectId(), pipeline.episodeId()))
-                        .flatMap(task -> {
-                            JSONObject ready = updateProgress(running, "export", "pendingBrowserExport", 95,
-                                    "导出时间轴已就绪，请在多轨精剪页面点击完成浏览器端 MP4 合成导出");
-                            ready.put("exportTaskId", task.id());
-                            return persistStep(userId, running, "export", "running", ready);
-                        }));
     }
 
     /** 轮询等待一组媒体结果全部到达终态，同时检测流水线是否被用户取消。 */

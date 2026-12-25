@@ -47,9 +47,25 @@ export function completeComicDramaExportVideo(payload: {
     return serverPost<VideoCompositionTask>(`${COMIC_DRAMA_PATH}/completeExportVideo`, payload);
 }
 
-/** 查询项目最近一次视频导出任务。 */
-export function getLatestComicDramaVideoExport(projectId: string) {
-    return serverPost<{ task: VideoCompositionTask | null }>(`${COMIC_DRAMA_PATH}/getLatestExportVideoTask`, { projectId });
+/** 直接保存浏览器端本地合成并经预览确认后上传的分镜成片。 */
+export function saveComicDramaExportVideo(payload: {
+    projectId: string;
+    episodeId: string | null;
+    storageKey: string;
+    width: number;
+    height: number;
+    durationMs: number;
+}) {
+    return serverPost<VideoCompositionTask>(`${COMIC_DRAMA_PATH}/saveExportVideo`, payload);
+}
+
+/** 查询项目或指定分集最近一次已保存的成片导出记录。 */
+export function getLatestComicDramaVideoExport(projectId: string, episodeId?: string | null) {
+    const normalizedEpisodeId = episodeId && episodeId !== "all" ? episodeId : null;
+    return serverPost<{ task: VideoCompositionTask | null }>(`${COMIC_DRAMA_PATH}/getLatestExportVideoTask`, {
+        projectId,
+        episodeId: normalizedEpisodeId,
+    });
 }
 
 export function listComicDramaProjects(params: { page: number; pageSize: number; keyword?: string }) {

@@ -494,7 +494,7 @@ public class ComicDramaAgenticRunner {
         Map<String, Object> exportParams = schema(Map.of(
                 "episodeId", prop("string", "目标分集ID（留空使用当前分集）")), List.of());
         toolkit.registerAgentTool(agentTool("comic_export_video",
-                "将当前分集已完成并采纳的镜头视频合成为整集 MP4 导出任务。",
+                "引导用户在前端「成片预览」页使用浏览器本地合成整集 MP4、预览效果并手动上传保存。",
                 exportParams, (callId, args) -> executeExportVideo(userId, sessionId, callId, projectId, defaultEpisodeId, args)
                         .onErrorResume(err -> Mono.just(errResult(callId, "comic_export_video", err.getMessage())))));
 
@@ -1118,23 +1118,16 @@ public class ComicDramaAgenticRunner {
             String projectId,
             String defaultEpisodeId,
             Map<String, Object> args) {
-        if (videoCompositionTaskService == null) {
-            return Mono.just(errResult(callId, "comic_export_video", "成片导出服务暂不可用"));
-        }
         String episodeId = StringUtils.hasText(str(args.get("episodeId"))) ? str(args.get("episodeId")) : defaultEpisodeId;
-        if ("all".equals(episodeId)) episodeId = null;
-        return videoCompositionTaskService.exportStoryboardVideo(
-                new VideoCompositionDtos.ExportStoryboardVideoRequest(projectId, episodeId))
-                .map(task -> {
-                    Map<String, Object> out = new LinkedHashMap<>();
-                    out.put("ok", true);
-                    out.put("workspaceChanged", true);
-                    out.put("taskId", task.id());
-                    out.put("status", task.status());
-                    eventEmitter.emit(userId, AgentEvent.toolResult(
-                            sessionId, callId, true, "已生成本集导出快照，请在多轨精剪页完成浏览器端 MP4 合成", out));
-                    return okResult(callId, "comic_export_video", out);
-                });
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("workspaceChanged", false);
+        out.put("episodeId", "all".equals(episodeId) ? null : episodeId);
+        out.put("clientAction", "openMergedPreview");
+        out.put("message", "已移除服务端 FFmpeg，请前往「成片预览 → 本集成片」页在浏览器本地合成 MP4，预览满意后可下载或手动上传保存到服务端。");
+        eventEmitter.emit(userId, AgentEvent.toolResult(
+                sessionId, callId, true, "请前往「成片预览 → 本集成片」页完成浏览器端本地合成与保存", out));
+        return Mono.just(okResult(callId, "comic_export_video", out));
     }
 
     // ===== 上下文与映射辅助方法 =====
