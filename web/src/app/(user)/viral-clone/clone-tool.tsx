@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Popover, Tooltip } from "antd";
 import {
+    ChevronDown,
     ImagePlus,
     Loader2,
     PackageOpen,
@@ -13,8 +14,7 @@ import {
     Video,
     X,
 } from "lucide-react";
-import { useRouter } from "@/shared/lib/team-navigation";
-import { TemplateGallery, WorkPanels } from "../ecommerce/work-panels";
+import { WorkPanels } from "../ecommerce/work-panels";
 import { EcommerceImageSettings } from "../ecommerce/image-settings";
 import { AssetPickerModal } from "@/features/assets/components/asset-picker-modal";
 import { CreationSettingsModal, SettingsRatioGlyph } from "@/features/generation/components/creation-settings-modal";
@@ -38,9 +38,22 @@ import { useRecentReferenceAssets } from "@/features/generation/hooks/use-recent
 import type { RecentReferenceAsset } from "@/features/generation/lib/recent-reference-assets";
 import { reuseOrUploadImage, uploadImage } from "@/features/storage/services/image-storage";
 import { uploadMediaFile } from "@/features/storage/services/file-storage";
-import { clipVideoBlobInBrowser, captureVideoFirstFrameJpeg } from "@/features/media/browser-media";
-import { prepareViralCloneBreakdownInBrowser } from "@/features/viral-clone/segment-video";
-import { downloadServerMedia, getServerMediaInfo, uploadServerMedia } from "@/services/api/server-media";
+import {
+    captureVideoFirstFrameJpeg,
+    clipVideoBlobInBrowser,
+    isWebCodecsSupported,
+} from "@/features/media/browser-media";
+import {
+    analyzeVideoSegmentsLocally,
+    prepareViralCloneBreakdownInBrowser,
+    type LocalSegmentAnalysis,
+} from "@/features/viral-clone/segment-video";
+import {
+    evictSourceBlob,
+    getOrDownloadSourceBlob,
+    putSourceBlob,
+} from "@/features/viral-clone/source-blob-cache";
+import { getServerMediaInfo, uploadServerMedia } from "@/services/api/server-media";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig, type VideoGenerationMode, type VideoResolution } from "@/features/settings/stores/use-config-store";
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";
@@ -50,21 +63,21 @@ import { listProducts, type Photo, type Product } from "@/services/api/ecommerce
 import { productsKey, restorePhoto } from "../ecommerce/product-library";
 import {
     AUDIO_STRATEGY_OPTIONS,
-    CLONE_MODE_OPTIONS,
     DEFAULT_MAX_SHOT_DURATION_SECONDS,
-    MAX_SHOT_DURATION_OPTIONS,
-    defaultCloneModeForTool,
+    ROUTE_PREFERENCE_OPTIONS,
+    normalizeScenarioToolKey,
     resolveBuiltinTemplateCover,
+    viralCloneScenarioPresets,
     type AudioStrategy,
     type CloneMode,
+    type RoutePreference,
     type ViralCloneKey,
 } from "@/features/viral-clone/modes";
 import {
-    buildMultiShotTransferDraft,
-    clearViralCloneDraft,
+    clearUnifiedViralCloneDraft,
     hasViralCloneDraftContent,
-    loadViralCloneDraft,
-    saveViralCloneDraft,
+    loadUnifiedViralCloneDraft,
+    saveUnifiedViralCloneDraft,
     type ViralCloneDraft,
 } from "@/features/viral-clone/draft-storage";
 import {
@@ -88,14 +101,18 @@ type UploadedVideo = {
 };
 
 const VALID_ASPECT_RATIOS = new Set<string>(["auto", "9:16", "16:9", "1:1", "3:4", "4:3", "21:9"]);
+const DIRECT_R2V_FALLBACK_MAX_SECONDS = 15;
 
-export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
-    const router = useRouter();
+export function CloneTool({ toolKey: initialToolKey, unified = true }: { toolKey: ViralCloneKey; unified?: boolean }) {
     const client = useQueryClient();
     const config = useEffectiveConfig();
     const theme = useThemeStore((state) => canvasThemes[state.resolvedTheme]);
     const userId = useUserStore((state) => state.user?.id);
     const { recentReferenceAssets, recordRecentReferenceAsset } = useRecentReferenceAssets(userId);
+
+    const [activePreset, setActivePreset] = useState<ViralCloneKey>(() => normalizeScenarioToolKey(initialToolKey));
+    const toolKey = unified ? activePreset : initialToolKey;
+
     const { data: tool, error: loadError } = useQuery({
         queryKey: ["viralCloneTool", toolKey],
         queryFn: () => getViralCloneTool(toolKey),
@@ -144,9 +161,17 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
     const [videoSettingsOpen, setVideoSettingsOpen] = useState(false);
     const [notes, setNotes] = useState("");
     const [audioStrategy, setAudioStrategy] = useState<AudioStrategy>("native");
-    const [cloneMode, setCloneMode] = useState<CloneMode>(() => defaultCloneModeForTool(toolKey));
-    const [maxShotDurationSeconds, setMaxShotDurationSeconds] = useState<number>(DEFAULT_MAX_SHOT_DURATION_SECONDS);
+    const [routePreference, setRoutePreference] = useState<RoutePreference>("auto");
     const [pauseAtCheckpoints, setPauseAtCheckpoints] = useState(false);
+
+    // 阶段 1 本地切点分析结果（上传/选定后立即纯本地执行，0 上传）。
+    const [localAnalysis, setLocalAnalysis] = useState<LocalSegmentAnalysis | null>(null);
+    const [analyzingLocal, setAnalyzingLocal] = useState(false);
+    const [localAnalysisError, setLocalAnalysisError] = useState("");
+    const [localAnalysisKey, setLocalAnalysisKey] = useState("");
+
+    // 阶段 2 提交预拆解实时进度。
+    const [breakdownProgress, setBreakdownProgress] = useState("");
 
     const [pickerMode, setPickerMode] = useState<"video" | "character" | "product" | null>(null);
     const [detailJobId, setDetailJobId] = useState<string | null>(null);
@@ -158,8 +183,13 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
     const [error, setError] = useState("");
     const pendingReq = useRef<{ key: string; id: string } | null>(null);
     const skipNextTrimReset = useRef(false);
+    const queryParamsConsumed = useRef(false);
 
-    const effectiveTemplateKey = templateKey || settings?.templates[0]?.key || "";
+    const webCodecsOk = useMemo(() => (typeof window === "undefined" ? true : isWebCodecsSupported()), []);
+    const effectiveTemplateKey =
+        settings?.templates.some((t) => t.key === templateKey)
+            ? templateKey
+            : settings?.templates[0]?.key || "";
     const effectiveImageModel = imageModel || settings?.defaultImageModel || config.defaultImageModel || imageModels[0] || "";
     const effectiveVideoModel = videoModel || settings?.defaultVideoModel || config.defaultVideoModel || videoModels[0] || "";
     const videoSupportsReference = useMemo(() => {
@@ -167,10 +197,41 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         const caps = config.modelCapabilities.find((item) => item.model === effectiveVideoModel)?.capabilities || [];
         return caps.includes("reference-to-video");
     }, [config.modelCapabilities, effectiveVideoModel]);
-    const effectiveCloneMode: CloneMode = cloneMode === "direct" && videoSupportsReference ? "direct" : "storyboard";
+
+    const maxAllowedDuration = settings?.maxDurationSeconds ?? 60;
+    const maxAllowedShots = settings?.maxShots ?? 12;
+    const durationSec = sourceVideo?.durationMs ? sourceVideo.durationMs / 1000 : 0;
+    const detectedShotCount = localAnalysis?.segments.length ?? 0;
+
+    // 智能路由判定：单镜且支持全能参考且未超单镜上限时走 direct，否则走 storyboard。
+    const { effectiveCloneMode, routeReason } = useMemo<{ effectiveCloneMode: CloneMode; routeReason: string }>(() => {
+        if (routePreference === "storyboard") {
+            return { effectiveCloneMode: "storyboard", routeReason: "已手动指定「首帧精控」" };
+        }
+        if (routePreference === "direct") {
+            if (!videoSupportsReference) {
+                return { effectiveCloneMode: "storyboard", routeReason: "当前视频模型不支持全能参考，已自动切换为「首帧精控」" };
+            }
+            if (durationSec > DIRECT_R2V_FALLBACK_MAX_SECONDS + 1) {
+                return { effectiveCloneMode: "storyboard", routeReason: `原视频超出单镜直出参考上限（${DIRECT_R2V_FALLBACK_MAX_SECONDS}s），已自动切换为「首帧精控」` };
+            }
+            return { effectiveCloneMode: "direct", routeReason: "已手动指定「直出复刻」" };
+        }
+        if (!videoSupportsReference) {
+            return { effectiveCloneMode: "storyboard", routeReason: "当前视频模型仅支持图生视频，自动走「首帧精控」" };
+        }
+        if (detectedShotCount > 1) {
+            return { effectiveCloneMode: "storyboard", routeReason: `检测到 ${detectedShotCount} 个转场镜头，自动匹配「多镜首帧精控」` };
+        }
+        if (durationSec > DIRECT_R2V_FALLBACK_MAX_SECONDS + 1) {
+            return { effectiveCloneMode: "storyboard", routeReason: `视频超过 ${DIRECT_R2V_FALLBACK_MAX_SECONDS}s，自动匹配「多镜首帧精控」` };
+        }
+        return { effectiveCloneMode: "direct", routeReason: "单镜短视频且模型支持全能参考，自动匹配「直出复刻 · 更省积分」" };
+    }, [detectedShotCount, durationSec, routePreference, videoSupportsReference]);
+
     const isDirectMode = effectiveCloneMode === "direct";
 
-    // 与服务端传参顺序保持完全一致：原参考视频（视频1）、替换人物图 + 替换商品图（图片1/图片2...）。
+    // 与服务端传参顺序保持一致，供 @ 引用视频与参考图。
     const promptReferences = useMemo<PromptImageReference[]>(() => {
         const refs: PromptImageReference[] = [];
         if (sourceVideo?.storageKey && sourceVideo.url) {
@@ -235,7 +296,50 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         setTrimRange({ startSec: 0, endSec: Math.min(totalSec, settings.maxDurationSeconds) });
     }, [sourceVideo?.storageKey, sourceVideo?.durationMs, settings?.maxDurationSeconds]);
 
-    // 从 localforage 恢复未提交的复刻草稿。
+    // 阶段 1：原视频上传或切换后立即在本地执行单遍切点分析（0 上传），驱动智能路由与精确报价。
+    useEffect(() => {
+        const key = sourceVideo?.storageKey;
+        if (!key || !settings) {
+            setLocalAnalysis(null);
+            setLocalAnalysisKey("");
+            setLocalAnalysisError("");
+            return;
+        }
+        if (sourceVideo.durationMs && sourceVideo.durationMs > (maxAllowedDuration + 1) * 1000) {
+            setLocalAnalysis(null);
+            setLocalAnalysisKey("");
+            setLocalAnalysisError("");
+            return;
+        }
+        let active = true;
+        setAnalyzingLocal(true);
+        setLocalAnalysisError("");
+        void analyzeVideoSegmentsLocally({
+            sourceVideoKey: key,
+            maxDurationSeconds: maxAllowedDuration,
+            maxShots: maxAllowedShots,
+            maxShotDurationSeconds: DEFAULT_MAX_SHOT_DURATION_SECONDS,
+        })
+            .then((result) => {
+                if (!active) return;
+                setLocalAnalysis(result);
+                setLocalAnalysisKey(key);
+            })
+            .catch((reason) => {
+                if (!active) return;
+                setLocalAnalysis(null);
+                setLocalAnalysisKey("");
+                setLocalAnalysisError((reason as Error).message || "本地切点检测失败");
+            })
+            .finally(() => {
+                if (active) setAnalyzingLocal(false);
+            });
+        return () => {
+            active = false;
+        };
+    }, [maxAllowedDuration, maxAllowedShots, settings, sourceVideo?.durationMs, sourceVideo?.storageKey]);
+
+    // 从统一草稿恢复未提交内容。
     useEffect(() => {
         let active = true;
         setDraftHydrated(false);
@@ -243,10 +347,10 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             try {
                 const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
                 const urlSourceVideoKey = params?.get("sourceVideo")?.trim() || "";
-                const draft = await loadViralCloneDraft(userId, toolKey);
+                const draft = await loadUnifiedViralCloneDraft(userId);
                 if (!active) return;
-                if (!draft && !urlSourceVideoKey) return;
                 if (draft) {
+                    if (unified && draft.presetKey) setActivePreset(normalizeScenarioToolKey(draft.presetKey));
                     if (draft.templateKey) setTemplateKey(draft.templateKey);
                     if (draft.aspectRatio) setAspectRatio(draft.aspectRatio);
                     if (draft.resolution) setResolution(draft.resolution);
@@ -256,8 +360,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                     if (draft.videoModel) setVideoModel(draft.videoModel);
                     if (draft.notes) setNotes(draft.notes);
                     if (draft.audioStrategy) setAudioStrategy(draft.audioStrategy);
-                    if (draft.cloneMode === "direct" || draft.cloneMode === "storyboard") setCloneMode(draft.cloneMode);
-                    if (draft.maxShotDurationSeconds) setMaxShotDurationSeconds(draft.maxShotDurationSeconds);
+                    if (draft.routePreference) setRoutePreference(draft.routePreference);
                     setPauseAtCheckpoints(Boolean(draft.pauseAtCheckpoints));
                     if (draft.trimRange && !urlSourceVideoKey) {
                         skipNextTrimReset.current = true;
@@ -289,8 +392,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                     params.delete("sourceVideo");
                     params.delete("t");
                     const remaining = params.toString();
-                    const nextUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ""}${window.location.hash}`;
-                    window.history.replaceState(null, "", nextUrl);
+                    window.history.replaceState(null, "", `${window.location.pathname}${remaining ? `?${remaining}` : ""}${window.location.hash}`);
                 }
                 if (draft?.characterKeys.length) {
                     const chars = (
@@ -333,11 +435,13 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         return () => {
             active = false;
         };
-    }, [toolKey, userId]);
+    }, [unified, userId]);
 
-    // 草稿就绪后自动防抖持久化到 localforage。
+    // 统一草稿防抖保存（切场景预设不丢失素材）。
     const currentDraft: ViralCloneDraft = useMemo(
         () => ({
+            presetKey: toolKey,
+            routePreference,
             sourceVideoKey: sourceVideo?.storageKey,
             trimRange,
             characterKeys: characterPhotos.map((p) => p.storageKey),
@@ -356,27 +460,28 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             notes,
             audioStrategy,
             pauseAtCheckpoints,
-            maxShotDurationSeconds,
-            cloneMode,
+            maxShotDurationSeconds: DEFAULT_MAX_SHOT_DURATION_SECONDS,
+            cloneMode: effectiveCloneMode,
             updatedAt: 0,
         }),
         [
             aspectRatio,
             audioStrategy,
             characterPhotos,
-            cloneMode,
+            effectiveCloneMode,
             imageModel,
             imageQuality,
             imageResolution,
-            maxShotDurationSeconds,
             notes,
             pauseAtCheckpoints,
             productPhotos,
             resolution,
+            routePreference,
             selectedPersona,
             selectedProduct,
             sourceVideo?.storageKey,
             templateKey,
+            toolKey,
             trimRange,
             videoModel,
         ],
@@ -386,46 +491,55 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
     useEffect(() => {
         if (!draftHydrated) return;
         const timer = setTimeout(() => {
-            void saveViralCloneDraft(userId, toolKey, currentDraft);
+            void saveUnifiedViralCloneDraft(userId, currentDraft);
         }, 350);
         return () => clearTimeout(timer);
-    }, [currentDraft, draftHydrated, toolKey, userId]);
+    }, [currentDraft, draftHydrated, userId]);
 
-    /** 将当前视频与素材写入多镜头复刻草稿，并通过 URL 参数触发跨模式恢复。 */
-    async function handleSwitchToMultiShot() {
-        if (!sourceVideo?.storageKey) return;
-        try {
-            const existing = await loadViralCloneDraft(userId, "multiShot");
-            const transferred = buildMultiShotTransferDraft(currentDraft, existing);
-            await saveViralCloneDraft(userId, "multiShot", transferred);
-        } catch {
-            // 本地草稿写入失败时仍通过 URL 携带原视频参数完成跳转。
-        }
-        router.push(
-            `/viral-clone/tools/multiShot?sourceVideo=${encodeURIComponent(sourceVideo.storageKey)}&t=${Date.now()}`,
-        );
-    }
-
-    // 支持从角色档案页或电商商品页通过 URL 查询参数快速预填。
+    // 消费 ?persona= / ?product= 预填参数并立即 replaceState 清理，避免切预设重复覆盖用户新选素材。
     useEffect(() => {
-        if (!draftHydrated) return;
+        if (!draftHydrated || queryParamsConsumed.current) return;
         const params = new URLSearchParams(window.location.search);
         const personaId = params.get("persona");
         const productId = params.get("product");
+        if (!personaId && !productId) {
+            queryParamsConsumed.current = true;
+            return;
+        }
+        let consumed = false;
         if (personaId && personasQuery.data) {
             const found = personasQuery.data.find((p) => p.personaId === personaId);
             if (found) void applyPersona(found);
+            params.delete("persona");
+            consumed = true;
         }
         if (productId && productsQuery.data) {
             const found = productsQuery.data.find((p) => p.productId === productId);
             if (found) void applyProduct(found);
+            params.delete("product");
+            consumed = true;
+        }
+        if (consumed) {
+            queryParamsConsumed.current = !params.has("persona") && !params.has("product");
+            const remaining = params.toString();
+            window.history.replaceState(null, "", `${window.location.pathname}${remaining ? `?${remaining}` : ""}${window.location.hash}`);
         }
     }, [draftHydrated, personasQuery.data, productsQuery.data]);
 
     const overDurationLimit = Boolean(
-        sourceVideo?.durationMs &&
-            settings &&
-            sourceVideo.durationMs > (settings.maxDurationSeconds + 1) * 1000,
+        sourceVideo?.durationMs && settings && sourceVideo.durationMs > (settings.maxDurationSeconds + 1) * 1000,
+    );
+
+    const estimatedSegments = useMemo(
+        () =>
+            localAnalysis && localAnalysisKey === sourceVideo?.storageKey && !isDirectMode
+                ? localAnalysis.segments.map((s) => ({
+                      startMs: s.startMs,
+                      endMs: s.endMs,
+                      durationSeconds: s.durationSeconds,
+                  }))
+                : undefined,
+        [isDirectMode, localAnalysis, localAnalysisKey, sourceVideo?.storageKey],
     );
 
     const inputPayload: ViralCloneInput | null = useMemo(() => {
@@ -450,8 +564,10 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             pauseAtCheckpoints: isDirectMode ? false : pauseAtCheckpoints,
             imageQuality,
             imageResolution,
-            maxShotDurationSeconds,
+            maxShotDurationSeconds: DEFAULT_MAX_SHOT_DURATION_SECONDS,
             cloneMode: effectiveCloneMode,
+            estimatedSegments,
+            autoRoute: routePreference === "auto",
         };
     }, [
         aspectRatio,
@@ -461,14 +577,15 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         effectiveImageModel,
         effectiveTemplateKey,
         effectiveVideoModel,
+        estimatedSegments,
         imageQuality,
         imageResolution,
         isDirectMode,
-        maxShotDurationSeconds,
         notes,
         pauseAtCheckpoints,
         productPhotos,
         resolution,
+        routePreference,
         selectedPersona,
         selectedProduct,
         settings,
@@ -492,13 +609,13 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
               audioStrategy: inputPayload.audioStrategy,
               imageQuality: inputPayload.imageQuality,
               imageResolution: inputPayload.imageResolution,
-              maxShotDurationSeconds: inputPayload.maxShotDurationSeconds,
               cloneMode: inputPayload.cloneMode,
+              estimatedSegments: inputPayload.estimatedSegments,
           })
         : "";
     const [stableQuoteKey, setStableQuoteKey] = useState("");
     useEffect(() => {
-        const timer = setTimeout(() => setStableQuoteKey(quoteKey), 300);
+        const timer = setTimeout(() => setStableQuoteKey(quoteKey), 250);
         return () => clearTimeout(timer);
     }, [quoteKey]);
 
@@ -506,6 +623,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         settings?.enabled &&
             inputPayload &&
             !overDurationLimit &&
+            !analyzingLocal &&
             (isDirectMode || imageModels.includes(effectiveImageModel)) &&
             videoModels.includes(effectiveVideoModel),
     );
@@ -514,7 +632,6 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         queryKey: ["viralCloneQuote", stableQuoteKey],
         queryFn: () => quoteViralCloneJob(inputPayload!),
         enabled: ready && !busy && stableQuoteKey === quoteKey && Boolean(inputPayload),
-        // 切换模型/分辨率/拆解上限时保留上一次报价，避免底部提示高度来回塌陷导致上方滚动区闪动。
         placeholderData: (previous) => previous,
         retry: false,
         staleTime: 30000,
@@ -555,6 +672,8 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         setError("");
         try {
             const uploaded = await uploadMediaFile(file, "video");
+            // 立即写入有界内存 LRU 缓存，后续切点检测/裁剪/拆解零重复下载。
+            putSourceBlob(uploaded.storageKey, file);
             setSourceVideo({
                 storageKey: uploaded.storageKey,
                 url: uploaded.url,
@@ -661,10 +780,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         try {
             const photo = asset.storageKey
                 ? await restorePhoto(asset.storageKey)
-                : await reuseOrUploadImage({
-                      dataUrl: asset.url,
-                      mimeType: "image/png",
-                  });
+                : await reuseOrUploadImage({ dataUrl: asset.url, mimeType: "image/png" });
             if (target === "character") {
                 setCharacterPhotos((prev) => (prev.some((p) => p.storageKey === photo.storageKey) ? prev : [...prev, photo]));
             } else {
@@ -679,7 +795,11 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
     }
 
     async function handleResetDraft() {
+        if (sourceVideo?.storageKey) evictSourceBlob(sourceVideo.storageKey);
         setSourceVideo(null);
+        setLocalAnalysis(null);
+        setLocalAnalysisKey("");
+        setLocalAnalysisError("");
         setCharacterPhotos([]);
         setSelectedPersona(null);
         setProductPhotos([]);
@@ -693,9 +813,10 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         setVideoModel("");
         setNotes("");
         setAudioStrategy("native");
+        setRoutePreference("auto");
         setPauseAtCheckpoints(false);
         setError("");
-        await clearViralCloneDraft(userId, toolKey);
+        await clearUnifiedViralCloneDraft(userId);
     }
 
     async function handleClipSourceVideo() {
@@ -710,10 +831,8 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         setBusy(true);
         setError("");
         try {
-            const sourceBlob = await downloadServerMedia(sourceVideo.storageKey);
-            if (!sourceBlob || sourceBlob.size === 0) {
-                throw new Error("下载源视频失败，无法裁剪");
-            }
+            const oldKey = sourceVideo.storageKey;
+            const sourceBlob = await getOrDownloadSourceBlob(oldKey);
             const clippedLocal = await clipVideoBlobInBrowser(sourceBlob, startMs, endMs);
             const cover = await captureVideoFirstFrameJpeg(clippedLocal.blob);
             let coverStorageKey: string | undefined;
@@ -737,6 +856,11 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                 },
                 `video-clip-${startMs}-${endMs}.mp4`,
             );
+            // 缓存裁剪后的新片段并释放旧大原片内存。
+            putSourceBlob(clipped.storageKey, clippedLocal.blob);
+            if (oldKey !== clipped.storageKey) {
+                evictSourceBlob(oldKey);
+            }
             setSourceVideo({
                 storageKey: clipped.storageKey,
                 url: clipped.url,
@@ -768,6 +892,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                 Promise.all((prev.characterKeys || []).map(restorePhoto)),
                 Promise.all((prev.productKeys || []).map(restorePhoto)),
             ]);
+            if (unified) setActivePreset(normalizeScenarioToolKey(prev.toolKey));
             setSourceVideo({
                 storageKey: videoInfo.storageKey,
                 url: videoInfo.url,
@@ -786,8 +911,13 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             setVideoModel(prev.videoModel);
             setNotes(prev.notes);
             setAudioStrategy(prev.audioStrategy);
-            setCloneMode(prev.cloneMode === "direct" || prev.cloneMode === "storyboard" ? prev.cloneMode : defaultCloneModeForTool(toolKey));
-            setMaxShotDurationSeconds(prev.maxShotDurationSeconds ?? DEFAULT_MAX_SHOT_DURATION_SECONDS);
+            setRoutePreference(
+                prev.autoRoute
+                    ? "auto"
+                    : prev.cloneMode === "direct" || prev.cloneMode === "storyboard"
+                        ? prev.cloneMode
+                        : "auto",
+            );
             setPauseAtCheckpoints(prev.pauseAtCheckpoints);
         } catch (reason) {
             setError((reason as Error).message);
@@ -800,6 +930,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         if (!ready || !inputPayload) return;
         setBusy(true);
         setError("");
+        setBreakdownProgress("");
         if (pendingReq.current?.key !== quoteKey) {
             pendingReq.current = { key: quoteKey, id: crypto.randomUUID() };
         }
@@ -810,8 +941,11 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                     sourceVideoKey: inputPayload.sourceVideoKey,
                     maxDurationSeconds: settings.maxDurationSeconds,
                     maxShots: settings.maxShots,
-                    maxShotDurationSeconds: inputPayload.maxShotDurationSeconds ?? DEFAULT_MAX_SHOT_DURATION_SECONDS,
-                    includeClips: quote.data?.videoMode === "reference-to-video",
+                    maxShotDurationSeconds: DEFAULT_MAX_SHOT_DURATION_SECONDS,
+                    // 直接依据本地模型能力判定是否裁剪 R2V 切片，避免报价防抖竞态漏切。
+                    includeClips: videoSupportsReference,
+                    precomputed: localAnalysisKey === inputPayload.sourceVideoKey ? localAnalysis : null,
+                    onProgress: (msg) => setBreakdownProgress(msg),
                 });
                 finalInput = {
                     ...inputPayload,
@@ -821,49 +955,84 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                     preparedShots: prepared.preparedShots,
                 };
             }
+            setBreakdownProgress("正在提交复刻任务…");
             const detail = await createViralCloneJob(pendingReq.current.id, finalInput);
             pendingReq.current = null;
             setSourceVideo(null);
+            setLocalAnalysis(null);
+            setLocalAnalysisKey("");
             setCharacterPhotos([]);
             setSelectedPersona(null);
             setProductPhotos([]);
             setSelectedProduct(null);
             setNotes("");
-            await clearViralCloneDraft(userId, toolKey);
+            await clearUnifiedViralCloneDraft(userId);
             await client.invalidateQueries({ queryKey: viralCloneHistoryKey() });
             setDetailJobId(detail.jobId);
         } catch (reason) {
             setError((reason as Error).message);
         } finally {
+            setBreakdownProgress("");
             setBusy(false);
         }
     }
 
-    const selectedTemplate = settings?.templates.find((t) => t.key === effectiveTemplateKey);
-
     return (
-        <WorkPanels
-            works={<CloneHistory toolKey={toolKey} onOpenDetail={setDetailJobId} />}
-        >
+        <WorkPanels works={<CloneHistory toolKey="" onOpenDetail={setDetailJobId} />}>
             {loadError ? (
                 <p role="alert" className="text-sm">{loadError.message}</p>
             ) : !settings ? (
                 <p className="text-sm text-[var(--studio-muted)]">正在加载复刻配置…</p>
             ) : !settings.enabled ? (
-                <p className="text-sm text-[var(--studio-muted)]">该复刻模式当前已下架</p>
+                <p className="text-sm text-[var(--studio-muted)]">该复刻预设当前已下架</p>
             ) : (
                 <>
-                    <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1 [scrollbar-gutter:stable]">
-                        <TemplateGallery
-                            templates={settings.templates.map((t) => ({
-                                ...t,
-                                coverUrl: resolveBuiltinTemplateCover(toolKey, t.key, t.coverUrl),
-                            }))}
-                            selected={effectiveTemplateKey}
-                            onSelect={setTemplateKey}
-                        />
+                    <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto pr-1 [scrollbar-gutter:stable]">
+                        {/* 场景预设一键切换 + 单行轻量风格标签 */}
+                        {unified && (
+                            <div className="space-y-2">
+                                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="复刻场景预设">
+                                    {viralCloneScenarioPresets.map((preset) => (
+                                        <button
+                                            key={preset.key}
+                                            type="button"
+                                            title={preset.summary}
+                                            aria-pressed={toolKey === preset.key}
+                                            onClick={() => setActivePreset(preset.key)}
+                                            className="cursor-pointer rounded-full border border-[var(--studio-line)] bg-[var(--studio-panel)] px-3 py-1.5 text-xs! font-medium text-[var(--studio-title)]! transition hover:border-[var(--studio-action)] aria-pressed:border-[var(--studio-action)] aria-pressed:bg-[var(--studio-primary-soft)] aria-pressed:text-[var(--studio-action)]!"
+                                        >
+                                            {preset.label}
+                                        </button>
+                                    ))}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="风格模板">
+                                    {settings.templates.map((t) => {
+                                        const cover = resolveBuiltinTemplateCover(toolKey, t.key, t.coverUrl);
+                                        return (
+                                            <button
+                                                key={t.key}
+                                                type="button"
+                                                title={t.description || t.name}
+                                                aria-pressed={effectiveTemplateKey === t.key}
+                                                onClick={() => setTemplateKey(t.key)}
+                                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2 py-1 text-[11px]! text-[var(--studio-muted)]! transition hover:border-[var(--studio-action)] aria-pressed:border-[var(--studio-action)] aria-pressed:bg-[var(--studio-primary-soft)] aria-pressed:font-medium aria-pressed:text-[var(--studio-action)]!"
+                                            >
+                                                {cover && <img src={cover} alt="" className="size-4 rounded object-cover" />}
+                                                <span>{t.name}</span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
 
-                        {/* 原参考视频与主体替换输入区 */}
+                        {!webCodecsOk && (
+                            <div role="alert" className="rounded-xl border border-[var(--studio-line-strong)] bg-[var(--studio-primary-soft)] p-3 text-xs text-[var(--studio-title)]">
+                                当前浏览器不支持本地 WebCodecs 视频编码（多镜头合片与视频裁剪需在 HTTPS/localhost 下的桌面 Chrome 或 Edge 运行）。您仍可提交复刻并逐镜下载单镜视频。
+                            </div>
+                        )}
+
+                        {/* 主操作区 1：上传原参考视频 */}
                         <section className="space-y-3 rounded-xl border border-[var(--studio-line)] bg-[var(--studio-panel)] p-3.5">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <h2 className="studio-title text-sm font-semibold">1. 上传原参考视频 *</h2>
@@ -883,9 +1052,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                             </button>
                                         </>
                                     )}
-                                    <span>
-                                        上限 {settings.maxDurationSeconds} 秒 · {settings.maxShots > 1 ? `最多 ${settings.maxShots} 镜` : "单镜"}
-                                    </span>
+                                    <span>上限 {settings.maxDurationSeconds} 秒 · 最多 {settings.maxShots} 镜</span>
                                 </div>
                             </div>
                             <div className="flex flex-wrap items-center gap-2">
@@ -952,64 +1119,64 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                 {sourceVideo && !videoLoading && (
                                     <button
                                         type="button"
-                                        onClick={() => setSourceVideo(null)}
+                                        onClick={() => {
+                                            setSourceVideo(null);
+                                            setLocalAnalysis(null);
+                                            setLocalAnalysisKey("");
+                                        }}
                                         className="flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1.5 text-xs! text-[var(--studio-muted)]!"
                                     >
                                         <X size={13} />清除
                                     </button>
                                 )}
                             </div>
+
                             {videoLoading && !sourceVideo && (
-                                <div
-                                    role="status"
-                                    aria-live="polite"
-                                    className="flex h-36 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--studio-action)] bg-[var(--studio-surface)] p-4 text-center"
-                                >
+                                <div role="status" aria-live="polite" className="flex h-36 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--studio-action)] bg-[var(--studio-surface)] p-4 text-center">
                                     <Loader2 size={24} className="animate-spin text-[var(--studio-action)]" />
                                     <span className="text-xs font-medium text-[var(--studio-title)]">
                                         {videoLoading === "loading" ? "正在加载资产库视频…" : "正在上传并解析视频信息…"}
                                     </span>
                                     {uploadingFileName && (
-                                        <span className="max-w-full truncate text-[11px] text-[var(--studio-muted)]">
-                                            {uploadingFileName}
-                                        </span>
+                                        <span className="max-w-full truncate text-[11px] text-[var(--studio-muted)]">{uploadingFileName}</span>
                                     )}
                                 </div>
                             )}
+
                             {sourceVideo && (
                                 <div className="space-y-2">
                                     <div className="relative overflow-hidden rounded-lg bg-[var(--studio-surface)]">
-                                        <video
-                                            src={sourceVideo.url}
-                                            controls
-                                            playsInline
-                                            className="max-h-52 w-full rounded-lg object-contain"
-                                        />
+                                        <video src={sourceVideo.url} controls playsInline className="max-h-52 w-full rounded-lg object-contain" />
                                         {videoLoading && (
-                                            <div
-                                                role="status"
-                                                aria-live="polite"
-                                                className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[var(--studio-panel)]/80 backdrop-blur-[2px]"
-                                            >
+                                            <div role="status" aria-live="polite" className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[var(--studio-panel)]/80 backdrop-blur-[2px]">
                                                 <Loader2 size={24} className="animate-spin text-[var(--studio-action)]" />
                                                 <span className="text-xs font-medium text-[var(--studio-title)]">
-                                                    {videoLoading === "clipping"
-                                                        ? "正在裁剪视频片段…"
-                                                        : videoLoading === "loading"
-                                                            ? "正在读取新视频…"
-                                                            : "正在上传替换视频…"}
+                                                    {videoLoading === "clipping" ? "正在裁剪视频片段…" : "正在读取视频…"}
                                                 </span>
                                             </div>
                                         )}
                                     </div>
-                                    <p className="text-xs text-[var(--studio-muted)]">
-                                        {sourceVideo.width && sourceVideo.height ? `${sourceVideo.width}×${sourceVideo.height} · ` : ""}
-                                        {sourceVideo.durationMs ? `时长 ${(sourceVideo.durationMs / 1000).toFixed(1)} 秒` : "已就绪"}
-                                    </p>
+                                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--studio-surface)] px-3 py-2 text-xs">
+                                        <span className="text-[var(--studio-muted)]">
+                                            {sourceVideo.width && sourceVideo.height ? `${sourceVideo.width}×${sourceVideo.height} · ` : ""}
+                                            {sourceVideo.durationMs ? `时长 ${(sourceVideo.durationMs / 1000).toFixed(1)}s` : "已就绪"}
+                                        </span>
+                                        {analyzingLocal ? (
+                                            <span className="inline-flex items-center gap-1 text-[var(--studio-action)]">
+                                                <Loader2 size={12} className="animate-spin" />正在检测镜头切点…
+                                            </span>
+                                        ) : localAnalysisError ? (
+                                            <span role="alert" className="text-[var(--studio-action)]">{localAnalysisError}</span>
+                                        ) : (
+                                            <span className="font-medium text-[var(--studio-action)]">
+                                                {routeReason}
+                                            </span>
+                                        )}
+                                    </div>
                                     {overDurationLimit && (
                                         <div className="space-y-2 rounded-lg border border-[var(--studio-action)] bg-[var(--studio-primary-soft)] p-3 text-xs">
                                             <p className="font-medium text-[var(--studio-action)]">
-                                                原视频超出当前模式上限（{settings.maxDurationSeconds} 秒），请截取核心片段或切换「多镜头全片复刻」。
+                                                原视频超出上限（{settings.maxDurationSeconds} 秒），请先裁剪核心片段：
                                             </p>
                                             <div className="flex flex-wrap items-end gap-2">
                                                 <label className="block">
@@ -1034,34 +1201,20 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                                 </label>
                                                 <button
                                                     type="button"
-                                                    disabled={Boolean(videoLoading) || busy}
+                                                    disabled={Boolean(videoLoading) || busy || !webCodecsOk}
                                                     onClick={() => void handleClipSourceVideo()}
                                                     className="flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--studio-action)] px-3 py-1.5 text-xs! text-[var(--studio-action-foreground)]! disabled:opacity-50"
                                                 >
-                                                    {videoLoading === "clipping" ? (
-                                                        <Loader2 size={13} className="animate-spin" />
-                                                    ) : (
-                                                        <Scissors size={13} />
-                                                    )}
+                                                    {videoLoading === "clipping" ? <Loader2 size={13} className="animate-spin" /> : <Scissors size={13} />}
                                                     {videoLoading === "clipping" ? "裁剪中…" : "快捷裁剪"}
                                                 </button>
-                                                {toolKey !== "multiShot" && (
-                                                    <button
-                                                        type="button"
-                                                        disabled={Boolean(videoLoading) || busy}
-                                                        onClick={() => void handleSwitchToMultiShot()}
-                                                        className="cursor-pointer rounded-lg border border-[var(--studio-action)] px-2.5 py-1.5 text-xs! text-[var(--studio-action)]! disabled:opacity-50"
-                                                    >
-                                                        切换多镜头复刻
-                                                    </button>
-                                                )}
                                             </div>
                                         </div>
                                     )}
                                 </div>
                             )}
 
-                            {/* 替换人物图（可选） */}
+                            {/* 主操作区 2：替换人物图 & 商品图 */}
                             <div className="border-t border-[var(--studio-line)] pt-3">
                                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                                     <h3 className="studio-title text-sm font-semibold">2. 替换人物参考图（可选）</h3>
@@ -1076,7 +1229,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                             }}
                                             className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2 py-1 text-xs"
                                         >
-                                            <option value="">从我的角色档案一键填入…</option>
+                                            <option value="">从角色档案一键填入…</option>
                                             {personasQuery.data.map((p) => (
                                                 <option key={p.personaId} value={p.personaId}>
                                                     {p.profile.name}（{p.profile.storageKeys.length}张）
@@ -1153,8 +1306,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                 </div>
                             </div>
 
-                            {/* 替换商品图（带货模式默认展开，其他模式折叠） */}
-                            <details open={toolKey === "productPromo"} className="border-t border-[var(--studio-line)] pt-2">
+                            <details open={toolKey === "productPromo" || productPhotos.length > 0} className="border-t border-[var(--studio-line)] pt-2">
                                 <summary className="flex cursor-pointer items-center justify-between text-xs font-medium text-[var(--studio-title)]">
                                     <span className="flex items-center gap-1.5">
                                         <PackageOpen size={14} />替换商品参考图（可选{productPhotos.length ? ` · 已选 ${productPhotos.length} 张` : ""}）
@@ -1251,224 +1403,175 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                         </section>
                     </div>
 
-                    {/* 底部 Composer：补充要求、音频策略、关键节点暂停开关与模型报价 */}
+                    {/* 底部极简 Composer：补充说明 + 折叠高级设置 + 一键提交 */}
                     <div className="workbench-composer">
-                        <div className="workbench-inputs space-y-2.5">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                {selectedTemplate && (
-                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--studio-primary-soft)] px-2.5 py-1 text-xs text-[var(--studio-action)]">
-                                        模板 · {selectedTemplate.name}
-                                    </span>
-                                )}
-                                <div
-                                    className="inline-flex items-center gap-0.5 rounded-lg bg-[var(--studio-surface-raised)] p-0.5"
-                                    role="group"
-                                    aria-label="复刻生成模式"
-                                >
-                                    {CLONE_MODE_OPTIONS.map((opt) => {
-                                        const disabled = opt.value === "direct" && !videoSupportsReference;
-                                        return (
-                                            <button
-                                                key={opt.value}
-                                                type="button"
-                                                disabled={disabled}
-                                                title={
-                                                    disabled
-                                                        ? "当前所选视频模型不支持全能参考，无法使用直出复刻"
-                                                        : opt.hint
-                                                }
-                                                aria-pressed={effectiveCloneMode === opt.value}
-                                                onClick={() => setCloneMode(opt.value)}
-                                                className="cursor-pointer rounded-md px-2.5 py-1 text-xs! aria-pressed:bg-[var(--studio-panel)] aria-pressed:font-medium aria-pressed:text-[var(--studio-action)]! disabled:cursor-not-allowed disabled:opacity-45"
-                                            >
-                                                {opt.label}
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                                {!isDirectMode && (
-                                    <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--studio-title)]">
-                                        <input
-                                            type="checkbox"
-                                            checked={pauseAtCheckpoints}
-                                            onChange={(e) => setPauseAtCheckpoints(e.target.checked)}
-                                        />
-                                        <span>关键节点暂停确认（脚本 / 首帧图可修改重抽）</span>
-                                    </label>
-                                )}
-                                <span className="ml-auto inline-flex items-center gap-1.5 text-xs text-[var(--studio-muted)]">
+                        <div className="workbench-inputs space-y-2">
+                            <div className="flex items-center justify-between gap-2 text-xs text-[var(--studio-muted)]">
+                                <span>3. 补充改动要求（可选，输入 @ 引用素材）</span>
+                                <span className="inline-flex items-center gap-1.5">
                                     <span>共 {notes.length} 字</span>
                                     <PromptExpandButton
                                         title="补充创作要求"
                                         value={notes}
                                         maxLength={2000}
-                                        placeholder={
-                                            toolKey === "talkingHead"
-                                                ? "输入改写后的口播台词、语速情绪或穿搭场景要求（可选）…"
-                                                : "描述需要重点保留或调整的动作细节、商品卖点、口播台词等（可选）…"
-                                        }
+                                        placeholder="描述需要替换或保留的细节、商品卖点、风格等（可选）…"
                                         onChange={setNotes}
                                     />
                                 </span>
                             </div>
 
-                            <div className="min-h-[56px] max-h-[140px] overflow-y-auto py-1">
+                            <div className="min-h-[48px] max-h-[120px] overflow-y-auto py-1">
                                 <ReferencePromptInput
                                     value={notes}
                                     images={promptReferences}
                                     placeholder={
                                         promptReferences.length > 0
-                                            ? toolKey === "talkingHead"
-                                                ? "输入改写后的口播台词或要求，输入 @ 可引用上方视频与图片…"
-                                                : "描述替换要求或动作细节，输入 @ 可引用上方视频与图片…"
-                                            : toolKey === "talkingHead"
-                                                ? "输入改写后的口播台词、语速情绪或穿搭场景要求（可选）…"
-                                                : "描述需要重点保留或调整的动作细节、商品卖点、口播台词等（可选）…"
+                                            ? "描述替换要求或动作细节，输入 @ 可引用上方视频与图片…"
+                                            : "描述需要重点保留或调整的动作细节、商品卖点等（可选）…"
                                     }
                                     onChange={(nextValue) => setNotes(nextValue.slice(0, 2000))}
                                     onPaste={() => undefined}
                                 />
                             </div>
 
-                            {/* 音频策略分段 */}
-                            <div className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--studio-surface-raised)] p-1" role="group" aria-label="音频策略">
-                                {AUDIO_STRATEGY_OPTIONS.map((opt) => (
-                                    <button
-                                        key={opt.value}
-                                        type="button"
-                                        title={opt.hint}
-                                        aria-pressed={audioStrategy === opt.value}
-                                        onClick={() => setAudioStrategy(opt.value)}
-                                        className="cursor-pointer rounded-md py-1.5 text-xs! aria-pressed:bg-[var(--studio-panel)] aria-pressed:font-medium aria-pressed:text-[var(--studio-action)]!"
-                                    >
-                                        {opt.label}
-                                    </button>
-                                ))}
-                            </div>
-
-                            {/* 单镜拆解时长上限（首帧精控的多镜头模式可调） */}
-                            {!isDirectMode && settings.maxShots > 1 && (
-                                <div className="flex flex-wrap items-center gap-2">
-                                    <span className="shrink-0 text-[11px] font-medium text-[var(--studio-muted)]">
-                                        单镜拆解上限
-                                    </span>
-                                    <div
-                                        className="grid flex-1 grid-cols-5 gap-1 rounded-lg bg-[var(--studio-surface-raised)] p-1"
-                                        role="group"
-                                        aria-label="单镜拆解时长上限"
-                                    >
-                                        {MAX_SHOT_DURATION_OPTIONS.map((sec) => (
+                            {/* 折叠高级设置区（默认收起，保持主流程极简） */}
+                            <details className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-3 py-2">
+                                <summary className="flex cursor-pointer list-none items-center justify-between text-xs font-medium text-[var(--studio-title)]">
+                                    <span>高级设置（路由：{isDirectMode ? "直出复刻" : "首帧精控"} · 音频：{AUDIO_STRATEGY_OPTIONS.find((o) => o.value === audioStrategy)?.label}）</span>
+                                    <ChevronDown size={14} className="text-[var(--studio-muted)]" />
+                                </summary>
+                                <div className="mt-3 space-y-2.5 border-t border-[var(--studio-line)] pt-2.5">
+                                    <div className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--studio-surface-raised)] p-1" role="group" aria-label="复刻路由模式">
+                                        {ROUTE_PREFERENCE_OPTIONS.map((opt) => (
                                             <button
-                                                key={sec}
+                                                key={opt.value}
                                                 type="button"
-                                                aria-pressed={maxShotDurationSeconds === sec}
-                                                onClick={() => setMaxShotDurationSeconds(sec)}
+                                                title={opt.hint}
+                                                aria-pressed={routePreference === opt.value}
+                                                onClick={() => setRoutePreference(opt.value)}
                                                 className="cursor-pointer rounded-md py-1 text-xs! aria-pressed:bg-[var(--studio-panel)] aria-pressed:font-medium aria-pressed:text-[var(--studio-action)]!"
                                             >
-                                                {sec}s
+                                                {opt.label}
                                             </button>
                                         ))}
                                     </div>
-                                </div>
-                            )}
-
-                            {/* 视频与首帧图模型配置（对齐图片页/视频页统一风格） */}
-                            <div className="space-y-1.5">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="w-8 shrink-0 text-[11px] font-medium text-[var(--studio-muted)]">视频</span>
-                                    <ModelPicker
-                                        config={config}
-                                        capability="video"
-                                        modelOptions={videoModels}
-                                        showChannel={false}
-                                        value={videoModels.includes(effectiveVideoModel) ? effectiveVideoModel : ""}
-                                        placeholder="选择视频模型"
-                                        onChange={(nextModel) => {
-                                            setVideoModel(nextModel);
-                                            const caps =
-                                                config.modelCapabilities.find((item) => item.model === nextModel)?.capabilities || [];
-                                            const nextMode: VideoGenerationMode = caps.includes("reference-to-video")
-                                                ? "reference-to-video"
-                                                : "image-to-video";
-                                            const patch = reconcileVideoSettingsForModel(
-                                                { ...config, vquality: resolution as VideoResolution },
-                                                nextModel,
-                                                nextMode,
-                                            );
-                                            if (patch.vquality) setResolution(patch.vquality);
-                                        }}
-                                        className="creation-composer-model-picker min-w-0 max-w-52"
-                                    />
-                                    <Tooltip title={`${videoSizeLabel(aspectRatio)} · ${videoResolutionLabel(resolution)}`}>
-                                        <Button
-                                            size="small"
-                                            className="creation-composer-action min-w-0"
-                                            aria-label={`视频设置，${videoSizeLabel(aspectRatio)} · ${videoResolutionLabel(resolution)}`}
-                                            icon={<SettingsRatioGlyph ratio={aspectRatio === "auto" ? "16:9" : aspectRatio} />}
-                                            onClick={() => setVideoSettingsOpen(true)}
-                                        >
-                                            <span className="creation-composer-action-label">
-                                                {videoSizeLabel(aspectRatio)} · {videoResolutionLabel(resolution)}
-                                            </span>
-                                        </Button>
-                                    </Tooltip>
-                                </div>
-                                {!isDirectMode && (
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                        <span className="w-8 shrink-0 text-[11px] font-medium text-[var(--studio-muted)]">首帧</span>
-                                        <ModelPicker
-                                            config={config}
-                                            capability="image"
-                                            modelOptions={imageModels}
-                                            showChannel={false}
-                                            value={imageModels.includes(effectiveImageModel) ? effectiveImageModel : ""}
-                                            placeholder="选择生图模型"
-                                            onChange={(nextModel) => {
-                                                setImageModel(nextModel);
-                                                const nextResolution = reconcileImageResolutionForModel(config, nextModel, imageResolution);
-                                                if (nextResolution) {
-                                                    setImageResolution(nextResolution);
-                                                }
-                                            }}
-                                            className="creation-composer-model-picker min-w-0 max-w-52"
-                                        />
-                                        <EcommerceImageSettings
-                                            title="首帧图设置"
-                                            model={effectiveImageModel}
-                                            value={{ quality: imageQuality, resolution: imageResolution }}
-                                            onChange={(patch) => {
-                                                if (patch.quality) setImageQuality(patch.quality);
-                                                if (patch.resolution) setImageResolution(patch.resolution);
-                                            }}
-                                        />
+                                    <div className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--studio-surface-raised)] p-1" role="group" aria-label="音频策略">
+                                        {AUDIO_STRATEGY_OPTIONS.map((opt) => (
+                                            <button
+                                                key={opt.value}
+                                                type="button"
+                                                title={opt.hint}
+                                                aria-pressed={audioStrategy === opt.value}
+                                                onClick={() => setAudioStrategy(opt.value)}
+                                                className="cursor-pointer rounded-md py-1 text-xs! aria-pressed:bg-[var(--studio-panel)] aria-pressed:font-medium aria-pressed:text-[var(--studio-action)]!"
+                                            >
+                                                {opt.label}
+                                            </button>
+                                        ))}
                                     </div>
-                                )}
-                            </div>
+                                    {!isDirectMode && (
+                                        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--studio-title)]">
+                                            <input
+                                                type="checkbox"
+                                                checked={pauseAtCheckpoints}
+                                                onChange={(e) => setPauseAtCheckpoints(e.target.checked)}
+                                            />
+                                            <span>关键节点暂停确认（脚本 / 锚点 / 首帧图可修改重抽）</span>
+                                        </label>
+                                    )}
+                                    <div className="space-y-1.5">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="w-8 shrink-0 text-[11px] font-medium text-[var(--studio-muted)]">视频</span>
+                                            <ModelPicker
+                                                config={config}
+                                                capability="video"
+                                                modelOptions={videoModels}
+                                                showChannel={false}
+                                                value={videoModels.includes(effectiveVideoModel) ? effectiveVideoModel : ""}
+                                                placeholder="选择视频模型"
+                                                onChange={(nextModel) => {
+                                                    setVideoModel(nextModel);
+                                                    const caps =
+                                                        config.modelCapabilities.find((item) => item.model === nextModel)?.capabilities || [];
+                                                    const nextMode: VideoGenerationMode = caps.includes("reference-to-video")
+                                                        ? "reference-to-video"
+                                                        : "image-to-video";
+                                                    const patch = reconcileVideoSettingsForModel(
+                                                        { ...config, vquality: resolution as VideoResolution },
+                                                        nextModel,
+                                                        nextMode,
+                                                    );
+                                                    if (patch.vquality) setResolution(patch.vquality);
+                                                }}
+                                                className="creation-composer-model-picker min-w-0 max-w-52"
+                                            />
+                                            <Tooltip title={`${videoSizeLabel(aspectRatio)} · ${videoResolutionLabel(resolution)}`}>
+                                                <Button
+                                                    size="small"
+                                                    className="creation-composer-action min-w-0"
+                                                    aria-label={`视频设置，${videoSizeLabel(aspectRatio)} · ${videoResolutionLabel(resolution)}`}
+                                                    icon={<SettingsRatioGlyph ratio={aspectRatio === "auto" ? "16:9" : aspectRatio} />}
+                                                    onClick={() => setVideoSettingsOpen(true)}
+                                                >
+                                                    <span className="creation-composer-action-label">
+                                                        {videoSizeLabel(aspectRatio)} · {videoResolutionLabel(resolution)}
+                                                    </span>
+                                                </Button>
+                                            </Tooltip>
+                                        </div>
+                                        {!isDirectMode && (
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                <span className="w-8 shrink-0 text-[11px] font-medium text-[var(--studio-muted)]">首帧</span>
+                                                <ModelPicker
+                                                    config={config}
+                                                    capability="image"
+                                                    modelOptions={imageModels}
+                                                    showChannel={false}
+                                                    value={imageModels.includes(effectiveImageModel) ? effectiveImageModel : ""}
+                                                    placeholder="选择生图模型"
+                                                    onChange={(nextModel) => {
+                                                        setImageModel(nextModel);
+                                                        const nextResolution = reconcileImageResolutionForModel(config, nextModel, imageResolution);
+                                                        if (nextResolution) setImageResolution(nextResolution);
+                                                    }}
+                                                    className="creation-composer-model-picker min-w-0 max-w-52"
+                                                />
+                                                <EcommerceImageSettings
+                                                    title="首帧图设置"
+                                                    model={effectiveImageModel}
+                                                    value={{ quality: imageQuality, resolution: imageResolution }}
+                                                    onChange={(patch) => {
+                                                        if (patch.quality) setImageQuality(patch.quality);
+                                                        if (patch.resolution) setImageResolution(patch.resolution);
+                                                    }}
+                                                />
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                            </details>
 
-                            {!videoModels.length && (
-                                <p className="text-xs">当前空间暂无支持图生视频或全能参考的视频模型，请联系管理员配置。</p>
-                            )}
                             {!isDirectMode && !imageModels.length && (
                                 <p className="text-xs">当前空间暂无支持图生图的首帧生图模型，请联系管理员配置。</p>
-                            )}
-                            {isDirectMode && (
-                                <p className="text-[11px] text-[var(--studio-muted)]">
-                                    直出模式：跳过拆解与首帧生图，直接将原参考视频 + 替换参考图 + 提示词发给视频模型。
-                                    {!videoSupportsReference ? "（当前模型不支持全能参考）" : ""}
-                                </p>
                             )}
                             {quote.error && <p role="alert" className="text-xs">{quote.error.message}</p>}
                             {quote.data && (
                                 <p className="text-xs text-[var(--studio-muted)]">
                                     {isDirectMode
-                                        ? `直出复刻（整段直发 · ${quote.data.videoMode === "reference-to-video" ? "全能参考" : quote.data.videoMode}）`
-                                        : `${settings.maxShots > 1 ? `按单镜上限 ${maxShotDurationSeconds}s · ` : ""}预计拆解 ${quote.data.estimatedShots} 镜 · 优先轨：${quote.data.videoMode === "reference-to-video" ? "全能参考（原片动作直驱）" : "首帧图生视频"}`}
+                                        ? "直出复刻（1 镜整段直发 · 全能参考）"
+                                        : `首帧精控 · 真实切分 ${quote.data.estimatedShots} 镜 · 优先轨：${quote.data.videoMode === "reference-to-video" ? "全能参考" : "首帧图生视频"}`}
                                     {quote.data.analysisTokenBilled
-                                        ? ` · 首帧与视频参考约 ${quote.data.totalCredits} 积分（不含视频拆解，视频拆解按实际 Token 用量另行结算）`
+                                        ? ` · 首帧与视频参考约 ${quote.data.totalCredits} 积分（拆解按 Token 另计）`
                                         : ` · 参考总积分约 ${quote.data.totalCredits}`}
                                 </p>
                             )}
                             {error && error !== quote.error?.message && <p role="alert" className="text-xs">{error}</p>}
+                            {breakdownProgress && (
+                                <div role="status" aria-live="polite" className="flex items-center gap-2 rounded-lg bg-[var(--studio-primary-soft)] px-3 py-1.5 text-xs text-[var(--studio-action)]">
+                                    <Loader2 size={13} className="animate-spin shrink-0" />
+                                    <span className="truncate">{breakdownProgress}</span>
+                                </div>
+                            )}
                         </div>
 
                         <button
@@ -1477,8 +1580,8 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                             onClick={() => void submitJob()}
                             className="flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[var(--studio-action)] p-3 font-medium text-[var(--studio-action-foreground)]! disabled:opacity-50"
                         >
-                            <Sparkles size={16} />
-                            {busy ? "提交中…" : "开始爆款复刻"}
+                            {busy ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
+                            {busy ? (breakdownProgress ? "拆解处理中…" : "提交中…") : "开始一键复刻"}
                             {quote.data
                                 ? quote.data.analysisTokenBilled
                                     ? ` · 约 ${quote.data.totalCredits} 积分 + 拆解按量`
@@ -1486,7 +1589,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                 : ""}
                         </button>
                         <p className="text-xs leading-4 text-[var(--studio-muted)]">
-                            按拆解分析、首帧图、视频生成实际步骤分步扣费；失败步骤自动退费，暂停取消不扣后续费用。
+                            按拆解分析、首帧图、视频生成实际步骤分步扣费；失败步骤自动退费，已完成镜头支持保留续跑不重复扣费。
                         </p>
                     </div>
                 </>
@@ -1562,13 +1665,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                     ...config,
                     model: effectiveVideoModel,
                     videoModel: effectiveVideoModel,
-                    videoGenerationMode: (
-                        config.modelCapabilities
-                            .find((item) => item.model === effectiveVideoModel)
-                            ?.capabilities.includes("reference-to-video")
-                            ? "reference-to-video"
-                            : "image-to-video"
-                    ) as VideoGenerationMode,
+                    videoGenerationMode: (videoSupportsReference ? "reference-to-video" : "image-to-video") as VideoGenerationMode,
                     vquality: resolution as VideoResolution,
                 };
                 return (

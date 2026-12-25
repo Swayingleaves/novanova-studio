@@ -3,13 +3,18 @@
 import { useContext, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
-import { Eye, Film, RefreshCw, XCircle } from "lucide-react";
+import { Eye, Film, RefreshCw, Sparkles, XCircle } from "lucide-react";
 import { WorkView } from "../ecommerce/work-panels";
 import {
     JOB_STATUS_LABELS,
     viralCloneModes,
     type ViralCloneKey,
 } from "@/features/viral-clone/modes";
+import {
+    subscribeComposeComplete,
+    useComposeQueueStore,
+} from "@/features/viral-clone/compose-queue-store";
+import { isWebCodecsSupported } from "@/features/media/browser-media";
 import {
     cancelViralCloneJob,
     listViralCloneJobs,
@@ -44,6 +49,12 @@ function JobCard({
 }) {
     const { modal, message } = App.useApp();
     const [busy, setBusy] = useState(false);
+    const composeProgress = useComposeQueueStore((state) => state.progressByJobId[job.jobId]);
+    const composeFailed = useComposeQueueStore((state) => state.failedByJobId[job.jobId]);
+    const externalTab = useComposeQueueStore((state) => Boolean(state.externalTabJobIds[job.jobId]));
+    const enqueueCompose = useComposeQueueStore((state) => state.enqueueCompose);
+    const abortCompose = useComposeQueueStore((state) => state.abortCompose);
+
     const modeLabel = viralCloneModes.find((m) => m.key === job.toolKey)?.name || job.toolKey;
     const isActive = ACTIVE_STATUSES.has(job.status);
     const isWaiting =
@@ -51,6 +62,8 @@ function JobCard({
         job.status === "waitingFrames" ||
         job.status === "composing";
     const cover = job.resultCoverUrl || job.sourceCoverUrl;
+    // 仅当任务真正处于 success 状态时展示成片视频，避免重做/重合成期间误把旧成片当新成片。
+    const showResultVideo = job.status === "success" && Boolean(job.resultUrl);
 
     return (
         <article className="flex flex-col gap-3 rounded-xl border border-[var(--studio-line)] bg-[var(--studio-panel)] p-3.5">
@@ -61,11 +74,9 @@ function JobCard({
                     </span>
                     <span
                         className={`rounded-full px-2 py-0.5 font-medium ${
-                            job.status === "success"
+                            job.status === "success" || isWaiting
                                 ? "bg-[var(--studio-primary-soft)] text-[var(--studio-action)]"
-                                : isWaiting
-                                    ? "bg-[var(--studio-primary-soft)] text-[var(--studio-action)]"
-                                    : "bg-[var(--studio-surface-raised)] text-[var(--studio-muted)]"
+                                : "bg-[var(--studio-surface-raised)] text-[var(--studio-muted)]"
                         }`}
                     >
                         {JOB_STATUS_LABELS[job.status] || job.status}
@@ -76,7 +87,7 @@ function JobCard({
                 </span>
             </div>
 
-            {job.resultUrl ? (
+            {showResultVideo ? (
                 <video
                     src={job.resultUrl}
                     poster={job.resultCoverUrl}
@@ -95,11 +106,28 @@ function JobCard({
                     )}
                     <div className="relative z-10 w-full max-w-xs space-y-2">
                         <strong className="block text-sm text-[var(--studio-title)]">
-                            {JOB_STATUS_LABELS[job.status] || job.status}
-                            {isActive ? ` · ${job.progress}%` : ""}
+                            {composeProgress
+                                ? externalTab
+                                    ? `正在其他标签页合片 · ${composeProgress.percent}%`
+                                    : `正在本地合片 · ${composeProgress.percent}%`
+                                : externalTab
+                                    ? "正在其他标签页合片中…"
+                                    : `${JOB_STATUS_LABELS[job.status] || job.status}${isActive ? ` · ${job.progress}%` : ""}`}
                         </strong>
-                        {(isActive || isWaiting) && (
-                            <progress className="h-1.5 w-full accent-[var(--studio-action)]" value={job.progress} max={100} />
+                        {(isActive || isWaiting || composeProgress) && (
+                            <progress
+                                className="h-1.5 w-full accent-[var(--studio-action)]"
+                                value={composeProgress ? composeProgress.percent : job.progress}
+                                max={100}
+                            />
+                        )}
+                        {composeProgress && (
+                            <p className="text-[11px] text-[var(--studio-muted)]">{composeProgress.message}</p>
+                        )}
+                        {job.status === "composing" && composeFailed && !composeProgress && (
+                            <p className="line-clamp-2 text-[11px] text-[var(--studio-action)]">
+                                自动合片暂停：{composeFailed}
+                            </p>
                         )}
                         {job.shotCount > 0 && (
                             <p className="text-xs text-[var(--studio-muted)]">
@@ -114,20 +142,31 @@ function JobCard({
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <button
-                    type="button"
-                    onClick={() => onOpenDetail(job.jobId)}
-                    className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--studio-surface-raised)] px-3 py-1.5 text-xs! font-medium text-[var(--studio-title)]! hover:bg-[var(--studio-primary-soft)] hover:text-[var(--studio-action)]!"
-                >
-                    <Eye size={14} />
-                    {job.status === "waitingScript"
-                        ? "去确认脚本"
-                        : job.status === "waitingFrames"
-                            ? "去确认首帧图"
-                            : job.status === "composing"
-                                ? "去合成成片"
-                                : "查看详情 / 双屏对比"}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                    <button
+                        type="button"
+                        onClick={() => onOpenDetail(job.jobId)}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--studio-surface-raised)] px-3 py-1.5 text-xs! font-medium text-[var(--studio-title)]! hover:bg-[var(--studio-primary-soft)] hover:text-[var(--studio-action)]!"
+                    >
+                        <Eye size={14} />
+                        {job.status === "waitingScript"
+                            ? "去确认脚本"
+                            : job.status === "waitingFrames"
+                                ? "去确认首帧图"
+                                : job.status === "composing"
+                                    ? "查看详情 / 合片"
+                                    : "查看详情 / 对比"}
+                    </button>
+                    {job.status === "composing" && composeFailed && !composeProgress && isWebCodecsSupported() && (
+                        <button
+                            type="button"
+                            onClick={() => enqueueCompose(job.jobId, { force: true, priority: "front" })}
+                            className="flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--studio-action)] px-2.5 py-1.5 text-xs! font-medium text-[var(--studio-action-foreground)]!"
+                        >
+                            <Sparkles size={13} />重试合片
+                        </button>
+                    )}
+                </div>
                 {(isActive || isWaiting) && (
                     <button
                         type="button"
@@ -143,6 +182,7 @@ function JobCard({
                                 onOk: async () => {
                                     setBusy(true);
                                     try {
+                                        abortCompose(job.jobId);
                                         await cancelViralCloneJob(job.jobId);
                                         onRefresh();
                                         message.success("已停止任务并取消进行中的子任务");
@@ -173,6 +213,7 @@ export function CloneHistory({
 }) {
     const client = useQueryClient();
     const { setActive } = useContext(WorkView);
+    const enqueueCompose = useComposeQueueStore((state) => state.enqueueCompose);
     const [status, setStatus] = useState("");
     const [page, setPage] = useState(1);
 
@@ -181,6 +222,23 @@ export function CloneHistory({
         queryFn: () => listViralCloneJobs(toolKey, status, page),
         refetchInterval: (query) => (query.state.data?.active ? 3000 : false),
     });
+
+    // 监听全局合片完成事件（含其他标签页），自动刷新列表与详情。
+    useEffect(() => {
+        return subscribeComposeComplete(() => {
+            void client.invalidateQueries({ queryKey: viralCloneHistoryKey() });
+        });
+    }, [client]);
+
+    // 侦测到 composing 任务自动入队单例串行合片队列（受失败熔断与 Web Locks 跨标签互斥保护）。
+    useEffect(() => {
+        if (!data?.items?.length || !isWebCodecsSupported()) return;
+        for (const item of data.items) {
+            if (item.status === "composing") {
+                enqueueCompose(item.jobId);
+            }
+        }
+    }, [data?.items, enqueueCompose]);
 
     useEffect(() => {
         setActive((data?.active || 0) + (data?.waiting || 0));

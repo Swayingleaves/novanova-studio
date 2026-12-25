@@ -20,7 +20,8 @@ public class ViralCloneMediaProcessor {
     public static final int DEFAULT_MAX_SHOT_DURATION_SECONDS = 15;
     /** 允许的单镜拆解时长上限挡位（秒）。 */
     public static final List<Integer> ALLOWED_MAX_SHOT_DURATION_SECONDS = List.of(5, 10, 15, 30, 45);
-    private static final int MIN_SHOT_DURATION_MS = 2500;
+    /** 噪点短片段合并阈值（毫秒）：低于 1.5 秒并入较短相邻镜头。 */
+    private static final int MIN_SHOT_DURATION_MS = 1500;
 
     /** 逻辑分镜时间区间。 */
     public record SegmentRange(int shotIndex, int startMs, int endMs, int durationSeconds) {}
@@ -98,11 +99,35 @@ public class ViralCloneMediaProcessor {
 
         List<int[]> merged = new ArrayList<>();
         for (int[] seg : raw) {
-            if (!merged.isEmpty() && (seg[1] - seg[0] < MIN_SHOT_DURATION_MS
-                    || merged.getLast()[1] - merged.getLast()[0] < MIN_SHOT_DURATION_MS)) {
-                merged.getLast()[1] = seg[1];
+            merged.add(new int[]{seg[0], seg[1]});
+        }
+        // 仅合并低于 1.5s 的噪点片段，且优先并入较短的相邻镜头，保留真实快剪节奏。
+        while (merged.size() > 1) {
+            int shortIdx = -1;
+            for (int i = 0; i < merged.size(); i++) {
+                if (merged.get(i)[1] - merged.get(i)[0] < MIN_SHOT_DURATION_MS) {
+                    shortIdx = i;
+                    break;
+                }
+            }
+            if (shortIdx < 0) {
+                break;
+            }
+            if (shortIdx == 0) {
+                merged.get(1)[0] = merged.get(0)[0];
+                merged.remove(0);
+            } else if (shortIdx == merged.size() - 1) {
+                merged.get(shortIdx - 1)[1] = merged.get(shortIdx)[1];
+                merged.remove(shortIdx);
             } else {
-                merged.add(new int[]{seg[0], seg[1]});
+                int leftLen = merged.get(shortIdx - 1)[1] - merged.get(shortIdx - 1)[0];
+                int rightLen = merged.get(shortIdx + 1)[1] - merged.get(shortIdx + 1)[0];
+                if (leftLen <= rightLen) {
+                    merged.get(shortIdx - 1)[1] = merged.get(shortIdx)[1];
+                } else {
+                    merged.get(shortIdx + 1)[0] = merged.get(shortIdx)[0];
+                }
+                merged.remove(shortIdx);
             }
         }
 
@@ -122,24 +147,6 @@ public class ViralCloneMediaProcessor {
                     }
                 }
             }
-        }
-
-        int mergeLimitMs = maxDurationSec * 1000 + 499;
-        while (split.size() > 1) {
-            int bestIdx = -1;
-            int bestCombined = Integer.MAX_VALUE;
-            for (int i = 0; i < split.size() - 1; i++) {
-                int combined = split.get(i + 1)[1] - split.get(i)[0];
-                if (combined <= mergeLimitMs && combined < bestCombined) {
-                    bestCombined = combined;
-                    bestIdx = i;
-                }
-            }
-            if (bestIdx < 0) {
-                break;
-            }
-            split.get(bestIdx)[1] = split.get(bestIdx + 1)[1];
-            split.remove(bestIdx + 1);
         }
 
         while (split.size() > cap && split.size() > 1) {

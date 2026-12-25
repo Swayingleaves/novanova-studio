@@ -135,29 +135,63 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     }
 
     /**
-     * 执行文本任务，使用 OpenAI 兼容的聊天补全协议。
+     * 执行文本任务，使用 OpenAI 兼容的聊天补全协议（支持多模态参考图与图文交错标签）。
      *
      * @param context AiTaskExecutionContext 当前任务上下文
      * @return Mono<JSONObject> 文本结果
      */
     private Mono<JSONObject> executeTextTask(AiTaskExecutionContext context) {
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("model", context.model());
-        String systemPrompt = AiTaskParameterReader.stringParameter(context.request().parameters(), "systemPrompt", "");
-        List<Map<String, String>> messages = new ArrayList<>();
-        if (StringUtils.hasText(systemPrompt)) {
-            messages.add(Map.of("role", "system", "content", systemPrompt));
-        }
-        messages.add(Map.of("role", "user", "content", context.request().prompt()));
-        payload.put("messages", messages);
-        return aiHttpClient.sendJsonRequest(openAiChannel(context), "POST", CHAT_COMPLETIONS_PATH,
-                        AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
-                .map(AiJsonUtils::responsePayload)
-                .map(response -> {
-                    JSONObject result = AiJsonUtils.jsonObject(Map.of("content", requireChatCompletionsText(response)));
-                    TextTaskUsageSupport.attachUsage(result, response);
-                    return result;
-                });
+        List<AiTaskDtos.AiTaskMediaReference> references = AiTaskParameterReader.safeReferences(context.request().references());
+        Mono<List<Map<String, Object>>> contentPartsMono = references.isEmpty()
+                ? Mono.just(List.of())
+                : Flux.range(0, references.size())
+                        .concatMap(index -> {
+                            AiTaskDtos.AiTaskMediaReference reference = references.get(index);
+                            return mediaSupport.resolveReferenceUrl(context.task().getUserId(), reference)
+                                    .map(url -> {
+                                        List<Map<String, Object>> parts = new ArrayList<>();
+                                        if (StringUtils.hasText(reference.name())) {
+                                            parts.add(Map.of("type", "text", "text", "[图" + (index + 1) + ": " + reference.name().trim() + "]"));
+                                        }
+                                        parts.add(Map.of("type", "image_url", "image_url", Map.of("url", url)));
+                                        return parts;
+                                    });
+                        })
+                        .collectList()
+                        .map(groups -> {
+                            List<Map<String, Object>> parts = new ArrayList<>();
+                            parts.add(Map.of("type", "text", "text", context.request().prompt()));
+                            for (List<Map<String, Object>> group : groups) {
+                                parts.addAll(group);
+                            }
+                            return parts;
+                        });
+        return contentPartsMono.flatMap(contentParts -> {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("model", context.model());
+            String systemPrompt = AiTaskParameterReader.stringParameter(context.request().parameters(), "systemPrompt", "");
+            List<Map<String, Object>> messages = new ArrayList<>();
+            if (StringUtils.hasText(systemPrompt)) {
+                messages.add(Map.of("role", "system", "content", systemPrompt));
+            }
+            if (contentParts.isEmpty()) {
+                messages.add(Map.of("role", "user", "content", context.request().prompt()));
+            } else {
+                messages.add(Map.of("role", "user", "content", contentParts));
+            }
+            payload.put("messages", messages);
+            if ("json_object".equals(AiTaskParameterReader.stringParameter(context.request().parameters(), "responseFormat", ""))) {
+                payload.put("response_format", Map.of("type", "json_object"));
+            }
+            return aiHttpClient.sendJsonRequest(openAiChannel(context), "POST", CHAT_COMPLETIONS_PATH,
+                            AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
+                    .map(AiJsonUtils::responsePayload)
+                    .map(response -> {
+                        JSONObject result = AiJsonUtils.jsonObject(Map.of("content", requireChatCompletionsText(response)));
+                        TextTaskUsageSupport.attachUsage(result, response);
+                        return result;
+                    });
+        });
     }
 
     /**

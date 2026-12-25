@@ -1,6 +1,8 @@
 package com.novanovastudio.repository;
 
 import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.dto.ViralCloneDtos.AnalysisSummary;
 import com.novanovastudio.dto.ViralCloneDtos.CloneInput;
 import com.novanovastudio.dto.ViralCloneDtos.DeletePersona;
@@ -48,13 +50,44 @@ public class ViralCloneRepository {
             String audioStrategy,
             CloneInput inputs,
             String analysisTaskId,
+            int anchorShotIndex,
+            int analysisAttempt,
+            List<String> analysisTaskIds,
+            int compositionVersion,
+            JSONObject compositionSpec,
+            UUID blueprintId,
+            UUID batchId,
             AnalysisSummary analysisSummary,
             ResultData resultData,
             int progress,
             String errorMessage,
             String createdAt,
             String updatedAt
-    ) {}
+    ) {
+        /** 兼容未传蓝图/批次标识的既有构造调用。 */
+        public JobRow(String id, long teamId, long userId, String storageIdSnapshot, UUID requestId,
+                      String toolKey, String status, boolean pauseAtCheckpoints, String audioStrategy,
+                      CloneInput inputs, String analysisTaskId, int anchorShotIndex, int analysisAttempt,
+                      List<String> analysisTaskIds, int compositionVersion, JSONObject compositionSpec,
+                      AnalysisSummary analysisSummary, ResultData resultData, int progress,
+                      String errorMessage, String createdAt, String updatedAt) {
+            this(id, teamId, userId, storageIdSnapshot, requestId, toolKey, status, pauseAtCheckpoints,
+                    audioStrategy, inputs, analysisTaskId, anchorShotIndex, analysisAttempt, analysisTaskIds,
+                    compositionVersion, compositionSpec, null, null, analysisSummary, resultData,
+                    progress, errorMessage, createdAt, updatedAt);
+        }
+
+        /** 兼容未传 V2 Phase A 扩展字段的既有构造调用。 */
+        public JobRow(String id, long teamId, long userId, String storageIdSnapshot, UUID requestId,
+                      String toolKey, String status, boolean pauseAtCheckpoints, String audioStrategy,
+                      CloneInput inputs, String analysisTaskId, AnalysisSummary analysisSummary,
+                      ResultData resultData, int progress, String errorMessage,
+                      String createdAt, String updatedAt) {
+            this(id, teamId, userId, storageIdSnapshot, requestId, toolKey, status, pauseAtCheckpoints,
+                    audioStrategy, inputs, analysisTaskId, 1, 0, List.of(), 1, new JSONObject(),
+                    null, null, analysisSummary, resultData, progress, errorMessage, createdAt, updatedAt);
+        }
+    }
 
     /** 分镜持久化行记录。 */
     public record ShotRow(
@@ -65,6 +98,8 @@ public class ViralCloneRepository {
             int durationSeconds,
             String sourceFrameKey,
             String sourceClipKey,
+            String contactSheetKey,
+            JSONObject overlayData,
             ShotScriptData scriptData,
             String frameTaskId,
             String frameStorageKey,
@@ -75,7 +110,18 @@ public class ViralCloneRepository {
             int videoAttempt,
             String status,
             String errorMessage
-    ) {}
+    ) {
+        /** 兼容未传网格图和包装数据的既有构造调用。 */
+        public ShotRow(String jobId, int shotIndex, int startMs, int endMs, int durationSeconds,
+                       String sourceFrameKey, String sourceClipKey, ShotScriptData scriptData,
+                       String frameTaskId, String frameStorageKey, int frameAttempt,
+                       String videoTaskId, String videoStorageKey, String videoMode, int videoAttempt,
+                       String status, String errorMessage) {
+            this(jobId, shotIndex, startMs, endMs, durationSeconds, sourceFrameKey, sourceClipKey,
+                    null, new JSONObject(), scriptData, frameTaskId, frameStorageKey, frameAttempt,
+                    videoTaskId, videoStorageKey, videoMode, videoAttempt, status, errorMessage);
+        }
+    }
 
     /** 任务分页统计结果。 */
     public record JobCounts(long total, long active, long waiting) {}
@@ -238,11 +284,12 @@ public class ViralCloneRepository {
                 INSERT INTO viral_clone_jobs(
                     id, team_id, user_id, storage_id_snapshot, request_id, tool_key, status,
                     pause_at_checkpoints, audio_strategy, inputs, analysis_summary, result_data,
-                    progress, error_message
+                    composition_spec, blueprint_id, batch_id, progress, error_message
                 )
                 SELECT :id, :team, :owner, :storageSnapshot, :requestId, t.tool_key, :status,
                        :pauseAtCheckpoints, :audioStrategy, CAST(:inputs AS jsonb),
-                       '{}'::jsonb, '{}'::jsonb, :progress, ''
+                       '{}'::jsonb, '{}'::jsonb, CAST(:compositionSpec AS jsonb),
+                       :blueprintId, :batchId, :progress, ''
                 FROM viral_clone_tools t
                 WHERE t.tool_key = :toolKey AND t.version = :version
                 """)
@@ -256,7 +303,10 @@ public class ViralCloneRepository {
                 .bind("pauseAtCheckpoints", job.pauseAtCheckpoints())
                 .bind("audioStrategy", job.audioStrategy())
                 .bind("inputs", JSON.toJSONString(job.inputs()))
+                .bind("compositionSpec", job.compositionSpec() == null ? "{}" : JSON.toJSONString(job.compositionSpec()))
                 .bind("progress", job.progress());
+        spec = job.blueprintId() == null ? spec.bindNull("blueprintId", UUID.class) : spec.bind("blueprintId", job.blueprintId());
+        spec = job.batchId() == null ? spec.bindNull("batchId", UUID.class) : spec.bind("batchId", job.batchId());
         if (job.storageIdSnapshot() == null) {
             spec = spec.bindNull("storageSnapshot", String.class);
         } else {
@@ -275,7 +325,11 @@ public class ViralCloneRepository {
         return database.sql("""
                 SELECT id, team_id, user_id, storage_id_snapshot, request_id, tool_key, status,
                        pause_at_checkpoints, audio_strategy, inputs::text AS inputs,
-                       analysis_task_id, analysis_summary::text AS analysis_summary,
+                       analysis_task_id, anchor_shot_index, analysis_attempt,
+                       analysis_task_ids::text AS analysis_task_ids,
+                       composition_version, composition_spec::text AS composition_spec,
+                       blueprint_id, batch_id,
+                       analysis_summary::text AS analysis_summary,
                        result_data::text AS result_data, progress, error_message,
                        created_at, updated_at
                 FROM viral_clone_jobs
@@ -298,7 +352,11 @@ public class ViralCloneRepository {
         return database.sql("""
                 SELECT id, team_id, user_id, storage_id_snapshot, request_id, tool_key, status,
                        pause_at_checkpoints, audio_strategy, inputs::text AS inputs,
-                       analysis_task_id, analysis_summary::text AS analysis_summary,
+                       analysis_task_id, anchor_shot_index, analysis_attempt,
+                       analysis_task_ids::text AS analysis_task_ids,
+                       composition_version, composition_spec::text AS composition_spec,
+                       blueprint_id, batch_id,
+                       analysis_summary::text AS analysis_summary,
                        result_data::text AS result_data, progress, error_message,
                        created_at, updated_at
                 FROM viral_clone_jobs
@@ -477,6 +535,328 @@ public class ViralCloneRepository {
     }
 
     /**
+     * 原子单调递增更新运行中任务进度，防止并发分支覆盖终态或导致进度倒退。
+     *
+     * @param jobId          String 任务标识
+     * @param expectedStatus String 期望的当前运行态
+     * @param progress       int 新进度百分比
+     * @return Mono<Long> 受影响行数
+     */
+    public Mono<Long> updateJobProgressMonotonic(String jobId, String expectedStatus, int progress) {
+        return database.sql("""
+                UPDATE viral_clone_jobs
+                SET progress = GREATEST(progress, :progress), updated_at = now()
+                WHERE id = :id AND status = :expectedStatus
+                """)
+                .bind("id", jobId)
+                .bind("expectedStatus", expectedStatus)
+                .bind("progress", progress)
+                .fetch()
+                .rowsUpdated();
+    }
+
+    /**
+     * 更新全片包装配置并递增乐观版本号（仅限非运行中状态，0 积分触发前端重新合片）。
+     *
+     * @param jobId           String 任务标识
+     * @param compositionSpec JSONObject 新包装配置
+     * @return Mono<Integer> 递增后的新版本号，状态不允许时返回空
+     */
+    public Mono<Integer> updateCompositionSpec(String jobId, JSONObject compositionSpec) {
+        return database.sql("""
+                UPDATE viral_clone_jobs
+                SET composition_spec = CAST(:spec AS jsonb),
+                    composition_version = composition_version + 1,
+                    updated_at = now()
+                WHERE id = :id
+                  AND status IN ('waitingScript','waitingFrames','composing','success','failed')
+                RETURNING composition_version
+                """)
+                .bind("id", jobId)
+                .bind("spec", compositionSpec == null ? "{}" : JSON.toJSONString(compositionSpec))
+                .map((row, metadata) -> row.get("composition_version", Integer.class))
+                .one();
+    }
+
+    /**
+     * 更新单镜头视觉包装数据（保留未来语音对齐字段）。
+     *
+     * @param jobId       String 任务标识
+     * @param shotIndex   int 镜头序号
+     * @param overlayData JSONObject 包装配置 JSON
+     * @return Mono<Long> 受影响行数
+     */
+    public Mono<Long> updateShotOverlay(String jobId, int shotIndex, JSONObject overlayData) {
+        return database.sql("""
+                UPDATE viral_clone_shots
+                SET overlay_data = CAST(:overlayData AS jsonb), updated_at = now()
+                WHERE job_id = :jobId AND shot_index = :shotIndex
+                """)
+                .bind("jobId", jobId)
+                .bind("shotIndex", shotIndex)
+                .bind("overlayData", overlayData == null ? "{}" : JSON.toJSONString(overlayData))
+                .fetch()
+                .rowsUpdated();
+    }
+
+    /**
+     * 统计指定用户当前正在占用全局队列槽位的活跃任务数（用于批量变体并发限流）。
+     *
+     * @param teamId long 团队标识
+     * @param userId long 用户标识
+     * @return Mono<Long> 活跃任务数
+     */
+    public Mono<Long> countActiveJobsForUser(long teamId, long userId) {
+        return database.sql("""
+                SELECT count(*) AS cnt FROM viral_clone_jobs
+                WHERE team_id = :teamId AND user_id = :userId
+                  AND status IN ('pending','analyzing','generatingFrames','generatingVideos')
+                """)
+                .bind("teamId", teamId)
+                .bind("userId", userId)
+                .map((row, metadata) -> row.get("cnt", Long.class))
+                .one()
+                .defaultIfEmpty(0L);
+    }
+
+    /**
+     * 查询可晋升为 pending 入队的 batchQueued 任务（单用户活跃上限 2，防队头阻塞）。
+     *
+     * @return Flux<String> 可晋升任务标识
+     */
+    public Flux<String> listPromotableBatchQueuedJobIds() {
+        return database.sql("""
+                WITH user_active AS (
+                    SELECT team_id, user_id, count(*) AS cnt
+                    FROM viral_clone_jobs
+                    WHERE status IN ('pending','analyzing','generatingFrames','generatingVideos')
+                    GROUP BY team_id, user_id
+                ),
+                candidates AS (
+                    SELECT j.id,
+                           row_number() OVER (PARTITION BY j.team_id, j.user_id ORDER BY j.created_at ASC, j.id ASC) AS rn,
+                           COALESCE(ua.cnt, 0) AS active_cnt
+                    FROM viral_clone_jobs j
+                    LEFT JOIN user_active ua ON ua.team_id = j.team_id AND ua.user_id = j.user_id
+                    WHERE j.status = 'batchQueued'
+                )
+                SELECT id FROM candidates
+                WHERE active_cnt + rn <= 2
+                LIMIT 10
+                """)
+                .map((row, metadata) -> row.get("id", String.class))
+                .all();
+    }
+
+    /**
+     * 原子晋升 batchQueued 任务为 pending 准备入队。
+     *
+     * @param jobId String 任务标识
+     * @return Mono<Boolean> 是否晋升成功
+     */
+    public Mono<Boolean> promoteBatchQueuedJob(String jobId) {
+        return database.sql("""
+                UPDATE viral_clone_jobs
+                SET status = 'pending', updated_at = now()
+                WHERE id = :id AND status = 'batchQueued'
+                """)
+                .bind("id", jobId)
+                .fetch()
+                .rowsUpdated()
+                .map(rows -> rows > 0);
+    }
+
+    /**
+     * 查询指定批次下的全部子任务摘要。
+     *
+     * @param teamId  long 团队标识
+     * @param userId  long 用户标识
+     * @param batchId UUID 批次标识
+     * @return Flux<JobSummaryRow> 子任务列表
+     */
+    public Flux<JobSummaryRow> listBatchJobs(long teamId, long userId, UUID batchId) {
+        return database.sql("""
+                SELECT j.id, j.tool_key, j.status, j.progress, j.pause_at_checkpoints, j.audio_strategy,
+                       j.inputs::text AS inputs, j.result_data::text AS result_data, j.error_message,
+                       j.created_at, j.updated_at,
+                       COALESCE(s.shot_count, 0) AS shot_count,
+                       COALESCE(s.completed_shots, 0) AS completed_shots
+                FROM viral_clone_jobs j
+                LEFT JOIN LATERAL (
+                    SELECT count(*)::integer AS shot_count,
+                           count(*) FILTER (WHERE status = 'success')::integer AS completed_shots
+                    FROM viral_clone_shots
+                    WHERE job_id = j.id
+                ) s ON true
+                WHERE j.team_id = :team AND j.user_id = :owner AND j.batch_id = :batchId
+                ORDER BY j.created_at ASC, j.id ASC
+                """)
+                .bind("team", teamId)
+                .bind("owner", userId)
+                .bind("batchId", batchId)
+                .map((row, metadata) -> new JobSummaryRow(
+                        row.get("id", String.class),
+                        row.get("tool_key", String.class),
+                        row.get("status", String.class),
+                        row.get("progress", Integer.class),
+                        Boolean.TRUE.equals(row.get("pause_at_checkpoints", Boolean.class)),
+                        row.get("audio_strategy", String.class),
+                        JSON.parseObject(row.get("inputs", String.class), CloneInput.class),
+                        JSON.parseObject(row.get("result_data", String.class), ResultData.class),
+                        row.get("shot_count", Integer.class),
+                        row.get("completed_shots", Integer.class),
+                        row.get("error_message", String.class),
+                        formatTime(row.get("created_at", OffsetDateTime.class)),
+                        formatTime(row.get("updated_at", OffsetDateTime.class))))
+                .all();
+    }
+
+    /**
+     * 更新主任务锚点镜头序号。
+     *
+     * @param jobId           String 任务标识
+     * @param anchorShotIndex int 锚点镜头序号（> 0）
+     * @return Mono<Long> 受影响行数
+     */
+    public Mono<Long> updateAnchorShotIndex(String jobId, int anchorShotIndex) {
+        return database.sql("""
+                UPDATE viral_clone_jobs
+                SET anchor_shot_index = :anchorShotIndex, updated_at = now()
+                WHERE id = :id AND status <> 'canceled'
+                """)
+                .bind("id", jobId)
+                .bind("anchorShotIndex", Math.max(1, anchorShotIndex))
+                .fetch()
+                .rowsUpdated();
+    }
+
+    /**
+     * 原子累加分析修复重试次数并追加记录子任务标识。
+     *
+     * @param jobId  String 任务标识
+     * @param taskId String 分析子任务标识
+     * @return Mono<Long> 受影响行数
+     */
+    public Mono<Long> incrementAnalysisAttemptAndRecordTask(String jobId, String taskId) {
+        return database.sql("""
+                UPDATE viral_clone_jobs
+                SET analysis_attempt = analysis_attempt + 1,
+                    analysis_task_id = :taskId,
+                    analysis_task_ids = analysis_task_ids || to_jsonb(:taskId::text),
+                    updated_at = now()
+                WHERE id = :id
+                """)
+                .bind("id", jobId)
+                .bind("taskId", taskId)
+                .fetch()
+                .rowsUpdated();
+    }
+
+    /**
+     * 记录多模态分析批次任务标识。
+     *
+     * @param jobId  String 任务标识
+     * @param taskId String 分析子任务标识
+     * @return Mono<Long> 受影响行数
+     */
+    public Mono<Long> appendAnalysisTaskId(String jobId, String taskId) {
+        return database.sql("""
+                UPDATE viral_clone_jobs
+                SET analysis_task_id = :taskId,
+                    analysis_task_ids = CASE
+                        WHEN analysis_task_ids @> to_jsonb(:taskId::text) THEN analysis_task_ids
+                        ELSE analysis_task_ids || to_jsonb(:taskId::text)
+                    END,
+                    updated_at = now()
+                WHERE id = :id
+                """)
+                .bind("id", jobId)
+                .bind("taskId", taskId)
+                .fetch()
+                .rowsUpdated();
+    }
+
+    /**
+     * 写入单镜失败状态与错误详情（保留其余已完成镜头产物）。
+     *
+     * @param jobId        String 任务标识
+     * @param shotIndex    int 镜头序号
+     * @param errorMessage String 错误信息
+     * @return Mono<Long> 受影响行数
+     */
+    public Mono<Long> updateShotFailed(String jobId, int shotIndex, String errorMessage) {
+        String safe = errorMessage == null ? "" : errorMessage;
+        if (safe.length() > 500) {
+            safe = safe.substring(0, 500);
+        }
+        return database.sql("""
+                UPDATE viral_clone_shots
+                SET status = 'failed', error_message = :errorMessage, updated_at = now()
+                WHERE job_id = :jobId AND shot_index = :shotIndex
+                """)
+                .bind("jobId", jobId)
+                .bind("shotIndex", shotIndex)
+                .bind("errorMessage", safe)
+                .fetch()
+                .rowsUpdated();
+    }
+
+    /**
+     * 仅重置失败或缺失产物的镜头以续跑，保留已成功镜头避免重复扣费。
+     *
+     * @param jobId String 任务标识
+     * @param stage String 目标续跑阶段（frame / video）
+     * @return Mono<Long> 主任务更新行数
+     */
+    public Mono<Long> resetFailedShotsForRetry(String jobId, String stage) {
+        Mono<Long> resetShots = "frame".equals(stage)
+                ? database.sql("""
+                        UPDATE viral_clone_shots
+                        SET frame_task_id = NULL, status = 'pending', error_message = '', updated_at = now()
+                        WHERE job_id = :jobId AND (frame_storage_key IS NULL OR frame_storage_key = '')
+                        """).bind("jobId", jobId).fetch().rowsUpdated()
+                : database.sql("""
+                        UPDATE viral_clone_shots
+                        SET video_task_id = NULL, status = 'frameReady', error_message = '', updated_at = now()
+                        WHERE job_id = :jobId AND (video_storage_key IS NULL OR video_storage_key = '')
+                        """).bind("jobId", jobId).fetch().rowsUpdated();
+        String nextStatus = "frame".equals(stage) ? "generatingFrames" : "generatingVideos";
+        int nextProgress = "frame".equals(stage) ? 35 : 65;
+        return resetShots.then(database.sql("""
+                UPDATE viral_clone_jobs
+                SET status = :status, progress = GREATEST(progress, :progress),
+                    error_message = '', lease_expires_at = NULL, updated_at = now()
+                WHERE id = :id AND status <> 'canceled'
+                """)
+                .bind("id", jobId)
+                .bind("status", nextStatus)
+                .bind("progress", nextProgress)
+                .fetch()
+                .rowsUpdated());
+    }
+
+    /**
+     * 重抽锚点镜首帧并选择级联时，清空非锚点镜头的首帧与视频产物以便按新锚点重绘。
+     *
+     * @param jobId           String 任务标识
+     * @param anchorShotIndex int 锚点镜头序号
+     * @return Mono<Long> 受影响镜头数
+     */
+    public Mono<Long> resetNonAnchorShotsForCascade(String jobId, int anchorShotIndex) {
+        return database.sql("""
+                UPDATE viral_clone_shots
+                SET frame_task_id = NULL, frame_storage_key = NULL,
+                    video_task_id = NULL, video_storage_key = NULL, video_mode = NULL,
+                    status = 'pending', error_message = '', updated_at = now()
+                WHERE job_id = :jobId AND shot_index <> :anchorShotIndex
+                """)
+                .bind("jobId", jobId)
+                .bind("anchorShotIndex", anchorShotIndex)
+                .fetch()
+                .rowsUpdated();
+    }
+
+    /**
      * 保存最终成片元数据并标记任务完成。
      *
      * @param jobId      String 任务标识
@@ -497,7 +877,7 @@ public class ViralCloneRepository {
     }
 
     /**
-     * 写入客户端合成回传的成片元数据并更新音频策略与成功状态。
+     * 写入客户端合成回传的成片元数据并更新音频策略与成功状态（兼容无版本校验调用）。
      *
      * @param jobId         String 任务标识
      * @param audioStrategy String 生效的音频策略
@@ -505,7 +885,21 @@ public class ViralCloneRepository {
      * @return Mono<Long> 更新行数
      */
     public Mono<Long> completeJobComposition(String jobId, String audioStrategy, ResultData resultData) {
-        return database.sql("""
+        return completeJobComposition(jobId, audioStrategy, resultData, null);
+    }
+
+    /**
+     * 写入客户端合成回传的成片元数据并校验可选包装版本号，防止旧合片覆盖新包装。
+     *
+     * @param jobId                      String 任务标识
+     * @param audioStrategy              String 生效的音频策略
+     * @param resultData                 ResultData 成片结果元数据
+     * @param expectedCompositionVersion Integer 期望包装版本号（可为空）
+     * @return Mono<Long> 更新行数（版本冲突时返回 0）
+     */
+    public Mono<Long> completeJobComposition(String jobId, String audioStrategy, ResultData resultData,
+                                             Integer expectedCompositionVersion) {
+        var spec = database.sql("""
                 UPDATE viral_clone_jobs
                 SET audio_strategy = :audioStrategy,
                     result_data = CAST(:resultData AS jsonb),
@@ -515,12 +909,15 @@ public class ViralCloneRepository {
                     lease_expires_at = NULL,
                     updated_at = now()
                 WHERE id = :id AND status <> 'canceled'
+                  AND (CAST(:expectedVersion AS integer) IS NULL OR composition_version = CAST(:expectedVersion AS integer))
                 """)
                 .bind("id", jobId)
                 .bind("audioStrategy", audioStrategy)
-                .bind("resultData", JSON.toJSONString(resultData))
-                .fetch()
-                .rowsUpdated();
+                .bind("resultData", JSON.toJSONString(resultData));
+        spec = expectedCompositionVersion == null
+                ? spec.bindNull("expectedVersion", Integer.class)
+                : spec.bind("expectedVersion", expectedCompositionVersion);
+        return spec.fetch().rowsUpdated();
     }
 
     /**
@@ -643,13 +1040,14 @@ public class ViralCloneRepository {
         var spec = database.sql("""
                 INSERT INTO viral_clone_shots(
                     job_id, shot_index, start_ms, end_ms, duration_seconds,
-                    source_frame_key, source_clip_key, script_data,
+                    source_frame_key, source_clip_key, contact_sheet_key, overlay_data, script_data,
                     frame_task_id, frame_storage_key, frame_attempt,
                     video_task_id, video_storage_key, video_mode, video_attempt,
                     status, error_message
                 ) VALUES (
                     :jobId, :shotIndex, :startMs, :endMs, :durationSeconds,
-                    :sourceFrameKey, :sourceClipKey, CAST(:scriptData AS jsonb),
+                    :sourceFrameKey, :sourceClipKey, :contactSheetKey, CAST(:overlayData AS jsonb),
+                    CAST(:scriptData AS jsonb),
                     :frameTaskId, :frameStorageKey, :frameAttempt,
                     :videoTaskId, :videoStorageKey, :videoMode, :videoAttempt,
                     :status, :errorMessage
@@ -660,6 +1058,7 @@ public class ViralCloneRepository {
                 .bind("startMs", shot.startMs())
                 .bind("endMs", shot.endMs())
                 .bind("durationSeconds", shot.durationSeconds())
+                .bind("overlayData", shot.overlayData() == null ? "{}" : JSON.toJSONString(shot.overlayData()))
                 .bind("scriptData", JSON.toJSONString(shot.scriptData()))
                 .bind("frameAttempt", shot.frameAttempt())
                 .bind("videoAttempt", shot.videoAttempt())
@@ -667,6 +1066,7 @@ public class ViralCloneRepository {
                 .bind("errorMessage", shot.errorMessage() == null ? "" : shot.errorMessage());
         spec = bindNullableString(spec, "sourceFrameKey", shot.sourceFrameKey());
         spec = bindNullableString(spec, "sourceClipKey", shot.sourceClipKey());
+        spec = bindNullableString(spec, "contactSheetKey", shot.contactSheetKey());
         spec = bindNullableString(spec, "frameTaskId", shot.frameTaskId());
         spec = bindNullableString(spec, "frameStorageKey", shot.frameStorageKey());
         spec = bindNullableString(spec, "videoTaskId", shot.videoTaskId());
@@ -684,7 +1084,8 @@ public class ViralCloneRepository {
     public Flux<ShotRow> listShots(String jobId) {
         return database.sql("""
                 SELECT job_id, shot_index, start_ms, end_ms, duration_seconds,
-                       source_frame_key, source_clip_key, script_data::text AS script_data,
+                       source_frame_key, source_clip_key, contact_sheet_key,
+                       overlay_data::text AS overlay_data, script_data::text AS script_data,
                        frame_task_id, frame_storage_key, frame_attempt,
                        video_task_id, video_storage_key, video_mode, video_attempt,
                        status, error_message
@@ -733,6 +1134,7 @@ public class ViralCloneRepository {
                 SET frame_task_id = :taskId, frame_attempt = frame_attempt + 1,
                     status = :status, error_message = '', updated_at = now()
                 WHERE job_id = :jobId AND shot_index = :shotIndex
+                  AND EXISTS (SELECT 1 FROM viral_clone_jobs WHERE id = :jobId AND status <> 'canceled')
                 """)
                 .bind("jobId", jobId)
                 .bind("shotIndex", shotIndex)
@@ -785,6 +1187,7 @@ public class ViralCloneRepository {
                     video_attempt = video_attempt + 1, status = :status,
                     error_message = '', updated_at = now()
                 WHERE job_id = :jobId AND shot_index = :shotIndex
+                  AND EXISTS (SELECT 1 FROM viral_clone_jobs WHERE id = :jobId AND status <> 'canceled')
                 """)
                 .bind("jobId", jobId)
                 .bind("shotIndex", shotIndex)
@@ -955,6 +1358,17 @@ public class ViralCloneRepository {
     }
 
     private JobRow mapJobRow(Row row) {
+        Integer anchorVal = row.get("anchor_shot_index", Integer.class);
+        Integer attemptVal = row.get("analysis_attempt", Integer.class);
+        Integer compVerVal = row.get("composition_version", Integer.class);
+        String taskIdsJson = row.get("analysis_task_ids", String.class);
+        List<String> taskIds = taskIdsJson == null || taskIdsJson.isBlank()
+                ? List.of()
+                : JSON.parseArray(taskIdsJson, String.class);
+        String compSpecJson = row.get("composition_spec", String.class);
+        JSONObject compSpec = compSpecJson == null || compSpecJson.isBlank()
+                ? new JSONObject()
+                : JSON.parseObject(compSpecJson);
         return new JobRow(
                 row.get("id", String.class),
                 row.get("team_id", Long.class),
@@ -967,6 +1381,13 @@ public class ViralCloneRepository {
                 row.get("audio_strategy", String.class),
                 JSON.parseObject(row.get("inputs", String.class), CloneInput.class),
                 row.get("analysis_task_id", String.class),
+                anchorVal == null || anchorVal < 1 ? 1 : anchorVal,
+                attemptVal == null ? 0 : attemptVal,
+                taskIds == null ? List.of() : taskIds,
+                compVerVal == null || compVerVal < 1 ? 1 : compVerVal,
+                compSpec == null ? new JSONObject() : compSpec,
+                row.get("blueprint_id", UUID.class),
+                row.get("batch_id", UUID.class),
                 JSON.parseObject(row.get("analysis_summary", String.class), AnalysisSummary.class),
                 JSON.parseObject(row.get("result_data", String.class), ResultData.class),
                 row.get("progress", Integer.class),
@@ -976,6 +1397,10 @@ public class ViralCloneRepository {
     }
 
     private ShotRow mapShotRow(Row row) {
+        String overlayJson = row.get("overlay_data", String.class);
+        JSONObject overlay = overlayJson == null || overlayJson.isBlank()
+                ? new JSONObject()
+                : JSON.parseObject(overlayJson);
         return new ShotRow(
                 row.get("job_id", String.class),
                 row.get("shot_index", Integer.class),
@@ -984,6 +1409,8 @@ public class ViralCloneRepository {
                 row.get("duration_seconds", Integer.class),
                 row.get("source_frame_key", String.class),
                 row.get("source_clip_key", String.class),
+                row.get("contact_sheet_key", String.class),
+                overlay == null ? new JSONObject() : overlay,
                 JSON.parseObject(row.get("script_data", String.class), ShotScriptData.class),
                 row.get("frame_task_id", String.class),
                 row.get("frame_storage_key", String.class),

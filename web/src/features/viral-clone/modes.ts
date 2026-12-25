@@ -15,11 +15,33 @@ export const viralCloneGroups = [
 
 export type AudioStrategy = "native" | "keepSource" | "mute";
 
+/** 统一主工作台业务场景预设（取消人工单/多镜入口，交由智能路由自动判定）。 */
+export const viralCloneScenarioPresets = [
+    { key: "singleShot", label: "通用复刻", badge: "通用", summary: "智能识别单/多镜头，自动匹配直出或精控" },
+    { key: "characterSwap", label: "人物换角", badge: "换角", summary: "保持场景姿态，精准替换出镜人物" },
+    { key: "productPromo", label: "商品带货", badge: "带货", summary: "联动商品库，复刻爆款种草演示" },
+    { key: "talkingHead", label: "口播复刻", badge: "口播", summary: "复刻口播神态手势并支持改写台词" },
+] as const;
+
+export function normalizeScenarioToolKey(mode?: string | null): ViralCloneKey {
+    if (mode === "characterSwap" || mode === "productPromo" || mode === "talkingHead") {
+        return mode;
+    }
+    return "singleShot";
+}
+
 export type CloneMode = "direct" | "storyboard";
 
 export const CLONE_MODE_OPTIONS: Array<{ value: CloneMode; label: string; hint: string }> = [
     { value: "direct", label: "直出复刻", hint: "跳过拆解和首帧，直接将原视频 + 替换图 + 提示词发给视频模型" },
     { value: "storyboard", label: "首帧精控", hint: "先拆解脚本并生成替换首帧图，再逐镜生成视频并合片" },
+];
+
+export type RoutePreference = "auto" | CloneMode;
+
+export const ROUTE_PREFERENCE_OPTIONS: Array<{ value: RoutePreference; label: string; hint: string }> = [
+    { value: "auto", label: "智能路由（推荐）", hint: "单镜且支持全能参考时走直出，多镜或超上限自动走首帧精控" },
+    ...CLONE_MODE_OPTIONS,
 ];
 
 export function defaultCloneModeForTool(toolKey: ViralCloneKey): CloneMode {

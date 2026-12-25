@@ -148,7 +148,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
                     boolean multimodal = !imageUrls.isEmpty() || isMultimodalTextModel(context.model());
                     String apiPath = multimodal ? MULTIMODAL_GENERATION_PATH : TEXT_GENERATION_PATH;
                     String url = AiHttpClient.buildDashScopeUrl(context.channel().baseUrl(), apiPath);
-                    Map<String, Object> payload = buildTextPayload(context, imageUrls, multimodal);
+                    Map<String, Object> payload = buildTextPayload(context, imageUrls, multimodal, references);
                     Map<String, Object> body = AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters());
                     log.info("DashScope文本请求: taskId={}, model={}, url={}, multimodal={}",
                             context.task().getId(), context.model(), url, multimodal);
@@ -368,9 +368,17 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
     }
 
     /**
-     * 构建 DashScope 文本或视觉理解请求体。
+     * 构建 DashScope 文本或视觉理解请求体（兼容旧测试签名）。
      */
     static Map<String, Object> buildTextPayload(AiTaskExecutionContext context, List<String> imageUrls, boolean multimodal) {
+        return buildTextPayload(context, imageUrls, multimodal, List.of());
+    }
+
+    /**
+     * 构建 DashScope 文本或视觉理解请求体（支持图文交错角色标签与 JSON 输出约束）。
+     */
+    static Map<String, Object> buildTextPayload(AiTaskExecutionContext context, List<String> imageUrls, boolean multimodal,
+                                                List<AiTaskDtos.AiTaskMediaReference> references) {
         String systemPrompt = AiTaskParameterReader.stringParameter(context.request().parameters(), "systemPrompt", "");
         String prompt = context.request().prompt() == null ? "" : context.request().prompt();
         List<Map<String, Object>> messages = new ArrayList<>();
@@ -381,8 +389,11 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
         }
         if (multimodal) {
             List<Map<String, Object>> contents = new ArrayList<>();
-            for (String imageUrl : imageUrls) {
-                contents.add(Map.of("image", imageUrl));
+            for (int i = 0; i < imageUrls.size(); i++) {
+                if (references != null && i < references.size() && StringUtils.hasText(references.get(i).name())) {
+                    contents.add(Map.of("text", "[图" + (i + 1) + ": " + references.get(i).name().trim() + "]"));
+                }
+                contents.add(Map.of("image", imageUrls.get(i)));
             }
             contents.add(Map.of("text", prompt));
             messages.add(Map.of("role", "user", "content", contents));
@@ -394,6 +405,9 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
         Map<String, Object> parameters = new LinkedHashMap<>();
         parameters.put("result_format", "message");
         parameters.put("enable_thinking", context.thinkingEnabled());
+        if ("json_object".equals(AiTaskParameterReader.stringParameter(context.request().parameters(), "responseFormat", ""))) {
+            parameters.put("response_format", Map.of("type", "json_object"));
+        }
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", context.model());
         payload.put("input", input);

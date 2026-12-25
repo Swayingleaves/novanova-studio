@@ -65,7 +65,8 @@ public class OpenRouterProviderAdapter implements AiProviderAdapter {
         if (!AiTaskTypes.TEXT.equals(context.task().getTaskType())) {
             return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.openAICompatibleChannelDoesNotSupportThisTaskType")));
         }
-        return resolveReferenceUrls(context.task().getUserId(), AiTaskParameterReader.safeReferences(context.request().references()))
+        List<AiTaskDtos.AiTaskMediaReference> references = AiTaskParameterReader.safeReferences(context.request().references());
+        return resolveReferenceUrls(context.task().getUserId(), references)
                 .flatMap(imageUrls -> {
                     Map<String, Object> payload = new LinkedHashMap<>();
                     payload.put("model", context.model());
@@ -79,12 +80,18 @@ public class OpenRouterProviderAdapter implements AiProviderAdapter {
                     } else {
                         List<Map<String, Object>> contentParts = new ArrayList<>();
                         contentParts.add(Map.of("type", "text", "text", context.request().prompt()));
-                        for (String imageUrl : imageUrls) {
-                            contentParts.add(Map.of("type", "image_url", "image_url", Map.of("url", imageUrl)));
+                        for (int i = 0; i < imageUrls.size(); i++) {
+                            if (i < references.size() && StringUtils.hasText(references.get(i).name())) {
+                                contentParts.add(Map.of("type", "text", "text", "[图" + (i + 1) + ": " + references.get(i).name().trim() + "]"));
+                            }
+                            contentParts.add(Map.of("type", "image_url", "image_url", Map.of("url", imageUrls.get(i))));
                         }
                         messages.add(Map.of("role", "user", "content", contentParts));
                     }
                     payload.put("messages", messages);
+                    if ("json_object".equals(AiTaskParameterReader.stringParameter(context.request().parameters(), "responseFormat", ""))) {
+                        payload.put("response_format", Map.of("type", "json_object"));
+                    }
                     if (context.thinkingEnabled()) {
                         payload.put("reasoning", ThinkingEffortSupport.openRouterReasoningParam(context.reasoningEffort()));
                     }

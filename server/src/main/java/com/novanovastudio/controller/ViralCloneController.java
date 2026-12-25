@@ -1,6 +1,7 @@
 package com.novanovastudio.controller;
 
 import com.novanovastudio.common.ApiResponse;
+import com.novanovastudio.dto.ViralCloneBlueprintDtos.*;
 import com.novanovastudio.dto.ViralCloneDtos.CancelJobRequest;
 import com.novanovastudio.dto.ViralCloneDtos.CloneInput;
 import com.novanovastudio.dto.ViralCloneDtos.CompleteCompositionRequest;
@@ -14,11 +15,15 @@ import com.novanovastudio.dto.ViralCloneDtos.Persona;
 import com.novanovastudio.dto.ViralCloneDtos.QuoteResponse;
 import com.novanovastudio.dto.ViralCloneDtos.RegenerateShotFrameRequest;
 import com.novanovastudio.dto.ViralCloneDtos.RegenerateShotVideoRequest;
+import com.novanovastudio.dto.ViralCloneDtos.RetryFailedShotsRequest;
 import com.novanovastudio.dto.ViralCloneDtos.RetryStageRequest;
 import com.novanovastudio.dto.ViralCloneDtos.Tool;
+import com.novanovastudio.dto.ViralCloneDtos.UpdateCompositionSpecRequest;
+import com.novanovastudio.service.ViralCloneBlueprintService;
 import com.novanovastudio.service.ViralCloneService;
 import jakarta.validation.Valid;
 import java.util.List;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -40,6 +45,7 @@ import reactor.core.publisher.Mono;
 public class ViralCloneController {
 
     private final ViralCloneService service;
+    private final ViralCloneBlueprintService blueprintService;
 
     /**
      * 获取爆款复刻模式配置。
@@ -210,6 +216,140 @@ public class ViralCloneController {
     @PostMapping("/retryStage")
     public Mono<ApiResponse<JobDetail>> retryStage(@RequestBody @Valid RetryStageRequest request) {
         return service.retryStage(request).map(ApiResponse::ok);
+    }
+
+    /**
+     * 仅续跑失败或缺失的分镜，保留已成功产物避免重复扣费。
+     *
+     * @param request RetryFailedShotsRequest 续跑请求
+     * @return Mono<ApiResponse<JobDetail>> 更新后的任务详情
+     */
+    @PostMapping("/retryFailedShots")
+    public Mono<ApiResponse<JobDetail>> retryFailedShots(@RequestBody @Valid RetryFailedShotsRequest request) {
+        return service.retryFailedShots(request).map(ApiResponse::ok);
+    }
+
+    /**
+     * 更新全片包装配置与单镜字幕/角标（0 积分触发前端重新合片）。
+     *
+     * @param request UpdateCompositionSpecRequest 包装更新请求
+     * @return Mono<ApiResponse<JobDetail>> 更新后的任务详情
+     */
+    @PostMapping("/updateCompositionSpec")
+    public Mono<ApiResponse<JobDetail>> updateCompositionSpec(@RequestBody @Valid UpdateCompositionSpecRequest request) {
+        return service.updateCompositionSpec(request).map(ApiResponse::ok);
+    }
+
+    /**
+     * 从已拆解任务沉淀爆款蓝图。
+     *
+     * @param request CreateBlueprintFromJobRequest 创建蓝图请求
+     * @return Mono<ApiResponse<BlueprintView>> 蓝图详情
+     */
+    @PostMapping("/createBlueprintFromJob")
+    public Mono<ApiResponse<BlueprintView>> createBlueprintFromJob(@RequestBody @Valid CreateBlueprintFromJobRequest request) {
+        return blueprintService.createBlueprintFromJob(request).map(ApiResponse::ok);
+    }
+
+    /**
+     * 列出当前用户可访问的爆款蓝图（官方广场 + 本团队 + 个人私有）。
+     *
+     * @param scope    String 范围筛选
+     * @param category String 分类筛选
+     * @return Mono<ApiResponse<List<BlueprintView>>> 蓝图列表
+     */
+    @GetMapping("/listBlueprints")
+    public Mono<ApiResponse<List<BlueprintView>>> listBlueprints(
+            @RequestParam(defaultValue = "") String scope,
+            @RequestParam(defaultValue = "") String category) {
+        return blueprintService.listBlueprints(scope, category).map(ApiResponse::ok);
+    }
+
+    /**
+     * 查询单个爆款蓝图详情。
+     *
+     * @param blueprintId UUID 蓝图标识
+     * @return Mono<ApiResponse<BlueprintView>> 蓝图详情
+     */
+    @GetMapping("/getBlueprint")
+    public Mono<ApiResponse<BlueprintView>> getBlueprint(@RequestParam UUID blueprintId) {
+        return blueprintService.getBlueprint(blueprintId).map(ApiResponse::ok);
+    }
+
+    /**
+     * 软删除指定爆款蓝图。
+     *
+     * @param request DeleteBlueprintRequest 删除请求
+     * @return Mono<ApiResponse<Long>> 删除行数
+     */
+    @PostMapping("/deleteBlueprint")
+    public Mono<ApiResponse<Long>> deleteBlueprint(@RequestBody @Valid DeleteBlueprintRequest request) {
+        return blueprintService.deleteBlueprint(request).map(ApiResponse::ok);
+    }
+
+    /**
+     * 提交批量变体前估算积分并校验余额。
+     *
+     * @param request QuoteBatchRequest 批量报价请求
+     * @return Mono<ApiResponse<BatchQuoteResponse>> 报价与余额校验结果
+     */
+    @PostMapping("/quoteBatchFromBlueprint")
+    public Mono<ApiResponse<BatchQuoteResponse>> quoteBatchFromBlueprint(@RequestBody @Valid QuoteBatchRequest request) {
+        return blueprintService.quoteBatchFromBlueprint(request).map(ApiResponse::ok);
+    }
+
+    /**
+     * 基于蓝图一键批量派生变体任务。
+     *
+     * @param request CreateBatchFromBlueprintRequest 批量建单请求
+     * @return Mono<ApiResponse<BatchView>> 批次详情
+     */
+    @PostMapping("/createBatchFromBlueprint")
+    public Mono<ApiResponse<BatchView>> createBatchFromBlueprint(@RequestBody @Valid CreateBatchFromBlueprintRequest request) {
+        return blueprintService.createBatchFromBlueprint(request).map(ApiResponse::ok);
+    }
+
+    /**
+     * 列出当前用户的批量变体批次列表。
+     *
+     * @return Mono<ApiResponse<List<BatchView>>> 批次列表
+     */
+    @GetMapping("/listBatches")
+    public Mono<ApiResponse<List<BatchView>>> listBatches() {
+        return blueprintService.listBatches().map(ApiResponse::ok);
+    }
+
+    /**
+     * 查询单个批量变体批次详情。
+     *
+     * @param batchId UUID 批次标识
+     * @return Mono<ApiResponse<BatchView>> 批次详情
+     */
+    @GetMapping("/getBatch")
+    public Mono<ApiResponse<BatchView>> getBatch(@RequestParam UUID batchId) {
+        return blueprintService.getBatch(batchId).map(ApiResponse::ok);
+    }
+
+    /**
+     * 一键重试批次内全部失败变体。
+     *
+     * @param request BatchIdRequest 批次标识请求
+     * @return Mono<ApiResponse<BatchView>> 批次详情
+     */
+    @PostMapping("/retryFailedBatchVariants")
+    public Mono<ApiResponse<BatchView>> retryFailedBatchVariants(@RequestBody @Valid BatchIdRequest request) {
+        return blueprintService.retryFailedBatchVariants(request).map(ApiResponse::ok);
+    }
+
+    /**
+     * 一键停止批次内全部未完成变体。
+     *
+     * @param request BatchIdRequest 批次标识请求
+     * @return Mono<ApiResponse<BatchView>> 批次详情
+     */
+    @PostMapping("/cancelBatch")
+    public Mono<ApiResponse<BatchView>> cancelBatch(@RequestBody @Valid BatchIdRequest request) {
+        return blueprintService.cancelBatch(request).map(ApiResponse::ok);
     }
 
     /**

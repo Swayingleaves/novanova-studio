@@ -2,6 +2,7 @@ import { serverGet, serverPost } from "./server-request";
 import { requestBrowserNotificationPermission } from "@/features/ai-task/lib/task-completion-notification";
 import type { ProductDetails } from "./ecommerce";
 import type { AudioStrategy, CloneMode, ViralCloneKey } from "@/features/viral-clone/modes";
+import type { CompositionSpec, ShotOverlayData } from "@/features/viral-clone/overlay-renderer";
 
 export type ViralCloneTemplate = {
     key: string;
@@ -54,7 +55,14 @@ export type PreparedViralCloneShotInput = {
     endMs: number;
     durationSeconds: number;
     frameStorageKey: string;
+    contactSheetStorageKey?: string;
     clipStorageKey?: string;
+};
+
+export type EstimatedSegmentInput = {
+    startMs: number;
+    endMs: number;
+    durationSeconds: number;
 };
 
 export type ViralCloneInput = {
@@ -83,6 +91,8 @@ export type ViralCloneInput = {
     sourceHeight?: number;
     sourceDurationMs?: number;
     preparedShots?: PreparedViralCloneShotInput[];
+    estimatedSegments?: EstimatedSegmentInput[];
+    autoRoute?: boolean;
 };
 
 export type ViralCloneQuote = {
@@ -101,6 +111,7 @@ export type AnalysisSummary = {
     narrativeSummary?: string;
     characterGuidance?: string;
     shotCount?: number;
+    anchorShotIndex?: number;
 };
 
 export type ShotScriptData = {
@@ -110,6 +121,7 @@ export type ShotScriptData = {
     dialogue?: string;
     imagePrompt: string;
     videoPrompt: string;
+    visualOverlayText?: string;
 };
 
 export type ViralCloneShot = {
@@ -121,6 +133,9 @@ export type ViralCloneShot = {
     sourceFrameUrl?: string;
     sourceClipKey?: string;
     sourceClipUrl?: string;
+    contactSheetKey?: string;
+    contactSheetUrl?: string;
+    overlayData?: ShotOverlayData;
     scriptData: ShotScriptData;
     frameTaskId?: string;
     frameStorageKey?: string;
@@ -178,6 +193,9 @@ export type ViralCloneJobDetail = {
     sourceVideoUrl?: string;
     characterUrls: string[];
     productUrls: string[];
+    anchorShotIndex: number;
+    compositionVersion: number;
+    compositionSpec?: Record<string, unknown>;
     analysisSummary?: AnalysisSummary;
     resultData?: ViralCloneResultData;
     shots: ViralCloneShot[];
@@ -225,14 +243,29 @@ export const getViralCloneJob = (jobId: string) =>
 export const confirmViralCloneScript = (
     jobId: string,
     shots: Array<ShotScriptData & { shotIndex: number }>,
+    anchorShotIndex?: number,
 ) => {
     void requestBrowserNotificationPermission({ automatic: true });
-    return serverPost<ViralCloneJobDetail>("/viralClone/confirmScript", { jobId, shots });
+    return serverPost<ViralCloneJobDetail>("/viralClone/confirmScript", {
+        jobId,
+        shots,
+        ...(anchorShotIndex ? { anchorShotIndex } : {}),
+    });
 };
 
-export const regenerateViralCloneShotFrame = (jobId: string, shotIndex: number, imagePrompt?: string) => {
+export const regenerateViralCloneShotFrame = (
+    jobId: string,
+    shotIndex: number,
+    imagePrompt?: string,
+    cascadeOtherShots = false,
+) => {
     void requestBrowserNotificationPermission({ automatic: true });
-    return serverPost<ViralCloneJobDetail>("/viralClone/regenerateShotFrame", { jobId, shotIndex, imagePrompt });
+    return serverPost<ViralCloneJobDetail>("/viralClone/regenerateShotFrame", {
+        jobId,
+        shotIndex,
+        imagePrompt,
+        cascadeOtherShots,
+    });
 };
 
 export const confirmViralCloneFrames = (jobId: string) => {
@@ -253,10 +286,148 @@ export type CompleteViralCloneCompositionRequest = {
     width: number;
     height: number;
     durationMs: number;
+    compositionVersion?: number;
 };
 
 export const completeViralCloneComposition = (payload: CompleteViralCloneCompositionRequest) =>
     serverPost<ViralCloneJobDetail>("/viralClone/completeComposition", payload);
+
+export const retryViralCloneFailedShots = (jobId: string) => {
+    void requestBrowserNotificationPermission({ automatic: true });
+    return serverPost<ViralCloneJobDetail>("/viralClone/retryFailedShots", { jobId });
+};
+
+export type UpdateCompositionSpecPayload = {
+    jobId: string;
+    compositionSpec: CompositionSpec;
+    shots?: Array<{
+        shotIndex: number;
+        captionText?: string;
+        highlightWords?: string[];
+        badgeText?: string;
+    }>;
+};
+
+export const updateViralCloneCompositionSpec = (payload: UpdateCompositionSpecPayload) =>
+    serverPost<ViralCloneJobDetail>("/viralClone/updateCompositionSpec", payload);
+
+export type BlueprintScope = "personal" | "team" | "official";
+
+export type ViralCloneBlueprint = {
+    id: string;
+    scope: BlueprintScope;
+    title: string;
+    category: string;
+    toolKey: ViralCloneKey;
+    coverUrl?: string;
+    sourceVideoUrl?: string;
+    durationMs: number;
+    shotCount: number;
+    useCount: number;
+    status: string;
+    spec?: {
+        summary?: AnalysisSummary;
+        slots?: { hasCharacterSlot: boolean; hasProductSlot: boolean; hasCopySlot: boolean };
+        defaultAudioStrategy?: AudioStrategy;
+    };
+    ownedByMe: boolean;
+    createdAt: string;
+    updatedAt: string;
+};
+
+export type BatchVariantInput = {
+    label?: string;
+    characterKeys: string[];
+    personaId?: string;
+    personaSnapshot?: PersonaProfile;
+    productKeys: string[];
+    productId?: string;
+    productDetails?: ProductDetails;
+    notes?: string;
+    audioStrategy?: AudioStrategy;
+};
+
+export type BatchQuoteResponse = {
+    perVariantCredits: number;
+    totalCredits: number;
+    availableBalance: number;
+    sufficientBalance: boolean;
+    variantCount: number;
+    shotCount: number;
+};
+
+export type ViralCloneBatch = {
+    batchId: string;
+    blueprintId: string;
+    blueprintTitle: string;
+    title: string;
+    totalCount: number;
+    completedCount: number;
+    failedCount: number;
+    runningCount: number;
+    status: string;
+    jobs: ViralCloneJobSummary[];
+    createdAt: string;
+    updatedAt: string;
+};
+
+export const createBlueprintFromJob = (payload: {
+    jobId: string;
+    title: string;
+    category?: string;
+    scope?: BlueprintScope;
+}) => serverPost<ViralCloneBlueprint>("/viralClone/createBlueprintFromJob", payload);
+
+export const listViralCloneBlueprints = (scope = "", category = "") =>
+    serverGet<ViralCloneBlueprint[]>(
+        "/viralClone/listBlueprints?" + new URLSearchParams({ scope, category }),
+    );
+
+export const getViralCloneBlueprint = (blueprintId: string) =>
+    serverGet<ViralCloneBlueprint>(`/viralClone/getBlueprint?blueprintId=${encodeURIComponent(blueprintId)}`);
+
+export const deleteViralCloneBlueprint = (blueprintId: string) =>
+    serverPost<number>("/viralClone/deleteBlueprint", { blueprintId });
+
+export const quoteBatchFromBlueprint = (payload: {
+    blueprintId: string;
+    templateKey: string;
+    resolution: string;
+    imageModel?: string;
+    videoModel?: string;
+    imageQuality?: string;
+    imageResolution?: string;
+    variantCount: number;
+}) => serverPost<BatchQuoteResponse>("/viralClone/quoteBatchFromBlueprint", payload);
+
+export const createBatchFromBlueprint = (payload: {
+    requestId: string;
+    blueprintId: string;
+    title?: string;
+    templateKey: string;
+    aspectRatio: ViralCloneInput["aspectRatio"];
+    resolution: string;
+    imageModel?: string;
+    videoModel?: string;
+    imageQuality?: string;
+    imageResolution?: string;
+    variants: BatchVariantInput[];
+}) => {
+    void requestBrowserNotificationPermission({ automatic: true });
+    return serverPost<ViralCloneBatch>("/viralClone/createBatchFromBlueprint", payload);
+};
+
+export const listViralCloneBatches = () =>
+    serverGet<ViralCloneBatch[]>("/viralClone/listBatches");
+
+export const getViralCloneBatch = (batchId: string) =>
+    serverGet<ViralCloneBatch>(`/viralClone/getBatch?batchId=${encodeURIComponent(batchId)}`);
+
+export const retryFailedBatchVariants = (batchId: string) =>
+    serverPost<ViralCloneBatch>("/viralClone/retryFailedBatchVariants", { batchId });
+
+export const cancelViralCloneBatch = (batchId: string) =>
+    serverPost<ViralCloneBatch>("/viralClone/cancelBatch", { batchId });
 
 export type ViralCloneRetryStage = "analyze" | "frame" | "video";
 

@@ -382,12 +382,52 @@ function ToolSettings({ toolKey }: { toolKey: ViralCloneKey }) {
                 >
                     ＋ 添加模板
                 </button>
-                <button
-                    type="submit"
-                    className="cursor-pointer self-start rounded-full bg-[var(--studio-action)] px-6 py-2 text-sm! text-[var(--studio-action-foreground)]!"
-                >
-                    {saving ? "发布中…" : "发布配置"}
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                    <button
+                        type="submit"
+                        className="cursor-pointer rounded-full bg-[var(--studio-action)] px-6 py-2 text-sm! text-[var(--studio-action-foreground)]!"
+                    >
+                        {saving ? "发布中…" : "发布配置"}
+                    </button>
+                    <button
+                        type="button"
+                        disabled={saving}
+                        className="cursor-pointer rounded-full border border-[var(--studio-line)] px-4 py-2 text-xs! text-[var(--studio-title)]! hover:border-[var(--studio-action)] disabled:opacity-50"
+                        onClick={async () => {
+                            setSaving(true);
+                            setNotice("");
+                            try {
+                                const version = await saveViralCloneTool(tool);
+                                setTool({ ...tool, version });
+                                for (const item of viralCloneModes) {
+                                    if (item.key === toolKey) continue;
+                                    const other = await getViralCloneTool(item.key, true);
+                                    await saveViralCloneTool({
+                                        ...other,
+                                        settings: {
+                                            ...other.settings,
+                                            analysisModel: settings.analysisModel,
+                                            imageModels: settings.imageModels,
+                                            defaultImageModel: settings.defaultImageModel,
+                                            videoModels: settings.videoModels,
+                                            defaultVideoModel: settings.defaultVideoModel,
+                                            maxDurationSeconds: settings.maxDurationSeconds,
+                                            maxShots: settings.maxShots,
+                                        },
+                                    });
+                                }
+                                await client.invalidateQueries({ queryKey: ["viralCloneTool"] });
+                                setNotice("已同步全局模型与时长/镜头上限到全部场景");
+                            } catch (reason) {
+                                setNotice((reason as Error).message);
+                            } finally {
+                                setSaving(false);
+                            }
+                        }}
+                    >
+                        同步模型与上限到全部场景
+                    </button>
+                </div>
                 <p role="status" className="text-xs">{notice}</p>
             </fieldset>
         </form>

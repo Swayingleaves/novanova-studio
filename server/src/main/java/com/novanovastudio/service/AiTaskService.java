@@ -542,6 +542,9 @@ public class AiTaskService {
         if (AiTaskSources.ECOMMERCE.equals(request.generationSource())) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "请从电商工具箱提交任务"));
         }
+        if (request.parameters() != null && request.parameters().containsKey("systemRetryFree")) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "非法系统内部参数"));
+        }
         return createTask(request, response -> Mono.empty());
     }
 
@@ -638,6 +641,17 @@ public class AiTaskService {
     }
 
     /**
+     * 爆款复刻首帧生图模型能力画像（含最大参考图上限）。
+     *
+     * @param model              规范化模型标识
+     * @param maxReferenceImages 单次图生图允许的最大参考图数量
+     */
+    public record ImageCloneModelProfile(String model, int maxReferenceImages) {}
+
+    private static final Set<String> VISION_TEXT_API_FORMATS = Set.of(
+            "openai", "openrouter", "anthropic", "dashscope", "gemini", "nana", "newapi", "custom");
+
+    /**
      * 确认文本分析模型在系统内可用。
      *
      * @param model 渠道与模型编码（为空时检查默认文本模型）
@@ -645,6 +659,49 @@ public class AiTaskService {
      */
     public Mono<Void> requireTextModel(String model) {
         return resolveModel(TYPE_TEXT, model == null ? "" : model.trim()).then();
+    }
+
+    /**
+     * 确认多模态视觉分析模型可用且所属渠道支持图片引用输入。
+     *
+     * @param model 渠道与模型编码（为空时检查默认文本模型）
+     * @return 校验通过信号
+     */
+    public Mono<Void> requireVisionTextModel(String model) {
+        return resolveModel(TYPE_TEXT, model == null ? "" : model.trim()).flatMap(resolved -> {
+            String format = resolved.channel() == null || resolved.channel().apiFormat() == null
+                    ? ""
+                    : resolved.channel().apiFormat().trim().toLowerCase(Locale.ROOT);
+            if (!VISION_TEXT_API_FORMATS.contains(format)) {
+                return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID,
+                        "所选分析模型渠道（" + format + "）不支持多模态图片理解，请更换视觉分析模型"));
+            }
+            return Mono.empty();
+        });
+    }
+
+    /**
+     * 解析爆款复刻首帧图生图模型的参考图上限画像，防止附加锚点图后超出上游限制。
+     *
+     * @param model 图生图模型标识
+     * @return Mono<ImageCloneModelProfile> 首帧生图模型画像
+     */
+    public Mono<ImageCloneModelProfile> resolveImageCloneModelProfile(String model) {
+        return resolveModel(TYPE_IMAGE, model == null ? "" : model.trim()).map(resolved -> {
+            String normalizedModel = resolved.channel().id() + CHANNEL_MODEL_SEPARATOR + resolved.model();
+            String format = resolved.channel() == null || resolved.channel().apiFormat() == null
+                    ? ""
+                    : resolved.channel().apiFormat().trim().toLowerCase(Locale.ROOT);
+            int maxImages = "dashscope".equals(format) ? 3 : 6;
+            if (resolved.isCustomModel() && resolved.customModelConfig() != null) {
+                var imgGroup = resolved.customModelConfig().get("image-to-image");
+                if (imgGroup != null && imgGroup.videoGenerationConstraints() != null
+                        && imgGroup.videoGenerationConstraints().maximumImageCount() != null) {
+                    maxImages = imgGroup.videoGenerationConstraints().maximumImageCount();
+                }
+            }
+            return new ImageCloneModelProfile(normalizedModel, Math.max(1, maxImages));
+        });
     }
 
     /**
@@ -2134,6 +2191,11 @@ public class AiTaskService {
                                                             JSONObject result) {
         if (task == null || result == null || !TYPE_TEXT.equals(task.getTaskType())
                 || textTokenBillingService == null || resolvedModel == null) {
+            return Mono.just(result);
+        }
+        // 爆款复刻结构化 JSON 修复重试为系统容错，跳过重复 Token 扣费。
+        if (request != null && AiTaskSources.VIRAL_CLONE.equals(request.generationSource())
+                && request.parameters() != null && Boolean.TRUE.equals(request.parameters().get("systemRetryFree"))) {
             return Mono.just(result);
         }
         TextTaskUsageSupport.TextTaskUsage usage = TextTaskUsageSupport.readAttachedUsage(result);

@@ -2,9 +2,11 @@ import localforage from "localforage";
 import { teamStorageKey } from "@/features/team/stores/use-team-store";
 import type { ProductDetails } from "@/services/api/ecommerce";
 import type { PersonaProfile, ViralCloneInput } from "@/services/api/viral-clone";
-import { DEFAULT_MAX_SHOT_DURATION_SECONDS, defaultCloneModeForTool, type AudioStrategy, type CloneMode, type ViralCloneKey } from "./modes";
+import { DEFAULT_MAX_SHOT_DURATION_SECONDS, defaultCloneModeForTool, type AudioStrategy, type CloneMode, type RoutePreference, type ViralCloneKey } from "./modes";
 
 export type ViralCloneDraft = {
+    presetKey?: ViralCloneKey;
+    routePreference?: RoutePreference;
     sourceVideoKey?: string;
     trimRange?: { startSec: number; endSec: number };
     characterKeys: string[];
@@ -117,6 +119,82 @@ export async function clearViralCloneDraft(
         await draftStorage.removeItem(storageKey(userId, toolKey));
     } catch {
         // 本地存储不可用时静默忽略。
+    }
+}
+
+function unifiedStorageKey(userId: string | number | null | undefined): string {
+    return teamStorageKey(`viralClone:${userId ?? "guest"}:unified`);
+}
+
+/** 从 localforage 读取统一主工作台草稿（切换场景预设不丢失素材）。 */
+export async function loadUnifiedViralCloneDraft(
+    userId: string | number | null | undefined,
+): Promise<ViralCloneDraft | null> {
+    try {
+        const stored = await draftStorage.getItem<ViralCloneDraft>(unifiedStorageKey(userId));
+        if (!hasViralCloneDraftContent(stored)) return null;
+        return {
+            presetKey: stored?.presetKey || "singleShot",
+            routePreference:
+                stored?.routePreference === "direct" || stored?.routePreference === "storyboard" || stored?.routePreference === "auto"
+                    ? stored.routePreference
+                    : "auto",
+            sourceVideoKey: stored?.sourceVideoKey?.trim() || undefined,
+            trimRange: stored?.trimRange,
+            characterKeys: Array.isArray(stored?.characterKeys) ? stored.characterKeys.filter(Boolean) : [],
+            personaId: stored?.personaId,
+            personaSnapshot: stored?.personaSnapshot,
+            productKeys: Array.isArray(stored?.productKeys) ? stored.productKeys.filter(Boolean) : [],
+            productId: stored?.productId,
+            productDetails: stored?.productDetails,
+            templateKey: stored?.templateKey,
+            aspectRatio: stored?.aspectRatio || "auto",
+            resolution: stored?.resolution || "720p",
+            imageModel: stored?.imageModel || "",
+            videoModel: stored?.videoModel || "",
+            notes: stored?.notes || "",
+            audioStrategy: stored?.audioStrategy || "native",
+            pauseAtCheckpoints: Boolean(stored?.pauseAtCheckpoints),
+            imageQuality: stored?.imageQuality || "medium",
+            imageResolution: stored?.imageResolution || "2K",
+            maxShotDurationSeconds: stored?.maxShotDurationSeconds ?? DEFAULT_MAX_SHOT_DURATION_SECONDS,
+            cloneMode: stored?.cloneMode === "direct" || stored?.cloneMode === "storyboard" ? stored.cloneMode : "storyboard",
+            updatedAt: stored?.updatedAt || Date.now(),
+        };
+    } catch {
+        return null;
+    }
+}
+
+/** 保存统一主工作台草稿。 */
+export async function saveUnifiedViralCloneDraft(
+    userId: string | number | null | undefined,
+    draft: ViralCloneDraft,
+): Promise<void> {
+    const key = unifiedStorageKey(userId);
+    if (!hasViralCloneDraftContent(draft)) {
+        try {
+            await draftStorage.removeItem(key);
+        } catch {
+            // 忽略本地存储异常
+        }
+        return;
+    }
+    try {
+        await draftStorage.setItem(key, { ...draft, updatedAt: Date.now() });
+    } catch {
+        // 忽略本地存储异常
+    }
+}
+
+/** 清空统一主工作台草稿。 */
+export async function clearUnifiedViralCloneDraft(
+    userId: string | number | null | undefined,
+): Promise<void> {
+    try {
+        await draftStorage.removeItem(unifiedStorageKey(userId));
+    } catch {
+        // 忽略本地存储异常
     }
 }
 

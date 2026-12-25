@@ -10,6 +10,7 @@ import com.novanovastudio.dto.ViralCloneDtos.QuoteResponse;
 import com.novanovastudio.dto.ViralCloneDtos.Template;
 import com.novanovastudio.dto.ViralCloneDtos.Tool;
 import com.novanovastudio.dto.ViralCloneDtos.ToolSettings;
+import com.novanovastudio.repository.ViralCloneBlueprintRepository;
 import com.novanovastudio.repository.ViralCloneRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.service.AiTaskService.VideoCloneModelProfile;
@@ -42,6 +43,7 @@ class ViralCloneServiceQuoteTest {
         media = mock(PersistenceService.class);
         service = new ViralCloneService(
                 repository,
+                mock(ViralCloneBlueprintRepository.class),
                 mock(CurrentUserProvider.class),
                 tasks,
                 media,
@@ -100,5 +102,30 @@ class ViralCloneServiceQuoteTest {
         assertTrue(quote.analysisTokenBilled());
         assertEquals(0, BigDecimal.ZERO.compareTo(quote.analysisCredits()));
         assertEquals(0, new BigDecimal("12").compareTo(quote.totalCredits()));
+    }
+
+    /** 前端传入真实本地切点 estimatedSegments 时，报价必须严格按真实镜数计算。 */
+    @Test
+    void quotesExactEstimatedSegmentsCount() {
+        when(tasks.isTextModelTokenBilled("gpt-4o")).thenReturn(Mono.just(false));
+        CloneInput withSegments = new CloneInput(
+                "singleShot", 1L, "faithful", "video:source",
+                List.of(), null, null, List.of(), null, null,
+                "9:16", "720p", "img-model", "vid-model", "", "mute",
+                false, "medium", "2K", 15, "storyboard",
+                null, null, null, null,
+                List.of(
+                        new com.novanovastudio.dto.ViralCloneDtos.EstimatedSegment(0, 3000, 4),
+                        new com.novanovastudio.dto.ViralCloneDtos.EstimatedSegment(3000, 7000, 4),
+                        new com.novanovastudio.dto.ViralCloneDtos.EstimatedSegment(7000, 12000, 5)),
+                true);
+
+        QuoteResponse quote = service.quoteJob(withSegments).block();
+
+        assertNotNull(quote);
+        assertEquals(3, quote.estimatedShots());
+        assertEquals(0, new BigDecimal("6").compareTo(quote.frameCredits()));
+        assertEquals(0, new BigDecimal("30").compareTo(quote.videoCredits()));
+        assertEquals(0, new BigDecimal("36").compareTo(quote.totalCredits()));
     }
 }

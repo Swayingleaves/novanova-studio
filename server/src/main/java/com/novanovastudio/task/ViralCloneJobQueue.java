@@ -30,6 +30,8 @@ public class ViralCloneJobQueue {
 
     private static final String QUEUE_ID = "viral-clone:default";
     private static final int CONCURRENCY = 3;
+    /** 单用户同时进入全局活跃队列的批量变体上限，防止单批次打满全站 3 槽位。 */
+    public static final int MAX_ACTIVE_PER_USER = 2;
 
     private final ModelTaskQueue modelTaskQueue;
     private final ViralCloneRepository repository;
@@ -51,12 +53,13 @@ public class ViralCloneJobQueue {
     }
 
     /**
-     * 应用启动后每分钟扫描一次租约过期或中断的活跃任务并补发入队。
+     * 应用启动后每分钟扫描一次租约过期或可晋升的批量排队任务并补发入队。
      */
     @EventListener(ApplicationReadyEvent.class)
     public void start() {
         recoverySubscription = Flux.interval(Duration.ofSeconds(15), Duration.ofMinutes(1))
-                .concatMap(ignored -> repository.listRecoverableJobIds()
+                .concatMap(ignored -> promoteQueuedBatchJobs()
+                        .thenMany(repository.listRecoverableJobIds())
                         .concatMap(this::enqueue)
                         .onErrorResume(error -> {
                             log.error("补发爆款复刻任务失败", error);
@@ -64,6 +67,23 @@ public class ViralCloneJobQueue {
                         }))
                 .contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true))
                 .subscribe();
+    }
+
+    /**
+     * 按单用户活跃上限晋升等待中的 batchQueued 任务入队。
+     *
+     * @return Mono<Void> 晋升完成信号
+     */
+    public Mono<Void> promoteQueuedBatchJobs() {
+        return repository.listPromotableBatchQueuedJobIds()
+                .concatMap(jobId -> repository.promoteBatchQueuedJob(jobId)
+                        .filter(Boolean::booleanValue)
+                        .flatMap(ignored -> enqueue(jobId)))
+                .onErrorResume(error -> {
+                    log.warn("晋升批量复刻排队任务失败", error);
+                    return Mono.empty();
+                })
+                .then();
     }
 
     /**
@@ -97,7 +117,9 @@ public class ViralCloneJobQueue {
         } finally {
             renewal.dispose();
             modelTaskQueue.releaseActiveTask(QUEUE_ID, jobId)
+                    .then(promoteQueuedBatchJobs())
                     .then(dispatch())
+                    .contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true))
                     .subscribe(ignored -> {}, error -> log.error("爆款复刻队列补位失败: jobId={}", jobId, error));
         }
     }

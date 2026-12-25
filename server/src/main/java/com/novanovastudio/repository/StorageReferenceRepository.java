@@ -49,6 +49,11 @@ public class StorageReferenceRepository {
                     WHERE team_id = :teamId AND user_id = :userId AND status <> 'canceled'
                 UNION ALL SELECT '爆款复刻任务', result_data FROM viral_clone_jobs
                     WHERE team_id = :teamId AND user_id = :userId AND status <> 'canceled'
+                UNION ALL SELECT '爆款复刻分镜包装', shot.overlay_data FROM viral_clone_shots shot
+                    JOIN viral_clone_jobs job ON job.id = shot.job_id
+                    WHERE job.team_id = :teamId AND job.user_id = :userId AND job.status <> 'canceled'
+                UNION ALL SELECT '爆款复刻蓝图', blueprint_spec FROM viral_clone_blueprints
+                    WHERE team_id = :teamId AND user_id = :userId AND status <> 'deleted'
             ),
             reference_values AS (
                 SELECT snapshots.usage_label, item.value #>> '{}' AS value
@@ -62,7 +67,7 @@ public class StorageReferenceRepository {
                 UNION ALL SELECT '爆款复刻分镜素材', shot_key.value FROM viral_clone_shots shot
                     JOIN viral_clone_jobs job ON job.id = shot.job_id
                     CROSS JOIN LATERAL (VALUES (shot.source_frame_key), (shot.source_clip_key),
-                        (shot.frame_storage_key), (shot.video_storage_key)) AS shot_key(value)
+                        (shot.contact_sheet_key), (shot.frame_storage_key), (shot.video_storage_key)) AS shot_key(value)
                     WHERE job.team_id = :teamId AND job.user_id = :userId AND job.status <> 'canceled'
                       AND shot_key.value IS NOT NULL
                 UNION ALL SELECT '剧本创作项目', cover_url FROM script_projects
@@ -71,6 +76,10 @@ public class StorageReferenceRepository {
                     CROSS JOIN LATERAL jsonb_array_elements(settings->'templates') item WHERE :teamId = 0
                 UNION ALL SELECT '爆款复刻模板封面', item->>'coverUrl' FROM viral_clone_tools
                     CROSS JOIN LATERAL jsonb_array_elements(settings->'templates') item WHERE :teamId = 0
+                UNION ALL SELECT '爆款复刻蓝图', bp.cover_storage_key FROM viral_clone_blueprints bp
+                    WHERE bp.team_id = :teamId AND bp.user_id = :userId AND bp.status <> 'deleted' AND bp.cover_storage_key IS NOT NULL
+                UNION ALL SELECT '爆款复刻蓝图', bp.source_video_key FROM viral_clone_blueprints bp
+                    WHERE bp.team_id = :teamId AND bp.user_id = :userId AND bp.status <> 'deleted' AND bp.source_video_key IS NOT NULL
                 UNION ALL SELECT '风格配置封面', cover_url FROM generation_styles WHERE team_id = :teamId AND deleted_at IS NULL
                 UNION ALL SELECT '技能封面', cover_url FROM skills WHERE team_id = :teamId AND deleted_at IS NULL
                 UNION ALL SELECT '提示词库封面', cover_url FROM prompt_library WHERE team_id = :teamId AND deleted_at IS NULL
@@ -122,6 +131,16 @@ public class StorageReferenceRepository {
                     WHERE copy.copy_status = 'preparing' AND copy.updated_at >= CURRENT_TIMESTAMP - INTERVAL '2 hours'
                       AND (copy.media_manifest @> jsonb_build_array(jsonb_build_object('targetStorageId', target.storage_id, 'targetObjectKey', target.object_key))
                            OR copy.media_manifest @> jsonb_build_array(jsonb_build_object('targetStorageId', target.storage_id, 'targetObjectKey', target.cover_key)))
+                )
+                UNION
+                SELECT target.identifier, '爆款复刻共享蓝图'
+                FROM targets target
+                WHERE EXISTS (
+                    SELECT 1 FROM viral_clone_blueprints bp
+                    CROSS JOIN LATERAL jsonb_array_elements(COALESCE(bp.blueprint_spec->'mediaObjects', '[]'::jsonb)) item
+                    WHERE bp.status = 'active' AND bp.scope IN ('official', 'team')
+                      AND item->>'storageId' = target.storage_id
+                      AND item->>'objectKey' IN (target.object_key, target.cover_key)
                 )
                 UNION
                 SELECT target.identifier, '其他空间或成员的媒体引用'

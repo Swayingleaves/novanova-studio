@@ -1,5 +1,6 @@
 package com.novanovastudio.dto;
 
+import com.alibaba.fastjson2.JSONObject;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -172,12 +173,13 @@ public final class ViralCloneDtos {
     /**
      * 浏览器端预拆解出的分镜媒体信息（无 FFmpeg 模式提交）。
      *
-     * @param shotIndex       分镜序号（从 1 开始）
-     * @param startMs         起始毫秒
-     * @param endMs           结束毫秒
-     * @param durationSeconds 目标时长（秒）
-     * @param frameStorageKey 首帧抽帧图存储键
-     * @param clipStorageKey  可选参考片段视频存储键（R2V 模式）
+     * @param shotIndex              分镜序号（从 1 开始）
+     * @param startMs                起始毫秒
+     * @param endMs                  结束毫秒
+     * @param durationSeconds        目标时长（秒）
+     * @param frameStorageKey        首帧抽帧图存储键
+     * @param clipStorageKey         可选参考片段视频存储键（R2V 模式）
+     * @param contactSheetStorageKey 可选 2×2 关键帧网格图存储键（供多模态分析）
      */
     public record PreparedShot(
             @Positive int shotIndex,
@@ -185,7 +187,27 @@ public final class ViralCloneDtos {
             @Positive int endMs,
             @Positive int durationSeconds,
             @NotBlank @Size(max = 500) String frameStorageKey,
-            @Size(max = 500) String clipStorageKey
+            @Size(max = 500) String clipStorageKey,
+            @Size(max = 500) String contactSheetStorageKey
+    ) {
+        /** 兼容未传网格图存储键的既有构造调用。 */
+        public PreparedShot(int shotIndex, int startMs, int endMs, int durationSeconds,
+                            String frameStorageKey, String clipStorageKey) {
+            this(shotIndex, startMs, endMs, durationSeconds, frameStorageKey, clipStorageKey, null);
+        }
+    }
+
+    /**
+     * 上传后本地切点检测得到的轻量分镜区间（用于提交前精确报价）。
+     *
+     * @param startMs         起始毫秒
+     * @param endMs           结束毫秒
+     * @param durationSeconds 目标时长（秒）
+     */
+    public record EstimatedSegment(
+            @Min(0) int startMs,
+            @Positive int endMs,
+            @Positive int durationSeconds
     ) {}
 
     public record CloneInput(
@@ -213,8 +235,43 @@ public final class ViralCloneDtos {
             @Positive Integer sourceWidth,
             @Positive Integer sourceHeight,
             @Positive Long sourceDurationMs,
-            @Size(max = 20) List<@Valid PreparedShot> preparedShots
+            @Size(max = 24) List<@Valid PreparedShot> preparedShots,
+            @Size(max = 24) List<@Valid EstimatedSegment> estimatedSegments,
+            Boolean autoRoute
     ) {
+
+        /** 兼容未传预估分镜与自动路由的既有构造调用。 */
+        public CloneInput(
+                String toolKey,
+                long version,
+                String templateKey,
+                String sourceVideoKey,
+                List<String> characterKeys,
+                UUID personaId,
+                PersonaProfile personaSnapshot,
+                List<String> productKeys,
+                UUID productId,
+                EcommerceDtos.Details productDetails,
+                String aspectRatio,
+                String resolution,
+                String imageModel,
+                String videoModel,
+                String notes,
+                String audioStrategy,
+                boolean pauseAtCheckpoints,
+                String imageQuality,
+                String imageResolution,
+                Integer maxShotDurationSeconds,
+                String cloneMode,
+                Integer sourceWidth,
+                Integer sourceHeight,
+                Long sourceDurationMs,
+                List<PreparedShot> preparedShots) {
+            this(toolKey, version, templateKey, sourceVideoKey, characterKeys, personaId, personaSnapshot,
+                    productKeys, productId, productDetails, aspectRatio, resolution, imageModel, videoModel,
+                    notes, audioStrategy, pauseAtCheckpoints, imageQuality, imageResolution, maxShotDurationSeconds,
+                    cloneMode, sourceWidth, sourceHeight, sourceDurationMs, preparedShots, null, null);
+        }
 
         /** 兼容未传前端预拆解结果的既有构造调用。 */
         public CloneInput(
@@ -242,7 +299,7 @@ public final class ViralCloneDtos {
             this(toolKey, version, templateKey, sourceVideoKey, characterKeys, personaId, personaSnapshot,
                     productKeys, productId, productDetails, aspectRatio, resolution, imageModel, videoModel,
                     notes, audioStrategy, pauseAtCheckpoints, imageQuality, imageResolution, maxShotDurationSeconds,
-                    cloneMode, null, null, null, null);
+                    cloneMode, null, null, null, null, null, null);
         }
 
         /** 兼容未传单镜拆解时长上限和复刻生成模式的既有构造调用。 */
@@ -269,7 +326,7 @@ public final class ViralCloneDtos {
             this(toolKey, version, templateKey, sourceVideoKey, characterKeys, personaId, personaSnapshot,
                     productKeys, productId, productDetails, aspectRatio, resolution, imageModel, videoModel,
                     notes, audioStrategy, pauseAtCheckpoints, imageQuality, imageResolution, null, null,
-                    null, null, null, null);
+                    null, null, null, null, null, null);
         }
 
         /** 兼容未传复刻生成模式的既有构造调用。 */
@@ -297,7 +354,7 @@ public final class ViralCloneDtos {
             this(toolKey, version, templateKey, sourceVideoKey, characterKeys, personaId, personaSnapshot,
                     productKeys, productId, productDetails, aspectRatio, resolution, imageModel, videoModel,
                     notes, audioStrategy, pauseAtCheckpoints, imageQuality, imageResolution, maxShotDurationSeconds,
-                    null, null, null, null, null);
+                    null, null, null, null, null, null, null);
         }
     }
 
@@ -336,19 +393,27 @@ public final class ViralCloneDtos {
     /**
      * 原视频整体拆解汇总。
      *
-     * @param overallStyle     整体视觉与调性概括
-     * @param pacing           剪辑与镜头节奏说明
-     * @param narrativeSummary 内容/台词结构摘要
+     * @param overallStyle      整体视觉与调性概括
+     * @param pacing            剪辑与镜头节奏说明
+     * @param narrativeSummary  内容/台词结构摘要
      * @param characterGuidance 人物/商品替换融合要点
-     * @param shotCount        实际拆解镜头总数
+     * @param shotCount         实际拆解镜头总数
+     * @param anchorShotIndex   推荐的主视觉锚点镜头序号
      */
     public record AnalysisSummary(
             String overallStyle,
             String pacing,
             String narrativeSummary,
             String characterGuidance,
-            int shotCount
-    ) {}
+            int shotCount,
+            Integer anchorShotIndex
+    ) {
+        /** 兼容未传锚点镜序号的既有构造调用。 */
+        public AnalysisSummary(String overallStyle, String pacing, String narrativeSummary,
+                               String characterGuidance, int shotCount) {
+            this(overallStyle, pacing, narrativeSummary, characterGuidance, shotCount, 1);
+        }
+    }
 
     /**
      * 单镜头脚本与提示词结构。
@@ -359,6 +424,7 @@ public final class ViralCloneDtos {
      * @param dialogue          本镜口播/台词文案
      * @param imagePrompt       首帧实景图生成提示词
      * @param videoPrompt       视频动态生成提示词
+     * @param visualOverlayText 视觉识别到的原画面花字/字幕文案（供 Phase B 复用）
      */
     public record ShotScriptData(
             @Size(max = 100) String title,
@@ -366,8 +432,15 @@ public final class ViralCloneDtos {
             @Size(max = 600) String actionDescription,
             @Size(max = 600) String dialogue,
             @Size(max = 2000) String imagePrompt,
-            @Size(max = 2000) String videoPrompt
-    ) {}
+            @Size(max = 2000) String videoPrompt,
+            @Size(max = 600) String visualOverlayText
+    ) {
+        /** 兼容未传屏幕花字的既有构造调用。 */
+        public ShotScriptData(String title, String cameraMotion, String actionDescription,
+                              String dialogue, String imagePrompt, String videoPrompt) {
+            this(title, cameraMotion, actionDescription, dialogue, imagePrompt, videoPrompt, "");
+        }
+    }
 
     /**
      * 用户确认或编辑单个镜头的脚本补丁。
@@ -393,26 +466,40 @@ public final class ViralCloneDtos {
     /**
      * 确认脚本并继续生成首帧图请求。
      *
-     * @param jobId 任务标识
-     * @param shots 用户编辑后的分镜脚本列表
+     * @param jobId           任务标识
+     * @param shots           用户编辑后的分镜脚本列表
+     * @param anchorShotIndex 可选改选的主视觉锚点镜头序号
      */
     public record ConfirmScriptRequest(
             @NotBlank String jobId,
-            @NotEmpty List<@Valid @NotNull ShotScriptPatch> shots
-    ) {}
+            @NotEmpty List<@Valid @NotNull ShotScriptPatch> shots,
+            @Positive Integer anchorShotIndex
+    ) {
+        /** 兼容未传锚点镜序号的既有构造调用。 */
+        public ConfirmScriptRequest(String jobId, List<ShotScriptPatch> shots) {
+            this(jobId, shots, null);
+        }
+    }
 
     /**
      * 重抽指定镜头首帧实景图请求。
      *
-     * @param jobId       任务标识
-     * @param shotIndex   镜头序号
-     * @param imagePrompt 可选覆盖的首帧提示词
+     * @param jobId             任务标识
+     * @param shotIndex         镜头序号
+     * @param imagePrompt       可选覆盖的首帧提示词
+     * @param cascadeOtherShots 重抽锚点镜时是否同步重置其余镜头首帧与视频
      */
     public record RegenerateShotFrameRequest(
             @NotBlank String jobId,
             @Positive int shotIndex,
-            @Size(max = 2000) String imagePrompt
-    ) {}
+            @Size(max = 2000) String imagePrompt,
+            Boolean cascadeOtherShots
+    ) {
+        /** 兼容未传级联标志的既有构造调用。 */
+        public RegenerateShotFrameRequest(String jobId, int shotIndex, String imagePrompt) {
+            this(jobId, shotIndex, imagePrompt, false);
+        }
+    }
 
     /**
      * 确认首帧实景图并继续生成视频请求。
@@ -437,13 +524,14 @@ public final class ViralCloneDtos {
     /**
      * 浏览器端完成合片后回传成片与封面的请求。
      *
-     * @param jobId           任务标识
-     * @param audioStrategy   生效的音频处理策略
-     * @param videoStorageKey 成片视频存储键
-     * @param coverStorageKey 成片封面存储键（可选）
-     * @param width           成片宽度（像素）
-     * @param height          成片高度（像素）
-     * @param durationMs      成片时长（毫秒）
+     * @param jobId              任务标识
+     * @param audioStrategy      生效的音频处理策略
+     * @param videoStorageKey    成片视频存储键
+     * @param coverStorageKey    成片封面存储键（可选）
+     * @param width              成片宽度（像素）
+     * @param height             成片高度（像素）
+     * @param durationMs         成片时长（毫秒）
+     * @param compositionVersion 可选包装配置版本号，用于乐观防覆盖
      */
     public record CompleteCompositionRequest(
             @NotBlank String jobId,
@@ -452,7 +540,75 @@ public final class ViralCloneDtos {
             @Size(max = 500) String coverStorageKey,
             @Positive int width,
             @Positive int height,
-            @Positive long durationMs
+            @Positive long durationMs,
+            @Positive Integer compositionVersion
+    ) {
+        /** 兼容未传包装版本号的既有构造调用。 */
+        public CompleteCompositionRequest(String jobId, String audioStrategy, String videoStorageKey,
+                                          String coverStorageKey, int width, int height, long durationMs) {
+            this(jobId, audioStrategy, videoStorageKey, coverStorageKey, width, height, durationMs, null);
+        }
+    }
+
+    /**
+     * 仅续跑失败或缺失的镜头请求（保留已成功镜头产物，不重复扣费）。
+     *
+     * @param jobId 任务标识
+     */
+    public record RetryFailedShotsRequest(@NotBlank String jobId) {}
+
+    /**
+     * 开场 Hook 标题横幅配置。
+     *
+     * @param enabled    是否启用
+     * @param text       标题文案
+     * @param durationMs 展示时长毫秒（默认 2800）
+     */
+    public record HookBannerSpec(
+            boolean enabled,
+            @Size(max = 80) String text,
+            @Min(500) @Max(10000) Integer durationMs
+    ) {}
+
+    /**
+     * 单镜头视觉包装编辑补丁（同时预留未来语音对齐字段）。
+     *
+     * @param shotIndex      镜头序号
+     * @param captionText    本镜屏幕字幕
+     * @param highlightWords 高亮关键词列表
+     * @param badgeText      左上角卖点角标文案
+     */
+    public record ShotOverlayPatch(
+            @Positive int shotIndex,
+            @Size(max = 300) String captionText,
+            @Size(max = 10) List<@Size(max = 32) String> highlightWords,
+            @Size(max = 32) String badgeText
+    ) {}
+
+    /**
+     * 成片合成与爆款视觉包装配置。
+     *
+     * @param subtitleStyle 字幕预设样式（none/douyinBold/xiaohongshuClean/promoCard）
+     * @param transition    镜间转场（cut/fadeShort）
+     * @param hookBanner    开场 Hook 标题横幅配置
+     */
+    public record CompositionSpec(
+            @NotNull @Pattern(regexp = "none|douyinBold|xiaohongshuClean|promoCard") String subtitleStyle,
+            @NotNull @Pattern(regexp = "cut|fadeShort") String transition,
+            @Valid HookBannerSpec hookBanner
+    ) {}
+
+    /**
+     * 更新成片包装配置与单镜字幕/角标请求（0 积分触发前端重新合片）。
+     *
+     * @param jobId           任务标识
+     * @param compositionSpec 全片包装配置
+     * @param shots           单镜包装补丁列表
+     */
+    public record UpdateCompositionSpecRequest(
+            @NotBlank String jobId,
+            @NotNull @Valid CompositionSpec compositionSpec,
+            @Size(max = 24) List<@Valid ShotOverlayPatch> shots
     ) {}
 
     /**
@@ -532,6 +688,9 @@ public final class ViralCloneDtos {
             String sourceFrameUrl,
             String sourceClipKey,
             String sourceClipUrl,
+            String contactSheetKey,
+            String contactSheetUrl,
+            JSONObject overlayData,
             ShotScriptData scriptData,
             String frameTaskId,
             String frameStorageKey,
@@ -618,6 +777,9 @@ public final class ViralCloneDtos {
             String sourceVideoUrl,
             List<String> characterUrls,
             List<String> productUrls,
+            int anchorShotIndex,
+            int compositionVersion,
+            JSONObject compositionSpec,
             AnalysisSummary analysisSummary,
             ResultData resultData,
             List<ShotView> shots,
